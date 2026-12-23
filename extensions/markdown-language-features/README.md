@@ -6,30 +6,26 @@
 
 See [Markdown in Visual Studio Code](https://code.visualstudio.com/docs/languages/markdown) to learn about the features of this extension.
 
-### Rich editor RPC
+### Markdown Editor safety fallbacks
 
-The rich editor uses a private point-to-point `@vscode/hubrpc` connection between
-the extension host and webview. Shared runtime-validated interfaces in
-`src/preview/markdownEditorProtocol.ts` define document edits, commands, comments,
-diff markers, highlighting, rich links, and embedded-editor routing. No global
-Hub or capability service is required.
+The Markdown Editor requires the browser's `EditContext` API. Its custom editor
+contribution declares `"when": "isEditContextSupported"`, so browsers without
+this API do not offer the Markdown Editor, and Markdown Editor default
+associations fall back to the Text Editor.
 
-The interfaces use `zod/mini` to retain runtime validation and schema hashing
-without bundling Zod's full API and locale tables. HubRPC and Zod are development
-dependencies: the desktop extension, browser extension, and rich-editor builds
-bundle the runtime code they use.
+The contribution also declares `"maxFileSize": 65536`: automatic Markdown
+Editor opens use the Text Editor for files larger than 64 KiB. Files on disk are
+checked using their file size; loaded documents, including unsaved changes, are
+checked using their UTF-8 size. For diffs, either side exceeding the limit
+triggers the fallback. A message in the notification center explains the
+fallback. Explicitly choosing **Reopen Editor With > Markdown Editor** bypasses
+the size limit without changing the default association. Existing open editors
+are not switched when their content grows.
 
-Embedded web-editor support is loaded on demand when a fenced block is rendered
-and code-block providers are registered. Until loading completes, blocks use
-their normal rendering. Provider updates and completed loading refresh the
-blocks; the adapter still owns provider selection. Load failures are reported
-through the existing code-block diagnostics and can be retried by reopening the
-editor.
+Markdown Editor onboarding nudges are not shown in screen-reader mode. Enabling
+screen-reader mode also dismisses a nudge already on screen. Explicit editor
+choices remain available.
 
-The `TextDocument` remains authoritative: local edits use the existing epoch
-queue and `WorkspaceEdit`, external changes replace the renderer mirror, and
-history commands drain accepted edits before invoking host undo/redo. Each
-webview generation has its own secret-authenticated transport and connection;
-reload/disposal closes pending requests and detaches listeners. Nested code
-block editors do not receive this secret and keep their separately sandboxed
-protocols; only their opaque host-transport payloads cross named RPC methods.
+## Testing
+
+Run `pnpm run test-editor-title` from this directory to verify that the source and preview title actions keep a consistent order alongside Git's Open Changes action.

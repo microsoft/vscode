@@ -27,7 +27,7 @@ import { IAgentPluginRepositoryService } from '../common/plugins/agentPluginRepo
 import { IAgentPluginEnablementService } from '../common/plugins/agentPluginEnablement.js';
 import { ChatConfiguration } from '../common/constants.js';
 import { IPluginInstallService, IInstallPluginFromSourceOptions, IInstallPluginFromSourceResult, IUpdateAllPluginsOptions, IUpdateAllPluginsResult } from '../common/plugins/pluginInstallService.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, hasSourceChanged, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, checkPluginSourceSupported, hasSourceChanged, isPluginSourceSupported, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
 
 const maxPluginSubdirectoryLength = 8192;
 
@@ -52,7 +52,8 @@ export class PluginInstallService implements IPluginInstallService {
 
 	async installPlugin(plugin: IMarketplacePlugin, token: CancellationToken = CancellationToken.None): Promise<void> {
 		this.throwIfCancelled(token);
-		if (!await this._ensureMarketplaceTrusted(plugin, token)) {
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
+		if (!await this.ensureMarketplaceTrusted(plugin.marketplaceReference, token)) {
 			throw new CancellationError();
 		}
 		this.throwIfCancelled(token);
@@ -127,8 +128,8 @@ export class PluginInstallService implements IPluginInstallService {
 	private async _doInstallFromSource(reference: IMarketplaceReference, options?: IInstallPluginFromSourceOptions): Promise<IInstallPluginFromSourceResult> {
 		// Build a source descriptor for the git clone.
 		const sourceDescriptor = reference.kind === MarketplaceReferenceKind.GitHubShorthand
-			? { kind: PluginSourceKind.GitHub as const, repo: reference.githubRepo!, ...(options?.path !== undefined && reference.ref ? { ref: reference.ref } : {}) }
-			: { kind: PluginSourceKind.GitUrl as const, url: reference.cloneUrl, ...(options?.path !== undefined && reference.ref ? { ref: reference.ref } : {}) };
+			? { kind: PluginSourceKind.GitHub as const, repo: reference.githubRepo!, ...(reference.ref ? { ref: reference.ref } : {}) }
+			: { kind: PluginSourceKind.GitUrl as const, url: reference.cloneUrl, ...(reference.ref ? { ref: reference.ref } : {}) };
 
 		// Build a temporary plugin object for the trust gate and clone step.
 		const tempPlugin: IMarketplacePlugin = {
@@ -142,7 +143,7 @@ export class PluginInstallService implements IPluginInstallService {
 			marketplaceType: MarketplaceType.OpenPlugin,
 		};
 
-		if (!await this._ensureMarketplaceTrusted(tempPlugin)) {
+		if (!await this.ensureMarketplaceTrusted(tempPlugin.marketplaceReference)) {
 			return { success: false };
 		}
 
@@ -220,9 +221,10 @@ export class PluginInstallService implements IPluginInstallService {
 					};
 				}
 				await this.installPlugin(singlePlugin);
+				const installedUri = this.getPluginInstallUri(singlePlugin);
 				return options?.plugin
-					? { success: true, matchedPlugin: singlePlugin }
-					: { success: true };
+					? { success: true, matchedPlugin: singlePlugin, installedUri }
+					: { success: true, installedUri };
 			}
 
 			void this._pluginRepositoryService.cleanupPluginSource(tempPlugin);
@@ -242,7 +244,7 @@ export class PluginInstallService implements IPluginInstallService {
 		if (!this._pluginMarketplaceService.installedPlugins.get().some(installed => isEqual(installed.pluginUri, installedUri))) {
 			return { success: false, message: localize('pluginSourceInstallIncomplete', "The plugin could not be installed. Review the installation error and try again.") };
 		}
-		return { success: true, matchedPlugin: plugin };
+		return { success: true, matchedPlugin: plugin, installedUri };
 	}
 
 	/**
@@ -290,7 +292,7 @@ export class PluginInstallService implements IPluginInstallService {
 				marketplaceReference: reference,
 				marketplaceType: MarketplaceType.OpenPlugin,
 			};
-			if (!await this._ensureMarketplaceTrusted(tempPlugin)) {
+			if (!await this.ensureMarketplaceTrusted(tempPlugin.marketplaceReference)) {
 				return { success: false };
 			}
 			return this._installDiscoveredPlugins(reference, discoveredPlugins, options);
@@ -300,7 +302,7 @@ export class PluginInstallService implements IPluginInstallService {
 		// a standalone plugin location.
 		if (await this._pluginMarketplaceService.isPluginDirectory(repoDir)) {
 			await this._addPluginLocationToConfig(configPath);
-			return { success: true };
+			return { success: true, installedUri: repoDir };
 		}
 
 		return {
@@ -325,13 +327,13 @@ export class PluginInstallService implements IPluginInstallService {
 			}
 			await this._addMarketplaceToConfig(reference);
 			await this.installPlugin(matchedPlugin);
-			return { success: true, matchedPlugin };
+			return { success: true, matchedPlugin, installedUri: this.getPluginInstallUri(matchedPlugin) };
 		}
 
 		if (discoveredPlugins.length === 1) {
 			await this._addMarketplaceToConfig(reference);
 			await this.installPlugin(discoveredPlugins[0]);
-			return { success: true };
+			return { success: true, installedUri: this.getPluginInstallUri(discoveredPlugins[0]) };
 		}
 
 		// Multiple plugins — let the user choose.
@@ -353,7 +355,7 @@ export class PluginInstallService implements IPluginInstallService {
 		await this._addMarketplaceToConfig(reference);
 		await this.installPlugin(selected.plugin);
 
-		return { success: true };
+		return { success: true, installedUri: this.getPluginInstallUri(selected.plugin) };
 	}
 
 	private _addMarketplaceToConfig(reference: IMarketplaceReference) {
@@ -438,10 +440,12 @@ export class PluginInstallService implements IPluginInstallService {
 	}
 
 	private async _updatePlugin(plugin: IMarketplacePlugin, silent: boolean | undefined, token: CancellationToken): Promise<boolean> {
+		this.throwIfCancelled(token);
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
 		if (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(plugin.marketplaceReference)) {
 			this._notificationService.notify({
 				severity: Severity.Warning,
-				message: localize('strictMarketplaceBlockedUpdate', "Updates from '{0}' are blocked by your organization's policy.", plugin.marketplaceReference.displayLabel),
+				message: localize('strictMarketplaceBlockedUpdate', "Updates from '{0}' are blocked by your organization.", plugin.marketplaceReference.displayLabel),
 			});
 			return false;
 		}
@@ -482,7 +486,7 @@ export class PluginInstallService implements IPluginInstallService {
 			if (moved) {
 				this._pluginEnablementService.copyEnablement(installed.pluginUri, pluginUri);
 			}
-			this._pluginMarketplaceService.addInstalledPlugin(pluginUri, plugin);
+			this._pluginMarketplaceService.addInstalledPlugin(pluginUri, plugin, moved ? installed.pluginUri : undefined);
 			if (moved) {
 				this._pluginMarketplaceService.removeInstalledPlugin(installed.pluginUri);
 			}
@@ -548,7 +552,7 @@ export class PluginInstallService implements IPluginInstallService {
 			// 2. Re-fetch marketplace data *after* pulling so we see any
 			//    updated plugin descriptors (new versions, refs, etc.).
 			const marketplaceIds = new Set(installed.map(entry => entry.plugin.marketplaceReference.canonicalId));
-			const marketplacePlugins = await this._pluginMarketplaceService.fetchMarketplacePlugins(token, marketplaceIds, { refresh: true });
+			const marketplacePlugins = await this._pluginMarketplaceService.fetchMarketplacePlugins(token, marketplaceIds, { refresh: true, priority: options.automatic ? 'background' : undefined });
 			const marketplaceByKey = new Map<string, IMarketplacePlugin>();
 			for (const mp of marketplacePlugins) {
 				marketplaceByKey.set(`${mp.marketplaceReference.canonicalId}::${mp.name}`, mp);
@@ -562,7 +566,7 @@ export class PluginInstallService implements IPluginInstallService {
 				}
 
 				const livePlugin = marketplaceByKey.get(`${entry.plugin.marketplaceReference.canonicalId}::${entry.plugin.name}`);
-				if (!livePlugin || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
+				if (!livePlugin || !isPluginSourceSupported(livePlugin.sourceDescriptor.kind) || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
 					continue;
 				}
 
@@ -666,32 +670,24 @@ export class PluginInstallService implements IPluginInstallService {
 
 	// --- Trust gate -------------------------------------------------------------
 
-	private async _ensureMarketplaceTrusted(plugin: IMarketplacePlugin, token: CancellationToken = CancellationToken.None): Promise<boolean> {
-		if (this._pluginMarketplaceService.isMarketplaceTrusted(plugin.marketplaceReference)) {
+	async ensureMarketplaceTrusted(reference: IMarketplaceReference, token: CancellationToken = CancellationToken.None): Promise<boolean> {
+		if (this._pluginMarketplaceService.isMarketplaceTrusted(reference)) {
 			return true;
 		}
 
-		// Under the strict-marketplace enterprise policy, a marketplace that is not
-		// on the allowlist is blocked outright — the user cannot grant trust to
-		// bypass it. Surface a non-actionable enterprise-policy notification that
-		// points at the managed setting (shown as "Managed by organization").
+		// Managed restrictions cannot be bypassed by granting user trust.
 		if (this._pluginMarketplaceService.isStrictMarketplacePolicyActive()) {
 			this._notificationService.notify({
 				severity: Severity.Warning,
-				message: localize('strictMarketplaceBlockedInstall', "Plugins from '{0}' are blocked by your organization's policy.", plugin.marketplaceReference.displayLabel),
-				actions: {
-					primary: [new Action('chat.plugins.viewMarketplacePolicy', localize('viewPolicySettings', "View Policy Settings"), undefined, true, () => {
-						return this._commandService.executeCommand('workbench.action.openSettings', ChatConfiguration.StrictMarketplaces);
-					})],
-				},
+				message: localize('strictMarketplaceBlockedInstall', "Plugins from '{0}' are blocked by your organization.", reference.displayLabel),
 			});
 			return false;
 		}
 
 		const { confirmed } = await this._dialogService.confirm({
 			type: 'question',
-			message: localize('trustMarketplace', "Trust Plugins from '{0}'?", plugin.marketplaceReference.displayLabel),
-			detail: localize('trustMarketplaceDetail', "Plugins can run code on your machine. Only install plugins from sources you trust.\n\nSource: {0}", plugin.marketplaceReference.rawValue),
+			message: localize('trustMarketplace', "Trust Plugins from '{0}'?", reference.displayLabel),
+			detail: localize('trustMarketplaceDetail', "Plugins can run code on your machine. Only install plugins from sources you trust.\n\nSource: {0}", reference.rawValue),
 			primaryButton: localize({ key: 'trustAndInstall', comment: ['&& denotes a mnemonic'] }, "&&Trust"),
 			custom: {
 				icon: Codicon.shield,
@@ -703,7 +699,7 @@ export class PluginInstallService implements IPluginInstallService {
 			return false;
 		}
 
-		this._pluginMarketplaceService.trustMarketplace(plugin.marketplaceReference);
+		this._pluginMarketplaceService.trustMarketplace(reference);
 		return true;
 	}
 

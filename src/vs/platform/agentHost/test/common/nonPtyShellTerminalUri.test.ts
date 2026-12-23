@@ -20,11 +20,13 @@ suite('Non-PTY shell terminal URI', () => {
 
 		const parsed = parseNonPtyShellTerminalUri(resource);
 		assert.deepStrictEqual({
+			scheme: resource.scheme,
 			storage: parsed?.storage.toString(),
 			session: parsed?.session.toString(),
 			chat: parsed?.chat.toString(),
 			toolCallId: parsed?.toolCallId,
 		}, {
+			scheme: 'ahp-terminal',
 			storage: storage.toString(),
 			session: session.toString(),
 			chat: chat.toString(),
@@ -35,8 +37,8 @@ suite('Non-PTY shell terminal URI', () => {
 	test('rejects unrelated and incomplete resources', () => {
 		assert.deepStrictEqual([
 			parseNonPtyShellTerminalUri(URI.file('/terminal')),
-			parseNonPtyShellTerminalUri(URI.parse('agenthost-terminal://shell/session/tool')),
-			parseNonPtyShellTerminalUri(URI.parse('agenthost-terminal://other/session/tool?storage=x&session=y&chat=z&toolCallId=t')),
+			parseNonPtyShellTerminalUri(URI.parse('ahp-terminal://shell/session/tool')),
+			parseNonPtyShellTerminalUri(URI.parse('ahp-terminal://other/session/tool?storage=x&session=y&chat=z&toolCallId=t')),
 		], [undefined, undefined, undefined]);
 	});
 });

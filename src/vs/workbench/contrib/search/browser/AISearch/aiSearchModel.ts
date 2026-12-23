@@ -83,9 +83,9 @@ export class AITextSearchHeadingImpl extends TextSearchHeadingImpl<IAITextQuery>
 	}
 
 	private _createBaseFolderMatch(resource: URI, id: string, index: number, query: IAITextQuery): ISearchTreeFolderMatch {
-		const folderMatch: ISearchTreeFolderMatch = this._register(this.createWorkspaceRootWithResourceImpl(resource, id, index, query));
+		const folderMatch: ISearchTreeFolderMatch = this.createWorkspaceRootWithResourceImpl(resource, id, index, query);
 		const disposable = folderMatch.onChange((event) => this._onChange.fire(event));
-		this._register(folderMatch.onDispose(() => disposable.dispose()));
+		Event.once(folderMatch.onDispose)(() => disposable.dispose());
 		return folderMatch;
 	}
 
@@ -140,6 +140,7 @@ export class AIFolderMatchWorkspaceRootImpl extends Disposable implements ISearc
 
 	doAddFile(fileMatch: ISearchTreeFileMatch): void {
 		this._fileMatches.set(fileMatch.id(), fileMatch);
+		this._unDisposedFileMatches.delete(fileMatch.id());
 	}
 
 	private latestRank = 0;
@@ -316,6 +317,7 @@ export class AIFolderMatchWorkspaceRootImpl extends Disposable implements ISearc
 		[...this._fileMatches.values()].forEach((fileMatch: ISearchTreeFileMatch) => fileMatch.dispose());
 		[...this._unDisposedFileMatches.values()].forEach((fileMatch: ISearchTreeFileMatch) => fileMatch.dispose());
 		this._fileMatches.clear();
+		this._unDisposedFileMatches.clear();
 	}
 
 	override dispose(): void {

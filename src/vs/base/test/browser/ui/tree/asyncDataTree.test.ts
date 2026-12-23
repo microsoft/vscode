@@ -13,6 +13,7 @@ import { timeout } from '../../../../common/async.js';
 import { Iterable } from '../../../../common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
+import { describeRenderedRows, clickElement, dispatchKeydown } from './treeTestUtils.js';
 
 interface Element {
 	id: string;
@@ -136,6 +137,60 @@ suite('AsyncDataTree', function () {
 		model.get('a').children = [];
 		await tree.updateChildren(model.root);
 		assert.strictEqual(container.querySelectorAll('.monaco-list-row').length, 1);
+	});
+
+	test('copies a virtualized user selection through the tree API', async () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		const root: Element = { id: 'root', children: Array.from({ length: 1000 }, (_, index) => ({ id: String(index) })) };
+		const renderer = new class extends Renderer {
+			override renderTemplate(container: HTMLElement): HTMLElement {
+				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
+				return container;
+			}
+		};
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [renderer], new DataSource(), { identityProvider: new IdentityProvider(), userSelection: true }));
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			await tree.setInput(root);
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			const selectedText = tree.getUserSelectionText().replace(/\s/g, '');
+			const renderedIndexes = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(element => Number(element.dataset.index));
+			let renderedDuringCopy: number[] = [];
+			container.addEventListener('copy', () => renderedDuringCopy = renderedIndexes(), { once: true });
+			row(500).dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			await timeout(0);
+
+			assert.deepStrictEqual({ selectedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				selectedText: Array.from({ length: 901 }, (_, index) => String(index)).join(''),
+				renderedDuringCopy: Array.from({ length: 901 }, (_, index) => index),
+				renderedAfterCopy: [0, 500, 501, 502, 900]
+			});
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new Event('selectionchange'));
+			container.remove();
+		}
 	});
 
 	test('issue #68648', async () => {
@@ -509,6 +564,200 @@ suite('AsyncDataTree', function () {
 		});
 	});
 
+	suite('issue #347997 - expanding a stale node while an ancestor refresh is in flight', () => {
+
+		function createTree() {
+			const container = document.createElement('div');
+			const pending = new Map<string, () => void>();
+			const requests: string[] = [];
+			const dataSource = new class implements IAsyncDataSource<Element, Element> {
+				hasChildren(element: Element): boolean {
+					return !!element.children && element.children.length > 0;
+				}
+				getChildren(element: Element): Promise<Element[]> {
+					requests.push(element.id);
+					return new Promise(c => pending.set(element.id, () => c(element.children || [])));
+				}
+			};
+			const model = new Model({
+				id: 'root',
+				children: [
+					{ id: 'a', children: [{ id: 'aa' }] },
+					{ id: 'b', children: [{ id: 'ba' }] }
+				]
+			});
+			const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], dataSource, { identityProvider: new IdentityProvider() }));
+			tree.layout(200);
+			const resolve = async (id: string) => {
+				const complete = pending.get(id);
+				assert.ok(complete, `getChildren(${id}) should be pending`);
+				pending.delete(id);
+				complete();
+				await timeout(0);
+			};
+			const state = () => ({
+				rows: [...container.querySelectorAll('.monaco-list-row')].map(row => row.textContent),
+				requests: requests.splice(0),
+				pending: [...pending.keys()]
+			});
+			return { tree, model, resolve, state };
+		}
+
+		test('expanding it before the refresh reaches it fetches its children once', async () => {
+			const { tree, model, resolve, state } = createTree();
+			const pSetInput = tree.setInput(model.root);
+			await resolve('root');
+			await pSetInput;
+			state();
+
+			const pRefresh = tree.updateChildren(model.root);
+			tree.toggleCollapsed(model.get('a')); // the user expands `a` before the refresh fetched the children of the root
+			await resolve('root');
+			await resolve('a');
+			await pRefresh;
+
+			assert.deepStrictEqual(state(), { rows: ['a', 'aa', 'b'], requests: ['root', 'a'], pending: [] });
+		});
+
+		test('expanding it after the refresh sampled it as collapsed keeps it expanded', async () => {
+			const { tree, model, resolve, state } = createTree();
+			const pSetInput = tree.setInput(model.root);
+			await resolve('root');
+			await pSetInput;
+			const pExpandB = tree.expand(model.get('b'));
+			await resolve('b');
+			await pExpandB;
+			state();
+
+			const pRefresh = tree.updateChildren(model.root);
+			await resolve('root'); // the refresh samples `a` as collapsed and waits for the children of `b`
+			tree.toggleCollapsed(model.get('a'));
+			await resolve('b');
+			await pRefresh;
+			await resolve('a');
+
+			assert.deepStrictEqual(state(), { rows: ['a', 'aa', 'b', 'ba'], requests: ['root', 'b', 'a'], pending: [] });
+		});
+	});
+
+	suite('issue #349459 - siblings with the same id', () => {
+
+		const rows = (container: HTMLElement) => [...container.querySelectorAll('.monaco-list-row')].map(row => row.textContent);
+		const duplicateB = (): Element[] => [{ id: 'a' }, { id: 'b', suffix: '1', children: [{ id: 'b1' }] }, { id: 'b', suffix: '2', children: [{ id: 'b1' }] }];
+		const singleB = (): Element[] => [{ id: 'a' }, { id: 'b', children: [{ id: 'b1' }] }];
+
+		test('a refresh with them doesn\'t break later refreshes', async () => {
+			const container = document.createElement('div');
+			const model = new Model({ id: 'root', children: [{ id: 'group', children: singleB() }] });
+
+			const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), { identityProvider: new IdentityProvider() }));
+			tree.layout(200);
+
+			await tree.setInput(model.root);
+			await tree.expand(model.get('group'));
+
+			model.get('group').children = duplicateB();
+			await tree.updateChildren(model.root);
+			const withDuplicate = rows(container);
+
+			model.get('group').children = singleB();
+			await tree.updateChildren(model.root);
+			const withoutDuplicate = rows(container);
+
+			await tree.expand(model.get('b'));
+
+			assert.deepStrictEqual({ withDuplicate, withoutDuplicate, expanded: rows(container) }, {
+				withDuplicate: ['group', 'a', 'b2'],
+				withoutDuplicate: ['group', 'a', 'b'],
+				expanded: ['group', 'a', 'b', 'b1']
+			});
+		});
+
+		test('they can be in the initial children', async () => {
+			const container = document.createElement('div');
+			const model = new Model({ id: 'root', children: duplicateB() });
+
+			const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), { identityProvider: new IdentityProvider() }));
+			tree.layout(200);
+
+			await tree.setInput(model.root);
+			const initial = rows(container);
+
+			model.root.children = singleB();
+			await tree.updateChildren(model.root);
+			const refreshed = rows(container);
+
+			await tree.expand(model.get('b'));
+
+			assert.deepStrictEqual({ initial, refreshed, expanded: rows(container) }, {
+				initial: ['a', 'b2'],
+				refreshed: ['a', 'b'],
+				expanded: ['a', 'b', 'b1']
+			});
+		});
+
+		test('an expanded one keeps its children and loads them once', async () => {
+			const container = document.createElement('div');
+			const requests: string[] = [];
+			const dataSource = new class extends DataSource {
+				override getChildren(element: Element): Promise<Element[]> {
+					requests.push(element.id + (element.suffix || ''));
+					return super.getChildren(element);
+				}
+			};
+			const model = new Model({ id: 'root', children: [{ id: 'group', children: singleB() }] });
+
+			const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], dataSource, { identityProvider: new IdentityProvider() }));
+			tree.layout(200);
+
+			await tree.setInput(model.root);
+			await tree.expand(model.get('group'));
+			await tree.expand(model.get('b'));
+			requests.splice(0);
+
+			model.get('group').children = duplicateB();
+			await tree.updateChildren(model.root);
+
+			assert.deepStrictEqual({ rows: rows(container), requests }, {
+				rows: ['group', 'a', 'b2', 'b1'],
+				requests: ['root', 'group', 'b2']
+			});
+		});
+
+		test('CompressibleAsyncDataTree', async () => {
+			const container = document.createElement('div');
+			const dataSource = new DataSource();
+			const compressionDelegate = new class implements ITreeCompressionDelegate<Element> {
+				isIncompressible(element: Element): boolean {
+					return !dataSource.hasChildren(element);
+				}
+			};
+			const model = new Model({ id: 'root', children: [{ id: 'group', children: singleB() }] });
+
+			const tree = store.add(new CompressibleAsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), compressionDelegate, [new Renderer()], dataSource, { identityProvider: new IdentityProvider() }));
+			tree.layout(200);
+
+			await tree.setInput(model.root);
+			await tree.expand(model.get('group'));
+
+			model.get('group').children = duplicateB();
+			await tree.updateChildren(model.root);
+			const withDuplicate = rows(container);
+
+			model.get('group').children = singleB();
+			await tree.updateChildren(model.root);
+			const withoutDuplicate = rows(container);
+
+			await tree.expand(model.get('b'));
+
+			assert.deepStrictEqual({ withDuplicate, withoutDuplicate, expanded: rows(container) }, {
+				withDuplicate: ['group', 'a', 'b2'],
+				withoutDuplicate: ['group', 'a', 'b'],
+				expanded: ['group', 'a', 'b', 'b1']
+			});
+		});
+	});
+
 	test('issue #78388 - tree should react to hasChildren toggles', async () => {
 		const container = document.createElement('div');
 		const model = new Model({
@@ -739,6 +988,24 @@ suite('AsyncDataTree', function () {
 		});
 	});
 
+	test('autoExpandSingleChildren loads a deep chain on expansion (#233056)', async () => {
+		const depth = 10000;
+		const leaf: Element = { id: 'leaf' };
+		let branch = leaf;
+		for (let i = depth - 1; i > 0; i--) {
+			branch = { id: String(i), children: [branch] };
+		}
+
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', document.createElement('div'), new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			autoExpandSingleChildren: true
+		}));
+		tree.layout(200);
+		await tree.setInput({ id: 'root', children: [branch] });
+		await tree.expand(branch);
+		assert.strictEqual(tree.getNode(leaf).depth, depth);
+	});
+
 	test('autoExpandSingleChildren expands single children that are not compressed', async () => {
 		const container = document.createElement('div');
 
@@ -762,6 +1029,162 @@ suite('AsyncDataTree', function () {
 		await tree.setInput(model.root);
 		await tree.expand(model.get('a'));
 		assert.deepStrictEqual(Array.from(container.querySelectorAll('.monaco-list-row')).map(e => e.textContent), ['a', 'b', 'b.txt']);
+	});
+
+	test('renders the rows, levels and positions of the tree as it is expanded, refreshed and collapsed', async () => {
+		const container = document.createElement('div');
+		const model = new Model({
+			id: 'root',
+			children: [
+				{ id: 'a', children: [{ id: 'aa' }, { id: 'ab', children: [{ id: 'aba' }] }] },
+				{ id: 'b', children: [{ id: 'ba', children: [{ id: 'baa' }] }] },
+				{ id: 'c' },
+			]
+		});
+		const [a, ab, b] = [model.get('a'), model.get('ab'), model.get('b')];
+
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			accessibilityProvider: { getAriaLabel: element => element.id, getWidgetAriaLabel: () => 'test' },
+		}));
+		const press = (key: string, keyCode: number) => dispatchKeydown(tree.getHTMLElement(), key, key, keyCode);
+		tree.layout(400);
+
+		await tree.setInput(model.root);
+		const initial = describeRenderedRows(container);
+
+		await tree.expand(a);
+		await tree.expand(ab);
+		tree.setFocus([ab]);
+		tree.setSelection([model.get('aba')]);
+		const expanded = describeRenderedRows(container);
+
+		// The data changes under the tree: `aa` goes, `ac` comes, and `ab` gets another child
+		a.children = [ab, { id: 'ac' }];
+		ab.children!.push({ id: 'abb' });
+		await tree.updateChildren(a);
+		const refreshed = describeRenderedRows(container);
+
+		press('ArrowLeft', 37);
+		press('ArrowLeft', 37);
+		press('ArrowLeft', 37);
+		const leftArrowCollapsedFocusedAndItsParent = describeRenderedRows(container);
+
+		press('ArrowRight', 39);
+		await tree.expand(b);
+		tree.collapseAll();
+		const allCollapsed = describeRenderedRows(container);
+
+		// Expanding recursively expands the loaded descendants, but leaves those whose children aren't loaded collapsed
+		clickElement(container.querySelector<HTMLElement>('.monaco-list-row[aria-label="b"] .monaco-tl-twistie')!, false, true);
+		const altClickExpandedRecursively = describeRenderedRows(container);
+
+		await tree.expand(a);
+		tree.setSelection([model.get('aba'), model.get('ac')]);
+		model.root.children = [b, model.get('c')];
+		await tree.updateChildren(model.root);
+		const selectionRemoved = { rows: describeRenderedRows(container), selection: tree.getSelection().map(e => e.id), focus: tree.getFocus().map(e => e.id) };
+
+		assert.deepStrictEqual({ initial, expanded, refreshed, leftArrowCollapsedFocusedAndItsParent, allCollapsed, altClickExpandedRecursively, selectionRemoved }, {
+			initial: [
+				'a 1/3 collapsed',
+				'b 2/3 collapsed',
+				'c 3/3',
+			],
+			expanded: [
+				'a 1/3 expanded',
+				'  aa 1/2',
+				'  ab 2/2 expanded focused',
+				'    aba 1/1 selected',
+				'b 2/3 collapsed',
+				'c 3/3',
+			],
+			refreshed: [
+				'a 1/3 expanded',
+				'  ab 1/2 expanded focused',
+				'    aba 1/2 selected',
+				'    abb 2/2',
+				'  ac 2/2',
+				'b 2/3 collapsed',
+				'c 3/3',
+			],
+			leftArrowCollapsedFocusedAndItsParent: [
+				'a 1/3 collapsed focused',
+				'b 2/3 collapsed',
+				'c 3/3',
+			],
+			allCollapsed: [
+				'a 1/3 collapsed focused',
+				'b 2/3 collapsed',
+				'c 3/3',
+			],
+			altClickExpandedRecursively: [
+				'a 1/3 collapsed',
+				'b 2/3 expanded focused',
+				'  ba 1/1 collapsed',
+				'c 3/3',
+			],
+			selectionRemoved: {
+				rows: [
+					'b 1/2 expanded focused',
+					'  ba 1/1 collapsed',
+					'c 2/2',
+				],
+				selection: [],
+				focus: ['b'],
+			},
+		});
+	});
+
+	test('deeply nested elements do not overflow the call stack (#233056)', async () => {
+		const container = document.createElement('div');
+		const depth = 20000;
+		const other: Element = { id: 'other' };
+		const root: Element = { id: 'root', children: [other] };
+		const chain: Element[] = [];
+
+		for (let i = 0, parent = root; i < depth; i++) {
+			const child: Element = { id: `${i}`, children: [] };
+			parent.children!.unshift(child);
+			chain.push(child);
+			parent = child;
+		}
+
+		const deepest = chain[depth - 1];
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), {
+			identityProvider: new IdentityProvider(),
+			accessibilityProvider: { getAriaLabel: element => element.id, getWidgetAriaLabel: () => 'test' },
+			collapseByDefault: () => false,
+		}));
+		const describeRow = (element: Element) => {
+			const row = container.querySelector<HTMLElement>(`.monaco-list-row[aria-label="${element.id}"]`);
+			return row && { level: row.getAttribute('aria-level'), position: `${row.getAttribute('aria-posinset')}/${row.getAttribute('aria-setsize')}`, focused: row.classList.contains('focused') };
+		};
+		tree.layout(200);
+
+		await tree.setInput(root);
+		tree.setFocus([deepest]);
+		tree.reveal(deepest);
+		const loaded = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id), deepestRow: describeRow(deepest) };
+
+		dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+		const leftArrowFocusedParent = { focus: tree.getFocus().map(e => e.id), parentRow: describeRow(chain[depth - 2]) };
+		tree.setFocus([deepest]);
+
+		// Refreshing `other` while the parent of `deepest` refreshes walks all the ancestors of that parent, to check whether the two refreshes overlap
+		await Promise.all([tree.updateChildren(chain[depth - 2]), tree.updateChildren(other)]);
+		const refreshed = { deepestDepth: tree.getNode(deepest).depth, focus: tree.getFocus().map(e => e.id) };
+
+		root.children = [other];
+		await tree.updateChildren(root);
+		const removed = { hasDeepest: tree.hasNode(deepest), focus: tree.getFocus().map(e => e.id) };
+
+		assert.deepStrictEqual({ loaded, leftArrowFocusedParent, refreshed, removed }, {
+			loaded: { deepestDepth: depth, focus: [`${depth - 1}`], deepestRow: { level: `${depth}`, position: '1/1', focused: true } },
+			leftArrowFocusedParent: { focus: [`${depth - 2}`], parentRow: { level: `${depth - 1}`, position: '1/1', focused: true } },
+			refreshed: { deepestDepth: depth, focus: [`${depth - 1}`] },
+			removed: { hasDeepest: false, focus: [] },
+		});
 	});
 
 	test('Tree Navigation: AsyncDataTree', async () => {
@@ -907,5 +1330,87 @@ suite('AsyncDataTree', function () {
 
 		assert.strictEqual(tree.navigate(model.get('aa.txt')).previous()?.id, 'aa');
 		assert.strictEqual(tree.navigate(model.get('aa.txt')).next()?.id, 'ba');
+	});
+
+	test('forgets the loaded descendants of removed elements, and of collapsed elements that it refreshes', async () => {
+		const container = document.createElement('div');
+		const model = new Model({
+			id: 'root',
+			children: [
+				{ id: 'a', children: [{ id: 'aa', children: [{ id: 'aaa' }] }] },
+				{ id: 'b', children: [{ id: 'ba', children: [{ id: 'baa' }] }] },
+			]
+		});
+		const elements = ['a', 'aa', 'aaa', 'b', 'ba', 'baa'].map(id => model.get(id));
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), { identityProvider: new IdentityProvider(), collapseByDefault: () => false }));
+		tree.layout(200);
+		const lookUp = (element: Element) => {
+			try {
+				return tree.getNode(element).element.id;
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		};
+		const state = () => ({ rows: Array.from(container.querySelectorAll('.monaco-list-row')).map(row => row.textContent), nodes: elements.map(lookUp) });
+
+		await tree.setInput(model.root);
+		const loaded = state();
+
+		tree.collapse(model.get('a'));
+		model.root.children = [model.get('a')];
+		await tree.updateChildren(model.root);
+		const refreshed = state();
+
+		assert.deepStrictEqual({ loaded, refreshed }, {
+			loaded: { rows: ['a', 'aa', 'aaa', 'b', 'ba', 'baa'], nodes: ['a', 'aa', 'aaa', 'b', 'ba', 'baa'] },
+			refreshed: {
+				rows: ['a'],
+				nodes: ['a', ...['aa', 'aaa', 'b', 'ba', 'baa'].map(id => `TreeError [test] Data tree node not found: ${id}`)],
+			},
+		});
+	});
+
+	test('refreshes an element only after the refresh of an ancestor or descendant that is in progress', async () => {
+		const container = document.createElement('div');
+		const requests: string[] = [];
+		const held = new Map<string, (() => void)[]>();
+		const dataSource: IAsyncDataSource<Element, Element> = {
+			hasChildren: element => !!element.children?.length,
+			getChildren: element => {
+				requests.push(element.id);
+				const resolvers = held.get(element.id);
+				return resolvers ? new Promise(resolve => resolvers.push(() => resolve(element.children ?? []))) : Promise.resolve(element.children ?? []);
+			}
+		};
+		const model = new Model({ id: 'root', children: [{ id: 'a', children: [{ id: 'aa', children: [{ id: 'aaa', children: [{ id: 'aaaa' }] }] }] }] });
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], dataSource, { identityProvider: new IdentityProvider(), collapseByDefault: () => false }));
+		tree.layout(200);
+		await tree.setInput(model.root);
+
+		// Refreshes `first`, whose children load only once `second` is refreshing too
+		const refreshOverlapping = async (first: string, second: string) => {
+			requests.length = 0;
+			held.set(first, []);
+			const refreshes = [tree.updateChildren(model.get(first)), tree.updateChildren(model.get(second))];
+			await timeout(0);
+			const whileFirstRefreshes = [...requests];
+
+			const resolvers = held.get(first)!;
+			held.delete(first);
+			resolvers.forEach(resolve => resolve());
+			await Promise.all(refreshes);
+			return { whileFirstRefreshes, all: [...requests] };
+		};
+
+		// Two levels apart, so that the refreshes overlap only through an element that isn't refreshing
+		const descendantAfterAncestor = await refreshOverlapping('a', 'aaa');
+		const ancestorAfterDescendant = await refreshOverlapping('aaa', 'a');
+		const rows = Array.from(container.querySelectorAll('.monaco-list-row')).map(row => row.textContent);
+
+		assert.deepStrictEqual({ descendantAfterAncestor, ancestorAfterDescendant, rows }, {
+			descendantAfterAncestor: { whileFirstRefreshes: ['a'], all: ['a', 'aa', 'aaa', 'aaa'] },
+			ancestorAfterDescendant: { whileFirstRefreshes: ['aaa'], all: ['aaa', 'a', 'aa', 'aaa'] },
+			rows: ['a', 'aa', 'aaa', 'aaaa'],
+		});
 	});
 });

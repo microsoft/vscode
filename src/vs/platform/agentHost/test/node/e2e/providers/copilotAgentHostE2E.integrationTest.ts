@@ -25,13 +25,14 @@
  */
 
 import assert from 'assert';
-import { writeFile } from 'fs/promises';
+import { mkdir, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from '../../../../../../base/common/path.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { CollectAgentHostDebugLogsExtensionMethod, type IAgentHostExtensionCommandMap } from '../../../../common/agentHostExtensionProtocol.js';
+import { AgentHostHandoffsEnabledConfigKey } from '../../../../common/agentHostSchema.js';
 import { readToolCallMeta } from '../../../../common/meta/agentToolCallMeta.js';
-import { ChatInputQuestionKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildDefaultChatUri, getErrorResponsePart, getInlineToolInput, type MessageAttachment } from '../../../../common/state/sessionState.js';
+import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, getErrorResponsePart, getInlineToolInput, type MessageAttachment } from '../../../../common/state/sessionState.js';
 import { ActionType, type ChatErrorAction, type ChatInputRequestedAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatUsageAction } from '../../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import {
@@ -41,9 +42,10 @@ import {
 import { assertRecordedAhpSnapshot, waitForChatTurnComplete } from '../harness/ahpSnapshot.js';
 import { summarizeAnthropicRequest, summarizeResponsesRequest } from '../harness/capiWireCodec.js';
 import { defineAgentHostE2ETests } from '../suites/agentHostE2ESuites.js';
-import { fetchSessionWithChat, getActionEnvelope, isActionNotification, TestProtocolClient } from '../../serverIntegrationTestHelpers.js';
+import { fetchSessionWithChat, getActionEnvelope, isActionNotification, TestProtocolClient, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import { COPILOT_CONFIG } from './copilotTestConfiguration.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
+import { agentModelConfigurationReportKey, readAgentModelConfigurationReport } from '../../../../common/agentModelConfiguration.js';
 
 const RECORD_ONLY = process.env['AGENT_HOST_REPLAY_RECORD'] === '1';
 const RECORD = RECORD_ONLY || process.env['AGENT_HOST_UPDATE_SNAPSHOTS'] === '1';
@@ -112,13 +114,29 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			kind: 'archive',
 			session: sessionUri,
 		});
+		await client.waitForNotification(notification => {
+			if (!isActionNotification(notification, ActionType.SessionConfigChanged)) {
+				return false;
+			}
+			const envelope = getActionEnvelope(notification);
+			return envelope.channel === sessionUri && envelope.action.type === ActionType.SessionConfigChanged
+				&& readAgentModelConfigurationReport(envelope.action.config, defaultChatChannel(sessionUri))?.current?.id === COPILOT_CONFIG.createSessionModelTarget;
+		});
+		const state = await fetchSessionWithChat(client, sessionUri);
+		const report = readAgentModelConfigurationReport(state.config?.values, defaultChatChannel(sessionUri));
 
 		assert.deepStrictEqual({
 			providerLogsIncluded: debugLogs.providerLogsIncluded,
 			hasEventsLog: debugLogs.entries.some(entry => entry.path === 'events.jsonl'),
+			modelReportReadOnly: state.config?.schema.properties[agentModelConfigurationReportKey]?.readOnly,
+			reportedModel: report?.current?.id,
+			reportedModelReadOnly: report?.models[COPILOT_CONFIG.createSessionModelTarget!]?.readOnly,
 		}, {
 			providerLogsIncluded: true,
 			hasEventsLog: true,
+			modelReportReadOnly: true,
+			reportedModel: COPILOT_CONFIG.createSessionModelTarget,
+			reportedModelReadOnly: [],
 		});
 	});
 
@@ -135,10 +153,10 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			.map(notification => (getActionEnvelope(notification).action as ChatInputRequestedAction).request);
 
 		assertToolCallCompleteText(client, {
-			channel: buildDefaultChatUri(session),
+			channel: defaultChatChannel(session),
 			turnId,
 			toolNames: ['ask_user'],
-			expected: [/\bfruit=Apple\b/, /\bcolor=Blue\b/],
+			expected: [/\bFruit:\s*Apple\b/, /\bColor:\s*Blue\b/],
 			success: true,
 		});
 		assert.deepStrictEqual({
@@ -153,6 +171,128 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			],
 			response: 'preferences collected',
 		});
+	});
+
+	test('custom agent handoff runs the authored prompt after approval', async function () {
+		this.timeout(180_000);
+		assert.ok(lease);
+		const workspace = createTestDirectory(join(tmpdir(), 'ahp-copilot-handoff-'));
+		tempDirs.push(workspace);
+		const agents = join(workspace, '.github', 'agents');
+		await mkdir(agents, { recursive: true });
+		const planner = join(agents, 'planner.agent.md');
+		const implementer = join(agents, 'implementer.agent.md');
+		const followup = 'Reply with the exact sentinel from your agent instructions.';
+		await writeFile(planner, [
+			'---',
+			'name: Planner',
+			'description: Makes a short plan',
+			'tools: [view]',
+			'handoffs:',
+			'  - label: Start Implementation',
+			'    agent: Implementer',
+			`    prompt: ${followup}`,
+			'    send: false',
+			'---',
+			'Make a one-step plan. Offer the configured handoff as your final action.',
+		].join('\n'));
+		await writeFile(implementer, '---\nname: Implementer\ndescription: Returns an implementation sentinel\n---\nReply exactly "HANDOFF_IMPLEMENTER_OK". Do not call tools.');
+
+		async function setHandoffsEnabled(enabled: boolean, clientSeq: number): Promise<void> {
+			const applied = client.waitForNotification(n =>
+				isActionNotification(n, ActionType.RootConfigChanged)
+				&& getActionEnvelope(n).channel === ROOT_STATE_URI
+				&& getActionEnvelope(n).origin?.clientSeq === clientSeq,
+				30_000,
+			);
+			client.dispatch({
+				channel: ROOT_STATE_URI,
+				clientSeq,
+				action: { type: ActionType.RootConfigChanged, config: { [AgentHostHandoffsEnabledConfigKey]: enabled } },
+			});
+			await applied;
+		}
+
+		try {
+			const session = await createRealSession(client, COPILOT_CONFIG, 'copilot-handoff', createdSessions, URI.file(workspace), async () => {
+				await client.call('subscribe', { channel: ROOT_STATE_URI });
+				await setHandoffsEnabled(true, 1);
+			});
+			const chat = defaultChatChannel(session);
+			const firstTurnId = 'turn-plan';
+			client.dispatch({
+				channel: chat,
+				clientSeq: 2,
+				action: {
+					type: ActionType.ChatTurnStarted,
+					turnId: firstTurnId,
+					startedAt: new Date().toISOString(),
+					message: { text: 'Plan how to greet a visitor.', origin: { kind: MessageKind.User }, agent: { uri: URI.file(planner).toString() } },
+				},
+			});
+			const input = await client.waitForNotification(n =>
+				isActionNotification(n, ActionType.ChatInputRequested) && getActionEnvelope(n).channel === chat, 90_000);
+			const { request } = getActionEnvelope(input).action as ChatInputRequestedAction;
+			const question = request.questions?.[0];
+			assert.ok(question?.kind === ChatInputQuestionKind.SingleSelect);
+			const paused = await fetchSessionWithChat(client, session);
+			assert.deepStrictEqual({
+				options: question.options.map(option => ({ label: option.label, includesPrompt: option.description?.includes(followup) })),
+				messageIncludesPrompt: question.message.includes(followup),
+				activeTurn: paused.activeTurn?.id,
+				queued: paused.queuedMessages ?? [],
+				generatedInstructionsReachedModel: lease.observedModelRequestBodies.some(body => body.includes('## Handoffs') && body.includes(followup)),
+			}, {
+				options: [{ label: 'Start Implementation', includesPrompt: true }],
+				messageIncludesPrompt: false,
+				activeTurn: firstTurnId,
+				queued: [],
+				generatedInstructionsReachedModel: true,
+			});
+
+			client.dispatch({
+				channel: chat,
+				clientSeq: 3,
+				action: {
+					type: ActionType.ChatInputCompleted,
+					requestId: request.id,
+					response: ChatInputResponseKind.Accept,
+					answers: {
+						[question.id]: {
+							state: ChatInputAnswerState.Submitted,
+							value: { kind: ChatInputAnswerValueKind.Selected, value: question.options[0].id },
+						},
+					},
+				},
+			});
+			const next = getActionEnvelope(await client.waitForNotification(n => {
+				if (!isActionNotification(n, ActionType.ChatTurnStarted)) {
+					return false;
+				}
+				const { channel, action } = getActionEnvelope(n);
+				return channel === chat && action.type === ActionType.ChatTurnStarted && action.turnId !== firstTurnId;
+			}, 90_000)).action;
+			assert.ok(next.type === ActionType.ChatTurnStarted);
+			await waitForChatTurnComplete(client, chat, next.turnId);
+			const finished = await fetchSessionWithChat(client, session);
+			assert.deepStrictEqual({
+				turns: finished.turns.map(turn => ({ id: turn.id, state: turn.state })),
+				followup: next.message.text,
+				origin: next.message.origin.kind,
+				agent: next.message.agent?.uri,
+				targetInstructionsReachedModel: lease.observedModelRequestBodies.at(-1)?.includes('HANDOFF_IMPLEMENTER_OK'),
+				response: finished.turns[1]?.responseParts.flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []).join('').trim(),
+			}, {
+				turns: [{ id: firstTurnId, state: TurnState.Complete }, { id: next.turnId, state: TurnState.Complete }],
+				followup,
+				origin: MessageKind.Tool,
+				agent: URI.file(implementer).toString(),
+				targetInstructionsReachedModel: true,
+				response: 'HANDOFF_IMPLEMENTER_OK',
+			});
+		} finally {
+			await setHandoffsEnabled(false, 4);
+		}
 	});
 
 	test('client tool reaches ready after start and completes', async function () {
@@ -192,7 +332,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 		const clientId = 'copilot-error-restart';
 		const prompt = 'Reply exactly "unreachable".';
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, clientId, createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 
 		await driveTurnToCompletion(client, sessionUri, 'turn-error-seed', 'Reply exactly "READY".', 1);
 		if (!lease) {
@@ -253,7 +393,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 		lease = new AgentHostE2EServerLease(COPILOT_CONFIG);
 		({ client } = await lease.acquire(this.test!.title));
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, 'copilot-failed-turn-resume', createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		const turnId = 'turn-failed-resume';
 		client.dispatch({
 			channel: sessionUri,
@@ -388,7 +528,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 		lease = new AgentHostE2EServerLease(COPILOT_CONFIG);
 		({ client } = await lease.acquire(this.test!.title));
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, 'copilot-repeated-failed-turn-resume', createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		const turnId = 'turn-repeated-failed-resume';
 
 		dispatchTurn(client, sessionUri, turnId, prompt, 1);
@@ -463,7 +603,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			throw new Error('Agent Host E2E server lease was not initialized.');
 		}
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, clientId, createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		const turnId = 'turn-host-shutdown-resume';
 
 		dispatchTurn(client, sessionUri, turnId, prompt, 1);
@@ -564,46 +704,55 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			},
 		});
 		const turnId = 'turn-client-tool-disconnect';
-		const chatUri = buildDefaultChatUri(sessionUri);
-		dispatchTurn(client, sessionUri, turnId, 'Call the get_magic_word tool and then report whether it succeeded.', 2);
+		const chatUri = defaultChatChannel(sessionUri);
+		assert.ok(lease);
+		const observer = await lease.connectClient();
+		try {
+			await observer.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'copilot-client-tool-disconnect-observer' });
+			await observer.call('subscribe', { channel: chatUri });
+			dispatchTurn(client, sessionUri, turnId, 'Call the get_magic_word tool and then report whether it succeeded.', 2);
 
-		const toolStart = await client.waitForNotification(n => {
-			if (!isActionNotification(n, 'chat/toolCallStart')) {
-				return false;
-			}
-			const envelope = getActionEnvelope(n);
-			const action = envelope.action as ChatToolCallStartAction;
-			return envelope.channel === chatUri && action.turnId === turnId && action.toolName === 'get_magic_word';
-		}, 90_000);
-		const toolCallId = (getActionEnvelope(toolStart).action as ChatToolCallStartAction).toolCallId;
+			const toolStart = await client.waitForNotification(n => {
+				if (!isActionNotification(n, 'chat/toolCallStart')) {
+					return false;
+				}
+				const envelope = getActionEnvelope(n);
+				const action = envelope.action as ChatToolCallStartAction;
+				return envelope.channel === chatUri && action.turnId === turnId && action.toolName === 'get_magic_word';
+			}, 90_000);
+			const toolCallId = (getActionEnvelope(toolStart).action as ChatToolCallStartAction).toolCallId;
 
-		client.notify('unsubscribe', { channel: sessionUri });
+			client.notify('unsubscribe', { channel: chatUri });
+			client.notify('unsubscribe', { channel: sessionUri });
 
-		const failedCompletion = await client.waitForNotification(n => {
-			if (!isActionNotification(n, 'chat/toolCallComplete')) {
-				return false;
-			}
-			const envelope = getActionEnvelope(n);
-			const action = envelope.action as ChatToolCallCompleteAction;
-			return envelope.channel === chatUri && action.turnId === turnId && action.toolCallId === toolCallId && !action.result.success;
-		}, 30_000);
-		const failedCompletionSeq = getActionEnvelope(failedCompletion).serverSeq;
+			const failedCompletion = await observer.waitForNotification(n => {
+				if (!isActionNotification(n, 'chat/toolCallComplete')) {
+					return false;
+				}
+				const envelope = getActionEnvelope(n);
+				const action = envelope.action as ChatToolCallCompleteAction;
+				return envelope.channel === chatUri && action.turnId === turnId && action.toolCallId === toolCallId && !action.result.success;
+			}, 30_000);
+			const failedCompletionSeq = getActionEnvelope(failedCompletion).serverSeq;
 
-		await client.waitForNotification(n =>
-			isActionNotification(n, 'chat/turnComplete')
-			&& getActionEnvelope(n).channel === chatUri
-			&& (getActionEnvelope(n).action as { turnId: string }).turnId === turnId,
-			90_000);
+			await observer.waitForNotification(n =>
+				isActionNotification(n, 'chat/turnComplete')
+				&& getActionEnvelope(n).channel === chatUri
+				&& (getActionEnvelope(n).action as { turnId: string }).turnId === turnId,
+				90_000);
 
-		const staleReady = client.receivedNotifications(n => {
-			if (!isActionNotification(n, 'chat/toolCallReady')) {
-				return false;
-			}
-			const envelope = getActionEnvelope(n);
-			const action = envelope.action as ChatToolCallReadyAction;
-			return envelope.channel === chatUri && envelope.serverSeq > failedCompletionSeq && action.turnId === turnId && action.toolCallId === toolCallId;
-		});
-		assert.deepStrictEqual(staleReady, []);
+			const staleReady = observer.receivedNotifications(n => {
+				if (!isActionNotification(n, 'chat/toolCallReady')) {
+					return false;
+				}
+				const envelope = getActionEnvelope(n);
+				const action = envelope.action as ChatToolCallReadyAction;
+				return envelope.channel === chatUri && envelope.serverSeq > failedCompletionSeq && action.turnId === turnId && action.toolCallId === toolCallId;
+			});
+			assert.deepStrictEqual(staleReady, []);
+		} finally {
+			observer.close();
+		}
 	});
 
 	test('client tool result confirmation is required before the provider continues', async function () {
@@ -628,7 +777,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 				},
 			},
 		});
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		const turnId = 'turn-client-tool-result-confirmation';
 		dispatchTurn(client, sessionUri, turnId, 'Call get_magic_word exactly once, then reply with only its result.', 2);
 		const started = await client.waitForNotification(n =>
@@ -724,7 +873,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 		tempDirs.push(workingDirectory);
 		const clientId = 'copilot-steering-abort';
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, clientId, createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 
 		client.dispatch({
 			channel: sessionUri,
@@ -819,11 +968,11 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 			}
 			const envelope = getActionEnvelope(n);
 			const action = envelope.action as ChatUsageAction;
-			return envelope.channel === buildDefaultChatUri(sessionUri) && action.turnId === 'turn-usage';
+			return envelope.channel === defaultChatChannel(sessionUri) && action.turnId === 'turn-usage';
 		}, 90_000);
 		const usageEnvelope = getActionEnvelope(usageNotif);
 		const usageAction = usageEnvelope.action as ChatUsageAction;
-		assert.strictEqual(usageEnvelope.channel, buildDefaultChatUri(sessionUri));
+		assert.strictEqual(usageEnvelope.channel, defaultChatChannel(sessionUri));
 		assert.strictEqual(usageAction.turnId, 'turn-usage');
 		assert.strictEqual(typeof usageAction.usage.model, 'string');
 		assert.ok(usageAction.usage.model);
@@ -838,7 +987,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 
 		await client.waitForNotification(n =>
 			isActionNotification(n, 'chat/turnComplete')
-			&& getActionEnvelope(n).channel === buildDefaultChatUri(sessionUri)
+			&& getActionEnvelope(n).channel === defaultChatChannel(sessionUri)
 			&& (getActionEnvelope(n).action as { turnId: string }).turnId === 'turn-usage',
 			90_000);
 		const state = await fetchSessionWithChat(client, sessionUri);
@@ -870,7 +1019,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 
 		assert.match(result.responseText, /\badd\b/i, `expected the model to identify the attached file function; got: ${JSON.stringify(result.responseText)}`);
 		assertToolCallCompleteText(client, {
-			channel: buildDefaultChatUri(sessionUri),
+			channel: defaultChatChannel(sessionUri),
 			turnId: 'turn-attachment',
 			toolNames: ['view'],
 			workspace: workingDirectory,
@@ -908,7 +1057,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 		const workingDirectory = createTestDirectory(join(tmpdir(), 'copilot-read-shell-'));
 		tempDirs.push(workingDirectory);
 		const sessionUri = await createRealSession(client, COPILOT_CONFIG, 'real-sdk-read-shell', createdSessions, URI.file(workingDirectory));
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		const turnId = 'turn-read-shell';
 		const command = `node -e "setTimeout(() => console.log('READ_SHELL_E2E_VALUE'), 3000)"`;
 		const prompt = [
@@ -987,7 +1136,7 @@ suite('Agent Host E2E — Copilot (Copilot-specific)', function () {
 
 		client.clearReceived();
 		const turnId = 'turn-cd-strip';
-		const chatUri = buildDefaultChatUri(sessionUri);
+		const chatUri = defaultChatChannel(sessionUri);
 		dispatchTurn(client, sessionUri, turnId,
 			`Run this exact shell command, do not modify it: cd ${expectedWorkingDirPath} && echo strip-me-please`,
 			1);

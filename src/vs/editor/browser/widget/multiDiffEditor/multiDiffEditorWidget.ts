@@ -21,7 +21,7 @@ import './colors.js';
 import { DiffEditorItemTemplate } from './diffEditorItemTemplate.js';
 import { IDocumentDiffItem, IMultiDiffEditorModel } from './model.js';
 import { getMultiDiffEditorVariantConfiguration, IMultiDiffEditorWidgetOptions, MultiDiffEditorVariant } from './multiDiffEditorOptions.js';
-import { MultiDiffEditorViewModel } from './multiDiffEditorViewModel.js';
+import { DocumentDiffItemViewModel, MultiDiffEditorViewModel } from './multiDiffEditorViewModel.js';
 import { IMultiDiffEditorLayoutDebugState, IMultiDiffEditorViewState, MultiDiffEditorWidgetImpl } from './multiDiffEditorWidgetImpl.js';
 import { IWorkbenchUIElementFactory } from './workbenchUIElementFactory.js';
 
@@ -30,6 +30,8 @@ export class MultiDiffEditorWidget extends Disposable {
 	private readonly _viewModel = observableValue<MultiDiffEditorViewModel | undefined>(this, undefined);
 	private readonly _diffLayoutOptions = observableValue<IDiffEditorOptions | undefined>(this, undefined);
 	private readonly _paddingBottomPx = observableValue<number>(this, 0);
+	/** Shared between implementations, so a variant change keeps the split the user chose. */
+	private readonly _splitViewRatio = observableValue<number | undefined>(this, undefined);
 	private _variant: MultiDiffEditorVariant;
 	private readonly _widgetImplValue: ISettableObservable<MultiDiffEditorWidgetImpl>;
 	private readonly _widgetImpl: IObservable<MultiDiffEditorWidgetImpl>;
@@ -72,6 +74,7 @@ export class MultiDiffEditorWidget extends Disposable {
 			this._diffLayoutOptions,
 			this._options.diffEditorOptions,
 			this._paddingBottomPx,
+			this._splitViewRatio,
 		);
 	}
 
@@ -215,6 +218,15 @@ export class MultiDiffEditorWidget extends Disposable {
 
 	private readonly _activeControl = derived(this, (reader) => this._widgetImpl.read(reader).activeControl.read(reader));
 
+	/** The view model currently displayed by the widget. */
+	public readonly viewModel: IObservable<MultiDiffEditorViewModel | undefined> = this._viewModel;
+
+	/**
+	 * Diff items whose content intersects the viewport, in document order. The
+	 * first item is the one at the top of the viewport.
+	 */
+	public readonly visibleDiffItems: IObservable<readonly DocumentDiffItemViewModel[]> = derived(this, reader => this._widgetImpl.read(reader).visibleDiffItems.read(reader));
+
 	public getActiveControl(): DiffEditorWidget | undefined {
 		return this._activeControl.get();
 	}
@@ -271,6 +283,12 @@ export class MultiDiffEditorWidget extends Disposable {
 }
 
 export interface RevealOptions {
+	/** A range to reveal once the diff of the file is computed. Revealing a range expands the file. */
 	range?: Range;
+	/**
+	 * The document that the range refers to. Defaults to the original document, unless the file was added. An inline diff
+	 * reveals a range of the original document where the modified document has it, or where it shows the deleted text.
+	 */
+	side?: 'original' | 'modified';
 	highlight: boolean;
 }

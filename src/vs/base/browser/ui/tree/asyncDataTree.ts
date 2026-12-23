@@ -11,7 +11,7 @@ import { ComposedTreeDelegate, TreeFindMode, IAbstractTreeOptions, IAbstractTree
 import { ICompressedTreeElement, ICompressedTreeNode } from './compressedObjectTreeModel.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
 import { CompressibleObjectTree, ICompressibleKeyboardNavigationLabelProvider, ICompressibleObjectTreeOptions, ICompressibleTreeRenderer, IObjectTreeOptions, IObjectTreeSetChildrenOptions, ObjectTree } from './objectTree.js';
-import { IAsyncDataSource, ICollapseStateChangeEvent, IObjectTreeElement, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeElementRenderDetails, ITreeEvent, ITreeFilter, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, ITreeSorter, ObjectTreeElementCollapseState, TreeError, TreeFilterResult, TreeVisibility, WeakMapper } from './tree.js';
+import { forEachNodeInSubtree, IAsyncDataSource, ICollapseStateChangeEvent, IObjectTreeElement, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeElementRenderDetails, ITreeEvent, ITreeFilter, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, ITreeSorter, ObjectTreeElementCollapseState, TreeError, TreeFilterResult, TreeVisibility, WeakMapper } from './tree.js';
 import { CancelablePromise, createCancelablePromise, Promises, ThrottledDelayer, timeout } from '../../../common/async.js';
 import { Codicon } from '../../../common/codicons.js';
 import { ThemeIcon } from '../../../common/themables.js';
@@ -59,13 +59,13 @@ function createAsyncDataTreeNode<TInput, T>(props: IAsyncDataTreeNodeRequiredPro
 }
 
 function isAncestor<TInput, T>(ancestor: IAsyncDataTreeNode<TInput, T>, descendant: IAsyncDataTreeNode<TInput, T>): boolean {
-	if (!descendant.parent) {
-		return false;
-	} else if (descendant.parent === ancestor) {
-		return true;
-	} else {
-		return isAncestor(ancestor, descendant.parent);
+	for (let node = descendant.parent; node; node = node.parent) {
+		if (node === ancestor) {
+			return true;
+		}
 	}
+
+	return false;
 }
 
 function intersects<TInput, T>(node: IAsyncDataTreeNode<TInput, T>, other: IAsyncDataTreeNode<TInput, T>): boolean {
@@ -448,7 +448,7 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 				return options.accessibilityProvider!.getRole!(el.element as T);
 			} : () => 'treeitem',
 			isChecked: options.accessibilityProvider.isChecked ? (e) => {
-				return !!(options.accessibilityProvider?.isChecked!(e.element as T));
+				return options.accessibilityProvider!.isChecked!(e.element as T);
 			} : undefined,
 			getAriaLabel(e) {
 				return options.accessibilityProvider!.getAriaLabel(e.element as T);
@@ -521,11 +521,6 @@ interface IAsyncDataTreeViewStateContext<TInput, T> {
 	readonly viewState: IAsyncDataTreeViewState;
 	readonly selection: IAsyncDataTreeNode<TInput, T>[];
 	readonly focus: IAsyncDataTreeNode<TInput, T>[];
-}
-
-function dfs<TInput, T>(node: IAsyncDataTreeNode<TInput, T>, fn: (node: IAsyncDataTreeNode<TInput, T>) => void): void {
-	fn(node);
-	node.children.forEach(child => dfs(child, fn));
 }
 
 export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable {
@@ -695,6 +690,10 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		return this.tree.getHTMLElement();
 	}
 
+	getUserSelectionText(): string {
+		return this.tree.getUserSelectionText();
+	}
+
 	get contentHeight(): number {
 		return this.tree.contentHeight;
 	}
@@ -765,6 +764,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 	layout(height?: number, width?: number): void {
 		this.tree.layout(height, width);
+		this.findController?.layout();
 	}
 
 	style(styles: IListStyles): void {
@@ -1000,6 +1000,13 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		this.tree.setSelection(nodes, browserEvent);
 	}
 
+	/**
+	 * Returns whether a rendered element can be selected, see {@link AbstractTree.isSelectable}.
+	 */
+	isSelectable(element: T): boolean {
+		return this.tree.isSelectable(this.getDataNode(element));
+	}
+
 	getSelection(): T[] {
 		const nodes = this.tree.getSelection();
 		return nodes.map(n => n!.element as T);
@@ -1207,9 +1214,27 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			if (deep) {
 				this.collapse(node.element.element as T);
 			} else {
-				this.refreshAndRenderNode(node.element, false)
+				this.refreshStaleNode(node.element)
 					.catch(onUnexpectedError);
 			}
+		}
+	}
+
+	/**
+	 * Loads the children of a stale node that was just expanded. A refresh of an intersecting subtree that is already
+	 * in flight loads them itself if it samples the node after the expansion, so only refresh the node if it is
+	 * still stale and expanded once that refresh is done.
+	 */
+	private async refreshStaleNode(node: IAsyncDataTreeNode<TInput, T>): Promise<void> {
+		for (const [refreshNode, refreshPromise] of this.subTreeRefreshPromises) {
+			if (intersects(refreshNode, node)) {
+				await refreshPromise;
+				break;
+			}
+		}
+
+		if (node.stale && this.tree.hasElement(node) && !this.tree.isCollapsed(node)) {
+			await this.refreshAndRenderNode(node, false);
 		}
 	}
 
@@ -1220,6 +1245,8 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		if (node.children.length === 0 && childrenElements.length === 0) {
 			return [];
 		}
+
+		const childrenIds = this.identityProvider && this.getUniqueChildrenIds(childrenElements);
 
 		const nodesToForget = new Map<T, IAsyncDataTreeNode<TInput, T>>();
 		const childrenTreeNodesById = new Map<string, { node: IAsyncDataTreeNode<TInput, T>; collapsed: boolean }>();
@@ -1234,10 +1261,10 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 		const childrenToRefresh: IAsyncDataTreeNode<TInput, T>[] = [];
 
-		const children = childrenElements.map<IAsyncDataTreeNode<TInput, T>>(element => {
+		const children = childrenElements.map<IAsyncDataTreeNode<TInput, T>>((element, index) => {
 			const hasChildren = !!this.dataSource.hasChildren(element);
 
-			if (!this.identityProvider) {
+			if (!childrenIds) {
 				const asyncDataTreeNode = createAsyncDataTreeNode({ element, parent: node, hasChildren, defaultCollapseState: this.getDefaultCollapseState(element) });
 
 				if (hasChildren && asyncDataTreeNode.defaultCollapseState === ObjectTreeElementCollapseState.PreserveOrExpanded) {
@@ -1247,7 +1274,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 				return asyncDataTreeNode;
 			}
 
-			const id = this.identityProvider.getId(element).toString();
+			const id = childrenIds[index];
 			const result = childrenTreeNodesById.get(id);
 
 			if (result) {
@@ -1262,7 +1289,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 
 				if (recursive) {
 					if (result.collapsed) {
-						asyncDataTreeNode.children.forEach(node => dfs(node, node => this.nodes.delete(node.element as T)));
+						asyncDataTreeNode.children.forEach(node => forEachNodeInSubtree(node, node => this.nodes.delete(node.element as T)));
 						asyncDataTreeNode.children.splice(0, asyncDataTreeNode.children.length);
 						asyncDataTreeNode.stale = true;
 					} else {
@@ -1295,7 +1322,7 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		});
 
 		for (const node of nodesToForget.values()) {
-			dfs(node, node => this.nodes.delete(node.element as T));
+			forEachNodeInSubtree(node, node => this.nodes.delete(node.element as T));
 		}
 
 		for (const child of children) {
@@ -1311,6 +1338,42 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 		}
 
 		return childrenToRefresh;
+	}
+
+	/**
+	 * Returns the ids of the children, index-aligned with them. Siblings with the same id would share a node, which
+	 * can only appear in the tree once, so all but the last of them are removed from `childrenElements` in place.
+	 */
+	private getUniqueChildrenIds(childrenElements: T[]): string[] {
+		const ids = childrenElements.map(element => this.identityProvider!.getId(element).toString());
+
+		if (ids.length < 2) {
+			return ids;
+		}
+
+		const lastIndexById = new Map<string, number>();
+
+		for (let i = 0; i < ids.length; i++) {
+			lastIndexById.set(ids[i], i);
+		}
+
+		if (lastIndexById.size === ids.length) {
+			return ids;
+		}
+
+		let length = 0;
+
+		for (let i = 0; i < ids.length; i++) {
+			if (lastIndexById.get(ids[i]) === i) {
+				childrenElements[length] = childrenElements[i];
+				ids[length] = ids[i];
+				length++;
+			}
+		}
+
+		childrenElements.length = length;
+		ids.length = length;
+		return ids;
 	}
 
 	protected shouldAutoExpandSingleChild(node: IAsyncDataTreeNode<TInput, T>): boolean {
@@ -1345,7 +1408,8 @@ export class AsyncDataTree<TInput, T, TFilterData = void> implements IDisposable
 			return {
 				element: node,
 				collapsible: node.hasChildren,
-				collapsed: true
+				// A stale node the user expanded since it was sampled stays expanded: its children are being loaded
+				collapsed: !this.tree.hasElement(node) || this.tree.isCollapsed(node)
 			};
 		}
 

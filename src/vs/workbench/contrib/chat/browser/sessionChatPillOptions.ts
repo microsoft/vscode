@@ -89,7 +89,7 @@ export const sessionBrowsersPillOptions: IChatDropdownPillOptions = {
 /** Shared presentation of the customizations pill. */
 export const sessionCustomizationsPillOptions: IChatDropdownPillOptions = {
 	widgetId: 'sessionCustomizations',
-	icon: Codicon.bookmark,
+	icon: Codicon.extensions,
 	title: localize('sessionCustomizations.title', "Customizations"),
 	summaryLabel: count => count === 1
 		? localize('sessionCustomizations.countSingle', "1 Customization")
@@ -111,6 +111,7 @@ export const sessionCanvasesPillOptions: IChatDropdownPillOptions = {
 	summaryAriaLabel: count => count === 1
 		? localize('sessionCanvases.showSingle', "Show 1 canvas")
 		: localize('sessionCanvases.show', "Show {0} canvases", count),
+	promotedActionIcon: Codicon.closeCompact,
 };
 
 /** Shared presentation of the subagents pill. */
@@ -124,6 +125,7 @@ export const sessionSubagentsPillOptions: IChatDropdownPillOptions = {
 	summaryAriaLabel: count => count === 1
 		? localize('sessionSubagents.showSingle', "Show 1 subagent")
 		: localize('sessionSubagents.show', "Show {0} subagents", count),
+	singleEntry: ChatPillSingleEntry.Summary,
 };
 
 /** Background shells always open a list, including when only one is active. */
