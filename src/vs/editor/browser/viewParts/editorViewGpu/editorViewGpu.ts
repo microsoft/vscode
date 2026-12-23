@@ -40,7 +40,7 @@ import type { IViewLineHitTestProvider } from '../../controller/mouseHandler.js'
 import { EditorMouseEvent, type CoordinatesRelativeToEditor } from '../../editorDom.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editorViewGuides.js';
-import { EditorViewLineState } from './editorViewLineState.js';
+import { EditorViewLineState, spliceUnknown } from './editorViewLineState.js';
 import { EditorViewMinimapPainter } from './editorViewMinimap.js';
 import { EditorViewOverviewRulerPainter } from './editorViewOverviewRuler.js';
 import type { IEditorViewSurfaceHost } from './editorViewSurfaces.js';
@@ -152,21 +152,6 @@ export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 	scrollDecoration: false,
 	blockDecorations: false,
 };
-
-/**
- * Replace `deleteCount` entries of `array` at `start` with `insertCount`
- * `undefined` entries, without spreading a large insert into `splice`.
- */
-function spliceUnsent<T>(array: (T | undefined)[], start: number, deleteCount: number, insertCount: number): void {
-	const tail = array.splice(start + deleteCount);
-	array.length = Math.min(array.length, start);
-	for (let i = 0; i < insertCount; i++) {
-		array.push(undefined);
-	}
-	for (const value of tail) {
-		array.push(value);
-	}
-}
 
 /**
  * The editors of a window share one WebGPU device and glyph atlas through its
@@ -1483,10 +1468,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._sync.scheduleFullReload();
 			return;
 		}
-		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
-		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
-		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
-		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabels, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabelAligns, start, deleteCount, insertCount);
+		spliceUnknown(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 		this._guidesRange = undefined;
 	}
