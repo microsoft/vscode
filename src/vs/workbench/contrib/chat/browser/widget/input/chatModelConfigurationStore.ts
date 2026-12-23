@@ -17,7 +17,7 @@ import { COPILOT_VENDOR_ID, createModelConfigurationActions, ILanguageModelConfi
 import { SessionType } from '../../../common/chatSessionsService.js';
 import { applyModelConfigurationDefaults, assertModelConfigurationWritable, computeStoredConfiguration, extractSchemaDefaults, filterConfigurationToSchema, modelConfigurationPreferences, resolveModelConfiguration } from './chatModelConfigurationLogic.js';
 import { isModelConfigurationDefault, modelConfigurationSourceKey, type IAgentModelConfigurationReport } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
-import { IModelConfigurationAccess } from './modelPicker/modelPickerModelConfig.js';
+import { IModelConfigurationAccess } from '../../languageModels/modelPickerModelConfig.js';
 
 /**
  * Per-editor store for model configuration (e.g. context size, thinking effort).

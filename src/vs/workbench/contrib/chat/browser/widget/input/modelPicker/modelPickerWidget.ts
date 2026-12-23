@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import './media/modelPicker.css';
+import '../../../languageModels/media/modelPicker.css';
 
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
@@ -50,17 +50,17 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { getOrganizationSupportActionTooltip, openOrganizationSupport } from '../../../../../../services/policies/common/organizationSupport.js';
 import { getCompactCodicon } from '../../../chatIcons.js';
 import { renderChatInputPickerSplit, renderModelChipChevron } from '../chatInputPickerActionItem.js';
-import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from './modelPickerItems.js';
-import { requiresNewerVSCode } from './modelPickerItemPrimitives.js';
+import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from '../../../languageModels/modelPickerItems.js';
+import { requiresNewerVSCode } from '../../../languageModels/modelPickerItemPrimitives.js';
 import { renderModelConfigurationButton } from './modelPickerConfiguration.js';
-import { getCompactModelPickerIcon } from './modelProviderIcons.js';
-import { ILanguageModelPickerChatInput, LanguageModelPicker } from './languageModelPicker.js';
+import { getCompactModelPickerIcon } from '../../../languageModels/modelProviderIcons.js';
+import { ILanguageModelPickerChatInput, LanguageModelPicker } from '../../../languageModels/languageModelPicker.js';
 import { IModelPickerOpenTrigger, ModelPickerTelemetrySession } from './modelPickerTelemetry.js';
-import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from './modelPickerModelConfig.js';
-import { IModelPickerProviderPlaceholder } from './modelPickerTabs.js';
-import { getOrganizationDefaultDescription, getOrganizationDefaultModel } from './modelPickerBadges.js';
+import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from '../../../languageModels/modelPickerModelConfig.js';
+import { IModelPickerProviderPlaceholder } from '../../../languageModels/modelPickerTabs.js';
+import { getOrganizationDefaultDescription, getOrganizationDefaultModel } from '../../../languageModels/modelPickerBadges.js';
 import { formatLocalModelOnDeviceName, ILocalModelPickerActionEvent, isLocalModelDirectRow, ModelPickerLocalModels } from './modelPickerLocalModelItems.js';
-import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint as computeShouldShowCacheBreakHint } from './modelPickerPresentation.js';
+import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint as computeShouldShowCacheBreakHint } from '../../../languageModels/modelPickerPresentation.js';
 
 /** Trusted caller options for opening a searchable picker without toggling it closed. */
 export interface IModelPickerOpenOptions {

@@ -4,22 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/languageModelSelectBox.css';
-import * as dom from '../../../../../../../base/browser/dom.js';
-import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
-import { getDefaultHoverDelegate } from '../../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
-import { renderIcon } from '../../../../../../../base/browser/ui/iconLabel/iconLabels.js';
-import { Codicon } from '../../../../../../../base/common/codicons.js';
-import { Emitter, Event } from '../../../../../../../base/common/event.js';
-import { KeyCode, KeyMod } from '../../../../../../../base/common/keyCodes.js';
-import { Disposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
-import { autorun, IObservable } from '../../../../../../../base/common/observable.js';
-import { localize } from '../../../../../../../nls.js';
-import { AnchorPosition } from '../../../../../../../base/common/layout.js';
-import { IContextViewService } from '../../../../../../../platform/contextview/browser/contextView.js';
-import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
-import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
-import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../common/languageModelSourcePresentation.js';
-import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../common/languageModels.js';
+import * as dom from '../../../../../base/browser/dom.js';
+import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun, IObservable } from '../../../../../base/common/observable.js';
+import { localize } from '../../../../../nls.js';
+import { AnchorPosition } from '../../../../../base/common/layout.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../common/languageModelSourcePresentation.js';
+import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../common/languageModels.js';
 import { LanguageModelPicker, LanguageModelPickerSelectionSource } from './languageModelPicker.js';
 import { getModelConfigDescription, getModelConfigSummary } from './modelPickerModelConfig.js';
 

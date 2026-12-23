@@ -20,7 +20,7 @@ import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { ChatPhoneInputPresenterRequest, IChatPhoneInputPresenter, IChatPhoneInputSessionContext, IChatPhonePresenterImpl } from '../../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { IModePickerDelegate } from '../../../../../chat/browser/widget/input/modePickerActionItem.js';
 import { IModelPickerDelegate } from '../../../../../chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
-import { getModelProviderIcon } from '../../../../../chat/browser/widget/input/modelPicker/modelProviderIcons.js';
+import { getModelProviderIcon } from '../../../../../chat/browser/languageModels/modelProviderIcons.js';
 import { IChatMode } from '../../../../../chat/common/chatModes.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../chat/common/languageModels.js';
 import { IWorkbenchLayoutService } from '../../../../../../services/layout/browser/layoutService.js';

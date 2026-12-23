@@ -36,8 +36,8 @@ import { defaultButtonStyles, defaultCheckboxStyles, getInputBoxStyle } from '..
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { IconPicker } from '../../../../services/userDataProfile/browser/iconPicker.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
-import { LanguageModelSelectBox } from '../widget/input/modelPicker/languageModelSelectBox.js';
-import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
+import { LanguageModelSelectBox } from '../languageModels/languageModelSelectBox.js';
+import { getModelRouterIcon } from '../languageModels/modelProviderIcons.js';
 import { createUnlistedModel, getModelRouterEfforts, modelRouterAutoEffort, modelRouterOnlyRouteEffort, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from './modelRouterRouteConfiguration.js';
 import { IModelRouterFusion, IModelRouterFusionLevel, IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 

@@ -17,7 +17,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatSystemNotificationPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
-import { getModelProviderLogo } from '../input/modelPicker/modelProviderIcons.js';
+import { getModelProviderLogo } from '../../languageModels/modelProviderIcons.js';
 import './media/chatSystemNotificationContentPart.css';
 import { IChatContentPart } from './chatContentParts.js';
 import { insertModelProviderLogoBeforeName, observeModelLogosEnabled } from './chatModelProviderLogo.js';

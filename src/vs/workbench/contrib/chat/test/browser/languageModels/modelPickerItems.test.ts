@@ -4,16 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { ActionListItemKind, IActionListItem } from '../../../../../../../../platform/actionWidget/browser/actionList.js';
-import { IActionWidgetDropdownAction } from '../../../../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
-import { getControlModelsForEntitlement, getModelPickerAccessibilityProvider, getModelPickerControlModels } from '../../../../../browser/widget/input/modelPicker/modelPickerItems.js';
-import { createModelAction, createModelItem } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
-import { buildModelPickerDestinations } from '../../../../../browser/widget/input/modelPicker/modelPickerTabs.js';
-import { filterModelsForSession } from '../../../../../browser/widget/input/chatInputModelUtils.js';
-import { ChatAgentLocation, ChatModeKind } from '../../../../../common/constants.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelsControlManifest } from '../../../../../common/languageModels.js';
-import { ChatEntitlement } from '../../../../../../../services/chat/common/chatEntitlementService.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ActionListItemKind, IActionListItem } from '../../../../../../platform/actionWidget/browser/actionList.js';
+import { IActionWidgetDropdownAction } from '../../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
+import { getControlModelsForEntitlement, getModelPickerAccessibilityProvider, getModelPickerControlModels } from '../../../browser/languageModels/modelPickerItems.js';
+import { createModelAction, createModelItem } from '../../../browser/languageModels/modelPickerItemPrimitives.js';
+import { buildModelPickerDestinations } from '../../../browser/languageModels/modelPickerTabs.js';
+import { filterModelsForSession } from '../../../browser/widget/input/chatInputModelUtils.js';
+import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelsControlManifest } from '../../../common/languageModels.js';
+import { ChatEntitlement } from '../../../../../services/chat/common/chatEntitlementService.js';
 
 function createModel(id: string, name: string, vendor = 'copilot'): ILanguageModelChatMetadataAndIdentifier {
 	return {

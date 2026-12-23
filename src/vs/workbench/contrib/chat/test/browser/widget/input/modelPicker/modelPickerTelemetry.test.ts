@@ -39,7 +39,7 @@ import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from 
 import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { trackChatInputPickerFocus } from '../../../../../browser/widget/input/chatInputPickerActionItem.js';
-import { IModelConfigurationAccess, withoutFusionEffortLevel } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { IModelConfigurationAccess, withoutFusionEffortLevel } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
 import { ModelPickerTelemetrySession } from '../../../../../browser/widget/input/modelPicker/modelPickerTelemetry.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 // Registers the registry of editor panes, which the picker asks whether this window has an editor for model routers.

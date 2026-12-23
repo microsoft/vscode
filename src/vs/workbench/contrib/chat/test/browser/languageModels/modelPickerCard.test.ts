@@ -4,22 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { getWindow } from '../../../../../../../../base/browser/dom.js';
-import { mainWindow } from '../../../../../../../../base/browser/window.js';
-import { DeferredPromise, timeout } from '../../../../../../../../base/common/async.js';
-import { IStringDictionary } from '../../../../../../../../base/common/collections.js';
-import { Color, RGBA } from '../../../../../../../../base/common/color.js';
-import { errorHandler, setUnexpectedErrorHandler } from '../../../../../../../../base/common/errors.js';
-import { Emitter } from '../../../../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../../../../base/common/lifecycle.js';
-import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { NullOpenerService } from '../../../../../../../../platform/opener/test/common/nullOpenerService.js';
-import { IModelCardOptions, IPricingDisclosure, ModelCard } from '../../../../../browser/widget/input/modelPicker/modelPickerCard.js';
-import { getModelHoverContent } from '../../../../../browser/widget/input/modelPicker/modelPickerHover.js';
-import { getModelConfigSummary, IModelConfigurationAccess, ModelConfigChangeListener, setModelConfigValues } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../../../common/languageModels.js';
-import '../../../../../browser/widget/input/modelPicker/media/modelPicker.css';
+import { getWindow } from '../../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { IStringDictionary } from '../../../../../../base/common/collections.js';
+import { Color, RGBA } from '../../../../../../base/common/color.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../../../base/common/errors.js';
+import { Emitter } from '../../../../../../base/common/event.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IModelCardOptions, IPricingDisclosure, ModelCard } from '../../../browser/languageModels/modelPickerCard.js';
+import { getModelHoverContent } from '../../../browser/languageModels/modelPickerHover.js';
+import { getModelConfigSummary, IModelConfigurationAccess, ModelConfigChangeListener, setModelConfigValues } from '../../../browser/languageModels/modelPickerModelConfig.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../common/languageModels.js';
+import '../../../browser/languageModels/media/modelPicker.css';
 
 function createModel(metadata: Partial<ILanguageModelChatMetadata> = {}): ILanguageModelChatMetadataAndIdentifier {
 	return {

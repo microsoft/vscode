@@ -3,9 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Color } from '../../../../../../../base/common/color.js';
-import { localize } from '../../../../../../../nls.js';
-import { registerColor } from '../../../../../../../platform/theme/common/colorRegistry.js';
+import { Color } from '../../../../../base/common/color.js';
+import { localize } from '../../../../../nls.js';
+import { registerColor } from '../../../../../platform/theme/common/colorRegistry.js';
 
 // The GitHub Copilot brand gradient, from mint to purple, drawn as the badge's border.
 // High contrast themes drop it, so the badge takes the contrast border instead.

@@ -62,7 +62,7 @@ import { ChatInputPart } from '../../../../../../workbench/contrib/chat/browser/
 import { ChatConfiguration } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { resetShownWarnings } from '../../../../../../workbench/contrib/chat/common/chatPermissionWarnings.js';
 import { ChatPhoneInputPresenterRequest, IChatPhoneInputPresenter, IChatPhoneInputSessionContext, IChatPhoneSessionModelPicker, MobileChatInputCombinedPickerActionItem } from '../../../../../../workbench/contrib/chat/browser/widget/input/chatPhoneInputPresenter.js';
-import { whenModelConfigValuesSaved } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { whenModelConfigValuesSaved } from '../../../../../../workbench/contrib/chat/browser/languageModels/modelPickerModelConfig.js';
 import { IChatMode, IChatModes } from '../../../../../../workbench/contrib/chat/common/chatModes.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IWorkbenchLayoutService } from '../../../../../../workbench/services/layout/browser/layoutService.js';

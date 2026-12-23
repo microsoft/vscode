@@ -7,7 +7,7 @@ import * as dom from '../../../../../../../base/browser/dom.js';
 import { localize } from '../../../../../../../nls.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
 import type { ILocalModelConfigSummary } from './modelPickerLocalModelItems.js';
-import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, IModelConfigurationAccess, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from './modelPickerModelConfig.js';
+import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, IModelConfigurationAccess, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../../../languageModels/modelPickerModelConfig.js';
 
 /**
  * Renders the thinking effort and context readout shown beside the model name in the

@@ -4,17 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import * as DOM from '../../../../../../../../base/browser/dom.js';
-import { mainWindow } from '../../../../../../../../base/browser/window.js';
-import { Emitter, Event } from '../../../../../../../../base/common/event.js';
-import { observableValue } from '../../../../../../../../base/common/observable.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { ExtensionIdentifier } from '../../../../../../../../platform/extensions/common/extensions.js';
-import { IUpdateService, StateType } from '../../../../../../../../platform/update/common/update.js';
-import { workbenchInstantiationService } from '../../../../../../../test/browser/workbenchTestServices.js';
-import { LanguageModelSelectBox } from '../../../../../browser/widget/input/modelPicker/languageModelSelectBox.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../../common/languageModels.js';
-import { NullLanguageModelsService } from '../../../../common/languageModels.js';
+import * as DOM from '../../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { observableValue } from '../../../../../../base/common/observable.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { IUpdateService, StateType } from '../../../../../../platform/update/common/update.js';
+import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { LanguageModelSelectBox } from '../../../browser/languageModels/languageModelSelectBox.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../common/languageModels.js';
+import { NullLanguageModelsService } from '../../common/languageModels.js';
 
 suite('LanguageModelSelectBox', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
