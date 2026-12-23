@@ -58,10 +58,10 @@ suite('SCM repository notice', () => {
 			parent: dataSource.getParent(first[0]) === repository,
 			removed: removed.map(describe),
 		}, {
-			order: ['repositoryNotice', 'input', 'actionButton', 'changes'],
+			order: ['repositoryNotice', 'input', 'actionButton', 'resourceSearch', 'changes'],
 			sameElement: true,
 			parent: true,
-			removed: ['input', 'actionButton', 'changes'],
+			removed: ['input', 'actionButton', 'resourceSearch', 'changes'],
 		});
 	});
 });

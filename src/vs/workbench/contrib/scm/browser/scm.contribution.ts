@@ -30,6 +30,7 @@ import { MANAGE_TRUST_COMMAND_ID, WorkspaceTrustContext } from '../../workspace/
 import { getActiveElement, isActiveElement } from '../../../../base/browser/dom.js';
 import { SCMWorkingSetController } from './workingSet.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
+import { Iterable } from '../../../../base/common/iterator.js';
 import { IListService, WorkbenchList } from '../../../../platform/list/browser/listService.js';
 import { isSCMRepository } from './util.js';
 import { SCMHistoryViewPane } from './scmHistoryViewPane.js';
@@ -41,6 +42,10 @@ import { SCMHistoryItemContextContribution } from './scmHistoryChatContext.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 import { SCMInputContextKeys } from './scmInput.js';
+import { ISCMResourceSearchService, ensureResourceSearchClearedBeforeCommit } from './scmResourceSearch.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
+import { URI } from '../../../../base/common/uri.js';
 import product from '../../../../platform/product/common/product.js';
 
 ModesRegistry.registerLanguage({
@@ -426,28 +431,50 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 	weight: KeybindingWeight.WorkbenchContrib,
 	when: ContextKeyExpr.has('scmRepository'),
 	primary: KeyMod.CtrlCmd | KeyCode.Enter,
-	handler: accessor => {
+	handler: async accessor => {
 		const contextKeyService = accessor.get(IContextKeyService);
 		const context = contextKeyService.getContext(getActiveElement());
 		const repositoryId = context.getValue<string | undefined>('scmRepository');
 
 		if (!repositoryId) {
-			return Promise.resolve(null);
+			return null;
 		}
 
 		const scmService = accessor.get(ISCMService);
 		const repository = scmService.getRepository(repositoryId);
 
 		if (!repository?.provider.acceptInputCommand) {
-			return Promise.resolve(null);
+			return null;
+		}
+
+		const resourceSearchService = accessor.get(ISCMResourceSearchService);
+		const dialogService = accessor.get(IDialogService);
+		const commandService = accessor.get(ICommandService);
+		if (!await ensureResourceSearchClearedBeforeCommit(repository, resourceSearchService, dialogService)) {
+			return null;
 		}
 
 		const id = repository.provider.acceptInputCommand.id;
 		const args = repository.provider.acceptInputCommand.arguments;
-		const commandService = accessor.get(ICommandService);
 
 		return commandService.executeCommand(id, ...(args || []));
 	}
+});
+
+CommandsRegistry.registerCommand('_scm.checkResourceSearchBeforeCommit', async (accessor, rootUri?: URI): Promise<boolean> => {
+	const scmService = accessor.get(ISCMService);
+	const scmViewService = accessor.get(ISCMViewService);
+	const uriIdentityService = accessor.get(IUriIdentityService);
+	const resourceSearchService = accessor.get(ISCMResourceSearchService);
+	const dialogService = accessor.get(IDialogService);
+
+	let repository = undefined;
+	if (URI.isUri(rootUri)) {
+		repository = Iterable.find(scmService.repositories, r => r.provider.rootUri !== undefined && uriIdentityService.extUri.isEqual(r.provider.rootUri, rootUri));
+	}
+	repository ??= scmViewService.activeRepository.get()?.repository;
+
+	return ensureResourceSearchClearedBeforeCommit(repository, resourceSearchService, dialogService);
 });
 
 KeybindingsRegistry.registerCommandAndKeybindingRule({

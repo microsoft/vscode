@@ -320,7 +320,7 @@
 }
 
 /* Root rows already have a tree inset; nested rows retain their repository indentation. */
-.modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container, .scm-repository-notice-container) {
+.modern-ui.monaco-workbench .scm-view .monaco-list-row[aria-level="1"] .monaco-tl-contents > :is(.scm-input, .button-container, .scm-repository-notice-container, .scm-search) {
 	padding-left: 0;
 	padding-right: var(--vscode-spacing-size80);
 }
