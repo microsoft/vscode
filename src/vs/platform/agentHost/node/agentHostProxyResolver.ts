@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { LogLevel as ProxyLogLevel, ProxyAgentParams, createFetchPatch, createProxyAuthorizationLookup, createProxyResolver, createWebSocketPatch, loadSystemCertificates, resetCaches, type Log as ProxyLog, type LookupProxyAuthorization, type ResolvedProxyInfo } from '@vscode/proxy-agent';
+import { LogLevel as ProxyLogLevel, ProxyAgentParams, ProxySupportSetting, createFetchPatch, createProxyAuthorizationLookup, createProxyResolver, createWebSocketPatch, loadSystemCertificates, resetCaches, type Log as ProxyLog, type LookupProxyAuthorization, type ResolvedProxyInfo } from '@vscode/proxy-agent';
 import { AsyncLocalStorage } from 'async_hooks';
 import { getCACertificates } from 'tls';
 import { Emitter, Event } from '../../../base/common/event.js';
@@ -15,6 +15,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService, LogLevel } from '../../log/common/log.js';
 import { AuthInfo, Credentials, systemCertificatesNodeDefault } from '../../request/common/request.js';
 import { lookupKerberosAuthorization } from '../../request/node/requestService.js';
+import { dropUnreachableLoopbackProxies } from '../../request/node/loopbackProxies.js';
 import { normalizeCertificates } from '../../request/node/certificates.js';
 import { IAgentHostClientProxyConnection } from '../common/agentHostClientProxyChannel.js';
 import { AgentHostProxyConfigKey, agentHostProxyConfigSchema } from '../common/agentHostSchema.js';
@@ -31,14 +32,18 @@ interface IClientCertificateProvider extends IDisposable {
 	promise?: Promise<void>;
 }
 
-/** Load system and process-supplied CA certificates for Agent Host networking. */
+/**
+ * Load system and process-supplied CA certificates for Agent Host networking. `loadFromNode` selects Node.js' built-in
+ * loader for the system certificates, as `http.systemCertificatesNode` does.
+ */
 export async function loadAgentHostCertificates(
 	logService: ILogService,
 	extraCertificates: readonly string[] = getCACertificates('extra'),
 	systemCertificateLoader: typeof loadSystemCertificates = loadSystemCertificates,
+	loadFromNode = systemCertificatesNodeDefault,
 ): Promise<string[]> {
 	const systemCertificates = await systemCertificateLoader({
-		loadSystemCertificatesFromNode: () => systemCertificatesNodeDefault,
+		loadSystemCertificatesFromNode: () => loadFromNode,
 		log: logService,
 	});
 	return [...systemCertificates, ...extraCertificates];
@@ -166,13 +171,14 @@ export interface IAgentHostProxyResolver {
 	 * for a direct connection. Reuses `@vscode/proxy-agent`'s `resolveProxyURL`
 	 * so the same precedence as the rest of VS Code applies: `http.noProxy` →
 	 * `http.proxy` setting → `HTTP(S)_PROXY` env vars → the host proxy resolution
-	 * that runs in VS Code (Electron session) via the reverse channel.
+	 * that runs in VS Code (Electron session) via the reverse channel. Always
+	 * `undefined` when `http.proxySupport` is `off`.
 	 */
 	resolveProxy(url: string): Promise<string | undefined>;
 
 	/**
 	 * Like {@link resolveProxy}, with the type of the result and the configuration that determined it, such as `remote`
-	 * when no client was connected to resolve the system proxy with.
+	 * when no client was connected to resolve the system proxy with. Disregards `http.proxySupport`.
 	 */
 	resolveProxyByURL(url: string): Promise<ResolvedProxyInfo>;
 
@@ -220,7 +226,12 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 		this._configurationListener.value = this._configurationService.onDidRootConfigChange(() => {
 			const values = this._readConfigurationValues();
 			if (!equals(this._configurationValues, values)) {
+				const certificatesChanged = values[AgentHostProxyConfigKey.SystemCertificatesNode] !== this._configurationValues[AgentHostProxyConfigKey.SystemCertificatesNode];
 				this._configurationValues = values;
+				if (certificatesChanged) {
+					this._nativeCertificates = undefined;
+					this._resetNetworking();
+				}
 				this._onDidChangeConfiguration.fire();
 			}
 		});
@@ -301,7 +312,7 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 
 	async loadCertificates(): Promise<string[]> {
 		if (!this._nativeCertificates) {
-			const nativeCertificates = this._nativeCertificates = this._loadNativeCertificates();
+			const nativeCertificates = this._nativeCertificates = this._loadNativeCertificates(this._isSystemCertificatesNodeEnabled());
 			nativeCertificates.catch(() => {
 				if (this._nativeCertificates === nativeCertificates) {
 					this._nativeCertificates = undefined;
@@ -315,8 +326,22 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 		return [...nativeCertificates, ...clientCertificates];
 	}
 
-	protected _loadNativeCertificates(): Promise<string[]> {
-		return loadAgentHostCertificates(this._logService);
+	/** Load the system and process-supplied CA certificates, with Node.js' built-in loader if `loadFromNode`. */
+	protected _loadNativeCertificates(loadFromNode: boolean): Promise<string[]> {
+		return loadAgentHostCertificates(this._logService, undefined, undefined, loadFromNode);
+	}
+
+	/** `http.proxySupport`, defaulting to `override` for clients that do not mirror it. */
+	private _getProxySupport(): ProxySupportSetting {
+		return this.getConfigurationValue<ProxySupportSetting>(AgentHostProxyConfigKey.ProxySupport) || 'override';
+	}
+
+	private _isSystemCertificatesEnabled(): boolean {
+		return this.getConfigurationValue<boolean>(AgentHostProxyConfigKey.SystemCertificates) !== false;
+	}
+
+	private _isSystemCertificatesNodeEnabled(): boolean {
+		return this.getConfigurationValue<boolean>(AgentHostProxyConfigKey.SystemCertificatesNode) ?? systemCertificatesNodeDefault;
 	}
 
 	private _readConfigurationValues(): Record<string, unknown> {
@@ -395,6 +420,9 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 	}
 
 	resolveProxy(url: string): Promise<string | undefined> {
+		if (this._getProxySupport() === 'off') {
+			return Promise.resolve(undefined);
+		}
 		return this._getProxyResolver().resolver.resolveProxyURL(url);
 	}
 
@@ -422,21 +450,24 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 	private _getProxyResolver(): { readonly params: ProxyAgentParams; readonly resolver: ReturnType<typeof createProxyResolver> } {
 		if (!this._proxyResolver) {
 			const proxyLog = createUrlRedactingProxyLog(this._logService);
+			// A client sharing this agent host's network resolves proxies on its own machine, whose loopback proxies this one may not reach.
+			const resolveSharedNetworkProxy = dropUnreachableLoopbackProxies(url => this._sharedNetworkResolveProxy(url), this._logService);
 			// Mirror `workbench/api/node/proxyResolver.ts`.
 			const params: ProxyAgentParams = {
 				// The host proxy resolution runs in VS Code: reverse-call a connected
 				// renderer, whose IRequestService.resolveProxy hits the Electron
 				// session (system settings / PAC scripts).
-				resolveProxy: (url) => this._hostResolveProxy(url),
+				resolveProxy: (url) => this._hostResolveProxy(url, resolveSharedNetworkProxy),
 				lookupProxyAuthorization: this._createProxyAuthorizationLookup(proxyLog),
 				getProxyURL: () => this.getConfigurationValue<string>(AgentHostProxyConfigKey.Proxy),
-				getProxySupport: () => 'override',
+				getProxySupport: () => this._getProxySupport(),
 				getNoProxyConfig: () => this.getConfigurationValue<string[]>(AgentHostProxyConfigKey.NoProxy) || [],
 				isAdditionalFetchSupportEnabled: () => true,
 				isWebSocketPatchEnabled: () => true,
-				addCertificatesV1: () => true,
+				// The fetch and WebSocket patches have no V2 and check either flag, so `http.experimental.systemCertificatesV2` does not apply.
+				addCertificatesV1: () => this._isSystemCertificatesEnabled(),
 				addCertificatesV2: () => false,
-				loadSystemCertificatesFromNode: () => systemCertificatesNodeDefault,
+				loadSystemCertificatesFromNode: () => this._isSystemCertificatesNodeEnabled(),
 				loadAdditionalCertificates: () => this.loadCertificates(),
 				log: proxyLog,
 				getLogLevel: () => {
@@ -474,10 +505,21 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 		return globalThis.fetch;
 	}
 
-	private async _hostResolveProxy(url: string): Promise<string | undefined> {
-		for (const connection of [...this._connections.values(), ...this._sharedNetworkClients.values()]) {
+	private async _hostResolveProxy(url: string, resolveSharedNetworkProxy: (url: string) => Promise<string | undefined>): Promise<string | undefined> {
+		for (const connection of this._connections.values()) {
 			try {
 				return await connection.resolveProxy(url);
+			} catch {
+				// This client could not serve the lookup; try the next one.
+			}
+		}
+		return resolveSharedNetworkProxy(url);
+	}
+
+	private async _sharedNetworkResolveProxy(url: string): Promise<string | undefined> {
+		for (const client of this._sharedNetworkClients.values()) {
+			try {
+				return await client.resolveProxy(url);
 			} catch {
 				// This client could not serve the lookup; try the next one.
 			}

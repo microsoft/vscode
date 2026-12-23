@@ -9,7 +9,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -29,6 +29,10 @@ import { IChatMovedEvent, ISessionChangeEvent } from '../../common/sessionsProvi
 import { IDeletedSessionGroups, ISessionGroup, ISessionGroupsChangeEvent, ISessionGroupsService } from '../../browser/sessionGroupsService.js';
 import { SessionComparisonService } from '../../browser/sessionComparisonService.js';
 import { createSessionComparisonHarness } from '../../browser/sessionComparisonConfiguration.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+
+/** The environment of the Agents window, which adopts the comparisons of older builds. */
+const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
 
 suite('SessionComparisonService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -126,6 +130,7 @@ suite('SessionComparisonService', () => {
 			new NullLogService(),
 			chatService,
 			telemetryService,
+			agentsWindowEnvironment,
 		));
 		async function restoreNestedComparison(comparison: ISessionComparison): Promise<SessionComparisonService> {
 			const sessions = comparison.participants.flatMap(participant => {
@@ -134,10 +139,10 @@ suite('SessionComparisonService', () => {
 			});
 			const parent = sessions[0];
 			service.dispose();
-			const stored: { id: string; sessionResource?: string }[] = JSON.parse(storageService.get('sessions.comparisons', StorageScope.PROFILE)!);
+			const stored: { id: string; sessionResource?: string }[] = JSON.parse(storageService.get('sessions.comparisons', StorageScope.APPLICATION)!);
 			stored.find(record => record.id === comparison.id)!.sessionResource = parent.resource.toString();
-			storageService.store('sessions.comparisons', JSON.stringify(stored), StorageScope.PROFILE, StorageTarget.MACHINE);
-			service = disposables.add(new SessionComparisonService(sessionsManagementService, groupsService, storageService, new NullLogService(), chatService, telemetryService));
+			storageService.store('sessions.comparisons', JSON.stringify(stored), StorageScope.APPLICATION, StorageTarget.MACHINE);
+			service = disposables.add(new SessionComparisonService(sessionsManagementService, groupsService, storageService, new NullLogService(), chatService, telemetryService, agentsWindowEnvironment));
 			for (const session of sessions.slice(1)) {
 				const anchor = parent.chats.get().findLast(chat => chat.origin?.kind !== ChatOriginKind.Tool && chat.interactivity.get() !== ChatInteractivity.Hidden);
 				await sessionsManagementService.moveSessionUnder(session, parent, anchor);
@@ -166,7 +171,7 @@ suite('SessionComparisonService', () => {
 			deletedGroupIds: groupsService.deletedGroupIds,
 			cancelledSessionIds: sessionsManagementService.cancelledSessionIds,
 			deletedSessionIds: sessionsManagementService.deletedSessionIds,
-			storedComparisons: JSON.parse(storageService.get('sessions.comparisons', StorageScope.PROFILE) ?? '[]'),
+			storedComparisons: JSON.parse(storageService.get('sessions.comparisons', StorageScope.APPLICATION) ?? '[]'),
 		}, {
 			comparisons: [],
 			deletedGroupIds: ['group'],
@@ -737,7 +742,7 @@ suite('SessionComparisonService', () => {
 				harness: startOptions().synthesisHarness, sessionResource: URI.parse('test:/synthesis'),
 			}],
 		};
-		storageService.store('sessions.comparisons', JSON.stringify([legacy]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		storageService.store('sessions.comparisons', JSON.stringify([legacy]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const restored = createServices(storageService).service.getComparison(comparison.id)!;
 		assert.deepStrictEqual({
 			plan: restored.synthesisPlan,
@@ -761,7 +766,7 @@ suite('SessionComparisonService', () => {
 					...(coordinator ? [{ id: 'coordinator', role: SessionComparisonParticipantRole.Coordinator, harness: startOptions().judgeHarness }] : []),
 					...comparison.participants.map(participant => ({ ...participant, sessionResource: participant.sessionResource?.toString() })),
 				],
-			}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+			}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			const restored = createServices(storageService).service.getComparison(comparison.id);
 			assert.deepStrictEqual(restored?.judgeHarness, coordinator ? startOptions().judgeHarness : comparison.participants[0].harness);
 		});
@@ -775,6 +780,24 @@ suite('SessionComparisonService', () => {
 		const restored = createServices(storageService).service.getComparison(comparison.id);
 		assert.ok(restored);
 		assert.strictEqual(restored.judgeHarness, undefined);
+	});
+
+	test('shares comparisons with every window: the Agents window merges its profile\'s once, and windows take another window\'s', async () => {
+		const { service, sessionsManagementService, storageService } = createServices();
+		sessionsManagementService.enqueue(stubSession('one'));
+		sessionsManagementService.enqueue(stubSession('two'));
+		const comparison = await service.startComparison(startOptions());
+		const stored = storageService.get('sessions.comparisons', StorageScope.APPLICATION)!;
+		// An older build kept the comparison in the Agents window's profile.
+		storageService.remove('sessions.comparisons', StorageScope.APPLICATION);
+		storageService.store('sessions.comparisons', stored, StorageScope.PROFILE, StorageTarget.MACHINE);
+		storageService.remove('sessions.comparisons.mergedIntoApplication', StorageScope.PROFILE);
+		const merged = createServices(storageService).service;
+		const afterMerge = merged.getComparison(comparison.id)?.title;
+		// Another window deletes every comparison.
+		storageService.store('sessions.comparisons', '[]', StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+
+		assert.deepStrictEqual({ afterMerge, afterOtherWindow: merged.comparisons.get().length }, { afterMerge: comparison.title, afterOtherWindow: 0 });
 	});
 
 	test('creates only the requested attempt sessions before judging', async () => {
@@ -933,6 +956,36 @@ suite('SessionComparisonService', () => {
 		}, {
 			archived: true,
 			deletedGroupIds: [comparison.groupId],
+		});
+	});
+
+	test('keeps the comparison group while the last archive is pending, through a rejected archive, until an archive is confirmed', async () => {
+		const { service, sessionsManagementService, groupsService } = createServices();
+		const secondArchived = observableValue('secondArchived', false);
+		const secondPending = observableValue('secondPending', false);
+		const firstArchived = observableValue('firstArchived', false);
+		sessionsManagementService.enqueue(stubSession('attempt-one', undefined, undefined, firstArchived));
+		sessionsManagementService.enqueue({ ...stubSession('attempt-two', undefined, undefined, secondArchived), archivePending: secondPending });
+		const comparison = await service.startComparison(startOptions());
+		firstArchived.set(true, undefined);
+		const setArchiveState = (archived: boolean, pending: boolean) => {
+			transaction(tx => {
+				secondArchived.set(archived, tx);
+				secondPending.set(pending, tx);
+			});
+			sessionsManagementService.fireChange();
+			return { archived: service.getComparison(comparison.id)?.archivedAt !== undefined, deletedGroupIds: [...groupsService.deletedGroupIds] };
+		};
+
+		const whilePending = setArchiveState(true, true);
+		const afterRejection = setArchiveState(false, false);
+		setArchiveState(true, true);
+		const afterConfirmation = setArchiveState(true, false);
+
+		assert.deepStrictEqual({ whilePending, afterRejection, afterConfirmation }, {
+			whilePending: { archived: false, deletedGroupIds: [] },
+			afterRejection: { archived: false, deletedGroupIds: [] },
+			afterConfirmation: { archived: true, deletedGroupIds: [comparison.groupId] },
 		});
 	});
 
@@ -1143,7 +1196,7 @@ suite('SessionComparisonService', () => {
 		await timeout(0);
 
 		const comparison = service.comparisons.get()[0];
-		const stored = JSON.parse(storageService.get('sessions.comparisons', StorageScope.PROFILE) ?? '[]');
+		const stored = JSON.parse(storageService.get('sessions.comparisons', StorageScope.APPLICATION) ?? '[]');
 		assert.deepStrictEqual({
 			liveLaunching: comparison?.launching,
 			storedLaunching: stored[0].launching,
@@ -1194,7 +1247,7 @@ suite('SessionComparisonService', () => {
 				role: SessionComparisonParticipantRole.Attempt,
 				harness: { providerId: 'provider-three', sessionTypeId: 'type-three', label: 'Three' },
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { service, sessionsManagementService } = createServices(storageService);
 		sessionsManagementService.addSession(stubSession('attempt-one', observableValue('firstStatus', SessionStatus.Completed)));
 		sessionsManagementService.addSession(stubSession('attempt-two', observableValue('secondStatus', SessionStatus.Completed)));
@@ -1277,7 +1330,7 @@ suite('SessionComparisonService', () => {
 				harness: { providerId: 'provider-two', sessionTypeId: 'type-two', label: 'Two' },
 				sessionResource: 'test:/attempt-two',
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { service, sessionsManagementService } = createServices(storageService);
 		const first = stubSession('attempt-one', observableValue('firstStatus', SessionStatus.Completed));
 		const second = stubSession('attempt-two', observableValue('secondStatus', SessionStatus.Completed));
@@ -1436,7 +1489,7 @@ suite('SessionComparisonService', () => {
 				role: SessionComparisonParticipantRole.Judge,
 				harness: { providerId: 'judge-provider', sessionTypeId: 'judge-type', label: 'Judge' },
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { service, sessionsManagementService } = createServices(storageService);
 		const first = stubSession('attempt-one', observableValue('firstStatus', SessionStatus.Completed));
 		const second = stubSession('attempt-two', observableValue('secondStatus', SessionStatus.Completed));
@@ -1637,7 +1690,7 @@ suite('SessionComparisonService', () => {
 
 		const completionEvents = telemetryService.events.filter(event => event.name === 'agents/sessionComparisonAttemptCompleted');
 		const outcomeEvents = telemetryService.events.filter(event => event.name === 'agents/sessionComparisonModelOutcome');
-		const storedComparisons = JSON.parse(storageService.get('sessions.comparisons', StorageScope.PROFILE) ?? '[]') as Array<{
+		const storedComparisons = JSON.parse(storageService.get('sessions.comparisons', StorageScope.APPLICATION) ?? '[]') as Array<{
 			participants: Array<{ role: SessionComparisonParticipantRole; completion?: { elapsedMs?: number; tokenCount?: number; tokenCountIsComplete?: boolean } }>;
 		}>;
 		assert.deepStrictEqual({
@@ -1950,7 +2003,7 @@ suite('SessionComparisonService', () => {
 			...startOptions(), originatingChatResource, judgeHarness: undefined, synthesisHarness: undefined,
 		});
 		service.dispose();
-		const restored = disposables.add(new SessionComparisonService(sessionsManagementService, groupsService, storageService, new NullLogService(), chatService, new RecordingTelemetryService()));
+		const restored = disposables.add(new SessionComparisonService(sessionsManagementService, groupsService, storageService, new NullLogService(), chatService, new RecordingTelemetryService(), agentsWindowEnvironment));
 		assert.deepStrictEqual({
 			created: comparison.originatingChatResource?.toString(),
 			restored: restored.getComparison(comparison.id)?.originatingChatResource?.toString(),
@@ -1973,7 +2026,7 @@ suite('SessionComparisonService', () => {
 				harness: { providerId: 'provider', sessionTypeId: 'type', label: 'Harness' },
 				sessionResource: 'test:/attempt',
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 
 		const { service } = createServices(storageService);
 		const comparison = service.getComparison('comparison');
@@ -2050,7 +2103,7 @@ suite('SessionComparisonService', () => {
 				harness: { providerId: 'provider-two', sessionTypeId: 'type-two', label: 'Two', modelId: 'model-two' },
 				sessionResource: 'test:/attempt-two',
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { service, sessionsManagementService } = createServices(storageService);
 		sessionsManagementService.addSession(stubSession('attempt-one', observableValue('firstStatus', SessionStatus.Completed)));
 		sessionsManagementService.addSession(stubSession('attempt-two', observableValue('secondStatus', SessionStatus.Completed)));
@@ -2129,7 +2182,7 @@ suite('SessionComparisonService', () => {
 				harness: { providerId: 'provider', sessionTypeId: 'type', label: 'Harness' },
 				sessionResource: 'test:/judge',
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { sessionsManagementService, groupsService } = createServices(storageService);
 		sessionsManagementService.addSession(stubSession('attempt'));
 		sessionsManagementService.addSession(stubSession('judge'));
@@ -2147,7 +2200,7 @@ suite('SessionComparisonService', () => {
 
 		groupsService.deleteGroup(comparison.groupId);
 		const current = service.getComparison(comparison.id);
-		const stored = JSON.parse(storageService.get('sessions.comparisons', StorageScope.PROFILE) ?? '[]') as Array<{ id: string; archivedAt?: number }>;
+		const stored = JSON.parse(storageService.get('sessions.comparisons', StorageScope.APPLICATION) ?? '[]') as Array<{ id: string; archivedAt?: number }>;
 
 		assert.deepStrictEqual({
 			comparisonCount: service.comparisons.get().length,
@@ -2170,7 +2223,7 @@ suite('SessionComparisonService', () => {
 			workspace: 'file:///workspace',
 			prompt: 'Implement',
 			participants: [],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		storageService.store('sessions.comparisonAttemptTelemetry', JSON.stringify([
 			'comparison/attempt-one',
 			'removed/attempt-two',
@@ -2207,7 +2260,7 @@ suite('SessionComparisonService', () => {
 				harness: { providerId: 'provider', sessionTypeId: 'type', label: 'Copilot', modelLabel: 'Auto', permissionId: 'autoApprove', permissionLabel: 'Allow all' },
 				sessionResource: 'test:/attempt-two',
 			}],
-		}]), StorageScope.PROFILE, StorageTarget.MACHINE);
+		}]), StorageScope.APPLICATION, StorageTarget.MACHINE);
 		const { sessionsManagementService } = createServices(storageService);
 		sessionsManagementService.addSession({
 			...stubSession('attempt-one'),

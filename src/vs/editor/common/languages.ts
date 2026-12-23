@@ -938,6 +938,9 @@ export interface InlineCompletions<TItem extends InlineCompletion = InlineComple
 	 * When set and the user types a suggestion without derivating from it, the inline suggestion is not updated.
 	 */
 	readonly enableForwardStability?: boolean | undefined;
+
+	/** @internal Keep ghost text when a single selection changes without moving its end. */
+	readonly keepOnSelectionChange?: boolean;
 }
 
 export type InlineCompletionCommand = { command: Command; icon?: ThemeIcon };
@@ -2374,6 +2377,8 @@ export interface CommentingRanges {
 	readonly resource: URI;
 	ranges: IRange[];
 	fileComments: boolean;
+	/** Whether commenting ranges render persistent gutter bars. Defaults to true. */
+	showRangeBar?: boolean;
 }
 
 export interface CommentAuthorInformation {

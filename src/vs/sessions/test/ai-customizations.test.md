@@ -6,18 +6,19 @@ The following test plan outlines the scenarios and specifications for the AI Cus
 
 - [`../AI_CUSTOMIZATIONS.md`](../AI_CUSTOMIZATIONS.md)
 
-## LOCAL EXPERIMENT OVERRIDES
+## SIDEBAR LAYOUT
 
-Production behavior reads the `sessions.list.rearrage` treatment directly from the assignment service. For local testing only, use the assignment service's standard developer override in the user `settings.json`:
-
-- Treatment: `"experiments.override.sessions.list.rearrage": true`
-- Control: `"experiments.override.sessions.list.rearrage": false`
-
-The Agents sidebar updates reactively when the override changes. Remove the override to use the automatically assigned experiment variant.
-
-In the treatment, Automations and Customizations are the first rows in the Sessions tree and scroll with its content. The Sessions header follows them and remains sticky while session rows scroll beneath it. The control keeps the expandable Customizations pane above the Sessions list.
+On desktop, the Agents window's sidebar shows New Session, Automations, and Customizations as rows above the Sessions header, followed by the pinned canvases. The Sessions header follows them and remains sticky while session rows scroll beneath it. On phones and while AI features are disabled or hidden, the sidebar shows no Customizations row.
 
 ## SCENARIOS
+
+### Customizations entry points
+
+1. Leave `chat.customizations.showInChatInput` unset. Both editor and Agents windows show Customizations in the chat input; editor windows do not also show it in the Chat toolbar.
+2. Set it to `false`. Editor windows show Customizations in the Chat toolbar instead. Agents windows hide it from the input without adding a chat toolbar button.
+3. In the Agents window, verify the Sessions view keeps its Customizations row above the Sessions header with either input setting.
+4. Navigate to each entry using the keyboard and activate it with Enter or Space. Verify the Customizations editor opens and the hover's settings link opens `chat.customizations.showInChatInput`.
+5. Disable AI features and verify all Customizations entry points are hidden.
 
 ### Customization discovery
 
@@ -97,9 +98,9 @@ This tests the baseline empty state before any session or workspace is active. T
 
 #### Actions
 
-1. Open the sidebar customizations section
+1. Open the management editor from the Customizations row above the Sessions header
 2. Observe no sidebar counts are shown for any section (Agents, Skills, Instructions, Prompts, Hooks)
-3. Open the management editor by clicking on one of the sections (e.g., "Instructions")
+3. Select one of the sections (e.g., "Instructions")
 4. Observe the empty state messages
 5. Click through each section in the sidebar
 6. Run Developer: Customizations Debug and read the report
@@ -234,7 +235,7 @@ This tests the transition from the empty state to having an active workspace sel
 
 #### Notes
 
-- This validates that `AgenticPromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
+- This validates that `PromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
 - The VS Code profile folder should never be used for user creation in sessions
 
 ---

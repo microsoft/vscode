@@ -7,14 +7,14 @@ import { isAncestorOfActiveElement } from '../../../../../base/browser/dom.js';
 import { alert } from '../../../../../base/browser/ui/aria/aria.js';
 import { WorkbenchActionExecutedClassification, WorkbenchActionExecutedEvent } from '../../../../../base/common/actions.js';
 import { coalesce } from '../../../../../base/common/arrays.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { disposableTimeout, raceTimeout, timeout } from '../../../../../base/common/async.js';
+import { autorun } from '../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { ChatCustomizationsLocationContext } from '../../common/customizationsLocation.js';
 import { safeIntl } from '../../../../../base/common/date.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { language } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -26,7 +26,7 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, ICommandPaletteOptions, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IsLinuxContext, IsWindowsContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -39,13 +39,13 @@ import product from '../../../../../platform/product/common/product.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ActiveEditorContext } from '../../../../common/contextkeys.js';
-import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
+import { ViewContainerLocation } from '../../../../common/views.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ACTIVE_GROUP, AUX_WINDOW_GROUP, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { NewTabButtonEntryAction, NewTabButtonHidden } from '../../../../browser/parts/editor/newTabButton.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/browser/layoutService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { EXTENSIONS_CATEGORY, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
@@ -57,12 +57,13 @@ import { IChatInputNoticeHubService } from '../widget/input/chatInputNoticeHub.j
 import { ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatModel, IChatResponseModel } from '../../common/model/chatModel.js';
 import { ChatMode, IChatMode } from '../../common/chatModes.js';
+import { agentReg } from '../../common/requestParser/chatRequestParser.js';
 import { ElicitationState, IChatService, IChatToolInvocation } from '../../common/chatService/chatService.js';
-import { ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { formatAgentFeedbackPrompt, IChatRequestVariableEntry, isAgentFeedbackVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ISCMHistoryItemChangeVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IChatRequestViewModel, IChatResponseViewModel, isRequestVM } from '../../common/model/chatViewModel.js';
+import { IChatViewHostService } from '../chatViewHost.js';
 import { IChatWidgetHistoryService } from '../../common/widget/chatWidgetHistoryService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, getDefaultNewChatSessionTypeAndReason } from '../../common/constants.js';
-import { AICustomizationManagementCommands } from '../aiCustomization/aiCustomizationManagement.js';
 import { ILanguageModelChatSelector, ILanguageModelsService } from '../../common/languageModels.js';
 import { CopilotUsageExtensionFeatureId } from '../../common/languageModelStats.js';
 import { ILanguageModelToolsConfirmationService } from '../../common/tools/languageModelToolsConfirmationService.js';
@@ -73,7 +74,7 @@ import { ChatEditorInput, showClearEditingSessionConfirmation } from '../widgetH
 import { convertBufferToScreenshotVariable } from '../attachments/chatScreenshotContext.js';
 import { getChatSessionType, getNewChatSessionResource } from '../../common/model/chatUri.js';
 import { isAgentHostSessionResource, localChatSessionType } from '../../common/chatSessionsService.js';
-import { getDocumentationUrl, PromptsType } from '../../common/promptSyntax/promptTypes.js';
+import { COPILOT_HOOKS_REFERENCE_URL, getDocumentationUrl, PromptsType } from '../../common/promptSyntax/promptTypes.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ChatViewPane } from '../widgetHosts/viewPane/chatViewPane.js';
 
@@ -112,19 +113,20 @@ export async function openCustomizationChat(accessor: ServicesAccessor, type: Pr
 
 	const sessionResource = widget.viewModel?.sessionResource;
 	let query: string;
+	let documentation: IChatRequestVariableEntry | undefined;
 	if (sessionResource && getChatSessionType(sessionResource) === localChatSessionType) {
 		query = type === 'init' ? preferences ? `/init ${preferences}` : '/init' : `/create-${type} `;
 	} else {
-		const documentationUrl = getDocumentationUrl(type === 'init' ? PromptsType.instructions : type);
+		const documentationUrl = type === PromptsType.hook ? COPILOT_HOOKS_REFERENCE_URL : getDocumentationUrl(type === 'init' ? PromptsType.instructions : type);
 		const documentationResource = URI.parse(documentationUrl);
-		widget.attachmentModel.addContext({
+		documentation = {
 			kind: 'generic',
 			id: documentationUrl,
 			name: localize('generateCustomization.documentation', "Documentation"),
 			icon: Codicon.book,
 			value: documentationResource,
 			references: [{ reference: documentationResource, kind: 'reference' }],
-		});
+		};
 		switch (type) {
 			case 'init':
 				query = preferences
@@ -144,17 +146,25 @@ export async function openCustomizationChat(accessor: ServicesAccessor, type: Pr
 				query = localize('generateAgent.request', "Create a new custom agent file. Ask me for the agent name and purpose and user or workspace location. Do not ask further but come up with a first draft. Check {0}. Finish with a file link to the generated agent.\n", documentationUrl);
 				break;
 			case PromptsType.hook:
-				query = localize('generateHook.request', "Create a new hook configuration file. Ask me for the hook name and purpose and user or workspace location. Do not ask further but come up with a first draft. Check {0}. Finish with a file link to the generated hook.\n", documentationUrl);
+				query = localize('generateHook.request', "Create a new hook in the GitHub Copilot hooks format. Ask me for the hook name and purpose and user or workspace location. Do not ask further but come up with a first draft. Put a workspace hook in a .json file in .github/hooks at the root of the git repository, and a user hook in the hooks folder of the Copilot home: ~/.copilot/hooks by default, or $COPILOT_HOME/hooks when COPILOT_HOME is set. Follow {0}: use \"version\": 1 and camelCase event names such as preToolUse, not PascalCase names such as PreToolUse. Finish with a file link to the generated hook.\n", documentationUrl);
 				break;
 		}
 	}
 
+	const isPartialQuery = type !== 'init';
+	// Only immediate submission needs the documentation up front; otherwise it would be inserted into the old draft.
+	if (documentation && !isPartialQuery) {
+		widget.attachmentModel.addContext(documentation);
+	}
 	await commandService.executeCommand(CHAT_OPEN_ACTION_ID, {
 		mode: 'agent',
 		query,
-		isPartialQuery: type !== 'init',
+		isPartialQuery,
 		attachFiles: workspaceFolder ? [workspaceFolder] : undefined,
 	} satisfies IChatViewOpenOptions);
+	if (documentation && isPartialQuery) {
+		widget.attachmentModel.addContext(documentation);
+	}
 }
 
 const defaultChat = {
@@ -163,13 +173,61 @@ const defaultChat = {
 	completionsMenuCommand: product.defaultChatAgent?.completionsMenuCommand ?? '',
 };
 
+/** Options of `workbench.action.newChatWindow`. */
+export interface INewChatWindowOptions {
+	/** The name of the agent (mode) the new chat starts with, e.g. a custom agent contributed by an extension. */
+	readonly mode?: string;
+	/** Text to put into the chat input, without sending it. */
+	readonly query?: string;
+	/** Options of the new window, merged over the defaults (compact, 640x640). */
+	readonly auxiliary?: IEditorOptions['auxiliary'];
+}
+
+/**
+ * Resolves the named mode once the widget offers it, or `undefined` after the timeout or when the widget goes away.
+ * Custom agents may still be loading in a new window: they arrive by replacing the modes or by changing them in place.
+ */
+function waitForChatMode(widget: IChatWidget, widgetService: IChatWidgetService, name: string, timeoutMs: number): Promise<IChatMode | undefined> {
+	const initial = widget.input.currentChatModesObs.get().findModeByName(name);
+	if (initial) {
+		return Promise.resolve(initial);
+	}
+	return new Promise(resolve => {
+		const store = new DisposableStore();
+		const settle = (mode: IChatMode | undefined) => {
+			store.dispose();
+			resolve(mode);
+		};
+		const modesListener = store.add(new MutableDisposable());
+		store.add(autorun(reader => {
+			const modes = widget.input.currentChatModesObs.read(reader);
+			modesListener.value = modes.onDidChange(() => {
+				const mode = modes.findModeByName(name);
+				if (mode) {
+					settle(mode);
+				}
+			});
+			const mode = modes.findModeByName(name);
+			if (mode) {
+				settle(mode);
+			}
+		}));
+		store.add(widgetService.onDidRemoveWidget(removed => {
+			if (removed === widget) {
+				settle(undefined);
+			}
+		}));
+		disposableTimeout(() => settle(undefined), timeoutMs, store);
+	});
+}
+
 export interface IChatViewOpenOptions {
 	/**
 	 * The query for chat.
 	 */
 	query: string;
 	/**
-	 * Whether the query is partial and will await more input from the user.
+	 * Prefill the query without sending it. Undo restores any draft it replaces.
 	 */
 	isPartialQuery?: boolean;
 	/**
@@ -273,8 +331,19 @@ export interface IChatViewOpenRequestEntry {
 
 const OPEN_CHAT_QUOTA_EXCEEDED_DIALOG = 'workbench.action.chat.openQuotaExceededDialog';
 
+/** Whether opening chat with `opts`, or in `mode`, asks for what only local chat serves: Ask or Edit mode, or a chat participant. */
+function requiresLocalChat(opts: IChatViewOpenOptions | undefined, mode: IChatMode | undefined, chatAgentService: IChatAgentService): boolean {
+	const kind = opts?.mode ?? mode?.kind;
+	if (kind === ChatModeKind.Ask || kind === ChatModeKind.Edit) {
+		return true;
+	}
+	// Only a registered participant needs local chat: a query may start with `@` for other reasons, such as a decorator
+	const name = opts?.query?.trimStart().match(agentReg)?.[1];
+	return !!name && (chatAgentService.getAgentsByName(name).length > 0 || !!chatAgentService.getAgentByFullyQualifiedId(name));
+}
+
 abstract class OpenChatGlobalAction extends Action2 {
-	constructor(overrides: Pick<ICommandPaletteOptions, 'keybinding' | 'title' | 'id' | 'menu'>, private readonly mode?: IChatMode) {
+	constructor(overrides: Pick<ICommandPaletteOptions, 'keybinding' | 'title' | 'id' | 'menu'>, private readonly mode?: IChatMode, precondition?: ContextKeyExpression) {
 		super({
 			...overrides,
 			icon: Codicon.chatSparkle,
@@ -283,6 +352,7 @@ abstract class OpenChatGlobalAction extends Action2 {
 			precondition: ContextKeyExpr.and(
 				ChatContextKeys.Setup.hidden.negate(),
 				ChatContextKeys.Setup.disabledInWorkspace.negate(),
+				precondition,
 			)
 		});
 	}
@@ -290,8 +360,16 @@ abstract class OpenChatGlobalAction extends Action2 {
 	override async run(accessor: ServicesAccessor, opts?: string | IChatViewOpenOptions): Promise<IChatAgentResult & { type?: 'confirmation' } | undefined> {
 		opts = typeof opts === 'string' ? { query: opts } : opts;
 
-		const chatService = accessor.get(IChatService);
 		const widgetService = accessor.get(IChatWidgetService);
+		// The Agents view shows sessions, not local chat: what only local chat serves is not available there. The Ask and Edit
+		// mode actions are disabled by their precondition; this covers what a precondition cannot see, the arguments, such as
+		// a mode or a chat participant that the caller asks for.
+		if (accessor.get(IContextKeyService).getContextKeyValue<boolean>(ChatContextKeys.agentsViewActive.key) && requiresLocalChat(opts, this.mode, accessor.get(IChatAgentService))) {
+			accessor.get(INotificationService).info(localize('chat.localChatUnavailable', "Ask and Edit modes and chat participants are not available while the Agents view is enabled."));
+			return;
+		}
+
+		const chatService = accessor.get(IChatService);
 		const toolsService = accessor.get(ILanguageModelToolsService);
 		const hostService = accessor.get(IHostService);
 		const chatAgentService = accessor.get(IChatAgentService);
@@ -358,10 +436,27 @@ abstract class OpenChatGlobalAction extends Action2 {
 				chatService.addCompleteRequest(chatWidget.viewModel.sessionResource, request, undefined, 0, { message: response });
 			}
 		}
+
+		const partialQuery = opts?.isPartialQuery ? opts.query : undefined;
+		if (partialQuery && !chatWidget.viewModel) {
+			// Restoring the model would clear the input, but the model may never arrive if the chat cannot load.
+			const viewModelChanged = Event.toPromise(chatWidget.onDidChangeViewModel);
+			await raceTimeout(viewModelChanged, 5000, () => viewModelChanged.cancel());
+		}
+
+		// Resolve context before prefilling so a late attachment cannot edit the draft restored by Undo.
+		const pendingAttachments: IChatRequestVariableEntry[] = [];
+		const attach = (entry: IChatRequestVariableEntry) => {
+			if (partialQuery) {
+				pendingAttachments.push(entry);
+			} else {
+				chatWidget.attachmentModel.addContext(entry);
+			}
+		};
 		if (opts?.attachScreenshot) {
 			const screenshot = await hostService.getScreenshot();
 			if (screenshot) {
-				chatWidget.attachmentModel.addContext(convertBufferToScreenshotVariable(screenshot));
+				attach(convertBufferToScreenshotVariable(screenshot));
 			}
 		}
 		if (opts?.attachFiles) {
@@ -369,7 +464,15 @@ abstract class OpenChatGlobalAction extends Action2 {
 				const uri = file instanceof URI ? file : file.uri;
 				const range = file instanceof URI ? undefined : file.range;
 
-				if (await fileService.exists(uri)) {
+				if (!await fileService.exists(uri)) {
+					continue;
+				}
+				if (partialQuery) {
+					const entry = await chatWidget.attachmentModel.resolveFile(uri, range);
+					if (entry) {
+						pendingAttachments.push(entry);
+					}
+				} else {
 					chatWidget.attachmentModel.addFile(uri, range);
 				}
 			}
@@ -387,7 +490,7 @@ abstract class OpenChatGlobalAction extends Action2 {
 					continue;
 				}
 
-				chatWidget.attachmentModel.addContext({
+				attach({
 					id: historyItemChange.uri.toString(),
 					name: `${basename(historyItemChange.uri)}`,
 					value: historyItemChange.uri,
@@ -421,7 +524,7 @@ abstract class OpenChatGlobalAction extends Action2 {
 					} satisfies ScmHistoryItemChangeRangeUriFields)
 				});
 
-				chatWidget.attachmentModel.addContext({
+				attach({
 					id: uri.toString(),
 					name: `${basename(uri)}`,
 					value: uri,
@@ -442,24 +545,28 @@ abstract class OpenChatGlobalAction extends Action2 {
 		}
 
 		let resp: Promise<IChatResponseModel | undefined> | undefined;
-
-		if (opts?.query) {
-
-			if (opts.isPartialQuery) {
-				chatWidget.input.showScrollbarUntilAccept();
-				chatWidget.setInput(opts.query);
+		if (partialQuery) {
+			chatWidget.input.showScrollbarUntilAccept();
+			chatWidget.setInput(partialQuery, { undoable: true });
+			if (pendingAttachments.length) {
+				// Remove the draft's pills before addContext deduplicates against the attachments they own.
+				const inlineAttachments = chatWidget.input.inlineAttachments;
+				if (inlineAttachments && pendingAttachments.some(entry => inlineAttachments.isShownInline(entry))) {
+					inlineAttachments.flushPendingChanges();
+				}
+				chatWidget.attachmentModel.addContext(...pendingAttachments);
+			}
+		} else if (opts?.query) {
+			if (!chatWidget.viewModel) {
+				await Event.toPromise(chatWidget.onDidChangeViewModel);
+			}
+			await waitForDefaultAgent(chatAgentService, chatWidget.input.currentModeKind);
+			if (opts.preserveInput) {
+				// Submit the query directly so the user's draft is never overwritten.
+				resp = chatWidget.acceptInput(opts.query, { preserveInput: true });
 			} else {
-				if (!chatWidget.viewModel) {
-					await Event.toPromise(chatWidget.onDidChangeViewModel);
-				}
-				await waitForDefaultAgent(chatAgentService, chatWidget.input.currentModeKind);
-				if (opts.preserveInput) {
-					// Submit the query directly so the user's draft is never overwritten.
-					resp = chatWidget.acceptInput(opts.query, { preserveInput: true });
-				} else {
-					chatWidget.setInput(opts.query); // wait until the model is restored before setting the input, or it will be cleared when the model is restored
-					resp = chatWidget.acceptInput();
-				}
+				chatWidget.setInput(opts.query);
+				resp = chatWidget.acceptInput();
 			}
 		}
 
@@ -646,7 +753,7 @@ export abstract class ModeOpenChatGlobalAction extends OpenChatGlobalAction {
 			id: getOpenChatActionIdForMode(mode),
 			title: localize2('openChatMode', "Open Chat ({0})", mode.label.get()),
 			keybinding
-		}, mode);
+		}, mode, mode.kind === ChatModeKind.Ask || mode.kind === ChatModeKind.Edit ? ChatContextKeys.agentsViewActive.negate() : undefined);
 	}
 }
 
@@ -747,37 +854,9 @@ export function registerChatActions() {
 		}
 
 		async run(accessor: ServicesAccessor) {
-			const layoutService = accessor.get(IWorkbenchLayoutService);
-			const viewsService = accessor.get(IViewsService);
-			const viewDescriptorService = accessor.get(IViewDescriptorService);
 			const widgetService = accessor.get(IChatWidgetService);
-
-			const chatLocation = viewDescriptorService.getViewLocationById(ChatViewId);
-			const chatVisible = viewsService.isViewVisible(ChatViewId);
-			if (chatVisible) {
-				this.updatePartVisibility(layoutService, chatLocation, false);
-			} else {
-				this.updatePartVisibility(layoutService, chatLocation, true);
+			if (await accessor.get(IChatViewHostService).toggle()) {
 				(await widgetService.revealWidget())?.focusInput();
-			}
-		}
-
-		private updatePartVisibility(layoutService: IWorkbenchLayoutService, location: ViewContainerLocation | null, visible: boolean): void {
-			let part: Parts.PANEL_PART | Parts.SIDEBAR_PART | Parts.AUXILIARYBAR_PART | undefined;
-			switch (location) {
-				case ViewContainerLocation.Panel:
-					part = Parts.PANEL_PART;
-					break;
-				case ViewContainerLocation.Sidebar:
-					part = Parts.SIDEBAR_PART;
-					break;
-				case ViewContainerLocation.AuxiliaryBar:
-					part = Parts.AUXILIARYBAR_PART;
-					break;
-			}
-
-			if (part) {
-				layoutService.setPartHidden(!visible, part);
 			}
 		}
 	});
@@ -832,10 +911,10 @@ export function registerChatActions() {
 			});
 		}
 
-		protected override openTab(accessor: ServicesAccessor, group: IEditorGroup): Promise<unknown> {
+		protected override openTab(accessor: ServicesAccessor, group: IEditorGroup, options: IEditorOptions): Promise<unknown> {
 			const widgetService = accessor.get(IChatWidgetService);
 			const input = getNewChatEditorInput(accessor);
-			return widgetService.openSession(input.resource, group, input.options);
+			return widgetService.openSession(input.resource, group, { ...input.options, ...options });
 		}
 	});
 
@@ -952,10 +1031,23 @@ export function registerChatActions() {
 			});
 		}
 
-		async run(accessor: ServicesAccessor) {
+		async run(accessor: ServicesAccessor, options?: INewChatWindowOptions) {
 			const widgetService = accessor.get(IChatWidgetService);
 			const input = getNewChatEditorInput(accessor);
-			await widgetService.openSession(input.resource, AUX_WINDOW_GROUP, { ...input.options, auxiliary: { compact: true, bounds: { width: 640, height: 640 } } });
+			const widget = await widgetService.openSession(input.resource, AUX_WINDOW_GROUP, { ...input.options, auxiliary: { compact: true, bounds: { width: 640, height: 640 }, ...options?.auxiliary } });
+			if (!widget) {
+				return;
+			}
+			if (options?.query !== undefined) {
+				// Before waiting for the agent, so that what the user types meanwhile is kept.
+				widget.setInput(options.query);
+			}
+			if (options?.mode) {
+				const mode = await waitForChatMode(widget, widgetService, options.mode, 5000);
+				if (mode) {
+					widget.input.setChatMode(mode.id, false);
+				}
+			}
 		}
 	});
 
@@ -1643,30 +1735,19 @@ export function registerChatActions() {
 			preferencesService.openSettings({ query: '@feature:chat ' });
 		}
 	});
-
-	MenuRegistry.appendMenuItem(MenuId.ViewTitle, {
-		command: {
-			id: AICustomizationManagementCommands.OpenEditor,
-			title: localize2('openChatCustomizations', "Open Customizations"),
-			category: CHAT_CATEGORY,
-			icon: Codicon.extensions
-		},
-		group: 'navigation',
-		when: ContextKeyExpr.and(
-			ChatContextKeys.enabled,
-			ContextKeyExpr.equals('view', ChatViewId),
-			ChatCustomizationsLocationContext.isEqualTo('chatToolbar'),
-		),
-		order: 6
-	});
 }
 
 export function stringifyItem(item: IChatRequestViewModel | IChatResponseViewModel, includeName = true): string {
-	if (isRequestVM(item)) {
-		return (includeName ? `${item.username}: ` : '') + item.messageText;
-	} else {
-		return (includeName ? `${item.username}: ` : '') + item.response.toString();
+	const prefix = includeName ? `${item.username}: ` : '';
+	if (!isRequestVM(item)) {
+		return prefix + item.response.toString();
 	}
+
+	const feedbackItems = item.variables
+		.filter(isAgentFeedbackVariableEntry)
+		.flatMap(entry => entry.feedbackItems);
+
+	return prefix + formatAgentFeedbackPrompt(item.messageText, feedbackItems);
 }
 
 export interface IToolFilteringOptions {

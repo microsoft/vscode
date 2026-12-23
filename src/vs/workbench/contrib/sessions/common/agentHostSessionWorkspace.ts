@@ -4,15 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
-import { match as matchGlob } from '../../../../base/common/glob.js';
 import { constObservable, derived, IObservable } from '../../../../base/common/observable.js';
 import { extUri, basename } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import type { ISessionGitState } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { getRepositoryRootFromWorktree } from '../../../../platform/agentHost/common/worktreePaths.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IGitHubInfo, ISessionFolder, ISessionWorkspace } from '../../../services/sessions/common/session.js';
+import { IGitHubInfo, ISessionFolder, ISessionGitRepository, ISessionRepository, ISessionWorkspace, SessionRepositoryKind } from '../../../services/sessions/common/session.js';
 
 export interface IAgentHostSessionProjectSummary {
 	readonly uri: URI;
@@ -29,48 +27,8 @@ export interface IAgentHostSessionWorkspaceOptions {
 	 * workspace into a top-level tab (e.g. `"Local"`, `"Remote"`).
 	 */
 	readonly group?: string;
-	/**
-	 * Configured `git.branchProtection` glob patterns. Used to compute
-	 * `baseBranchProtected` on the resulting repository.
-	 */
-	readonly branchProtectionPatterns?: readonly string[];
 	/** Overrides the inferred folder/worktree type icon. See {@link ISessionWorkspace.typeIcon}. */
 	readonly typeIcon?: ThemeIcon;
-}
-
-/**
- * Returns true when `branchName` matches any of the configured
- * `git.branchProtection` glob patterns.
- */
-export function matchesAnyBranchProtectionPattern(branchName: string, patterns: readonly string[] | undefined): boolean {
-	if (!patterns) {
-		return false;
-	}
-	for (const pattern of patterns) {
-		const trimmed = pattern.trim();
-		if (trimmed && matchGlob(trimmed, branchName)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-/**
- * Reads `git.branchProtection` from configuration and normalizes the result
- * into an array of trimmed, non-empty pattern strings.
- *
- * The `git.branchProtection` setting is `resource`-scoped, so the value can
- * differ between workspace folders. Pass the session's working directory (or
- * project URI as a fallback) as `resource` so we read the setting in the
- * scope of the folder VS Code actually has loaded rather than the host
- * window's active workspace.
- */
-export function readBranchProtectionPatterns(configurationService: IConfigurationService, resource?: URI): readonly string[] {
-	const raw = configurationService.getValue<unknown>('git.branchProtection', { resource }) ?? [];
-	const list = Array.isArray(raw) ? raw : [raw];
-	return list
-		.map(p => typeof p === 'string' ? p.trim() : '')
-		.filter(p => p !== '');
 }
 
 export function agentHostSessionWorkspaceKey(workspace: ISessionWorkspace | undefined): string | undefined {
@@ -78,25 +36,36 @@ export function agentHostSessionWorkspaceKey(workspace: ISessionWorkspace | unde
 	if (!workspace || !folder) {
 		return undefined;
 	}
+	// The Git state of a folder's or a found repository's checkout: every field it publishes, but its observables
+	const gitRepositoryKey = (repo: ISessionGitRepository | undefined) => [
+		repo?.workTreeUri ? extUri.getComparisonKey(repo.workTreeUri) : '',
+		repo?.branchName ?? '',
+		repo?.baseBranchName ?? '',
+		repo?.baseBranchRef ?? '',
+		String(repo?.hasGitRemote ?? ''),
+		String(repo?.hasGitHubRemote ?? ''),
+		repo?.upstreamBranchName ?? '',
+		repo?.defaultBranchName ?? '',
+		repo?.defaultRemoteBranchName ?? '',
+		String(repo?.incomingChanges ?? ''),
+		String(repo?.outgoingChanges ?? ''),
+		String(repo?.uncommittedChanges ?? ''),
+		String(repo?.hasGitOperationInProgress ?? ''),
+		// Unknown, a repository, or found not to be one
+		repo ? String(repo.isRepository?.get() ?? '') : '-',
+	].join('\u0001');
 	// Hash every folder so a change to any peer directory (added/removed/reordered)
 	// invalidates the key, not just the primary.
-	const folderKeys = workspace.folders.map(f => {
-		const repo = f.gitRepository;
-		return [
-			extUri.getComparisonKey(f.root),
-			f.workingDirectory ? extUri.getComparisonKey(f.workingDirectory) : '',
-			repo?.branchName ?? '',
-			repo?.baseBranchName ?? '',
-			String(repo?.baseBranchProtected ?? ''),
-			String(repo?.hasGitRemote ?? ''),
-			String(repo?.hasGitHubRemote ?? ''),
-			repo?.upstreamBranchName ?? '',
-			String(repo?.incomingChanges ?? ''),
-			String(repo?.outgoingChanges ?? ''),
-			String(repo?.uncommittedChanges ?? ''),
-		].join('\u0001');
-	});
-	return [workspace.label, ...folderKeys].join('\n');
+	const folderKeys = workspace.folders.map(f => [
+		extUri.getComparisonKey(f.root),
+		f.workingDirectory ? extUri.getComparisonKey(f.workingDirectory) : '',
+		gitRepositoryKey(f.gitRepository),
+	].join('\u0001'));
+	const repositoryKeys = workspace.repositories?.map(repository => [extUri.getComparisonKey(repository.root), extUri.getComparisonKey(repository.folder), repository.kind, gitRepositoryKey(repository.gitRepository)].join('\u0001'));
+	const config = workspace.workspaceConfig;
+	const configKey = config ? [extUri.getComparisonKey(config.uri), config.name, ...config.folders.map(folder => extUri.getComparisonKey(folder))].join('\u0001') : '';
+	// Working directories can arrive equal to a project the session had without them, which changes only whether it requires trust.
+	return [workspace.label, String(workspace.requiresWorkspaceTrust), configKey, repositoryKeys ? `repositories:${repositoryKeys.join('\u0002')}` : '', ...folderKeys].join('\n');
 }
 
 /** Resolves the GitHub info a session folder reports, by working directory. */
@@ -132,7 +101,15 @@ export function buildAgentHostChatWorkspace(sessionWorkspace: ISessionWorkspace 
 	if (folders.length === 0) {
 		return undefined;
 	}
-	if (folders.length === sessionWorkspace.folders.length && folders.every((folder, index) => folder === sessionWorkspace.folders[index])) {
+	// Each repository reports the GitHub info the host records for it: that of its folder, or of its root when found in one
+	const repositories = getFolderGitHubInfo && sessionWorkspace.repositories?.map((repository): ISessionRepository => {
+		const gitHubInfo = getFolderGitHubInfo(repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder);
+		return gitHubInfo && repository.gitRepository && repository.gitRepository.gitHubInfo !== gitHubInfo
+			? { ...repository, gitRepository: { ...repository.gitRepository, gitHubInfo } }
+			: repository;
+	});
+	const repositoriesChanged = !!repositories && repositories.some((repository, index) => repository !== sessionWorkspace.repositories![index]);
+	if (!repositoriesChanged && folders.length === sessionWorkspace.folders.length && folders.every((folder, index) => folder === sessionWorkspace.folders[index])) {
 		return sessionWorkspace;
 	}
 
@@ -143,6 +120,7 @@ export function buildAgentHostChatWorkspace(sessionWorkspace: ISessionWorkspace 
 		uri: usesSessionPrimary ? sessionWorkspace.uri : primaryFolder.root,
 		label: usesSessionPrimary ? sessionWorkspace.label : primaryFolder.name,
 		folders,
+		...(repositoriesChanged ? { repositories } : {}),
 	};
 }
 
@@ -201,7 +179,7 @@ function createAdditionalFolder(workingDirectory: URI, description: string | und
 	};
 }
 
-function withFolderGitState(folder: ISessionFolder, gitState: ISessionGitState): ISessionFolder {
+export function withFolderGitState(folder: ISessionFolder, gitState: ISessionGitState): ISessionFolder {
 	const repository = folder.gitRepository ?? {
 		uri: folder.root,
 		workTreeUri: undefined,
@@ -215,6 +193,7 @@ function withFolderGitState(folder: ISessionFolder, gitState: ISessionGitState):
 			isRepository: constObservable(true),
 			branchName: gitState.branchName,
 			baseBranchName: gitState.baseBranchName,
+			baseBranchRef: gitState.baseBranchRef,
 			hasGitRemote: gitState.hasGitRemote,
 			hasGitHubRemote: gitState.hasGitHubRemote,
 			upstreamBranchName: gitState.upstreamBranchName,
@@ -239,9 +218,7 @@ function withFolderGitHubInfo(folder: ISessionFolder, gitHubInfo: IObservable<IG
 
 export function buildAgentHostSessionWorkspace(project: IAgentHostSessionProjectSummary | undefined, workingDirectories: readonly URI[] | undefined, options: IAgentHostSessionWorkspaceOptions, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState?: ISessionGitState): ISessionWorkspace | undefined {
 	const baseBranchName = gitState?.baseBranchName;
-	const baseBranchProtected = baseBranchName !== undefined
-		? matchesAnyBranchProtectionPattern(baseBranchName, options.branchProtectionPatterns)
-		: undefined;
+	const baseBranchRef = gitState?.baseBranchRef;
 	const hasGitRemote = gitState?.hasGitRemote;
 	const hasGitHubRemote = gitState?.hasGitHubRemote;
 	const upstreamBranchName = gitState?.upstreamBranchName;
@@ -251,7 +228,7 @@ export function buildAgentHostSessionWorkspace(project: IAgentHostSessionProject
 	const outgoingChanges = gitState?.outgoingChanges;
 	const uncommittedChanges = gitState?.uncommittedChanges;
 	const branchName = gitState?.branchName;
-	const gitFields = { branchName, baseBranchName, baseBranchProtected, hasGitRemote, hasGitHubRemote, upstreamBranchName, defaultBranchName, defaultRemoteBranchName, incomingChanges, outgoingChanges, uncommittedChanges };
+	const gitFields = { branchName, baseBranchName, baseBranchRef, hasGitRemote, hasGitHubRemote, upstreamBranchName, defaultBranchName, defaultRemoteBranchName, incomingChanges, outgoingChanges, uncommittedChanges };
 
 	// The primary (index 0) is the session's process root; it carries the git
 	// state / project association. Additional directories carry no per-folder
@@ -276,7 +253,9 @@ export function buildAgentHostSessionWorkspace(project: IAgentHostSessionProject
 				description: options.description,
 				gitRepository: { uri: project.uri, workTreeUri, isRepository: constObservable(true), gitHubInfo, ...gitFields },
 			}, ...additionalFolders],
-			requiresWorkspaceTrust: options.requiresWorkspaceTrust,
+			// Trust covers the folders the agent works in. Without working directories, the folder is the
+			// project the host reports, such as a repository URL, which gives the agent no access to anything.
+			requiresWorkspaceTrust: options.requiresWorkspaceTrust && primary !== undefined,
 			isVirtualWorkspace: false,
 			typeIcon: options.typeIcon,
 		};

@@ -1028,6 +1028,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 		this._cancelBackend();
 		this._teardown();
 		this._setState(ChatSpeechToTextState.Idle);
+		this._accessibilitySignalService.playSignal(AccessibilitySignal.dictationDisconnected);
 		this._notificationService.error(message);
 	}
 
@@ -1291,6 +1292,10 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			return;
 		}
 		this._logService.error('[chat-stt] failed to stream audio to transcription', err);
+		// A dropped connection leaves the socket closing, so the next audio chunk fails before a close event arrives.
+		if (this._activeBackend === 'mai' && !this._transcriptionClient.isConnected) {
+			this._accessibilitySignalService.playSignal(AccessibilitySignal.dictationDisconnected);
+		}
 		this._failSession('audio', localize('chatStt.audioError', "Speech-to-text stopped because audio could not be sent for transcription: {0}", toErrorMessage(err instanceof Error ? err : new Error(String(err)))));
 	}
 
@@ -1414,35 +1419,34 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			const modelSelector = cleanupModel === LLM_CLEANUP_LUNA_MODEL_ID
 				? LLM_CLEANUP_LUNA_MODEL_SELECTOR
 				: LLM_CLEANUP_MODEL_SELECTOR;
+			// The small utility model comes from the utility model service, which applies the user's utility model settings.
+			const selectSmallModel = () => this._chatUtilityModelService.selectSmallModel();
 			this._logService.info(`[chat-stt] selecting language model cleanup model (vendor=${modelSelector.vendor}, id=${modelSelector.id})`);
-			let models = await raceCancellation(
-				this._languageModelsService.selectLanguageModels(modelSelector),
+			let model = await raceCancellation(
+				modelSelector === LLM_CLEANUP_LUNA_MODEL_SELECTOR
+					? this._languageModelsService.selectLanguageModels(modelSelector).then(models => models.at(0))
+					: selectSmallModel(),
 				cts.token,
-				[],
 			);
 			let selectedCleanupModel = cleanupModel;
 			if (cts.token.isCancellationRequested) {
 				this._logService.info(`[chat-stt] skipped language model cleanup (reason=${timedOut ? 'timeout' : 'cancelledBeforeRequest'}, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 				return undefined;
 			}
-			if (!models.length && cleanupModel !== LLM_CLEANUP_MODEL_SELECTOR.id) {
+			if (!model && cleanupModel !== LLM_CLEANUP_MODEL_SELECTOR.id) {
 				this._logService.info(`[chat-stt] ${cleanupModel} cleanup model unavailable; falling back to copilot-utility-small`);
-				models = await raceCancellation(
-					this._languageModelsService.selectLanguageModels(LLM_CLEANUP_MODEL_SELECTOR),
-					cts.token,
-					[],
-				);
+				model = await raceCancellation(selectSmallModel(), cts.token);
 				selectedCleanupModel = LLM_CLEANUP_MODEL_SELECTOR.id;
 				if (cts.token.isCancellationRequested) {
 					this._logService.info(`[chat-stt] skipped language model cleanup (reason=${timedOut ? 'timeout' : 'cancelledBeforeRequest'}, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 					return undefined;
 				}
 			}
-			if (!models.length) {
+			if (!model) {
 				this._logService.info(`[chat-stt] skipped language model cleanup (reason=noModel, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 				return undefined;
 			}
-			this._logService.info(`[chat-stt] selected language model cleanup model (id=${selectedCleanupModel}, elapsedMs=${Date.now() - cleanupStartMs}, modelCount=${models.length})`);
+			this._logService.info(`[chat-stt] selected language model cleanup model (id=${selectedCleanupModel}, elapsedMs=${Date.now() - cleanupStartMs})`);
 
 			phase = 'loadInstructions';
 			const dictationInstructions = await raceCancellation(
@@ -1471,7 +1475,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 				: {};
 			let cleaned = await this._chatUtilityModelService.sendRequest({
 				purpose: 'dictationCleanup',
-				model: models[0],
+				model,
 				messages: [
 					{ role: ChatMessageRole.System, content: [{ type: 'text', value: systemPrompt }] },
 					{ role: ChatMessageRole.User, content: [{ type: 'text', value: transcriptPayload }] },

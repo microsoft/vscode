@@ -5,7 +5,7 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
-import { captureAnimationTarget, triggerConfettiAnimation } from '../../../../../../base/browser/ui/animations/animations.js';
+import { triggerConfettiAnimation } from '../../../../../../base/browser/ui/animations/animations.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Action } from '../../../../../../base/common/actions.js';
@@ -43,7 +43,8 @@ export interface IChatSessionArchiveNudgeOptions {
 	readonly compact?: boolean;
 	readonly onArchive: () => Promise<void>;
 	readonly onDismiss: () => void;
-	readonly onOpenCleanupSettings: () => Promise<unknown>;
+	/** Omitted where settings cannot be opened, which hides the configure button. */
+	readonly onOpenCleanupSettings?: () => Promise<unknown>;
 }
 
 /** A session-scoped suggestion whose owner decides when archiving is appropriate. */
@@ -156,6 +157,7 @@ export class ChatSessionArchiveNudge extends Disposable {
 		this.cleanupSettingsButton.label = compact
 			? localize('chat.sessionArchiveNudge.configure', "Configure")
 			: localize('chat.sessionArchiveNudge.configureAutomaticCleanup', "Configure Automatic Cleanup");
+		dom.setVisibility(!!options.onOpenCleanupSettings, this.cleanupSettingsButton.element);
 		const parent = compact ? this.contentElement : this.domNode;
 		if (this.footerElement.parentElement !== parent) {
 			const focusedElement = dom.getActiveElement();
@@ -278,17 +280,16 @@ export class ChatSessionArchiveNudge extends Disposable {
 			return;
 		}
 
-		const animationTarget = captureAnimationTarget(this.archiveButton.element);
 		if (!this.accessibilityService.isMotionReduced()) {
 			logSettingExperimentTrigger(this.telemetryService, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING);
+			if (this.configurationService.getValue<boolean>(SESSIONS_MARK_AS_DONE_CONFETTI_SETTING)) {
+				triggerConfettiAnimation(this.archiveButton.element);
+				void this.accessibilitySignalService.playSignal(AccessibilitySignal.confetti);
+			}
 		}
 		this.setArchiving(true);
 		try {
 			await this.options.onArchive();
-			if (this.configurationService.getValue<boolean>(SESSIONS_MARK_AS_DONE_CONFETTI_SETTING) && !this.accessibilityService.isMotionReduced()) {
-				triggerConfettiAnimation(animationTarget);
-				this.accessibilitySignalService.playSignal(AccessibilitySignal.confetti);
-			}
 		} catch (error) {
 			this.notificationService.error(this.options.archivesChat
 				? this.markAsDone
@@ -306,7 +307,7 @@ export class ChatSessionArchiveNudge extends Disposable {
 
 	private async openCleanupSettings(): Promise<void> {
 		try {
-			await this.options.onOpenCleanupSettings();
+			await this.options.onOpenCleanupSettings?.();
 		} catch (error) {
 			this.notificationService.error(localize('chat.sessionArchiveNudge.openCleanupSettingsError', "Unable to open automatic cleanup settings: {0}", toErrorMessage(error)));
 		}

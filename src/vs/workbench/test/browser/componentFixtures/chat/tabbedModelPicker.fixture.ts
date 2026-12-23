@@ -12,6 +12,7 @@ import { constObservable, observableValue } from '../../../../../base/common/obs
 import { extUri } from '../../../../../base/common/resources.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { isDefined } from '../../../../../base/common/types.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { localize } from '../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
@@ -46,11 +47,12 @@ import { ChatConfiguration } from '../../../../contrib/chat/common/constants.js'
 import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
 import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerCard.js';
-import { ITabbedModelPickerContext, TabbedModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/languageModelPicker.js';
 import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerTabs.js';
+import { IAgentModelPreferences } from '../../../../contrib/chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { NullLanguageModelsService } from '../../../../contrib/chat/test/common/languageModels.js';
 import { TestChatEntitlementService } from '../../../common/workbenchTestServices.js';
 import { TestEditorService } from '../../workbenchTestServices.js';
@@ -60,6 +62,7 @@ import '../../../../contrib/chat/browser/widget/media/chat.css';
 import '../../../../contrib/chat/browser/widget/input/modelPicker/media/modelPicker.css';
 
 const EXTENSION = new ExtensionIdentifier('fixture.models');
+const RETIRING_MESSAGE = 'This model is retiring soon.';
 
 interface IFixtureModelOptions {
 	readonly vendor?: string;
@@ -128,7 +131,7 @@ function createModel(id: string, name: string, options: IFixtureModelOptions = {
 			modelGroup: options.modelGroupId ? { id: options.modelGroupId } : undefined,
 			targetChatSessionType: options.targetChatSessionType,
 			promo: options.promoDiscount ? { id: 'promo', discountPercent: options.promoDiscount, message: 'Discounted for a limited time.' } : undefined,
-			warningText: options.retiring ? { model_pending_deprecation: 'This model is retiring soon.' } : undefined,
+			warningText: options.retiring ? { model_pending_deprecation: RETIRING_MESSAGE } : undefined,
 			maxInputTokens: 264000,
 			maxOutputTokens: 64000,
 			isDefaultForLocation: {},
@@ -178,6 +181,11 @@ const COPILOT_NOTICE_MODELS = [
 	createModel('gpt-5-1', 'GPT-5.1', { category: 'versatile', priceCategory: 'low', promoDiscount: 25 }),
 	createModel('gpt-4-turbo', 'GPT-4 Turbo', { category: 'versatile', priceCategory: 'medium', retiring: true }),
 ];
+
+/** Copilot also gives a retirement as the model's tooltip, which explains the row's warning icon elsewhere. */
+const PENDING_DEPRECATION_MODEL = createModel('gemini-3-8-flash', 'Gemini 3.8 Flash', {
+	category: 'versatile', priceCategory: 'low', costs: true, retiring: true, tooltip: RETIRING_MESSAGE,
+});
 
 /** The full effort ladder a real model can publish, where the labels vary in width. */
 const MANY_EFFORT_MODEL = createModel('gpt-5-6-terra', 'GPT-5.6 Terra', {
@@ -264,6 +272,29 @@ const COPILOT_FUSION_MODELS = [COPILOT_FUSION_MODEL, ...RELAYED_MODELS.slice(1)]
 /** Copilot Fusion without a discount, which it marks as recommended instead. */
 const COPILOT_FUSION_FULL_PRICE_MODELS = [{ ...COPILOT_FUSION_MODEL, metadata: { ...COPILOT_FUSION_MODEL.metadata, autoModelDiscountPercent: undefined } }, ...RELAYED_MODELS.slice(1)];
 const ALL_MODELS = [...COPILOT_ONLY_MODELS, ...OLLAMA_MODELS];
+
+/** A model router as the Copilot agent host lists it, with what it is for. */
+function createModelRouter(id: string, name: string, description: string, routes: readonly string[]): ILanguageModelChatMetadataAndIdentifier {
+	const model = createModel(`model-router:${id}`, name, { vendor: 'agent-host-copilotcli', isBYOK: true, modelGroupId: 'copilot' });
+	return {
+		...model,
+		metadata: {
+			...model.metadata, detail: 'Model router', tooltip: description,
+			detailsResource: URI.file(`/home/user/.agents/model-routers/${id}.model-router.yaml`),
+			modelRouterRoutes: routes.map(route => ({ model: route })),
+		},
+	};
+}
+const DAILY_DRIVER_ROUTER = createModelRouter('daily-driver', 'Daily Driver', 'Opus for features and bugs, Haiku for quick answers', ['Claude Opus 5.5', 'Claude Haiku 5.5']);
+const TEAM_DEMO_ROUTER = createModelRouter('team-demo', 'Team Demo', 'Plans on Opus, builds on Sonnet', ['Claude Opus 5.5', 'Claude Sonnet 5.5']);
+/** Copilot Fusion with the user's model routers, which are listed after it. */
+const COPILOT_FUSION_WITH_ROUTERS_MODELS = [...COPILOT_FUSION_MODELS, DAILY_DRIVER_ROUTER, TEAM_DEMO_ROUTER];
+/** More routers than Copilot Fusion lists before folding the rest away. */
+const COPILOT_FUSION_WITH_MANY_ROUTERS_MODELS = [
+	...COPILOT_FUSION_WITH_ROUTERS_MODELS,
+	createModelRouter('reviews', 'Reviews', 'A second opinion from another provider', ['GPT-6.1 Sol']),
+	createModelRouter('writing', 'Writing', 'Sonnet for docs and release notes', ['Claude Sonnet 5.5']),
+];
 
 const GB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -483,6 +514,10 @@ interface IPickerFixtureOptions {
 	readonly pendingStops?: readonly string[];
 	/** Opens the "On This Device" tab at this family's detail page, as the show-details command does. */
 	readonly openLocalModelDetails?: string;
+	/** The models a custom agent prefers or requires, which narrow the list and explain it in the footer. */
+	readonly agentModelPreferences?: IAgentModelPreferences;
+	/** Whether the chat can write a model router, which the picker then offers to start. */
+	readonly canCreateModelRouter?: boolean;
 }
 
 export async function renderPicker(context: ComponentFixtureContext, options: IPickerFixtureOptions = {}): Promise<void> {
@@ -502,6 +537,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 		additionalServices: registration => {
 			registerWorkbenchServices(registration);
 			registration.defineInstance(IEditorService, disposableStore.add(new TestEditorService()));
+			registration.defineInstance(IProductService, upcastPartial<IProductService>({ version: '1.140.0' }));
 			if (options.managedDefaultModel !== undefined) {
 				const configurationService = new class extends TestConfigurationService {
 					override inspect<T>(key: string): IConfigurationValue<T> {
@@ -559,13 +595,14 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 	container.appendChild(anchor);
 
-	const picker = disposableStore.add(instantiationService.createInstance(TabbedModelPicker));
+	const picker = disposableStore.add(instantiationService.createInstance(LanguageModelPicker));
 	const configurationAccess = createConfigurationAccess();
 	for (const [modelId, values] of Object.entries(options.configured ?? {})) {
 		void configurationAccess.setModelConfiguration(modelId, values);
 	}
-	let pickerContext: ITabbedModelPickerContext = {
+	let pickerContext: ILanguageModelPickerContext = {
 		comparison: options.comparison,
+		agentModelPreferences: options.agentModelPreferences,
 		models: [...options.models ?? ALL_MODELS, ...options.localModels?.families.map(family => createOnDeviceModel(family, options.onDeviceThinking?.[family.familyId])).filter(isDefined) ?? []],
 		selectedModelId: options.selectedModelId ?? 'copilot/gpt-5-5',
 		pinnedModelIds: options.pinnedModelIds ?? ['copilot/claude-sonnet-5'],
@@ -581,6 +618,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 			};
 		},
 		onManageModels: () => { },
+		onCreateModelRouter: options.canCreateModelRouter ? () => { } : undefined,
 		onDidToggleOtherModels: () => { },
 		onDidSearch: () => { },
 		onConfigurationChanged: () => { },
@@ -603,11 +641,11 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 			if (picker.isVisible) {
 				picker.hide();
 			} else {
-				picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+				picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 			}
 		}));
 	}
-	picker.show(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
+	picker.showChat(anchor, pickerContext, options.openSelectedDetails ? pickerContext.selectedModelId : undefined);
 
 	if (options.expandOther) {
 		[...container.querySelectorAll<HTMLElement>('.monaco-list-row.action')]
@@ -832,6 +870,17 @@ export default defineThemedFixtureGroup({ path: 'chat/input/tabbedModelPicker' }
 			},
 		}),
 	}),
+	PickerAnchoredAgentRequiredModels: defineComponentFixture({
+		render: context => renderPicker(context, {
+			anchored: true,
+			anchorRight: true,
+			models: COPILOT_MODELS.filter(model => model.metadata.id === 'claude-sonnet-5' || model.metadata.id === 'gpt-5-3-codex'),
+			selectedModelId: 'copilot/claude-sonnet-5',
+			pinnedModelIds: [],
+			controlModels: { ...CONTROL_MODELS, 'gpt-5-3-codex': { label: 'GPT-5.3-Codex', exists: true, demoted: true } },
+			agentModelPreferences: { models: ['Claude Sonnet 5', 'GPT-5.3-Codex'], required: true, source: { name: 'Reviewer', uri: URI.file('/workspace/.github/agents/reviewer.agent.md') } },
+		}),
+	}),
 	PickerAnchoredAutoSelected: defineComponentFixture({
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderPicker(context, { anchored: true, selectedModelId: AUTO_MODEL.identifier }),
@@ -968,6 +1017,35 @@ export default defineThemedFixtureGroup({ path: 'chat/input/tabbedModelPicker' }
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderPicker(context, { models: COPILOT_FUSION_FULL_PRICE_MODELS, selectedModelId: 'agent-host-copilotcli/gpt-5-5', entitlement: ChatEntitlement.Pro }),
 	}),
+	/**
+	 * Copilot Fusion and the user's model routers, its custom versions, under a Fusion heading, then the row that
+	 * starts another. The routers are Fusion's siblings, not its children, so its discount does not look like theirs.
+	 */
+	PickerCopilotFusionWithRouters: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_ROUTERS_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	PickerCopilotFusionRouterSelected: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_ROUTERS_MODELS, selectedModelId: DAILY_DRIVER_ROUTER.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	/** Past the first two routers, the rest fold away behind More Routers. */
+	PickerCopilotFusionWithManyRouters: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_WITH_MANY_ROUTERS_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	/** With no routers yet, Copilot Fusion offers only to start one. */
+	PickerCopilotFusionWithoutRouters: defineComponentFixture({
+		render: context => renderPicker(context, { models: COPILOT_FUSION_MODELS, selectedModelId: COPILOT_FUSION_MODEL.identifier, entitlement: ChatEntitlement.Pro, canCreateModelRouter: true }),
+	}),
+	/** Copilot Fusion as the organization default, with a saved effort level: its discount and Org default badges leave room for the whole effort level button. */
+	PickerCopilotFusionOrgDefault: defineComponentFixture({
+		render: context => renderPicker(context, {
+			models: COPILOT_FUSION_MODELS,
+			selectedModelId: COPILOT_FUSION_MODEL.identifier,
+			managedDefaultModel: 'auto',
+			configured: { [COPILOT_FUSION_MODEL.identifier]: { reasoningEffort: 'hydrafusion' } },
+			entitlement: ChatEntitlement.Pro,
+		}),
+	}),
 	/** HydraFusion's details, with Default and Max as its tiers, before either is chosen. */
 	PickerHydraFusionDetails: defineComponentFixture({
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
@@ -1092,4 +1170,5 @@ export default defineThemedFixtureGroup({ path: 'chat/input/tabbedModelPicker' }
 		render: context => renderCard(context, MANY_EFFORT_MODEL, false),
 	}),
 	CardWithoutConfiguration: defineComponentFixture({ render: context => renderCard(context, COPILOT_MODELS[2], false) }),
+	CardPendingDeprecation: defineComponentFixture({ render: context => renderCard(context, PENDING_DEPRECATION_MODEL, false) }),
 });

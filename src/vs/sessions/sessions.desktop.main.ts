@@ -28,7 +28,8 @@ registerOpenAgentsWindowCommand();
 // Per-session layout controller (desktop / web desktop layout).
 import './contrib/layout/browser/sessions.layout.contribution.js';
 import './contrib/canvases/electron-browser/sessionCanvases.contribution.js';
-import './contrib/sessionInputBanners/electron-browser/sessionDiskSpace.contribution.js';
+import '../workbench/contrib/sessions/electron-browser/sessionDiskSpace.contribution.js';
+import '../workbench/contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 //#endregion
 
@@ -71,6 +72,7 @@ import '../workbench/services/secrets/electron-browser/secretStorageService.js';
 import '../workbench/services/localization/electron-browser/languagePackService.js';
 import '../workbench/services/telemetry/electron-browser/telemetryService.js';
 import '../workbench/services/extensions/electron-browser/extensionHostStarter.js';
+import '../workbench/services/extensions/electron-browser/extensionLockService.js';
 import '../platform/extensionResourceLoader/common/extensionResourceLoaderService.js';
 import '../workbench/services/localization/electron-browser/localeService.js';
 import '../workbench/services/extensions/electron-browser/extensionsScannerService.js';
@@ -103,6 +105,7 @@ import '../platform/extensionManagement/electron-browser/extensionsProfileScanne
 import '../platform/sandbox/electron-browser/sandboxHelperService.js';
 import '../platform/webContentExtractor/electron-browser/webContentExtractorService.js';
 import '../platform/agentHost/electron-browser/agentHostMcpOAuthMetadataService.js';
+import '../platform/agentHost/electron-browser/appleContainerInstallerService.js';
 import '../workbench/services/browserView/electron-browser/playwrightWorkbenchService.js';
 import '../workbench/services/process/electron-browser/processService.js';
 import '../workbench/services/power/electron-browser/powerService.js';
@@ -115,6 +118,7 @@ import { AgentsWindowRemoteAgentHostService } from '../platform/agentHost/browse
 import { ISSHHostKeyTrustService } from '../platform/agentHost/common/sshHostKeyTrust.js';
 import { SSHHostKeyTrustService } from '../platform/agentHost/browser/sshHostKeyTrustService.js';
 import { registerSharedProcessRemoteService } from '../platform/ipc/electron-browser/services.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { IPluginGitService } from '../workbench/contrib/chat/common/plugins/pluginGitService.js';
 import { NativePluginGitCommandService } from '../workbench/contrib/chat/electron-browser/pluginGitCommandService.js';
 import { IUserDataInitializationService, UserDataInitializationService } from '../workbench/services/userData/browser/userDataInit.js';
@@ -128,6 +132,7 @@ registerSingleton(IPluginGitService, NativePluginGitCommandService, Instantiatio
 registerSingleton(IRemoteAgentHostService, AgentsWindowRemoteAgentHostService, InstantiationType.Delayed);
 registerSingleton(ISSHHostKeyTrustService, SSHHostKeyTrustService, InstantiationType.Delayed);
 registerSharedProcessRemoteService(ILocalGitService, 'localGit');
+registerSharedProcessRemoteService(ICloudSandboxPortRelayService, CLOUD_SANDBOX_PORT_RELAY_CHANNEL);
 
 
 //#endregion
@@ -137,6 +142,9 @@ registerSharedProcessRemoteService(ILocalGitService, 'localGit');
 
 // Logs
 import '../workbench/contrib/logs/electron-browser/logs.contribution.js';
+
+// Telemetry
+import '../workbench/contrib/telemetry/electron-browser/telemetry.contribution.js';
 
 // Localizations
 import '../workbench/contrib/localization/electron-browser/localization.contribution.js';
@@ -150,6 +158,9 @@ import '../workbench/contrib/codeEditor/electron-browser/codeEditor.contribution
 // Debug
 import '../workbench/contrib/debug/electron-browser/extensionHostDebugService.js';
 
+// Workspaces
+import '../workbench/contrib/workspaces/electron-browser/workspaces.contribution.js';
+
 // Extension devtools
 import '../workbench/contrib/extensions/electron-browser/devtoolsExtensionHost.contribution.js';
 
@@ -159,6 +170,9 @@ import '../workbench/contrib/extensions/electron-browser/extensions.contribution
 
 // Issues
 import '../workbench/contrib/issue/electron-browser/issue.contribution.js';
+
+// Screenshot Tool
+import '../workbench/contrib/screenshotTool/electron-browser/screenshotTool.contribution.js';
 
 // Surveys
 import '../workbench/contrib/surveys/browser/survey.contribution.js';
@@ -182,6 +196,8 @@ import '../workbench/contrib/modernUI/electron-browser/frostedGlass.contribution
 // Tags
 import '../workbench/contrib/tags/electron-browser/workspaceTagsService.js';
 import '../workbench/contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import '../workbench/contrib/performance/electron-browser/performance.contribution.js';
 
@@ -234,6 +250,9 @@ import '../workbench/contrib/keybindingsExport/electron-browser/keybindingsExpor
 // Computer Use setup: drag Copilot Computer Use into System Settings
 import '../workbench/contrib/chat/electron-browser/agentSessions/computerUseHelperApp.contribution.js';
 
+// Chat: attach a screenshot of the window of another app
+import '../workbench/contrib/chat/electron-browser/actions/chatAppWindowScreenshotActions.js';
+
 //#endregion
 
 
@@ -242,6 +261,7 @@ import '../workbench/contrib/chat/electron-browser/agentSessions/computerUseHelp
 import './electron-browser/sessions.desktop.contribution.js';
 import './contrib/openAgentsWindow/electron-browser/openAgentsWindow.contribution.js';
 import './contrib/openAgentsWindow/electron-browser/openAgentsWindowKeybindingTip.js';
+import './contrib/agentsLauncher/electron-browser/agentsLauncher.contribution.js';
 
 // Remote Agent Host
 import '../workbench/services/agentHost/electron-browser/agentHostService.js';
@@ -254,15 +274,19 @@ import './contrib/providers/remoteAgentHost/browser/tunnelAgentHost.contribution
 import './contrib/providers/remoteAgentHost/browser/wslAgentHost.contribution.js';
 import './contrib/providers/remoteAgentHost/browser/sshAgentHost.contribution.js';
 import './contrib/providers/remoteAgentHost/browser/webSocketAgentHost.contribution.js';
-import './contrib/providers/remoteAgentHost/browser/devContainerAgentHostService.contribution.js';
+import '../workbench/contrib/sessions/providers/remoteAgentHost/browser/devContainerAgentHostService.contribution.js';
 import './contrib/providers/remoteAgentHost/browser/remoteWorkspaceHandoffService.js';
 import './contrib/providers/remoteAgentHost/electron-browser/devContainerAgentHostConnector.contribution.js';
 import './contrib/providers/remoteAgentHost/electron-browser/remotes.contribution.js';
 // Change Preferred Remote Agent Location (Chat: ... command)
 import './contrib/providers/remoteAgentHost/electron-browser/remoteAgentHostLocationPreferenceCommand.js';
 import './contrib/providers/remoteAgentHost/electron-browser/forgetSSHHostKeyCommand.js';
+import './contrib/providers/remoteAgentHost/electron-browser/installAppleContainerCommand.js';
 // Copilot cloud sandbox connections (copilot-developer-cli) over a Web PubSub AHP relay
 import './contrib/providers/remoteAgentHost/browser/cloudSandboxAgentHost.contribution.js';
+// Ports panel of the session, and the forwarded ports of cloud sandboxes
+import './contrib/sessionPorts/browser/sessionPorts.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxPorts.contribution.js';
 // Chat
 import './contrib/agentFeedback/browser/agentFeedback.contribution.js';
 import './contrib/chat/electron-browser/chat.contribution.js';

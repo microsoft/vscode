@@ -309,7 +309,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 				if (e.affectsConfiguration(TerminalSettingId.UnicodeVersion)) {
 					this._updateUnicodeVersion();
 				}
-				if (e.affectsConfiguration(TerminalSettingId.ShellIntegrationDecorationsEnabled)) {
+				if (e.affectsConfiguration(TerminalSettingId.ShellIntegrationDecorationsEnabled) || e.affectsConfiguration(LayoutSettings.MODERN_UI)) {
 					this._updateTheme();
 				}
 			}));
@@ -728,6 +728,10 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 
 	getFont(): ITerminalFont {
 		return this._terminalConfigurationService.getFont(dom.getWindow(this.raw.element), this._core);
+	}
+
+	setBufferLineWrapped(lineIndex: number, isWrapped: boolean): void {
+		this._core._bufferService.buffer.setWrapped(lineIndex, isWrapped);
 	}
 
 	getLongestViewportWrappedLineLength(): number {

@@ -14,7 +14,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { memoize } from '../../../../base/common/decorators.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { parseLineAndColumnAware } from '../../../../base/common/extpath.js';
-import { LogLevelToString } from '../../../../platform/log/common/log.js';
+import { ILogger, LogLevelToString } from '../../../../platform/log/common/log.js';
 import { isUndefined } from '../../../../base/common/types.js';
 import { refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
@@ -291,7 +291,8 @@ export class BrowserWorkbenchEnvironmentService implements IBrowserWorkbenchEnvi
 		private readonly workspaceId: string,
 		readonly logsHome: URI,
 		readonly options: IWorkbenchConstructionOptions,
-		private readonly productService: IProductService
+		private readonly productService: IProductService,
+		private readonly logService?: ILogger
 	) {
 		if (options.workspaceProvider && Array.isArray(options.workspaceProvider.payload)) {
 			try {
@@ -379,6 +380,11 @@ export class BrowserWorkbenchEnvironmentService implements IBrowserWorkbenchEnvi
 			const fileToOpen = this.payload.get('openFile');
 			if (fileToOpen) {
 				const fileUri = URI.parse(fileToOpen);
+				const scheme = fileUri.scheme.toLowerCase();
+				if (scheme === Schemas.http || scheme === Schemas.https) {
+					this.logService?.warn('Cannot open a network resource from a workbench URL payload.');
+					return undefined;
+				}
 
 				// Support: --goto parameter to open on line/col
 				if (this.payload.has('gotoLineMode')) {

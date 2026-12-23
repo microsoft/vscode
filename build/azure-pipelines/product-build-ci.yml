@@ -1,10 +1,8 @@
 # CI build pipeline.
 #
-# Runs the stages of the CI builds of the product build (product-build.yml):
-# the quality checks, and the CI test jobs of Windows, Linux and macOS. The
-# product build pipeline no longer runs CI builds of its own (trigger: none), but
-# a CI build can still be queued there manually, so keep the stages in sync with
-# the VSCODE_CIBUILD path of product-build.yml.
+# Runs the CI builds of main and release/* commits: the quality checks, and the
+# CI test jobs of Windows, Linux and macOS. The product build (product-build.yml)
+# runs the same test jobs for its x64 (macOS: arm64) builds.
 #
 # It never signs or publishes anything, so it uses the unofficial 1ES template
 # with the SDL tools disabled, and its expanded YAML must not reference the
@@ -41,13 +39,13 @@ variables:
     value: insider
   - name: NPM_REGISTRY
     value: 'https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/'
+    readonly: true
   - name: CARGO_REGISTRY
     value: 'sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/'
+    readonly: true
   - name: VSCODE_CIBUILD
     value: true
   - name: VSCODE_PUBLISH
-    value: false
-  - name: VSCODE_STEP_ON_IT
     value: false
   # The day of the workspace images of the CI test jobs (see build/azure-pipelines/common/workspaceImage.ts):
   # the first CI build of a day builds a new one. The same in every job of a run, unlike the clock.
@@ -138,6 +136,7 @@ extends:
           - template: build/azure-pipelines/product-quality-checks.yml@self
             parameters:
               VSCODE_PRIVILEGED_CONNECTIONS: false
+              VSCODE_CHECK_MOBILE_BOUNDARY: true
 
       - ${{ if eq(parameters.VSCODE_BUILD_WIN32, true) }}:
         - stage: Windows
@@ -219,6 +218,7 @@ extends:
                   - smoke-electron
                   - smoke-wsl-kerberos-proxy
                   - smoke-wsl-basic-proxy
+                  - smoke-wsl-basic-pac-proxy
             - template: build/azure-pipelines/win32/product-build-win32-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -334,6 +334,7 @@ extends:
                 VSCODE_ARCH: arm64
                 VSCODE_CHECK_ONLY: true
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
+                VSCODE_PRIVILEGED_CONNECTIONS: false
 
             # The test jobs start from its workspace image when the cache has one, without waiting for it
             - template: build/azure-pipelines/darwin/product-build-darwin-workspace-image.yml@self
@@ -347,6 +348,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Unit Tests (Electron)
                 VSCODE_TEST_IDS:
                   - unit-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -356,6 +358,7 @@ extends:
                 VSCODE_TEST_IDS:
                   - unit-node
                   - unit-browser-webkit
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -367,6 +370,7 @@ extends:
                   - integration-remote
                   - smoke-browser-chromium
                   - smoke-remote
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -375,6 +379,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Integration Tests (Electron)
                 VSCODE_TEST_IDS:
                   - integration-electron
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -383,6 +388,7 @@ extends:
                 VSCODE_JOB_DISPLAY_NAME: Agent Host E2E Tests (Electron)
                 VSCODE_TEST_IDS:
                   - integration-agent-host-e2e
+                VSCODE_PRIVILEGED_CONNECTIONS: false
             - template: build/azure-pipelines/darwin/product-build-darwin-ci.yml@self
               parameters:
                 VSCODE_CIBUILD: true
@@ -394,3 +400,4 @@ extends:
                   - smoke-agents-pac-proxy
                   - smoke-agents-kerberos-pac-proxy
                   - smoke-agents-basic-proxy
+                VSCODE_PRIVILEGED_CONNECTIONS: false

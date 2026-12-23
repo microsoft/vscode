@@ -15,7 +15,7 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { AnchorPosition } from '../../../../../base/common/layout.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, derived, IObservable } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -94,14 +94,13 @@ export class ArtifactIntegrationGroup extends Disposable {
 	readonly summary: IObservable<IArtifactIntegrationGroupSummary>;
 
 	constructor(
-		id: string,
 		readonly members: IObservable<readonly IArtifactIntegrationGroupMember[]>,
 		readonly detailsHost: IArtifactDetailsHost,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
 		this.summary = derived(this, reader => getArtifactIntegrationGroupSummary(members.read(reader).map(member => member.presentation.snapshot.read(reader))));
-		const action = this._register(new Action(`artifactIntegrationGroup.${id}`, this.summary.get().label));
+		const action = this._register(new Action('artifactIntegrationGroup', this.summary.get().label));
 		this._register(autorun(reader => {
 			action.label = this.summary.read(reader).label;
 		}));
@@ -280,6 +279,8 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 	private view: IOpenContextView | undefined;
 	private restoreFocus = false;
 	private disposing = false;
+	/** Keeps the details this dropdown replaced, so its rows mark their active section and activating it closes them. */
+	private detailsSuspension: IDisposable | undefined;
 
 	/**
 	 * @param pill The group pill, which positions the dropdown and toggles it itself.
@@ -304,6 +305,7 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 			const members = this.group.members.read(reader);
 			const summary = this.group.summary.read(reader);
 			const selected = this.group.detailsHost.selected.read(reader);
+			const activeSection = this.group.detailsHost.activeSection.read(reader);
 			this.header.textContent = summary.title;
 			this.element.setAttribute('aria-label', summary.label);
 			const active = getActiveElement();
@@ -320,12 +322,13 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 				if (!row) {
 					row = new ArtifactIntegrationGroupRow(this.hoverService, this.hoverLifecycleOptions, {
 						open: entry => this.openResource(entry),
-						openDetails: (presentation, selection) => this.openDetails(presentation, selection),
+						openDetails: (presentation, selection, sectionId) => this.openDetails(presentation, selection, sectionId),
 						run: (action, keepOpen) => this.runAction(action, keepOpen),
 					});
 					this.rows.set(member.entry.id, row);
 				}
-				row.update(member, member.presentation.snapshot.read(reader), member.presentation === selected, index, members.length);
+				const isSelected = member.presentation === selected;
+				row.update(member, member.presentation.snapshot.read(reader), isSelected, isSelected ? activeSection : undefined, index, members.length);
 				if (next !== row.element) {
 					this.list.insertBefore(row.element, next);
 				}
@@ -343,6 +346,7 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 	}
 
 	show(): void {
+		this.detailsSuspension = this.group.detailsHost.suspend();
 		const targetWindow = getWindow(this.pill);
 		this.view = this.contextViewService.showContextView({
 			getAnchor: () => this.pill,
@@ -400,13 +404,17 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 		entry.open();
 	}
 
-	private openDetails(presentation: ArtifactIntegrationPresentation, selection: ArtifactDetailsSelection | undefined): void {
+	private openDetails(presentation: ArtifactIntegrationPresentation, selection: ArtifactDetailsSelection | undefined, sectionId: string): void {
 		const button = this.button;
 		const host = this.group.detailsHost;
+		// The section decides on the details this dropdown replaced: it shows them again, switches them, or closes them.
+		const suspension = this.detailsSuspension;
+		this.detailsSuspension = undefined;
 		this.hide(false);
 		if (button.isConnected) {
-			host.toggle(presentation, button, selection);
+			host.toggle(presentation, button, selection, sectionId);
 		}
+		suspension?.dispose();
 	}
 
 	private runAction(action: IChatPillAction, keepOpen: boolean): void {
@@ -467,12 +475,15 @@ class ArtifactIntegrationGroupDropdown extends Disposable {
 		this.disposing = true;
 		this.view?.close();
 		super.dispose();
+		// After the rows, which would otherwise rerender as the hidden details close.
+		this.detailsSuspension?.dispose();
+		this.detailsSuspension = undefined;
 	}
 }
 
 interface IArtifactIntegrationGroupRowDelegate {
 	open(entry: IChatPillEntry): void;
-	openDetails(presentation: ArtifactIntegrationPresentation, selection: ArtifactDetailsSelection | undefined): void;
+	openDetails(presentation: ArtifactIntegrationPresentation, selection: ArtifactDetailsSelection | undefined, sectionId: string): void;
 	run(action: IChatPillAction, keepOpen: boolean): void;
 }
 
@@ -503,7 +514,7 @@ class ArtifactIntegrationGroupRow extends Disposable {
 		this.title = append(this.element, $('span.artifact-group-row-title', { 'aria-hidden': 'true' }));
 		this.actions = append(this.element, $('.artifact-group-row-actions'));
 		this._register(toDisposable(() => this.element.remove()));
-		this._register(this.hoverService.setupDelayedHover(this.main, () => ({ content: this.mainDescription(), style: HoverStyle.Pointer }), this.hoverLifecycleOptions));
+		this._register(this.hoverService.setupDelayedHover(this.main, () => ({ content: this.mainHoverContent(), style: HoverStyle.Pointer }), this.hoverLifecycleOptions));
 		this._register(this.hoverService.setupDelayedHover(this.title, () => ({ content: this.member?.entry.label ?? '', style: HoverStyle.Pointer }), this.hoverLifecycleOptions));
 		// The row's free space, such as its title, opens the artifact's resource like its main part.
 		this._register(addDisposableListener(this.element, EventType.CLICK, event => {
@@ -522,7 +533,7 @@ class ArtifactIntegrationGroupRow extends Disposable {
 		return this.member?.presentation;
 	}
 
-	update(member: IArtifactIntegrationGroupMember, snapshot: ArtifactSnapshot, selected: boolean, index: number, count: number): void {
+	update(member: IArtifactIntegrationGroupMember, snapshot: ArtifactSnapshot, selected: boolean, activeSection: string | undefined, index: number, count: number): void {
 		this.member = member;
 		const active = getActiveElement();
 		const focusedKey = isHTMLElement(active) ? [...this.controls].find(([, control]) => control === active)?.[0] : undefined;
@@ -539,7 +550,7 @@ class ArtifactIntegrationGroupRow extends Disposable {
 		this.title.textContent = title;
 		this.title.hidden = !title;
 
-		const statuses = getArtifactStatusButtons(member.presentation, snapshot, selected, (_target, selection) => this.delegate.openDetails(member.presentation, selection));
+		const statuses = getArtifactStatusButtons(member.presentation, snapshot, activeSection, (_target, selection, sectionId) => this.delegate.openDetails(member.presentation, selection, sectionId));
 
 		const actions = getArtifactGroupRowActions(member);
 
@@ -576,13 +587,24 @@ class ArtifactIntegrationGroupRow extends Disposable {
 		controls[Math.max(0, Math.min(controls.length - 1, index + step))]?.focus();
 	}
 
-	private mainDescription(): string {
+	/**
+	 * The artifact's description, led by its full label while the row truncates a label the description doesn't
+	 * contain, so artifacts with similar labels stay distinguishable.
+	 */
+	private mainHoverContent(): string | HTMLElement {
 		const member = this.member;
 		if (!member) {
 			return '';
 		}
 		const main = getArtifactMainContribution(member.presentation.snapshot.get())?.view.main;
-		return main?.description ?? main?.label ?? member.entry.label;
+		const description = main?.description ?? main?.label ?? member.entry.label;
+		const label = this.label.textContent ?? '';
+		if (!label || description.includes(label) || this.label.scrollWidth <= this.label.clientWidth) {
+			return description;
+		}
+		return $('.artifact-group-row-main-hover', undefined,
+			$('div.artifact-group-row-main-hover-label', undefined, label),
+			$('div', undefined, description));
 	}
 
 	private renderStatus(status: IArtifactButton): HTMLElement {
@@ -596,6 +618,9 @@ class ArtifactIntegrationGroupRow extends Disposable {
 		element.setAttribute('aria-label', status.ariaLabel ?? status.description ?? status.label);
 		if (status.controls) {
 			element.setAttribute('aria-controls', status.controls);
+		}
+		if (status.expanded !== undefined) {
+			element.setAttribute('aria-expanded', String(status.expanded));
 		}
 		this.content.add(this.hoverService.setupDelayedHover(element, () => ({ content: status.description ?? status.label, style: HoverStyle.Pointer }), this.hoverLifecycleOptions));
 		this.content.add(addDisposableListener(element, EventType.CLICK, event => {

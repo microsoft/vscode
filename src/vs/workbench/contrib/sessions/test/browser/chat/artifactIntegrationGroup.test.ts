@@ -11,8 +11,8 @@ import { toAction } from '../../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { autorun, constObservable, derived, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -31,7 +31,7 @@ import { ArtifactIntegrationGroup, getArtifactGroupRowActions, getArtifactIntegr
 import { ArtifactIntegrationPillSources, collapseArtifactIntegrationAliases, getArtifactIntegrationAliasKey, getArtifactIntegrationGroupId, getArtifactIntegrationGroupKey, IArtifactIntegrationPillItem, layoutArtifactIntegrationPills } from '../../../browser/chat/artifactIntegrationPillSources.js';
 import { ArtifactIntegrationPresentation, IArtifactDetailsHost } from '../../../browser/chat/artifactIntegrationPresentation.js';
 
-function snapshot(id: string, changes: { readonly group?: { readonly icon: string; readonly color?: string; readonly priority: number }; readonly groupLabel?: string; readonly sections?: readonly { readonly id: string; readonly label: string; readonly icon: string }[]; readonly automation?: boolean; readonly integrationId?: string } = {}): ArtifactSnapshot {
+function snapshot(id: string, changes: { readonly group?: { readonly icon: string; readonly color?: string; readonly priority: number }; readonly groupLabel?: string; readonly sections?: readonly { readonly id: string; readonly label: string; readonly icon: string }[]; readonly automation?: boolean; readonly integrationId?: string; readonly label?: string; readonly description?: string } = {}): ArtifactSnapshot {
 	const integrationId = changes.integrationId ?? 'experiments';
 	const contribution: ArtifactContributionSnapshot = {
 		integrationId, label: 'Experiment', ...(changes.groupLabel ? { groupLabel: changes.groupLabel } : {}),
@@ -40,7 +40,7 @@ function snapshot(id: string, changes: { readonly group?: { readonly icon: strin
 		configuration: { revision: 0, values: { analyze: !!changes.automation }, generations: {}, disablements: {} },
 		view: {
 			availability: { kind: 'available' },
-			main: { icon: { id: 'beaker', colorId: 'charts.green' }, label: `#${id}`, description: `Experiment ${id} is running`, detailsId: 'main' },
+			main: { icon: { id: 'beaker', colorId: 'charts.green' }, label: changes.label ?? `#${id}`, description: changes.description ?? `Experiment ${id} is running`, detailsId: 'main' },
 			groupId: 'experiments',
 			...(changes.group ? { group: { icon: { id: changes.group.icon, colorId: changes.group.color }, priority: changes.group.priority } } : {}),
 			sections: (changes.sections ?? []).map(section => ({ id: section.id, label: section.label, icon: { id: section.icon }, description: `${section.label} for ${id}`, detailsId: section.id })),
@@ -202,14 +202,16 @@ suite('Artifact Integration Groups', () => {
 			}
 			override hideHover(): void { }
 		}());
-		const toggles: { readonly id: string; readonly target: string; readonly selection?: ArtifactDetailsSelection }[] = [];
+		const toggles: { readonly id: string; readonly target: string; readonly selection?: ArtifactDetailsSelection; readonly sectionId?: string }[] = [];
 		const selected = observableValue<ArtifactIntegrationPresentation | undefined>('selected', undefined);
+		const activeSection = observableValue<string | undefined>('activeSection', undefined);
 		const detailsHost: IArtifactDetailsHost = {
-			id: 'details-host', selected,
-			toggle: (presentation, target, selection) => {
-				toggles.push({ id: presentation.model.snapshot.get().artifact.id, target: !target ? 'focused' : target.className.includes('chat-pill-button') ? 'pill' : target.className, ...(selection ? { selection } : {}) });
+			id: 'details-host', selected, activeSection,
+			toggle: (presentation, target, selection, sectionId) => {
+				toggles.push({ id: presentation.model.snapshot.get().artifact.id, target: !target ? 'focused' : target.className.includes('chat-pill-button') ? 'pill' : target.className, ...(selection ? { selection } : {}), ...(sectionId ? { sectionId } : {}) });
 			},
 			release: () => { },
+			suspend: () => Disposable.None,
 		};
 		const ran: string[] = [];
 		const action = (id: string, label: string, icon: ThemeIcon): IChatPillAction => toAction({ id, label, class: ThemeIcon.asClassName(icon), run: () => { ran.push(id); } });
@@ -232,7 +234,7 @@ suite('Artifact Integration Groups', () => {
 			member(snapshot('1', { groupLabel: 'Experiments', group: { icon: 'git-pull-request', priority: 1 }, sections: [{ id: 'checks', label: '3/5', icon: 'error' }] })),
 			member(snapshot('2', { groupLabel: 'Experiments', group: { icon: 'git-pull-request-error', priority: 2 }, automation: true })),
 		]);
-		const group = store.add(instantiation.createInstance(ArtifactIntegrationGroup, 'experiments', members, detailsHost));
+		const group = store.add(instantiation.createInstance(ArtifactIntegrationGroup, members, detailsHost));
 		const widget = store.add(instantiation.createInstance(ChatPillsWidget, { pills: derived(reader => [group.pill]) }, undefined));
 		const row = append(host, $('.chat-pills-row'));
 		row.style.cssText = 'position:absolute;left:20px;bottom:40px;';
@@ -252,7 +254,7 @@ suite('Artifact Integration Groups', () => {
 		};
 		const keyCodes: Record<string, number> = { ArrowDown: 40, ArrowRight: 39, Enter: 13, Escape: 27 };
 		const key = (target: HTMLElement, code: string) => target.dispatchEvent(new KeyboardEvent('keydown', { key: code, code, keyCode: keyCodes[code], bubbles: true, cancelable: true }));
-		return { instantiation, detailsHost, members, models, group, button, dropdown, rows, describeRow, focused, key, toggles, ran, selected, member, hovers };
+		return { instantiation, detailsHost, members, models, group, button, dropdown, rows, describeRow, focused, key, toggles, ran, selected, activeSection, member, hovers };
 	}
 
 	test('renders the group pill with its summary and an Autopilot section, and lists each artifact like its own pill', () => {
@@ -283,6 +285,28 @@ suite('Artifact Integration Groups', () => {
 				focused: 'Open #1',
 			},
 		});
+	});
+
+	test('leads a row\'s hover with its full label while the row truncates it, unless the description contains it', () => {
+		const f = fixture();
+		const long = 'Marking one file reviewed runs many git processes and resolves the same context and working tree several times per click';
+		f.members.set([
+			...f.members.get(),
+			f.member(snapshot('3', { groupLabel: 'Experiments', label: long })),
+			f.member(snapshot('4', { groupLabel: 'Experiments', label: long, description: `Proposed: ${long}` })),
+		], undefined);
+		f.button().click();
+		const hover = (row: HTMLElement) => {
+			const options = f.hovers.get(row.querySelector<HTMLElement>('.artifact-group-row-main')!)!;
+			const content = (typeof options === 'function' ? options() : options).content;
+			return isHTMLElement(content) ? [...content.children].map(child => child.textContent) : content;
+		};
+		assert.deepStrictEqual(f.rows().map(hover), [
+			'Experiment 1 is running',
+			'Experiment 2 is running',
+			[long, 'Experiment 3 is running'],
+			`Proposed: ${long}`,
+		]);
 	});
 
 	test('navigates rows and controls with the keyboard, opens the artifact or a status list, and returns focus on Escape', () => {
@@ -316,7 +340,7 @@ suite('Artifact Integration Groups', () => {
 			afterTitle: false,
 			open: false,
 			ran: ['open.2', 'open.1'],
-			toggles: [{ id: '1', target: 'pill', selection: ['experiments', 'checks'] }],
+			toggles: [{ id: '1', target: 'pill', selection: ['experiments', 'checks'], sectionId: '["experiments","checks"]' }],
 		});
 	});
 
@@ -325,13 +349,13 @@ suite('Artifact Integration Groups', () => {
 		f.members.set([...f.members.get(), f.member(snapshot('3', { groupLabel: 'Experiments' }))], undefined);
 		f.button().click();
 		const details = f.rows()[2].querySelector<HTMLElement>('.artifact-group-row-status')!;
-		const described = { statuses: f.describeRow(f.rows()[2]).statuses, label: details.getAttribute('aria-label'), icon: !!details.querySelector('.codicon-chevron-down') };
+		const described = { statuses: f.describeRow(f.rows()[2]).statuses, label: details.getAttribute('aria-label'), icon: !!details.querySelector('.codicon-info') };
 		details.click();
 		assert.deepStrictEqual({ described, open: !!f.dropdown(), ran: f.ran, toggles: f.toggles }, {
 			described: { statuses: [''], label: 'Show artifact details: Experiment 3 is running', icon: true },
 			open: false,
 			ran: [],
-			toggles: [{ id: '3', target: 'pill' }],
+			toggles: [{ id: '3', target: 'pill', sectionId: 'artifact-details' }],
 		});
 	});
 
@@ -400,6 +424,28 @@ suite('Artifact Integration Groups', () => {
 		assert.deepStrictEqual({ before, during, after: pill.classList.contains('artifact-pill-selected') }, { before: false, during: true, after: false });
 	});
 
+	test('expands only the status section that shows a member\'s details in its row', () => {
+		const f = fixture();
+		f.members.set([...f.members.get(), f.member(snapshot('3', { groupLabel: 'Experiments', sections: [{ id: 'checks', label: '1/2', icon: 'pass' }, { id: 'reviews', label: '2', icon: 'comment' }] }))], undefined);
+		f.button().click();
+		const expanded = () => f.rows().map(row => [...row.querySelectorAll('.artifact-group-row-status')].map(status => status.getAttribute('aria-expanded')));
+		const before = expanded();
+		transaction(tx => {
+			f.selected.set(f.members.get()[2].presentation, tx);
+			f.activeSection.set('["experiments","reviews"]', tx);
+		});
+		const during = expanded();
+		transaction(tx => {
+			f.selected.set(undefined, tx);
+			f.activeSection.set(undefined, tx);
+		});
+		assert.deepStrictEqual({ before, during, after: expanded() }, {
+			before: [['false'], ['false'], ['false', 'false']],
+			during: [['false'], ['false'], ['false', 'true']],
+			after: [['false'], ['false'], ['false', 'false']],
+		});
+	});
+
 	test('pill sources keep a group pill while its members change, pin through shared storage, and never group references', () => {
 		const f = fixture();
 		const [one, two, three] = ['1', '2', '3'].map(id => f.member(snapshot(id, { groupLabel: 'Experiments' })));
@@ -423,7 +469,7 @@ suite('Artifact Integration Groups', () => {
 		assert.deepStrictEqual({ grouped, shrunk, pinned, unpinned: labels() }, {
 			grouped: ['3 Experiments', 'Recorded ref'],
 			shrunk: { labels: ['2 Experiments', 'Recorded ref'], samePill: true },
-			pinned: { labels: ['Recorded 1', 'Recorded ref', 'Recorded 2'], menu: ['chatInputPills.artifacts.unpin.2', 'remove.2'] },
+			pinned: { labels: ['Recorded 1', 'Recorded ref', 'Recorded 2'], menu: ['chatInputPills.artifacts.unpin', 'remove.2'] },
 			unpinned: ['2 Experiments', 'Recorded ref'],
 		});
 	});
@@ -501,7 +547,7 @@ suite('Artifact Integration Groups', () => {
 		items.set([...items.get(), item(bound('withAutopilot', 'step', true))], undefined);
 		assert.deepStrictEqual({ grouped, pinned, unpinned, withAutopilot: labels() }, {
 			grouped: ['2 Experiments'],
-			pinned: { labels: ['Recorded a', 'Recorded c'], menu: ['chatInputPills.artifacts.unpin.a', 'remove.a'] },
+			pinned: { labels: ['Recorded a', 'Recorded c'], menu: ['chatInputPills.artifacts.unpin', 'remove.a'] },
 			unpinned: { labels: ['2 Experiments'], saved: [] },
 			withAutopilot: ['3 Experiments'],
 		});

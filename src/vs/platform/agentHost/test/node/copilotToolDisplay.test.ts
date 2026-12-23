@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { PermissionRequest } from '@github/copilot-sdk';
+import type { PermissionRequest } from '@microsoft/copilot-sdk';
 import * as marked from '../../../../base/common/marked/marked.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -94,10 +94,12 @@ suite('copilotToolDisplay — friendly tool names', () => {
 			['read_agent', 'Read Agent'],
 			['exit_plan_mode', 'Exit Plan Mode'],
 			['sql', 'Execute SQL'],
+			['session_store_sql', 'Search Session History'],
 			['lsp', 'Language Server'],
 			['create_pull_request', 'Create Pull Request'],
 			['gh-advisory-database', 'Check Dependencies'],
-			['store_memory', 'Store Memory'],
+			['store_memory', 'Save to Copilot Memory'],
+			['vote_memory', 'Rate an Existing Memory'],
 			['apply_patch', 'Apply Patch'],
 			['write_agent', 'Write to Agent'],
 			['mcp_reload', 'Reload MCP Config'],
@@ -402,12 +404,48 @@ suite('Sandbox path grant confirmation display', () => {
 			getSandboxPathGrantConfirmation({ path: '/copilot/session-state/sdk/workspace.yaml', access: 'read' }, { path: { ...display, relativePath: 'workspace.yaml' } }),
 		];
 		assert.deepStrictEqual(variants.map(value => typeof value.invocationMessage === 'object' ? value.invocationMessage.markdown.split('\n\n')[0] : undefined), [
-			'Allow read access to `files/workspace.yml` in this session\'s storage.',
-			'Allow read/write access to `files/workspace.yml` in this session\'s storage.',
-			'Change access to `files/workspace.yml` in this session\'s storage from read-only to read/write.',
-			'Allow read access to this session\'s storage.',
-			'Allow read access to `workspace.yaml` in this session\'s storage.',
+			'Allow reading `files/workspace.yml` from this session.',
+			'Allow reading and writing `files/workspace.yml` from this session.',
+			'Allow reading and writing `files/workspace.yml` from this session instead of read-only access.',
+			'Allow reading files from this session.',
+			'Allow reading `workspace.yaml` from this session.',
 		]);
+	});
+
+	test('describes named-session files and roots without a breadcrumb separator', () => {
+		const path = '/copilot/session-state/other/files/label-test-peer.txt';
+		const display = { label: 'Session "Session One" / files/label-test-peer.txt', fullPath: path, isCurrentSession: false, sessionTitle: 'Session One', relativePath: 'files/label-test-peer.txt' };
+		const variants = [
+			getSandboxPathGrantConfirmation({ path, access: 'read' }, { path: display }),
+			getSandboxPathGrantConfirmation({ path, access: 'readWrite' }, { path: display }),
+			getSandboxPathGrantConfirmation({ path, access: 'readWrite', removedReadonlyPaths: [path] }, { path: display }),
+			getSandboxPathGrantConfirmation({ path: '/copilot/session-state/other', access: 'read' }, { path: { ...display, relativePath: '' } }),
+			getSandboxPathGrantConfirmation({ path: '/copilot/session-state', deniedPath: path, access: 'read' }, {
+				path: { label: '/copilot/session-state', fullPath: '/copilot/session-state' },
+				deniedPath: display,
+			}),
+		];
+		assert.deepStrictEqual(variants.map(value => typeof value.invocationMessage === 'object' ? value.invocationMessage.markdown.split('\n\n').slice(0, value === variants[4] ? 2 : 1) : undefined), [
+			['Allow reading `files/label-test-peer.txt` from session "Session One" and retry inside the sandbox.'],
+			['Allow reading and writing `files/label-test-peer.txt` from session "Session One" and retry inside the sandbox.'],
+			['Allow reading and writing `files/label-test-peer.txt` from session "Session One" instead of read-only access and retry inside the sandbox.'],
+			['Allow reading files from session "Session One" and retry inside the sandbox.'],
+			['Allow read access to `/copilot/session-state` and retry inside the sandbox.', 'The blocked path was `files/label-test-peer.txt` from session "Session One". Access will cover `/copilot/session-state`, including its contents if it is a folder.'],
+		]);
+	});
+
+	test('escapes named-session prose separately from the relative path', () => {
+		const path = '/copilot/session-state/other/files/`notes`.txt';
+		const display = getSandboxPathGrantConfirmation({ path, access: 'read' }, {
+			path: {
+				label: 'unused',
+				fullPath: path,
+				sessionTitle: '[Review](command:run) <b> *title*\nnext',
+				relativePath: 'files/`notes`.txt',
+			},
+		});
+		assert.deepStrictEqual(typeof display.invocationMessage === 'object' ? display.invocationMessage.markdown.split('\n\n')[0] : undefined,
+			'Allow reading ``files/`notes`.txt`` from session "\\[Review\\]\\(command\\:run\\) \\<b\\> \\*title\\* next" and retry inside the sandbox.');
 	});
 
 	test('names the granted storage folder when the blocked file is inside it', () => {
@@ -418,8 +456,24 @@ suite('Sandbox path grant confirmation display', () => {
 			deniedPath: { label: 'This session / workspace.yml', fullPath: deniedPath, isCurrentSession: true, relativePath: 'workspace.yml' },
 		});
 		assert.deepStrictEqual(typeof display.invocationMessage === 'object' ? display.invocationMessage.markdown.split('\n\n').slice(0, 2) : undefined, [
-			'Allow read access to this session\'s storage.',
-			'The blocked path was `workspace.yml` in this session\'s storage. Access will cover `/copilot/session-state/sdk`, including its contents if it is a folder.',
+			'Allow reading files from this session.',
+			'The blocked path was `workspace.yml` from this session. Access will cover `/copilot/session-state/sdk`, including its contents if it is a folder.',
+		]);
+	});
+
+	test('qualifies parent, direct child, and another session\'s child', () => {
+		const path = '/copilot/session-state/other/notes.txt';
+		const variants = [
+			{ relationship: 'parent' as const, sessionTitle: 'Fix login' },
+			{ relationship: 'child' as const, sessionTitle: 'Investigate tests' },
+			{ relationship: 'child' as const, sessionTitle: 'Investigate tests', parentSessionTitle: '[Fix](command:run)' },
+		].map(identity => getSandboxPathGrantConfirmation({ path, access: 'read' }, {
+			path: { label: 'unused', fullPath: path, relativePath: 'notes.txt', ...identity },
+		}));
+		assert.deepStrictEqual(variants.map(value => typeof value.invocationMessage === 'object' ? value.invocationMessage.markdown.split('\n\n')[0] : undefined), [
+			'Allow reading `notes.txt` from parent session "Fix login" and retry inside the sandbox.',
+			'Allow reading `notes.txt` from child session "Investigate tests" and retry inside the sandbox.',
+			'Allow reading `notes.txt` from child session "Investigate tests" of session "\\[Fix\\]\\(command\\:run\\)" and retry inside the sandbox.',
 		]);
 	});
 
@@ -527,6 +581,23 @@ suite('getPermissionDisplay — MCP tool confirmation', () => {
 			},
 			fallback: 'GitHub: issue_read',
 			toolName: 'issue_read',
+		});
+	});
+
+	test('labels a Connector server by its display name while keeping the server identity', () => {
+		const serverName = 'github-copilot-connector-9839aae413778b24b512';
+		const display = getPermissionDisplay({
+			kind: 'mcp',
+			serverName,
+			serverDisplayName: 'Slack',
+			toolName: 'slack_read_thread',
+			toolTitle: 'Read thread messages',
+			readOnly: true,
+		});
+		assert.deepStrictEqual({ confirmationTitle: display.confirmationTitle, invocationMessage: display.invocationMessage, mcpServerName: display.mcpServerName }, {
+			confirmationTitle: 'Allow tool from Slack?',
+			invocationMessage: 'Slack: Read thread messages',
+			mcpServerName: serverName,
 		});
 	});
 });
@@ -969,6 +1040,32 @@ suite('copilotToolDisplay — built-in tool invocation/past-tense messages', () 
 		});
 	});
 
+	test('links known write recipients in streaming, ready, and completed messages', () => {
+		const names = new Map([['agent-1', 'Renderer reviewer'], ['agent-2', 'Review [permissions]']]);
+		const chats = new Map([['agent-1', 'ahp-chat:/renderer'], ['agent-2', 'ahp-chat:/permissions(a)']]);
+		const parameters = { agent_ids: ['agent-1', 'agent-2', 'unknown-agent'], message: 'Follow up' };
+		const resolveName = (id: string) => names.get(id);
+		const resolveChat = (id: string) => chats.get(id);
+		assert.deepStrictEqual([
+			getStreamingInvocationMessage('write_agent', 'Write to Agent', parameters, undefined, resolveName, resolveChat),
+			getInvocationMessage('write_agent', 'Write to Agent', parameters, undefined, resolveName, resolveChat),
+			getPastTenseMessage('write_agent', 'Write to Agent', parameters, true, undefined, undefined, resolveName, undefined, resolveChat),
+		], Array(3).fill({ markdown: 'Write to agents [Renderer reviewer](ahp-chat:/renderer), [Review \\[permissions\\]](ahp-chat:/permissions\\(a\\)), `unknown-agent`' }));
+	});
+
+	for (const [toolName, verb] of [['read_agent', 'Read agent'], ['write_agent', 'Write to agent']]) {
+		test(`links the named child chat in streaming, ready, and completed ${toolName} messages`, () => {
+			const parameters = { agent_id: 'agent-1' };
+			const resolveName = () => 'Review [permissions]';
+			const resolveChat = () => 'ahp-chat:/11111111-1111-5111-8111-111111111111';
+			assert.deepStrictEqual([
+				getStreamingInvocationMessage(toolName, 'Agent', parameters, undefined, resolveName, resolveChat),
+				getInvocationMessage(toolName, 'Agent', parameters, undefined, resolveName, resolveChat),
+				getPastTenseMessage(toolName, 'Agent', parameters, true, undefined, undefined, resolveName, undefined, resolveChat),
+			], Array(3).fill({ markdown: `${verb} [Review \\[permissions\\]](${resolveChat()})` }));
+		});
+	}
+
 	test('describes scoped writes and tolerates incomplete streaming recipients', () => {
 		assert.deepStrictEqual([
 			invocation('write_agent', { scope: 'children' }),
@@ -1008,10 +1105,53 @@ suite('copilotToolDisplay — built-in tool invocation/past-tense messages', () 
 		assert.strictEqual(pastTense('task', {}), 'Delegated task');
 	});
 
+	test('session history searches show the description, never the SQL, even with incomplete input', () => {
+		const toolName = 'session_store_sql';
+		const displayName = getToolDisplayName(toolName);
+		const parameters = { source: 'local', description: '  Find recent sessions  ', query: 'SELECT * FROM sessions' };
+		assert.deepStrictEqual({
+			streaming: getStreamingInvocationMessage(toolName, displayName, undefined),
+			running: invocation(toolName, parameters),
+			completed: pastTense(toolName, parameters),
+			blank: pastTense(toolName, { ...parameters, description: '  ' }),
+			invalid: invocation(toolName, { ...parameters, description: 42 }),
+			failed: getPastTenseMessage(toolName, displayName, parameters, false),
+		}, {
+			streaming: 'Searching session history',
+			running: 'Searching session history: Find recent sessions',
+			completed: 'Searched session history: Find recent sessions',
+			blank: 'Searched session history',
+			invalid: 'Searching session history',
+			failed: '"Search Session History" failed',
+		});
+	});
+
+	test('memory saves show only the subject and ratings do not imply a new save', () => {
+		const save = { scope: 'repository', subject: '  Component\nfixtures  ', fact: 'Use the shared fixture runner.' };
+		const vote = { scope: 'repository', fact: save.fact, direction: 'upvote', reason: 'Verified in the tests.' };
+		assert.deepStrictEqual({
+			saving: invocation('store_memory', save),
+			saved: pastTense('store_memory', save),
+			missing: invocation('store_memory', undefined),
+			blank: pastTense('store_memory', { ...save, subject: ' ' }),
+			failed: getPastTenseMessage('store_memory', getToolDisplayName('store_memory'), save, false),
+			rating: invocation('vote_memory', vote),
+			rated: pastTense('vote_memory', vote),
+		}, {
+			saving: 'Saving to Copilot Memory: Component fixtures',
+			saved: 'Saved to Copilot Memory: Component fixtures',
+			missing: 'Saving to Copilot Memory',
+			blank: 'Saved to Copilot Memory',
+			failed: '"Save to Copilot Memory" failed',
+			rating: 'Rating an existing memory',
+			rated: 'Rated an existing memory',
+		});
+	});
+
 	test('unhandled tools fall back to just the display name', () => {
 		// Known tool with no tailored message: uses its friendly display name.
-		assert.strictEqual(invocation('store_memory', {}), 'Store Memory');
-		assert.strictEqual(pastTense('store_memory', {}), 'Store Memory');
+		assert.strictEqual(invocation('lsp', {}), 'Language Server');
+		assert.strictEqual(pastTense('lsp', {}), 'Language Server');
 		// Unknown tool: display name is the raw tool name.
 		assert.strictEqual(invocation('some_new_tool', {}), 'some_new_tool');
 		assert.strictEqual(pastTense('some_new_tool', {}), 'some_new_tool');
@@ -1498,6 +1638,22 @@ suite('search tool display', () => {
 			webComplete: 'Searched the web for `VS Code tests`',
 			codeInvocation: 'Search code for `tool display mapping`',
 			codeComplete: 'Search code for `tool display mapping`',
+		});
+	});
+
+	test('native lexical search uses search grouping and query-aware messages', () => {
+		const displayName = getToolDisplayName('lexical_code_search', { toolTitle: 'GitHub Code Search' });
+		const parameters = { query: 'authentication middleware' };
+		assert.deepStrictEqual({
+			displayName,
+			kind: getToolKind('lexical_code_search'),
+			invocation: text(getInvocationMessage('lexical_code_search', displayName, parameters)),
+			complete: text(getPastTenseMessage('lexical_code_search', displayName, parameters, true)),
+		}, {
+			displayName: 'GitHub Code Search',
+			kind: 'search',
+			invocation: 'Search code for `authentication middleware`',
+			complete: 'Search code for `authentication middleware`',
 		});
 	});
 });

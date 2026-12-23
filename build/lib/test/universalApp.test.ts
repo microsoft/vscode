@@ -4,13 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { suite, test } from 'node:test';
 import { createPackageWithOptions, extractFile } from 'asar';
 import { mergeASARs } from 'vscode-universal-bundler/dist/cjs/asar-utils.js';
-import { singleArchFiles } from '../../darwin/create-universal-app.ts';
+import { reconcileAgentSdkIntegrity, singleArchFiles } from '../../darwin/create-universal-app.ts';
 
 async function createArchive(root: string, arch: string, files: Record<string, string>): Promise<string> {
 	const source = path.join(root, arch);
@@ -30,11 +30,12 @@ suite('universal app ASAR merge', () => {
 		t.after(() => rm(root, { recursive: true, force: true }));
 
 		const filesForArch = (arch: string) => ({
-			[`@github/copilot-sdk-darwin-${arch}/plugins/browser-use/.mcp.json`]: `{"arch":"${arch}"}`,
-			[`@github/copilot-sdk-darwin-${arch}/plugins/browser-use/.plugin/plugin.json`]: `{"name":"browser-use-${arch}"}`,
-			[`@github/copilot-sdk-darwin-${arch}/plugins/browser-use/.release-target`]: `darwin-${arch}`,
-			[`@github/copilot-sdk-darwin-${arch}/copilot-sdk/index.js`]: `export const arch = '${arch}';`,
+			[`@microsoft/copilot-sdk-darwin-${arch}/plugins/browser-use/.mcp.json`]: `{"arch":"${arch}"}`,
+			[`@microsoft/copilot-sdk-darwin-${arch}/plugins/browser-use/.plugin/plugin.json`]: `{"name":"browser-use-${arch}"}`,
+			[`@microsoft/copilot-sdk-darwin-${arch}/plugins/browser-use/.release-target`]: `darwin-${arch}`,
+			[`@microsoft/copilot-sdk-darwin-${arch}/copilot-sdk/index.js`]: `export const arch = '${arch}';`,
 		});
+
 		const x64Files = filesForArch('x64');
 		const arm64Files = filesForArch('arm64');
 		const x64AsarPath = await createArchive(root, 'x64', x64Files);
@@ -64,5 +65,44 @@ suite('universal app ASAR merge', () => {
 			mergeASARs({ x64AsarPath, arm64AsarPath, outputAsarPath: path.join(root, 'universal.asar'), singleArchFiles }),
 			/not covered by allowList rule/,
 		);
+	});
+});
+
+suite('universal app agent SDK integrity', () => {
+	test('merges both target hashes into each product file', async t => {
+		const root = await mkdtemp(path.join(os.tmpdir(), 'vscode-universal-product-test-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const x64Path = path.join(root, 'x64.json');
+		const arm64Path = path.join(root, 'arm64.json');
+		const x64Integrity = '1'.repeat(64);
+		const arm64Integrity = '3'.repeat(64);
+		const sdk = { version: '1.0.0', urlTemplate: 'https://example.test/{sdkTarget}.tgz' };
+		await writeFile(x64Path, JSON.stringify({ agentSdks: { claude: { ...sdk, integrityByTarget: { 'darwin-x64': x64Integrity } } } }));
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...sdk, integrityByTarget: { 'darwin-arm64': arm64Integrity } } } }));
+
+		reconcileAgentSdkIntegrity(x64Path, arm64Path);
+
+		const expected = { agentSdks: { claude: { ...sdk, integrityByTarget: { 'darwin-x64': x64Integrity, 'darwin-arm64': arm64Integrity } } } };
+		assert.deepStrictEqual({
+			x64: JSON.parse(await readFile(x64Path, 'utf8')),
+			arm64: JSON.parse(await readFile(arm64Path, 'utf8')),
+		}, { x64: expected, arm64: expected });
+	});
+
+	test('rejects incompatible SDK versions or missing target hashes', async t => {
+		const root = await mkdtemp(path.join(os.tmpdir(), 'vscode-universal-product-test-'));
+		t.after(() => rm(root, { recursive: true, force: true }));
+		const x64Path = path.join(root, 'x64.json');
+		const arm64Path = path.join(root, 'arm64.json');
+		const x64 = { version: '1.0.0', urlTemplate: 'https://example.test/{sdkTarget}.tgz', integrityByTarget: { 'darwin-x64': '1'.repeat(64) } };
+		await writeFile(x64Path, JSON.stringify({ agentSdks: { claude: x64 } }));
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, version: '2.0.0', integrityByTarget: { 'darwin-arm64': '3'.repeat(64) } } } }));
+		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
+
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, integrityByTarget: {} } } }));
+		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
+
+		await writeFile(arm64Path, JSON.stringify({ agentSdks: { claude: { ...x64, integrityByTarget: { 'darwin-arm64': { archiveSha256: '3'.repeat(64) } } } } }));
+		assert.throws(() => reconcileAgentSdkIntegrity(x64Path, arm64Path), /incompatible integrity data/);
 	});
 });

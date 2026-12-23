@@ -63,11 +63,10 @@ suite('Claude .claude/commands → slash completion (end-to-end)', () => {
 		const provider = disposables.add(new AgentHostSkillCompletionProvider(
 			() => agent,
 			async session => ({ chat: URI.parse(buildDefaultChatUri(session)), context: createTestAgentChatContext(session, session) }),
-			undefined,
 			createSessionDataService(disposables.add(new TestSessionDatabase())),
 		));
 
-		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset: text.length }, { chat: undefined }, CancellationToken.None);
+		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset: text.length }, { session: 'mock:/session', chat: undefined }, CancellationToken.None);
 	}
 
 	const insertTexts = (items: readonly CompletionItem[]) => items.map(i => i.insertText.trim());
@@ -84,12 +83,11 @@ suite('Claude .claude/commands → slash completion (end-to-end)', () => {
 			rangeStart: 0,
 			rangeEnd: 8,
 			attachment: {
-				type: MessageAttachmentKind.Simple,
+				type: MessageAttachmentKind.Resource,
+				uri: commandUri.toString(),
 				label: '/speckit.specify',
+				displayKind: 'skill',
 				_meta: {
-					uri: commandUri.toString(),
-					name: 'speckit.specify',
-					displayName: 'speckit.specify',
 					description: 'Create a spec',
 				},
 			},

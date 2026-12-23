@@ -65,9 +65,15 @@ const CLAUDE_CONFIG: IAgentHostE2EProviderConfig = {
 	streamingFileCreateToolName: 'Write',
 	modelSwitchTarget: 'claude-opus-5',
 	modelSwitchReturnTarget: 'claude-opus-5.5',
+	// Claude advertises ids as `@provider=<transport>:<model>`; `copilot` is the
+	// Copilot-proxy transport, not the `copilotcli` agent. Deliberately not Claude's
+	// default model, so the child's request model proves the selection was applied.
+	createSessionModelTarget: '@provider=copilot:claude-opus-5',
+	createSessionModelWireTarget: 'claude-opus-5',
 	interactiveInputPrompt: 'Use AskUserQuestion exactly once to ask "Which fruit?" with options "Apple" and "Banana". After the answer, reply with only the selected fruit.',
 	cancelledInputPrompt: 'Use AskUserQuestion exactly once to ask "Continue?" with options "Yes" and "No". If the request is cancelled, reply exactly "cancelled".',
 	multiSelectInputPrompt: 'Use AskUserQuestion exactly once to ask "Which colors?" with options "Red" and "Blue" and multiSelect true. After the answer, name the selected colors.',
+	supportsWorkspacelessE2E: true,
 	supportsRuntimeSlashCommandsE2E: true,
 	supportsPausedTurnCancellationE2E: true,
 	supportsTruncateE2E: true,
@@ -93,6 +99,7 @@ const CLAUDE_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsInitialTitle: true,
 	supportsChatFork: true,
 	supportsChatForkE2E: true,
+	supportsChatForkSourceWorkingDirectoriesE2E: true,
 };
 
 defineAgentHostE2ETests(CLAUDE_CONFIG);

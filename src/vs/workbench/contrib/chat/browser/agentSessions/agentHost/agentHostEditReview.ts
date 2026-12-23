@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveElement, isAncestor } from '../../../../../../base/browser/dom.js';
 import { raceCancellationError, raceTimeout, Sequencer } from '../../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../../base/common/errorMessage.js';
@@ -30,12 +31,14 @@ import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../..
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ChangesetKind, resolveChangesetUriTemplate } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { IAgentSubscription, observableFromSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { ChangesetOperationScope, ChangesetOperationStatus, ChangesetOperationTargetKind, ChangesetState, ChangesetStatus, SessionState, StateComponents, type TextRange } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ChangesetFileStatus, ChangesetOperationScope, ChangesetOperationStatus, ChangesetOperationTargetKind, ChangesetState, ChangesetStatus, SessionState, StateComponents, type TextRange } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { getChangesetFileStatus } from '../../../../../../platform/agentHost/common/agentHostProtocolTransition.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { EditorGroupView } from '../../../../../browser/parts/editor/editorGroupView.js';
 import { EditorsOrder, IEditorIdentifier, isDiffEditorInput, SaveReason } from '../../../../../common/editor.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { UTF8, UTF8_with_bom } from '../../../../../services/textfile/common/encoding.js';
@@ -155,6 +158,11 @@ class AgentHostEditReviewEntry extends ChatEditingModifiedDocumentEntry {
 		if (!await this._operations?.undo(this)) {
 			throw new CancellationError();
 		}
+	}
+
+	/** The agent host decides what is undone, so a document back at its baseline, as while its changes are stashed, stays undecided. */
+	protected override _rejectsWhenResetToInitialContent(): boolean {
+		return false;
 	}
 
 	/** Changes the agent host didn't keep stay undecided. */
@@ -927,7 +935,11 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		}
 		if (closeEditors) {
 			const logService = this._logService;
-			void editorService.closeEditors(diffEditors).then(releaseIfClosed, error => {
+			// The Working Set may already have moved keyboard focus to the next file.
+			const group = editorService.activeEditorPane?.group;
+			const focused = getActiveElement();
+			const preserveFocus = group instanceof EditorGroupView && focused && focused !== focused.ownerDocument.body && !isAncestor(focused, group.element);
+			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(releaseIfClosed, error => {
 				logService.error('[AgentHostEditReview] Could not close review diff editors', error);
 				releaseIfClosed();
 			});
@@ -964,21 +976,24 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 	}
 }
 
-/** Reconciles the Working Set baseline without expanding an existing review, or returns undefined if precise comparison is unavailable. */
+/**
+ * Reconciles the Working Set baseline without expanding an existing review, or returns undefined if precise comparison is unavailable.
+ * A document that matches the recorded content holds only the agent's changes, so it is compared with the baseline itself.
+ */
 async function getReviewedOriginal(file: IWorkingSetFile, live: string, eol: string, workerService: IEditorWorkerService, trackedOriginal?: string): Promise<string | undefined> {
+	const baseline = withLineEndings(file.baseline, eol);
+	const current = withLineEndings(file.current, eol);
+	if (live === current) {
+		return baseline;
+	}
 	if (trackedOriginal === live) {
 		return live;
 	}
-	const baseline = withLineEndings(file.baseline, eol);
-	const current = withLineEndings(file.current, eol);
-	let original = baseline;
-	if (live !== current) {
-		const [agent, user] = await Promise.all([computeEdit(baseline, current, workerService), computeEdit(current, live, workerService)]);
-		if (!agent || !user) {
-			return undefined;
-		}
-		original = user.rebaseSkipConflicting(agent.inverse(baseline)).apply(baseline);
+	const [agent, user] = await Promise.all([computeEdit(baseline, current, workerService), computeEdit(current, live, workerService)]);
+	if (!agent || !user) {
+		return undefined;
 	}
+	const original = user.rebaseSkipConflicting(agent.inverse(baseline)).apply(baseline);
 	if (trackedOriginal === undefined || trackedOriginal === original) {
 		return original;
 	}
@@ -1077,7 +1092,7 @@ function isSameWorkingSetFile(a: IWorkingSetFileChange, b: IWorkingSetFileChange
 function toWorkingSetFileChanges(state: ChangesetState, workingSet: IWorkingSet): IWorkingSetFileChange[] {
 	return state.files.map(file => {
 		const diff = agentHostChangesetFileToEntryDiff(file, workingSet.connection, workingSet.resourceAuthority);
-		return diff && { diff, nonce: file.nonce, editing: file.isEditing === true };
+		return diff && { diff, nonce: file.nonce, editing: !!(getChangesetFileStatus(file) & ChangesetFileStatus.Editing) };
 	}).filter(isDefined);
 }
 

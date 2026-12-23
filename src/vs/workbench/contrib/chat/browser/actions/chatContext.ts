@@ -2,21 +2,23 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import { getWindow } from '../../../../../base/browser/dom.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { isElectron } from '../../../../../base/common/platform.js';
-import { StopWatch } from '../../../../../base/common/stopwatch.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { resolveGitRepositoryRemotes } from '../../../../../platform/git/common/gitRepositoryRemotes.js';
+import { ILocalGitRemote, ILocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -47,11 +49,11 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ITerminalCommand, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { buildHostLocalEventsPath } from '../copilotCliEventsUri.js';
-import { IGitService } from '../../../git/common/gitService.js';
-import { getGitHubRemoteInfo } from '../../../git/common/utils.js';
-import { getScreenshotToolImageData, IScreenshotToolService, ScreenshotToolEntryPoint, ScreenshotToolMode, ScreenshotToolOutcome } from '../../../screenshotTool/browser/screenshotTool.js';
+import { getGitHubRepositoryFromRemoteUrl, IGitHubRemoteInfo } from '../../../git/common/utils.js';
+import { ISCMService } from '../../../scm/common/scm.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { basename, isEqual } from '../../../../../base/common/resources.js';
+import { basename } from '../../../../../base/common/resources.js';
 
 const OPEN_GITHUB_ISSUE_COMMAND = 'github.copilot.chat.cloudSessions.openIssue';
 const OPEN_GITHUB_PULL_REQUEST_COMMAND = 'github.copilot.chat.cloudSessions.openPullRequest';
@@ -66,13 +68,6 @@ interface IGitHubRepositoryPick extends IQuickPickItem {
 	readonly repoId?: string;
 	readonly folderUri?: URI;
 }
-
-/**
- * Command ID that extensions can call to enable debug tools for the current
- * chat session. Sets the context key and immediately flushes tool updates so
- * that newly-enabled tools are visible on the next `vscode.lm.tools` read.
- */
-export const EnableChatDebugToolsCommandId = 'chat.enableDebugTools';
 
 export function shouldShowOpenEditorsContext(widget: Pick<IChatWidget, 'viewModel' | 'lockedAgentId'>, hasEligibleOpenEditors: boolean): boolean {
 	if (!hasEligibleOpenEditors) {
@@ -111,10 +106,8 @@ export class ChatContextContributions extends Disposable implements IWorkbenchCo
 
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ToolsContextPickerPick)));
 		this._store.add(contextPickService.registerChatContextItem(new AgentContextValuePick()));
-		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(FileContextValuePick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ChatInstructionsPickerPick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(OpenEditorContextValuePick)));
-		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ScreenshotContextValuePick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(SessionReferenceContextPickerPick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(GitHubContextValuePick, 'issue')));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(GitHubContextValuePick, 'pullRequest')));
@@ -204,6 +197,39 @@ export class FileContextValuePick implements IChatContextValueItem {
 	}
 }
 
+function getPrimaryGitHubRemoteInfo(remotes: readonly ILocalGitRemote[], upstreamRemote?: string): IGitHubRemoteInfo | undefined {
+	const ordered: ILocalGitRemote[] = [];
+	const seen = new Set<string>();
+	const addByName = (name: string | undefined) => {
+		if (!name || seen.has(name)) {
+			return;
+		}
+		const match = remotes.find(remote => remote.name === name);
+		if (match) {
+			seen.add(match.name);
+			ordered.push(match);
+		}
+	};
+
+	addByName(upstreamRemote);
+	addByName('origin');
+	for (const remote of remotes) {
+		if (!seen.has(remote.name)) {
+			seen.add(remote.name);
+			ordered.push(remote);
+		}
+	}
+
+	for (const remote of ordered) {
+		const info = getGitHubRepositoryFromRemoteUrl(remote.fetchUrl);
+		if (info) {
+			return info;
+		}
+	}
+
+	return undefined;
+}
+
 export class GitHubContextValuePick implements IChatContextValueItem {
 
 	readonly type = 'valuePick';
@@ -215,10 +241,13 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 
 	constructor(
 		kind: 'issue' | 'pullRequest',
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
+		@ILocalGitService private readonly localGitService: ILocalGitService,
+		@IFileService private readonly fileService: IFileService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		if (kind === 'issue') {
 			this.label = localize('chatContext.githubIssue', "Issue...");
@@ -249,7 +278,7 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 			return undefined;
 		}
 
-		const repositoryArgument = repository?.repoId ?? this.getRepositoryId(repository?.folderUri) ?? repository?.folderUri;
+		const repositoryArgument = repository?.repoId ?? repository?.folderUri;
 		const selection = await this.commandService.executeCommand<IGitHubContextSelection | undefined>(this._commandId, repositoryArgument);
 		if (!selection) {
 			return undefined;
@@ -277,51 +306,79 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 		);
 	}
 
+	private getGitScmRepositoryRoots(): URI[] {
+		const roots: URI[] = [];
+		for (const repository of this.scmService.repositories) {
+			if (repository.provider.providerId === 'git' && repository.provider.rootUri) {
+				roots.push(repository.provider.rootUri);
+			}
+		}
+		return roots;
+	}
+
+	private async resolveGitHubRepoId(uri: URI): Promise<string | undefined> {
+		try {
+			const resolved = await resolveGitRepositoryRemotes(uri, this.localGitService, this.fileService);
+			if (!resolved) {
+				return undefined;
+			}
+			const info = getPrimaryGitHubRemoteInfo(resolved.remotes, resolved.upstreamRemote);
+			return info ? `${info.owner}/${info.repo}` : undefined;
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			return undefined;
+		}
+	}
+
 	private async getRepositoryPicks(): Promise<readonly IGitHubRepositoryPick[]> {
-		const knownRepositories = Array.from(this.gitService.repositories);
+		const extUri = this.uriIdentityService.extUri;
+		const gitRepositoryRoots = this.getGitScmRepositoryRoots();
 		const workspaceFolders = this.workspaceContextService.getWorkspace().folders;
 		if (workspaceFolders.length > 1) {
-			return workspaceFolders.map((folder): IGitHubRepositoryPick => {
-				const repository = knownRepositories.find(repository =>
-					isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folder.uri)
+			return Promise.all(workspaceFolders.map(async (folder): Promise<IGitHubRepositoryPick> => {
+				const matchingRoot = gitRepositoryRoots.find(rootUri =>
+					extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
 				);
-				const info = repository && getGitHubRemoteInfo(repository.state.get());
-				return info ? {
+				const repoId = await this.resolveGitHubRepoId(matchingRoot ?? folder.uri);
+				return repoId ? {
 					label: folder.name,
-					description: `${info.owner}/${info.repo}`,
-					repoId: `${info.owner}/${info.repo}`,
+					description: repoId,
+					repoId,
 					folderUri: folder.uri,
 				} : {
 					label: folder.name,
 					folderUri: folder.uri,
 				};
-			});
+			}));
 		}
 
-		const repositoryIds = new Set<string>();
-		for (const repository of knownRepositories) {
-			if (!repository) {
-				continue;
+		const candidateRoots = new ResourceSet(uri => extUri.getComparisonKey(uri));
+		for (const rootUri of gitRepositoryRoots) {
+			candidateRoots.add(rootUri);
+		}
+		for (const folder of workspaceFolders) {
+			const coveredByScm = gitRepositoryRoots.some(rootUri =>
+				extUri.isEqualOrParent(folder.uri, rootUri) || extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
+			);
+			if (!coveredByScm) {
+				candidateRoots.add(folder.uri);
 			}
-			const info = getGitHubRemoteInfo(repository.state.get());
-			if (info) {
-				repositoryIds.add(`${info.owner}/${info.repo}`);
+		}
+
+		const resolvedRepoIds = await Promise.all(
+			Array.from(candidateRoots, rootUri => this.resolveGitHubRepoId(rootUri))
+		);
+		const repositoryIds = new Set<string>();
+		for (const repoId of resolvedRepoIds) {
+			if (repoId) {
+				repositoryIds.add(repoId);
 			}
 		}
 		return Array.from(repositoryIds)
 			.sort()
 			.map(repoId => ({ label: repoId, repoId }));
-	}
-
-	private getRepositoryId(folderUri: URI | undefined): string | undefined {
-		if (!folderUri) {
-			return undefined;
-		}
-		const repository = Array.from(this.gitService.repositories).find(repository =>
-			isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folderUri)
-		);
-		const info = repository && getGitHubRemoteInfo(repository.state.get());
-		return info ? `${info.owner}/${info.repo}` : undefined;
 	}
 }
 
@@ -552,35 +609,25 @@ export class ScreenshotContextValuePick implements IChatContextValueItem {
 
 	constructor(
 		@IHostService private readonly _hostService: IHostService,
-		@IScreenshotToolService private readonly _screenshotToolService: IScreenshotToolService,
 	) { }
 
 	async isEnabled(widget: IChatWidget) {
 		return !!widget.attachmentCapabilities.supportsImageAttachments && !!widget.input.selectedLanguageModel.get()?.metadata.capabilities?.vision;
 	}
 
-	async asAttachment(widget: IChatWidget): Promise<IChatRequestVariableEntry | undefined> {
-		if (!this._screenshotToolService.isSupported) {
-			const blob = await this._hostService.getScreenshot();
-			return blob && convertBufferToScreenshotVariable(blob);
-		}
-		const stopWatch = StopWatch.create(false);
-		const result = await this._screenshotToolService.capture(getWindow(widget.domNode));
-		widget.focusInput();
-		if (result.kind !== 'captured') {
-			this._logCapture(result.kind, result.mode, stopWatch);
-			return undefined;
-		}
-		const { data, mimeType } = getScreenshotToolImageData(result.image);
-		this._logCapture('attached', result.mode, stopWatch);
-		// Each capture gets its own id, so a second screenshot is not dropped as a duplicate of the first, and can be edited on its own.
-		const entry = { ...convertBufferToScreenshotVariable(data, mimeType), id: generateUuid() };
-		this._screenshotToolService.registerEditableAttachment(entry, { original: result.image, annotationState: undefined });
-		return entry;
+	async asAttachment(_widget: IChatWidget): Promise<IChatRequestVariableEntry | undefined> {
+		const blob = await this._hostService.getScreenshot();
+		return blob && convertBufferToScreenshotVariable(blob);
 	}
+}
 
-	private _logCapture(outcome: ScreenshotToolOutcome, mode: ScreenshotToolMode, stopWatch: StopWatch): void {
-		this._screenshotToolService.logCapture({ entryPoint: ScreenshotToolEntryPoint.ChatAddContext, outcome, mode, durationMs: stopWatch.elapsed() });
+export class BrowserScreenshotContextContribution extends Disposable {
+	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IChatContextPickService contextPickService: IChatContextPickService,
+	) {
+		super();
+		this._register(contextPickService.registerChatContextItem(instantiationService.createInstance(ScreenshotContextValuePick)));
 	}
 }
 

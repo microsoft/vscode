@@ -8,6 +8,7 @@ import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/
 import { IDimension } from '../../../../../base/browser/dom.js';
 import { constObservable, derived, IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
@@ -21,7 +22,7 @@ import { IStorageService, StorageScope } from '../../../../../platform/storage/c
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IViewContainerModel, IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../../workbench/common/views.js';
-import { ICloseEditorOptions, IEditorGroup, IEditorGroupContextKeyProvider, IEditorGroupsService, IEditorReplacement, IEditorWorkingSet } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { EditorWorkingSetScope, ICloseEditorOptions, IEditorGroup, IEditorGroupContextKeyProvider, IEditorGroupsService, IEditorPart, IEditorReplacement, IEditorWorkingSet, IEditorWorkingSetOptions, IEditorWorkingSetScopeOptions } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorsChangeEvent, IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { IResolvedUntitledTextEditorModel, IUntitledTextEditorModel } from '../../../../../workbench/services/untitled/common/untitledTextEditorModel.js';
 import { IUntitledTextEditorService } from '../../../../../workbench/services/untitled/common/untitledTextEditorService.js';
@@ -43,7 +44,7 @@ import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../..
 import { ChatInteractivity, IChat, ISession, ISessionChangeset, ISessionFileChange, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionChangesService, SessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { CHANGES_VIEW_CONTAINER_ID } from '../../../../../workbench/contrib/sessions/common/changes.js';
-import { SESSIONS_FILES_CONTAINER_ID } from '../../../files/browser/files.contribution.js';
+import { SESSIONS_FILES_CONTAINER_ID } from '../../../../../workbench/contrib/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestStorageService } from '../../../../../workbench/test/common/workbenchTestServices.js';
 import { ILifecycleService } from '../../../../../workbench/services/lifecycle/common/lifecycle.js';
@@ -52,6 +53,7 @@ import { ISessionEditorWorkingSetService, SessionEditorWorkingSetService } from 
 import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
 import { IGitHubCICheck } from '../../../../../workbench/contrib/sessions/common/github/types.js';
+import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 
 type SidePaneComposition = { readonly editor: boolean; readonly auxiliaryBar: boolean };
 
@@ -238,6 +240,8 @@ export interface ITestLayoutHarness {
 	ciChecksObs: ISettableObservable<readonly IGitHubCICheck[]>;
 	visibleSessionsObs: ISettableObservable<readonly (ITestSessionWithChat | undefined)[]>;
 	additionalShownChatsObs: ISettableObservable<number>;
+	/** Whether a pane is maximized; tests hide the chats of the other panes with {@link additionalShownChatsObs}. */
+	paneMaximizedObs: ISettableObservable<boolean>;
 	onDidChangeSessions: Emitter<ISessionsChangeEvent>;
 	onDidReplaceSession: Emitter<{ readonly from: ISession; readonly to: ISession }>;
 	onDidDeleteChat: Emitter<IChatDeletedEvent>;
@@ -299,7 +303,12 @@ export interface ITestLayoutHarness {
 	editorGroupsHaveContent: boolean;
 	/** Records every `applyWorkingSet` call made by the controller. */
 	applyWorkingSetCalls: (IEditorWorkingSet | 'empty')[];
+	applyWorkingSetScopes: (EditorWorkingSetScope | undefined)[];
 	saveWorkingSetCalls: string[];
+	saveWorkingSetScopes: (EditorWorkingSetScope | undefined)[];
+	/** Editors in a non-main group (e.g. a floating auxiliary window). */
+	externalGroupEditors: EditorInput[];
+	additionalEditorParts: IEditorPart[];
 	/** Untitled editors bound to a file path and their text; reverting one removes it from the active group. */
 	untitledWithPath: { readonly resource: URI; readonly content: string }[];
 	revertedUntitledResources: URI[];
@@ -371,6 +380,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		ciChecksObs: observableValue<readonly IGitHubCICheck[]>('ciChecks', []),
 		visibleSessionsObs: observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []),
 		additionalShownChatsObs: observableValue('additionalShownChats', 0),
+		paneMaximizedObs: observableValue('paneMaximized', false),
 		onDidChangeSessions: store.add(new Emitter<ISessionsChangeEvent>()),
 		onDidReplaceSession: store.add(new Emitter<{ readonly from: ISession; readonly to: ISession }>()),
 		onDidDeleteChat: store.add(new Emitter<IChatDeletedEvent>()),
@@ -427,7 +437,11 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		activeEditorInput: undefined,
 		editorGroupsHaveContent: true,
 		applyWorkingSetCalls: [],
+		applyWorkingSetScopes: [],
 		saveWorkingSetCalls: [],
+		saveWorkingSetScopes: [],
+		externalGroupEditors: [],
+		additionalEditorParts: [],
 		untitledWithPath: [],
 		revertedUntitledResources: [],
 		deleteWorkingSetCalls: [],
@@ -443,7 +457,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		}, sessionHostServiceOf(store, { mainWindowActiveSession: constObservable(undefined), gridShown: constObservable([]), windowSessions: constObservable([]) }), focusedSessionHostServiceOf(constObservable(undefined)), new class extends mock<ISessionsService>() {
 			override isActivePane() { return false; }
 			override isDetachedPane() { return false; }
-		}, new class extends mock<IDecorationsService>() {
+		}, new class extends mock<ISessionsManagementService>() { }, new class extends mock<IDecorationsService>() {
 			override registerDecorationsProvider() { return toDisposable(() => { }); }
 		}, new NullLogService())),
 		contextKeyService,
@@ -496,6 +510,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override readonly onDidChangeSessions = harness.onDidChangeSessions.event;
 		override readonly onDidReplaceSession = harness.onDidReplaceSession.event;
 		override readonly onDidDeleteChat = harness.onDidDeleteChat.event;
+		override readonly onDidDiscardNewSession = Event.None;
 		override readonly onDidReplaceNewDraftSession = harness.onDidReplaceNewDraftSession.event;
 		override getSessions() { return []; }
 	});
@@ -504,17 +519,20 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		readonly mainWindowActiveSession = harness.activeSessionObs;
 		readonly gridShown = harness.visibleSessionsObs;
 		override readonly slotPanes = testGridPanes(harness.visibleSessionsObs);
+		override readonly panes = this.slotPanes;
 		readonly windowSessions = constObservable([]);
 	});
 	stubSessionHostsFromSessionsService(instaService);
 	instaService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
 		override readonly shownChatCount = derived(reader =>
 			harness.visibleSessionsObs.read(reader).length + harness.additionalShownChatsObs.read(reader));
+		override readonly isPaneMaximized = harness.paneMaximizedObs;
 	});
 
 	instaService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
 		override readonly activeSessionUncommittedChangesCountObs = harness.sessionChangesService.activeSessionUncommittedChangesCountObs;
 		override getChangesEditorResource(sessionResource: URI): URI { return harness.sessionChangesService.getChangesEditorResource(sessionResource); }
+		override getChangesEditorFileCount(editorResource: URI) { return harness.sessionChangesService.getChangesEditorFileCount(editorResource); }
 		override getSessionResource(editorResource: URI): URI | undefined { return harness.sessionChangesService.getSessionResource(editorResource); }
 		override getChatResource(editorResource: URI): URI | undefined { return harness.sessionChangesService.getChatResource(editorResource); }
 		override async openChangesEditor(sessionResource: URI, options?: { index?: number; inactive?: boolean }): Promise<IEditorGroup> {
@@ -551,6 +569,9 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 		override activeSessionPullRequestCIObs = constObservable(new class extends mock<GitHubPullRequestCIModel>() {
 			override readonly checks = harness.ciChecksObs;
 		}());
+		override getSessionPullRequest(): ReturnType<IGitHubService['getSessionPullRequest']> {
+			return { pullRequestObs: constObservable(undefined), pullRequestCIObs: this.activeSessionPullRequestCIObs, pullRequestReviewThreadsObs: constObservable(undefined) };
+		}
 	});
 	instaService.stub(ILifecycleService, new class extends mock<ILifecycleService>() {
 		// Resolves only when a test opts in via `activateAux`, so the desktop
@@ -586,6 +607,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 			}
 		}
 		override hasFocus(_part: Parts): boolean { return false; }
+		override focusPart(_part: Parts, _targetWindow?: Window): void { }
 		override getSize(part: Parts): IDimension {
 			return harness.partSizes.get(part) ?? { width: 0, height: 0 };
 		}
@@ -835,24 +857,39 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 
 	instaService.stub(IEditorGroupsService, new class extends mock<IEditorGroupsService>() {
 		override get mainPart() {
-			const groups = this.groups;
+			const mainGroup = {
+				id: 1,
+				isEmpty: !harness.editorGroupsHaveContent,
+				editors: harness.activeGroupEditors,
+				onWillCloseEditor: harness.onWillCloseEditor.event,
+			};
 			return new class extends mock<IEditorGroupsService['mainPart']>() {
-				override get groups() { return groups; }
+				override readonly windowId = mainWindow.vscodeWindowId;
+				override get groups() { return [mainGroup] as unknown as IEditorGroupsService['groups']; }
 				override get activeGroup() { return testActiveGroup; }
 				override getGroup(id: number) { return id === testActiveGroup.id ? testActiveGroup : undefined; }
 				override readonly onDidAddGroup = Event.None;
 			};
 		}
-		override get groups() {
-			return [{
-				id: 1,
-				isEmpty: !harness.editorGroupsHaveContent,
-				editors: harness.activeGroupEditors,
-				onWillCloseEditor: harness.onWillCloseEditor.event,
-			}] as unknown as IEditorGroupsService['groups'];
+		override get parts() {
+			const parts: IEditorPart[] = [this.mainPart, ...harness.additionalEditorParts];
+			if (harness.externalGroupEditors.length > 0) {
+				parts.push(new class extends mock<IEditorPart>() {
+					override readonly windowId = mainWindow.vscodeWindowId + 1;
+					override readonly groups = [new class extends mock<IEditorGroup>() {
+						override readonly id = 2;
+						override readonly editors = harness.externalGroupEditors;
+					}()];
+				}());
+			}
+			return parts;
 		}
-		override saveWorkingSet(name: string): IEditorWorkingSet {
+		override get groups() {
+			return this.parts.flatMap(part => part.groups);
+		}
+		override saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet {
 			harness.saveWorkingSetCalls.push(name);
+			harness.saveWorkingSetScopes.push(options?.scope);
 			const resources = harness.activeGroupEditors.map(editor => editor.resource).filter((resource): resource is URI => resource !== undefined);
 			workingSetContents.set(name, { resources, activeResource: harness.activeEditorInput?.resource });
 			return { id: name, name };
@@ -865,8 +902,9 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 			const editors = contents.resources.map(resource => store.add(new TestStubEditorInput(resource)));
 			return { editors, activeEditor: editors.find(editor => isEqual(editor.resource, contents.activeResource)), dispose: () => editors.forEach(editor => editor.dispose()) };
 		}
-		override async applyWorkingSet(workingSet: IEditorWorkingSet | 'empty') {
+		override async applyWorkingSet(workingSet: IEditorWorkingSet | 'empty', options?: IEditorWorkingSetOptions) {
 			harness.applyWorkingSetCalls.push(workingSet);
+			harness.applyWorkingSetScopes.push(options?.scope);
 			const contents = workingSet === 'empty' ? { resources: [], activeResource: undefined } : workingSetContents.get(workingSet.id);
 			if (contents) {
 				harness.activeGroupEditors = contents.resources.map(resource => store.add(new TestStubEditorInput(resource)));
@@ -913,7 +951,7 @@ export function createTestHarness(store: DisposableStore, options: ICreateOption
 
 	instaService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 		override get onDidChangeWorkspaceFolders() { return Event.map(harness.onDidChangeWorkspaceFolders.event, () => ({ added: [], removed: [], changed: [] })); }
-		override getWorkspace(): IWorkspace { return { id: 'test', folders: harness.workspaceFolders as IWorkspace['folders'] }; }
+		override getWorkspace(): IWorkspace { return testIWorkspace({ id: 'test', folders: harness.workspaceFolders as IWorkspace['folders'] }); }
 	});
 
 	// The main window has focus: no chat window does.

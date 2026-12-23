@@ -6,6 +6,7 @@
 import * as fs from 'fs/promises';
 import { dirname } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { detectLibcSync } from '../../../../base/node/libc.js';
 
 export interface ICopilotRuntimePaths {
 	readonly runtimePath: string;
@@ -25,15 +26,6 @@ async function fileExists(filePath: string): Promise<boolean> {
 	}
 }
 
-function isLinuxMuslRuntime(): boolean {
-	if (process.platform !== 'linux') {
-		return false;
-	}
-
-	const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
-	return report?.header?.glibcVersionRuntime === undefined;
-}
-
 function getCopilotPlatformPackageCandidates(): string[] {
 	const platformArch = `${process.platform}-${process.arch}`;
 	if (process.platform !== 'linux') {
@@ -41,7 +33,7 @@ function getCopilotPlatformPackageCandidates(): string[] {
 	}
 
 	const linuxCandidates = [`linux-${process.arch}`, `linuxmusl-${process.arch}`];
-	return isLinuxMuslRuntime() ? linuxCandidates.reverse() : linuxCandidates;
+	return detectLibcSync() === 'musl' ? linuxCandidates.reverse() : linuxCandidates;
 }
 
 /**
@@ -58,24 +50,24 @@ export async function resolveCopilotRuntimePaths(nodeModulesUri: URI): Promise<I
 		}
 	}
 
-	throw new Error(`Unable to resolve @github/copilot SDK runtime paths. Tried: ${tried.join(', ')}`);
+	throw new Error(`Unable to resolve @microsoft/copilot-sdk runtime paths. Tried: ${tried.join(', ')}`);
 }
 
 /**
- * Returns the folders that may hold the platform packages of `@github/copilot-sdk`: the `@github`
+ * Returns the folders that may hold the platform packages of `@microsoft/copilot-sdk`: the `@microsoft`
  * folder of `nodeModulesUri`, where the product build and a flat `node_modules` put them, and the
- * folder that holds the real path of `@github/copilot-sdk`, where a symlinked `node_modules` (pnpm's
+ * folder that holds the real path of `@microsoft/copilot-sdk`, where a symlinked `node_modules` (pnpm's
  * isolated layout) puts the optional dependencies of that package.
  */
 async function getCopilotSdkScopeCandidates(nodeModulesUri: URI): Promise<URI[]> {
-	const scopeUri = URI.joinPath(nodeModulesUri, '@github');
+	const scopeUri = URI.joinPath(nodeModulesUri, '@microsoft');
 	try {
 		const realScopeUri = URI.file(dirname(await fs.realpath(URI.joinPath(scopeUri, 'copilot-sdk').fsPath)));
 		if (realScopeUri.fsPath !== scopeUri.fsPath) {
 			return [scopeUri, realScopeUri];
 		}
 	} catch {
-		// No @github/copilot-sdk in this node_modules (for example in the packaged product's
+		// No @microsoft/copilot-sdk in this node_modules (for example in the packaged product's
 		// node_modules.asar.unpacked); only the platform packages are there.
 	}
 	return [scopeUri];

@@ -36,7 +36,7 @@ import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from 
 import { ITerminalService } from '../../../../../../terminal/browser/terminal.js';
 import { buildLocalModelPickerItems, formatLocalModelContextTokens, getLocalModelDirectModelPresentation, getLocalModelRunningAction, getLocalModelStateLabel, ILocalModelPickerHost, matchesLocalModelRowId, ModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ITabbedModelPickerContext, ITabbedModelPickerHideEvent, TabbedModelPicker } from '../../../../../browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { ILanguageModelPickerChatInput, ILanguageModelPickerHideEvent, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../../common/languageModels.js';
@@ -719,16 +719,16 @@ suite('ModelPickerLocalModelItems', () => {
 			const active = createAgentHostModel(OTHER_MODEL_ID, 'Qwen Coder', TOGGLE_THINKING);
 			const direct = createAgentHostModel(MODEL_ID, 'Example Flash 1.0');
 			const models = [auto, active, direct];
-			let shown: { readonly context: ITabbedModelPickerContext; readonly detailsModelId: string | undefined } | undefined;
+			let shown: { readonly context: ILanguageModelPickerChatInput; readonly detailsModelId: string | undefined } | undefined;
 			const pickerSelections: (string | undefined)[] = [];
 
 			const instantiationService = store.add(new TestInstantiationService());
 			// The widget only opens the tabbed picker; record the context it is given.
-			const onDidHide = store.add(new Emitter<ITabbedModelPickerHideEvent>());
-			instantiationService.stubInstance(TabbedModelPicker, {
+			const onDidHide = store.add(new Emitter<ILanguageModelPickerHideEvent>());
+			instantiationService.stubInstance(LanguageModelPicker, {
 				onDidHide: onDidHide.event,
 				get isVisible() { return !!shown; },
-				show: (_anchor: HTMLElement, context: ITabbedModelPickerContext, detailsModelId?: string) => { shown = { context, detailsModelId }; },
+				showChat: (_anchor: HTMLElement, context: ILanguageModelPickerChatInput, detailsModelId?: string) => { shown = { context, detailsModelId }; },
 				hide: () => {
 					shown = undefined;
 					onDidHide.fire({ finishedComparison: false });
@@ -742,9 +742,10 @@ suite('ModelPickerLocalModelItems', () => {
 			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			instantiationService.stub(ITerminalService, {});
 			instantiationService.stub(ILogService, new NullLogService());
-			instantiationService.stub(ILanguageModelsService, new class extends NullLanguageModelsService {
+			const languageModelsService = new class extends NullLanguageModelsService {
 				override getLanguageModelIds() { return models.map(model => model.identifier); }
-			}());
+			}();
+			instantiationService.stub(ILanguageModelsService, languageModelsService);
 			instantiationService.stub(IProductService, { version: '1.100.0' });
 			const entitlementService = new TestChatEntitlementService();
 			entitlementService.entitlement = ChatEntitlement.Pro;
@@ -775,12 +776,12 @@ suite('ModelPickerLocalModelItems', () => {
 			store.add(picker.onDidChangeSelection(model => selections.push(model.identifier)));
 			picker.setSelectedModel(active);
 			pickerSelections.length = 0;
-			return { picker, calls, selections, pickerSelections, direct, active, status, get shown() { return shown; } };
+			return { picker, languageModelsService, calls, selections, pickerSelections, direct, active, status, get shown() { return shown; } };
 		}
 
 		test('a non-active direct model is selected at once and starts loading, without a dialog', () => {
 			const result = createPicker();
-			const { picker, calls, selections, pickerSelections, direct } = result;
+			const { picker, languageModelsService, calls, selections, pickerSelections, direct } = result;
 			picker.show(upcastPartial<HTMLElement>({ closest: () => null }));
 			const context = result.shown!.context;
 			// The On This Device tab's rows, given the selection the tabbed picker supplies.
@@ -788,7 +789,7 @@ suite('ModelPickerLocalModelItems', () => {
 			const rows = localModels.getItems({
 				models: context.models.filter(model => !!localModels.getDirectModel(model)),
 				selectedModelId: context.selectedModelId,
-				configurationAccess: context.configurationAccess,
+				configurationAccess: context.configurationAccess ?? languageModelsService,
 				select: model => context.onSelect(model),
 				showDetails: () => { },
 			});

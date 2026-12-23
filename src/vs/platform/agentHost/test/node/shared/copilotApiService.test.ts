@@ -308,25 +308,27 @@ suite('CopilotApiService', () => {
 						entitlement = service.refreshCopilotUser('token', 'analytics', 'free');
 					}
 					if (entitlementFinishesFirst) {
-						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics' }));
+						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics', restricted_telemetry: false }));
 						await entitlement;
-						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' }));
+						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics', restricted_telemetry: true }));
 						await normal;
 					} else {
-						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' }));
+						normalResponse.complete(userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics', restricted_telemetry: true }));
 						await normal;
-						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics' }));
+						entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'refreshed-analytics', restricted_telemetry: false }));
 						await entitlement;
 					}
 					assert.deepStrictEqual({
 						requests,
 						sku: service.getCachedCopilotSku('token'),
 						trackingId: read()?.copilotTrackingId,
+						restrictedTelemetry: (await service.resolveRestrictedTelemetryContext('token')).restrictedTelemetryEnabled,
 						outcomes: telemetry.events.slice(1).map(event => ({ trigger: event.data?.trigger, outcome: event.data?.outcome, sku: event.data?.copilotSku })),
 					}, {
 						requests: 3,
 						sku: 'free',
 						trackingId: 'refreshed-analytics',
+						restrictedTelemetry: false,
 						outcomes: entitlementFinishesFirst ? [
 							{ trigger: 'entitlementChange', outcome: 'published', sku: 'free' },
 							{ trigger: 'cacheRefresh', outcome: 'superseded', sku: 'no_access' },
@@ -338,6 +340,34 @@ suite('CopilotApiService', () => {
 				});
 			}
 		}
+
+		test('superseded ordinary refresh does not return an expired entry while an entitlement refresh is pending', async () => {
+			const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+			try {
+				const normalResponse = new DeferredPromise<Response>();
+				const entitlementResponse = new DeferredPromise<Response>();
+				let requests = 0;
+				const service = createService(async () => {
+					if (++requests === 1) {
+						return userResponse({ access_type_sku: 'no_access', analytics_tracking_id: 'analytics' });
+					}
+					return requests === 2 ? entitlementResponse.p : normalResponse.p;
+				});
+				await service.resolveCopilotSku('token');
+				clock.tick(26 * 60 * 1000);
+				const entitlement = service.refreshCopilotUser('token', 'analytics', 'free');
+				const normal = service.resolveCopilotSku('token');
+				// The cached entry expires while both refreshes are in flight.
+				clock.tick(5 * 60 * 1000);
+				normalResponse.complete(userResponse({ access_type_sku: 'business', analytics_tracking_id: 'analytics' }));
+				const normalSku = await normal;
+				entitlementResponse.complete(userResponse({ access_type_sku: 'free', analytics_tracking_id: 'analytics' }));
+				await entitlement;
+				assert.deepStrictEqual({ normalSku, cachedSku: service.getCachedCopilotSku('token') }, { normalSku: 'business', cachedSku: 'free' });
+			} finally {
+				clock.restore();
+			}
+		});
 
 		test('rejected entitlement refresh permanently invalidates the captured account context', async () => {
 			let status = 200;
@@ -668,7 +698,7 @@ suite('CopilotApiService', () => {
 					copilotignore_enabled: true,
 					restricted_telemetry: true,
 					analytics_tracking_id: 'tracking-id',
-					organization_login_list: ['microsoft', 'Visual-Studio-Code'],
+					organization_login_list: ['external-org'],
 					endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
 				}), { status: 200 });
 			}
@@ -683,13 +713,76 @@ suite('CopilotApiService', () => {
 				restrictedTelemetryEnabled: true,
 				trackingId: 'tracking-id',
 				telemetryEndpoint: 'https://telemetry.example',
-				isInternal: true,
+				isInternal: false,
 				userName: 'octocat',
-				isVscodeTeamMember: true,
+				isVscodeTeamMember: false,
 				copilotIgnoreEnabled: true,
 			},
 			requests: ['/copilot_internal/user'],
 		});
+	});
+
+	test('honors restricted_telemetry for internal and VS Code team accounts', async () => {
+		const service = createService(async input => {
+			const url = getUrl(input);
+			if (url.endsWith('/copilot_internal/user')) {
+				return new Response(JSON.stringify({
+					login: 'octocat',
+					copilotignore_enabled: true,
+					restricted_telemetry: true,
+					analytics_tracking_id: 'tracking-id',
+					organization_login_list: ['microsoft', 'Visual-Studio-Code'],
+					endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
+				}), { status: 200 });
+			}
+			throw new Error(`Unexpected request: ${url}`);
+		});
+
+		assert.deepStrictEqual(await service.resolveRestrictedTelemetryContext('gh-token'), {
+			restrictedTelemetryEnabled: true,
+			trackingId: 'tracking-id',
+			telemetryEndpoint: 'https://telemetry.example',
+			isInternal: true,
+			userName: 'octocat',
+			isVscodeTeamMember: true,
+			copilotIgnoreEnabled: true,
+		});
+	});
+
+	test('emits onDidRefreshCopilotUser when discovery cache refreshes', async () => {
+		const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+		try {
+			let restrictedTelemetry = true;
+			const service = createService(async input => {
+				const url = getUrl(input);
+				if (url.endsWith('/copilot_internal/user')) {
+					return userResponse({
+						login: 'octocat',
+						restricted_telemetry: restrictedTelemetry,
+						analytics_tracking_id: 'tracking-id',
+						endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
+					});
+				}
+				throw new Error(`Unexpected request: ${url}`);
+			});
+			const refreshed: { githubToken: string; restrictedTelemetryEnabled: boolean }[] = [];
+			disposables.add(service.onDidRefreshCopilotUser(e => refreshed.push({
+				githubToken: e.githubToken,
+				restrictedTelemetryEnabled: e.context?.restrictedTelemetryEnabled === true,
+			})));
+
+			await service.resolveRestrictedTelemetryContext('gh-token');
+			clock.tick(26 * 60 * 1000);
+			restrictedTelemetry = false;
+			await service.resolveRestrictedTelemetryContext('gh-token');
+
+			assert.deepStrictEqual(refreshed, [
+				{ githubToken: 'gh-token', restrictedTelemetryEnabled: true },
+				{ githubToken: 'gh-token', restrictedTelemetryEnabled: false },
+			]);
+		} finally {
+			clock.restore();
+		}
 	});
 
 	test('keeps restricted telemetry disabled when user discovery does not opt in', async () => {
@@ -1206,84 +1299,6 @@ suite('CopilotApiService', () => {
 			const body = JSON.parse(captured().init?.body as string);
 
 			assert.strictEqual(body.max_tokens, 8192);
-		});
-
-		test('sends utility maxTokens as max_tokens in the body', async () => {
-			let capturedBody: string | undefined;
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				if (url.includes('/copilot_internal')) {
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				capturedBody = init?.body as string;
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-tok', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-				maxTokens: 32,
-			});
-
-			assert.strictEqual(JSON.parse(capturedBody ?? '{}').max_tokens, 32);
-		});
-
-		test('uses the GitHub OAuth token directly for utility completions', async () => {
-			const requests: Array<{ url: string; authorization: string | undefined }> = [];
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				requests.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.['Authorization'] });
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-oauth-token', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-			});
-
-			assert.deepStrictEqual(requests.map(request => ({
-				path: new URL(request.url).pathname,
-				authorization: request.authorization,
-			})), [
-				{ path: '/copilot_internal/user', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/models', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/chat/completions', authorization: 'Bearer gh-oauth-token' },
-			]);
-		});
-
-		test('utility auth failure rediscovers endpoints and utility model', async () => {
-			let userCount = 0;
-			let modelsCount = 0;
-			let completionCount = 0;
-			const service = createService(async input => {
-				const url = getUrl(input);
-				if (url.endsWith('/copilot_internal/user')) {
-					userCount++;
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					modelsCount++;
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				completionCount++;
-				return completionCount === 1
-					? new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' })
-					: new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-			const request = { messages: [{ role: 'user' as const, content: 'Generate a title' }] };
-
-			await assert.rejects(() => service.utilityChatCompletion('gh-oauth-token', request));
-			await service.utilityChatCompletion('gh-oauth-token', request);
-
-			assert.deepStrictEqual({ userCount, modelsCount, completionCount }, {
-				userCount: 2,
-				modelsCount: 2,
-				completionCount: 2,
-			});
 		});
 
 		test('non-streaming sends stream=false in the body', async () => {

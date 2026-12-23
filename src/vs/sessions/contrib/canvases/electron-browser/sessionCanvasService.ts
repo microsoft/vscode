@@ -3,13 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { mainWindow } from '../../../../base/browser/window.js';
+import { arrayEquals } from '../../../../base/common/equals.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, derivedOpts, IObservable, IReader, observableSignalFromEvent } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { CanvasDefinitionOpener, CanvasInput, ICanvasContext, ICanvasContextService, ICanvasDefinition, ICanvasService, ICanvasWorkingSets, isCanvasOwner } from '../../../../workbench/contrib/canvases/common/canvas.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IProgressService } from '../../../../platform/progress/common/progress.js';
+import { CanvasDefinitionOpener, CanvasInput, ICanvasContext, ICanvasContextService, ICanvasDefinition, ICanvasDefinitionProvider, ICanvasService, ICanvasWorkingSets, isCanvasOwner } from '../../../../workbench/contrib/canvases/common/canvas.js';
 import { CanvasDefinitionStore } from '../../../../workbench/contrib/canvases/common/canvasDefinitionStore.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
@@ -17,12 +21,16 @@ import { IChatWindowService } from '../../../../workbench/contrib/chatWindow/bro
 import { ISessionsHostLayoutService } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { getMainWindowHost, getWindowHost, IFocusedSessionHostService, ISessionHost, ISessionHostService, SessionHostKind } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ICustomViewService } from '../../../../workbench/contrib/sessions/browser/customView.js';
-import { IChat, ISession, ISessionCanvasDefinition } from '../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, ISessionCanvasDefinition, isSessionArchiveConfirmed } from '../../../../workbench/services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionEditorWorkingSetService } from '../../layout/common/sessionEditorWorkingSet.js';
 import { ISessionCanvasRegistryService } from '../common/sessionCanvas.js';
 import { IPinnedCanvasService } from '../../../../workbench/contrib/sessions/browser/pinnedCanvases.js';
-import { canvasOwnerKey, ICanvas, ICanvasOwner, ICanvasReference } from '../../../../workbench/common/canvasReference.js';
+import { canvasOwnerKey, ICanvas, ICanvasOpenOptions, ICanvasOwner, ICanvasReference } from '../../../../workbench/common/canvasReference.js';
+import { openCanvasForUser } from '../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
+
+const emptyCanvases: IObservable<readonly ICanvas[]> = constObservable([]);
+const unknownCanvases: IObservable<undefined> = constObservable(undefined);
 
 export class SessionCanvasContextService extends Disposable implements ICanvasContextService {
 
@@ -32,6 +40,7 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 	readonly contexts;
 	readonly workingSets: ICanvasWorkingSets;
 	private readonly knownOwners = new Map<string, ICanvasOwner>();
+	private readonly definitionProviders = new WeakMap<IChat, { readonly session: ISession; readonly onDidChangeDefinitions: Event<void>; readonly provider: ICanvasDefinitionProvider }>();
 	/** The chats chat windows show: the canvases of these chats show in those windows. */
 	private readonly chatWindowChats: IObservable<readonly URI[]>;
 
@@ -57,7 +66,7 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 			reader => this.chatWindowService.windows.read(reader).flatMap(window => window.chats.read(reader)));
 		// The owner lookup is not observable: re-resolve on session changes, and read each owner's chats below.
 		const sessionsChanged = observableSignalFromEvent(this, this.sessionsManagementService.onDidChangeSessions);
-		this.contexts = derived<readonly ICanvasContext[]>(this, reader => {
+		this.contexts = derivedOpts<readonly ICanvasContext[]>({ owner: this, equalsFn: (a, b) => arrayEquals(a, b, canvasContextEquals) }, reader => {
 			chatService.chatModels.read(reader);
 			sessionsChanged.read(reader);
 			const contexts: ICanvasContext[] = [];
@@ -71,12 +80,8 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 				const supportsCanvases = session.capabilities.read(reader).supportsCanvases === true;
 				// Open requests are derived from the chat's canvases, so only read them while the session presents canvases.
 				const openRequests = supportsCanvases ? chatService.getSession(chat.resource)?.canvasContext?.read(reader)?.openRequests : undefined;
-				const canvases = supportsCanvases ? chat.canvases ?? constObservable(undefined) : constObservable([]);
-				const definitionProvider = supportsCanvases ? {
-					onDidChangeDefinitions: Event.fromObservableLight(canvases),
-					listCanvases: () => this.sessionsManagementService.listCanvases(session, chat),
-					openCanvas: (canvas: ICanvasDefinition, instanceId: string) => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId),
-				} : undefined;
+				const canvases = supportsCanvases ? chat.canvases ?? unknownCanvases : emptyCanvases;
+				const definitionProvider = supportsCanvases ? this.getDefinitionProvider(session, chat) : undefined;
 				contexts.push({ owner, canvases, openRequests, definitionProvider, background });
 			};
 			const focusedHost = focusedSessionHostService.focusedHost.read(reader);
@@ -85,6 +90,13 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 			if (focusedSession && focusedChat) {
 				// A chat window restores and reconciles its canvases without taking focus, as an unfocused one does.
 				add(focusedSession, focusedChat, getWindowHost(focusedHost)?.kind === SessionHostKind.ChatWindow);
+			}
+			// The main window presents the canvases of its chat while another window has focus.
+			const mainWindowHost = this.sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId, reader);
+			const mainSession = mainWindowHost?.session.read(reader);
+			const mainChat = mainWindowHost?.chat.read(reader);
+			if (mainSession && mainChat) {
+				add(mainSession, mainChat, true);
 			}
 			// Every chat of every chat window presents its canvases there, whichever chat is active or focused.
 			for (const resource of this.chatWindowChats.read(reader)) {
@@ -119,9 +131,17 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 			}
 		}));
 		this._register(this.sessionsManagementService.onDidChangeSessions(event => {
-			const archived = event.changed.filter(session => session.isArchived.read(undefined));
+			const archived = event.changed.filter(session => isSessionArchiveConfirmed(session));
 			for (const session of [...event.removed, ...archived]) {
 				this.removeOwners(owner => ownsSession(owner, session));
+			}
+		}));
+		this._register(this.sessionsManagementService.onDidDiscardNewSession(session => {
+			this.removeOwners(owner => ownsSession(owner, session));
+		}));
+		this._register(this.sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => {
+			if (!isEqual(from.resource, to.resource)) {
+				this.removeOwners(owner => ownsSession(owner, from));
 			}
 		}));
 		this._register(this.sessionsManagementService.onDidDeleteChat(({ session, chatResource }) => {
@@ -241,6 +261,21 @@ export class SessionCanvasContextService extends Disposable implements ICanvasCo
 		return this.chatWindowChats.read(reader).some(chat => isEqual(chat, owner.chat));
 	}
 
+	private getDefinitionProvider(session: ISession, chat: IChat): ICanvasDefinitionProvider {
+		const onDidChangeDefinitions = chat.onDidChangeCanvasDefinitions ?? Event.None;
+		const cached = this.definitionProviders.get(chat);
+		if (cached && cached.session === session && cached.onDidChangeDefinitions === onDidChangeDefinitions) {
+			return cached.provider;
+		}
+		const provider: ICanvasDefinitionProvider = {
+			onDidChangeDefinitions,
+			listCanvases: () => this.sessionsManagementService.listCanvases(session, chat),
+			openCanvas: (canvas: ICanvasDefinition, instanceId: string, options?: ICanvasOpenOptions) => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId, options),
+		};
+		this.definitionProviders.set(chat, { session, onDidChangeDefinitions, provider });
+		return provider;
+	}
+
 	private removeOwners(owns: (owner: ICanvasOwner) => boolean): void {
 		for (const [key, owner] of this.knownOwners) {
 			if (owns(owner)) {
@@ -263,6 +298,8 @@ export class SessionCanvasRegistryService extends Disposable implements ISession
 		@IFocusedSessionHostService private readonly focusedSessionHostService: IFocusedSessionHostService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ICanvasService private readonly canvasService: ICanvasService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IProgressService private readonly progressService: IProgressService,
 		@ILogService logService: ILogService,
 	) {
 		super();
@@ -280,10 +317,11 @@ export class SessionCanvasRegistryService extends Disposable implements ISession
 		this.availableCanvases = this._register(new CanvasDefinitionStore(reader => {
 			const session = focusedSessionHostService.focusedHost.read(reader).session.read(reader);
 			const chat = focusedSessionHostService.focusedHost.read(reader).chat.read(reader);
-			// Hosts republish canvas membership when their registry changes, so refresh on every emission.
-			chat?.canvases?.read(reader);
 			if (!session || !chat || !this.supportsCanvases.read(reader)) {
 				return undefined;
+			}
+			if (chat.onDidChangeCanvasDefinitions) {
+				observableSignalFromEvent(reader.store, chat.onDidChangeCanvasDefinitions).read(reader);
 			}
 			return {
 				owner: { providerId: session.providerId, session: session.resource, chat: chat.resource },
@@ -301,11 +339,29 @@ export class SessionCanvasRegistryService extends Disposable implements ISession
 		if (!chat) {
 			return;
 		}
+		await openCanvasForUser(this.progressService, this.notificationService, canvas.displayName || canvas.canvasId, async options => {
+			// A retry runs later, when the session may no longer present canvases.
+			if (this.canvasService.enabled.get() && session.capabilities.get().supportsCanvases === true) {
+				await this.openCanvasIn(session, chat, canvas, options);
+			}
+		});
+	}
+
+	private openCanvasIn(session: ISession, chat: IChat, canvas: ISessionCanvasDefinition, options?: ICanvasOpenOptions): Promise<void> {
 		const owner: ICanvasOwner = { providerId: session.providerId, session: session.resource, chat: chat.resource };
-		await this.opener.open(owner, canvas, chat.canvases?.get() ?? [], instanceId => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId));
+		return this.opener.open(owner, canvas, chat.canvases?.get() ?? [], instanceId => this.sessionsManagementService.openCanvas(session, chat, canvas, instanceId, options));
 	}
 }
 
 function ownsSession(owner: ICanvasOwner, session: ISession): boolean {
 	return owner.providerId === session.providerId && isEqual(owner.session, session.resource);
+}
+
+function canvasContextEquals(a: ICanvasContext, b: ICanvasContext): boolean {
+	return isCanvasOwner(a.owner, b.owner)
+		&& a.canvases === b.canvases
+		&& a.openRequests === b.openRequests
+		&& a.definitionProvider === b.definitionProvider
+		&& a.closeCanvas === b.closeCanvas
+		&& a.background === b.background;
 }

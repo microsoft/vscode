@@ -10,9 +10,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { type ClientRequestMethod, type ClientRequestParams, type ICodexAppServerClient, JsonRpcError } from '../../../node/codex/codexAppServerClient.js';
 import { createCodexProviderConfiguration, ensurePortableCodexProxyProvider } from '../../../node/codex/codexProviderConfiguration.js';
-import type { JsonValue } from '../../../node/codex/protocol/generated/serde_json/JsonValue.js';
-import type { ConfigBatchWriteParams } from '../../../node/codex/protocol/generated/v2/ConfigBatchWriteParams.js';
-import type { ConfigReadResponse } from '../../../node/codex/protocol/generated/v2/ConfigReadResponse.js';
+import type { ConfigBatchWriteParams, ConfigReadResponse, JsonValue } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 const portableProvider = { name: 'OpenAI', wire_api: 'responses', requires_openai_auth: true };
 
@@ -32,6 +30,7 @@ function userConfiguration(config: JsonValue = {}, version = 'version-1'): Confi
 			forced_chatgpt_workspace_id: null,
 			forced_login_method: null,
 			web_search: null,
+			client_search_provider: null,
 			tools: null,
 			instructions: null,
 			developer_instructions: null,

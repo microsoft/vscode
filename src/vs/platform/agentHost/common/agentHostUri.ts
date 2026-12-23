@@ -7,6 +7,7 @@ import { decodeBase64, encodeBase64, encodeHex, VSBuffer } from '../../../base/c
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import { isEqualAuthority } from '../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import { URI } from '../../../base/common/uri.js';
 import { createURITransformer } from '../../../base/common/uriTransformer.js';
 import type { ResourceLabelFormatter } from '../../label/common/label.js';
@@ -41,6 +42,8 @@ export const AGENT_HOST_SCHEME = 'vscode-agent-host';
  * Maps resource URIs between the Agent Host and its client.
  */
 export interface IAgentHostResourceUriMapper {
+	/** Authority used for wrapped client resources, absent for identity mappings. */
+	readonly connectionAuthority?: string;
 	fromAgentHost(resource: URI): URI;
 	toAgentHost(resource: URI): URI;
 }
@@ -183,6 +186,36 @@ export function isAgentHostContentRefUri(agentHostUri: URI): boolean {
 	return readAgentHostUriMeta(agentHostUri)?.contentRef === true;
 }
 
+/** The host-side file a content reference displays, if supplied to {@link toAgentHostContentUri}. */
+export function getAgentHostContentFileUri(resource: URI): URI | undefined {
+	const meta = resource.scheme === AGENT_HOST_SCHEME ? readAgentHostUriMeta(resource) : undefined;
+	if (meta?.contentRef !== true || typeof meta.fileUri !== 'string') {
+		return undefined;
+	}
+	try {
+		return URI.parse(meta.fileUri, true);
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Whether the URI represents a host filesystem path under {@link AGENT_HOST_SCHEME}
+ * (either bare/normalized without `_ah` metadata, or wrapping a `file:` URI at the
+ * same path without a separate authority or `contentRef` marker).
+ */
+export function isAgentHostFileUri(agentHostUri: URI): boolean {
+	if (agentHostUri.scheme !== AGENT_HOST_SCHEME) {
+		return false;
+	}
+	const encoded = agentHostUri.query ? new URLSearchParams(agentHostUri.query).get(AGENT_HOST_META_PARAM) : null;
+	if (!encoded) {
+		return true;
+	}
+	const meta = readAgentHostUriMeta(agentHostUri);
+	return !!meta && !meta.contentRef && meta.scheme === Schemas.file && !meta.authority && meta.path === undefined;
+}
+
 /**
  * Extracts the original URI from a {@link AGENT_HOST_SCHEME} URI.
  *
@@ -212,6 +245,7 @@ export function fromAgentHostUri(agentHostUri: URI): URI {
 
 export function createAgentHostResourceUriMapper(connectionAuthority: string): IAgentHostResourceUriMapper {
 	return {
+		connectionAuthority,
 		fromAgentHost: resource => toAgentHostUri(resource, connectionAuthority),
 		toAgentHost: resource => unwrapOwnAgentHostUri(resource, connectionAuthority),
 	};
@@ -228,6 +262,7 @@ function unwrapOwnAgentHostUri(resource: URI, connectionAuthority: string): URI 
 export function createEditorRemoteAgentHostResourceUriMapper(remoteAuthority: string, connectionAuthority: string): IAgentHostResourceUriMapper {
 	const transformer = createURITransformer(remoteAuthority);
 	return {
+		connectionAuthority,
 		toAgentHost: resource => resource.scheme === Schemas.vscodeRemote && isEqualAuthority(resource.authority, remoteAuthority)
 			? URI.revive(transformer.transformIncoming(resource))
 			: unwrapOwnAgentHostUri(resource, connectionAuthority),
@@ -274,6 +309,19 @@ export function agentHostAuthority(address: string): string {
 		return normalized.replaceAll(':', '__');
 	}
 	return `${HEX_AGENT_HOST_AUTHORITY_PREFIX}${encodeHex(VSBuffer.fromString(normalized))}`;
+}
+
+/**
+ * A regular expression source that matches the start of the {@link agentHostAuthority} of every address starting with
+ * `addressPrefix`, and of no other address. The prefix is a scheme-like one, such as `tunnel:`; `ws://` and the reserved
+ * `local` address are rewritten before they are encoded, so they can't be matched by their prefix.
+ */
+export function agentHostAuthorityPrefixPattern(addressPrefix: string): string {
+	const forms = [`${HEX_AGENT_HOST_AUTHORITY_PREFIX}${encodeHex(VSBuffer.fromString(addressPrefix))}`];
+	if (/^[a-z0-9.:\-]+$/.test(addressPrefix) && !/^hex-/i.test(addressPrefix)) {
+		forms.push(addressPrefix.replaceAll(':', '__'));
+	}
+	return `(?:${forms.map(escapeRegExpCharacters).join('|')})`;
 }
 
 /**

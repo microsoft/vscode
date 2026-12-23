@@ -5,9 +5,10 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { ISettableObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
+import { ISettableObservable, autorun, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -23,6 +24,7 @@ import { ChatAgentLocation } from '../../../common/constants.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatAgentService, IChatAgentService } from '../../../common/participants/chatAgents.js';
 import { ToolDataSource, ToolInvocationPresentation } from '../../../common/tools/languageModelToolsService.js';
+import { ConfirmationOptionKind } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 
 function makeToolInvocationPart(options: {
 	state: IChatToolInvocation.State;
@@ -613,6 +615,35 @@ suite('AgentSessionApprovalModel', () => {
 		});
 	});
 
+	test('approving a connector suggestion from the sessions list chooses its Connect option', () => {
+		const approvalModel = createModel();
+		const chatModel = addLiveChatModel();
+		const request = chatModel.addRequest({ text: 'File this bug in Linear', parts: [] }, { variables: [] }, 0);
+		const suggestion = new ChatToolInvocation({
+			confirmationMessages: {
+				title: 'Connect Linear?',
+				message: new MarkdownString('I can file this bug in Linear.'),
+				customOptions: [
+					{ id: 'connect', label: 'Connect', kind: ConfirmationOptionKind.Approve },
+					{ id: 'notNow', label: 'Not Now', kind: ConfirmationOptionKind.Deny },
+				],
+			},
+			toolSpecificData: { kind: 'connectorSuggestion', name: 'githubcopilotlinearmcp', displayName: 'Linear', description: 'Linear issues', reason: 'I can file this bug in Linear.' },
+		}, { id: 'vscode_suggestConnector', displayName: 'Suggest Connector', modelDescription: 'Suggest a connector', source: ToolDataSource.Internal }, 'suggest', undefined, {});
+		request.response!.updateContent(suggestion);
+		const approval = getApproval(approvalModel, chatModel);
+		approval?.confirm();
+		const state = suggestion.state.get();
+
+		assert.deepStrictEqual({
+			label: approval?.label,
+			confirmed: state.type === IChatToolInvocation.StateKind.Executing ? state.confirmed : undefined,
+		}, {
+			label: 'Connect Linear?',
+			confirmed: { type: ToolConfirmKind.UserAction, selectedButton: 'connect', selectedButtonKind: ConfirmationOptionKind.Approve },
+		});
+	});
+
 	test('skips hidden tools while a non-tool confirmation is the first pending part', () => {
 		const approvalModel = createModel();
 		const chatModel = addLiveChatModel();
@@ -736,6 +767,55 @@ suite('AgentSessionApprovalModel', () => {
 		const obs1 = approvalModel.getApproval(uri);
 		const obs2 = approvalModel.getApproval(uri);
 		assert.strictEqual(obs1, obs2);
+	});
+
+	test('keeps observed approval identity through model removal and reload', () => {
+		const approvalModel = createModel();
+		const uri = URI.parse('test://session/reloaded');
+		const approval = approvalModel.getApproval(uri);
+		const labels: (string | undefined)[] = [];
+		disposables.add(autorun(reader => labels.push(approval.read(reader)?.label)));
+		for (const command of ['first', 'second']) {
+			const chatModel = addChatModel(URI.parse(uri.toString()));
+			mockModelWithResponse(chatModel, [makeToolInvocationPart({
+				state: makeWaitingState(),
+				toolSpecificData: makeTerminalToolData({ commandLine: { original: command } }),
+			})]);
+			chatModel.requestNeedsInput.set({ title: 'Test' }, undefined);
+			chatModelsObs.set([], undefined);
+		}
+		assert.deepStrictEqual({
+			sameObservable: approvalModel.getApproval(URI.parse(uri.toString())) === approval,
+			labels,
+		}, { sameObservable: true, labels: [undefined, 'first', undefined, 'second', undefined] });
+	});
+
+	test('unused and removed draft approval observables become collectible', async function () {
+		if (typeof globalThis.gc !== 'function') {
+			this.skip();
+		}
+		const approvalModel = createModel();
+		const accepted = addChatModel(URI.parse('test://session/accepted'));
+		mockModelWithResponse(accepted, [makeToolInvocationPart({
+			state: makeWaitingState(),
+			toolSpecificData: makeTerminalToolData({ commandLine: { original: 'accepted' } }),
+		})]);
+		accepted.requestNeedsInput.set({ title: 'Test' }, undefined);
+		const acceptedApproval = approvalModel.getApproval(accepted.sessionResource);
+		const refs = [];
+		for (let i = 0; i < 36; i++) {
+			refs.push(new WeakRef(approvalModel.getApproval(URI.parse(`test://unused/${i}`))));
+			const draft = addChatModel(URI.parse(`test://draft/${i}`));
+			refs.push(new WeakRef(approvalModel.getApproval(draft.sessionResource)));
+			chatModelsObs.set([accepted], undefined);
+		}
+		await timeout(0);
+		await globalThis.gc!({ type: 'major', execution: 'async' });
+		assert.deepStrictEqual({
+			retainedDrafts: refs.filter(ref => ref.deref() !== undefined).length,
+			acceptedIdentity: approvalModel.getApproval(accepted.sessionResource) === acceptedApproval,
+			acceptedLabel: acceptedApproval.get()?.label,
+		}, { retainedDrafts: 0, acceptedIdentity: true, acceptedLabel: 'accepted' });
 	});
 
 	test('skips non-toolInvocation parts', () => {

@@ -375,6 +375,7 @@ function mapUserMessage(
 		if (block.type !== 'tool_result') {
 			continue;
 		}
+		const fileEdit = state.takeFileEdit(block.tool_use_id);
 		const tracked = state.lookupToolCall(block.tool_use_id);
 		if (!tracked) {
 			logService.warn(`[claudeMapSessionEvents] tool_result for unknown tool_use_id ${block.tool_use_id}`);
@@ -382,7 +383,6 @@ function mapUserMessage(
 		}
 		const isError = block.is_error === true;
 		const content: ToolResultContent[] = extractToolResultContent(block.content) ?? [];
-		const fileEdit = state.takeFileEdit(block.tool_use_id);
 		if (fileEdit) {
 			content.push(fileEdit);
 		}

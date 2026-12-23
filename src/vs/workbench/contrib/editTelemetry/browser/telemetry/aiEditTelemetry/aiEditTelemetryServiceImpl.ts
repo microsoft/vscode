@@ -3,23 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Emitter } from '../../../../../../base/common/event.js';
+import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { EditSuggestionId } from '../../../../../../editor/common/textModelEditSource.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { escapeModelIdForTelemetry, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { DataChannelForwardingTelemetryService, forwardToChannelIf, isCopilotLikeExtension } from '../../../../../../platform/dataChannel/browser/forwardingTelemetryService.js';
-import { IAiEditTelemetryService, IEditTelemetryCodeAcceptedData, IEditTelemetryCodeRejectedData, IEditTelemetryCodeSuggestedData } from './aiEditTelemetryService.js';
+import { IAiEditTelemetryService, IDocumentAuthorship, IEditTelemetryCodeAcceptedData, IEditTelemetryCodeRejectedData, IEditTelemetryCodeSuggestedData } from './aiEditTelemetryService.js';
 import { IRandomService } from '../../randomService.js';
 
-export class AiEditTelemetryServiceImpl implements IAiEditTelemetryService {
+export class AiEditTelemetryServiceImpl extends Disposable implements IAiEditTelemetryService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _telemetryService: ITelemetryService;
+
+	private readonly _onDidReportDocumentAuthorship = this._register(new Emitter<IDocumentAuthorship>());
+	readonly onDidReportDocumentAuthorship = this._onDidReportDocumentAuthorship.event;
 
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IRandomService private readonly _randomService: IRandomService,
 	) {
+		super();
 		this._telemetryService = this.instantiationService.createInstance(DataChannelForwardingTelemetryService);
+	}
+
+	reportDocumentAuthorship(authorship: IDocumentAuthorship): void {
+		this._onDidReportDocumentAuthorship.fire(authorship);
 	}
 
 	public createSuggestionId(data: Omit<IEditTelemetryCodeSuggestedData, 'suggestionId'>): EditSuggestionId {

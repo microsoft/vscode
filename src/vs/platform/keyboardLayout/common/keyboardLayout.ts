@@ -26,6 +26,8 @@ export interface ILinuxKeyMapping {
 	withShift: string;
 	withAltGr: string;
 	withShiftAltGr: string;
+	/** ISO_Level5_Shift (e.g. Neo Mod4) has no corresponding KeyboardEvent modifier flag. */
+	withLevel5?: string;
 }
 export interface ILinuxKeyboardMapping {
 	[code: string]: ILinuxKeyMapping;
@@ -39,6 +41,7 @@ export interface IMacKeyMapping {
 	withAltGrIsDeadKey: boolean;
 	withShiftAltGr: string;
 	withShiftAltGrIsDeadKey: boolean;
+	withLevel5?: never;
 }
 export interface IMacKeyboardMapping {
 	[code: string]: IMacKeyMapping;
@@ -80,7 +83,12 @@ export interface IKeyboardLayoutService {
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
 	getAllKeyboardLayouts(): IKeyboardLayoutInfo[];
 	getKeyboardMapper(): IKeyboardMapper;
-	validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void;
+	/**
+	 * Checks a key press against the current keyboard layout, and switches the layout when the key press shows
+	 * that another one is active. Returns whether it switched before returning: the caller should then resolve
+	 * the key press with the new keyboard mapper.
+	 */
+	validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean;
 }
 
 export function areKeyboardLayoutsEqual(a: IKeyboardLayoutInfo | null, b: IKeyboardLayoutInfo | null): boolean {
@@ -215,6 +223,7 @@ function macLinuxKeyMappingEquals(a: IMacLinuxKeyMapping, b: IMacLinuxKeyMapping
 		&& a.withShift === b.withShift
 		&& a.withAltGr === b.withAltGr
 		&& a.withShiftAltGr === b.withShiftAltGr
+		&& a.withLevel5 === b.withLevel5
 	);
 }
 

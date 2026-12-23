@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { arrayEquals, equalsIfDefined } from '../../../../base/common/equals.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -10,14 +11,18 @@ import { derived, derivedOpts, IObservable, mapObservableArrayCached } from '../
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
+import { getCanvasUri } from '../../../../platform/agentHost/common/agentHostProtocolTransition.js';
 import { getInlineToolInput, parsePartialToolInput } from '../../../../platform/agentHost/common/partialToolInput.js';
+import { readCanvasIcon } from '../../../../platform/agentHost/common/meta/agentCanvasIconMeta.js';
 import { IAgentSubscription, observableFromSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
 import { CanvasReference, CanvasState } from '../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { ActionType, type ActionEnvelope } from '../../../../platform/agentHost/common/state/sessionActions.js';
 import { ActiveTurn, ChatState, ResponsePartKind, StateComponents, ToolCallStatus, Turn } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { ICanvasContext, ICanvasDefinition, ICanvasDefinitionProvider, ICanvasOpenRequest } from './canvas.js';
-import { ICanvas, ICanvasOwner } from '../../../common/canvasReference.js';
+import { openCanvasWithExtensionConsent } from './agentHostCanvasConsent.js';
+import { getCanvasIconUri, ICanvasContext, ICanvasDefinition, ICanvasDefinitionProvider, ICanvasOpenRequest } from './canvas.js';
+import { ICanvas, ICanvasOpenOptions, ICanvasOwner } from '../../../common/canvasReference.js';
 
 export class AgentHostCanvas implements ICanvas {
 	readonly resource: URI;
@@ -27,6 +32,7 @@ export class AgentHostCanvas implements ICanvas {
 	readonly source: URI | undefined;
 	readonly extensionId: string | undefined;
 	readonly canvasId: string | undefined;
+	readonly icon: URI | undefined;
 
 	constructor(
 		resource: URI,
@@ -39,9 +45,11 @@ export class AgentHostCanvas implements ICanvas {
 		this.canvasId = canvas?.canvasId;
 		this.title = canvas?.title ?? canvas?.extensionName ?? canvas?.canvasId ?? localize('canvas.pendingTitle', "Canvas");
 		this.status = canvas?.status;
-		if (canvas?.url !== undefined) {
+		this.icon = getCanvasIconUri(readCanvasIcon(canvas));
+		const uri = canvas && getCanvasUri(canvas);
+		if (uri !== undefined) {
 			try {
-				const source = URI.parse(canvas.url, true);
+				const source = URI.parse(uri, true);
 				if ((source.scheme === Schemas.http || source.scheme === Schemas.https) && source.authority) {
 					this.source = source;
 				} else {
@@ -60,12 +68,18 @@ export class AgentHostCanvasCollection extends Disposable {
 		readonly providerId: string,
 		private readonly connection: IAgentConnection,
 		@ILogService private readonly logService: ILogService,
+		@IDialogService private readonly dialogService: IDialogService,
 	) {
 		super();
 	}
 
 	createContext(owner: ICanvasOwner, references: IObservable<readonly CanvasReference[] | undefined>, chat?: IObservable<ChatState | undefined>, onDidChangeDefinitions: Event<void> = Event.None): ICanvasContext {
-		const states = mapObservableArrayCached(this, references.map(value => value ?? []), canvas => {
+		const hasReferences = derived(this, reader => references.read(reader) !== undefined);
+		const referenceList = derivedOpts<readonly CanvasReference[]>({
+			owner: this,
+			equalsFn: (first, second) => arrayEquals(first, second, (a, b) => a.resource === b.resource),
+		}, reader => references.read(reader) ?? []);
+		const states = mapObservableArrayCached(this, referenceList, canvas => {
 			const resource = URI.parse(canvas.resource, true);
 			const subscription = derived(this, reader => {
 				this.connection.initializeResult.read(reader);
@@ -77,7 +91,10 @@ export class AgentHostCanvasCollection extends Disposable {
 				return new AgentHostCanvas(resource, state && !(state instanceof Error) ? state : undefined, this.logService);
 			});
 		}, canvas => canvas.resource);
-		const canvases = derived(this, reader => references.read(reader) === undefined ? undefined : states.read(reader).map(state => state.read(reader)));
+		const canvases = derivedOpts<readonly ICanvas[] | undefined>({
+			owner: this,
+			equalsFn: (first, second) => equalsIfDefined(first, second, arrayEquals),
+		}, reader => hasReferences.read(reader) ? states.read(reader).map(state => state.read(reader)) : undefined);
 		const openRequests = chat ? derivedOpts<ReadonlyMap<string, ICanvasOpenRequest>>({
 			owner: this,
 			equalsFn: (first, second) => first.size === second.size && [...first].every(([key, value]) => {
@@ -89,11 +106,11 @@ export class AgentHostCanvasCollection extends Disposable {
 			? {
 				onDidChangeDefinitions,
 				listCanvases: () => this.connection.listSessionCanvases!(owner.session, owner.chat),
-				openCanvas: (canvas: ICanvasDefinition, instanceId: string) => this.connection.openSessionCanvas!(owner.session, {
+				openCanvas: (canvas: ICanvasDefinition, instanceId: string, options?: ICanvasOpenOptions) => openCanvasWithExtensionConsent(this.dialogService, answer => this.connection.openSessionCanvas!(owner.session, {
 					canvasId: canvas.canvasId,
 					extensionId: canvas.extensionId,
 					instanceId,
-				}, owner.chat),
+				}, owner.chat, answer), options),
 			}
 			: undefined;
 		const closeCanvas = this.connection.closeSessionCanvas

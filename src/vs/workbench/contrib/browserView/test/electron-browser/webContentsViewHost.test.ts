@@ -4,33 +4,87 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $ } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfirmation, IConfirmationResult, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
-import { IBrowserViewCaptureScreenshotOptions } from '../../../../../platform/browserView/common/browserView.js';
+import { IBrowserViewCaptureScreenshotOptions, IBrowserViewDialog, IBrowserViewDialogResponse } from '../../../../../platform/browserView/common/browserView.js';
 import { IBrowserViewModel } from '../../common/browserView.js';
 import { WebContentsViewHost } from '../../electron-browser/webContentsViewHost.js';
+import { registerPassThroughDropTarget } from '../../../../browser/dnd.js';
 
 suite('WebContentsViewHost', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createHost(configurationService: IConfigurationService = new TestConfigurationService()): WebContentsViewHost {
+	function createHost(configurationService: IConfigurationService = new TestConfigurationService(), dialogService: IDialogService = new TestDialogService()): WebContentsViewHost {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IKeybindingService, new MockKeybindingService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IDialogService, dialogService);
 		return store.add(instantiationService.createInstance(WebContentsViewHost, mainWindow, () => { }));
 	}
+
+	test('shows a canvas dialog only while its host is visible and ignores cancelled UI answers', async () => {
+		const changes = store.add(new Emitter<IBrowserViewDialog | undefined>());
+		const answered = new DeferredPromise<void>();
+		const answers: { requestId: string; response: IBrowserViewDialogResponse }[] = [];
+		const dialogs: { options: IConfirmation; result: DeferredPromise<IConfirmationResult> }[] = [];
+		const service = new class extends TestDialogService {
+			override confirm(options: IConfirmation): Promise<IConfirmationResult> {
+				const result = new DeferredPromise<IConfirmationResult>();
+				dialogs.push({ options, result });
+				return result.p;
+			}
+		}();
+		const model = upcastPartial<IBrowserViewModel>({
+			url: 'https://example.test',
+			pendingDialog: { requestId: 'canvas-confirm', type: 'confirm', origin: 'https://example.test', message: 'Continue on the canvas?' },
+			onDidChangeDialog: changes.event,
+			onDidChangeVisibility: Event.None,
+			onDidKeyCommand: Event.None,
+			onDidNavigate: Event.None,
+			onDidChangeLoadingState: Event.None,
+			onWillDispose: Event.None,
+			setVisible: async () => { },
+			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
+			respondToDialog: async (requestId, response) => {
+				answers.push({ requestId, response });
+				await answered.complete();
+			},
+		});
+		const host = createHost(undefined, service);
+		host.setModel(model);
+		const hiddenCount = dialogs.length;
+		host.setVisible(true);
+		changes.fire(model.pendingDialog);
+		const visibleCount = dialogs.length;
+		host.setVisible(false, true);
+		const cancelledOnHide = dialogs[0].options.token?.isCancellationRequested;
+		await dialogs[0].result.complete({ confirmed: false });
+		host.setVisible(true);
+		await dialogs[1].result.complete({ confirmed: true });
+		await answered.p;
+		host.setModel(undefined);
+		changes.fire(model.pendingDialog);
+		assert.deepStrictEqual({ hiddenCount, visibleCount, cancelledOnHide, shown: dialogs.length, answers }, {
+			hiddenCount: 0, visibleCount: 1, cancelledOnHide: true, shown: 2,
+			answers: [{ requestId: 'canvas-confirm', response: { accept: true } }],
+		});
+	});
 
 	test('hides the page a frame after its container, unless the container itself is hidden', async () => {
 		const calls: boolean[] = [];
@@ -43,6 +97,7 @@ suite('WebContentsViewHost', () => {
 			get visible() { return visible; },
 			onDidChangeVisibility: Event.None,
 			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
 			onDidNavigate: Event.None,
 			onDidChangeLoadingState: Event.None,
 			onWillDispose: Event.None,
@@ -82,6 +137,7 @@ suite('WebContentsViewHost', () => {
 			get visible() { return visible; },
 			onDidChangeVisibility: Event.None,
 			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
 			onDidNavigate: Event.None,
 			onDidChangeLoadingState: Event.None,
 			onWillDispose: Event.None,
@@ -116,6 +172,7 @@ suite('WebContentsViewHost', () => {
 			visible: true,
 			onDidChangeVisibility: Event.None,
 			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
 			onDidNavigate: Event.None,
 			onDidChangeLoadingState: Event.None,
 			onWillDispose: Event.None,
@@ -176,6 +233,7 @@ suite('WebContentsViewHost', () => {
 				get visible() { return visible; },
 				onDidChangeVisibility: Event.None,
 				onDidKeyCommand: Event.None,
+				onDidChangeDialog: Event.None,
 				onDidNavigate: Event.None,
 				onDidChangeLoadingState: Event.None,
 				onWillDispose: Event.None,
@@ -211,6 +269,114 @@ suite('WebContentsViewHost', () => {
 		});
 	}
 
+	test('hides the page without dimming it while a drag is over the window, and shows it for a drag let through to it', async () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		let visible = false;
+		const model = upcastPartial<IBrowserViewModel>({
+			url: 'https://example.test',
+			error: undefined,
+			screenshot: undefined,
+			focused: false,
+			get visible() { return visible; },
+			onDidChangeVisibility: Event.None,
+			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
+			onDidNavigate: Event.None,
+			onDidChangeLoadingState: Event.None,
+			onWillDispose: Event.None,
+			setVisible: async (value: boolean) => { visible = value; },
+			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
+		});
+		const host = createHost();
+		const pane = $('div');
+		const container = $('div');
+		container.style.cssText = 'position: fixed; left: 0; top: 0; width: 100px; height: 100px;';
+		pane.appendChild(container);
+		mainWindow.document.body.appendChild(pane);
+		// The pane around the page, such as the editor area, lets drags through while Shift is held.
+		const passThrough = registerPassThroughDropTarget(pane, e => e.shiftKey);
+		try {
+			host.onContainerCreated(container);
+			host.setModel(model);
+			host.setVisible(true);
+			let dimmed = false;
+			// The page hides a frame after it is covered.
+			const state = async () => {
+				await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+				dimmed ||= host.pauseElement.classList.contains('visible');
+				return visible ? 'shown' : 'hidden';
+			};
+			const drag = (type: string, clientX: number, clientY: number, shiftKey = false) => mainWindow.document.body.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY, shiftKey }));
+
+			const initial = await state();
+			drag('dragover', 200, 200);
+			const dragging = await state();
+			drag('dragover', 50, 50);
+			const overPage = await state();
+			drag('dragover', 200, 200, true);
+			const shiftOverWorkbench = await state();
+			drag('dragover', 50, 50, true);
+			const shiftOverPage = await state();
+			drag('dragover', 60, 60);
+			const releasedOverPage = await state();
+			drag('dragover', 200, 200);
+			const backOverWorkbench = await state();
+			drag('drop', 200, 200);
+			const dropped = await state();
+			drag('dragover', 200, 200);
+			clock.tick(1000);
+			const leftWindow = await state();
+
+			assert.deepStrictEqual(
+				{ initial, dragging, overPage, shiftOverWorkbench, shiftOverPage, releasedOverPage, backOverWorkbench, dropped, leftWindow, dimmed },
+				{ initial: 'shown', dragging: 'hidden', overPage: 'hidden', shiftOverWorkbench: 'hidden', shiftOverPage: 'shown', releasedOverPage: 'shown', backOverWorkbench: 'hidden', dropped: 'shown', leftWindow: 'shown', dimmed: false },
+			);
+		} finally {
+			passThrough.dispose();
+			host.dispose();
+			pane.remove();
+			clock.restore();
+		}
+	});
+
+	test('hides the page as soon as a drag starts in the workbench and shows it again when the drag ends', async () => {
+		let visible = false;
+		const model = upcastPartial<IBrowserViewModel>({
+			url: 'https://example.test',
+			error: undefined,
+			screenshot: undefined,
+			focused: false,
+			get visible() { return visible; },
+			onDidChangeVisibility: Event.None,
+			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
+			onDidNavigate: Event.None,
+			onDidChangeLoadingState: Event.None,
+			onWillDispose: Event.None,
+			setVisible: async (value: boolean) => { visible = value; },
+			captureScreenshot: () => new Promise<VSBuffer>(() => { }),
+		});
+		const host = createHost();
+		const source = $('div');
+		mainWindow.document.body.appendChild(source);
+		store.add(toDisposable(() => source.remove()));
+		host.setModel(model);
+		host.setVisible(true);
+		const state = async () => {
+			await new Promise(resolve => mainWindow.requestAnimationFrame(resolve));
+			return visible ? 'shown' : 'hidden';
+		};
+
+		const initial = await state();
+		// The drag moves straight onto the page, so no `dragenter` or `dragover` follows in the workbench.
+		source.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+		const started = await state();
+		source.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true }));
+		const ended = await state();
+
+		assert.deepStrictEqual({ initial, started, ended }, { initial: 'shown', started: 'hidden', ended: 'shown' });
+	});
+
 	test('requests DevTools in the placeholder screenshot', () => {
 		const requests: (IBrowserViewCaptureScreenshotOptions | undefined)[] = [];
 		const model = upcastPartial<IBrowserViewModel>({
@@ -221,6 +387,7 @@ suite('WebContentsViewHost', () => {
 			visible: true,
 			onDidChangeVisibility: Event.None,
 			onDidKeyCommand: Event.None,
+			onDidChangeDialog: Event.None,
 			onDidNavigate: Event.None,
 			onDidChangeLoadingState: Event.None,
 			onWillDispose: Event.None,
