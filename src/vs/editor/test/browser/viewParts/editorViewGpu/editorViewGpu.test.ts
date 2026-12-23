@@ -5,11 +5,123 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { editorViewFontSmoothing, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { RestrictedRenderingContext } from '../../../../browser/view/renderingContext.js';
+import { editorViewFontSmoothing, EditorViewGpu, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { EditorView, EditorViewModule } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
 import { Range } from '../../../../common/core/range.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
+import { ViewContext } from '../../../../common/viewModel/viewContext.js';
+import { createTextModel } from '../../../common/testTextModel.js';
+import { TestConfiguration } from '../../config/testConfiguration.js';
+import { createTestCodeEditor } from '../../testCodeEditor.js';
+
+suite('EditorViewGpu', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	async function createGpu(backend: string, outerWidth: number, outerHeight: number) {
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel('hello'))));
+		const configuration = store.add(new TestConfiguration({ envConfig: { outerWidth, outerHeight } }));
+		const context = new ViewContext(configuration, new TestColorTheme(), editor.getViewModel()!);
+		const root = mainWindow.document.createElement('div');
+		const initialized = new DeferredPromise<void>();
+		const calls: string[] = [];
+		const failures: unknown[] = [];
+		const renderer = upcastPartial<EditorView>({
+			backend,
+			setConfig() { },
+			setLines() { },
+			applyDelta() { },
+			setViewport() { },
+			resize(width, height) { calls.push(`resize ${width}x${height}`); },
+			render() { calls.push('render'); return true; },
+			dispose() { calls.push('dispose'); }
+		});
+		const gpu = store.add(new class extends EditorViewGpu {
+			protected override async _loadEditorViewModule(): Promise<EditorViewModule> {
+				return {
+					EditorView: {
+						create: async (canvas, { width, height }) => {
+							calls.push(`create ${width}x${height}`);
+							canvas.width = width;
+							canvas.height = height;
+							return renderer;
+						}
+					}
+				};
+			}
+			protected override _disableEditorView(error: unknown): void {
+				failures.push(error);
+				calls.push('fallback');
+				initialized.complete();
+			}
+		}(context, root, root, new TestConfigurationService()));
+		store.add(gpu.onDidChangeReady(() => initialized.complete()));
+		await initialized.p;
+		return { gpu, renderer, calls, failures };
+	}
+
+	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
+		const dpr = mainWindow.devicePixelRatio;
+		const at = Math.floor(2048 / dpr);
+		const above = Math.ceil(2049 / dpr);
+		const size = Math.round(at * dpr);
+		const larger = Math.round(above * dpr);
+		const atLimit = await createGpu('Gl', at, at);
+		const tooWide = await createGpu('Gl', above, at);
+		const tooTall = await createGpu('Gl', at, above);
+		const webGPU = await createGpu('BrowserWebGpu', above, above);
+		assert.deepStrictEqual({
+			atLimit: atLimit.calls,
+			tooWide: tooWide.calls,
+			tooTall: tooTall.calls,
+			webGPU: webGPU.calls
+		}, {
+			atLimit: [`create ${size}x${size}`, 'render'],
+			tooWide: [`create 2048x${size}`, 'dispose', 'fallback'],
+			tooTall: [`create ${size}x2048`, 'dispose', 'fallback'],
+			webGPU: ['create 2048x2048', `resize ${larger}x${larger}`, 'render']
+		});
+	});
+
+	for (const operation of ['resize', 'render'] as const) {
+		test(`retires the renderer after a ${operation} failure`, async () => {
+			const { gpu, renderer, calls, failures } = await createGpu('Gl', 100, 100);
+			calls.length = 0;
+			const trap = new WebAssembly.RuntimeError('unreachable');
+			const disposeError = new Error('renderer still borrowed');
+			if (operation === 'resize') {
+				gpu.canvas.domNode.width = 1;
+				renderer.dispose = () => {
+					calls.push('dispose');
+					throw disposeError;
+				};
+			}
+			renderer[operation] = () => {
+				calls.push(operation);
+				throw trap;
+			};
+			const frame = upcastPartial<RestrictedRenderingContext>({});
+			gpu.render(frame);
+			gpu.render(frame);
+			await Promise.resolve();
+			assert.deepStrictEqual({ calls, classes: gpu.editorClassName }, { calls: [operation, 'dispose', 'fallback'], classes: '' });
+			const [failure] = failures;
+			if (operation === 'resize') {
+				assert.ok(failure instanceof AggregateError);
+				assert.deepStrictEqual(failure.errors, [trap, disposeError]);
+				assert.ok(failure.stack?.includes(trap.stack!) && failure.stack.includes(disposeError.stack!));
+			} else {
+				assert.strictEqual(failure, trap);
+			}
+		});
+	}
+});
 
 suite('editorViewFontSmoothing', () => {
 

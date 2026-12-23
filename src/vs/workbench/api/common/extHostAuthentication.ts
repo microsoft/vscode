@@ -523,7 +523,7 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 	private readonly _onDidChangeClientId = new Emitter<void>();
 	readonly onDidChangeClientId = this._onDidChangeClientId.event;
 
-	private readonly _tokenStore: TokenStore;
+	protected readonly _tokenStore: TokenStore;
 
 	/**
 	 * The tokens of this provider are one secret that every window reads and writes. Whoever
@@ -563,7 +563,8 @@ export class DynamicAuthProvider implements vscode.AuthenticationProvider {
 		onDidDynamicAuthProviderTokensChange: Emitter<{ authProviderId: string; clientId: string; tokens: IAuthorizationToken[] }>,
 		initialTokens: IAuthorizationToken[],
 		providerId?: string,
-		private readonly _fetch: typeof fetch = fetch,
+		// Not `fetch` itself: a browser only lets `fetch` be called as a function, not as a method of this provider.
+		protected readonly _fetch: typeof fetch = (input, init) => fetch(input, init),
 	) {
 		const stringifiedServer = authorizationServer.toString(true);
 		// The default provider ID combines the authorization server and the resource, if provided.
@@ -1160,10 +1161,18 @@ export type IAuthorizationToken = IAuthorizationTokenResponse & {
 };
 
 /**
- * @returns Whether the token has expired, or expires within the next five minutes.
+ * @returns Whether the token has expired, or is about to: it expires within the next five minutes,
+ * or it is past half of its lifetime, whichever comes later. So a token that was just issued is
+ * never about to expire, however short its lifetime is.
  */
 function isTokenExpiring(token: IAuthorizationToken, now: number): boolean {
-	return !!token.expires_in && now > token.created_at + token.expires_in * 1000 - (5 * 60 * 1000);
+	if (!token.expires_in) {
+		return false;
+	}
+	const expiresInMS = token.expires_in * 1000;
+	// Cap the refresh window at half the lifetime so fresh short-lived tokens remain usable.
+	const refreshWindow = Math.min(5 * 60 * 1000, expiresInMS / 2);
+	return now > token.created_at + expiresInMS - refreshWindow;
 }
 
 function isTokenExpired(token: IAuthorizationToken, now: number): boolean {

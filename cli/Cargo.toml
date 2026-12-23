@@ -12,7 +12,7 @@ path = "src/lib.rs"
 name = "code"
 
 [dependencies]
-futures = "0.3.28"
+futures = { version = "0.3.28", default-features = false, features = ["std"] }
 clap = { version = "4.3.0", features = ["derive", "env"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 tokio = { version = "1.52", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
@@ -67,7 +67,6 @@ regex = { version = "1.8.3", default-features = false, features = ["std", "unico
 libc = "0.2.144"
 
 [target.'cfg(windows)'.dependencies]
-pin-project = "1.1.0"
 shell-escape = "0.1.5"
 winreg = "0.56"
 winapi = "0.3.9"

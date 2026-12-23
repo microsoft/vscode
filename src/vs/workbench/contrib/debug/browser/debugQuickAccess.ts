@@ -56,7 +56,7 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 						tooltip: localize('customizeLaunchConfig', "Configure Launch Configuration")
 					}],
 					trigger: () => {
-						config.launch.openConfigFile({ preserveFocus: false });
+						config.launch.openConfigFile({ preserveFocus: false, name: config.name });
 
 						return TriggerAction.CLOSE_PICKER;
 					},

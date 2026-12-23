@@ -17,6 +17,9 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
+    default: false
   # What the job builds. The product and flaky-smoke builds build everything; a CI test job builds
   # only what its tests use (see product-build-darwin-ci.yml).
   - name: VSCODE_BUILD_CLIENT
@@ -80,6 +83,7 @@ steps:
       parameters:
         vscodePlatform: darwin
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+        VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
     # Both Universal slices need the stamp, but only arm64 downloads and publishes a payload.
     - ${{ if eq(parameters.VSCODE_ARCH, 'x64') }}:
@@ -90,6 +94,7 @@ steps:
         parameters:
           vscodePlatform: darwin
           VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+          VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
   - template: ../../common/mixin-vscode-capi.yml@self
 
