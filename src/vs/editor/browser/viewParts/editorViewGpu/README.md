@@ -82,10 +82,11 @@ line's text and tokens only once the renderer paints, measures or minimaps it:
 lines stale, and the lines a renderer call reads are sent just before it.
 Opening a document, a theme change or a view remap (folding, word wrap) sends
 the visible lines rather than the document, and background tokenization of
-lines never shown sends nothing. Decorations and folding controls are sent
-only for the lines around the viewport (one renderer range of margin on each
-side), and queried again when they change or scrolling leaves those lines, so
-typing in a long document costs what it does in a short one. Large documents
+lines the canvas doesn't paint sends and draws nothing. Decorations and
+folding controls are sent only for the lines around the viewport (one renderer
+range of margin on each side), and queried again when they change or scrolling
+leaves those lines, so typing in a long document costs what it does in a short
+one. Large documents
 remain subject to normal editor and available-memory limits, not silent
 truncation.
 

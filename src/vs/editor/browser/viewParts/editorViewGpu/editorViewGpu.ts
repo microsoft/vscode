@@ -300,6 +300,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _changedBesidesScrollTop = true;
 	/** The editor's size and pixel ratio when the last frame drew. */
 	private _presentedSize: { width: number; height: number; dpr: number } | undefined;
+	/**
+	 * 0-based `[start, end)` view lines the last frame may have painted.
+	 * `undefined` until a frame shows.
+	 */
+	private _presentedLines: { start: number; end: number } | undefined;
 	/** The canvas's CSS size, as the last frame set it. */
 	private _canvasCssSize: { width: number; height: number } | undefined;
 	/**
@@ -2055,6 +2060,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		this._presentedSize = { width, height, dpr };
+		this._presentedLines = shown ? styleLines : undefined;
 		// Until a frame shows, scrolling draws, so the next frame shows.
 		this._changedBesidesScrollTop = !shown;
 	}
@@ -2391,7 +2397,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Background tokenization (the hot path): refresh only the reported lines'
 		// tokens, not the whole document.
 		this._recordEdit(sync => sync.onTokensChanged(e.ranges, this._context.viewModel.getLineCount()));
-		return true;
+		// Lines the canvas doesn't paint are sent once it does. Drawing for them
+		// would repeat the last frame, in full on WebGL2.
+		const lines = this._presentedLines;
+		return !lines || e.ranges.some(range => range.fromLineNumber <= lines.end && range.toLineNumber > lines.start);
 	}
 	public override onTokensColorsChanged(e: viewEvents.ViewTokensColorsChangedEvent): boolean {
 		// The theme's token color map changed; every line's token colors are stale.

@@ -19,7 +19,7 @@ import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
 import { ScrollType } from '../../../../common/editorCommon.js';
-import { ViewFocusChangedEvent, ViewScrollChangedEvent, ViewThemeChangedEvent } from '../../../../common/viewEvents.js';
+import { ViewFocusChangedEvent, ViewScrollChangedEvent, ViewThemeChangedEvent, ViewTokensChangedEvent } from '../../../../common/viewEvents.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { createTextModel } from '../../../common/testTextModel.js';
@@ -37,11 +37,17 @@ suite('EditorViewGpu', () => {
 		const initialized = new DeferredPromise<void>();
 		const calls: string[] = [];
 		const failures: unknown[] = [];
+		const sentText: string[] = [];
 		const renderer = upcastPartial<EditorView>({
 			backend,
 			setConfig() { },
 			setLines() { },
-			applyDelta() { },
+			applyDelta(delta) {
+				if (delta.type === 'replaceLines') {
+					sentText.push(...delta.insert.map(line => line.text));
+				}
+			},
+			spliceLines() { },
 			setViewport() { },
 			resize(width, height) { calls.push(`resize ${width}x${height}`); },
 			render() { calls.push('render'); return true; },
@@ -68,7 +74,7 @@ suite('EditorViewGpu', () => {
 		}(context, root, root, new TestConfigurationService()));
 		store.add(gpu.onDidChangeReady(() => initialized.complete()));
 		await initialized.p;
-		return { gpu, renderer, calls, failures, editor, root, viewModel: context.viewModel };
+		return { gpu, renderer, calls, failures, editor, root, viewModel: context.viewModel, sentText, viewLayout: context.viewModel.viewLayout };
 	}
 
 	const frame = upcastPartial<RestrictedRenderingContext>({});
@@ -98,6 +104,54 @@ suite('EditorViewGpu', () => {
 			tooTall: [`create ${size}x2048`, 'dispose', 'fallback'],
 			webGPU: ['create 2048x2048', `resize ${larger}x${larger}`, 'render']
 		});
+	});
+
+	test('does not draw when only lines the canvas does not paint are tokenized', async () => {
+		const text = Array.from({ length: 1000 }, (_, i) => `line ${i + 1}`).join('\n');
+		const { gpu, renderer, calls, sentText, viewLayout } = await createGpu('Gl', 100, 100, text);
+		// As `View` does each frame.
+		const frame = () => {
+			calls.length = 0;
+			sentText.length = 0;
+			if (gpu.shouldRender()) {
+				gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+				gpu.onDidRender();
+			}
+			return calls.length;
+		};
+		const tokenize = (fromLineNumber: number, toLineNumber: number) => gpu.handleEvents([new ViewTokensChangedEvent([{ fromLineNumber, toLineNumber }])]);
+		const scrollToLine = (lineNumber: number) => viewLayout.setScrollPosition({ scrollTop: viewLayout.getVerticalOffsetForLineNumber(lineNumber) }, ScrollType.Immediate);
+
+		// Shows line 500, so the renderer holds its tokens, and scrolls back.
+		scrollToLine(500);
+		frame();
+		assert.ok(sentText.includes('line 500'));
+		scrollToLine(1);
+		frame();
+
+		let offScreen = 0;
+		for (let line = 100; line < 1000; line += 100) {
+			tokenize(line, line + 99);
+			offScreen += frame();
+		}
+		tokenize(1, 1);
+		const visible = frame();
+		const visibleSent = [...sentText];
+		tokenize(2, 1000);
+		const partlyVisible = frame();
+		tokenize(500, 500);
+		scrollToLine(500);
+		const scrolled = frame();
+		assert.deepStrictEqual(
+			{ offScreen, visible, visibleSent, partlyVisible, scrolled, resent: sentText.includes('line 500') },
+			{ offScreen: 0, visible: 1, visibleSent: ['line 1'], partlyVisible: 1, scrolled: 1, resent: true });
+
+		// A frame that did not show is drawn again at the next chance.
+		renderer.render = () => { calls.push('unavailable'); return false; };
+		tokenize(500, 500);
+		assert.strictEqual(frame(), 1);
+		tokenize(1, 1);
+		assert.strictEqual(frame(), 1);
 	});
 
 	for (const operation of ['resize', 'render'] as const) {
