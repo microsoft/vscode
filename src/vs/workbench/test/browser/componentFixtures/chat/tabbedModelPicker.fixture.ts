@@ -631,8 +631,8 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 		},
 		onUnavailableLinkClick: () => { },
 		providerPlaceholders: options.providerPlaceholders ?? [],
-		cacheBreakHint: options.cacheWarm ? { text: 'Switching models mid-session resets the prompt cache and may increase cost.', link: undefined, dismiss: () => { } } : undefined,
-		configurationCacheBreakHint: options.cacheWarm ? { text: 'Changing these options mid-session resets the prompt cache and may increase cost.', link: undefined, dismiss: () => { } } : undefined,
+		listNotice: options.cacheWarm ? { text: 'Switching models mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
+		detailsNotice: options.cacheWarm ? { text: 'Changing these options mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
 		localModels: options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops)),
 	};
 	if (options.anchored) {

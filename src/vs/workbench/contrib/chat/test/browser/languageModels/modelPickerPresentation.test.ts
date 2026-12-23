@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { ChatEntitlement } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { getAutoModeTierLabel, getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
-import { getFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint } from '../../../browser/languageModels/modelPickerPresentation.js';
+import { getFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, ModelPickerUnavailableReason, modelPickerRequiresSetup } from '../../../browser/languageModels/modelPickerPresentation.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../common/languageModels.js';
 
 function model(identifier: string, metadataId: string): ILanguageModelChatMetadataAndIdentifier {
@@ -128,33 +128,6 @@ suite('ModelPickerPresentation', () => {
 			'Pro': false,
 			'EDU': false,
 			'Enterprise': false,
-		});
-	});
-
-	test('shows cache-break hint only for a warm usable cache', () => {
-		const show = (overrides: Partial<Parameters<typeof shouldShowCacheBreakHint>[0]> = {}) => shouldShowCacheBreakHint({
-			dismissed: false,
-			cacheWarm: true,
-			noModelsAvailable: false,
-			excludeAutoModel: true,
-			selectedModelIsAuto: false,
-			...overrides,
-		});
-
-		assert.deepStrictEqual({
-			default: show(),
-			dismissed: show({ dismissed: true }),
-			cold: show({ cacheWarm: false }),
-			empty: show({ noModelsAvailable: true }),
-			auto: show({ selectedModelIsAuto: true }),
-			autoOptions: show({ selectedModelIsAuto: true, excludeAutoModel: false }),
-		}, {
-			default: true,
-			dismissed: false,
-			cold: false,
-			empty: false,
-			auto: false,
-			autoOptions: true,
 		});
 	});
 });
