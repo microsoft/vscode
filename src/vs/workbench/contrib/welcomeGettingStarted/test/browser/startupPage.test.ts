@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import sinon from 'sinon';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
@@ -27,9 +30,11 @@ import { IAgentsModeService } from '../../../../services/agentsMode/common/agent
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IExtensionService, NullExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 import { IOnboardingService } from '../../../welcomeOnboarding/common/onboardingService.js';
 import { IReadmeStartupEditorContext, isReadmeStartupEditor, restoreWalkthroughsConfigurationKey, StartupPageRunnerContribution } from '../../browser/startupPage.js';
@@ -53,6 +58,7 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 		instantiationService.stub(IProductService, {});
 		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(IWorkbenchEnvironmentService, { skipWelcome: true });
+		instantiationService.stub(IExtensionService, new NullExtensionService());
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(INotificationService, {});
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
@@ -70,6 +76,58 @@ suite('StartupPageRunnerContribution in Agents mode', () => {
 
 	test('opens no startup editor in the mode, where it would outside it', async () => {
 		assert.deepStrictEqual({ inMode: await opened(true), outsideMode: await opened(false) }, { inMode: 0, outsideMode: 1 });
+	});
+});
+
+suite('StartupPageRunnerContribution onboarding', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	const desktopTest = isWeb ? test.skip : test;
+	teardown(() => sinon.restore());
+
+	function start() {
+		const registration = new DeferredPromise<boolean>();
+		const sentiment = { hidden: false };
+		const show = sinon.spy();
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const configuration = new TestConfigurationService({ 'workbench.welcomePage.experimentalOnboarding': true });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(IStorageService, 'isNew', true);
+		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => registration.p });
+		instantiationService.stub(IChatEntitlementService, { sentiment });
+		instantiationService.stub(IOnboardingService, { show, onDidDismiss: Event.None });
+		const runner = store.add(instantiationService.createInstance(StartupPageRunnerContribution));
+		return { registration, sentiment, show, runner };
+	}
+
+	desktopTest('shows onboarding only after extensions register', async () => {
+		const { registration, show } = start();
+		assert.strictEqual(show.callCount, 0);
+		await registration.complete(true);
+		assert.strictEqual(show.callCount, 1);
+	});
+
+	desktopTest('honors AI being hidden during extension registration', async () => {
+		const { registration, sentiment, show } = start();
+		sentiment.hidden = true;
+		await registration.complete(true);
+		assert.strictEqual(show.callCount, 0);
+	});
+
+	for (const type of ['keydown', 'pointerdown']) {
+		desktopTest(`skips onboarding after ${type} during extension registration`, async () => {
+			const { registration, show } = start();
+			mainWindow.document.body.dispatchEvent(type === 'keydown' ? new KeyboardEvent(type, { key: 'a' }) : new PointerEvent(type));
+			await registration.complete(true);
+			assert.strictEqual(show.callCount, 0);
+		});
+	}
+
+	desktopTest('does not show onboarding after disposal', async () => {
+		const { registration, show, runner } = start();
+		runner.dispose();
+		await registration.complete(true);
+		assert.strictEqual(show.callCount, 0);
 	});
 });
 
