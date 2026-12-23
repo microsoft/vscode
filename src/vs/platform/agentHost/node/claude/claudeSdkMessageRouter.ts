@@ -24,6 +24,8 @@ interface IClaudeSdkMessageContext {
 	readonly turnDuration?: number;
 	readonly mode?: PermissionMode;
 	readonly clientContext?: IAgentHostClientTelemetryContext;
+	/** The model that the SDK runs the main agent loop on, which the usage of a result is reported under. */
+	readonly model?: string;
 	/** Aborts when the turn is cancelled, before its results can be published. */
 	readonly signal?: AbortSignal;
 }
@@ -109,6 +111,7 @@ export class ClaudeSdkMessageRouter extends Disposable {
 				this._subagents,
 				this._clientTools,
 				context?.turnDuration,
+				context?.model,
 			);
 			for (const signal of signals) {
 				this._onDidProduceSignal.fire(signal);
