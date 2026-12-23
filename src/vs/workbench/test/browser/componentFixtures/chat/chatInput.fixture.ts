@@ -193,6 +193,13 @@ const combinedPickerOptions: ChatInputFixtureOptions = {
 	models: shortNameModels.map(model => ({ ...model, metadata: { ...model.metadata, targetChatSessionType: SessionType.AgentHostCopilot } })),
 };
 
+/** The input as the Chat view shows it: toolbars in line with the text, pickers below the input. */
+const inlineToolbarsOptions: ChatInputFixtureOptions = {
+	inlineInputToolbars: true,
+	models: sampleModels,
+	voiceControl: 'dictationIdle',
+};
+
 const copilotIntroductionOptions: ChatInputFixtureOptions = {
 	agentHostSessionConfig: copilotHarnessSessionConfig,
 	models: copilotHarnessModels,
@@ -232,6 +239,11 @@ function renderCopilotIntroductionComparison(context: ComponentFixtureContext): 
 
 export default defineThemedFixtureGroup({ path: 'chat/input/' }, {
 	Default: defineComponentFixture({ render: context => renderChatInput(context) }),
+	InlineToolbars: defineComponentFixture({ render: context => renderChatInput(context, { ...inlineToolbarsOptions, placeholder: 'Describe what to build next' }) }),
+	InlineToolbarsWithText: defineComponentFixture({ render: context => renderChatInput(context, { ...inlineToolbarsOptions, value: 'Add a dark mode toggle' }) }),
+	InlineToolbarsWrappedText: defineComponentFixture({ render: context => renderChatInput(context, { ...inlineToolbarsOptions, value: 'Add a dark mode toggle to the settings page and remember the choice across sessions' }) }),
+	InlineToolbarsMultiline: defineComponentFixture({ render: context => renderChatInput(context, { ...inlineToolbarsOptions, value: 'Add a dark mode toggle\nRemember the choice across sessions\nAdd tests for both' }) }),
+	InlineToolbarsNarrow: defineComponentFixture({ render: context => renderChatInput(context, { ...inlineToolbarsOptions, width: 220 }) }),
 	WithSandboxing: defineComponentFixture({ render: context => renderChatInput(context, { sandboxingEnabled: true }) }),
 	SessionSandboxEnabled: defineComponentFixture({ render: context => renderChatInput(context, sandboxPlaceholderOptions(true)) }),
 	SessionSandboxDisabled: defineComponentFixture({ render: context => renderChatInput(context, sandboxPlaceholderOptions(false)) }),

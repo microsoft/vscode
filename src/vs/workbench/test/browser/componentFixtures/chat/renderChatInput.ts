@@ -152,11 +152,13 @@ export interface ChatInputFixtureOptions {
 	readonly pet?: boolean;
 	/** Overrides the secondary picker labels for visual states such as Plan / Allow All. */
 	readonly secondaryPickerLabels?: readonly [target: string, permission: string];
+	/** Lays the input out as the Chat view does: toolbars in line with the text, pickers below the input. */
+	readonly inlineInputToolbars?: boolean;
 }
 
 export async function renderChatInput(context: ComponentFixtureContext, fixtureOptions: ChatInputFixtureOptions = {}): Promise<void> {
 	const { container, disposableStore } = context;
-	const { artifacts = [], editingSession, todos = [], isSessionsWindow = false, value, selection, sandboxingEnabled = false, width = 500, resizeWidths = [], models = [], agentHostSessionConfig, combinedModePermissionsPicker = false, voiceControl, focusVoiceControl, notification, pet = false, secondaryPickerLabels = ['Local', 'Default permissions'] } = fixtureOptions;
+	const { artifacts = [], editingSession, todos = [], isSessionsWindow = false, value, selection, sandboxingEnabled = false, width = 500, resizeWidths = [], models = [], agentHostSessionConfig, combinedModePermissionsPicker = false, voiceControl, focusVoiceControl, notification, pet = false, secondaryPickerLabels = ['Local', 'Default permissions'], inlineInputToolbars = false } = fixtureOptions;
 	const artifactGroups: IArtifactSourceGroup[] = artifacts.length > 0 ? [{ source: { kind: 'agent' as const }, artifacts }] : [];
 	const artifactsObs = observableValue<readonly IArtifactSourceGroup[]>('artifactGroups', artifactGroups);
 	const sessionResource = fixtureOptions.sessionResource ?? (agentHostSessionConfig ? getNewChatSessionResource(SessionType.AgentHostCopilot) : undefined);
@@ -286,11 +288,19 @@ export async function renderChatInput(context: ComponentFixtureContext, fixtureO
 	container.appendChild(session);
 
 	const menuService = instantiationService.get(IMenuService) as FixtureMenuService;
+	// The fixture menu keeps the order items are added in. With inline toolbars, the pickers are
+	// contributed below the input instead: the mode picker ahead of the permission picker, the rest after it.
+	const addModePicker = (menu: MenuId, order: number) => menuService.addItem(menu, { command: { id: 'workbench.action.chat.openModePicker', title: 'Agent' }, group: 'navigation', order });
+	const addModelPicker = (menu: MenuId, order: number) => {
+		menuService.addItem(menu, { command: { id: 'workbench.action.chat.openModelPicker', title: 'GPT-5.3-Codex' }, group: 'navigation', order });
+		if (!fixtureOptions.voiceInputMode || !isSessionsWindow) {
+			menuService.addItem(menu, { command: { id: 'workbench.action.chat.configureTools', title: '', icon: Codicon.settingsCompact }, group: 'navigation', order: order + 1 });
+		}
+	};
 	menuService.addItem(MenuId.ChatInput, { command: { id: 'workbench.action.chat.attachContext', title: '+', icon: Codicon.addCompact }, group: 'navigation', order: -1 });
-	menuService.addItem(MenuId.ChatInput, { command: { id: 'workbench.action.chat.openModePicker', title: 'Agent' }, group: 'navigation', order: 1 });
-	menuService.addItem(MenuId.ChatInput, { command: { id: 'workbench.action.chat.openModelPicker', title: 'GPT-5.3-Codex' }, group: 'navigation', order: 3 });
-	if (!fixtureOptions.voiceInputMode || !isSessionsWindow) {
-		menuService.addItem(MenuId.ChatInput, { command: { id: 'workbench.action.chat.configureTools', title: '', icon: Codicon.settingsCompact }, group: 'navigation', order: 100 });
+	if (!inlineInputToolbars) {
+		addModePicker(MenuId.ChatInput, 1);
+		addModelPicker(MenuId.ChatInput, 3);
 	}
 	if (fixtureOptions.voiceInputMode) {
 		menuService.addItem(MenuId.ChatExecute, { command: { id: ChatVoiceInputModeAction.ID, title: 'Voice Input Mode' }, group: 'navigation', order: 2 });
@@ -303,6 +313,9 @@ export async function renderChatInput(context: ComponentFixtureContext, fixtureO
 	menuService.addItem(MenuId.ChatExecute, { command: { id: 'workbench.action.chat.submit', title: 'Send', icon: Codicon.arrowUpCompact, precondition: fixtureOptions.sendEnabled === false ? ContextKeyExpr.false() : undefined }, group: 'navigation', order: 4 });
 	const hasCustomSecondaryPickerLabels = fixtureOptions.secondaryPickerLabels !== undefined;
 	menuService.addItem(MenuId.ChatInputSecondary, { command: { id: hasCustomSecondaryPickerLabels ? 'fixture.secondaryTarget' : 'workbench.action.chat.openSessionTargetPicker', title: secondaryPickerLabels[0] }, group: 'navigation', order: 0 });
+	if (inlineInputToolbars) {
+		addModePicker(MenuId.ChatInputSecondary, 0.6);
+	}
 	if (hasCustomSecondaryPickerLabels) {
 		menuService.addItem(MenuId.ChatInputSecondary, { command: { id: 'fixture.secondaryPermission', title: secondaryPickerLabels[1] }, group: 'navigation', order: 10 });
 	} else if (agentHostSessionConfig) {
@@ -311,14 +324,18 @@ export async function renderChatInput(context: ComponentFixtureContext, fixtureO
 	} else {
 		menuService.addItem(MenuId.ChatInputSecondary, { command: { id: 'workbench.action.chat.openPermissionPicker', title: 'Default Permissions' }, group: 'navigation', order: 10 });
 	}
+	if (inlineInputToolbars) {
+		addModelPicker(MenuId.ChatInputSecondary, 100);
+	}
 
 	const options: IChatInputPartOptions = {
 		renderFollowups: false,
 		renderInputToolbarBelowInput: false,
+		inlineInputToolbars,
 		renderWorkingSet: !!editingSession,
 		menus: { executeToolbar: MenuId.ChatExecute, telemetrySource: 'fixture' },
 		widgetViewKindTag: 'view',
-		inputEditorMinLines: 2,
+		inputEditorMinLines: inlineInputToolbars ? undefined : 2,
 		isSessionsWindow,
 		// The sandbox toggle is specific to the local harness, so present the
 		// input as the local session type when exercising the sandboxed state.

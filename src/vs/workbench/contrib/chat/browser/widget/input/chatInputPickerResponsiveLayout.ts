@@ -28,6 +28,8 @@ export interface IChatInputPickerResponsiveLayoutItem extends IChatInputPickerRe
 	readonly element: HTMLElement | undefined;
 	/** Let the item's CSS minimum width determine when its expanded form compacts. */
 	readonly canShrink?: boolean;
+	/** Compact the item only once the others are compact, wherever it is in the lane. */
+	readonly compactsLast?: boolean;
 }
 
 export function isChatInputPickerResponsiveState(candidate: object | undefined): candidate is IChatInputPickerResponsiveState {
@@ -116,7 +118,7 @@ export class ChatInputPickerResponsiveLayout extends Disposable {
 			}
 
 			const items = this._getVisibleItemBounds()
-				.sort((a, b) => b.bounds.left - a.bounds.left)
+				.sort((a, b) => Number(!!a.item.compactsLast) - Number(!!b.item.compactsLast) || b.bounds.left - a.bounds.left)
 				.map(({ item }) => item);
 			for (const item of items) {
 				item.setMinimal?.(false);

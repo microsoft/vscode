@@ -241,6 +241,7 @@ export class ChatEditor extends AbstractEditorWithViewState<IChatEditorViewState
 					readOnlyBannerAtTop: true,
 					renderFollowups: true,
 					renderArtifactsWidget: false,
+					inlineInputToolbars: true,
 					supportsFileReferences: true,
 					clear: resolvedSessionType => this.clear(resolvedSessionType),
 					enableFind: true,

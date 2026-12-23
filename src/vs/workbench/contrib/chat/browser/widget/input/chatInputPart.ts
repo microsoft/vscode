@@ -15,6 +15,7 @@ import * as aria from '../../../../../../base/browser/ui/aria/aria.js';
 import { ButtonWithIcon } from '../../../../../../base/browser/ui/button/button.js';
 import { createInstantHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegate.js';
+import { ToggleMenuAction } from '../../../../../../base/browser/ui/toolbar/toolbar.js';
 import { IAction } from '../../../../../../base/common/actions.js';
 import { equals as arraysEqual } from '../../../../../../base/common/arrays.js';
 import { DeferredPromise, RunOnceScheduler } from '../../../../../../base/common/async.js';
@@ -217,6 +218,8 @@ const INPUT_EDITOR_PADDING = { compact: { top: 2, bottom: 2 }, default: { top: 1
 const CachedLanguageModelsKey = 'chat.cachedLanguageModels.v2';
 const PERMISSION_LEVEL_OPTION_ID = 'permissionLevel';
 const CHAT_INPUT_COMPACT_PICKER_WIDTH = 22;
+/** What the row of an input with inline toolbars leaves free beside its editor: the gaps between them and its end padding, as in chat.css. */
+const INLINE_TOOLBARS_ROW_SPACING = 14;
 /** After switching the session type, the new session renders the session target picker again in quick succession; after this much quiet it is done. */
 const SESSION_TARGET_PICKER_SETTLE_DELAY = 100;
 /**
@@ -281,6 +284,19 @@ export function getToolbarPickerResponsiveItems(
 	return items;
 }
 
+/** The toolbar's items that keep their width, such as icon-only actions: its lane fits only while they do too. */
+function getToolbarFixedResponsiveItems(toolbar: MenuWorkbenchToolBar, compactStates: ReadonlyMap<string, ISettableObservable<boolean>>): IChatInputPickerResponsiveLayoutItem[] {
+	const items: IChatInputPickerResponsiveLayoutItem[] = [];
+	for (let index = 0; index < toolbar.getItemsLength(); index++) {
+		const action = toolbar.getItemAction(index);
+		if (!action || action.id === ToggleMenuAction.ID || compactStates.has(action.id) || isChatInputPickerResponsiveState(toolbar.getItemViewItem(index))) {
+			continue;
+		}
+		items.push({ element: toolbar.getItemElement(index), isCompact: () => true, setCompact: () => { } });
+	}
+	return items;
+}
+
 type ShowableActionViewItem = IActionViewItem & { show(anchor?: HTMLElement): void };
 
 function isShowableActionViewItem(item: IActionViewItem | undefined): item is ShowableActionViewItem {
@@ -323,6 +339,11 @@ export interface IChatInputPartOptions {
 	renderInputRequests?: boolean;
 	renderStyle?: 'compact';
 	renderInputToolbarBelowInput: boolean;
+	/**
+	 * Shows Add Context and the execute toolbar in line with the input's text while it fits on one line, and
+	 * below it once it does not. The mode and model pickers then show in the secondary toolbar, below the input.
+	 */
+	inlineInputToolbars?: boolean;
 	renderSecondaryToolbar?: boolean;
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputStatus}. A host can render its own. */
 	renderStatusToolbar?: boolean;
@@ -605,6 +626,14 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	private readonly inputEditorMaxHeight: number;
 	private singleLine = false;
+	/** Whether {@link IChatInputPartOptions.inlineInputToolbars} applies to this input. */
+	readonly inlineInputToolbars: boolean;
+	/** Whether the toolbars that share the text's row show below it instead, as the text needs more than one line. */
+	private inlineToolbarsBelowText = false;
+	/** Width the toolbars take from the text's row. */
+	private inlineToolbarsWidth = 0;
+	/** The text and editor width that last wrapped beside the toolbars, which is not laid out beside them again. */
+	private inlineTextOverflow: { readonly versionId: number; readonly editorWidth: number } | undefined;
 	private inputEditorHeight: number = 0;
 	private ignoreInputEditorContentSizeChanges = false;
 	private _maxHeight: number | undefined;
@@ -1242,6 +1271,13 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this.languageModelsService.onDidChangeLanguageModels,
 			this.storageService.onDidChangeValue(StorageScope.APPLICATION, CachedLanguageModelsKey, this._store),
 		)(() => this._mergedModels = undefined));
+		this.inlineInputToolbars = !!this.options.inlineInputToolbars
+			&& this.options.renderStyle !== 'compact'
+			&& !this.options.renderInputToolbarBelowInput
+			&& this.options.renderSecondaryToolbar !== false
+			&& !this.options.isSessionsWindow
+			&& !this.environmentService.isSessionsWindow;
+		ChatContextKeys.inputToolbarsInline.bindTo(contextKeyService).set(this.inlineInputToolbars);
 		this.localSandboxSetting = observableConfigValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled, false, this.configurationService);
 		remoteAgentService.getEnvironment().then(environment => {
 			if (this._store.isDisposed) {
@@ -2324,7 +2360,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this._isSyncingToOrFromInputModel = false;
 
 		// Some picker label changed size; re-evaluate toolbar overflow
-		queueMicrotask(() => this.inputActionsToolbar?.relayout());
+		queueMicrotask(() => (this.inlineInputToolbars ? this.secondaryToolbar : this.inputActionsToolbar)?.relayout());
 	}
 
 	/**
@@ -4009,6 +4045,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		});
 		this.container.append(this.chatInputOverlay);
 		this.container.classList.toggle('compact', this.options.renderStyle === 'compact');
+		this.container.classList.toggle('inline-toolbars', this.inlineInputToolbars);
 
 		// Create a scoped context key service for option group visibility expressions
 		// This isolates chatSessionOption.* context keys to this specific chat input instance
@@ -4031,6 +4068,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.attachmentsContainer = elements.attachmentsContainer;
 		this.attachedContextContainer = elements.attachedContextContainer;
 		const toolbarsContainer = elements.inputToolbars;
+		// Add Context leads the text, so its toolbar comes before the editor.
+		const inputToolbarContainer = this.inlineInputToolbars ? dom.$('.chat-input-toolbars.chat-input-leading-toolbars') : toolbarsContainer;
+		if (inputToolbarContainer !== toolbarsContainer) {
+			editorContainer.before(inputToolbarContainer);
+		}
 		this.secondaryToolbarContainer = elements.secondaryToolbar;
 		const responsivePickerContainer = elements.responsivePickerContainer;
 		if (this.options.renderStyle === 'compact') {
@@ -4248,7 +4290,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 		this._register(this._inputEditor.onDidChangeModelContent(() => {
 			const currentHeight = Math.min(this._inputEditor.getContentHeight(), this._effectiveInputEditorMaxHeight);
-			if (currentHeight !== this.inputEditorHeight) {
+			// Toolbars below the text return beside it once it fits there, which need not change its height.
+			if (currentHeight !== this.inputEditorHeight || this.inlineToolbarsBelowText) {
 				this.inputEditorHeight = currentHeight;
 				// Directly update editor layout - ResizeObserver will notify parent about height change
 				if (this.cachedWidth) {
@@ -4306,6 +4349,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		const inputPickerCompactStates = new Map<string, ISettableObservable<boolean>>();
 		const inputPickerMinimalStates = new Map<string, ISettableObservable<boolean>>();
 		const secondaryPickerCompactStates = new Map<string, ISettableObservable<boolean>>();
+		const secondaryPickerMinimalStates = new Map<string, ISettableObservable<boolean>>();
 		const inputOverflowPickerHandlers = new Map<string, (anchor: HTMLElement) => void>();
 		const secondaryOverflowPickerHandlers = new Map<string, (anchor: HTMLElement) => void>();
 		const getCompactState = (states: Map<string, ISettableObservable<boolean>>, actionId: string): ISettableObservable<boolean> => {
@@ -4326,6 +4370,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			getOverflowAnchor: () => this.secondaryToolbar.getElement(),
 			actionContext: { widget },
 			compact: getCompactState(secondaryPickerCompactStates, actionId),
+			minimal: actionId === OpenModelPickerAction.ID ? getCompactState(secondaryPickerMinimalStates, actionId) : undefined,
 		});
 		const showOverflowPicker = (factory: () => ShowableActionViewItem | undefined, anchor: HTMLElement): void => {
 			const item = factory();
@@ -4393,17 +4438,38 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		};
 
 		this._register(dom.addStandardDisposableListener(toolbarsContainer, dom.EventType.CLICK, e => this.inputEditor.focus()));
+		if (inputToolbarContainer !== toolbarsContainer) {
+			this._register(dom.addStandardDisposableListener(inputToolbarContainer, dom.EventType.CLICK, e => this.inputEditor.focus()));
+		}
 		this._register(dom.addStandardDisposableListener(this.attachmentsContainer, dom.EventType.CLICK, e => this.inputEditor.focus()));
 		const inputToolbarMenu = this.options.menus.inputToolbar ?? MenuId.ChatInput;
 		// Retain the original menu eligibility when placement removes the toolbar action.
 		const modePickerContext = this.contextKeyService.createOverlay([[ChatContextKeys.agentPickerInAttachContext.key, false]]);
-		this.modePickerMenu = this._register(this.menuService.createMenu(inputToolbarMenu, modePickerContext));
-		this.inputActionsToolbar = this._register(this.instantiationService.createInstance(MenuWorkbenchToolBar, this.options.renderInputToolbarBelowInput ? this.attachmentsContainer : toolbarsContainer, inputToolbarMenu, {
+		this.modePickerMenu = this._register(this.menuService.createMenu(this.inlineInputToolbars ? MenuId.ChatInputSecondary : inputToolbarMenu, modePickerContext));
+		const createModelPicker = (action: MenuItemAction, pickerOptions: IChatInputPickerOptions, overflowPickerHandlers: Map<string, (anchor: HTMLElement) => void>): ModelPickerActionItem => {
+			if (!this._currentLanguageModel.get()) {
+				this._modelSelectionDiagnostics.report('no-model-at-toolbar-build', {}, 'info');
+				this.setCurrentLanguageModelToDefault();
+			}
+
+			const itemDelegate: IModelPickerDelegate = this._createModelPickerDelegate();
+			const createPicker = () => this.instantiationService.createInstance(ModelPickerActionItem, action, itemDelegate, pickerOptions);
+			overflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));
+			return this.modelWidget = createPicker();
+		};
+		const createModePicker = (action: MenuItemAction, pickerOptions: IChatInputPickerOptions, overflowPickerHandlers: Map<string, (anchor: HTMLElement) => void>): ModePickerActionItem => {
+			const delegate: IModePickerDelegate = this._createModePickerDelegate();
+			const createPicker = () => this.instantiationService.createInstance(ModePickerActionItem, action, delegate, pickerOptions);
+			overflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));
+			return this.modeWidget = createPicker();
+		};
+		this.inputActionsToolbar = this._register(this.instantiationService.createInstance(MenuWorkbenchToolBar, this.options.renderInputToolbarBelowInput ? this.attachmentsContainer : inputToolbarContainer, inputToolbarMenu, {
 			telemetrySource: this.options.menus.telemetrySource,
 			menuOptions: { shouldForwardArgs: true },
 			hiddenItemStrategy: HiddenItemStrategy.NoHide,
 			hoverDelegate,
-			responsiveBehavior: {
+			// In line with the text, the toolbar holds no pickers that could collapse
+			responsiveBehavior: this.inlineInputToolbars ? undefined : {
 				enabled: true,
 				kind: 'last',
 				minItems: 2,
@@ -4413,7 +4479,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				reserveMinWidth: false,
 				getActionMinWidth: getInputActionMinWidth,
 				allowOverflow: () => this._inputPickerResponsiveLayout?.areAllItemsCompact() === true,
-				getOverflowAction: (action, getAnchor) => getOverflowAction(action, inputToolbarMenu, inputOverflowPickerHandlers, getAnchor, toolbarsContainer),
+				getOverflowAction: (action, getAnchor) => getOverflowAction(action, inputToolbarMenu, inputOverflowPickerHandlers, getAnchor, inputToolbarContainer),
 			},
 			actionViewItemProvider: (action, options) => {
 				if (action.id === CHAT_ATTACH_CONTEXT_ACTION_ID && action instanceof MenuItemAction) {
@@ -4441,20 +4507,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				}
 
 				if (action.id === OpenModelPickerAction.ID && action instanceof MenuItemAction) {
-					if (!this._currentLanguageModel.get()) {
-						this._modelSelectionDiagnostics.report('no-model-at-toolbar-build', {}, 'info');
-						this.setCurrentLanguageModelToDefault();
-					}
-
-					const itemDelegate: IModelPickerDelegate = this._createModelPickerDelegate();
-					const createPicker = () => this.instantiationService.createInstance(ModelPickerActionItem, action, itemDelegate, getInputPickerOptions(action.id));
-					inputOverflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));
-					return this.modelWidget = createPicker();
+					return createModelPicker(action, getInputPickerOptions(action.id), inputOverflowPickerHandlers);
 				} else if (action.id === OpenModePickerAction.ID && action instanceof MenuItemAction) {
-					const delegate: IModePickerDelegate = this._createModePickerDelegate();
-					const createPicker = () => this.instantiationService.createInstance(ModePickerActionItem, action, delegate, getInputPickerOptions(action.id));
-					inputOverflowPickerHandlers.set(action.id, anchor => showOverflowPicker(createPicker, anchor));
-					return this.modeWidget = createPicker();
+					return createModePicker(action, getInputPickerOptions(action.id), inputOverflowPickerHandlers);
 				} else if ((action.id === OpenSessionTargetPickerAction.ID || action.id === OpenDelegationPickerAction.ID) && action instanceof MenuItemAction) {
 					// Use provided delegate if available, otherwise create default delegate
 					const delegate: ISessionTypePickerDelegate = this.options.sessionTypePickerDelegate ?? {
@@ -4671,6 +4726,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			[OpenAgentHostPermissionModePickerAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
 			[OpenAgentHostCodexApprovalsPickerAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
 			[OpenAgentHostFolderPickerAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
+			[OpenModePickerAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
+			[ConfigureToolsAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
 			['sessions.tunnelHost.toggleSharing', 16],
 		]);
 		const checkoutBranchContainer = dom.$('.chat-secondary-generic-chips');
@@ -4701,6 +4758,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 					actionMinWidth: 48,
 					// A folder chip that always shows its name needs its width, which it does not give up as compact pickers do
 					getActionMinWidth: action => (action.id === OpenAgentHostFolderPickerAction.ID ? folderPicker?.getMinimumWidth() : undefined)
+						?? (action.id === OpenModelPickerAction.ID ? this.modelWidget?.minimumWidth ?? 60 : undefined)
 						?? secondaryPickerMinWidths.get(action.id) ?? (secondaryPickerCompactStates.get(action.id)?.get() ? 22 : undefined),
 					observedElement: responsivePickerContainer,
 					getAvailableWidth: getSecondaryToolbarAvailableWidth,
@@ -4714,7 +4772,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 						getCompactState(secondaryPickerCompactStates, action.id);
 						return customSecondaryItem;
 					}
-					if ((action.id === OpenSessionTargetPickerAction.ID || action.id === OpenDelegationPickerAction.ID) && action instanceof MenuItemAction) {
+					if (action.id === OpenModelPickerAction.ID && action instanceof MenuItemAction) {
+						return createModelPicker(action, getSecondaryPickerOptions(action.id), secondaryOverflowPickerHandlers);
+					} else if (action.id === OpenModePickerAction.ID && action instanceof MenuItemAction) {
+						return createModePicker(action, getSecondaryPickerOptions(action.id), secondaryOverflowPickerHandlers);
+					} else if ((action.id === OpenSessionTargetPickerAction.ID || action.id === OpenDelegationPickerAction.ID) && action instanceof MenuItemAction) {
 						const delegate: ISessionTypePickerDelegate = this.options.sessionTypePickerDelegate ?? {
 							getActiveSessionProvider: () => {
 								return this.getActiveSessionTypeForDelegation();
@@ -4867,10 +4929,21 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			relayout: () => this.inputActionsToolbar.relayout(),
 		}));
 
+		const getSecondaryToolbarResponsiveItems = (): IChatInputPickerResponsiveLayoutItem[] => {
+			const pickers = getToolbarPickerResponsiveItems(this.secondaryToolbar, secondaryPickerCompactStates, secondaryPickerMinimalStates, this._agentPickerInAttachContext.get() ? OpenModePickerAction.ID : undefined);
+			if (!this.inlineInputToolbars) {
+				return pickers;
+			}
+			// The model picker, at the end of the row, truncates its name while the pickers before it compact.
+			return [
+				...pickers.map(picker => picker.canShrink ? { ...picker, compactsLast: true } : picker),
+				...getToolbarFixedResponsiveItems(this.secondaryToolbar, secondaryPickerCompactStates),
+			];
+		};
 		if (this.options.renderSecondaryToolbar !== false) {
 			this._secondaryPickerResponsiveLayout = this._register(new ChatInputPickerResponsiveLayout('ChatInputPart.secondaryPicker', responsivePickerContainer, {
 				getItems: () => [
-					...getToolbarPickerResponsiveItems(this.secondaryToolbar, secondaryPickerCompactStates),
+					...getSecondaryToolbarResponsiveItems(),
 					...(checkoutBranchPicker?.getCompactableElements() ?? [])
 						.map(element => ({
 							element,
@@ -4983,6 +5056,16 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				this.layoutForToolbarChange();
 			}));
 			this._register(toolbarsResizeObserver.observe(toolbarsContainer));
+		}
+
+		if (this.inlineInputToolbars) {
+			const toolbarsResizeObserver = this._register(new dom.DisposableResizeObserver('ChatInputPart.inlineToolbars', () => {
+				if (this.updateInlineToolbarsWidth() && typeof this.cachedWidth === 'number') {
+					this._layout(this.cachedWidth);
+				}
+			}, dom.getWindow(this.container)));
+			this._register(toolbarsResizeObserver.observe(this.inputActionsToolbar.getElement()));
+			this._register(toolbarsResizeObserver.observe(this.executeToolbar.getElement()));
 		}
 	}
 
@@ -6089,6 +6172,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	layout(width: number) {
 		this.cachedWidth = width;
 		this._updateWorkingProgressAnimationDuration(width);
+		this.updateInlineToolbarsWidth();
 
 		const result = this._layout(width);
 		this._inputPickerResponsiveLayout?.layout();
@@ -6098,8 +6182,66 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 
 	private layoutForToolbarChange(): void {
 		if (typeof this.cachedWidth === 'number') {
-			this._layout(this.cachedWidth, true, true);
+			// Text in line with the toolbars can wrap as they change, which changes the editor's height.
+			this._layout(this.cachedWidth, true, !this.inlineInputToolbars);
 		}
+	}
+
+	/** Measures the width that the toolbars in line with the text take from its row. Returns whether it changed. */
+	private updateInlineToolbarsWidth(): boolean {
+		if (!this.inlineInputToolbars) {
+			return false;
+		}
+		const toolbarsWidth = this.inputActionsToolbar.getElement().getBoundingClientRect().width + this.executeToolbar.getElement().getBoundingClientRect().width;
+		const width = Math.ceil(toolbarsWidth) + INLINE_TOOLBARS_ROW_SPACING;
+		if (width === this.inlineToolbarsWidth) {
+			return false;
+		}
+		this.inlineToolbarsWidth = width;
+		return true;
+	}
+
+	/**
+	 * Shows the toolbars in line with the text while it fits on one line beside them, and below it otherwise.
+	 * Returns the editor's width: `availableWidth`, less what the toolbars take while they are beside the text.
+	 */
+	private layoutInlineToolbars(availableWidth: number): number {
+		const inlineEditorWidth = Math.max(0, availableWidth - this.inlineToolbarsWidth);
+		this.inlineToolbarsBelowText = this.needsInlineToolbarsBelowText(inlineEditorWidth);
+		this.inputContainer.classList.toggle('multiline', this.inlineToolbarsBelowText);
+		return this.inlineToolbarsBelowText ? availableWidth : inlineEditorWidth;
+	}
+
+	private needsInlineToolbarsBelowText(inlineEditorWidth: number): boolean {
+		const model = this._inputEditor.getModel();
+		if (!model || model.getValueLength() === 0) {
+			return false;
+		}
+		if (model.getLineCount() > 1) {
+			return true;
+		}
+
+		const wraps = this._inputEditor.getContentHeight() > this.singleLineInputEditorHeight;
+		if (!this.inlineToolbarsBelowText) {
+			// The content height tells only once the editor is laid out beside the toolbars, which the next layout follows.
+			if (!wraps || this.previousInputEditorDimension?.width !== inlineEditorWidth) {
+				return false;
+			}
+			this.inlineTextOverflow = { versionId: model.getVersionId(), editorWidth: inlineEditorWidth };
+			return true;
+		}
+
+		const overflow = this.inlineTextOverflow;
+		if (wraps || (overflow && overflow.versionId === model.getVersionId() && inlineEditorWidth <= overflow.editorWidth)) {
+			return true;
+		}
+
+		// Wrapping leaves room for the scrollbar and breaks up to a character early, so leave a margin for both.
+		const layoutInfo = this._inputEditor.getLayoutInfo();
+		const wrappingMargin = layoutInfo.verticalScrollbarWidth + 2 * this._inputEditor.getOption(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
+		const inlineTextWidth = inlineEditorWidth - (layoutInfo.width - layoutInfo.contentWidth) - wrappingMargin;
+		const textWidth = this._inputEditor.getWidthOfLine(1);
+		return textWidth < 0 || textWidth > inlineTextWidth;
 	}
 
 	/**
@@ -6185,7 +6327,8 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.followupsContainer.style.width = `${followupsWidth}px`;
 
 		const initialEditorScrollWidth = this._inputEditor.getScrollWidth();
-		const newEditorWidth = Math.max(0, width - data.inputPartHorizontalPadding - data.editorBorder - data.inputPartHorizontalPaddingInside - data.toolbarsWidth - data.sideToolbarWidth - this.inputEditorTrailingSpace);
+		const availableEditorWidth = Math.max(0, width - data.inputPartHorizontalPadding - data.editorBorder - data.inputPartHorizontalPaddingInside - data.toolbarsWidth - data.sideToolbarWidth - this.inputEditorTrailingSpace);
+		const newEditorWidth = this.inlineInputToolbars ? this.layoutInlineToolbars(availableEditorWidth) : availableEditorWidth;
 		const effectiveMaxHeight = this._effectiveInputEditorMaxHeight;
 		const contentHeight = preserveInputEditorHeight && this.previousInputEditorDimension
 			? this.previousInputEditorDimension.height
@@ -6198,13 +6341,14 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		if (!this.previousInputEditorDimension || (this.previousInputEditorDimension.width !== newDimension.width || this.previousInputEditorDimension.height !== newDimension.height)) {
 			// This layout call has side-effects that are hard to understand. eg if we are calling this inside a onDidChangeContent handler, this can trigger the next onDidChangeContent handler
 			// to be invoked, and we have a lot of these on this editor. Only doing a layout this when the editor size has actually changed makes it much easier to follow.
+			// Set first: a content size change during this layout lays out again, from this dimension.
+			this.previousInputEditorDimension = newDimension;
 			this.ignoreInputEditorContentSizeChanges = preserveInputEditorHeight;
 			try {
 				this._inputEditor.layout(newDimension);
 			} finally {
 				this.ignoreInputEditorContentSizeChanges = false;
 			}
-			this.previousInputEditorDimension = newDimension;
 		}
 
 		if (allowRecurse && initialEditorScrollWidth < 10) {

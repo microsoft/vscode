@@ -1780,6 +1780,64 @@ suite('ChatInputPart', () => {
 		assert.deepStrictEqual(editorLayouts, [120, 32, 250]);
 	});
 
+	test('shows inline toolbars beside the text while it fits on one line, and below it otherwise', () => {
+		const inputContainer = dom.$('div');
+		const text = { width: 0, lines: 1, version: 1 };
+		let editorWidth = 0;
+		const toolbar = { getElement: () => dom.$('div') };
+		const inputPart = Object.assign(Object.create(ChatInputPart.prototype), {
+			options: {},
+			inlineInputToolbars: true,
+			inlineToolbarsBelowText: false,
+			inlineToolbarsWidth: 0,
+			inputActionsToolbar: toolbar,
+			executeToolbar: toolbar,
+			inputContainer,
+			followupsContainer: dom.$('div'),
+			_inputEditor: {
+				getScrollWidth: () => 100,
+				getModel: () => ({ getValueLength: () => text.width, getLineCount: () => text.lines, getVersionId: () => text.version }),
+				// A line wider than the editor wraps onto a second one
+				getContentHeight: () => 24 + 20 * (text.lines + (text.width > editorWidth ? 1 : 0)),
+				getWidthOfLine: () => text.width,
+				getLayoutInfo: () => ({ width: editorWidth, contentWidth: editorWidth, verticalScrollbarWidth: 0 }),
+				getOption: (option: EditorOption) => option === EditorOption.fontInfo ? { typicalHalfwidthCharacterWidth: 5 } : 20,
+				layout: (dimension: { width: number; height: number }) => editorWidth = dimension.width,
+			},
+			inputEditorMaxHeight: 250,
+			inputEditorTrailingSpace: 0,
+			ignoreInputEditorContentSizeChanges: false,
+			height: observableValue('height', 0),
+		}) as ChatInputPart;
+		// The editor is 764px wide in an 800px wide input, and 750px beside its toolbars
+		const layout = (change: Partial<typeof text>) => {
+			Object.assign(text, change, { version: text.version + 1 });
+			inputPart.layout(800);
+			// As the editor's content size changes, the input lays out again
+			inputPart.layout(800);
+			return { editorWidth, belowText: inputContainer.classList.contains('multiline') };
+		};
+
+		assert.deepStrictEqual({
+			empty: layout({ width: 0 }),
+			short: layout({ width: 100 }),
+			wrapsBesideToolbars: layout({ width: 760 }),
+			// Fits beside the toolbars, but for the room that wrapping leaves at the end of a line
+			barelyFits: layout({ width: 745 }),
+			fits: layout({ width: 700 }),
+			twoLines: layout({ width: 100, lines: 2 }),
+			oneLineAgain: layout({ lines: 1 }),
+		}, {
+			empty: { editorWidth: 750, belowText: false },
+			short: { editorWidth: 750, belowText: false },
+			wrapsBesideToolbars: { editorWidth: 764, belowText: true },
+			barelyFits: { editorWidth: 764, belowText: true },
+			fits: { editorWidth: 750, belowText: false },
+			twoLines: { editorWidth: 764, belowText: true },
+			oneLineAgain: { editorWidth: 750, belowText: false },
+		});
+	});
+
 	test('working borders rotate fixed gradients inside masks at any input aspect ratio', async () => {
 		const host = mainWindow.document.body.appendChild(dom.$('.monaco-workbench'));
 		host.style.cssText = '--vscode-strokeThickness: 1px; --vscode-cornerRadius-large: 8px;';
