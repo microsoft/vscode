@@ -33,12 +33,12 @@ export class WebWorkerService implements IWebWorkerService {
 	protected _createWorker(descriptor: WebWorkerDescriptor): Promise<Worker> {
 		const workerRunnerUrl = this.getWorkerUrl(descriptor);
 
-		const workerUrlWithNls = getWorkerBootstrapUrl(descriptor.label, workerRunnerUrl, this._getWorkerLoadingFailedErrorMessage(descriptor));
+		const workerUrl = getWorkerBootstrapUrl(descriptor.label, workerRunnerUrl, this._getWorkerLoadingFailedErrorMessage(descriptor));
 		try {
-			const worker = createBlobWorker(workerUrlWithNls, { name: descriptor.label, type: 'module' });
-			return whenESMWorkerReady(worker).finally(() => URL.revokeObjectURL(workerUrlWithNls));
+			const worker = createBlobWorker(workerUrl, { name: descriptor.label, type: 'module' });
+			return initializeESMWorker(worker).finally(() => URL.revokeObjectURL(workerUrl));
 		} catch (error) {
-			URL.revokeObjectURL(workerUrlWithNls);
+			URL.revokeObjectURL(workerUrl);
 			throw error;
 		}
 	}
@@ -105,7 +105,7 @@ function getWorkerBootstrapUrl(label: string, workerScriptUrl: string, workerLoa
 	// terminating characters (such as ' or ").
 	const blob = new Blob([coalesce([
 		`/*${label}*/`,
-		`globalThis._VSCODE_NLS_MESSAGES = ${JSON.stringify(getNLSMessages())};`,
+		`globalThis._VSCODE_NLS_MESSAGES = await new Promise(resolve => globalThis.addEventListener('message', e => resolve(e.data), { once: true }));`,
 		`globalThis._VSCODE_NLS_LANGUAGE = ${JSON.stringify(getNLSLanguage())};`,
 		`globalThis._VSCODE_FILE_ROOT = ${JSON.stringify(globalThis._VSCODE_FILE_ROOT)};`,
 		`globalThis._VSCODE_PRODUCT_JSON = ${JSON.stringify(globalThis._VSCODE_PRODUCT_JSON)};`,
@@ -122,7 +122,7 @@ function getWorkerBootstrapUrl(label: string, workerScriptUrl: string, workerLoa
 	return URL.createObjectURL(blob);
 }
 
-function whenESMWorkerReady(worker: Worker): Promise<Worker> {
+function initializeESMWorker(worker: Worker): Promise<Worker> {
 	return new Promise<Worker>((resolve, reject) => {
 		worker.onmessage = function (e) {
 			if (e.data.type === 'vscode-worker-ready') {
@@ -131,6 +131,8 @@ function whenESMWorkerReady(worker: Worker): Promise<Worker> {
 			}
 		};
 		worker.onerror = reject;
+		// Send the message bundle before importing the worker instead of generating and parsing megabytes of JavaScript.
+		worker.postMessage(getNLSMessages());
 	});
 }
 
