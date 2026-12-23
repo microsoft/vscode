@@ -67,6 +67,19 @@ suite('ModelRouterRouteConfiguration', () => {
 		});
 	});
 
+	test('the level and size a route runs at without its own say that they are the default', () => {
+		const described = { ...model, metadata: { ...model.metadata, configurationSchema: { properties: { ...model.metadata.configurationSchema!.properties, thinkingLevel: { enum: ['low', 'high'], enumDescriptions: ['Fast', 'Thorough'], default: 'high' } } } } };
+		const descriptions = (unsetEffort: ModelRouterUnsetEffort, routerContextSize: ModelRouterContextSize | undefined) => {
+			const { thinkingLevel, contextSize } = createModelRouterModelConfiguration(described, { effort: undefined, contextSize: undefined }, unsetEffort, routerContextSize).schema.properties!;
+			return { effort: thinkingLevel.enumDescriptions, context: contextSize.enumDescriptions };
+		};
+		assert.deepStrictEqual({ model: descriptions(undefined, undefined), router: descriptions('low', 'default'), picked: descriptions('auto', undefined) }, {
+			model: { effort: ['Fast', 'Thorough (default when the route sets none)'], context: ['', 'Default when the route sets none'] },
+			router: { effort: ['Fast (default when the route sets none)', 'Thorough'], context: ['Default when the route sets none', ''] },
+			picked: { effort: ['The router picks the effort for each chat', 'Fast', 'Thorough'], context: ['', 'Default when the route sets none'] },
+		});
+	});
+
 	test('a route keeps the model\'s default effort apart from the one the router picks', () => {
 		const { defaults, written } = choose('auto', undefined, [{ thinkingLevel: 'low' }, { thinkingLevel: 'high' }, { thinkingLevel: 'unset' }]);
 		const { schema } = createModelRouterModelConfiguration(model, { effort: undefined, contextSize: undefined }, 'auto', undefined);

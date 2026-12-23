@@ -67,6 +67,13 @@ export function createUnlistedModel(reference: string, listed: readonly ILanguag
 	};
 }
 
+/** Says that a level or size is the default, which its name alone doesn't. */
+function describeDefault(description: string): string {
+	return description
+		? localize('modelRouterForm.route.default.withDescription', "{0} (default when the route sets none)", description)
+		: localize('modelRouterForm.route.default', "Default when the route sets none");
+}
+
 /** A route's effort and context size as the configuration of one model. */
 export interface IModelRouterModelConfiguration {
 	readonly schema: ILanguageModelConfigurationSchema;
@@ -129,7 +136,10 @@ export function createModelRouterModelConfiguration(
 					group: MODEL_CONFIG_GROUP_EFFORT,
 					enum: effortValues,
 					enumItemLabels: effortValues.map(level => level === unsetChoice ? localize('modelRouterForm.route.effort.default', "Default") : effortSchema?.enumItemLabels?.[effortSchema.enum!.indexOf(level)] ?? getReasoningEffortLabel(level)),
-					enumDescriptions: effortValues.map(level => level === unsetChoice ? unsetEffortDescription : effortSchema?.enumDescriptions?.[effortSchema.enum!.indexOf(level)] ?? ''),
+					enumDescriptions: effortValues.map(level => {
+						const description = effortSchema?.enumDescriptions?.[effortSchema.enum!.indexOf(level)] ?? '';
+						return level === unsetChoice ? unsetEffortDescription : level === effortDefault ? describeDefault(description) : description;
+					}),
 					enumItemDisabled: undefined,
 					default: effortDefault,
 					readOnly: false,
@@ -141,7 +151,9 @@ export function createModelRouterModelConfiguration(
 					group: MODEL_CONFIG_GROUP_CONTEXT,
 					enum: hasUnsetContext ? [unsetChoice, ...contextSizes] : contextSizes,
 					enumItemLabels: hasUnsetContext ? [localize('modelRouterForm.route.context.default', "Default"), ...contextLabels] : contextLabels,
-					enumDescriptions: hasUnsetContext ? [localize('modelRouterForm.route.context.default.description', "What each of the route's models runs with when the route sets no context"), ...contextLabels.map(() => '')] : undefined,
+					enumDescriptions: hasUnsetContext
+						? [localize('modelRouterForm.route.context.default.description', "What each of the route's models runs with when the route sets no context"), ...contextLabels.map(() => '')]
+						: contextSizes.map(size => size === contextDefault ? describeDefault('') : ''),
 					enumItemDisabled: undefined,
 					default: contextDefault,
 					readOnly: false,
