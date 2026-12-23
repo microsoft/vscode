@@ -5,7 +5,7 @@
 
 import { IStringDictionary } from '../../../../../../base/common/collections.js';
 import { IJSONSchema } from '../../../../../../base/common/jsonSchema.js';
-import { ILanguageModelConfigurationSchema } from '../../../common/languageModels.js';
+import { ILanguageModelConfigurationSchema, isDisabledEnumValue } from '../../../common/languageModels.js';
 import { modelConfigurationSourceKey, isModelConfigurationDefault } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { localize } from '../../../../../../nls.js';
 
@@ -121,11 +121,6 @@ export function filterConfigurationToSchema(
 		}
 	}
 	return result;
-}
-
-export function isDisabledEnumValue(value: unknown, schema: { enum?: unknown[]; enumItemDisabled?: boolean[] } & IJSONSchema): boolean {
-	const index = Array.isArray(schema.enum) ? schema.enum.indexOf(value) : -1;
-	return index >= 0 && schema.enumItemDisabled?.[index] === true;
 }
 
 function satisfiesPropertySchema(value: unknown, schema: IJSONSchema): boolean {

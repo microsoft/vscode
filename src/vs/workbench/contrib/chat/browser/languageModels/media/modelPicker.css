@@ -1545,7 +1545,7 @@
 }
 
 /* Choosing several models reads as checkboxes, with the chosen rows tinted. */
-.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list-row.action .icon.chat-model-picker-comparison-checkbox {
+.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list-row.action .icon.chat-model-picker-checkbox {
 	box-sizing: border-box;
 	flex: 0 0 14px;
 	display: flex;
@@ -1562,13 +1562,13 @@
 	font-size: var(--vscode-fontSize-label3);
 }
 
-.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list-row.action .icon.chat-model-picker-comparison-checkbox.checked {
+.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list-row.action .icon.chat-model-picker-checkbox.checked {
 	border-color: var(--vscode-button-background);
 	background-color: var(--vscode-button-background);
 	color: var(--vscode-button-foreground);
 }
 
-.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list .monaco-list-row.action.chat-model-picker-comparison-checked:not(.option-disabled) {
+.action-widget.chat-model-picker-widget.model-picker-comparison .monaco-list .monaco-list-row.action.chat-model-picker-checked:not(.option-disabled) {
 	background-color: var(--vscode-list-hoverBackground);
 }
 
