@@ -16,7 +16,7 @@ import { buildAnnotationsUri } from '../../../../common/annotationsUri.js';
 import { ChatMoveConfigKey } from '../../../../common/agentHostChatMove.js';
 import { buildOpenSessionLinkUri, parseOpenSessionLinkUri } from '../../../../common/openSessionLink.js';
 import { SessionConfigKey } from '../../../../common/sessionConfigKeys.js';
-import { ArtifactServerToolName, SessionServerToolName } from '../../../../common/serverToolNames.js';
+import { ArtifactServerToolName, ChangesetServerToolName, SessionServerToolName } from '../../../../common/serverToolNames.js';
 import { readSessionArtifacts } from '../../../../common/sessionArtifacts.js';
 import type { ListSessionsResult, SubscribeResult } from '../../../../common/state/protocol/commands.js';
 import { ActionType, NotificationType, type ChatToolCallCompleteAction, type ChatToolCallStartAction, type SessionAddedParams, type StateAction } from '../../../../common/state/sessionActions.js';
@@ -62,7 +62,7 @@ interface ISeedFeedbackOptions {
 
 const feedbackToolNames = ['addComment', 'listComments', 'replyToComment', 'deleteComments', 'resolveComments', 'viewUnreviewedComments'] as const;
 const feedbackResourceUri = 'untitled://server-tools/reviewed.ts';
-function getSessionToolNames(supportsWorkspaceChange: boolean): readonly SessionServerToolName[] {
+function getSessionToolNames(supportsWorkspaceChange: boolean): readonly string[] {
 	return [
 		SessionServerToolName.ListSessions,
 		SessionServerToolName.GetCurrentSession,
@@ -75,6 +75,8 @@ function getSessionToolNames(supportsWorkspaceChange: boolean): readonly Session
 		// Offered to every provider that can move a chat's folders into worktrees, also without moving the chat itself
 		SessionServerToolName.IsolateSession,
 		...(supportsWorkspaceChange ? [SessionServerToolName.CheckoutPullRequestSession] : []),
+		// Offered to every session that works in a folder
+		ChangesetServerToolName.SetChangesBaseBranch,
 	];
 }
 
