@@ -3,9 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../base/common/cancellation.js';
+import { CancellationToken, cancelOnDispose } from '../../../base/common/cancellation.js';
 import { Event } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../base/common/lifecycle.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
 import { IRequestService, isSuccess } from '../../request/common/request.js';
@@ -23,6 +23,8 @@ export class McpGalleryManifestService extends Disposable implements IMcpGallery
 	readonly onDidChangeMcpGalleryManifestStatus = Event.None;
 
 	private readonly versionByUrl = new Map<string, Promise<string>>();
+	private readonly versionChecks = this._register(new DisposableStore());
+	private versionCheckToken = cancelOnDispose(this.versionChecks);
 
 	get mcpGalleryManifestStatus(): McpGalleryManifestStatus {
 		return !!this.productService.mcpGallery?.serviceUrl ? McpGalleryManifestStatus.Available : McpGalleryManifestStatus.Unavailable;
@@ -124,28 +126,40 @@ export class McpGalleryManifestService extends Disposable implements IMcpGallery
 		};
 	}
 
+	protected cancelVersionChecks(): void {
+		this.versionChecks.clear();
+		this.versionCheckToken = cancelOnDispose(this.versionChecks);
+		this.versionByUrl.clear();
+	}
+
 	private async getVersion(url: string): Promise<string> {
+		const token = this.versionCheckToken;
 		for (const version of SUPPORTED_VERSIONS) {
-			if (await this.checkVersion(url, version)) {
+			if (token.isCancellationRequested) {
+				break;
+			}
+			if (await this.checkVersion(url, version, token)) {
 				return version;
 			}
 		}
 		return SUPPORTED_VERSIONS[0];
 	}
 
-	private async checkVersion(url: string, version: string): Promise<boolean> {
+	private async checkVersion(url: string, version: string, token: CancellationToken): Promise<boolean> {
 		try {
 			const context = await this.requestService.request({
 				type: 'GET',
 				url: `${url}/${version}/servers?limit=1`,
 				callSite: 'mcpGalleryManifestService.checkVersion'
-			}, CancellationToken.None);
+			}, token);
 			if (isSuccess(context)) {
 				return true;
 			}
 			this.logService.info(`The service at ${url} does not support version ${version}. Service returned status ${context.res.statusCode}.`);
 		} catch (error) {
-			this.logService.error(error);
+			if (!token.isCancellationRequested) {
+				this.logService.error(error);
+			}
 		}
 		return false;
 	}
