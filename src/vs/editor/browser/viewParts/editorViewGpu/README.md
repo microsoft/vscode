@@ -175,8 +175,9 @@ View zones (CodeLens, peek views, inline chat, diff spacers),
 `lineNumber × lineHeight`. A line gets its own height from a `lineHeight`
 decoration or from TextMate `fontSize`/`lineHeight` theme rules
 (`editor.allowVariableLineHeights`), for example larger Markdown headings.
-Before each frame the adapter compares `viewLayout.getWhitespaces()`, the top
-padding and `viewLayout.getCustomLineHeights()` with what it last sent, and
+Before each frame the adapter compares the top padding,
+`viewLayout.getCustomLineHeights()` and, after view zones changed or lines were
+inserted or deleted, `viewLayout.getWhitespaces()` with what it last sent, and
 sends any change through one `setVerticalLayout` call.
 `getCustomLineHeights()` returns the same array until the heights change, so
 frames compare them without walking them. The renderer then places all GPU

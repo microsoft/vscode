@@ -7,6 +7,7 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ScrollEvent } from '../../../../../base/common/scrollable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
@@ -14,7 +15,10 @@ import { RestrictedRenderingContext } from '../../../../browser/view/renderingCo
 import { editorViewFontSmoothing, EditorViewGpu, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
 import { EditorView, EditorViewModule } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
+import { EditOperation } from '../../../../common/core/editOperation.js';
+import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
+import { ViewScrollChangedEvent } from '../../../../common/viewEvents.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { createTextModel } from '../../../common/testTextModel.js';
@@ -24,8 +28,8 @@ import { createTestCodeEditor } from '../../testCodeEditor.js';
 suite('EditorViewGpu', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createGpu(backend: string, outerWidth: number, outerHeight: number) {
-		const editor = store.add(createTestCodeEditor(store.add(createTextModel('hello'))));
+	async function createGpu(backend: string, outerWidth: number, outerHeight: number, text = 'hello') {
+		const editor = store.add(createTestCodeEditor(store.add(createTextModel(text))));
 		const configuration = store.add(new TestConfiguration({ envConfig: { outerWidth, outerHeight } }));
 		const context = new ViewContext(configuration, new TestColorTheme(), editor.getViewModel()!);
 		const root = mainWindow.document.createElement('div');
@@ -63,7 +67,13 @@ suite('EditorViewGpu', () => {
 		}(context, root, root, new TestConfigurationService()));
 		store.add(gpu.onDidChangeReady(() => initialized.complete()));
 		await initialized.p;
-		return { gpu, renderer, calls, failures };
+		return { gpu, renderer, calls, failures, editor, root, viewModel: context.viewModel };
+	}
+
+	const frame = upcastPartial<RestrictedRenderingContext>({});
+
+	function scrolled(changed: Partial<ScrollEvent>): ViewScrollChangedEvent {
+		return new ViewScrollChangedEvent(upcastPartial<ScrollEvent>({ scrollWidthChanged: false, scrollLeftChanged: false, scrollHeightChanged: false, scrollTopChanged: false, ...changed }));
 	}
 
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
@@ -106,7 +116,6 @@ suite('EditorViewGpu', () => {
 				calls.push(operation);
 				throw trap;
 			};
-			const frame = upcastPartial<RestrictedRenderingContext>({});
 			gpu.render(frame);
 			gpu.render(frame);
 			await Promise.resolve();
@@ -121,6 +130,55 @@ suite('EditorViewGpu', () => {
 			}
 		});
 	}
+
+	test('reads the view zones only in frames after they moved or changed', async () => {
+		const { gpu, renderer, editor, viewModel } = await createGpu('BrowserWebGpu', 100, 100, 'line\n'.repeat(2000));
+		const viewLayout = viewModel.viewLayout;
+		const getWhitespaces = viewLayout.getWhitespaces.bind(viewLayout);
+		let reads = 0;
+		viewLayout.getWhitespaces = () => {
+			reads++;
+			return getWhitespaces();
+		};
+		let sent: { beforeLine: number; height: number }[][] = [];
+		renderer.setVerticalLayout = layout => { sent.push(layout.whitespaces); };
+		gpu.render(frame);
+		const draw = (change?: () => void) => {
+			reads = 0;
+			sent = [];
+			change?.();
+			gpu.render(frame);
+			return { reads, sent: sent.map(zones => [zones.length, zones[0]?.beforeLine, zones[0]?.height]) };
+		};
+
+		const ids: string[] = [];
+		const actual = {
+			added: draw(() => viewModel.changeWhitespace(accessor => {
+				for (let i = 0; i < 500; i++) {
+					ids.push(accessor.insertWhitespace(2 * i + 5, 0, 10, 0));
+				}
+			})),
+			scrolled: draw(() => gpu.handleEvents([scrolled({ scrollTopChanged: true })])),
+			scrolledHorizontally: draw(() => gpu.handleEvents([scrolled({ scrollLeftChanged: true })])),
+			cursorMoved: draw(() => editor.setPosition(new Position(3, 2))),
+			typed: draw(() => editor.getModel()!.applyEdits([EditOperation.insert(new Position(1, 1), 'a')])),
+			lineInserted: draw(() => editor.getModel()!.applyEdits([EditOperation.insert(new Position(1, 1), '\n')])),
+			linesDeleted: draw(() => editor.getModel()!.applyEdits([EditOperation.delete(new Range(1, 1, 3, 1))])),
+			resized: draw(() => viewModel.changeWhitespace(accessor => accessor.changeOneWhitespace(ids[0], 4, 20))),
+			removed: draw(() => viewModel.changeWhitespace(accessor => accessor.removeWhitespace(ids[0]))),
+		};
+		assert.deepStrictEqual(actual, {
+			added: { reads: 1, sent: [[500, 5, 10]] },
+			scrolled: { reads: 0, sent: [] },
+			scrolledHorizontally: { reads: 0, sent: [] },
+			cursorMoved: { reads: 0, sent: [] },
+			typed: { reads: 0, sent: [] },
+			lineInserted: { reads: 1, sent: [[500, 6, 10]] },
+			linesDeleted: { reads: 1, sent: [[500, 4, 10]] },
+			resized: { reads: 1, sent: [[500, 4, 20]] },
+			removed: { reads: 1, sent: [[499, 6, 10]] },
+		});
+	});
 });
 
 suite('editorViewFontSmoothing', () => {

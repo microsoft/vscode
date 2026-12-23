@@ -268,6 +268,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _bracketGuideColors: EditorViewBracketGuideColors | undefined;
 	/** Last vertical layout sent to the renderer: `[paddingTop, beforeLine0, height0, ...]`. */
 	private _verticalLayout: number[] = [0];
+	/** Whether view zones may have changed since {@link _verticalLayout} was last compared with them. */
+	private _whitespacesDirty = true;
 	/** Last line heights sent to the renderer (`IViewLayout.getCustomLineHeights`). */
 	private _lineHeights: readonly { readonly lineNumber: number; readonly height: number }[] = [];
 	private _foldingControlsHovered = false;
@@ -1917,18 +1919,23 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * are needed but the installed renderer cannot draw them.
 	 */
 	private _syncVerticalLayout(): boolean {
-		const layout = [this._context.configuration.options.get(EditorOption.padding).top];
+		const paddingTop = this._context.configuration.options.get(EditorOption.padding).top;
+		// The same array until the heights change, so frames compare nothing.
+		const lineHeights = this._context.viewLayout.getCustomLineHeights();
+		if (!this._whitespacesDirty && paddingTop === this._verticalLayout[0] && lineHeights === this._lineHeights) {
+			return true;
+		}
+		const layout = [paddingTop];
 		for (const whitespace of this._context.viewLayout.getWhitespaces()) {
 			if (whitespace.height > 0) {
 				layout.push(whitespace.afterLineNumber, whitespace.height);
 			}
 		}
-		// The same array until the heights change, so frames compare nothing.
-		const lineHeights = this._context.viewLayout.getCustomLineHeights();
 		const lineHeightsChanged = lineHeights !== this._lineHeights
 			&& !equals(lineHeights, this._lineHeights, (a, b) => a.lineNumber === b.lineNumber && a.height === b.height);
 		if (equals(layout, this._verticalLayout) && !lineHeightsChanged) {
 			this._lineHeights = lineHeights;
+			this._whitespacesDirty = false;
 			return true;
 		}
 		const editorView = this._editorView;
@@ -1946,6 +1953,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		});
 		this._verticalLayout = layout;
 		this._lineHeights = lineHeights;
+		this._whitespacesDirty = false;
 		return true;
 	}
 
@@ -2199,6 +2207,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	public override forceShouldRender(): void {
 		// A forced frame draws, and presents if asked to (`presentNextFrame`).
 		this._changedBesidesScrollTop = true;
+		this._whitespacesDirty = true;
 		super.forceShouldRender();
 	}
 
@@ -2300,11 +2309,15 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 	public override onLinesDeleted(e: viewEvents.ViewLinesDeletedEvent): boolean {
 		this._recordEdit(sync => sync.onLinesDeleted(e.fromLineNumber, e.toLineNumber));
+		// Zones below move with their lines.
+		this._whitespacesDirty = true;
 		this._decorationsDirty = true;
 		return true;
 	}
 	public override onLinesInserted(e: viewEvents.ViewLinesInsertedEvent): boolean {
 		this._recordEdit(sync => sync.onLinesInserted(e.fromLineNumber, e.toLineNumber));
+		// Zones below move with their lines.
+		this._whitespacesDirty = true;
 		this._decorationsDirty = true;
 		return true;
 	}
@@ -2333,6 +2346,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 	public override onZonesChanged(e: viewEvents.ViewZonesChangedEvent): boolean {
+		this._whitespacesDirty = true;
 		return true;
 	}
 
