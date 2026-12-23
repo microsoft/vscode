@@ -477,6 +477,19 @@ suite('IntervalTree 1', () => {
 
 	suite('searching', () => {
 
+		test('insertion after a deletion extends the maximum end in a shifted subtree', () => {
+			const tree = new IntervalTree();
+			for (const start of [10, 5, 20]) {
+				tree.insert(new IntervalNode(String(start), start, start + 1));
+			}
+			tree.acceptReplace(0, 4, 0, false);
+			tree.insert(new IntervalNode('new', 12, 50));
+
+			assertTreeInvariants(tree);
+			const matches = tree.intervalSearch(50, 50, 0, false, false, 1, false);
+			assert.deepStrictEqual(matches.map(node => node.id), ['new']);
+		});
+
 		function createCormenTree(): IntervalTree {
 			const r = new IntervalTree();
 			const data: [number, number][] = [
