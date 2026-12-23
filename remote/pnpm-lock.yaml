@@ -205,8 +205,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13
       '@microsoft/copilot-sdk':
-        specifier: 2.0.15-preview.1
-        version: 2.0.15-preview.1
+        specifier: 2.0.17-preview.5
+        version: 2.0.17-preview.5
       '@parcel/watcher':
         specifier: ^2.5.6
         version: 2.5.6
@@ -529,52 +529,52 @@ packages:
   '@microsoft/applicationinsights-shims@2.0.2':
     resolution: {integrity: sha512-PoHEgsnmcqruLNHZ/amACqdJ6YYQpED0KSRe6J7gIJTtpZC1FfFU9b1fmDKDKtFoUSrPzEh1qzO3kmRZP0betg==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
-    resolution: {integrity: sha512-TSnbLzCUEV4GLFSOnUtMw+xF5KhNudQNqPAAs3jLpoWxQLnUe6Vp0YlDEhBxi7KcuYZ2q7wKFuDE6i3uUmAP8w==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.5':
+    resolution: {integrity: sha512-ql3ej6pDfBILodFT0MTripNihS4SyWAYRi4JZXU774NmtDKZCP485tky/T8aErYIbp2hvt3B9x0b4xH/gAiWfA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
-    resolution: {integrity: sha512-HBeh206wGTqVpTfSZacNKjDJgqmrsBCbwmRzAu3qstGuRliecj++eAYllyI6BuuOgbPu4Q+8+QkT4bqX58KHRw==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.5':
+    resolution: {integrity: sha512-oNxIG6t+eaFVvhZYm4YD6eZykQUa8moxr8xl1qQbK7x8HGKlh28rHD2kkXL0KyeBwJmK+gidT0rXDCZQbZEb5w==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
-    resolution: {integrity: sha512-mX2rMhvxLg7d2DCdGYC/NJ+5mtVFbmh2+Qjb+CRc8wjRkxMQnpGtAuNe7nsQ4r2qCTK0FY/k0qBbjWDKN1kfFQ==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.5':
+    resolution: {integrity: sha512-emluEAJWfj23bz85+YqlpmuhGM6LqHqKb/G05jwckVZTvDtKPlgod2dGWb1juKz8QDuAUzsoxm2Cf4kDYgaEKQ==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
-    resolution: {integrity: sha512-w5BY4xnIBmF62PtJmNZZdIfneroaBXaBLyABbQ6U9G1sgYxYqLtUA0qzKP1fYRs8Ve4KohOMYU+IVnHkr3y/tw==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.5':
+    resolution: {integrity: sha512-QA6cOO6/qqtSGxByX1/4EdxTKKXq8C948hUo21J/qzxerKWBPRpyGvWKfSVsEZdNO1jCFbWTuVr1yuhhvyhZ9w==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
-    resolution: {integrity: sha512-u8W9k0edGPNGO38xFltYxAScP1LF/Ko8uF7ZrcByAD8eT5JioESJmOhf7n4+yRc968rz+aSg0qGR/Ck8Zb7odg==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.5':
+    resolution: {integrity: sha512-0lT4O21U7h1KrjcUZrLy4zqr6UqLweiqiylhNmgjw7gq/unRV1xKtTJP15Iqqdl+uRIhVH1Q322SgtE9+VhDeg==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
-    resolution: {integrity: sha512-1X6CKTISQ7yNEjNW2p+CH+7l6I19J/PRYx4MShuP2CvypKYcZHkNUsF4tFNEC6o7sByCNpgJbGPp/t/SXxkRfg==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.5':
+    resolution: {integrity: sha512-abU4EJXOrWkQ8nAt0ti8PeePkiSCJwEXk5Tenr6JRCrA0P97JJoJrny8XtQckmqlmCeYqgudNgIYn3UhTsPg6A==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
-    resolution: {integrity: sha512-FKFc0mwSyqW8hoxFxWi+lZttAuZ7wjaVWmVoo/PEc5hIMw+2rMut+ibnarlKfhXpou2/HuOtJ2gRGX1N/YkI4A==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.5':
+    resolution: {integrity: sha512-Ga2XoWlrdKTgwM9p7gP4qwADA8bYmZYxs1iTItjKh/OEss2LHHSOANdrUcBKOcLnNMrfiAmfIbykNRTNDC7dmw==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
-    resolution: {integrity: sha512-xlEr744Ck9vdbERg3dMj529JVOGiyvn4r9qSfKZF4ilhZygSoelK32Rn+pD9DHzYzJ8ba67OgcpuxQeXPfIPug==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.5':
+    resolution: {integrity: sha512-MAc+r+6/++Hqh3WgLQQwD7yDWkRhmJfm0D/zXZpeX3dnfVh17p+hf1DCh4lKnJKSpxIW1K/SxJjMmiGo/jqWpw==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.15-preview.1':
-    resolution: {integrity: sha512-2lK5CpTVcsIEWW9CUK50jNDDpiLrg3Bu7PtjMt8Whodajemu6qhXTzJrT7XVYNExNmJtn1QQZhBuaGx8z8PMZA==}
+  '@microsoft/copilot-sdk@2.0.17-preview.5':
+    resolution: {integrity: sha512-EIcUAi32Urpvg4g4M1wet90DddoFbxoxCB7kai8sSiiZ9iuI34Nou4EZnHPYxKCu0D+olUl16eKithbaAnD4wA==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dynamicproto-js@1.1.9':
@@ -1122,45 +1122,45 @@ snapshots:
 
   '@microsoft/applicationinsights-shims@2.0.2': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.15-preview.1':
+  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.5':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.15-preview.1':
+  '@microsoft/copilot-sdk@2.0.17-preview.5':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-linux-x64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.15-preview.1
-      '@microsoft/copilot-sdk-win32-x64': 2.0.15-preview.1
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-linux-x64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.17-preview.5
+      '@microsoft/copilot-sdk-win32-x64': 2.0.17-preview.5
 
   '@microsoft/dynamicproto-js@1.1.9': {}
 
