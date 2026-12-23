@@ -56,7 +56,9 @@ suite('SessionBrowserViewController', () => {
 		const mainGroup = upcastPartial<IEditorGroup>({ id: 1, windowId: mainWindow.vscodeWindowId });
 		const chatWindowGroup = upcastPartial<IEditorGroup>({ id: 2, windowId: 1000 });
 		const onDidAddGroup = store.add(new Emitter<IEditorGroup>());
+		const workingSet = { applying: false };
 		const editorGroupsService = upcastPartial<IEditorGroupsService>({
+			get isApplyingWorkingSet() { return workingSet.applying; },
 			onDidAddGroup: onDidAddGroup.event,
 			getGroup: id => id === mainGroup.id ? mainGroup : id === chatWindowGroup.id ? chatWindowGroup : undefined,
 		});
@@ -114,7 +116,7 @@ suite('SessionBrowserViewController', () => {
 			return input;
 		}
 
-		return { first, second, mainSession, focusedSession, chatWindowSession, chatWindowGroup, onWillOpenEditor, onDidAddGroup, handler: handler!, filter: filter!, input };
+		return { first, second, mainSession, focusedSession, chatWindowSession, chatWindowGroup, onWillOpenEditor, onDidAddGroup, workingSet, handler: handler!, filter: filter!, input };
 	}
 
 	test('only automatically opens agent pages owned by the main window active session', () => {
@@ -172,6 +174,20 @@ suite('SessionBrowserViewController', () => {
 		first.isArchived.set(true, undefined);
 		assert.deepStrictEqual({ afterSwap, afterOtherArchived, afterOwnerArchived: page.isDisposed() }, {
 			afterSwap: false, afterOtherArchived: false, afterOwnerArchived: true,
+		});
+	});
+
+	test('keeps session pages while applying a working set within the same session', () => {
+		const { first, onWillOpenEditor, workingSet, input } = setup();
+		const page = input({ type: 'agent', sessionId: first.mainChat.get().resource.toString() });
+		onWillOpenEditor.fire({ editor: page, groupId: 1 });
+		workingSet.applying = true;
+		page.dispose();
+		workingSet.applying = false;
+		const afterChatSwap = page.isDisposed();
+		page.dispose();
+		assert.deepStrictEqual({ afterChatSwap, afterUserClose: page.isDisposed() }, {
+			afterChatSwap: false, afterUserClose: true,
 		});
 	});
 

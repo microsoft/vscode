@@ -20,8 +20,9 @@ import type { IContextAttributionData } from '../../common/state/sessionState.js
 import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
 import { contextPromptTokens, toClaudeContextAttribution } from './claudeContextUsage.js';
 import { buildClaudeUsageInfo } from './claudeMapSessionEvents.js';
-import type { IClaudeModelLimits } from './claudeModelSelection.js';
+import { resolveSdkModelId, type IClaudeModelLimits } from './claudeModelSelection.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
+import type { ClaudeTransport } from './claudeProxyService.js';
 import { ClaudeSdkMessageRouter } from './claudeSdkMessageRouter.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
 import type { SessionClientToolsModel } from './clientTools/claudeSessionClientToolsModel.js';
@@ -36,11 +37,28 @@ export interface IClaudeObservedModelLimits extends IClaudeModelLimits {
 }
 
 /**
+ * The inputs a rebuilt runtime was launched with. The pipeline does not read
+ * them; it hands them back through {@link IRematerializer.acceptLaunch} once it
+ * adopts that runtime.
+ */
+export interface IClaudeLaunch {
+	readonly transport: ClaudeTransport;
+	readonly owner: URI;
+	readonly mcpLaunchEnablementRevision: number;
+}
+
+/**
  * Rebuilds the SDK subprocess without re-firing `onDidMaterializeChat`.
  * Use resume mode only for an existing conversation, not a fresh chat rebuilt before its first send.
  */
 export interface IRematerializer {
-	rematerialize(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }>;
+	rematerialize(reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController; readonly launch: IClaudeLaunch }>;
+	/**
+	 * Called once the pipeline has adopted the runtime that {@link rematerialize}
+	 * returned, with that call's `launch`. Not called for a rebuild the pipeline
+	 * discards.
+	 */
+	acceptLaunch(launch: IClaudeLaunch): void;
 }
 
 interface IInterruptFailure {
@@ -217,8 +235,8 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * another turn's credit state into persisted usage.
 	 */
 	private async _emitResultUsage(query: Query, message: Extract<SDKMessage, { type: 'result'; subtype: 'success' }>, turnId: string): Promise<void> {
-		const base = buildClaudeUsageInfo(message);
-		const fetched = await this._fetchContextAttribution(query);
+		const [turnModel, fetched] = await Promise.all([this._resolveUsageModel(query), this._fetchContextAttribution(query)]);
+		const base = buildClaudeUsageInfo(message, turnModel);
 		if (this._query !== query || this._needsRebind || this._abortController.signal.aborted) {
 			this._logService.trace(`[Claude:${this.sessionId}] turn ${turnId} ended while its context usage was pending, skipping its usage report`);
 			return;
@@ -472,7 +490,8 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/**
 	 * Eagerly push a model change to the SDK. Safe to call mid-turn:
-	 * `Query.setModel` only takes effect on the NEXT user request. No-op
+	 * `Query.setModel` takes effect on the SDK's next model request, which
+	 * can be a later one of the turn that is running. No-op
 	 * if the value is unchanged. Buffered as `_currentModel` until the
 	 * Query is bound (and replayed on rebind).
 	 */
@@ -746,6 +765,20 @@ export class ClaudeSdkPipeline extends Disposable {
 	}
 
 	/**
+	 * The model to report the usage of a `result` under: the concrete model that the applied selection stands for.
+	 * Bounded like {@link _fetchContextAttribution}, falling back to the model as it was selected.
+	 */
+	private async _resolveUsageModel(query: Query): Promise<string | undefined> {
+		const appliedModel = this._appliedModel;
+		try {
+			return resolveSdkModelId(await raceTimeout(query.supportedModels(), this._contextUsageTimeoutMs) ?? [], appliedModel);
+		} catch (err) {
+			this._logService.warn(`[ClaudeSdkPipeline:${this.sessionId}] supportedModels failed: ${err}`);
+			return appliedModel;
+		}
+	}
+
+	/**
 	 * Push the current model / effort / permissionMode to the SDK if they
 	 * diverge from what was last applied. Called after binding a fresh
 	 * Query (initial first-send and after rebind). Failures are logged;
@@ -824,6 +857,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		this._bindAbortController(built.abortController);
 		this._queue.resetForRebind();
 		this._needsRebind = false;
+		this._rematerializer.acceptLaunch(built.launch);
 		// New SDK starts with the materializer's `Options.model` / effort /
 		// permissionMode but we don't trust that to match `_currentModel`
 		// etc. — reset the applied cache and let `_replayCurrentConfig`

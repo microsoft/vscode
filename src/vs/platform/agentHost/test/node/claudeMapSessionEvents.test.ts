@@ -848,7 +848,29 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 		assert.deepStrictEqual(signals, []);
 	});
 
-	test('buildClaudeUsageInfo forwards the token counts and first modelUsage key, never total_cost_usd', () => {
+	test('the usage of a turn is reported under the model the turn ran on, whatever modelUsage lists for the session', () => {
+		const usageOfTurn = (turnModel?: string) => {
+			const result = makeResultSuccess(SESSION_ID);
+			// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
+			result.modelUsage = {
+				'claude-haiku-5-5': makeModelUsage({ inputTokens: 4, outputTokens: 239 }),
+				'claude-opus-5-5': makeModelUsage({ inputTokens: 2, outputTokens: 4 }),
+			};
+			result.usage.input_tokens = 2;
+			result.usage.output_tokens = 4;
+			return buildClaudeUsageInfo(result, turnModel);
+		};
+		const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
+		assert.deepStrictEqual({
+			ranOnOpus: usageOfTurn('claude-opus-5-5'),
+			modelUnknown: usageOfTurn(),
+		}, {
+			ranOnOpus: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5', _meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals } },
+			modelUnknown: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0 },
+		});
+	});
+
+	test('buildClaudeUsageInfo forwards the token counts and turn model, never total_cost_usd', () => {
 		// Per-turn credits come from CAPI `copilot_usage` via the proxy, not
 		// from the SDK's Anthropic-list-price `total_cost_usd`. The usage must
 		// never carry a `_meta.cost` (it would mislabel USD as credits).
@@ -861,7 +883,7 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 			'claude-test': makeModelUsage({ inputTokens: 12, outputTokens: 34, cacheReadInputTokens: 5, contextWindow: 200_000, maxOutputTokens: 8192 }),
 		};
 
-		assert.deepStrictEqual(buildClaudeUsageInfo(result), {
+		assert.deepStrictEqual(buildClaudeUsageInfo(result, 'claude-test'), {
 			inputTokens: 12,
 			outputTokens: 34,
 			cacheReadTokens: 5,
@@ -871,16 +893,6 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 				directTurnTokenTotals: [{ model: 'claude-test', inputTokens: 12, cachedTokens: 5, outputTokens: 34 }],
 			},
 		});
-	});
-
-	test('buildClaudeUsageInfo omits the model field without modelUsage', () => {
-		const result = makeResultSuccess(SESSION_ID);
-		result.usage.input_tokens = 12;
-		result.usage.output_tokens = 34;
-		result.usage.cache_read_input_tokens = 5;
-		result.modelUsage = {};
-
-		assert.deepStrictEqual(buildClaudeUsageInfo(result), { inputTokens: 12, outputTokens: 34, cacheReadTokens: 5 });
 	});
 
 	test('result drains pending tool_use entries that never received a tool_result and warns once per orphan', () => {

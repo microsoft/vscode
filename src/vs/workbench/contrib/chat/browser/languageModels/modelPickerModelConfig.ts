@@ -3,15 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SequencerByKey } from '../../../../../../../base/common/async.js';
-import { IStringDictionary } from '../../../../../../../base/common/collections.js';
-import { formatTokenCount } from '../../../../../../../base/common/numbers.js';
-import { localize } from '../../../../../../../nls.js';
-import { getModelContextWindowTotal, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelConfigurationSchema, type IModelConfigurationAccess } from '../../../../common/languageModels.js';
+import { SequencerByKey } from '../../../../../base/common/async.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
+import { formatTokenCount } from '../../../../../base/common/numbers.js';
+import { localize } from '../../../../../nls.js';
+import { getModelContextWindowTotal, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelConfigurationSchema, type IModelConfigurationAccess } from '../../common/languageModels.js';
 import { isAutoModel, isHydraFusionModel } from './modelPickerPresentation.js';
-import { isDisabledEnumValue } from '../chatModelConfigurationLogic.js';
+import { isDisabledEnumValue } from '../widget/input/chatModelConfigurationLogic.js';
 
-export type { IModelConfigurationAccess } from '../../../../common/languageModels.js';
+export type { IModelConfigurationAccess } from '../../common/languageModels.js';
 
 type ModelConfigurationReader = Pick<IModelConfigurationAccess, 'getModelConfiguration' | 'getModelConfigurationSchema'>;
 

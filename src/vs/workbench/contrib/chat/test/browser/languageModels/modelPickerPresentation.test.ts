@@ -4,12 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { ExtensionIdentifier } from '../../../../../../../../platform/extensions/common/extensions.js';
-import { ChatEntitlement } from '../../../../../../../services/chat/common/chatEntitlementService.js';
-import { getAutoModeTierLabel, getFusionAutoModeTierLabel } from '../../../../../../../../platform/agentHost/common/autoModeTiers.js';
-import { getFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint } from '../../../../../browser/widget/input/modelPicker/modelPickerPresentation.js';
-import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../common/languageModels.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
+import { ChatEntitlement } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { getAutoModeTierLabel, getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
+import { getFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint } from '../../../browser/languageModels/modelPickerPresentation.js';
+import { ILanguageModelChatMetadataAndIdentifier } from '../../../common/languageModels.js';
 
 function model(identifier: string, metadataId: string): ILanguageModelChatMetadataAndIdentifier {
 	return {

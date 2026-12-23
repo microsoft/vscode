@@ -35,8 +35,8 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../s
 import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from '../../../../../../../test/common/workbenchTestServices.js';
 import { ITerminalService } from '../../../../../../terminal/browser/terminal.js';
 import { buildLocalModelPickerItems, formatLocalModelContextTokens, getLocalModelDirectModelPresentation, getLocalModelRunningAction, getLocalModelStateLabel, ILocalModelPickerHost, matchesLocalModelRowId, ModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
-import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ILanguageModelPickerChatInput, ILanguageModelPickerHideEvent, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
+import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
+import { ILanguageModelPickerChatInput, ILanguageModelPickerHideEvent, LanguageModelPicker } from '../../../../../browser/languageModels/languageModelPicker.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../../common/languageModels.js';
@@ -790,7 +790,7 @@ suite('ModelPickerLocalModelItems', () => {
 				models: context.models.filter(model => !!localModels.getDirectModel(model)),
 				selectedModelId: context.selectedModelId,
 				configurationAccess: context.configurationAccess ?? languageModelsService,
-				select: model => context.onSelect(model),
+				select: model => context.onSelect(model, 'user'),
 				showDetails: () => { },
 			});
 			rows.find(row => row.item?.id === direct.identifier)!.item!.run();

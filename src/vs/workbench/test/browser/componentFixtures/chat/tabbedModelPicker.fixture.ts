@@ -44,14 +44,14 @@ import { ITerminalService } from '../../../../contrib/terminal/browser/terminal.
 import { ChatContextKeys } from '../../../../contrib/chat/common/actions/chatContextKeys.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelControlEntry } from '../../../../contrib/chat/common/languageModels.js';
 import { ChatConfiguration } from '../../../../contrib/chat/common/constants.js';
-import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/languageModels/modelPickerModelConfig.js';
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
-import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerCard.js';
-import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/languageModelPicker.js';
+import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/languageModels/modelPickerCard.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/languageModels/languageModelPicker.js';
 import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
-import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerTabs.js';
+import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/languageModels/modelPickerTabs.js';
 import { IAgentModelPreferences } from '../../../../contrib/chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { NullLanguageModelsService } from '../../../../contrib/chat/test/common/languageModels.js';
 import { TestChatEntitlementService } from '../../../common/workbenchTestServices.js';
@@ -59,7 +59,7 @@ import { TestEditorService } from '../../workbenchTestServices.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 
 import '../../../../contrib/chat/browser/widget/media/chat.css';
-import '../../../../contrib/chat/browser/widget/input/modelPicker/media/modelPicker.css';
+import '../../../../contrib/chat/browser/languageModels/media/modelPicker.css';
 
 const EXTENSION = new ExtensionIdentifier('fixture.models');
 const RETIRING_MESSAGE = 'This model is retiring soon.';

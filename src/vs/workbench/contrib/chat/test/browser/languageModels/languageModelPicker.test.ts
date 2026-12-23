@@ -5,64 +5,64 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import * as dom from '../../../../../../../../base/browser/dom.js';
-import { ContextView, ContextViewDOMPosition } from '../../../../../../../../base/browser/ui/contextview/contextview.js';
-import { DeferredPromise, timeout } from '../../../../../../../../base/common/async.js';
-import { IStringDictionary } from '../../../../../../../../base/common/collections.js';
-import { Codicon } from '../../../../../../../../base/common/codicons.js';
-import { KeyCode, KeyMod } from '../../../../../../../../base/common/keyCodes.js';
-import { decodeKeybinding } from '../../../../../../../../base/common/keybindings.js';
-import { OS } from '../../../../../../../../base/common/platform.js';
-import { Emitter, Event } from '../../../../../../../../base/common/event.js';
-import { AnchorPosition } from '../../../../../../../../base/common/layout.js';
-import { errorHandler, setUnexpectedErrorHandler } from '../../../../../../../../base/common/errors.js';
-import { MutableDisposable, toDisposable } from '../../../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../../../base/common/observable.js';
-import { ThemeIcon } from '../../../../../../../../base/common/themables.js';
-import { URI } from '../../../../../../../../base/common/uri.js';
-import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { IAccessibilityService } from '../../../../../../../../platform/accessibility/common/accessibility.js';
-import { TestAccessibilityService } from '../../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { TabbedActionListWidget } from '../../../../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
-import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IContextViewDelegate, IContextViewService } from '../../../../../../../../platform/contextview/browser/contextView.js';
-import { IContextKeyService } from '../../../../../../../../platform/contextkey/common/contextkey.js';
-import { ContextKeyService } from '../../../../../../../../platform/contextkey/browser/contextKeyService.js';
-import { IHoverService } from '../../../../../../../../platform/hover/browser/hover.js';
-import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
-import { NullHoverService } from '../../../../../../../../platform/hover/test/browser/nullHoverService.js';
-import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IKeybindingService } from '../../../../../../../../platform/keybinding/common/keybinding.js';
-import { MockKeybindingService } from '../../../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { ILayoutService } from '../../../../../../../../platform/layout/browser/layoutService.js';
-import { IOpenerService } from '../../../../../../../../platform/opener/common/opener.js';
-import { NullOpenerService } from '../../../../../../../../platform/opener/test/common/nullOpenerService.js';
-import { IProductService } from '../../../../../../../../platform/product/common/productService.js';
-import { InMemoryStorageService, IStorageService } from '../../../../../../../../platform/storage/common/storage.js';
-import { StateType } from '../../../../../../../../platform/update/common/update.js';
-import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../services/chat/common/chatEntitlementService.js';
-import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
-import { IResourceEditorInput } from '../../../../../../../../platform/editor/common/editor.js';
-import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../../browser/widget/input/modelPicker/languageModelPicker.js';
-import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
-import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ChatConfiguration } from '../../../../../common/constants.js';
-import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
-import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../../../browser/widget/input/modelPicker/modelPickerComparison.js';
-import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
-import { SessionType } from '../../../../../common/chatSessionsService.js';
-import { ILocalModelFamilyV1, ILocalModelStatusV1 } from '../../../../../../../../platform/agentHost/common/localModel.js';
-import { markOnboardingTarget } from '../../../../../../onboarding/browser/spotlight/onboardingTarget.js';
-import { SpotlightPresentation } from '../../../../../../onboarding/browser/spotlight/spotlightPresentation.js';
-import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../../onboarding/browser/spotlight/spotlightTypes.js';
-import { IOnboardingScenario, OnboardingOutcome } from '../../../../../../onboarding/common/onboardingScenario.js';
-import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../../../test/browser/workbenchTestServices.js';
-import '../../../../../browser/widget/input/modelPicker/media/modelPicker.css';
-import { NullTelemetryService } from '../../../../../../../../platform/telemetry/common/telemetryUtils.js';
-import { TestDialogService } from '../../../../../../../../platform/dialogs/test/common/testDialogService.js';
+import * as dom from '../../../../../../base/browser/dom.js';
+import { ContextView, ContextViewDOMPosition } from '../../../../../../base/browser/ui/contextview/contextview.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { IStringDictionary } from '../../../../../../base/common/collections.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
+import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
+import { decodeKeybinding } from '../../../../../../base/common/keybindings.js';
+import { OS } from '../../../../../../base/common/platform.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { AnchorPosition } from '../../../../../../base/common/layout.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../../../base/common/errors.js';
+import { MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { TabbedActionListWidget } from '../../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
+import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextViewDelegate, IContextViewService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { MockKeybindingService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { StateType } from '../../../../../../platform/update/common/update.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IResourceEditorInput } from '../../../../../../platform/editor/common/editor.js';
+import { ILanguageModelPickerContext, LanguageModelPicker, LanguageModelPickerSelectionSource } from '../../../browser/languageModels/languageModelPicker.js';
+import { IModelPickerOrganizationSupport } from '../../../browser/languageModels/modelPickerItemPrimitives.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../common/languageModels.js';
+import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../browser/languageModels/modelPickerModelConfig.js';
+import { ChatConfiguration } from '../../../common/constants.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../browser/widget/input/modelPicker/modelPickerComparison.js';
+import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
+import { SessionType } from '../../../common/chatSessionsService.js';
+import { ILocalModelFamilyV1, ILocalModelStatusV1 } from '../../../../../../platform/agentHost/common/localModel.js';
+import { markOnboardingTarget } from '../../../../onboarding/browser/spotlight/onboardingTarget.js';
+import { SpotlightPresentation } from '../../../../onboarding/browser/spotlight/spotlightPresentation.js';
+import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../onboarding/browser/spotlight/spotlightTypes.js';
+import { IOnboardingScenario, OnboardingOutcome } from '../../../../onboarding/common/onboardingScenario.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../test/browser/workbenchTestServices.js';
+import '../../../browser/languageModels/media/modelPicker.css';
+import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestDialogService } from '../../../../../../platform/dialogs/test/common/testDialogService.js';
 
 function model(id: string, configurable = true): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -285,7 +285,10 @@ suite('LanguageModelPicker', () => {
 			quotas: {},
 			onDidChangeEntitlement: entitlementChanged.event,
 		}));
-		instantiationService.set(ILanguageModelsService, upcastPartial<ILanguageModelsService>({
+		const userSettings = new Map<string, IStringDictionary<unknown>>();
+		const languageModelsChanged = disposables.add(new Emitter<string>());
+		const languageModelsService = upcastPartial<ILanguageModelsService>({
+			onDidChangeLanguageModels: languageModelsChanged.event,
 			getVendors: () => [
 				upcastPartial<ILanguageModelProviderDescriptor>({ vendor: 'copilot', displayName: 'Copilot', isDefault: true }),
 				upcastPartial<ILanguageModelProviderDescriptor>({ vendor: 'claude', displayName: 'Claude' }),
@@ -293,10 +296,15 @@ suite('LanguageModelPicker', () => {
 				upcastPartial<ILanguageModelProviderDescriptor>({ vendor: 'ollama', displayName: 'Ollama' }),
 			],
 			getLanguageModelGroups: () => [],
-			getModelConfiguration: () => undefined,
+			getModelConfiguration: id => userSettings.get(id),
+			setModelConfiguration: async (id, next) => {
+				userSettings.set(id, { ...userSettings.get(id), ...next });
+				languageModelsChanged.fire('copilot');
+			},
 			getModelConfigurationActions: () => [],
 			getModelsControlManifest: () => options.controlManifest ?? { free: {}, paid: {} },
-		}));
+		});
+		instantiationService.set(ILanguageModelsService, languageModelsService);
 		const changed = disposables.add(new Emitter<readonly string[]>());
 		const values = new Map<string, IStringDictionary<unknown>>();
 		const access: IModelConfigurationAccess = options.access ?? {
@@ -312,6 +320,7 @@ suite('LanguageModelPicker', () => {
 			onDidChange: changed.event,
 		};
 		const selections: string[] = [];
+		const selectionSources: LanguageModelPickerSelectionSource[] = [];
 		const pins: string[] = [];
 		const unpins: string[] = [];
 		const configurationChanges: Parameters<ILanguageModelPickerContext['onConfigurationChanged']>[] = [];
@@ -328,7 +337,10 @@ suite('LanguageModelPicker', () => {
 			configurationAccess: access, isUBB: false, showManageModels: options.showManageModels ?? false, manageModelsDisabledReason: options.manageModelsDisabledReason, providerPlaceholders: options.providerPlaceholders ?? [],
 			unavailableContext: { show: !!options.showUnavailable, currentVSCodeVersion: '1.140.0', manageSettingsUrl: options.manageSettingsUrl, organizationSupport: options.organizationSupport, updateStateType: StateType.Idle },
 			onUnavailableLinkClick: () => { },
-			onSelect: model => selections.push(model.identifier),
+			onSelect: (model, source) => {
+				selections.push(model.identifier);
+				selectionSources.push(source);
+			},
 			onTogglePin: (id, pinned) => (pinned ? pins : unpins).push(id),
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
@@ -343,7 +355,7 @@ suite('LanguageModelPicker', () => {
 		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
 		picker.showChat(anchor, context, options.details, false, options.contextViewLayer);
 		return {
-			picker, popup, anchor, context, selections, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
+			picker, popup, anchor, context, languageModelsService, selections, selectionSources, pins, unpins, values, changed, configurationService, configurationChanges, contextKeyService, openedEditors,
 			dismiss: () => contextView.hideContextView(),
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
@@ -2486,6 +2498,44 @@ suite('LanguageModelPicker', () => {
 		assert.deepStrictEqual({ chat, form: !!result.popup.querySelector('.chat-model-picker-unavailable'), rows: listRows(result.popup).includes('Auto') }, { chat: true, form: false, rows: true });
 	});
 
+	test('a setting with more choices than fit in a row shows them in two', () => {
+		const rows = (levels: readonly string[]) => {
+			const base = model('Levels');
+			const { popup } = createPicker({
+				models: [{ ...base, metadata: { ...base.metadata, configurationSchema: { properties: { effort: { type: 'string', group: 'navigation', enum: [...levels], default: levels[0] } } } } }],
+				details: 'copilot/Levels',
+			});
+			const counts = [0];
+			for (const child of element(popup, '.chat-model-card .monaco-custom-radio').children) {
+				if (child.classList.contains('monaco-radio-row-break')) {
+					counts.push(0);
+				} else if (child.getAttribute('role') === 'radio') {
+					counts[counts.length - 1]++;
+				}
+			}
+			return counts;
+		};
+		const levels = ['Low', 'Medium', 'High', 'Extra High', 'Max'];
+		assert.deepStrictEqual({ six: rows(['None', ...levels]), sixLonger: rows(['Default', ...levels]), seven: rows(['None', 'Minimal', ...levels]) }, { six: [6], sixLonger: [3, 3], seven: [4, 3] });
+	});
+
+	test('a host without settings of its own shows and changes the user\'s, and follows changes made elsewhere', async () => {
+		const configurable = model('Configurable');
+		const result = createPicker({ models: [configurable, models[1]], selectedModelId: models[1].identifier });
+		result.picker.hide();
+		result.picker.show(result.anchor, { models: [configurable, models[1]], selectedModelId: models[1].identifier, onSelect: result.context.onSelect });
+		const details = () => element(result.popup, '[aria-label^="Configurable Details"]');
+		const before = details().textContent;
+		await result.languageModelsService.setModelConfiguration(configurable.identifier, { effort: 'high' });
+		const changedElsewhere = details().textContent;
+		details().click();
+		[...result.popup.querySelectorAll<HTMLElement>('.chat-model-card [role="radio"]')].find(choice => choice.textContent === 'Low')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({ before, changedElsewhere, saved: result.languageModelsService.getModelConfiguration(configurable.identifier), selections: result.selections, selectionSources: result.selectionSources }, {
+			before: 'Low \u00b7 32K', changedElsewhere: 'High \u00b7 32K', saved: { effort: 'low' }, selections: [configurable.identifier], selectionSources: ['user'],
+		});
+	});
+
 	test('Free plans do not upsell HydraFusion while Fusion presents it', () => {
 		const fusion = createFusionModel();
 		const hydra = createHydraFusionModel();
@@ -2601,12 +2651,14 @@ suite('LanguageModelPicker', () => {
 			selected: selectedModels(result.popup),
 			after: element(result.popup, '[aria-label^="Auto Details"]').textContent,
 			selections: result.selections,
+			selectionSources: result.selectionSources,
 		}, {
 			before: ['HydraFusion'],
 			upgrade: true,
 			selected: ['Auto'],
 			after: 'Balance',
 			selections: [auto.identifier],
+			selectionSources: ['automatic'],
 		});
 	});
 

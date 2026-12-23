@@ -16,14 +16,14 @@ import { MCP_SERVER_LOGS_META_KEY } from '../../../../../platform/agentHost/comm
 import type { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationType, McpServerStatus, type AgentCustomization, type Customization, type McpServerCustomization, type PluginCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { AbstractMessageLogger, ILoggerService, LogLevel, NullLoggerService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { AbstractMessageLogger, ILoggerResource, ILoggerService, LogLevel, NullLoggerService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { IAgentHostActiveClientService } from '../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { AgentHostCustomizationService } from '../../browser/agentHostCustomizationService.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
-import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsProvidersService } from '../../browser/sessionsProvidersService.js';
 import { focusedSessionHostServiceOf, TestShown } from './sessionHostTestUtils.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
@@ -51,6 +51,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = 'agenthost-test';
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
 			override getCustomizations(): Customization[] { return createCodexSkillCustomizations(); }
 			override getWorkingDirectory(): string { return 'file:///workspace'; }
@@ -89,10 +90,21 @@ suite('AgentHostCustomizationService', () => {
 			override readonly sessionId = `${provider.id}:session-1`;
 			override readonly mode = constObservable(undefined);
 		};
+		const otherSessionResource = URI.parse('agent-host-copilot:///session-2');
+		const otherSession = new class extends mock<ISession>() {
+			override readonly resource = otherSessionResource;
+			override readonly providerId = provider.id;
+			override readonly sessionId = `${provider.id}:session-2`;
+			override readonly mode = constObservable(undefined);
+		};
+		const onDidChangeSessions = store.add(new Emitter<ISessionsChangeEvent>());
 		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
-			override readonly onDidChangeSessions = Event.None;
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
 			override readonly automationSession = constObservable<ISession | undefined>(automationDraft ? session : undefined);
 			override getSession(resource: URI): ISession | undefined {
+				if (isEqual(resource, otherSessionResource)) {
+					return otherSession;
+				}
 				return !automationDraft && resource.toString() === sessionResource.toString() ? session : undefined;
 			}
 			override getSessionForChatResource(resource: URI) {
@@ -119,7 +131,7 @@ suite('AgentHostCustomizationService', () => {
 			}(),
 			new TestNotificationService(),
 		));
-		return { service, sessionResource, session, shown };
+		return { service, sessionResource, session, otherSession, shown, onDidChangeSessions };
 	}
 
 	test('customization readiness waits for the Agents provider snapshot and honors cancellation and failure', async () => {
@@ -128,6 +140,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = 'agenthost-test';
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override observeCustomizationSnapshot() { return snapshot; }
 		}();
 		const { service, sessionResource } = createSut(provider);
@@ -159,6 +172,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = 'agenthost-test';
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getCustomAgents(): readonly AgentCustomization[] {
 				return [agent];
 			}
@@ -187,6 +201,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = session.providerId;
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getBackendChatResource(chatResource: URI): URI | undefined {
 				return isEqual(chatResource, activeChat.resource) ? backendChat : undefined;
 			}
@@ -242,6 +257,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = session.providerId;
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getCustomAgents(): readonly AgentCustomization[] {
 				return [];
 			}
@@ -301,6 +317,7 @@ suite('AgentHostCustomizationService', () => {
 			override getClientId(): string { return 'vscode'; }
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = Event.None;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
 			override getCustomizations(): Customization[] {
 				return [plugin];
@@ -339,47 +356,88 @@ suite('AgentHostCustomizationService', () => {
 		assert.deepStrictEqual({ isClientBundled: mcpServer.isClientBundled }, { isClientBundled: true });
 	});
 
-	test('subscribes revealed MCP server diagnostics on the provider connection', async () => {
-		const operations: string[] = [];
-		const connection = new class extends mock<IAgentConnection>() {
-			override readonly onDidReceiveOtlpLogs = Event.None;
-			override async subscribeStateless(resource: URI): Promise<void> {
-				operations.push(`subscribe:${resource.toString()}`);
+	for (const end of ['service disposal', 'session removal', 'draft deletion'] as const) {
+		test(`releases revealed MCP server diagnostics on ${end}, and keeps them released`, async () => {
+			const operations: string[] = [];
+			const connection = new class extends mock<IAgentConnection>() {
+				override readonly onDidReceiveOtlpLogs = Event.None;
+				override async subscribeStateless(resource: URI): Promise<void> {
+					operations.push(`subscribe:${resource.toString()}`);
+				}
+				override unsubscribe(resource: URI): void {
+					operations.push(`unsubscribe:${resource.toString()}`);
+				}
+			}();
+			const server: McpServerCustomization = {
+				type: CustomizationType.McpServer,
+				id: 'server',
+				uri: 'file:///workspace/.mcp.json',
+				name: 'Server',
+				state: { kind: McpServerStatus.Ready },
+				_meta: { [MCP_SERVER_LOGS_META_KEY]: 'other-logs://tenant/server/{level}' },
+			};
+			const customizationsChanged = store.add(new Emitter<ISession | void>());
+			const draftDeleted = store.add(new Emitter<ISession>());
+			const provider = new class extends mock<IAgentHostSessionsProvider>() {
+				override readonly id = 'agenthost-test';
+				override readonly onDidChangeCustomAgents = Event.None;
+				override readonly onDidChangeCustomizations = customizationsChanged.event;
+				override readonly onDidDeleteNewSession = draftDeleted.event;
+				override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
+				override getCustomizations(): Customization[] { return [server]; }
+				override getWorkingDirectory(): string | undefined { return undefined; }
+				override getWorkingDirectories(): readonly string[] { return []; }
+				override mapAgentHostResource(resource: URI): URI { return resource; }
+				override getRootConfig() { return undefined; }
+				override getAgentConnection() { return connection; }
+			};
+			const loggers: string[] = [];
+			const loggerService = store.add(new class extends NullLoggerService {
+				override registerLogger(resource: ILoggerResource): void {
+					loggers.push(`register:${resource.id}`);
+					super.registerLogger(resource);
+				}
+				override deregisterLogger(idOrResource: URI | string): void {
+					loggers.push(`deregister:${idOrResource.toString()}`);
+					super.deregisterLogger(idOrResource);
+				}
+			});
+			const { service, sessionResource, session, otherSession, onDidChangeSessions } = createSut(provider, undefined, false, loggerService);
+			const [listed] = service.getMcpServers(sessionResource);
+			await service.showMcpServerLog(sessionResource, listed.id);
+			// Another session with the same server, which only service disposal releases too.
+			const [otherListed] = service.getMcpServers(otherSession.resource);
+			await service.showMcpServerLog(otherSession.resource, otherListed.id);
+			switch (end) {
+				case 'service disposal':
+					service.dispose();
+					break;
+				case 'session removal':
+					onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+					break;
+				case 'draft deletion':
+					draftDeleted.fire(session);
+					break;
 			}
-			override unsubscribe(resource: URI): void {
-				operations.push(`unsubscribe:${resource.toString()}`);
-			}
-		}();
-		const server: McpServerCustomization = {
-			type: CustomizationType.McpServer,
-			id: 'server',
-			uri: 'file:///workspace/.mcp.json',
-			name: 'Server',
-			state: { kind: McpServerStatus.Ready },
-			_meta: { [MCP_SERVER_LOGS_META_KEY]: 'other-logs://tenant/server/{level}' },
-		};
-		const provider = new class extends mock<IAgentHostSessionsProvider>() {
-			override readonly id = 'agenthost-test';
-			override readonly onDidChangeCustomAgents = Event.None;
-			override readonly onDidChangeCustomizations = Event.None;
-			override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
-			override getCustomizations(): Customization[] { return [server]; }
-			override getWorkingDirectory(): string | undefined { return undefined; }
-			override getWorkingDirectories(): readonly string[] { return []; }
-			override mapAgentHostResource(resource: URI): URI { return resource; }
-			override getRootConfig() { return undefined; }
-			override getAgentConnection() { return connection; }
-		};
-		const { service, sessionResource } = createSut(provider);
+			// A later change of the customizations of every session does not track the released session again.
+			customizationsChanged.fire();
 
-		await service.showMcpServerLog(sessionResource, service.getMcpServers(sessionResource)[0].id);
-		service.dispose();
-
-		assert.deepStrictEqual(operations, [
-			'subscribe:other-logs://tenant/server/info',
-			'unsubscribe:other-logs://tenant/server/info',
-		]);
-	});
+			const disposed = end === 'service disposal';
+			assert.deepStrictEqual({ operations, loggers }, {
+				// The sessions share the server's log channel subscription, which ends with the last of them.
+				operations: [
+					'subscribe:other-logs://tenant/server/info',
+					...(disposed ? ['unsubscribe:other-logs://tenant/server/info'] : []),
+				],
+				loggers: [
+					`register:${listed.logOutputChannelId}`,
+					`register:${otherListed.logOutputChannelId}`,
+					`deregister:${listed.logOutputChannelId}`,
+					...(disposed ? [`deregister:${otherListed.logOutputChannelId}`] : []),
+				],
+			});
+		});
+	}
 
 	test('side chat shows the owning session log including a denial before MCP servers were listed', async () => {
 		const changed = store.add(new Emitter<ISession | void>());
@@ -397,6 +455,7 @@ suite('AgentHostCustomizationService', () => {
 			override readonly id = LOCAL_AGENT_HOST_PROVIDER_ID;
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = changed.event;
+			override readonly onDidDeleteNewSession = Event.None;
 			override getBackendSessionResource() { return URI.parse('other-agent://tenant/session'); }
 			override getCustomizations() { return [snapshot]; }
 			override mapAgentHostResource(resource: URI) { return resource; }
@@ -435,6 +494,7 @@ suite('AgentHostCustomizationService', () => {
 				override readonly id = authority === 'local' ? 'local-agent-host' : 'agenthost-remote-test';
 				override readonly onDidChangeCustomAgents = Event.None;
 				override readonly onDidChangeCustomizations = Event.None;
+				override readonly onDidDeleteNewSession = Event.None;
 				override getBackendSessionResource(): URI { return URI.parse('other-agent://tenant/conversations/opaque-session'); }
 				override getCustomizations(): Customization[] { return [server]; }
 				override getWorkingDirectory(): string { return roots[0].toString(); }

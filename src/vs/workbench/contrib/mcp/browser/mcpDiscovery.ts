@@ -7,10 +7,9 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { autorun, observableFromEvent } from '../../../../base/common/observable.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../platform/mcp/common/mcpManagement.js';
-import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { IAllowedMcpServersService, McpAccessValue } from '../../../../platform/mcp/common/mcpManagement.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { mcpDiscoveryRegistry } from '../common/discovery/mcpDiscovery.js';
+import { mcpDiscoveryRegistry, observableMcpAccess } from '../common/discovery/mcpDiscovery.js';
 
 export class McpDiscovery extends Disposable implements IWorkbenchContribution {
 	public static readonly ID = 'workbench.contrib.mcp.discovery';
@@ -22,7 +21,7 @@ export class McpDiscovery extends Disposable implements IWorkbenchContribution {
 	) {
 		super();
 
-		const mcpAccessValue = observableConfigValue(mcpAccessConfig, McpAccessValue.All, configurationService);
+		const mcpAccessValue = observableMcpAccess(configurationService);
 		const hasManagedAllowlist = observableFromEvent(this, allowedMcpServersService.onDidChangeAllowedMcpServers, () => allowedMcpServersService.hasManagedAllowlist);
 		const store = this._register(new DisposableStore());
 

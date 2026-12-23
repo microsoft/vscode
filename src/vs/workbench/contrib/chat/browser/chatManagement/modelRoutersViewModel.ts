@@ -13,18 +13,16 @@ import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import { ContextSizeConfigKey } from '../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { IAgentModelRouterRoute } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { getFusionAutoModeTierLabel } from '../../../../../platform/agentHost/common/autoModeTiers.js';
 import { editModelRouter, IModelRouter, isRoutableModel, MODEL_ROUTER_FUSION_FALLBACK, ModelRouterFusionFallback, modelRouterFusionFallbacks, ModelRouterContextSize, ModelRouterDiagnosticSeverity, ModelRouterEffortLevel, modelRouterFile, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, ModelRouterSwitching, parseModelRouter, userModelRouterFolder, writeModelRouter } from '../../../../../platform/agentHost/common/modelRouter.js';
-import { ReasoningEffortConfigKey, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
 import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { SessionType } from '../../common/chatSessionsService.js';
-import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../common/languageModels.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../common/languageModels.js';
 import { IModelRouterIconService } from '../agentSessions/agentHost/modelRouterIconService.js';
 
 /** A model router as the agent lists it among its models. */
@@ -50,9 +48,8 @@ export interface IRoutableModel {
 	/** What a router file writes for the model. */
 	readonly reference: string;
 	readonly name: string;
-	readonly efforts: readonly ModelRouterEffortLevel[];
-	/** The model's larger context window, in tokens, when it has one beside its default. */
-	readonly longContextTokens?: number;
+	/** The model as the agent lists it, with the effort and context it can be configured with. */
+	readonly model: ILanguageModelChatMetadataAndIdentifier;
 }
 
 /** Copilot Fusion as a router can fall back to it. */
@@ -238,14 +235,10 @@ export class ModelRoutersViewModel extends Disposable {
 			if (metadata?.targetChatSessionType !== SessionType.AgentHostCopilot || metadata.isUserSelectable === false || !isRoutableModel(metadata)) {
 				return undefined;
 			}
-			const options = metadata.configurationSchema?.properties;
-			const efforts = options?.[ReasoningEffortConfigKey]?.enum ?? [];
-			const contextSizes = (options?.[ContextSizeConfigKey]?.enum ?? []).filter((size): size is number => typeof size === 'number' && size > 0).sort((a, b) => a - b);
 			return {
 				reference: metadata.byokModelIdentifier ?? metadata.id,
 				name: metadata.name,
-				efforts: reasoningEffortLevels.filter(level => efforts.includes(level)),
-				...(contextSizes.length > 1 ? { longContextTokens: contextSizes[contextSizes.length - 1] } : {}),
+				model: { identifier: id, metadata },
 			};
 		}).filter(isDefined);
 	}

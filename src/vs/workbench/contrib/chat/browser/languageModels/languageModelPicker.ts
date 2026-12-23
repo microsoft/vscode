@@ -3,46 +3,46 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as dom from '../../../../../../../base/browser/dom.js';
-import { Button } from '../../../../../../../base/browser/ui/button/button.js';
-import { status } from '../../../../../../../base/browser/ui/aria/aria.js';
-import { SelectBox } from '../../../../../../../base/browser/ui/selectBox/selectBox.js';
-import type { IModelPickerOpenOptions } from './modelPickerWidget.js';
-import { ActionBar } from '../../../../../../../base/browser/ui/actionbar/actionbar.js';
-import { IAction, toAction } from '../../../../../../../base/common/actions.js';
-import { IStringDictionary } from '../../../../../../../base/common/collections.js';
-import { Codicon } from '../../../../../../../base/common/codicons.js';
-import { Emitter } from '../../../../../../../base/common/event.js';
-import { isThenable } from '../../../../../../../base/common/async.js';
-import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
-import { AnchorPosition } from '../../../../../../../base/common/layout.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../../../../base/common/observable.js';
-import { ThemeIcon } from '../../../../../../../base/common/themables.js';
-import { localize } from '../../../../../../../nls.js';
-import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
-import { ActionListItemKind, IActionListHeaderLink, IActionListItem } from '../../../../../../../platform/actionWidget/browser/actionList.js';
-import { IActionWidgetDropdownAction, withActionWidgetDropdownMotion } from '../../../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
-import { ITabBarAction, ITabDescriptor, TabbedActionListWidget } from '../../../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
-import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_IDS } from '../../../../../../../platform/agentHost/common/copilotCliConfig.js';
-import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
-import { IManagedSettingsService } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
-import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
-import { IKeybindingService } from '../../../../../../../platform/keybinding/common/keybinding.js';
-import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
-import { IContextViewService } from '../../../../../../../platform/contextview/browser/contextView.js';
-import { defaultButtonStyles, defaultSelectBoxStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
-import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
-import { Link } from '../../../../../../../platform/opener/browser/link.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
-import { IProductService } from '../../../../../../../platform/product/common/productService.js';
-import { StateType } from '../../../../../../../platform/update/common/update.js';
-import { URI } from '../../../../../../../base/common/uri.js';
-import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
-import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
-import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../../../common/editor.js';
-import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel } from '../../../../common/languageModels.js';
-import { ChatConfiguration } from '../../../../common/constants.js';
+import * as dom from '../../../../../base/browser/dom.js';
+import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
+import type { IModelPickerOpenOptions } from '../widget/input/modelPicker/modelPickerWidget.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
+import { IAction, toAction } from '../../../../../base/common/actions.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { isThenable } from '../../../../../base/common/async.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { AnchorPosition } from '../../../../../base/common/layout.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { autorun } from '../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { localize } from '../../../../../nls.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { ActionListItemKind, IActionListHeaderLink, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
+import { IActionWidgetDropdownAction, withActionWidgetDropdownMotion } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
+import { ITabBarAction, ITabDescriptor, TabbedActionListWidget } from '../../../../../platform/actionWidget/browser/tabbedActionListWidget.js';
+import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_IDS } from '../../../../../platform/agentHost/common/copilotCliConfig.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { defaultButtonStyles, defaultSelectBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { Link } from '../../../../../platform/opener/browser/link.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { StateType } from '../../../../../platform/update/common/update.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../common/editor.js';
+import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel } from '../../common/languageModels.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, IModelConfigurationAccess, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener } from './modelPickerModelConfig.js';
 import { IModelCardOptions, IPricingDisclosure, ModelCard } from './modelPickerCard.js';
 import { ModelRouterDetails } from './modelPickerRouterDetails.js';
@@ -55,11 +55,11 @@ import { filterModelPickerControlModelsForEntitlement, filterModelPickerModelsFo
 import { modelRouterIcon } from './modelProviderIcons.js';
 import { buildModelPickerDestinations, buildModelPickerSections, getModelProviderLabel, hasPromotedModels, IModelPickerDestination, IModelPickerProviderPlaceholder, IModelPickerSections, IModelPickerUnavailableEntry, MODEL_PICKER_BUILT_IN_DESTINATION, MODEL_PICKER_ON_DEVICE_DESTINATION, MODEL_PICKER_ROUTERS_DESTINATION } from './modelPickerTabs.js';
 import { ModelPickerWelcome } from './modelPickerWelcome.js';
-import { IAgentModelPreferences, resolveAgentModelPreferences } from '../../../../common/promptSyntax/languageProviders/promptModelResolver.js';
+import { IAgentModelPreferences, resolveAgentModelPreferences } from '../../common/promptSyntax/languageProviders/promptModelResolver.js';
 import { createMessageBanner } from './modelPickerHover.js';
-import { createLocalModelDetailsAction, isLocalModelDirectRow, LOCAL_MODEL_DETAILS_ACTION_ID, LOCAL_MODEL_PICKER_ITEM_PREFIX, type ILocalModelDetails, type IModelPickerLocalModels } from './modelPickerLocalModelItems.js';
-import { LocalModelCard } from './modelPickerLocalModelCard.js';
-import { IModelPickerComparison, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from './modelPickerComparison.js';
+import { createLocalModelDetailsAction, isLocalModelDirectRow, LOCAL_MODEL_DETAILS_ACTION_ID, LOCAL_MODEL_PICKER_ITEM_PREFIX, type ILocalModelDetails, type IModelPickerLocalModels } from '../widget/input/modelPicker/modelPickerLocalModelItems.js';
+import { LocalModelCard } from '../widget/input/modelPicker/modelPickerLocalModelCard.js';
+import { IModelPickerComparison, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../widget/input/modelPicker/modelPickerComparison.js';
 import './modelPickerColors.js'; // Register the Copilot Fusion badge's theme colors
 
 /** The collapsible section holding models that are neither pinned, recommended nor recent. */
@@ -84,13 +84,18 @@ function isComparisonConfigurationValue(value: unknown): value is string | numbe
 	return value === null || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 }
 
+/** Who made a choice: the user, or the picker itself when the selected model stopped being available to them. */
+export type LanguageModelPickerSelectionSource = 'user' | 'automatic';
+
 /** What a host gives the picker: the available models, the selected one and where a choice goes. */
 export interface ILanguageModelPickerInput {
 	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
 	readonly selectedModelId: string | undefined;
-	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier) => void;
+	readonly onSelect: (model: ILanguageModelChatMetadataAndIdentifier, source: LanguageModelPickerSelectionSource) => void;
 	readonly configurationAccess?: IModelConfigurationAccess;
 	readonly onConfigurationChanged?: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
+	/** Where the list opens relative to its anchor when there is room. Above by default, as the chat input sits at the bottom of its view. */
+	readonly preferredAnchorPosition?: AnchorPosition;
 }
 
 /** Everything the list shows and reports, as it works with it. What goes beyond an {@link ILanguageModelPickerInput} is a chat's. */
@@ -146,6 +151,8 @@ export interface ILanguageModelPickerContext extends ILanguageModelPickerInput {
 	readonly configurationCacheBreakHint?: ILanguageModelPickerContext['cacheBreakHint'];
 	/** The "On This Device" tab's rows and direct-row presentation, when the chat's Agent Host offers on-device models. */
 	readonly localModels?: IModelPickerLocalModels;
+	/** Lists the on-device models among the others, for a host without the "On This Device" tab that only a chat has. */
+	readonly listsLocalModels?: boolean;
 }
 
 /** What a chat gives the picker: a host's input, and any of what only a chat adds. */
@@ -170,7 +177,7 @@ interface IPickerContextDerivations {
 /**
  * The list of language models to choose from, in a popup beside an anchor: a tab for each provider,
  * with Auto leading Copilot's, search across them, and a details page for each model's settings.
- * The caller owns what opens it, such as the chat input's model chip.
+ * The caller owns what opens it: the chat input's model chip, or a form's {@link LanguageModelSelectBox}.
  */
 export class LanguageModelPicker extends Disposable {
 
@@ -269,7 +276,7 @@ export class LanguageModelPicker extends Disposable {
 			if (this._context.selectedModelId && !this._context.models.some(model => model.identifier === this._context?.selectedModelId)) {
 				const fallback = this._autoModel(this._context) ?? this._fallbackModel(this._context);
 				if (fallback) {
-					this._applyModelSelection(fallback, this._context, false);
+					this._applyModelSelection(fallback, this._context, false, 'automatic');
 				}
 			}
 			this.refresh();
@@ -328,7 +335,11 @@ export class LanguageModelPicker extends Disposable {
 	}
 
 	show(anchor: HTMLElement, input: ILanguageModelPickerInput, detailsModelId?: string, focusConfiguration = false, contextViewLayer?: number, options?: IModelPickerOpenOptions): void {
-		this._show(anchor, input, detailsModelId, focusConfiguration, contextViewLayer, options);
+		this._show(anchor, { ...input, listsLocalModels: true }, detailsModelId, focusConfiguration, contextViewLayer, options);
+		if (!input.configurationAccess) {
+			// The user's own settings report a change as one to the models. A chat refreshes its picker for that itself.
+			this._configurationListener.value = this._languageModelsService.onDidChangeLanguageModels(() => this.refresh());
+		}
 	}
 
 	/** Opens the picker with what only a chat adds to it. Any other host uses {@link show}. */
@@ -357,7 +368,7 @@ export class LanguageModelPicker extends Disposable {
 		const requestedModel = pickerContext.models.find(model => model.identifier === detailsModelId);
 		// An on-device direct model's details are its family's page in the "On This Device" tab.
 		const localModelFamilyId = options?.localModelFamilyId ?? (requestedModel ? pickerContext.localModels?.getDirectModel(requestedModel)?.familyId : undefined);
-		if (localModelFamilyId !== undefined || (requestedModel && isLocalModelDirectRow(requestedModel))) {
+		if (localModelFamilyId !== undefined || (requestedModel && !pickerContext.listsLocalModels && isLocalModelDirectRow(requestedModel))) {
 			this._showLocalModelDetailsOnOpen(localModelFamilyId);
 			return;
 		}
@@ -660,9 +671,11 @@ export class LanguageModelPicker extends Disposable {
 				});
 				// Above the input like the other input pickers, unless the input sits too close to
 				// the top for it, e.g. inline chat at the top of an editor.
-				const listOptions = anchor.closest('.monaco-dialog-box')
-					? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
-					: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
+				const listOptions = context.preferredAnchorPosition !== undefined
+					? { ...baseListOptions, preferredAnchorPosition: context.preferredAnchorPosition }
+					: anchor.closest('.monaco-dialog-box')
+						? { ...baseListOptions, anchorPosition: AnchorPosition.BELOW }
+						: { ...baseListOptions, preferredAnchorPosition: AnchorPosition.ABOVE };
 				return {
 					items: step && !forSizing ? items.filter(item => !item.item || !current.models.some(model => model.identifier === item.item?.id && !isModelComparisonSupported(model))) : items,
 					listOptions,
@@ -777,7 +790,7 @@ export class LanguageModelPicker extends Disposable {
 		// the cloud models (even while status is unavailable), and comparisons don't offer them. Model routers are listed
 		// only under Copilot Fusion, or else in the "Routers" tab.
 		const localModels = context.localModels;
-		const models = context.models.filter(model => !isLocalModelDirectRow(model) && !localModels?.getDirectModel(model) && !isModelRouter(model));
+		const models = context.models.filter(model => (context.listsLocalModels || !isLocalModelDirectRow(model)) && !localModels?.getDirectModel(model) && !isModelRouter(model));
 		const destinations = buildModelPickerDestinations(models, this._languageModelsService, context.providerPlaceholders, model => model === autoModel || hydraFusionModels.includes(model) || fusionHydraFusion(model), this._hasBuiltInUpsells(context));
 		if (this._showsOnDeviceTab(context)) {
 			destinations.splice(destinations[0]?.id === MODEL_PICKER_BUILT_IN_DESTINATION ? 1 : 0, 0, {
@@ -1928,13 +1941,13 @@ export class LanguageModelPicker extends Disposable {
 		this.refresh();
 	}
 
-	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true): void {
+	private _applyModelSelection(model: ILanguageModelChatMetadataAndIdentifier, context: ILanguageModelPickerContext, resetComparison = true, source: LanguageModelPickerSelectionSource = 'user'): void {
 		if (resetComparison) {
 			context.comparison?.reset();
 		}
 		this._context = { ...context, selectedModelId: model.identifier };
 		this._rememberHydraFusionTier(this._context);
-		context.onSelect(model);
+		context.onSelect(model, source);
 	}
 
 	/** Remembers a HydraFusion tier in use, so HydraFusion's row keeps standing for it once another model is chosen. */

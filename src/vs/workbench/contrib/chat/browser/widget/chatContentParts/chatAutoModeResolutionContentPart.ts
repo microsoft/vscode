@@ -12,7 +12,7 @@ import { autoModeRoutingHover, autoModeRoutingTitle } from '../../../common/chat
 import { IChatAutoModeResolutionPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
-import { getModelProviderLogo, modelRouterIcon } from '../input/modelPicker/modelProviderIcons.js';
+import { getModelProviderLogo, modelRouterIcon } from '../../languageModels/modelProviderIcons.js';
 import { IChatContentPartRenderContext } from './chatContentParts.js';
 import { createModelProviderLogo, observeModelLogosEnabled } from './chatModelProviderLogo.js';
 import { ChatThinkingStyleContentPart } from './chatThinkingStyleContentPart.js';

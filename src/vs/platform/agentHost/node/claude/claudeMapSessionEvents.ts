@@ -473,20 +473,20 @@ function isToolResultTextBlock(block: unknown): block is { type: 'text'; text: s
 /**
  * The protocol {@link UsageInfo} for a successful SDK `result` message,
  * emitted by `ClaudeSdkPipeline._emitResultUsage` (optionally enriched with
- * the SDK's context-usage report). `modelUsage` is keyed by model name; the
- * first key is reported as the model, and the result's token counts are
- * also reported as that model's `_meta.turnTokenTotals` /
- * `directTurnTokenTotals` so clients can sum what the turn consumed.
+ * the SDK's context-usage report). `usage` is this turn's main agent loop
+ * only, so it is reported under `turnModel`, the model the turn ran on, and
+ * also as that model's `_meta.turnTokenTotals` / `directTurnTokenTotals` so
+ * clients can sum what the turn consumed. `modelUsage` is the session's running
+ * total for every model it has used, so it does not name the model of the turn.
  *
  * Per-turn credits are deliberately NOT derived from `total_cost_usd`: that
  * is the SDK's Anthropic-list-price USD estimate, not what CAPI bills. Real
  * Copilot credits come from CAPI's `copilot_usage.total_nano_aiu`, which
  * `ClaudeAgentSession` attaches as `_meta.copilotUsage.totalNanoAiu`.
  */
-export function buildClaudeUsageInfo(message: Extract<SDKMessage, { type: 'result'; subtype: 'success' }>): UsageInfo {
-	const modelKey = Object.keys(message.modelUsage)[0];
-	const turnTokenTotal: ITurnTokenTotal | undefined = modelKey ? {
-		model: modelKey,
+export function buildClaudeUsageInfo(message: Extract<SDKMessage, { type: 'result'; subtype: 'success' }>, turnModel: string | undefined): UsageInfo {
+	const turnTokenTotal: ITurnTokenTotal | undefined = turnModel ? {
+		model: turnModel,
 		inputTokens: message.usage.input_tokens,
 		cachedTokens: message.usage.cache_read_input_tokens,
 		outputTokens: message.usage.output_tokens,
@@ -495,7 +495,7 @@ export function buildClaudeUsageInfo(message: Extract<SDKMessage, { type: 'resul
 		inputTokens: message.usage.input_tokens,
 		outputTokens: message.usage.output_tokens,
 		cacheReadTokens: message.usage.cache_read_input_tokens,
-		...(modelKey ? { model: modelKey } : {}),
+		...(turnModel ? { model: turnModel } : {}),
 		...(turnTokenTotal ? { _meta: { turnTokenTotals: [turnTokenTotal], directTurnTokenTotals: [turnTokenTotal] } } : {}),
 	};
 }
