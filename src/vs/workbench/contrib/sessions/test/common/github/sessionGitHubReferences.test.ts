@@ -10,7 +10,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IChat, IGitHubInfo, ISession, ISessionArtifact, ISessionWorkspace, SessionArtifactKind } from '../../../../../services/sessions/common/session.js';
-import { getSessionGitHubReferences } from '../../../common/github/sessionGitHubReferences.js';
+import { getSessionGitHubReferences, getSessionPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 
 suite('Session GitHub References', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -307,5 +307,19 @@ suite('Session GitHub References', () => {
 			main: getSessionGitHubReferences(session, undefined, main, false).pullRequests.map(ref => ref.number),
 			peer: getSessionGitHubReferences(session, undefined, peer, false).pullRequests.map(ref => ref.number),
 		}, { main: [1], peer: [2] });
+	});
+
+	test('lists the session folder\'s primary pull request, then pull requests recorded as artifacts of any repository', () => {
+		const link = (path: string) => URI.parse(`https://github.com/${path}`);
+		const session = createSession([
+			{ id: 'dependency', kind: SessionArtifactKind.PullRequest, label: 'Dependency PR', isArtifact: true, isGitHub: true, link: link('owner/dependency/pull/7') },
+			{ id: 'primary', kind: SessionArtifactKind.PullRequest, label: 'Primary PR', isArtifact: true, isGitHub: true, link: link('owner/repo/pull/1') },
+			{ id: 'reference', kind: SessionArtifactKind.PullRequest, label: 'Reference', isArtifact: false, isGitHub: true, link: link('owner/other/pull/2') },
+		], { owner: 'owner', repo: 'repo', pullRequest: { number: 1, uri: link('owner/repo/pull/1') } });
+
+		assert.deepStrictEqual(getSessionPullRequests(session, undefined).map(ref => [ref.owner, ref.repo, ref.number]), [
+			['owner', 'repo', 1],
+			['owner', 'dependency', 7],
+		]);
 	});
 });

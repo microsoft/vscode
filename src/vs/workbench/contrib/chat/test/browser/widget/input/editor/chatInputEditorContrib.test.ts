@@ -5,24 +5,35 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { DeferredPromise } from '../../../../../../../../base/common/async.js';
+import { DeferredPromise, ThrottledDelayer } from '../../../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../../../base/common/observable.js';
+import { MarkdownString } from '../../../../../../../../base/common/htmlContent.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../../../../base/common/lifecycle.js';
+import { constObservable, derived, observableValue } from '../../../../../../../../base/common/observable.js';
+import { InlineCompletionsController } from '../../../../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
+import { InlineCompletionsModel } from '../../../../../../../../editor/contrib/inlineCompletions/browser/model/inlineCompletionsModel.js';
+import { EditorOption } from '../../../../../../../../editor/common/config/editorOptions.js';
 import { URI } from '../../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { IEditorMouseEvent, MouseTargetType } from '../../../../../../../../editor/browser/editorBrowser.js';
+import { ICodeEditor, IEditorMouseEvent, MouseTargetType } from '../../../../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../../../../editor/browser/services/codeEditorService.js';
 import { Position } from '../../../../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../../../../editor/common/core/range.js';
 import { OffsetRange } from '../../../../../../../../editor/common/core/ranges/offsetRange.js';
 import { Selection } from '../../../../../../../../editor/common/core/selection.js';
 import { IDecorationOptions } from '../../../../../../../../editor/common/editorCommon.js';
-import { withTestCodeEditor } from '../../../../../../../../editor/test/browser/testCodeEditor.js';
+import { createCodeEditorServices, withTestCodeEditor } from '../../../../../../../../editor/test/browser/testCodeEditor.js';
+import { createTextModel } from '../../../../../../../../editor/test/common/testTextModel.js';
+import { CodeEditorWidget } from '../../../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorContributionCtor, EditorContributionInstantiation } from '../../../../../../../../editor/browser/editorExtensions.js';
+import { PlaceholderTextContribution } from '../../../../../../../../editor/contrib/placeholderText/browser/placeholderTextContribution.js';
+import * as dom from '../../../../../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../../../../../base/browser/window.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../../../platform/actions/common/actions.js';
 import { agentHostConnectionKinds } from '../../../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { toAgentHostUri } from '../../../../../../../../platform/agentHost/common/agentHostUri.js';
 import { CommandsRegistry } from '../../../../../../../../platform/commands/common/commands.js';
 import { TestConfigurationService } from '../../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -31,12 +42,12 @@ import { TestInstantiationService } from '../../../../../../../../platform/insta
 import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
 import { TestThemeService } from '../../../../../../../../platform/theme/test/common/testThemeService.js';
 import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
-import { IChatWidget, IChatWidgetService } from '../../../../../browser/chat.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../../browser/chat.js';
 import { ChatWidget } from '../../../../../browser/widget/chatWidget.js';
 import '../../../../../browser/widget/input/editor/chatInputEditorContrib.js';
 import { ChatContextKeys } from '../../../../../common/actions/chatContextKeys.js';
 import { AgentHostCompletionReferenceKind, IChatRequestVariableEntry, toAgentHostCompletionVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
-import { IChatMode } from '../../../../../common/chatModes.js';
+import { ChatMode } from '../../../../../common/chatModes.js';
 import { ICustomizationHarnessService } from '../../../../../common/customizationHarnessService.js';
 import { IChatAgentService } from '../../../../../common/participants/chatAgents.js';
 import { IPromptsService, IResolvedChatPromptSlashCommand } from '../../../../../common/promptSyntax/service/promptsService.js';
@@ -162,11 +173,12 @@ suite('InputEditorDecorations', () => {
 		return new ChatRequestTextPart(new OffsetRange(startColumn - 1, startColumn - 1 + text.length), new Range(1, startColumn, 1, startColumn + text.length), text);
 	}
 
-	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand) {
+	function createDecorations(parts: readonly IParsedChatRequestPart[], prompt?: IResolvedChatPromptSlashCommand, ghostText = constObservable(false), editorPlaceholder?: string, editor?: ICodeEditor) {
 		const ctor = ChatWidget.CONTRIBS.find(contrib => contrib.name === 'InputEditorDecorations');
 		assert.ok(ctor, 'InputEditorDecorations should be registered as a chat widget contribution');
 		const activeEditorChanged = store.add(new Emitter<void>());
 		const parsedInputChanged = store.add(new Emitter<void>());
+		const viewModelChanged = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
 		const decorations = new Map<string, IDecorationOptions[]>();
 		const openedResources: string[] = [];
 		const openEditor = sinon.stub().callsFake(async (input: IResourceEditorInput) => {
@@ -175,11 +187,16 @@ suite('InputEditorDecorations', () => {
 		});
 		const resolvePromptSlashCommand = sinon.stub().resolves(prompt);
 		let updated = new DeferredPromise<void>();
+		type GhostState = NonNullable<ReturnType<InlineCompletionsModel['state']['get']>>;
+		const inlineCompletions = upcastPartial<InlineCompletionsController>({
+			model: constObservable(upcastPartial<InlineCompletionsModel>({ state: derived(reader => ghostText.read(reader) ? upcastPartial<GhostState>({}) : undefined) })),
+		});
 		function createEditor(parts: readonly IParsedChatRequestPart[]) {
 			let parsedInput = { parts, text: parts.map(part => part.text).join('') };
 			let selection = new Selection(1, 1, 1, 1);
 			const mouseDown = store.add(new Emitter<IEditorMouseEvent>());
 			const mouseUp = store.add(new Emitter<IEditorMouseEvent>());
+			const container = document.createElement('div');
 			const inputEditor = upcastPartial<IChatWidget['inputEditor']>({
 				getValue: () => parsedInput.text,
 				getPosition: () => selection.getPosition(),
@@ -187,6 +204,9 @@ suite('InputEditorDecorations', () => {
 				hasTextFocus: () => false,
 				getModel: () => null,
 				getId: () => 'test-chat-input',
+				getContribution: <T>() => inlineCompletions as unknown as T,
+				getOption: ((id: EditorOption) => id === EditorOption.placeholder ? editorPlaceholder : undefined) as unknown as IChatWidget['inputEditor']['getOption'],
+				getContainerDomNode: () => editor?.getContainerDomNode() ?? container,
 				onDidChangeModelContent: Event.None,
 				onDidChangeConfiguration: Event.None,
 				onMouseDown: mouseDown.event,
@@ -228,21 +248,22 @@ suite('InputEditorDecorations', () => {
 		}
 		const mainEditor = createEditor(parts);
 		let activeEditor = mainEditor;
+		let viewModel: IChatWidget['viewModel'] = upcastPartial<NonNullable<IChatWidget['viewModel']>>({
+			sessionResource: URI.parse('agent-host-copilot:/test'),
+			onDidChange: Event.None,
+			get editing() { return activeEditor === mainEditor ? undefined : upcastPartial<IChatRequestViewModel>({}); },
+		});
 		const widget = upcastPartial<IChatWidget>({
 			get inputEditor() { return activeEditor.inputEditor; },
 			get parsedInput() { return activeEditor.parsedInput; },
 			getContrib: () => undefined,
-			viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({
-				sessionResource: URI.parse('agent-host-copilot:/test'),
-				onDidChange: Event.None,
-				get editing() { return activeEditor === mainEditor ? undefined : upcastPartial<IChatRequestViewModel>({}); },
-			}),
+			get viewModel() { return viewModel; },
 			input: upcastPartial<IChatWidget['input']>({
 				sandboxToggleChecked: observableValue('sandboxToggleChecked', false),
-				currentModeObs: constObservable(upcastPartial<IChatMode>({ description: constObservable(undefined) })),
+				currentModeObs: constObservable(ChatMode.Agent),
 			}),
 			onDidChangeParsedInput: parsedInputChanged.event,
-			onDidChangeViewModel: Event.None,
+			onDidChangeViewModel: viewModelChanged.event,
 			onDidSubmitAgent: Event.None,
 			onDidChangeActiveInputEditor: activeEditorChanged.event,
 		});
@@ -278,6 +299,11 @@ suite('InputEditorDecorations', () => {
 			openedResources,
 			resolvePromptSlashCommand,
 			decorations,
+			unbind: () => {
+				const previousSessionResource = viewModel?.sessionResource;
+				viewModel = undefined;
+				viewModelChanged.fire({ previousSessionResource, currentSessionResource: undefined });
+			},
 			openSkillAtCursor: async () => {
 				const command = CommandsRegistry.getCommand('workbench.action.chat.openSkillAtCursor');
 				assert.ok(command, 'Open Skill at Cursor should be registered');
@@ -299,6 +325,57 @@ suite('InputEditorDecorations', () => {
 			setInput: (parts: readonly IParsedChatRequestPart[]) => activeEditor.setInput(parts),
 		};
 	}
+
+	test('removes the mode decoration from an empty input while the next chat loads', () => {
+		const fixture = createDecorations([]);
+		const before = fixture.decorations.get('chat-session-detail')?.[0].renderOptions?.after?.contentText;
+		fixture.unbind();
+		assert.deepStrictEqual({ before, during: fixture.decorations.get('chat-session-detail') }, { before: 'Describe what to build', during: [] });
+	});
+
+	test('hides the placeholder decoration while ghost text shows in the empty input', () => {
+		const ghostText = observableValue('ghostText', false);
+		const fixture = createDecorations([], undefined, ghostText);
+		assert.strictEqual(fixture.decorations.get('chat-session-detail')?.length, 1);
+		ghostText.set(true, undefined);
+		assert.deepStrictEqual(fixture.decorations.get('chat-session-detail'), []);
+		ghostText.set(false, undefined);
+		assert.strictEqual(fixture.decorations.get('chat-session-detail')?.length, 1);
+	});
+
+	test('hides the editor\'s own placeholder, which an agent host chat sets, while ghost text shows in the empty input, focused or not', () => {
+		const container = dom.append(mainWindow.document.body, dom.$('div'));
+		store.add(toDisposable(() => container.remove()));
+		const editor = store.add(createCodeEditorServices(store).createInstance(CodeEditorWidget, container, { placeholder: 'Chat with Copilot', dimension: { width: 400, height: 40 } }, {
+			contributions: [{ id: PlaceholderTextContribution.ID, ctor: PlaceholderTextContribution as EditorContributionCtor, instantiation: EditorContributionInstantiation.Eager }], isSimpleWidget: true,
+		}));
+		editor.setModel(store.add(createTextModel('')));
+		const ghostText = observableValue('ghostText', false);
+		const fixture = createDecorations([], undefined, ghostText, 'Chat with Copilot', editor);
+		const shown = () => mainWindow.getComputedStyle(container.querySelector('.editorPlaceholder')!).visibility !== 'hidden';
+		const before = shown();
+		ghostText.set(true, undefined);
+		const unfocused = shown();
+		// A click focuses the editor, which sets its element's classes afresh.
+		editor.focus();
+		const focused = [editor.hasTextFocus(), shown()];
+		ghostText.set(false, undefined);
+		assert.deepStrictEqual({ before, unfocused, focused, after: shown(), decoration: fixture.decorations.get('chat-session-detail') }, { before: true, unfocused: false, focused: [true, false], after: true, decoration: [] });
+	});
+
+	test('observes a pending decoration update only once during rapid input changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const fixture = createDecorations([textPart(1, 'initial draft')]);
+		await fixture.whenUpdated();
+		const trigger = sinon.spy(ThrottledDelayer.prototype, 'trigger');
+		void fixture.setInput([textPart(1, 'draft')]);
+		const pending = trigger.lastCall.returnValue;
+		const subscribe = sinon.spy(pending, 'then');
+		void fixture.setInput([textPart(1, 'updated draft')]);
+		const updated = fixture.setInput([textPart(1, 'final draft')]);
+		assert.strictEqual(trigger.lastCall.returnValue, pending);
+		assert.strictEqual(subscribe.callCount, 0);
+		await updated;
+	}));
 
 	test('offers keyboard skill navigation in the Command Palette only for enabled chat inputs', () => {
 		const configuration = new TestConfigurationService();
@@ -448,6 +525,21 @@ suite('InputEditorDecorations', () => {
 		}));
 	}
 
+	for (const wrapped of [false, true]) {
+		test(`opens a host-readable built-in skill by mouse and keyboard (${wrapped ? 'wrapped' : 'raw'})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const resource = URI.parse('agent-builtin-skill:/troubleshoot/SKILL.md');
+			const uri = wrapped ? toAgentHostUri(resource, 'remote-test') : resource;
+			const fixture = createDecorations([
+				referencePart(1, toAgentHostCompletionVariableEntry(AgentHostCompletionReferenceKind.Skill, '/troubleshoot', uri, undefined)),
+			]);
+			await fixture.whenUpdated();
+			fixture.click(2);
+			fixture.setPosition(2);
+			await fixture.openSkillAtCursor();
+			assert.deepStrictEqual(fixture.openedResources, [uri.toString(), uri.toString()]);
+		}));
+	}
+
 	test('ignores missing resources, commands, and ordinary variables', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const uri = URI.file('/workspace/SKILL.md');
 		const entries: IChatRequestVariableEntry[] = [
@@ -474,10 +566,11 @@ suite('InputEditorDecorations', () => {
 		const skillUri = URI.file('/workspace/review/SKILL.md');
 		const prompt = new ChatRequestSlashPromptPart(new OffsetRange(0, 7), new Range(1, 1, 1, 8), 'review');
 		const fixture = createDecorations([prompt, textPart(8, ' ')], upcastPartial<IResolvedChatPromptSlashCommand>({
-			name: 'review', uri: promptUri, argumentHint: 'Files to review',
+			name: 'review', uri: promptUri, description: 'Review code', argumentHint: 'Files to review',
 		}));
 		await fixture.whenUpdated();
 		const argumentHint = fixture.decorations.get('chat-session-detail')?.[0].renderOptions?.after?.contentText;
+		const hoverMessage = fixture.decorations.get('chat-session-clickable-text')?.[0].hoverMessage;
 		fixture.setPosition(2);
 		await fixture.openSkillAtCursor();
 		fixture.click(2);
@@ -491,12 +584,67 @@ suite('InputEditorDecorations', () => {
 			opens: fixture.openedResources,
 			lookups: fixture.resolvePromptSlashCommand.callCount,
 			argumentHint,
+			hoverMessage,
 		}, {
 			opens: [promptUri.toString(), promptUri.toString(), skillUri.toString()],
 			lookups: 2,
 			argumentHint: 'Files to review',
+			hoverMessage: new MarkdownString().appendText('Review code\nClick to open /workspace/review.prompt.md'),
 		});
 	}));
+
+	for (const scheme of ['agent-builtin', 'agent-discovery', 'claude-internal']) {
+		for (const wrapped of [false, true]) {
+			const hostUri = URI.from({ scheme, path: '/skill/review' });
+			const uri = wrapped ? toAgentHostUri(hostUri, 'remote-test') : hostUri;
+			const label = `${scheme}, ${wrapped ? 'wrapped' : 'raw'}`;
+			const description = 'Review *code*';
+
+			test(`keeps discovery-only slash prompt descriptions without file links (${label})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const range = new Range(1, 1, 1, 8);
+				const prompt = new ChatRequestSlashPromptPart(new OffsetRange(0, 7), range, 'review');
+				const fixture = createDecorations([prompt, textPart(8, ' ')], upcastPartial<IResolvedChatPromptSlashCommand>({
+					name: 'review', uri, description, argumentHint: 'Files to review',
+				}));
+				await fixture.whenUpdated();
+				fixture.click(2);
+				fixture.setPosition(2);
+				await fixture.openSkillAtCursor();
+
+				assert.deepStrictEqual({
+					opens: fixture.openedResources,
+					clickable: fixture.decorations.get('chat-session-clickable-text'),
+					text: fixture.decorations.get('chat-session-text'),
+					argumentHint: fixture.decorations.get('chat-session-detail')?.[0].renderOptions?.after?.contentText,
+				}, {
+					opens: [],
+					clickable: [],
+					text: [{ range, hoverMessage: new MarkdownString().appendText(description) }],
+					argumentHint: 'Files to review',
+				});
+			}));
+
+			test(`does not open discovery-only bound skills by mouse or keyboard (${label})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const entry = toAgentHostCompletionVariableEntry(AgentHostCompletionReferenceKind.Skill, '/review', uri, undefined);
+				const part = referencePart(1, { ...entry, modelDescription: description });
+				const fixture = createDecorations([part, textPart(8, ' ')]);
+				await fixture.whenUpdated();
+				fixture.click(2);
+				fixture.setPosition(2);
+				await fixture.openSkillAtCursor();
+
+				assert.deepStrictEqual({
+					opens: fixture.openedResources,
+					clickable: fixture.decorations.get('chat-session-clickable-text'),
+					text: fixture.decorations.get('chat-session-text'),
+				}, {
+					opens: [],
+					clickable: [],
+					text: [{ range: part.editorRange, hoverMessage: new MarkdownString().appendText(description) }],
+				});
+			}));
+		}
+	}
 
 	test('does not navigate on drags, right clicks, outside clicks, or removed references', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const entry = toAgentHostCompletionVariableEntry(AgentHostCompletionReferenceKind.Skill, '/review', URI.file('/workspace/SKILL.md'), undefined);

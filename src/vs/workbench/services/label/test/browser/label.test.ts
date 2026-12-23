@@ -9,7 +9,7 @@ import { TestEnvironmentService, TestLifecycleService, TestPathService, TestRemo
 import { URI } from '../../../../../base/common/uri.js';
 import { LabelService } from '../../common/labelService.js';
 import { TestContextService, TestStorageService } from '../../../../test/common/workbenchTestServices.js';
-import { WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
+import { WorkbenchMode, Workspace as BaseWorkspace, WorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
 import { TestWorkspace, Workspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -910,6 +910,15 @@ suite('workspace at FSP root', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 });
 
+/**
+ * A context service in Agents mode: the Agents window's, or an editor window's in Agents mode.
+ */
+class AgentsModeContextService extends TestContextService {
+	override getWorkbenchMode(): WorkbenchMode {
+		return WorkbenchMode.Agents;
+	}
+}
+
 suite('workspace label decorator', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
@@ -979,6 +988,79 @@ suite('workspace label decorator', () => {
 		const withDecorator = [render(undefined), render(true)];
 
 		assert.deepStrictEqual(withDecorator, withoutDecorator);
+	});
+
+	test('the Agents window\'s workspace is labeled by its name, or like a folder window with exactly one folder; an editor window in Agents mode is labeled as any window', () => {
+		const workspaceFile = TestEnvironmentService.agentSessionsWorkspace;
+		const named = new BaseWorkspace('id', [], false, workspaceFile, () => false, 'Agents Window');
+		const namedWithFolder = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' })], false, workspaceFile, () => false, 'Agents Window');
+		const namedWithFolders = new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, workspaceFile, () => false, 'Agents Window');
+		const verbosities = [undefined, Verbosity.SHORT, Verbosity.MEDIUM, Verbosity.LONG];
+		const agentsModeLabelService = disposables.add(new LabelService(
+			TestEnvironmentService,
+			new AgentsModeContextService(),
+			new TestPathService(),
+			new TestRemoteAgentService(),
+			disposables.add(new TestStorageService()),
+			disposables.add(new TestLifecycleService()),
+			uriIdentityService
+		));
+
+		assert.deepStrictEqual({
+			named: verbosities.map(verbose => agentsModeLabelService.getWorkspaceLabel(named, { verbose })),
+			namedWithFolder: agentsModeLabelService.getWorkspaceLabel(namedWithFolder),
+			namedWithFolders: agentsModeLabelService.getWorkspaceLabel(namedWithFolders),
+			unnamed: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [], false, workspaceFile, () => false)),
+			editorModeWithFolder: labelService.getWorkspaceLabel(namedWithFolder),
+			agentsModeFolderAtWorktree: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [new WorkspaceFolder({ uri: alternate, index: 0, name: 'repo' })], false, null, () => false, undefined, folder)),
+			agentsModeWorkspaceFile: agentsModeLabelService.getWorkspaceLabel(new BaseWorkspace('id', [new WorkspaceFolder({ uri: folder, index: 0, name: 'repo' }), new WorkspaceFolder({ uri: alternate, index: 1, name: 'alt' })], false, URI.file('/work/my.code-workspace'), () => false)),
+		}, {
+			named: ['Agents Window', 'Agents Window', 'Agents Window', 'Agents Window'],
+			namedWithFolder: 'repo',
+			namedWithFolders: 'Agents Window',
+			unnamed: '',
+			editorModeWithFolder: 'agent-sessions (Workspace)',
+			// An editor window in Agents mode shows a real workspace: a folder at a worktree is labeled by its own folder
+			agentsModeFolderAtWorktree: 'repo',
+			agentsModeWorkspaceFile: 'my (Workspace)',
+		});
+	});
+
+	test('the Agents workspace labels its single folder by the folder\'s mounted name, keeping the suffix, verbosity and location', () => {
+		const workspaceFile = TestEnvironmentService.agentSessionsWorkspace;
+		const agentsModeLabelService = disposables.add(new LabelService(
+			TestEnvironmentService,
+			new AgentsModeContextService(),
+			new TestPathService(),
+			new TestRemoteAgentService(),
+			disposables.add(new TestStorageService()),
+			disposables.add(new TestLifecycleService()),
+			uriIdentityService
+		));
+		agentsModeLabelService.registerFormatter({ scheme: 'vscode-remote', formatting: { label: '${path}', separator: '/', workspaceSuffix: 'SSH: host' } });
+		const worktree = URI.file('/work/isolate-the-workspace');
+		disposables.add(agentsModeLabelService.registerWorkspaceLabelDecorator({ onDidChange: Event.None, getFolderLocationLabel: uri => uri.toString() === worktree.toString() ? 'wt' : undefined }));
+		const labels = (uri: URI, name: string) => {
+			const workspace = new BaseWorkspace('id', [new WorkspaceFolder({ uri, index: 0, name })], false, workspaceFile, () => false, 'Agents Window');
+			return {
+				rootName: agentsModeLabelService.getWorkspaceLabel(workspace),
+				rootNameShort: agentsModeLabelService.getWorkspaceLabel(workspace, { verbose: Verbosity.SHORT }),
+				long: agentsModeLabelService.getWorkspaceLabel(workspace, { verbose: Verbosity.LONG }),
+				withLocation: agentsModeLabelService.getWorkspaceLabel(workspace, { withLocation: true }),
+			};
+		};
+
+		assert.deepStrictEqual({
+			// A worktree is mounted with its repository's name
+			worktree: labels(worktree, 'agent-host-protocol'),
+			// A plain folder is mounted with its directory's name, even when its project is called otherwise
+			plainFolder: labels(URI.file('/work/vscode2'), 'vscode2'),
+			remoteFolder: labels(URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/repo' }), 'repo'),
+		}, {
+			worktree: { rootName: 'agent-host-protocol', rootNameShort: 'agent-host-protocol', long: agentsModeLabelService.getUriLabel(worktree), withLocation: 'agent-host-protocol (wt)' },
+			plainFolder: { rootName: 'vscode2', rootNameShort: 'vscode2', long: agentsModeLabelService.getUriLabel(URI.file('/work/vscode2')), withLocation: 'vscode2' },
+			remoteFolder: { rootName: 'repo [SSH: host]', rootNameShort: 'repo', long: '/work/repo [SSH: host]', withLocation: 'repo [SSH: host]' },
+		});
 	});
 
 	test('a decorator change fires the formatters change event', () => {

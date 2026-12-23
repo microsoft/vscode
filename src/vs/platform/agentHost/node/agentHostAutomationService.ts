@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
-import { disposableTimeout } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
+import { disposableTimeout, SequencerByKey } from '../../../base/common/async.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../base/common/objects.js';
 import { Iterable } from '../../../base/common/iterator.js';
-import { autorun, type IReader } from '../../../base/common/observable.js';
+import { autorun, derived, observableFromEvent, observableValue, type IObservable, type IReader } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
@@ -18,24 +19,25 @@ import { IFileService } from '../../files/common/files.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { IAgentPluginManager } from '../common/agentPluginManager.js';
 import { AgentHostAutomationCustomizations } from './agentHostAutomationCustomizations.js';
-import { getAutomationTelemetryIsolation, getAutomationTelemetryMode, getAutomationTelemetryPermissionLevel, getAutomationTelemetryProvider, logAutomationCreated, logAutomationUpdated, logAutomationDeleted, logAutomationRunCreated, logAutomationRunCompleted, logAutomationRunStarted, type AutomationRunOutcome, type IAutomationConfigurationTelemetry, type IAutomationDefinitionTelemetry, type IAutomationRunTelemetry } from './agentHostAutomationTelemetry.js';
+import { getAutomationTelemetryIsolation, getAutomationTelemetryMode, getAutomationTelemetryPermissionLevel, getAutomationTelemetryProvider, getScheduleKind, logAutomationCreated, logAutomationUpdated, logAutomationDeleted, logAutomationRunCreated, logAutomationRunCompleted, logAutomationRunStarted, type AutomationRunOutcome, type IAutomationConfigurationTelemetry, type IAutomationDefinitionTelemetry, type IAutomationRunTelemetry } from './agentHostAutomationTelemetry.js';
 import { toTelemetryModel } from './agentHostTelemetryReporter.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentSession } from '../common/agent.js';
-import { SessionConfigKey } from '../common/sessionConfigKeys.js';
+import { omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { ActionType, type ActionEnvelope, type AutomationCreateRequestedAction, type AutomationRemovedAction, type AutomationRunCancelRequestedAction, type AutomationRunLifecycleChangedAction, type AutomationRunPrimarySessionChangedAction, type AutomationRunSessionSetAction, type AutomationUpdateRequestedAction } from '../common/state/sessionActions.js';
 import { AUTOMATION_CATALOG_URI, type AutomationState, type ErrorInfo, type Message, type SessionActiveClient } from '../common/state/sessionState.js';
 import { automationReducer } from '../common/state/sessionReducers.js';
 import type { AutomationCapabilities } from '../common/state/protocol/common/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
-import { AutomationMisfirePolicy, AutomationOperation, AutomationTriggerKind, type AutomationDefinition, type AutomationEntry, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
+import type { AutomationOperationPrecondition } from '../common/agentService.js';
+import { AutomationMisfirePolicy, AutomationOperation, AutomationTargetKind, AutomationTriggerKind, type AutomationDefinition, type AutomationEntry, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { AutomationRunOriginKind, AutomationRunStatus, type AutomationRunLifecycle, type AutomationRunOrigin, type AutomationRunState, type AutomationRunSummary } from '../common/state/protocol/channels-automation-run/state.js';
 import { MessageKind, PendingMessageKind } from '../common/state/protocol/channels-chat/state.js';
 import { IAgentHostStateManager, type AgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
 import { nextAutomationCronOccurrence, validateAutomationCron } from '../common/automationCron.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../common/automationRequest.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
@@ -46,7 +48,7 @@ import { AuthenticateTargetKind } from '../common/state/sessionProtocol.js';
 import { getMcpServerCustomizations } from './shared/mcpCustomizationController.js';
 import { McpServerStatus, type AutomationSessionOrigin, type McpAuthRequirement } from '../common/state/protocol/channels-session/state.js';
 import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExtensionProtocol.js';
-import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
+import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, usesAgentHostRelayWorkspaceGrants, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostRelayWorkspaceGrants, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
 import { readMcpServerConnectorName } from '../common/meta/mcpCustomizationMeta.js';
 
 const STORAGE_KEY = 'automations';
@@ -97,6 +99,8 @@ interface IStoredAutomations {
 	readonly historyDeletions?: readonly IStoredHistoryDeletion[];
 	readonly historyDeletionReceipts?: readonly IStoredHistoryDeletionReceipt[];
 	readonly oneTimeCreationResources?: readonly string[];
+	/** The {@link toSessionShape} of the template each session that a run created was created from, by session. */
+	readonly sessionShapes?: Readonly<Record<string, string>>;
 }
 
 /** Host-side session operations for executing an Automation's saved template. */
@@ -112,7 +116,15 @@ export interface IAgentHostAutomationExecution {
 	getRecoverableSessionProvider(session: URI, expectedProvider?: string): Promise<string | undefined>;
 	deleteSession(session: URI, provider: string): Promise<void>;
 	startSession(session: URI, message: Message): Promise<void>;
-	cancelSession(session: URI): Promise<boolean>;
+	/**
+	 * Restores an existing session for a run's queued message. `undefined` when the session can't continue `template`: its
+	 * provider is no longer `provider` or the template's, it was archived or has no default chat, or the automation may not
+	 * drive it. Throws when the session couldn't be checked, such as when restoring it failed.
+	 * The returned callback gives the session `activeClient`, the run's customizations, and queues `message` in its default chat.
+	 */
+	prepareSessionMessage?(session: URI, provider: string, template: AutomationSessionTemplate, message: Message, messageId: string, activeClient: SessionActiveClient | undefined): Promise<(() => void) | undefined>;
+	/** Cancels the session's running turn, only when it is `turnId` if given. */
+	cancelSession(session: URI, turnId?: string): Promise<boolean>;
 	/** Resumes a session's latest turn if it failed with a resumable error; returns whether it resumed. */
 	resumeTurn(session: URI, turnId: string): Promise<boolean>;
 }
@@ -125,13 +137,13 @@ export interface IAgentHostAutomationService {
 	readonly capabilities: AutomationCapabilities | undefined;
 	readonly isAvailable: boolean;
 	handleCreate(action: AutomationCreateRequestedAction, clientId?: string): Promise<void>;
-	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void>;
-	handleRemove(action: AutomationRemovedAction): Promise<void>;
-	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]>;
+	handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void>;
+	handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void>;
+	deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]>;
 	acknowledgeAutomationDeletion(requestId: string): Promise<void>;
 	handleCancel(resource: string, action: AutomationRunCancelRequestedAction): Promise<void>;
 	listTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
-	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
+	runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 	handleConfigurationChanged(): Promise<void>;
 	handleAgentsChanged(): void;
@@ -169,9 +181,19 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private readonly _resumedAfterWake = new Set<string>();
 	/** Pending runs that a Run Now request reused; like manual runs, they start without waiting for scheduled work to be ready. */
 	private readonly _manuallyRequestedRuns = new Set<string>();
+	/** The {@link toSessionShape} of the template each session that a run created was created from, by session. */
+	private _sessionShapes = new Map<string, string>();
+	/** Runs whose message was queued in an existing session, with the turn that started from it once one did. */
+	private readonly _queuedRuns = new Map<string, string | undefined>();
+	/** Starts previous-session runs one at a time per Automation, so overlapping runs share one session. */
+	private readonly _previousSessionStarts = new SequencerByKey<string>();
 	private readonly _customizations: AgentHostAutomationCustomizations;
 	private readonly _startup: Promise<void>;
 	private readonly _mcpAuthenticationChallenges = new Map<string, Map<string, Set<string>>>();
+	private readonly _hasScheduledWork = observableValue<boolean>(this, false);
+
+	/** Whether persisted scheduled work should keep the host alive under the background opt-in, independently of execution readiness. */
+	readonly hasScheduledWork: IObservable<boolean>;
 
 	constructor(
 		private readonly _execution: IAgentHostAutomationExecution,
@@ -188,6 +210,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		@IAgentHostSystemWakeService private readonly _systemWake: IAgentHostSystemWakeService,
 	) {
 		super();
+		const canHoldScheduledWork = observableFromEvent(this,
+			Event.filter(this._stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.RootConfigChanged && !envelope.rejectionReason),
+			() => this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true);
+		this.hasScheduledWork = derived(reader => this._hasScheduledWork.read(reader) && canHoldScheduledWork.read(reader));
 		this._customizations = new AgentHostAutomationCustomizations(pluginManager.hostPluginsPath, fileService, this._logService, environmentService.userHome);
 		this._register(toDisposable(() => this._mcpAuthenticationChallenges.clear()));
 		const stored = this._load();
@@ -200,6 +226,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		this._sessionCreations = new Map(stored?.sessionCreations?.map(creation => [creation.run, creation]));
 		this._historyDeletions = new Map(stored?.historyDeletions?.map(deletion => [deletion.automation, deletion]));
 		this._historyDeletionReceipts = new Map(stored?.historyDeletionReceipts?.map(receipt => [receipt.requestId, receipt]));
+		this._sessionShapes = new Map(Object.entries(stored?.sessionShapes ?? {}).filter(([, shape]) => typeof shape === 'string'));
 		for (const run of this._runs.values()) {
 			if (run.lifecycle.status === AutomationRunStatus.Running || this._sessionCreations.has(run.resource)) {
 				this._runsToRecover.add(run.resource);
@@ -213,6 +240,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(stored.catalog._meta ? { _meta: stored.catalog._meta } : {}),
 		} : undefined;
 		this._manualRunRequests = new Map(stored?.manualRunRequests?.map(request => [request.requestId, request]));
+		this._hasScheduledWork.set(hasScheduledWork(this._catalog, this._runs), undefined);
 		if (this._catalog) {
 			this._stateManager.setAutomationCatalogState(this._catalog);
 		}
@@ -220,7 +248,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			this._stateManager.setAutomationRunState(run);
 		}
 		this._register(this._stateManager.onDidEmitEnvelope(envelope => this._handleEnvelope(envelope)));
-		this._register(this._stateManager.onDidDeleteSession(session => this._cancelRunsForDeletedSession(session)));
+		this._register(this._stateManager.onDidDeleteSession(session => this._endRunsOfUnusableSession(session, true)));
 		this._register(autorun(reader => {
 			if (!this._systemWake.isFullyAwake.read(reader)) {
 				this._resumeAfterWakeTimer.clear();
@@ -273,6 +301,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			customizations: {},
 			runCancellation: {},
 			runHistoryLimit: RUN_HISTORY_PAGE_SIZE,
+			...(this._execution.prepareSessionMessage ? { targets: { previousSession: {} } } : {}),
 		} : undefined;
 	}
 
@@ -371,6 +400,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			],
 			createdAt: timestamp,
 			modifiedAt: timestamp,
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(undefined) } : {}),
 		}, new Date(timestamp)));
 		const next = automationReducer(catalog, { type: ActionType.AutomationSet, automation }, this._log);
 		await this._persist(next, this._runs, this._manualRunRequests);
@@ -380,16 +410,17 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		this._scheduleNext();
 	}
 
-	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
-		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId)));
+	async handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string, precondition?: AutomationOperationPrecondition): Promise<void> {
+		return this._enqueueMutation(() => this._collectingCustomizations(() => this._handleUpdate(action, clientId, precondition)));
 	}
 
-	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId?: string): Promise<void> {
+	private async _handleUpdate(action: AutomationUpdateRequestedAction, clientId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<void> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === action.resource);
 		if (!existing) {
 			throw new Error(`Automation not found: ${action.resource}`);
 		}
+		await precondition?.(existing, []);
 		this._requireOperation(existing, AutomationOperation.Update);
 		const oneTimeRun = getAgentHostOneTimeRun(existing);
 		if (oneTimeRun) {
@@ -404,6 +435,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...existing,
 			definition,
 			modifiedAt: new Date(Math.max(Date.now(), Date.parse(existing.modifiedAt) + 1)).toISOString(),
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(existing._meta) } : {}),
 		};
 		if (!equals(getAgentHostScheduledChat(existing.definition), getAgentHostScheduledChat(automation.definition))) {
 			throw new Error('An automation cannot change its scheduled-chat purpose or existing conversation target.');
@@ -452,12 +484,12 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	async handleRemove(action: AutomationRemovedAction): Promise<void> {
-		await this.deleteAutomation(action.resource, true);
+	async handleRemove(action: AutomationRemovedAction, precondition?: AutomationOperationPrecondition): Promise<void> {
+		await this.deleteAutomation(action.resource, true, [], undefined, precondition);
 	}
 
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string): Promise<readonly string[]> {
-		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId));
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions: readonly URI[] = [], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		const prepared = await this._enqueueMutation(() => this._prepareAutomationDeletion(resource, deleteHistory, legacySessions, requestId, precondition));
 		await this._enqueueMutation(() => this._customizations.collectGarbage(this._requireCatalog().entries));
 		return prepared ?? this._runHistoryDeletion(resource);
 	}
@@ -473,7 +505,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		});
 	}
 
-	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined): Promise<readonly string[] | undefined> {
+	private async _prepareAutomationDeletion(resource: string, deleteHistory: boolean, legacySessions: readonly URI[], requestId: string | undefined, precondition: AutomationOperationPrecondition | undefined): Promise<readonly string[] | undefined> {
 		const catalog = this._requireCatalog();
 		const existing = catalog.entries.find(automation => automation.resource === resource);
 		if (!existing) {
@@ -499,6 +531,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			if (requestId) {
 				requestIds.add(requestId);
 			}
+			await precondition?.(existing, [...sessions.keys()]);
 			if (sessions.size !== current.sessions.length || requestIds.size !== this._historyDeletionRequestIds(current).length) {
 				const deletions = new Map(this._historyDeletions);
 				const { requestId: _legacyRequestId, ...stored } = current;
@@ -514,8 +547,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 		const automation = this._historyOwner(existing, deleteHistory ? 'deleting' : 'retained');
 		const deletions = new Map(this._historyDeletions);
+		const sessions = new Map<string, { session: string; provider?: string }>();
 		if (deleteHistory) {
-			const sessions = new Map<string, { session: string; provider?: string }>();
 			for (const run of getAgentHostScheduledChat(existing.definition)?.conversation ? [] : runs) {
 				for (const session of new Set([...run.sessions, ...(run.primarySession ? [run.primarySession] : [])])) {
 					sessions.set(session, { session, provider: this._runProviders.get(run.resource) });
@@ -526,6 +559,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 					sessions.set(session.toString(), { session: session.toString() });
 				}
 			}
+		}
+		await precondition?.(existing, [...sessions.keys()]);
+		if (deleteHistory) {
 			deletions.set(resource, {
 				automation: resource,
 				...(requestId ? { requestIds: [requestId] } : {}),
@@ -746,8 +782,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return { items: [] };
 	}
 
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
-		const created = await this._enqueueMutation(() => this._createManualRun(params));
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		const created = await this._enqueueMutation(() => this._createManualRun(params, precondition));
 		if (created.definition) {
 			void this._startRun(created.run, created.definition);
 		}
@@ -784,7 +820,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		if (sessions.length === 0) {
 			return;
 		}
-		const results = await Promise.allSettled(sessions.map(session => this._execution.cancelSession(URI.parse(session))));
+		const results = await Promise.allSettled(sessions.map(session => this._execution.cancelSession(URI.parse(session), this._queuedRuns.get(resource))));
 		let accepted = false;
 		for (const result of results) {
 			if (result.status === 'rejected') {
@@ -836,6 +872,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		historyDeletionReceipts: ReadonlyMap<string, IStoredHistoryDeletionReceipt> = this._historyDeletionReceipts,
 	): Promise<void> {
 		const nextRunProviders = new Map([...runProviders].filter(([resource]) => runs.has(resource)));
+		const runSessions = new Set([...runs.values()].flatMap(run => run.sessions));
+		const sessionShapes = new Map([...this._sessionShapes].filter(([session]) => runSessions.has(session)));
 		const oneTimeCreationResources = new Set([
 			...this._oneTimeCreationResources,
 			...catalog.entries.filter(entry => entry.definition.triggers.some(trigger => trigger.kind === AutomationTriggerKind.OneTime)).map(entry => entry.resource),
@@ -853,8 +891,11 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...(sessionCreations.size > 0 ? { sessionCreations: [...sessionCreations.values()] } : {}),
 			...(historyDeletions.size > 0 ? { historyDeletions: [...historyDeletions.values()] } : {}),
 			...(historyDeletionReceipts.size > 0 ? { historyDeletionReceipts: [...historyDeletionReceipts.values()] } : {}),
+			...(sessionShapes.size > 0 ? { sessionShapes: Object.fromEntries(sessionShapes) } : {}),
 		});
+		this._hasScheduledWork.set(hasScheduledWork(catalog, runs), undefined);
 		this._runProviders = nextRunProviders;
+		this._sessionShapes = sessionShapes;
 		this._sessionCreations = new Map(sessionCreations);
 		this._historyDeletions = new Map(historyDeletions);
 		this._historyDeletionReceipts = new Map(historyDeletionReceipts);
@@ -978,7 +1019,9 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			}
 			const cursors = { ...readScheduleCursors(current._meta) };
 			let automation = current;
-			let claimedForAutomation = false;
+			// A previous-session run still waiting for its turn covers this occurrence; another would only repeat its message after it.
+			let claimedForAutomation = current.definition.target?.kind === AutomationTargetKind.PreviousSession
+				&& Iterable.some(this._runs.values(), run => run.automation === current.resource && run.lifecycle.status === AutomationRunStatus.Pending);
 			for (const trigger of current.definition.triggers) {
 				if (trigger.kind === AutomationTriggerKind.OneTime) {
 					const runAt = Date.parse(trigger.runAt);
@@ -1114,7 +1157,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	private async _createManualRun(params: RunAutomationParams): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
+	private async _createManualRun(params: RunAutomationParams, precondition: AutomationOperationPrecondition | undefined): Promise<{ readonly run: AutomationRunState; readonly definition?: AutomationDefinition }> {
 		const catalog = this._requireAvailableCatalog();
 		if (params.requestId.trim().length === 0) {
 			throw new Error('Automation run requestId must not be empty.');
@@ -1135,6 +1178,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		if (!automation) {
 			throw new Error(`Automation not found: ${params.automation}`);
 		}
+		await precondition?.(automation, []);
 		this._requireOperation(automation, AutomationOperation.Run);
 		const oneTimeRun = getAgentHostOneTimeRun(automation);
 		if (oneTimeRun) {
@@ -1190,7 +1234,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	}
 
 	private async _startRun(initialRun: AutomationRunState, definition: AutomationDefinition): Promise<void> {
-		if (this._startingRuns.has(initialRun.resource)) {
+		// A run whose message is queued in its session starts once that chat consumes the message.
+		if (this._startingRuns.has(initialRun.resource) || this._queuedRuns.has(initialRun.resource)) {
 			return;
 		}
 		this._startingRuns.add(initialRun.resource);
@@ -1201,6 +1246,13 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				throw new Error(`Automation not found: ${initialRun.automation}`);
 			}
 			definition = entry.definition;
+			// A relay client's grants still bound its schedules; manual runs were checked when requested.
+			if (initialRun.origin.kind !== AutomationRunOriginKind.Manual && usesAgentHostRelayWorkspaceGrants(entry)) {
+				const rejection = await this._clientConnections.getRelayAutomationRejection(definition);
+				if (rejection) {
+					throw new Error(`Scheduled run was not started: ${rejection}`);
+				}
+			}
 			const conversation = getAgentHostScheduledChat(definition)?.conversation;
 			if (conversation) {
 				if (!this._execution.supportsExistingConversation || !this._execution.prepareConversation) {
@@ -1240,25 +1292,36 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				this._logService.info(`[AgentHostAutomationService] Deferring Automation run until its provider is available: run=${initialRun.resource}.`);
 				return;
 			}
-			const allocation = await this._execution.allocateSession(template);
-			const running = await this._enqueueMutation(() => this._markRunRunning(initialRun.resource, allocation));
-			if (!running) {
-				return;
-			}
 			const configuration = this._configurationTelemetry(definition.session);
-			const session = await this._execution.createSession({ ...template, provider: allocation.provider }, running, allocation.session, activeClient);
-			const shouldStart = await this._enqueueMutation(() => this._linkRunSession(running.resource, session.toString(), configuration, allocation.provider));
-			if (!shouldStart) {
-				await this._execution.cancelSession(session);
-				return;
-			}
 			// Each turn applies its own model and agent, independently of the session's creation defaults.
 			const message: Message = {
 				...definition.message,
 				...(definition.message.model === undefined && template.model !== undefined ? { model: template.model } : {}),
 				...(template.agent !== undefined ? { agent: template.agent } : {}),
 			};
-			await this._execution.startSession(session, message);
+			const startInNewSession = async () => {
+				const allocation = await this._execution.allocateSession(template);
+				const running = await this._enqueueMutation(() => this._markRunRunning(initialRun.resource, allocation));
+				if (!running) {
+					return;
+				}
+				const session = await this._execution.createSession({ ...template, provider: allocation.provider }, running, allocation.session, activeClient);
+				const shouldStart = await this._enqueueMutation(() => this._linkRunSession(running.resource, session.toString(), configuration, allocation.provider, toSessionShape(template)));
+				if (!shouldStart) {
+					await this._execution.cancelSession(session);
+					return;
+				}
+				await this._execution.startSession(session, message);
+			};
+			if (definition.target?.kind === AutomationTargetKind.PreviousSession) {
+				await this._previousSessionStarts.queue(entry.resource, async () => {
+					if (!await this._queueInPreviousSession(initialRun.resource, template, message, activeClient, configuration)) {
+						await startInNewSession();
+					}
+				});
+			} else {
+				await startInNewSession();
+			}
 		} catch (error) {
 			try {
 				await this._enqueueMutation(async () => {
@@ -1275,6 +1338,58 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		} finally {
 			this._startingRuns.delete(initialRun.resource);
 		}
+	}
+
+	/**
+	 * Queues the run's message in the session of the Automation's latest run that has one, after linking that session to the
+	 * run. `false` when that session can't continue the template, so the run creates a session that later runs continue.
+	 * Throws when the session couldn't be checked, so the run fails instead of starting over in a new session.
+	 * A run already linked to its session, such as before a restart, queues its message there again, or fails.
+	 */
+	private async _queueInPreviousSession(resource: string, template: AutomationSessionTemplate, message: Message, activeClient: SessionActiveClient | undefined, configuration: IAutomationConfigurationTelemetry): Promise<boolean> {
+		const run = this._runs.get(resource);
+		if (!run || run.lifecycle.status !== AutomationRunStatus.Pending) {
+			return true;
+		}
+		const linked = run.primarySession !== undefined;
+		let previous: AutomationRunState | undefined = linked ? run : undefined;
+		for (const candidate of linked ? [] : this._runs.values()) {
+			if (candidate.automation === run.automation && candidate.primarySession !== undefined
+				&& (!previous || Date.parse(candidate.lifecycle.createdAt) >= Date.parse(previous.lifecycle.createdAt))) {
+				previous = candidate;
+			}
+		}
+		const session = previous?.primarySession;
+		const provider = previous && this._runProviders.get(previous.resource);
+		// A session keeps the folders and configuration it was created with, so a run never continues one created otherwise.
+		const submit = session && provider && (linked || this._sessionShapes.get(session) === toSessionShape(template))
+			? await this._execution.prepareSessionMessage?.(URI.parse(session), provider, template, message, resource, activeClient)
+			: undefined;
+		if (!session || !provider || !submit) {
+			if (linked) {
+				throw new Error('The Automation\'s session can no longer be continued.');
+			}
+			if (session) {
+				this._logService.info(`[AgentHostAutomationService] The previous Automation session can't be continued; creating a new one: run=${resource}, session=${session}.`);
+			}
+			return false;
+		}
+		await this._enqueueMutation(async () => {
+			if (!linked && !await this._linkRunSession(resource, session, configuration, provider)) {
+				return;
+			}
+			if (this._runs.get(resource)?.lifecycle.status === AutomationRunStatus.Pending) {
+				// Registered first, as the chat may start a turn from the message at once.
+				this._queuedRuns.set(resource, undefined);
+				try {
+					submit();
+				} catch (error) {
+					this._queuedRuns.delete(resource);
+					throw error;
+				}
+			}
+		});
+		return true;
 	}
 
 	private async _markRunRunning(resource: string, allocation?: { readonly session: URI; readonly provider: string }): Promise<AutomationRunState | undefined> {
@@ -1296,10 +1411,14 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		return next;
 	}
 
-	private async _linkRunSession(resource: string, session: string, configuration: IAutomationConfigurationTelemetry | undefined, provider: string): Promise<boolean> {
+	/** `shape` is the {@link toSessionShape} of the template that a session the run created was created from. */
+	private async _linkRunSession(resource: string, session: string, configuration: IAutomationConfigurationTelemetry | undefined, provider: string, shape?: string): Promise<boolean> {
 		const run = this._runs.get(resource);
 		if (!run) {
 			throw new Error(`Automation run not found while linking session: ${resource}`);
+		}
+		if (shape !== undefined) {
+			this._sessionShapes.set(session, shape);
 		}
 		const sessions = run.sessions.includes(session) ? run.sessions : [...run.sessions, session];
 		const next = { ...run, sessions, primarySession: session };
@@ -1332,13 +1451,30 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		if (isTerminalLifecycle(run.lifecycle)) {
 			throw new Error(`Automation run is already terminal: ${resource}`);
 		}
-		// A run waiting to resume after a wake has no active turn to cancel.
-		if (run.sessions.length > 0 && !this._resumesAfterWake.has(resource)) {
+		// A run waiting to resume after a wake has no active turn to cancel, nor has one whose queued message no turn started from.
+		const waitsForTurn = run.lifecycle.status === AutomationRunStatus.Pending && this._queuedRuns.get(resource) === undefined;
+		if (run.sessions.length > 0 && !this._resumesAfterWake.has(resource) && !waitsForTurn) {
 			return run.sessions;
 		}
-		const lifecycle = toCancelledLifecycle(run.lifecycle, new Date().toISOString());
-		await this._commitRun({ ...run, lifecycle }, [{ type: ActionType.AutomationRunLifecycleChanged, lifecycle }]);
+		this._withdrawQueuedMessage(run);
+		await this._cancelRun(resource);
 		return [];
+	}
+
+	/** Removes the run's queued message from its session's default chat, so no turn starts from it. */
+	private _withdrawQueuedMessage(run: AutomationRunState): void {
+		const chat = run.primarySession !== undefined ? this._chatOwnership.getDefaultChat(run.primarySession) : undefined;
+		if (chat !== undefined && this._stateManager.getChatState(chat)?.queuedMessages?.some(message => message.id === run.resource)) {
+			this._stateManager.dispatchServerAction(chat, { type: ActionType.ChatPendingMessageRemoved, kind: PendingMessageKind.Queued, id: run.resource });
+		}
+	}
+
+	private async _cancelRun(resource: string): Promise<void> {
+		const run = this._runs.get(resource);
+		if (run && !isTerminalLifecycle(run.lifecycle)) {
+			const lifecycle = toCancelledLifecycle(run.lifecycle, new Date().toISOString());
+			await this._commitRun({ ...run, lifecycle }, [{ type: ActionType.AutomationRunLifecycleChanged, lifecycle }]);
+		}
 	}
 
 	private async _failRun(resource: string, error: unknown, outcome: AutomationRunOutcome = 'error'): Promise<void> {
@@ -1374,11 +1510,25 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				break;
 		}
 		const action = envelope.action;
+		if (action.type === ActionType.ChatTurnStarted && action.queuedMessageId !== undefined && this._queuedRuns.has(action.queuedMessageId)) {
+			const resource = action.queuedMessageId;
+			this._queuedRuns.set(resource, action.turnId);
+			void this._enqueueMutation(() => this._markRunRunning(resource)).catch(error => this._logService.error(`[AgentHostAutomationService] Failed to persist running automation lifecycle: run=${resource}, error=${toErrorMessage(error)}`));
+		}
+		if (action.type === ActionType.ChatPendingMessageRemoved && this._queuedRuns.has(action.id) && this._queuedRuns.get(action.id) === undefined) {
+			// The run's message was withdrawn before a turn started from it.
+			void this._enqueueMutation(() => this._cancelRun(action.id)).catch(error => this._logService.error(`[AgentHostAutomationService] Failed to cancel automation run after its message was withdrawn: run=${action.id}, error=${toErrorMessage(error)}`));
+			return;
+		}
+		if (action.type === ActionType.SessionIsArchivedChanged && action.isArchived) {
+			this._endRunsOfUnusableSession(envelope.channel, false);
+			return;
+		}
 		if (action.type === ActionType.ChatTurnStarted || action.type === ActionType.ChatTurnResume) {
 			// The chat is running again, whether this service or a user restarted it.
 			// This service stops the run waiting before it resumes, so a run still waiting here was restarted by a user and has used its one retry.
 			if (this._resumesAfterWake.size > 0) {
-				const restarted = this._activeRunForChat(envelope.channel);
+				const restarted = this._activeRunForChat(envelope.channel, action.turnId);
 				if (restarted && this._resumesAfterWake.delete(restarted.resource)) {
 					this._resumedAfterWake.add(restarted.resource);
 				}
@@ -1390,7 +1540,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			&& action.type !== ActionType.ChatError) {
 			return;
 		}
-		const run = this._activeRunForChat(envelope.channel);
+		const run = this._activeRunForChat(envelope.channel, action.turnId);
 		if (!run) {
 			return;
 		}
@@ -1431,10 +1581,15 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}).catch(error => this._logService.error(`[AgentHostAutomationService] Failed to persist terminal automation lifecycle: run=${run.resource}, error=${toErrorMessage(error)}`));
 	}
 
-	/** Matches the run's recorded sessions to their default chats, so a run still completes after its session left the registry. */
-	private _activeRunForChat(chat: string): AutomationRunState | undefined {
-		return [...this._runs.values()].find(candidate => !isTerminalLifecycle(candidate.lifecycle)
+	/**
+	 * Matches the run's recorded sessions to their default chats, so a run still completes after its session left the registry.
+	 * A run whose message was queued in its session matches only the turn that started from it; other turns there are not its.
+	 */
+	private _activeRunForChat(chat: string, turnId: string): AutomationRunState | undefined {
+		const active = [...this._runs.values()].filter(candidate => !isTerminalLifecycle(candidate.lifecycle)
 			&& candidate.sessions.some(session => this._chatOwnership.getDefaultChat(session) === chat));
+		return active.find(candidate => this._queuedRuns.get(candidate.resource) === turnId)
+			?? active.find(candidate => candidate.lifecycle.status === AutomationRunStatus.Running && !this._queuedRuns.has(candidate.resource));
 	}
 
 	private _scheduleResumesAfterWake(): void {
@@ -1478,20 +1633,24 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 	}
 
-	/** A deleted session can no longer report a terminal turn, so its run would otherwise remain active forever. */
-	private _cancelRunsForDeletedSession(session: string): void {
+	/**
+	 * A run whose message waits in a deleted or archived session fails, as no turn will start from it. A deleted session can
+	 * no longer report a terminal turn either, so its other runs are cancelled rather than remain active forever.
+	 */
+	private _endRunsOfUnusableSession(session: string, deleted: boolean): void {
 		for (const run of this._runs.values()) {
-			if (isTerminalLifecycle(run.lifecycle) || !run.sessions.includes(session)) {
+			if (isTerminalLifecycle(run.lifecycle) || !run.sessions.includes(session) || (!deleted && run.lifecycle.status !== AutomationRunStatus.Pending)) {
 				continue;
 			}
 			void this._enqueueMutation(async () => {
 				const current = this._runs.get(run.resource);
-				if (!current || isTerminalLifecycle(current.lifecycle)) {
-					return;
+				if (current?.lifecycle.status === AutomationRunStatus.Pending && this._queuedRuns.get(run.resource) === undefined) {
+					this._withdrawQueuedMessage(current);
+					await this._failRun(run.resource, new Error(`The Automation's session was ${deleted ? 'deleted' : 'archived'} before its message started a turn.`));
+				} else if (deleted) {
+					await this._cancelRun(run.resource);
 				}
-				const lifecycle = toCancelledLifecycle(current.lifecycle, new Date().toISOString());
-				await this._commitRun({ ...current, lifecycle }, [{ type: ActionType.AutomationRunLifecycleChanged, lifecycle }]);
-			}).catch(error => this._logService.error(`[AgentHostAutomationService] Failed to cancel automation run after its session was deleted: run=${run.resource}, error=${toErrorMessage(error)}`));
+			}).catch(error => this._logService.error(`[AgentHostAutomationService] Failed to end automation run after its session became unusable: run=${run.resource}, error=${toErrorMessage(error)}`));
 		}
 	}
 
@@ -1583,6 +1742,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				});
 			}
 			this._sleptRuns.delete(run.resource);
+			this._queuedRuns.delete(run.resource);
 			this._resumesAfterWake.delete(run.resource);
 			this._resumedAfterWake.delete(run.resource);
 			this._manuallyRequestedRuns.delete(run.resource);
@@ -1632,17 +1792,19 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...this._configurationTelemetry(automation.definition.session),
 			automationId: automation.resource,
 			enabled: automation.definition.enabled,
-			scheduleKind: automation.definition.triggers.length === 0 ? 'manual' : 'scheduled',
+			scheduleKind: getScheduleKind(automation.definition),
 		};
 	}
 
 	private _runTelemetry(run: AutomationRunState): IAutomationRunTelemetry {
 		const session = run.primarySession;
 		const snapshotProvider = this._runProviders.get(run.resource);
+		const automation = this._catalog?.entries.find(candidate => candidate.resource === run.automation);
 		return {
 			automationId: run.automation,
 			runId: AgentSession.id(run.resource),
 			trigger: run.origin.kind === AutomationRunOriginKind.Manual ? 'manual' : run.origin.catchUp ? 'catch_up' : run.origin.scheduledFor ? 'schedule' : 'event',
+			scheduleKind: automation ? getScheduleKind(automation.definition) : undefined,
 			runCreatedAt: run.lifecycle.createdAt,
 			provider: session ? getAutomationTelemetryProvider(snapshotProvider ?? this._stateManager.getSessionSummary(session)?.provider) : 'default',
 			agentSessionId: session ? AgentSession.id(session) : undefined,
@@ -1673,6 +1835,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		}
 		if (definition.message.origin.kind !== MessageKind.Automation) {
 			throw new Error('Automation message must have an automation origin.');
+		}
+		const target = definition.target?.kind;
+		if (target !== undefined && target !== AutomationTargetKind.NewSession && (target !== AutomationTargetKind.PreviousSession || !this._execution.prepareSessionMessage)) {
+			throw new Error(`Automation target is not available: ${target}`);
 		}
 		const oneTime = definition.triggers.some(trigger => trigger.kind === AutomationTriggerKind.OneTime);
 		if (oneTime && definition.disableConditions?.length) {
@@ -1750,6 +1916,15 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	}
 
 	private readonly _log = (message: string) => this._logService.warn(`[AgentHostAutomationService] ${message}`);
+}
+
+/**
+ * What a session keeps from the template it was created from, which a run continuing it must not silently ignore: its
+ * folders and persistent configuration, such as mode, approvals and sandbox, and whether it has a model, since a turn
+ * without one keeps the session's. The agent provider is checked against the session itself.
+ */
+function toSessionShape(template: AutomationSessionTemplate): string {
+	return stableStringify({ workingDirectories: template.workingDirectories ?? [], config: omitTransientSessionConfigValues(template.config ?? {}), hasModel: template.model !== undefined });
 }
 
 function getExecutionSessionTemplate(definition: AutomationDefinition): AutomationSessionTemplate {
@@ -2016,6 +2191,15 @@ function withRunWindow(automation: AutomationEntry, allRuns: ReadonlyMap<string,
 		runs,
 		runsNextCursor: terminal.length > terminalLimit ? String(terminalLimit) : undefined,
 	};
+}
+
+/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps any admitted run until it finishes. */
+function hasScheduledWork(catalog: AutomationState | undefined, runs: ReadonlyMap<string, AutomationRunState>): boolean {
+	return !!catalog && (catalog.entries.some(automation => automation.definition.enabled
+		&& automation.operations.includes(AutomationOperation.Run)
+		&& automation.nextRunAt !== undefined
+		&& !isAutomationDisabledByCondition(automation, Date.parse(automation.nextRunAt)))
+		|| Iterable.some(runs.values(), run => !isTerminalLifecycle(run.lifecycle)));
 }
 
 function isTerminalLifecycle(lifecycle: AutomationRunLifecycle): lifecycle is Extract<AutomationRunLifecycle, { status: AutomationRunStatus.Completed | AutomationRunStatus.Failed | AutomationRunStatus.Cancelled }> {

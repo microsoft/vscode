@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { PermissionRequest } from '@github/copilot-sdk';
+import type { PermissionRequest } from '@microsoft/copilot-sdk';
 import * as marked from '../../../../base/common/marked/marked.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -94,10 +94,12 @@ suite('copilotToolDisplay — friendly tool names', () => {
 			['read_agent', 'Read Agent'],
 			['exit_plan_mode', 'Exit Plan Mode'],
 			['sql', 'Execute SQL'],
+			['session_store_sql', 'Search Session History'],
 			['lsp', 'Language Server'],
 			['create_pull_request', 'Create Pull Request'],
 			['gh-advisory-database', 'Check Dependencies'],
-			['store_memory', 'Store Memory'],
+			['store_memory', 'Save to Copilot Memory'],
+			['vote_memory', 'Rate an Existing Memory'],
 			['apply_patch', 'Apply Patch'],
 			['write_agent', 'Write to Agent'],
 			['mcp_reload', 'Reload MCP Config'],
@@ -581,6 +583,23 @@ suite('getPermissionDisplay — MCP tool confirmation', () => {
 			toolName: 'issue_read',
 		});
 	});
+
+	test('labels a Connector server by its display name while keeping the server identity', () => {
+		const serverName = 'github-copilot-connector-9839aae413778b24b512';
+		const display = getPermissionDisplay({
+			kind: 'mcp',
+			serverName,
+			serverDisplayName: 'Slack',
+			toolName: 'slack_read_thread',
+			toolTitle: 'Read thread messages',
+			readOnly: true,
+		});
+		assert.deepStrictEqual({ confirmationTitle: display.confirmationTitle, invocationMessage: display.invocationMessage, mcpServerName: display.mcpServerName }, {
+			confirmationTitle: 'Allow tool from Slack?',
+			invocationMessage: 'Slack: Read thread messages',
+			mcpServerName: serverName,
+		});
+	});
 });
 
 suite('getPermissionDisplay — workflow confirmation', () => {
@@ -1021,6 +1040,32 @@ suite('copilotToolDisplay — built-in tool invocation/past-tense messages', () 
 		});
 	});
 
+	test('links known write recipients in streaming, ready, and completed messages', () => {
+		const names = new Map([['agent-1', 'Renderer reviewer'], ['agent-2', 'Review [permissions]']]);
+		const chats = new Map([['agent-1', 'ahp-chat:/renderer'], ['agent-2', 'ahp-chat:/permissions(a)']]);
+		const parameters = { agent_ids: ['agent-1', 'agent-2', 'unknown-agent'], message: 'Follow up' };
+		const resolveName = (id: string) => names.get(id);
+		const resolveChat = (id: string) => chats.get(id);
+		assert.deepStrictEqual([
+			getStreamingInvocationMessage('write_agent', 'Write to Agent', parameters, undefined, resolveName, resolveChat),
+			getInvocationMessage('write_agent', 'Write to Agent', parameters, undefined, resolveName, resolveChat),
+			getPastTenseMessage('write_agent', 'Write to Agent', parameters, true, undefined, undefined, resolveName, undefined, resolveChat),
+		], Array(3).fill({ markdown: 'Write to agents [Renderer reviewer](ahp-chat:/renderer), [Review \\[permissions\\]](ahp-chat:/permissions\\(a\\)), `unknown-agent`' }));
+	});
+
+	for (const [toolName, verb] of [['read_agent', 'Read agent'], ['write_agent', 'Write to agent']]) {
+		test(`links the named child chat in streaming, ready, and completed ${toolName} messages`, () => {
+			const parameters = { agent_id: 'agent-1' };
+			const resolveName = () => 'Review [permissions]';
+			const resolveChat = () => 'ahp-chat:/11111111-1111-5111-8111-111111111111';
+			assert.deepStrictEqual([
+				getStreamingInvocationMessage(toolName, 'Agent', parameters, undefined, resolveName, resolveChat),
+				getInvocationMessage(toolName, 'Agent', parameters, undefined, resolveName, resolveChat),
+				getPastTenseMessage(toolName, 'Agent', parameters, true, undefined, undefined, resolveName, undefined, resolveChat),
+			], Array(3).fill({ markdown: `${verb} [Review \\[permissions\\]](${resolveChat()})` }));
+		});
+	}
+
 	test('describes scoped writes and tolerates incomplete streaming recipients', () => {
 		assert.deepStrictEqual([
 			invocation('write_agent', { scope: 'children' }),
@@ -1060,10 +1105,53 @@ suite('copilotToolDisplay — built-in tool invocation/past-tense messages', () 
 		assert.strictEqual(pastTense('task', {}), 'Delegated task');
 	});
 
+	test('session history searches show the description, never the SQL, even with incomplete input', () => {
+		const toolName = 'session_store_sql';
+		const displayName = getToolDisplayName(toolName);
+		const parameters = { source: 'local', description: '  Find recent sessions  ', query: 'SELECT * FROM sessions' };
+		assert.deepStrictEqual({
+			streaming: getStreamingInvocationMessage(toolName, displayName, undefined),
+			running: invocation(toolName, parameters),
+			completed: pastTense(toolName, parameters),
+			blank: pastTense(toolName, { ...parameters, description: '  ' }),
+			invalid: invocation(toolName, { ...parameters, description: 42 }),
+			failed: getPastTenseMessage(toolName, displayName, parameters, false),
+		}, {
+			streaming: 'Searching session history',
+			running: 'Searching session history: Find recent sessions',
+			completed: 'Searched session history: Find recent sessions',
+			blank: 'Searched session history',
+			invalid: 'Searching session history',
+			failed: '"Search Session History" failed',
+		});
+	});
+
+	test('memory saves show only the subject and ratings do not imply a new save', () => {
+		const save = { scope: 'repository', subject: '  Component\nfixtures  ', fact: 'Use the shared fixture runner.' };
+		const vote = { scope: 'repository', fact: save.fact, direction: 'upvote', reason: 'Verified in the tests.' };
+		assert.deepStrictEqual({
+			saving: invocation('store_memory', save),
+			saved: pastTense('store_memory', save),
+			missing: invocation('store_memory', undefined),
+			blank: pastTense('store_memory', { ...save, subject: ' ' }),
+			failed: getPastTenseMessage('store_memory', getToolDisplayName('store_memory'), save, false),
+			rating: invocation('vote_memory', vote),
+			rated: pastTense('vote_memory', vote),
+		}, {
+			saving: 'Saving to Copilot Memory: Component fixtures',
+			saved: 'Saved to Copilot Memory: Component fixtures',
+			missing: 'Saving to Copilot Memory',
+			blank: 'Saved to Copilot Memory',
+			failed: '"Save to Copilot Memory" failed',
+			rating: 'Rating an existing memory',
+			rated: 'Rated an existing memory',
+		});
+	});
+
 	test('unhandled tools fall back to just the display name', () => {
 		// Known tool with no tailored message: uses its friendly display name.
-		assert.strictEqual(invocation('store_memory', {}), 'Store Memory');
-		assert.strictEqual(pastTense('store_memory', {}), 'Store Memory');
+		assert.strictEqual(invocation('lsp', {}), 'Language Server');
+		assert.strictEqual(pastTense('lsp', {}), 'Language Server');
 		// Unknown tool: display name is the raw tool name.
 		assert.strictEqual(invocation('some_new_tool', {}), 'some_new_tool');
 		assert.strictEqual(pastTense('some_new_tool', {}), 'some_new_tool');
@@ -1550,6 +1638,22 @@ suite('search tool display', () => {
 			webComplete: 'Searched the web for `VS Code tests`',
 			codeInvocation: 'Search code for `tool display mapping`',
 			codeComplete: 'Search code for `tool display mapping`',
+		});
+	});
+
+	test('native lexical search uses search grouping and query-aware messages', () => {
+		const displayName = getToolDisplayName('lexical_code_search', { toolTitle: 'GitHub Code Search' });
+		const parameters = { query: 'authentication middleware' };
+		assert.deepStrictEqual({
+			displayName,
+			kind: getToolKind('lexical_code_search'),
+			invocation: text(getInvocationMessage('lexical_code_search', displayName, parameters)),
+			complete: text(getPastTenseMessage('lexical_code_search', displayName, parameters, true)),
+		}, {
+			displayName: 'GitHub Code Search',
+			kind: 'search',
+			invocation: 'Search code for `authentication middleware`',
+			complete: 'Search code for `authentication middleware`',
 		});
 	});
 });

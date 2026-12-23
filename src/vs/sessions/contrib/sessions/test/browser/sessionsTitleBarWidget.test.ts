@@ -33,7 +33,7 @@ import { IInstantiationService, ServiceIdentifier, ServicesAccessor } from '../.
 import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInput, IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/browser/environmentService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
@@ -43,8 +43,10 @@ import { TestContextViewService } from '../../../../test/browser/testContextView
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { BlockedSessionReason, IBlockedSession } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
-import { IApprovedSession } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { IApprovedSession } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListRenderers.js';
 import { SHOW_SESSIONS_PICKER_COMMAND_ID } from '../../browser/sessionsActions.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 
 suite('SessionsTitleBarWidget', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -148,6 +150,11 @@ suite('SessionsTitleBarWidget', () => {
 		const onDidLayoutContainer = disposables.add(new Emitter<{ readonly container: HTMLElement; readonly dimension: { readonly width: number; readonly height: number } }>());
 		const onDidShowContextMenu = disposables.add(new Emitter<void>());
 		const onDidHideContextMenu = disposables.add(new Emitter<void>());
+		const onDidShowQuickInput = disposables.add(new Emitter<void>());
+		const quickInputService = upcastPartial<IQuickInputService>({
+			onShow: onDidShowQuickInput.event,
+			currentQuickInput: undefined,
+		});
 		const hoverState = { hideCount: 0 };
 		const hoverService = upcastPartial<IHoverService>({
 			hideHover: () => hoverState.hideCount++,
@@ -199,9 +206,7 @@ suite('SessionsTitleBarWidget', () => {
 			}),
 			instantiationService,
 			new MockContextKeyService(),
-			upcastPartial<IQuickInputService>({
-				onShow: Event.None,
-			}),
+			quickInputService,
 			hoverService,
 			upcastPartial<IBrowserWorkbenchEnvironmentService>({}),
 			upcastPartial<IChatWindowService>({}),
@@ -212,12 +217,13 @@ suite('SessionsTitleBarWidget', () => {
 				onDidShowContextMenu: onDidShowContextMenu.event,
 				onDidHideContextMenu: onDidHideContextMenu.event,
 			}),
+			upcastPartial<ISessionWorkspacesService>({ enabled: constObservable(false) }),
 		));
 		const container = targetWindow.document.createElement('div');
 		targetWindow.document.body.append(container);
 		disposables.add(toDisposable(() => container.remove()));
 		widget.render(container);
-		return { activeSession, attentionSessionCount, blockedEntry, blockedSessions, commands, container, contextViewService, dismissedApprovals, hoverState, layoutContainer, lists, onDidHideContextMenu, onDidLayoutContainer, onDidShowContextMenu, ordinarySession, previewArchived, previewRead, previewSession, previewStatus, recentlyOpened, reminderSessions, sessionActionFeedback, sessionsChanged, unacknowledgedBlockedSessions };
+		return { activeSession, attentionSessionCount, blockedEntry, blockedSessions, commands, container, contextViewService, dismissedApprovals, hoverState, layoutContainer, lists, onDidHideContextMenu, onDidLayoutContainer, onDidShowContextMenu, onDidShowQuickInput, ordinarySession, previewArchived, previewRead, previewSession, previewStatus, quickInputService, recentlyOpened, reminderSessions, sessionActionFeedback, sessionsChanged, unacknowledgedBlockedSessions };
 	}
 
 	test('shows the initial attention notification, dismisses it in the blocked session, and reminds from another session', () => {
@@ -405,7 +411,7 @@ suite('SessionsTitleBarWidget', () => {
 		onDidShowContextMenu.fire();
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(100);
+		await timeout(500);
 		const whileMenuOpen = {
 			sameContextView: contextViewService.container === contextMenuContainer,
 			sessionListCount: lists.length,
@@ -415,7 +421,7 @@ suite('SessionsTitleBarWidget', () => {
 		onDidHideContextMenu.fire();
 		container.dispatchEvent(new MouseEvent('mouseleave'));
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(50);
+		await timeout(500);
 		const afterNextEntry = {
 			sessionListCount: lists.length,
 			hasContextView: !!contextViewService.container,
@@ -433,7 +439,7 @@ suite('SessionsTitleBarWidget', () => {
 		sessionsChanged.fire({ added: [], removed: [], changed: [] });
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(100);
+		await timeout(500);
 		const afterHover = { commands: [...commands], listCount: lists.length, contextViewOpen: !!contextViewService.container };
 		container.querySelector<HTMLElement>('.agent-sessions-titlebar-pill')!.click();
 		container.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -597,7 +603,7 @@ suite('SessionsTitleBarWidget', () => {
 			hasPopup: container.getAttribute('aria-haspopup'),
 		};
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(49);
+		await timeout(499);
 		const beforeDelay = state();
 		await timeout(1);
 		const preview = state();
@@ -632,11 +638,83 @@ suite('SessionsTitleBarWidget', () => {
 		});
 	}));
 
+	test('quick input cancels a pending preview and prevents previews while open', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { container, contextViewService, lists, onDidShowQuickInput, quickInputService } = createInteractionHarness();
+
+		container.dispatchEvent(new MouseEvent('mouseenter'));
+		await timeout(100);
+		quickInputService.currentQuickInput = upcastPartial<IQuickInput>({});
+		onDidShowQuickInput.fire();
+		await timeout(500);
+		const afterQuickInputOpened = !!contextViewService.container;
+		onDidShowQuickInput.fire();
+
+		container.dispatchEvent(new MouseEvent('mouseleave'));
+		container.dispatchEvent(new MouseEvent('mouseenter'));
+		await timeout(500);
+		const whileQuickInputOpen = !!contextViewService.container;
+
+		quickInputService.currentQuickInput = undefined;
+		container.dispatchEvent(new MouseEvent('mouseleave'));
+		container.dispatchEvent(new MouseEvent('mouseenter'));
+		await timeout(500);
+		const afterQuickInputClosed = !!contextViewService.container;
+
+		onDidShowQuickInput.fire();
+		assert.deepStrictEqual({
+			afterQuickInputOpened,
+			whileQuickInputOpen,
+			afterQuickInputClosed,
+			closedOnQuickInput: !contextViewService.container,
+			listCount: lists.length,
+		}, {
+			afterQuickInputOpened: false,
+			whileQuickInputOpen: false,
+			afterQuickInputClosed: true,
+			closedOnQuickInput: true,
+			listCount: 1,
+		});
+	}));
+
+	test('leaving before the hover delay cancels the preview', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { container, contextViewService, lists } = createInteractionHarness();
+		container.dispatchEvent(new MouseEvent('mouseenter'));
+		await timeout(499);
+		container.dispatchEvent(new MouseEvent('mouseleave'));
+		await timeout(500);
+		assert.deepStrictEqual({ open: !!contextViewService.container, listCount: lists.length }, { open: false, listCount: 0 });
+	}));
+
+	for (const activation of ['click', 'Enter', ' '] as const) {
+		test(`${activation === ' ' ? 'Space' : activation} opens immediately during the hover delay`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { container, contextViewService, lists } = createInteractionHarness(true);
+			const activate = () => {
+				if (activation === 'click') {
+					container.querySelector<HTMLElement>('.agent-sessions-titlebar-pill')!.click();
+				} else {
+					container.dispatchEvent(new KeyboardEvent('keydown', { key: activation, bubbles: true, cancelable: true }));
+				}
+			};
+			container.dispatchEvent(new MouseEvent('mouseenter'));
+			await timeout(100);
+			activate();
+			const opened = { open: !!contextViewService.container, focusCount: lists[0]?.focusCount };
+			activate();
+			await timeout(500);
+
+			assert.deepStrictEqual({ opened, reopened: !!contextViewService.container, listCount: lists.length }, {
+				opened: { open: true, focusCount: 1 },
+				reopened: false,
+				listCount: 1,
+			});
+		}));
+	}
+
 	test('hover preview stays open while a session summary hover is visible', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const { container, contextViewService, lists } = createInteractionHarness();
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(50);
+		await timeout(500);
 		container.dispatchEvent(new MouseEvent('mouseleave'));
 		contextViewService.container!.dispatchEvent(new MouseEvent('mouseleave'));
 		lists[0].setSessionHoverVisible(true);
@@ -660,7 +738,7 @@ suite('SessionsTitleBarWidget', () => {
 		const pill = container.querySelector<HTMLElement>('.agent-sessions-titlebar-pill')!;
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(50);
+		await timeout(500);
 		pill.click();
 		container.dispatchEvent(new MouseEvent('mouseleave'));
 		contextViewService.container!.dispatchEvent(new MouseEvent('mouseleave'));
@@ -735,7 +813,7 @@ suite('SessionsTitleBarWidget', () => {
 		const { container, contextViewService, lists } = createInteractionHarness();
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(50);
+		await timeout(500);
 		container.dispatchEvent(new MouseEvent('mouseleave'));
 		await timeout(200);
 		const closing = lists[0].element.classList.contains('agent-sessions-command-center-list-closing');
@@ -760,7 +838,7 @@ suite('SessionsTitleBarWidget', () => {
 		const { container, contextViewService, lists } = createInteractionHarness();
 
 		container.dispatchEvent(new MouseEvent('mouseenter'));
-		await timeout(50);
+		await timeout(500);
 		container.dispatchEvent(new MouseEvent('mouseleave'));
 		await timeout(200);
 		const closing = lists[0].element.classList.contains('agent-sessions-command-center-list-closing');
@@ -968,6 +1046,310 @@ suite('SessionsTitleBarWidget', () => {
 				{ content: 'feature/session-branch', sharedDelegate: true },
 			],
 			nativeTitles: 0,
+		});
+	});
+
+	test('ellipsizes long workspace and branch names in the command center, with compact icons', () => {
+		const commandCenter = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add(toDisposable(() => commandCenter.remove()));
+		commandCenter.classList.add('monaco-workbench', 'command-center');
+		commandCenter.style.setProperty('--vscode-codiconFontSize-compact', '12px');
+		// The workbench's codicon size, which loads after the title's styles in a window
+		const workbenchCodiconSize = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
+		workbenchCodiconSize.textContent = `.monaco-workbench .codicon[class*='codicon-'] { font-size: 16px; }`;
+		disposables.add(toDisposable(() => workbenchCodiconSize.remove()));
+		const container = commandCenter.appendChild(mainWindow.document.createElement('div'));
+		container.classList.add('agent-sessions-titlebar-container');
+		container.style.width = '300px';
+		const dynamicDisposables = disposables.add(new DisposableStore());
+		const widget = Object.create(SessionsTitleBarWidget.prototype) as SessionsTitleBarWidget;
+		Reflect.set(widget, '_container', container);
+		Reflect.set(widget, '_dynamicDisposables', dynamicDisposables);
+		Reflect.set(widget, '_workspaceInfo', {
+			label: 'my-really-long-project-folder-name-that-will-not-fit-in-the-title-bar',
+			icon: Codicon.folder,
+			branch: 'feature/a-really-long-branch-name-that-will-not-fit-either',
+		});
+		Reflect.set(widget, '_isQuickChat', false);
+		Reflect.set(widget, '_sessionTitle', undefined);
+		Reflect.set(widget, 'options', {});
+		Reflect.set(widget, 'hoverService', upcastPartial<IHoverService>({
+			setupManagedHover: () => ({ ...Disposable.None, show: () => { }, hide: () => { }, update: () => { } }),
+		}));
+
+		renderActiveSession.call(widget);
+
+		const containerRect = container.getBoundingClientRect();
+		const containerMiddle = containerRect.top + containerRect.height / 2;
+		const labels = ['.agent-sessions-titlebar-workspace', '.agent-sessions-titlebar-branch'].map(selector => {
+			const label = container.querySelector<HTMLElement>(selector)!;
+			const style = mainWindow.getComputedStyle(label);
+			const rect = label.getBoundingClientRect();
+			return {
+				// `text-overflow: ellipsis` only applies to block containers, not to the text of a flex container.
+				display: style.display,
+				textOverflow: style.textOverflow,
+				overflows: label.scrollWidth > label.clientWidth,
+				verticallyCentered: Math.abs(rect.top + rect.height / 2 - containerMiddle) <= 1,
+			};
+		});
+
+		// The icons keep their compact size, whatever order the codicon styles load in
+		const icons = ['.agent-sessions-titlebar-workspace-icon', '.agent-sessions-titlebar-branch-icon'].map(selector => {
+			const style = mainWindow.getComputedStyle(container.querySelector<HTMLElement>(selector)!);
+			return { display: style.display, fontSize: style.fontSize };
+		});
+
+		const expected = { display: 'block', textOverflow: 'ellipsis', overflows: true, verticallyCentered: true };
+		const expectedIcon = { display: 'flex', fontSize: '12px' };
+		assert.deepStrictEqual({ labels, icons }, { labels: [{ ...expected }, { ...expected }], icons: [{ ...expectedIcon }, { ...expectedIcon }] });
+	});
+
+	suite('workspace name in command center', () => {
+		type SessionChat = NonNullable<ReturnType<ISessionHost['chat']['get']>>;
+		type SessionWorkspace = NonNullable<ReturnType<SessionChat['workspace']['get']>>;
+		type SessionWorkspaceConfig = NonNullable<SessionWorkspace['workspaceConfig']>;
+		type RecentWorkspace = ReturnType<ISessionWorkspacesService['workspaces']['get']>[number];
+
+		const alpha = URI.file('/src/alpha');
+		const beta = URI.file('/src/beta');
+		const productFile = URI.file('/workspaces/Product.code-workspace');
+		const renamedFile = URI.file('/workspaces/Platform.code-workspace');
+
+		function makeSessionWorkspace(
+			folders: readonly { readonly uri: URI; readonly name: string; readonly workTreeUri?: URI; readonly branchName?: string }[],
+			workspaceConfig?: SessionWorkspaceConfig,
+		): SessionWorkspace {
+			const [first] = folders;
+			return {
+				uri: first.uri,
+				label: first.name,
+				icon: Codicon.repo,
+				requiresWorkspaceTrust: false,
+				isVirtualWorkspace: false,
+				workspaceConfig,
+				folders: folders.map(folder => ({
+					root: folder.uri,
+					workingDirectory: folder.workTreeUri ?? folder.uri,
+					name: folder.name,
+					description: undefined,
+					gitRepository: folder.workTreeUri
+						? { uri: folder.uri, workTreeUri: folder.workTreeUri, baseBranchName: 'main', branchName: folder.branchName ?? 'feature/work', gitHubInfo: constObservable(undefined) }
+						: undefined,
+				})),
+			};
+		}
+
+		function createWorkspaceTitleHarness(initialWorkspaces: readonly RecentWorkspace[] = [], enabled = true) {
+			const workspacesService = new TestSessionWorkspacesService(initialWorkspaces, enabled);
+			const hostSession = observableValue<ISession | undefined>('hostSession', undefined);
+			const hostChat = observableValue<SessionChat | undefined>('hostChat', undefined);
+			const sessionActionFeedback = disposables.add(new SessionActionFeedback());
+			const layoutContainer = mainWindow.document.createElement('div');
+			mainWindow.document.body.append(layoutContainer);
+			disposables.add(toDisposable(() => layoutContainer.remove()));
+			const widget = disposables.add(new SessionsTitleBarWidget(
+				new SubmenuItemAction({
+					submenu: AgentsWindowMenus.TitleBarSessionTitle,
+					title: 'Show Sessions',
+				}, undefined, []),
+				undefined,
+				sessionActionFeedback,
+				upcastPartial<BlockedSessionsIndicatorModel>({
+					onDidRequestBlink: Event.None,
+					blockedSessions: constObservable([]),
+					unacknowledgedBlockedSessions: constObservable([]),
+					reminderSessions: constObservable([]),
+					attentionSessionCount: constObservable(0),
+					requiresInputKind: constObservable(undefined),
+					consumePendingBlink: () => false,
+					getRequiresInputLabel: count => `${count} session requires input`,
+				}),
+				upcastPartial<ISessionsManagementService>({
+					onDidChangeSessions: Event.None,
+					onDidChangeSessionTypes: Event.None,
+				}),
+				upcastPartial<ISessionsService>({
+					activePane: constObservable(undefined),
+					getRecentlyOpenedSessions: () => ({ recent: [], other: [] }),
+					openSession: async () => { },
+				}),
+				upcastPartial<ISessionHost>({
+					kind: SessionHostKind.MainWindow,
+					session: hostSession,
+					chat: hostChat,
+				}),
+				upcastPartial<ISessionsProvidersService>({
+					onDidChangeProviders: Event.None,
+				}),
+				upcastPartial<ICommandService>({
+					executeCommand: async () => { },
+				}),
+				new TestContextViewService(),
+				upcastPartial<IWorkbenchLayoutService>({
+					getContainer: () => layoutContainer,
+					onDidLayoutContainer: Event.None,
+				}),
+				upcastPartial<IInstantiationService>({}),
+				new MockContextKeyService(),
+				upcastPartial<IQuickInputService>({
+					onShow: Event.None,
+					currentQuickInput: undefined,
+				}),
+				upcastPartial<IHoverService>({
+					hideHover: () => { },
+					setupDelayedHover: () => Disposable.None,
+					setupManagedHover: () => ({ ...Disposable.None, show: () => { }, hide: () => { }, update: () => { } }),
+				}),
+				upcastPartial<IBrowserWorkbenchEnvironmentService>({}),
+				upcastPartial<IChatWindowService>({}),
+				upcastPartial<IAccessibilityService>({
+					isMotionReduced: () => false,
+				}),
+				upcastPartial<IContextMenuService>({
+					onDidShowContextMenu: Event.None,
+					onDidHideContextMenu: Event.None,
+				}),
+				workspacesService,
+			));
+			const container = mainWindow.document.createElement('div');
+			mainWindow.document.body.append(container);
+			disposables.add(toDisposable(() => container.remove()));
+			widget.render(container);
+
+			function setActiveWorkspace(workspace: SessionWorkspace | undefined) {
+				const chat = workspace ? upcastPartial<SessionChat>({ workspace: constObservable(workspace) }) : undefined;
+				const session = workspace ? upcastPartial<ISession>({
+					sessionId: 'active',
+					resource: URI.parse('test:/active'),
+					workspace: constObservable(workspace),
+					isQuickChat: constObservable(false),
+				}) : undefined;
+				transaction(tx => {
+					hostSession.set(session, tx);
+					hostChat.set(chat, tx);
+				});
+			}
+
+			function readCommandCenter() {
+				return {
+					label: container.querySelector('.agent-sessions-titlebar-workspace')?.textContent ?? undefined,
+					branch: container.querySelector('.agent-sessions-titlebar-branch')?.textContent ?? undefined,
+					ariaLabel: container.getAttribute('aria-label'),
+				};
+			}
+
+			return { workspacesService, setActiveWorkspace, readCommandCenter };
+		}
+
+		test('shows the owned workspace name instead of the first folder name in the command center', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+			const worktree = URI.file('/src/alpha.worktrees/task');
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha', workTreeUri: worktree, branchName: 'feature/workspace-title' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+			const ownedWithWorktree = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace([{ uri: alpha, name: 'alpha' }]));
+			const plainFolder = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ ownedWithWorktree, plainFolder }, {
+				ownedWithWorktree: {
+					label: 'Product',
+					branch: 'feature/workspace-title',
+					ariaLabel: 'Show Sessions: Product, branch feature/workspace-title',
+				},
+				plainFolder: {
+					label: 'alpha',
+					branch: undefined,
+					ariaLabel: 'Show Sessions: alpha',
+				},
+			});
+		});
+
+		test('updates the command center label reactively when an owned workspace is renamed', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+
+			const initial = harness.readCommandCenter();
+			harness.workspacesService.managedWorkspaces.set([
+				{ uri: productFile, name: 'Core Platform', folders: [alpha, beta], owned: true },
+			], undefined);
+			const renamedInPlace = harness.readCommandCenter();
+
+			harness.workspacesService.managedWorkspaces.set([
+				{ uri: renamedFile, name: 'Sessions Platform', folders: [alpha, beta], owned: true, previousUris: [productFile] },
+			], undefined);
+			const renamedToNewUri = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ initial, renamedInPlace, renamedToNewUri }, {
+				initial: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				renamedInPlace: { label: 'Core Platform', branch: undefined, ariaLabel: 'Show Sessions: Core Platform' },
+				renamedToNewUri: { label: 'Sessions Platform', branch: undefined, ariaLabel: 'Show Sessions: Sessions Platform' },
+			});
+		});
+
+		test('falls back to the folder label for an untitled multi-root workspace or when workspaces are disabled', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: productFile, name: 'Product', folders: [alpha, beta], owned: true },
+			]);
+
+			harness.setActiveWorkspace(makeSessionWorkspace([{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }]));
+			const untitledMultiRoot = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+			const whileEnabled = harness.readCommandCenter();
+
+			harness.workspacesService.enabled.set(false, undefined);
+			const whileDisabled = harness.readCommandCenter();
+
+			harness.workspacesService.enabled.set(true, undefined);
+			const reenabled = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ untitledMultiRoot, whileEnabled, whileDisabled, reenabled }, {
+				untitledMultiRoot: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+				whileEnabled: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				whileDisabled: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+				reenabled: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+			});
+		});
+
+		test('falls back gracefully when the active session workspace is removed from the catalogue', () => {
+			const harness = createWorkspaceTitleHarness([
+				{ uri: renamedFile, name: 'Platform', folders: [alpha, beta], owned: true, previousUris: [productFile] },
+			]);
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: 'Product', folders: [alpha, beta] },
+			));
+
+			const beforeRemoval = harness.readCommandCenter();
+			harness.workspacesService.managedWorkspaces.set([], undefined);
+			const afterRemovalWithRecordedName = harness.readCommandCenter();
+
+			harness.setActiveWorkspace(makeSessionWorkspace(
+				[{ uri: alpha, name: 'alpha' }, { uri: beta, name: 'beta' }],
+				{ uri: productFile, name: '', folders: [alpha, beta] },
+			));
+			const afterRemovalWithoutRecordedName = harness.readCommandCenter();
+
+			assert.deepStrictEqual({ beforeRemoval, afterRemovalWithRecordedName, afterRemovalWithoutRecordedName }, {
+				beforeRemoval: { label: 'Platform', branch: undefined, ariaLabel: 'Show Sessions: Platform' },
+				afterRemovalWithRecordedName: { label: 'Product', branch: undefined, ariaLabel: 'Show Sessions: Product' },
+				afterRemovalWithoutRecordedName: { label: 'alpha', branch: undefined, ariaLabel: 'Show Sessions: alpha' },
+			});
 		});
 	});
 });

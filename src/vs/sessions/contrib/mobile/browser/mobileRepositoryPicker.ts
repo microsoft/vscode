@@ -8,7 +8,6 @@ import { raceCancellationError, RunOnceScheduler } from '../../../../base/common
 import { cancelOnDispose, CancellationToken } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
-// eslint-disable-next-line local/code-translation-remind -- Experimental entry is excluded from production translation resources.
 import { localize } from '../../../../nls.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -100,7 +99,7 @@ export class MobileRepositoryPicker extends Disposable implements ISessionReposi
 								? localize('mobileRepositoryPicker.oneRepository', "1 repository")
 								: localize('mobileRepositoryPicker.count', "{0} repositories", repositories.length)
 							: localize('mobileRepositoryPicker.empty', "No repositories found. Try a different search.");
-						for (const repository of [...repositories].sort((a, b) => a.localeCompare(b))) {
+						for (const repository of repositories) {
 							addRow(repository, () => {
 								selection = repository;
 								api.close();

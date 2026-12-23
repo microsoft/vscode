@@ -6,15 +6,19 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, raceCancellationError, timeout } from '../../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { IDefaultAccount, IEntitlementsData } from '../../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { autorun, constObservable, derived } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { AgentSession, IAgentConnection, IAgentHostService, IAgentResolveSessionConfigParams, IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -25,7 +29,7 @@ import { IAgentHostConnectionsService, IAgentHostSessionResolutionPolicy } from 
 import { agentHostAuthority, createAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { remoteAgentHostSessionTypeId } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
-import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, CloudSandboxAuthenticationRequiredError, CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxSessionFeedEnabledSettingId, CloudSandboxRequestError, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxCreatedSession, ICloudSandboxCreateSessionRequest, ICloudSandboxDiscoveredSession, ICloudSandboxDiscoveryOptions, ICloudSandboxDiscoveryResult, ICloudSandboxDraftPreparationService, ICloudSandboxReservedSession, ICloudSandboxReserveSessionRequest, ICloudSandboxSessionFeedConnection, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CLOUD_SANDBOX_AGENT_PROVIDER, CLOUD_SANDBOX_TASK_SCHEME, cloudSandboxAddress, cloudSandboxTaskResource, CloudSandboxAuthenticationRequiredError, CloudSandboxSessionFeedEnabledSettingId, CloudSandboxRequestError, ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxCreatedSession, ICloudSandboxCreateSessionRequest, ICloudSandboxDiscoveredSession, ICloudSandboxDiscoveryOptions, ICloudSandboxDiscoveryResult, ICloudSandboxDraftPreparationService, ICloudSandboxReservedSession, ICloudSandboxReserveSessionRequest, ICloudSandboxSessionFeedConnection, ICloudSandboxTask } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType, INotification, NotificationType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -33,10 +37,14 @@ import { ChatOriginKind, createChatState, createDefaultChatSummary, createSessio
 import { IReplayedTaskHistory } from '../../../../../../platform/agentHost/common/taskEventReplay.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IDefaultAccountService } from '../../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
+import { FileChangesEvent, FileChangeType, FileOperationError, FileOperationResult, IFileContent, IFileService, IFileStatWithMetadata } from '../../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../../platform/files/test/common/inMemoryFileService.js';
+import { ILocalGitRemote, ILocalGitService, NullLocalGitService } from '../../../../../../platform/git/common/localGitService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, NotificationMessage } from '../../../../../../platform/notification/common/notification.js';
@@ -54,7 +62,6 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { IPowerService } from '../../../../../services/power/common/powerService.js';
-import { GitRemote, GitRepositoryState, IGitRepository, IGitService } from '../../../../git/common/gitService.js';
 import { ISCMProvider, ISCMRepository, ISCMService } from '../../../../scm/common/scm.js';
 import { IAgentHostImportConversationStore } from '../../../browser/agentSessions/agentHost/agentHostImportConversationStore.js';
 import { IAgentHostNewSessionFolderService } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
@@ -63,6 +70,8 @@ import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/ag
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { DeleteAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { AgentSessionsFilter } from '../../../browser/agentSessions/agentSessionsFilter.js';
+import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
+import { LocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 import { IAgentSession } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { CLOUD_SANDBOX_REPOSITORY_OPTION_GROUP, CLOUD_SANDBOX_SELECT_REPOSITORY_COMMAND_ID, CLOUD_SANDBOX_SESSION_TYPE, EditorCloudSandboxContribution, EditorCloudSandboxSessionContribution } from '../../../browser/remoteAgentHost/editorCloudSandboxContribution.js';
 import { CloudSandboxSessionFeed } from '../../../browser/remoteAgentHost/cloudSandboxSessionFeed.js';
@@ -113,22 +122,21 @@ const otherDiscovered: ICloudSandboxDiscoveredSession = {
 	repoName: 'other/project',
 };
 
-function repository(remotes: readonly (string | Pick<GitRemote, 'name' | 'fetchUrl'>)[], rootUri = workspaceFolder): IGitRepository {
-	return new class extends mock<IGitRepository>() {
-		override readonly rootUri = rootUri;
-		override readonly state = observableValue<GitRepositoryState>(this, {
-			remotes: remotes.map((remote, index) => typeof remote === 'string'
-				? { name: `remote-${index}`, fetchUrl: remote, isReadOnly: false }
-				: { ...remote, isReadOnly: false }),
-			mergeChanges: [], indexChanges: [], workingTreeChanges: [], untrackedChanges: [],
-		});
-		override updateState(state: GitRepositoryState): void {
-			this.state.set(state, undefined);
-		}
-	}();
+interface ITestRepository {
+	readonly rootUri: URI;
+	remotes: readonly ILocalGitRemote[];
 }
 
-function scmRepository(repository: IGitRepository): ISCMRepository {
+function repository(remotes: readonly (string | ILocalGitRemote)[], rootUri = workspaceFolder): ITestRepository {
+	return {
+		rootUri,
+		remotes: remotes.map((remote, index) => typeof remote === 'string'
+			? { name: `remote-${index}`, fetchUrl: remote }
+			: remote),
+	};
+}
+
+function scmRepository(repository: ITestRepository): ISCMRepository {
 	return upcastPartial<ISCMRepository>({ provider: upcastPartial<ISCMProvider>({ providerId: 'git', rootUri: repository.rootUri }) });
 }
 
@@ -213,7 +221,8 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly draftModels?: readonly SessionModelInfo[];
 	readonly hostModels?: readonly SessionModelInfo[];
 	readonly initializeResult?: InitializeResult;
-	readonly earlyPreparation?: boolean;
+	readonly cloudSessionsEnabled?: boolean;
+	readonly defaultAccountService?: IDefaultAccountService;
 	readonly reserveSession?: (request: ICloudSandboxReserveSessionRequest) => Promise<ICloudSandboxReservedSession>;
 	readonly sessionFeedEnabled?: boolean;
 	readonly sessionFeed?: Partial<CloudSandboxSessionFeed>;
@@ -224,10 +233,13 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	readonly getAccountKey?: (accountKey: string | undefined) => Promise<string | undefined>;
 	readonly resolveSession?: (taskId: string) => Promise<ICloudSandboxDiscoveredSession>;
 	readonly storageService?: IStorageService;
+	readonly workspaceTrusted?: boolean;
 	readonly workspaceFolders?: readonly URI[];
-	readonly repositories?: readonly IGitRepository[];
-	readonly scmRepositories?: readonly IGitRepository[];
-	readonly openRepository?: (root: URI) => Promise<IGitRepository | undefined>;
+	readonly repositories?: readonly ITestRepository[];
+	readonly scmRepositories?: readonly ITestRepository[];
+	readonly localGitService?: ILocalGitService;
+	readonly fileService?: IFileService;
+	readonly resolveRepository?: (root: URI, operationId: string) => Promise<ITestRepository | undefined>;
 	readonly connect?: (options: ICloudSandboxConnectOptions, token: CancellationToken) => Promise<void>;
 	readonly getSessionHistory?: (token: CancellationToken) => Promise<IReplayedTaskHistory>;
 	readonly deleteTask?: (taskId: string, token: CancellationToken) => Promise<void>;
@@ -246,10 +258,8 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		instantiationService.stubInstance(CloudSandboxSessionFeed, options.sessionFeed);
 	}
 	const configuration = new TestConfigurationService({
-		[CloudSandboxEnabledSettingId]: options?.enabled ?? true,
+		[RemoteAgentHostsEnabledSettingId]: options?.enabled ?? true,
 		[CloudSandboxSessionFeedEnabledSettingId]: options?.sessionFeedEnabled ?? true,
-		[RemoteAgentHostsEnabledSettingId]: true,
-		[CloudSandboxEarlyPreparationSettingId]: options?.earlyPreparation ?? false,
 	});
 	instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
 		override async executeCommand<T>(id: string): Promise<T | undefined> {
@@ -263,6 +273,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 	const notifications = store.add(new Emitter<INotification>());
 	const sentimentChanged = store.add(new Emitter<void>());
 	const accountChanged = store.add(new Emitter<string | undefined>());
+	const defaultAccountChanged = store.add(new Emitter<IDefaultAccount | null>());
 	const widgetAdded = store.add(new Emitter<IChatWidget>());
 	const widgetRemoved = store.add(new Emitter<IChatWidget>());
 	const backgroundSession = store.add(new Emitter<URI>());
@@ -310,6 +321,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		connected: false,
 		completeAuthentication: true,
 		hidden: false,
+		cloudSessionsEnabled: options?.cloudSessionsEnabled,
 		hasFocus: options?.hasFocus ?? true,
 		chatVisible: options?.chatVisible ?? true,
 		accountKey: 'github:editor-account' as string | undefined,
@@ -328,7 +340,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			workingDirectories: [URI.file('/remote/project')],
 		}] as IAgentSessionMetadata[],
 	};
-	const scmRepositories = new Map<IGitRepository, ISCMRepository>((options?.scmRepositories ?? state.repositories).map(repository => [repository, scmRepository(repository)]));
+	const scmRepositories = new Map<ITestRepository, ISCMRepository>((options?.scmRepositories ?? state.repositories).map(repository => [repository, scmRepository(repository)]));
 	const rootState: RootState = { agents: [{ provider: CLOUD_SANDBOX_AGENT_PROVIDER, displayName: 'Copilot', description: '', models: [...options?.hostModels ?? []] }] };
 	const connection = new class extends mock<IAgentConnection>() {
 		override readonly clientId = 'editor-client';
@@ -363,7 +375,11 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		override getChatSessionContribution(type: string) { return contributions.get(type); }
 		override getAllChatSessionContributions() { return [...contributions.values()]; }
 		override registerChatSessionContribution(contribution: IChatSessionsExtensionPoint) {
-			contributions.set(contribution.type, { ...contribution, icon: undefined });
+			contributions.set(contribution.type, {
+				...contribution,
+				get hideFromSessionTypePicker() { return contribution.hideFromSessionTypePicker; },
+				icon: undefined,
+			});
 			return toDisposable(() => contributions.delete(contribution.type));
 		}
 		override registerChatSessionItemController(type: string, controller: IChatSessionItemController) {
@@ -424,7 +440,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		override warn(message: string): void { calls.repositoryErrors.push(message); }
 	}());
 	instantiationService.stub(IStorageService, options?.storageService ?? store.add(new InMemoryStorageService()));
-	const workspaceTrust = store.add(new TestWorkspaceTrustManagementService(false));
+	const workspaceTrust = store.add(new TestWorkspaceTrustManagementService(options?.workspaceTrusted ?? true));
 	instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrust);
 	instantiationService.stub(IHostService, new class extends mock<IHostService>() {
 		override readonly onDidChangeFocus = focusChanged.event;
@@ -438,6 +454,16 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		override readonly onDidChangeSentiment = sentimentChanged.event;
 		override get sentiment() { return { hidden: state.hidden }; }
 	}());
+	const defaultAccountService = options?.defaultAccountService ?? new class extends mock<IDefaultAccountService>() {
+		override readonly onDidChangeDefaultAccount = defaultAccountChanged.event;
+		override get currentDefaultAccount(): IDefaultAccount {
+			return upcastPartial<IDefaultAccount>({
+				entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: state.cloudSessionsEnabled }),
+			});
+		}
+		override async getDefaultAccount() { return this.currentDefaultAccount; }
+	}();
+	instantiationService.stub(IDefaultAccountService, defaultAccountService);
 	instantiationService.stub(ICloudSandboxApiService, new class extends mock<ICloudSandboxApiService>() {
 		override readonly onDidChangeAccount = accountChanged.event;
 		override invalidateSessionHistory(): void { }
@@ -625,10 +651,72 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			return testIWorkspace({ id: 'editor-workspace', folders: state.workspaceFolders });
 		}
 	}());
-	instantiationService.stub(IGitService, new class extends mock<IGitService>() {
-		override get repositories() { return options?.openRepository ? [] : state.repositories; }
-		override async openRepository(root: URI) {
-			return options?.openRepository ? options.openRepository(root) : state.repositories.find(repository => extUriBiasedIgnorePathCase.isEqual(repository.rootUri, root));
+	const resolvedRepositories = new Map<string, ITestRepository>();
+	const cancelledGitOperations = new Set<string>();
+	instantiationService.stub(ILocalGitService, options?.localGitService ?? new class extends mock<ILocalGitService>() {
+		override async getRepositoryRoot(operationId: string, dirPath: string): Promise<string | undefined> {
+			const dirUri = URI.file(dirPath);
+			const repo = options?.resolveRepository
+				? await options.resolveRepository(dirUri, operationId)
+				: state.repositories.find(candidate => extUriBiasedIgnorePathCase.isEqualOrParent(dirUri, candidate.rootUri));
+			if (repo) {
+				resolvedRepositories.set(extUriBiasedIgnorePathCase.getComparisonKey(repo.rootUri), repo);
+				return repo.rootUri.fsPath;
+			}
+			return undefined;
+		}
+		override async getFetchRemotes(_operationId: string, repoPath: string): Promise<readonly ILocalGitRemote[]> {
+			const rootUri = URI.file(repoPath);
+			const repo = state.repositories.find(candidate => extUriBiasedIgnorePathCase.isEqual(candidate.rootUri, rootUri))
+				?? resolvedRepositories.get(extUriBiasedIgnorePathCase.getComparisonKey(rootUri));
+			return repo ? [...repo.remotes] : [];
+		}
+		override async cancel(operationId: string): Promise<void> {
+			cancelledGitOperations.add(operationId);
+		}
+	}());
+	const fileWatchers = new Map<string, Set<Emitter<FileChangesEvent>>>();
+	const uncorrelatedFileChanges = store.add(new Emitter<FileChangesEvent>());
+	instantiationService.stub(IFileService, options?.fileService ?? new class extends mock<IFileService>() {
+		override readonly onDidFilesChange = uncorrelatedFileChanges.event;
+		override hasProvider(resource: URI): boolean {
+			return resource.scheme === Schemas.file;
+		}
+		override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+			const allRepos = [...state.repositories, ...resolvedRepositories.values()];
+			if (allRepos.some(repo => extUriBiasedIgnorePathCase.isEqual(URI.joinPath(repo.rootUri, '.git'), resource))) {
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+			}
+			throw new FileOperationError('File not found', FileOperationResult.FILE_NOT_FOUND);
+		}
+		override async readFile(resource: URI): Promise<IFileContent> {
+			const allRepos = [...state.repositories, ...resolvedRepositories.values()];
+			const repo = allRepos.find(candidate => extUriBiasedIgnorePathCase.isEqual(URI.joinPath(candidate.rootUri, '.git', 'config'), resource));
+			if (repo) {
+				const content = repo.remotes.map(remote => `[remote "${remote.name}"]\n\turl = ${remote.fetchUrl}\n`).join('');
+				return upcastPartial<IFileContent>({ resource, value: VSBuffer.fromString(content) });
+			}
+			throw new FileOperationError('File not found', FileOperationResult.FILE_NOT_FOUND);
+		}
+		override createWatcher(resource: URI) {
+			const key = extUriBiasedIgnorePathCase.getComparisonKey(resource);
+			const emitter = new Emitter<FileChangesEvent>();
+			let set = fileWatchers.get(key);
+			if (!set) {
+				set = new Set();
+				fileWatchers.set(key, set);
+			}
+			set.add(emitter);
+			return {
+				onDidChange: emitter.event,
+				dispose: () => {
+					set.delete(emitter);
+					if (set.size === 0) {
+						fileWatchers.delete(key);
+					}
+					emitter.dispose();
+				},
+			};
 		}
 	}());
 	instantiationService.stub(ISCMService, new class extends mock<ISCMService>() {
@@ -666,7 +754,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		contribution.pickRepository = options.pickRepository;
 	}
 	return {
-		instantiationService, contribution, controllers, contributions, contentProviders, optionGroups, sessionOptions, catalogLoads, languageModelVendors, customizations, progressMessages, progressCommands, agents, aliases, sends, completed, chatSessionsService, state, calls, policies, notifications, errorNotifications, resolvers, sentimentChanged, accountChanged, authenticationPending, initialRefreshes, connectionsChanged, focusChanged, discoveryModes, discoveryTriggers, discoveryRequests, networkCalls, viewVisibilityChanged, workspaceTrust, preparation, allocations, reservationRequests,
+		instantiationService, contribution, controllers, contributions, contentProviders, optionGroups, sessionOptions, catalogLoads, languageModelVendors, customizations, progressMessages, progressCommands, agents, aliases, sends, completed, chatSessionsService, state, calls, policies, notifications, errorNotifications, resolvers, sentimentChanged, accountChanged, authenticationPending, initialRefreshes, connectionsChanged, focusChanged, discoveryModes, discoveryTriggers, discoveryRequests, networkCalls, viewVisibilityChanged, workspaceTrust, preparation, allocations, reservationRequests, cancelledGitOperations,
 		setChatVisible: async (visible: boolean) => {
 			state.chatVisible = visible;
 			viewVisibilityChanged.fire({ id: ChatViewId, visible });
@@ -675,6 +763,12 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 		whenAllocationStarted: allocationStarted.p,
 		whenTaskDeleted: taskDeleted.p,
 		get taskDispatches() { return taskDispatches; },
+		setCloudSessionsEnabled(value: boolean | undefined, notify = true) {
+			state.cloudSessionsEnabled = value;
+			if (notify) {
+				defaultAccountChanged.fire(defaultAccountService.currentDefaultAccount);
+			}
+		},
 		addDraftWidget(initialResource = URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' })) {
 			let resource = initialResource;
 			let input = '';
@@ -788,7 +882,7 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			state.workspaceFolders = folders.map(toWorkspaceFolder);
 			workspaceFoldersChanged.fire({ added: state.workspaceFolders, removed, changed: [] });
 		},
-		addRepository: (repository: IGitRepository) => {
+		addRepository: (repository: ITestRepository) => {
 			if (!state.repositories.includes(repository)) {
 				state.repositories.push(repository);
 			}
@@ -796,12 +890,30 @@ function createHarness(store: Pick<DisposableStore, 'add'>, options?: {
 			scmRepositories.set(repository, scm);
 			repositoryAdded.fire(scm);
 		},
-		removeRepository: (repository: IGitRepository) => {
+		removeRepository: (repository: ITestRepository) => {
 			state.repositories = state.repositories.filter(candidate => candidate !== repository);
+			resolvedRepositories.delete(extUriBiasedIgnorePathCase.getComparisonKey(repository.rootUri));
 			const scm = scmRepositories.get(repository);
 			scmRepositories.delete(repository);
 			if (scm) {
 				repositoryRemoved.fire(scm);
+			}
+		},
+		fireFileChange: (watchedUri: URI, changedUri: URI = watchedUri, type: FileChangeType = FileChangeType.UPDATED) => {
+			const event = new FileChangesEvent([{ resource: changedUri, type }], false);
+			for (const emitter of fileWatchers.get(extUriBiasedIgnorePathCase.getComparisonKey(watchedUri)) ?? []) {
+				emitter.fire(event);
+			}
+		},
+		fireUncorrelatedFileChange: (changedUri: URI, type: FileChangeType = FileChangeType.UPDATED) => {
+			uncorrelatedFileChanges.fire(new FileChangesEvent([{ resource: changedUri, type }], false));
+		},
+		updateRepositoryRemotes: (repo: ITestRepository, remotes: readonly ILocalGitRemote[]) => {
+			repo.remotes = [...remotes];
+			const configUri = URI.joinPath(repo.rootUri, '.git', 'config');
+			const event = new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false);
+			for (const emitter of fileWatchers.get(extUriBiasedIgnorePathCase.getComparisonKey(configUri)) ?? []) {
+				emitter.fire(event);
 			}
 		},
 		setEnabled: async (key: string, enabled: boolean) => {
@@ -830,8 +942,8 @@ suite('Editor cloud sandbox discovery', () => {
 		h.viewVisibilityChanged.fire({ id: 'unrelated-view', visible: true });
 		await h.setEnabled(CloudSandboxSessionFeedEnabledSettingId, false);
 		await h.setEnabled(CloudSandboxSessionFeedEnabledSettingId, true);
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await timeout(20 * 60_000);
 		await h.refresh('automatic');
 		const before = [...h.networkCalls];
@@ -925,11 +1037,11 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 		const shown = h.setChatVisible(true);
 		const token = await started.p;
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		await pending.complete(undefined);
 		await shown;
 		const disabled = { cancelled: token.isCancellationRequested, network: [...h.networkCalls], items: h.items() };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh('automatic');
 		assert.deepStrictEqual({ disabled, network: h.networkCalls, items: h.items().map(item => item.label) }, {
 			disabled: { cancelled: true, network: ['feed'], items: [] },
@@ -1092,8 +1204,8 @@ suite('Editor cloud sandbox discovery', () => {
 				h.accountChanged.fire(h.state.accountKey);
 				await timeout(0);
 			} else {
-				await h.setEnabled(CloudSandboxEnabledSettingId, false);
-				await h.setEnabled(CloudSandboxEnabledSettingId, true);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 			}
 			const before = h.discoveryRequests.length;
 			await h.setChatVisible(true);
@@ -1132,7 +1244,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { chatVisible: false, enabled: false });
 		await h.setChatVisible(true);
 		h.state.accountKey = undefined;
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh('automatic');
 		const before = [...h.networkCalls];
 		h.state.accountKey = 'github:signed-in';
@@ -1152,6 +1264,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { storageService, chatVisible: false, listSessions: () => pending.p });
 		h.contribution.materializeTasks = false;
 		await Promise.all(h.initialRefreshes);
+		await timeout(0);
 		const before = { network: [...h.networkCalls], items: h.items().map(item => item.resource.toString()) };
 		const content = store.add(await h.contentProviders.get(CLOUD_SANDBOX_TASK_SCHEME)!.provideChatSessionContent(resource, CancellationToken.None));
 		await pending.complete({ kind: 'complete', sessions: [discovered] });
@@ -1316,6 +1429,31 @@ suite('Editor cloud sandbox discovery', () => {
 		}, {
 			connectedAddress: address, network: [], created: 0,
 			connected: [{ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name }],
+		});
+	});
+
+	test('maps task and runtime chats to their sandbox environment as tasks come and go', async () => {
+		const h = createHarness(store, { chatVisible: false });
+		const runtimeResource = URI.from({ scheme: sessionType, path: `/${discovered.sessionId}` });
+		const unknownTask = cloudSandboxTaskResource('unknown-task');
+		const lookup = () => [resource, runtimeResource, unknownTask].map(candidate => h.contribution.getChatEnvironmentId(candidate, undefined));
+		const taskEnvironment = derived(reader => h.contribution.getChatEnvironmentId(resource, reader));
+		const observed: (string | undefined)[] = [];
+		store.add(autorun(reader => { observed.push(taskEnvironment.read(reader)); }));
+
+		const before = lookup();
+		await h.setChatVisible(true);
+		await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+		const listed = lookup();
+		h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
+		await h.refresh();
+		const removed = lookup();
+
+		assert.deepStrictEqual({ before, listed, removed, observed }, {
+			before: [undefined, undefined, undefined],
+			listed: [discovered.environmentId, discovered.environmentId, undefined],
+			removed: [undefined, discovered.environmentId, undefined],
+			observed: [undefined, discovered.environmentId, undefined],
 		});
 	});
 
@@ -1588,7 +1726,7 @@ suite('Editor cloud sandbox discovery', () => {
 				h.state.result = { kind: 'incremental', sessions: [], removedTaskIds: [discovered.taskId] };
 				await h.refresh();
 			} else if (teardown === 'feature disable') {
-				await h.setEnabled(CloudSandboxEnabledSettingId, false);
+				await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 			} else if (teardown === 'AI disable') {
 				h.state.hidden = true;
 				h.sentimentChanged.fire();
@@ -1776,8 +1914,8 @@ suite('Editor cloud sandbox discovery', () => {
 		controller.setChatSessionItemArchived!(resource, true);
 		await entered.p;
 		controller.setChatSessionItemArchived!(resource, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		await pending.complete();
 		await timeout(0);
@@ -1796,7 +1934,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const folder = toAgentHostUri(URI.file('/workspaces/repo'), authority);
 		const otherEnvironment = folder.with({ authority: `${authority}-other` });
 		const before = await Promise.all([folder, otherEnvironment, URI.file(folder.path)].map(uri => h.workspaceTrust.getUriTrustInfo(uri)));
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		const after = await h.workspaceTrust.getUriTrustInfo(folder);
 		assert.deepStrictEqual({
 			before: before.map(info => info.trusted),
@@ -1906,6 +2044,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('already-visible Chat starts exactly one initial scan across controller registrations', async () => {
 		const h = createHarness(store);
 		await Promise.all(h.initialRefreshes);
+		await timeout(0);
 		assert.deepStrictEqual({ network: h.networkCalls, items: h.items().map(item => item.label) }, { network: ['feed', 'list'], items: [discovered.name] });
 	});
 
@@ -1953,6 +2092,144 @@ suite('Editor cloud sandbox discovery', () => {
 			repositoryOptions: [],
 			created: 0,
 		});
+	});
+
+	for (const enabled of [false, true, undefined]) {
+		test(`cloud creation eligibility ${enabled} does not gate existing sessions`, async () => {
+			const h = createHarness(store, { cloudSessionsEnabled: enabled });
+			await h.refresh();
+			await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+			const session = store.add(await h.contentProviders.get(sessionType)!.provideChatSessionContent(resource, CancellationToken.None));
+
+			assert.deepStrictEqual({
+				creationHidden: h.contributions.get(CLOUD_SANDBOX_SESSION_TYPE)?.hideFromSessionTypePicker,
+				aiGate: h.contributions.get(CLOUD_SANDBOX_SESSION_TYPE)?.when,
+				items: h.items().map(item => item.resource.toString()),
+				history: session.history.length,
+				connected: h.calls.connected.length,
+				removed: h.calls.removed,
+				created: h.calls.created,
+			}, {
+				creationHidden: enabled === false, aiGate: ChatContextKeys.enabled.key,
+				items: [resource.toString()], history: 2, connected: 1, removed: [], created: 0,
+			});
+		});
+	}
+
+	test('account changes refresh only creation availability without tearing down connected sessions', async () => {
+		const h = createHarness(store);
+		await h.refresh();
+		await h.contribution.connect({ environmentId: discovered.environmentId, sessionId: discovered.sessionId, name: discovered.name });
+		const provider = h.contentProviders.get(sessionType);
+		const availability: (boolean | undefined)[] = [];
+		for (const enabled of [false, true, false, undefined]) {
+			h.setCloudSessionsEnabled(enabled);
+			availability.push(h.contributions.get(CLOUD_SANDBOX_SESSION_TYPE)?.hideFromSessionTypePicker);
+		}
+		assert.deepStrictEqual({
+			availability, sameProvider: h.contentProviders.get(sessionType) === provider,
+			connected: h.state.connected, removed: h.calls.removed,
+		}, { availability: [true, false, true, false], sameProvider: true, connected: true, removed: [] });
+	});
+
+	test('eligibility refresh never withdraws the open draft type from the real session service', async () => {
+		const contributionStore = store.add(new DisposableStore());
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		const instantiationService = store.add(workbenchInstantiationService({ contextKeyService: () => contextKeyService }, store));
+		const chatSessionsService = store.add(instantiationService.createInstance(ChatSessionsService));
+		const h = createHarness(contributionStore, { chatVisible: false, chatSessionsService });
+		const draftResource = URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' });
+		const draft = store.add(await chatSessionsService.getOrCreateChatSession(draftResource, CancellationToken.None));
+		const availability: (boolean | undefined)[] = [];
+		store.add(chatSessionsService.onDidChangeAvailability(() => {
+			availability.push(chatSessionsService.getChatSessionContribution(CLOUD_SANDBOX_SESSION_TYPE)?.hideFromSessionTypePicker);
+		}));
+
+		h.setCloudSessionsEnabled(false);
+		h.setCloudSessionsEnabled(true);
+
+		assert.deepStrictEqual({
+			availability,
+			sameDraft: await chatSessionsService.getOrCreateChatSession(draftResource, CancellationToken.None) === draft,
+		}, { availability: [true, false], sameDraft: true });
+	});
+
+	test('delayed account initialization refreshes creation availability and rejects a pending draft', async () => {
+		const initialization = new DeferredPromise<IDefaultAccount | null>();
+		let account: IDefaultAccount | null = null;
+		const h = createHarness(store, {
+			defaultAccountService: new class extends mock<IDefaultAccountService>() {
+				override readonly onDidChangeDefaultAccount = Event.None;
+				override get currentDefaultAccount() { return account; }
+				override getDefaultAccount() { return initialization.p; }
+			}(),
+		});
+		const before = h.contributions.get(CLOUD_SANDBOX_SESSION_TYPE)?.hideFromSessionTypePicker;
+		const draft = h.startDraft('Keep this prompt');
+		const rejected = assert.rejects(draft, /Cloud session creation is not available for your account/);
+		account = upcastPartial<IDefaultAccount>({ entitlementsData: upcastPartial<IEntitlementsData>({ cloud_sessions_enabled: false }) });
+		await initialization.complete(account);
+		await rejected;
+		assert.deepStrictEqual({
+			before, after: h.contributions.get(CLOUD_SANDBOX_SESSION_TYPE)?.hideFromSessionTypePicker,
+			created: h.calls.created, commits: h.contribution.commits,
+		}, { before: false, after: true, created: 0, commits: [] });
+	});
+
+	for (const notify of [true, false]) {
+		test(`revoked eligibility rejects stale drafts and actions without losing prompt or attachments (notify=${notify})`, async () => {
+			const h = createHarness(store, { workspaceFolders: [], repositories: [] });
+			await h.workspaceTrust.setWorkspaceTrust(true);
+			const draftResource = URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' });
+			const provider = h.contentProviders.get(CLOUD_SANDBOX_SESSION_TYPE)!;
+			const draft = store.add(await provider.provideChatSessionContent(draftResource, CancellationToken.None));
+			const attachment: IChatRequestVariableEntry = { kind: 'file', id: 'file', name: 'file.ts', value: URI.file('/local/file.ts') };
+			h.setCloudSessionsEnabled(false, notify);
+			await assert.rejects(provider.provideChatSessionContent(draftResource, CancellationToken.None), /Cloud session creation is not available/);
+			await assert.rejects(h.contribution.getNewChatSessionInputState(), /Cloud session creation is not available/);
+			await assert.rejects(h.startDraft('Keep this prompt', { attachedContext: [attachment] }), /Cloud session creation is not available/);
+			await h.executeCommand(CLOUD_SANDBOX_SELECT_REPOSITORY_COMMAND_ID, draftResource);
+			h.addDraftWidget().setInput('Keep this prompt');
+			await timeout(0);
+			const request = h.instantiationService.get(IChatService).getSession(draftResource)?.getRequests()[0];
+
+			assert.deepStrictEqual({
+				prompt: request?.message.text, attachments: request?.attachedContext,
+				blocked: draft.isInputBlocked?.get(), created: h.calls.created,
+				allocations: h.allocations, commits: h.contribution.commits, aliases: h.aliases, sends: h.sends,
+				errors: h.errorNotifications.map(error => error instanceof Error ? error.message : error),
+			}, {
+				prompt: 'Keep this prompt', attachments: [attachment], blocked: false, created: 0,
+				allocations: [], commits: [], aliases: [], sends: [],
+				errors: ['Cloud session creation is not available for your account.'],
+			});
+		});
+	}
+
+	test('revocation while Send awaits preparation releases the reservation without creation or draft replacement', async () => {
+		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
+		const h = createHarness(store, {
+			workspaceFolders: [], repositories: [],
+			reserveSession: () => allocation.p,
+		});
+		await h.workspaceTrust.setWorkspaceTrust(true);
+		h.addDraftWidget().setInput('Keep this prompt');
+		await h.whenAllocationStarted;
+		const sending = assert.rejects(h.startDraft('Keep this prompt'), {
+			name: 'CloudSandboxStartupError',
+			message: 'Couldn\'t start the cloud session. Cloud sessions are not enabled for this account or organization.',
+		});
+		await timeout(0);
+		h.setCloudSessionsEnabled(false);
+		await sending;
+		await allocation.complete(reservedSession());
+		await h.whenTaskDeleted;
+
+		assert.deepStrictEqual({
+			created: h.calls.created, sent: h.sends, commits: h.contribution.commits, aliases: h.aliases,
+			deleted: h.calls.deletedTasks,
+		}, { created: 0, sent: [], commits: [], aliases: [], deleted: ['new-task'] });
 	});
 
 	test('discovered Cloud sessions advertise image attachments without local file attachments', async () => {
@@ -2087,7 +2364,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('disabling the feature withdraws the draft models vendor', async () => {
 		const h = createHarness(store);
 		await h.refresh();
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		assert.deepStrictEqual(h.languageModelVendors, []);
 	});
 
@@ -2213,38 +2490,36 @@ suite('Editor cloud sandbox discovery', () => {
 		assert.deepStrictEqual(draft.history, []);
 	});
 
-	for (const earlyPreparation of [false, true]) {
-		test(`editor draft preparation stays out of discovery and progress before Send (enabled=${earlyPreparation})`, async () => {
-			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
-			const h = createHarness(store, {
-				earlyPreparation, workspaceFolders: [], repositories: [],
-				listSessions: async () => ({ kind: 'complete', sessions: [] }),
-				reserveSession: () => allocation.p,
-			});
-			await h.workspaceTrust.setWorkspaceTrust(true);
-			await h.refresh();
-			const widget = h.addDraftWidget();
-			widget.setInput('hello');
-			await timeout(0);
-			const pending = { allocations: h.allocations.length, tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
-			await allocation.complete(reservedSession());
-			await timeout(0);
-			await h.refresh();
-			const ready = { tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
-			await h.preparation.clear();
-
-			assert.deepStrictEqual({ pending, ready }, {
-				pending: { allocations: earlyPreparation ? 1 : 0, tasks: 0, connections: 0, items: [], progress: [] },
-				ready: { tasks: 0, connections: 0, items: [], progress: [] },
-			});
+	test('editor draft preparation stays out of discovery and progress before Send', async () => {
+		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
+		const h = createHarness(store, {
+			workspaceFolders: [], repositories: [],
+			listSessions: async () => ({ kind: 'complete', sessions: [] }),
+			reserveSession: () => allocation.p,
 		});
-	}
+		await h.workspaceTrust.setWorkspaceTrust(true);
+		await h.refresh();
+		const widget = h.addDraftWidget();
+		widget.setInput('hello');
+		await timeout(0);
+		const pending = { allocations: h.allocations.length, tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
+		await allocation.complete(reservedSession());
+		await timeout(0);
+		await h.refresh();
+		const ready = { tasks: h.calls.created, connections: h.calls.connected.length, items: h.items(), progress: [...h.progressMessages] };
+		await h.preparation.clear();
+
+		assert.deepStrictEqual({ pending, ready }, {
+			pending: { allocations: 1, tasks: 0, connections: 0, items: [], progress: [] },
+			ready: { tasks: 0, connections: 0, items: [], progress: [] },
+		});
+	});
 
 	test('editor Send waits for the pending reservation and submits only the final prompt once', async () => {
 		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 		const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId, claimed: true };
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			reserveSession: () => allocation.p,
 			createSession: async () => created,
@@ -2279,7 +2554,7 @@ suite('Editor cloud sandbox discovery', () => {
 			const reservation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => reservation.p,
 				createSession: async () => created,
@@ -2317,7 +2592,7 @@ suite('Editor cloud sandbox discovery', () => {
 		test(`editor cleans a late reservation when the draft is ${abandoned}`, async () => {
 			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => allocation.p,
 			});
@@ -2342,7 +2617,7 @@ suite('Editor cloud sandbox discovery', () => {
 	}
 
 	test('editor does not prewarm a repository-backed draft with empty input', async () => {
-		const h = createHarness(store, { earlyPreparation: true, listSessions: async () => ({ kind: 'complete', sessions: [] }) });
+		const h = createHarness(store, { listSessions: async () => ({ kind: 'complete', sessions: [] }) });
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
 		const widget = h.addDraftWidget();
@@ -2358,7 +2633,6 @@ suite('Editor cloud sandbox discovery', () => {
 				taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId, claimed: true,
 			};
 			const h = createHarness(store, {
-				earlyPreparation: true,
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				createSession: async () => created,
 				connect: async () => { h.contentProviders.set(sessionType, upcastPartial<IChatSessionContentProvider>({})); },
@@ -2396,11 +2670,11 @@ suite('Editor cloud sandbox discovery', () => {
 	}
 
 	test('editor waits for repository resolution before reserving the tracked origin', async () => {
-		const resolving = new DeferredPromise<IGitRepository | undefined>();
+		const resolving = new DeferredPromise<ITestRepository | undefined>();
 		const h = createHarness(store, {
-			earlyPreparation: true, repositories: [],
+			repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
-			openRepository: () => resolving.p,
+			resolveRepository: () => resolving.p,
 		});
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
@@ -2423,7 +2697,6 @@ suite('Editor cloud sandbox discovery', () => {
 		test(`editor releases pending preparation when the ${change} changes with empty hidden input`, async () => {
 			const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 			const h = createHarness(store, {
-				earlyPreparation: true,
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				reserveSession: () => allocation.p,
 			});
@@ -2439,10 +2712,8 @@ suite('Editor cloud sandbox discovery', () => {
 					h.chatSessionsService.setSessionOption(URI.from({ scheme: CLOUD_SANDBOX_SESSION_TYPE, path: '/untitled-draft' }), CLOUD_SANDBOX_REPOSITORY_OPTION_GROUP, 'other/project');
 					break;
 				case 'tracked remote':
-					h.state.repositories[0].updateState({
-						...h.state.repositories[0].state.get(),
-						remotes: [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git', isReadOnly: false }],
-					});
+					h.updateRepositoryRemotes(h.state.repositories[0], [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }]);
+					await timeout(0);
 					break;
 				case 'workspace removed':
 					h.setWorkspaceFolders([]);
@@ -2463,7 +2734,7 @@ suite('Editor cloud sandbox discovery', () => {
 
 	test('editor keeps preparation when options change without changing repository', async () => {
 		const h = createHarness(store, {
-			earlyPreparation: true, listSessions: async () => ({ kind: 'complete', sessions: [] }),
+			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 		});
 		await h.workspaceTrust.setWorkspaceTrust(true);
 		await h.refresh();
@@ -2479,24 +2750,12 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 	});
 
-	test('editor repository preparation still requires the centralized setting', async () => {
-		const h = createHarness(store, {
-			earlyPreparation: false, listSessions: async () => ({ kind: 'complete', sessions: [] }),
-		});
-		await h.workspaceTrust.setWorkspaceTrust(true);
-		await h.refresh();
-		h.addDraftWidget().setInput('repository prompt');
-		await timeout(0);
-
-		assert.deepStrictEqual({ reservations: h.reservationRequests, tasks: h.calls.created }, { reservations: [], tasks: 0 });
-	});
-
 	test('editor can Send again after cancelled preparation without repeating early allocation', async () => {
 		const allocation = new DeferredPromise<ICloudSandboxReservedSession>();
 		const source = store.add(new CancellationTokenSource());
 		const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			reserveSession: () => allocation.p,
 			createSession: async () => created,
@@ -2529,7 +2788,7 @@ suite('Editor cloud sandbox discovery', () => {
 			let failPreflight = true;
 			const created: ICloudSandboxCreatedSession = { taskId: 'new-task', sessionId: 'new-session', environmentId: discovered.environmentId };
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				beforeTaskRequest: () => { if (failPreflight) { throw error; } },
 				createSession: async () => created,
@@ -2561,7 +2820,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('editor preserves a preflight error when returning unused preparation cannot delete it', async () => {
 		const error = new CloudSandboxAuthenticationRequiredError();
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			beforeTaskRequest: () => { throw error; },
 			deleteTask: async () => { throw new Error('cleanup unavailable'); },
@@ -2587,7 +2846,7 @@ suite('Editor cloud sandbox discovery', () => {
 
 	test('editor retains a claimed environment after an uncertain task-creation failure without replaying', async () => {
 		const h = createHarness(store, {
-			earlyPreparation: true, workspaceFolders: [], repositories: [],
+			workspaceFolders: [], repositories: [],
 			listSessions: async () => ({ kind: 'complete', sessions: [] }),
 			createSession: async () => { throw new Error('task outcome unknown'); },
 		});
@@ -2834,7 +3093,7 @@ suite('Editor cloud sandbox discovery', () => {
 				environmentId: discovered.environmentId, claimed,
 			};
 			const h = createHarness(store, {
-				earlyPreparation: true, workspaceFolders: [], repositories: [],
+				workspaceFolders: [], repositories: [],
 				listSessions: async () => ({ kind: 'complete', sessions: [] }),
 				createSession: async () => created,
 				connect: async () => {
@@ -2986,7 +3245,7 @@ suite('Editor cloud sandbox discovery', () => {
 			const h = createHarness(store, {
 				workspaceFolders: [folder],
 				scmRepositories: [],
-				openRepository: async root => {
+				resolveRepository: async root => {
 					opened.push(root.toString());
 					return repository(['https://github.com/example/project.git']);
 				},
@@ -3004,7 +3263,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('rejects a repository outside the workspace returned by Git', async () => {
 		const h = createHarness(store, {
 			scmRepositories: [],
-			openRepository: async () => repository(['https://github.com/example/project.git'], URI.file('/unrelated')),
+			resolveRepository: async () => repository(['https://github.com/example/project.git'], URI.file('/unrelated')),
 		});
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), warnings: h.calls.repositoryErrors }, {
@@ -3019,7 +3278,7 @@ suite('Editor cloud sandbox discovery', () => {
 		let lookups = 0;
 		const h = createHarness(store, {
 			repositories: [],
-			openRepository: async () => {
+			resolveRepository: async () => {
 				lookups++;
 				return resolved ? available : undefined;
 			},
@@ -3034,6 +3293,183 @@ suite('Editor cloud sandbox discovery', () => {
 			before: [], after: ['/original-task'], lookups: 2, scans: 1,
 		});
 	});
+
+	test('resolves remote workspace folder remotes from .git/config when local git is unavailable', async () => {
+		const remoteFolder = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/remote/project' });
+		const fileService = createInMemoryFileService(store, 'vscode-remote');
+		await fileService.createFolder(URI.joinPath(remoteFolder, '.git'));
+		await fileService.createFolder(URI.joinPath(remoteFolder, 'src'));
+		await fileService.writeFile(URI.joinPath(remoteFolder, '.git', 'config'), VSBuffer.fromString('[remote "origin"]\n\turl = https://github.com/example/project.git\n'));
+		const h = createHarness(store, {
+			workspaceFolders: [URI.joinPath(remoteFolder, 'src')],
+			repositories: [],
+			scmRepositories: [],
+			localGitService: new NullLocalGitService(),
+			fileService,
+		});
+		const added = Event.toPromise(Event.filter(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		await h.refresh();
+		await added;
+		assert.deepStrictEqual({
+			items: h.items().map(item => item.resource.path),
+			repositoryOptions: h.repositoryOptions(),
+			errors: h.calls.repositoryErrors,
+		}, {
+			items: ['/original-task'],
+			repositoryOptions: [],
+			errors: [],
+		});
+	});
+
+	test('reacts to uncorrelated onDidFilesChange events for extension-provided filesystems', async () => {
+		const extFolder = URI.from({ scheme: 'ext-fs', authority: 'remote', path: '/ext/project' });
+		const configUri = URI.joinPath(extFolder, '.git', 'config');
+		let configContent = '[remote "origin"]\n\turl = https://github.com/example/project.git\n';
+		const onDidFilesChange = store.add(new Emitter<FileChangesEvent>());
+		const fileService = new class extends mock<IFileService>() {
+			override readonly onDidFilesChange = onDidFilesChange.event;
+			override hasProvider(resource: URI): boolean {
+				return resource.scheme === 'ext-fs';
+			}
+			override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, URI.joinPath(extFolder, '.git'))) {
+					return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override async readFile(resource: URI): Promise<IFileContent> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, configUri)) {
+					return upcastPartial<IFileContent>({ resource, value: VSBuffer.fromString(configContent) });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override createWatcher() {
+				// Extension-provided filesystems emit uncorrelated events on fileService.onDidFilesChange instead.
+				return { onDidChange: Event.None, dispose: () => { } };
+			}
+		}();
+		const h = createHarness(store, {
+			workspaceFolders: [extFolder],
+			repositories: [],
+			scmRepositories: [],
+			localGitService: new NullLocalGitService(),
+			fileService,
+		});
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		const added = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		await h.refresh();
+		await added;
+		const before = h.items().map(item => item.resource.path);
+
+		configContent = '[remote "origin"]\n\turl = https://github.com/other/project.git\n';
+		const removed = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		onDidFilesChange.fire(new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false));
+		await removed;
+
+		assert.deepStrictEqual({ before, after: h.items() }, { before: ['/original-task'], after: [] });
+	});
+
+	test('reads remotes after subscribing when .git/config changes during findGitConfig and lets a newer watcher event win', async () => {
+		const statGate = new DeferredPromise<void>();
+		const configUri = URI.joinPath(workspaceFolder, '.git', 'config');
+		const watcherEmitter = store.add(new Emitter<FileChangesEvent>());
+		const uncorrelatedEmitter = store.add(new Emitter<FileChangesEvent>());
+		let currentRemotes: readonly ILocalGitRemote[] = [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }];
+		const fileService = new class extends mock<IFileService>() {
+			override readonly onDidFilesChange = uncorrelatedEmitter.event;
+			override hasProvider(resource: URI): boolean {
+				return resource.scheme === Schemas.file;
+			}
+			override async stat(resource: URI): Promise<IFileStatWithMetadata> {
+				if (extUriBiasedIgnorePathCase.isEqual(resource, URI.joinPath(workspaceFolder, '.git'))) {
+					await statGate.p;
+					return upcastPartial<IFileStatWithMetadata>({ isDirectory: true, resource });
+				}
+				throw new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+			}
+			override createWatcher() {
+				return { onDidChange: watcherEmitter.event, dispose: () => { } };
+			}
+		}();
+		let fetchCount = 0;
+		const firstFetchGate = new DeferredPromise<void>();
+		const h = createHarness(store, {
+			workspaceFolders: [workspaceFolder],
+			repositories: [],
+			scmRepositories: [],
+			fileService,
+			localGitService: new class extends mock<ILocalGitService>() {
+				override async getRepositoryRoot(): Promise<string | undefined> {
+					return workspaceFolder.fsPath;
+				}
+				override async getFetchRemotes(): Promise<readonly ILocalGitRemote[]> {
+					const call = ++fetchCount;
+					if (call === 1) {
+						// Simulate a slow post-subscribe read that gets superseded by a newer watcher event.
+						await firstFetchGate.p;
+						return [{ name: 'origin', fetchUrl: 'https://github.com/stale/project.git' }];
+					}
+					return currentRemotes;
+				}
+				override async cancel(): Promise<void> { }
+			}(),
+		});
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		await h.refresh();
+		assert.deepStrictEqual({ items: h.items(), fetchCount }, { items: [], fetchCount: 0 });
+
+		// Edit .git/config while findGitConfig is in flight, then complete findGitConfig.
+		currentRemotes = [{ name: 'origin', fetchUrl: 'https://github.com/example/project.git' }];
+		await statGate.complete();
+		await timeout(0);
+		assert.strictEqual(fetchCount, 1);
+
+		// Fire a newer watcher event while the post-subscribe read (call 1) is still pending.
+		const added = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		watcherEmitter.fire(new FileChangesEvent([{ resource: configUri, type: FileChangeType.UPDATED }], false));
+		await added;
+		// Completing the superseded first fetch must not overwrite the newer result.
+		await firstFetchGate.complete();
+		await timeout(0);
+
+		assert.deepStrictEqual(h.items().map(item => item.resource.path), ['/original-task']);
+	});
+
+	test('updates repository scope on uncorrelated onDidFilesChange through the default harness', async () => {
+		const localRepository = repository(['https://github.com/example/project.git']);
+		const h = createHarness(store, { repositories: [localRepository] });
+		await h.refresh();
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
+		const before = h.items().map(item => item.resource.path);
+
+		localRepository.remotes = [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }];
+		const removed = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		h.fireUncorrelatedFileChange(URI.joinPath(workspaceFolder, '.git', 'config'));
+		await removed;
+
+		assert.deepStrictEqual({ before, after: h.items() }, { before: ['/original-task'], after: [] });
+	});
+
+	for (const folder of [URI.file('/link/project'), URI.file('/link/project/src')]) {
+		test(`matches symlinked workspace ${folder.path} when logical root is preserved`, async () => {
+			const linkedRoot = URI.file('/link/project');
+			const h = createHarness(store, {
+				workspaceFolders: [folder],
+				repositories: [repository(['https://github.com/example/project.git'], linkedRoot)],
+				scmRepositories: [],
+			});
+			await h.refresh();
+			assert.deepStrictEqual({
+				items: h.items().map(item => item.resource.path),
+				repositoryOptions: h.repositoryOptions(),
+				errors: h.calls.repositoryErrors,
+			}, {
+				items: ['/original-task'],
+				repositoryOptions: [],
+				errors: [],
+			});
+		});
+	}
 
 	test('does not use repositories outside the workspace', async () => {
 		const h = createHarness(store, { workspaceFolders: [URI.file('/local/unrelated')] });
@@ -3063,16 +3499,21 @@ suite('Editor cloud sandbox discovery', () => {
 	test('repository discovery, remote changes, and removal update the scoped list', async () => {
 		const h = createHarness(store, { repositories: [] });
 		await h.refresh();
+		const controller = h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!;
 		const before = h.items().map(item => item.resource.path);
 		const localRepository = repository(['https://github.com/example/project.git']);
-		const addedEvent = Event.toPromise(Event.filter(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		const addedEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
 		h.addRepository(localRepository);
 		await addedEvent;
 		const added = h.items().map(item => item.resource.path);
-		const originalState = localRepository.state.get();
-		localRepository.updateState({ ...originalState, remotes: [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git', isReadOnly: false }] });
+		const originalRemotes = [...localRepository.remotes];
+		const removedEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.removed?.length));
+		h.updateRepositoryRemotes(localRepository, [{ name: 'origin', fetchUrl: 'https://github.com/other/project.git' }]);
+		await removedEvent;
 		const changed = h.items().map(item => item.resource.path);
-		localRepository.updateState(originalState);
+		const restoredEvent = Event.toPromise(Event.filter(controller.onDidChangeChatSessionItems, delta => !!delta.addedOrUpdated?.length));
+		h.updateRepositoryRemotes(localRepository, originalRemotes);
+		await restoredEvent;
 		const restored = h.items().map(item => item.resource.path);
 		h.removeRepository(localRepository);
 		assert.deepStrictEqual({ before, added, changed, restored, removed: h.items(), scans: h.calls.discovered, connected: h.calls.connected }, {
@@ -3080,17 +3521,31 @@ suite('Editor cloud sandbox discovery', () => {
 		});
 	});
 
-	test('ignores Git status changes that do not change repository scope', async () => {
-		const h = createHarness(store);
+	test('ignores unrelated file and config changes that do not change repository scope', async () => {
+		let lookups = 0;
+		const localRepository = repository(['https://github.com/example/project.git']);
+		const h = createHarness(store, {
+			repositories: [localRepository],
+			resolveRepository: async () => {
+				lookups++;
+				return localRepository;
+			},
+		});
 		await h.refresh();
+		const lookupsAfterInitial = lookups;
 		const deltas: IChatSessionItemsDelta[] = [];
 		store.add(h.controllers.get(CLOUD_SANDBOX_TASK_SCHEME)!.onDidChangeChatSessionItems(delta => deltas.push(delta)));
-		const localRepository = h.state.repositories[0];
-		localRepository.updateState({
-			...localRepository.state.get(),
-			indexChanges: [{ uri: URI.joinPath(workspaceFolder, 'file.ts'), originalUri: undefined, modifiedUri: undefined }],
+		const configUri = URI.joinPath(workspaceFolder, '.git', 'config');
+		h.fireFileChange(configUri, URI.joinPath(workspaceFolder, '.git', 'index'));
+		await timeout(0);
+		const lookupsAfterUnrelated = lookups;
+		h.fireFileChange(configUri);
+		await timeout(0);
+		assert.deepStrictEqual({ deltas, lookupsAfterUnrelated, lookupsAfterConfigChange: lookups }, {
+			deltas: [],
+			lookupsAfterUnrelated: lookupsAfterInitial,
+			lookupsAfterConfigChange: lookupsAfterInitial + 1,
 		});
-		assert.deepStrictEqual(deltas, []);
 	});
 
 	test('refreshes discovery repository scope without accepting older metadata', async () => {
@@ -3110,9 +3565,31 @@ suite('Editor cloud sandbox discovery', () => {
 		assert.deepStrictEqual(snapshots, [[], [], ['/original-task'], []]);
 	});
 
+	test('cancels queued per-folder repository lookups once SCM registers the repository containing them', async () => {
+		const folders = [workspaceFolder, URI.joinPath(workspaceFolder, 'src'), URI.joinPath(workspaceFolder, 'test')];
+		const lookups: { readonly root: string; readonly operationId: string }[] = [];
+		const h = createHarness(store, {
+			workspaceFolders: folders,
+			repositories: [],
+			scmRepositories: [],
+			resolveRepository: (root, operationId) => {
+				lookups.push({ root: root.path, operationId });
+				return new DeferredPromise<ITestRepository | undefined>().p;
+			},
+		});
+		await h.refresh();
+		h.addRepository(repository(['https://github.com/example/project.git']));
+		assert.deepStrictEqual(lookups.map(({ root, operationId }) => ({ root, cancelled: h.cancelledGitOperations.has(operationId) })), [
+			{ root: '/local/project', cancelled: true },
+			{ root: '/local/project/src', cancelled: true },
+			{ root: '/local/project/test', cancelled: true },
+			{ root: '/local/project', cancelled: false },
+		]);
+	});
+
 	test('a repository lookup completing after a workspace change does not restore unrelated rows', async () => {
-		const pending = new DeferredPromise<IGitRepository | undefined>();
-		const h = createHarness(store, { openRepository: () => pending.p });
+		const pending = new DeferredPromise<ITestRepository | undefined>();
+		const h = createHarness(store, { resolveRepository: () => pending.p });
 		await h.refresh();
 		h.setWorkspaceFolders([URI.file('/local/unrelated')]);
 		await pending.complete(repository(['https://github.com/example/project.git']));
@@ -3121,10 +3598,38 @@ suite('Editor cloud sandbox discovery', () => {
 	});
 
 	test('repository lookup failures are logged and do not expose all projects', async () => {
-		const h = createHarness(store, { openRepository: async () => { throw new Error('Git unavailable'); } });
+		const h = createHarness(store, { resolveRepository: async () => { throw new Error('Git unavailable'); } });
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), errors: h.calls.repositoryErrors }, {
 			items: [], errors: ['[CloudSandbox] Failed to resolve workspace repository'],
+		});
+	});
+
+	test('skips Git repository lookups in untrusted workspaces and runs them when trust is granted', async () => {
+		let lookups = 0;
+		const h = createHarness(store, {
+			workspaceTrusted: false,
+			resolveRepository: async () => {
+				lookups++;
+				return repository(['https://github.com/example/project.git']);
+			},
+		});
+		await h.refresh();
+		await timeout(0);
+		const untrusted = { lookups, items: h.items().map(item => item.resource.path) };
+
+		await h.workspaceTrust.setWorkspaceTrust(true);
+		await timeout(0);
+		const trusted = { lookups, items: h.items().map(item => item.resource.path) };
+
+		await h.workspaceTrust.setWorkspaceTrust(false);
+		await timeout(0);
+		const revoked = { lookups, items: h.items().map(item => item.resource.path) };
+
+		assert.deepStrictEqual({ untrusted, trusted, revoked }, {
+			untrusted: { lookups: 0, items: [] },
+			trusted: { lookups: 1, items: ['/original-task'] },
+			revoked: { lookups: 1, items: [] },
 		});
 	});
 
@@ -3436,6 +3941,7 @@ suite('Editor cloud sandbox discovery', () => {
 			},
 		});
 		await started.p;
+		await timeout(0);
 		const before = restored.items().map(item => [item.resource.toString(), item.label, item.status]);
 		const offlineTrusted = (await restored.workspaceTrust.getUriTrustInfo(toAgentHostUri(URI.file('/workspaces/repo'), authority))).trusted;
 		await pending.complete({
@@ -3594,9 +4100,9 @@ suite('Editor cloud sandbox discovery', () => {
 			},
 		});
 		await h.refresh();
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		result = { kind: 'failed', reason: 'Authentication unavailable' };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		result = { kind: 'complete', sessions: [{ ...discovered, name: 'Found after signing in' }] };
 		expectRetry = true;
@@ -3814,7 +4320,7 @@ suite('Editor cloud sandbox discovery', () => {
 		assert.deepStrictEqual({ counts, policies: h.policies, removed: h.calls.removed }, { counts: [1, 1, 0], policies: [], removed: [address] });
 	});
 
-	for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+	for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 		test(`tears down discovery, content, and routing when ${setting} is disabled`, async () => {
 			const h = createHarness(store);
 			await h.refresh();
@@ -3839,7 +4345,7 @@ suite('Editor cloud sandbox discovery', () => {
 	test('does not commit a discovery response after the feature is disabled', async () => {
 		const pending = new DeferredPromise<ICloudSandboxDiscoveryResult>();
 		const h = createHarness(store, { listSessions: () => pending.p });
-		await h.setEnabled(CloudSandboxEnabledSettingId, false);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, false);
 		await pending.complete({ kind: 'complete', sessions: [discovered] });
 		await h.refresh();
 		assert.deepStrictEqual({ items: h.items(), controllers: h.controllers.size, policies: h.policies }, { items: [], controllers: 0, policies: [] });
@@ -3849,7 +4355,7 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store, { enabled: false });
 		await h.refresh();
 		const before = { discovered: h.calls.discovered, controllers: h.controllers.size };
-		await h.setEnabled(CloudSandboxEnabledSettingId, true);
+		await h.setEnabled(RemoteAgentHostsEnabledSettingId, true);
 		await h.refresh();
 		assert.deepStrictEqual({ before, after: h.items().map(item => item.label) }, { before: { discovered: 0, controllers: 0 }, after: [discovered.name] });
 	});
@@ -3858,8 +4364,11 @@ suite('Editor cloud sandbox discovery', () => {
 		const h = createHarness(store);
 		await h.refresh();
 		const storage = store.add(new InMemoryStorageService());
-		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage));
-		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage));
+		const localChatAvailability = store.add(new LocalChatAvailabilityService());
+		// No sessions, so no worktrees to filter by
+		const emptyAgentSessions = upcastPartial<IAgentSessionsService>({ model: upcastPartial<IAgentSessionsService['model']>({ sessions: [], onDidChangeSessions: Event.None }) });
+		const cloud = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Cloud] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
+		const local = store.add(new AgentSessionsFilter({ allowedProviders: [AgentSessionProviders.Local] }, h.chatSessionsService, storage, emptyAgentSessions, upcastPartial<IUriIdentityService>({ extUri: extUriBiasedIgnorePathCase }), localChatAvailability));
 		const session = upcastPartial<IAgentSession>({ providerType: sessionType, status: ChatSessionStatus.NeedsInput });
 		assert.deepStrictEqual({ cloud: cloud.exclude(session), local: local.exclude(session), resource: h.items()[0].resource.toString() }, { cloud: false, local: true, resource: resource.toString() });
 	});

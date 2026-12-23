@@ -104,7 +104,7 @@ export class ChatResourcesControl extends Disposable {
 		this._chatKey = derived(this, reader => sessionResource.read(reader)?.toString());
 		// A recorded file can be missing: the agent can record it before writing it, or delete it later.
 		const recordedTargets = derived(this, reader => [...new Set(recorded.read(reader).map(resource => resource.resource.toString()))]);
-		const recordedExistence = mapObservableArrayCached(this, recordedTargets, (target, store) => [target, /* Resources that no file system provides, such as settings, count as existing: nothing can tell. */ observeChatResourceExists(this._fileService, URI.parse(target), store, true)] as const);
+		const recordedExistence = mapObservableArrayCached(this, recordedTargets, (target, store) => [target, observeChatResourceExists(this._fileService, URI.parse(target), store)] as const);
 		this._resources = derived(this, reader => {
 			if (this._chatKey.read(reader) === undefined) {
 				return new Map();
@@ -163,15 +163,16 @@ export class ChatResourcesControl extends Disposable {
 
 		const availableHeight = derived(this, reader => availableSpace.read(reader) - SHOWN_RESOURCE_CHROME_HEIGHT);
 		const shownList = derived(this, reader => {
+			const chat = this._chatKey.read(reader);
 			const shown = this._shown.read(reader);
-			return shown ? [shown] : [];
+			return chat !== undefined && shown ? [{ chat, resource: shown }] : [];
 		});
-		const frames = mapObservableArrayCached(this, shownList, (resource, store) =>
+		const frames = mapObservableArrayCached(this, shownList, ({ resource }, store) =>
 			store.add(this._instantiationService.createInstance(ChatShownResourceFrame, resource, this._getSize(resource), this._getContentHeight(resource), availableHeight, getBoundary, {
 				openInEditor: () => this._openInEditor(resource),
 				// Closing hides the resource; its pill shows it again, like a tab.
 				close: () => this._select(null),
-			})), resource => `${resource.id}\u0000${resource.resource.toString()}`);
+			})), ({ chat, resource }) => `${chat}\u0000${resource.id}\u0000${resource.resource.toString()}`);
 		this._register(autorun(reader => {
 			dom.reset(element, ...frames.read(reader).map(frame => frame.element));
 		}));

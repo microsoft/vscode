@@ -7,6 +7,8 @@ import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { IChatSuggestedRequestService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
+import { ChatSuggestedRequestService } from '../../../../contrib/chat/browser/sessionObserver/chatSuggestedRequestService.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CodeEditorWidget, ICodeEditorWidgetOptions } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { Position } from '../../../../../editor/common/core/position.js';
@@ -54,7 +56,7 @@ import { IChatDebugService } from '../../../../contrib/chat/common/chatDebugServ
 import { ChatOpenDiagnosticsService, IChatOpenDiagnosticsService } from '../../../../contrib/chat/common/chatOpenDiagnosticsService.js';
 import { IPromptsService } from '../../../../contrib/chat/common/promptSyntax/service/promptsService.js';
 import { IChatWidgetHistoryService } from '../../../../contrib/chat/common/widget/chatWidgetHistoryService.js';
-import { IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
+import { CHAT_DEFAULT_MAX_CONTENT_WIDTH, IChatLayoutService } from '../../../../contrib/chat/common/widget/chatLayoutService.js';
 import { IAgentSessionsService } from '../../../../contrib/chat/browser/agentSessions/agentSessionsService.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { AgentHostConnectionsService } from '../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
@@ -100,6 +102,7 @@ import '../../../../../editor/contrib/zoneWidget/browser/zoneWidget.css';
 import '../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { MockChatModeService } from '../../../../contrib/chat/test/common/mockChatModeService.js';
 import { testIWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
+import { ILocalChatAvailabilityService, LocalChatAvailabilityService } from '../../../../contrib/chat/common/localChatAvailability.js';
 
 const SAMPLE_CODE = `import { useState, useEffect } from 'react';
 
@@ -178,6 +181,7 @@ function renderInlineChatZoneWidget({ container, disposableStore, theme, focus }
 			reg.define(IContextKeyService, ContextKeyService);
 			reg.define(IMenuService, MenuService);
 			reg.define(IMarkdownRendererService, MarkdownRendererService);
+			reg.define(IChatSuggestedRequestService, ChatSuggestedRequestService);
 			reg.defineInstance(IRemoteAgentService, new TestRemoteAgentService());
 
 			reg.defineInstance(IAccessibleViewService, new class extends mock<IAccessibleViewService>() {
@@ -229,6 +233,7 @@ function renderInlineChatZoneWidget({ container, disposableStore, theme, focus }
 			reg.defineInstance(IChatLayoutService, new class extends mock<IChatLayoutService>() {
 				override readonly fontFamily = observableValue<string | null>('fontFamily', null);
 				override readonly fontSize = observableValue('fontSize', 13);
+				override readonly maxContentWidth = observableValue('maxContentWidth', CHAT_DEFAULT_MAX_CONTENT_WIDTH);
 			}());
 			reg.defineInstance(IChatTipService, new class extends mock<IChatTipService>() {
 				override readonly onDidChangeTip = Event.None;
@@ -331,6 +336,7 @@ function renderInlineChatZoneWidget({ container, disposableStore, theme, focus }
 				override readonly managedSandboxEnforced = constObservable(false);
 				override readonly managedSandboxAllowsBypass = constObservable(true);
 			}());
+			reg.define(ILocalChatAvailabilityService, LocalChatAvailabilityService);
 			reg.defineInstance(IChatContextService, new class extends mock<IChatContextService>() { }());
 			reg.defineInstance(IChatAttachmentWidgetRegistry, new class extends mock<IChatAttachmentWidgetRegistry>() { }());
 			reg.defineInstance(IChatAttachmentResolveService, new class extends mock<IChatAttachmentResolveService>() { }());

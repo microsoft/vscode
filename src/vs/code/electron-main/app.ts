@@ -47,6 +47,8 @@ import { isLaunchedFromCli } from '../../platform/environment/node/argvHelper.js
 import { getResolvedShellEnv } from '../../platform/shell/node/shellEnv.js';
 import { IExtensionHostStarter, ipcExtensionHostStarterChannelName } from '../../platform/extensions/common/extensionHostStarter.js';
 import { ExtensionHostStarter } from '../../platform/extensions/electron-main/extensionHostStarter.js';
+import { ipcExtensionLockChannelName } from '../../platform/extensions/common/extensionLock.js';
+import { ExtensionLockMainService, IExtensionLockMainService } from '../../platform/extensions/electron-main/extensionLockMainService.js';
 import { IExternalTerminalMainService } from '../../platform/externalTerminal/electron-main/externalTerminal.js';
 import { LinuxExternalTerminalService, MacExternalTerminalService, WindowsExternalTerminalService } from '../../platform/externalTerminal/node/externalTerminalService.js';
 import { ISandboxHelperMainService } from '../../platform/sandbox/electron-main/sandboxHelperService.js';
@@ -147,9 +149,6 @@ import { normalizeNFC } from '../../base/common/normalization.js';
 import { ICSSDevelopmentService, CSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
 import { INativeMcpDiscoveryHelperService, NativeMcpDiscoveryHelperChannelName } from '../../platform/mcp/common/nativeMcpDiscoveryHelper.js';
 import { NativeMcpDiscoveryHelperService } from '../../platform/mcp/node/nativeMcpDiscoveryHelperService.js';
-import { IMcpGatewayService, McpGatewayChannelName } from '../../platform/mcp/common/mcpGateway.js';
-import { McpGatewayService } from '../../platform/mcp/node/mcpGatewayService.js';
-import { McpGatewayChannel } from '../../platform/mcp/node/mcpGatewayChannel.js';
 import { IWebContentExtractorService } from '../../platform/webContentExtractor/common/webContentExtractor.js';
 import { NativeWebContentExtractorService } from '../../platform/webContentExtractor/electron-main/webContentExtractorService.js';
 import { AgentNetworkFilterService, IAgentNetworkFilterService } from '../../platform/networkFilter/common/networkFilterService.js';
@@ -253,12 +252,15 @@ export class CodeApplication extends Disposable {
 		// !!! DO NOT CHANGE without consulting the documentation !!!
 		//
 
-		const isUrlFromWindow = (requestingUrl?: string | undefined) => requestingUrl?.startsWith(`${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}`);
+		const vscodeFileOrigin = `${Schemas.vscodeFileResource}://${VSCODE_AUTHORITY}`;
+		const isUrlFromWindow = (requestingUrl?: string | undefined) => requestingUrl?.startsWith(vscodeFileOrigin);
 		const isUrlFromWebview = (requestingUrl: string | undefined) => requestingUrl?.startsWith(`${Schemas.vscodeWebview}://`);
 		const isUrlFromAuxiliaryWindow = (webContents: Electron.WebContents | null, requestingUrl: string | undefined, isMainFrame: boolean) =>
 			isMainFrame && requestingUrl === 'about:blank' && !!(webContents && this.auxiliaryWindowsMainService?.getWindowByWebContents(webContents));
 		const isRequestFromWindow = (webContents: Electron.WebContents | null, requestingUrl: string | undefined, isMainFrame: boolean) =>
 			isUrlFromWindow(requestingUrl) || isUrlFromAuxiliaryWindow(webContents, requestingUrl, isMainFrame);
+		const isWindowManagedFullscreen = (webContents: Electron.WebContents | null, permission: string) =>
+			permission === 'fullscreen' && !!webContents && !!this.windowsMainService?.getWindowByWebContents(webContents);
 
 		const alwaysAllowedPermissions = new Set(['pointerLock', 'notifications']);
 
@@ -274,6 +276,7 @@ export class CodeApplication extends Disposable {
 		const allowedPermissionsInCore = new Set([
 			...alwaysAllowedPermissions,
 			'media',
+			'display-capture',
 			'local-fonts',
 			// TODO(deepak1556): Should be removed once migration is complete
 			// https://github.com/microsoft/vscode/issues/239228
@@ -282,20 +285,20 @@ export class CodeApplication extends Disposable {
 
 		session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
 			if (isUrlFromWebview(details.requestingUrl)) {
-				return callback(allowedPermissionsInWebview.has(permission));
+				return callback(allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission));
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
-				return callback(allowedPermissionsInCore.has(permission));
+				return callback(allowedPermissionsInCore.has(permission) || isWindowManagedFullscreen(webContents, permission));
 			}
 			return callback(false);
 		});
 
 		session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
 			if (isUrlFromWebview(details.requestingUrl)) {
-				return allowedPermissionsInWebview.has(permission);
+				return allowedPermissionsInWebview.has(permission) || isWindowManagedFullscreen(webContents, permission);
 			}
 			if (isRequestFromWindow(webContents, details.requestingUrl, details.isMainFrame)) {
-				return allowedPermissionsInCore.has(permission);
+				return allowedPermissionsInCore.has(permission) || isWindowManagedFullscreen(webContents, permission);
 			}
 			return false;
 		});
@@ -387,8 +390,23 @@ export class CodeApplication extends Disposable {
 
 		const isAllowedVsCodeFileRequest = (details: Electron.OnBeforeRequestListenerDetails) => {
 			const frame = details.frame;
-			if (!frame || frame.isDestroyed() || !this.windowsMainService) {
+			if (!frame) {
+				// Web Worker requests are proxied through webRequest with no associated frame in
+				// Electron 45+ (electron/electron#55119); verify the browser-enforced initiator origin.
+				return details.webContentsId === undefined && details.initiatorOrigin === vscodeFileOrigin;
+			}
+			if (frame.isDestroyed() || !this.windowsMainService) {
 				return false;
+			}
+
+			// Fast path: check the owning BrowserWindow directly to avoid allocating
+			// BrowserWindow arrays via getAllWindowsExcludingOffscreen() on every request.
+			const contents = details.webContents;
+			if (contents && !contents.isDestroyed() && !contents.isOffscreen() && contents.mainFrame && !contents.mainFrame.isDestroyed() && frame.processId === contents.mainFrame.processId) {
+				const ownerWindow = BrowserWindow.fromWebContents(contents);
+				if (ownerWindow && ownerWindow.webContents === contents) {
+					return true;
+				}
 			}
 
 			// Check to see if the request comes from one of the main windows (or shared process) and not from embedded content
@@ -1304,6 +1322,9 @@ export class CodeApplication extends Disposable {
 		// Extension Host Starter
 		services.set(IExtensionHostStarter, new SyncDescriptor(ExtensionHostStarter));
 
+		// Extension Locks
+		services.set(IExtensionLockMainService, new SyncDescriptor(ExtensionLockMainService));
+
 		// Storage
 		services.set(IStorageMainService, new SyncDescriptor(StorageMainService));
 		services.set(IApplicationStorageMainService, new SyncDescriptor(ApplicationStorageMainService));
@@ -1375,7 +1396,6 @@ export class CodeApplication extends Disposable {
 			process.env,
 			() => this.resolveShellEnvironment(this.environmentMainService.args, process.env, false),
 		]));
-		services.set(IMcpGatewayService, new SyncDescriptor(McpGatewayService));
 
 		// Dev Only: CSS service (for ESM)
 		services.set(ICSSDevelopmentService, new SyncDescriptor(CSSDevelopmentService, undefined, true));
@@ -1527,8 +1547,6 @@ export class CodeApplication extends Disposable {
 		// MCP
 		const mcpDiscoveryChannel = ProxyChannel.fromService(accessor.get(INativeMcpDiscoveryHelperService), disposables);
 		mainProcessElectronServer.registerChannel(NativeMcpDiscoveryHelperChannelName, mcpDiscoveryChannel);
-		const mcpGatewayChannel = this._register(new McpGatewayChannel(mainProcessElectronServer, accessor.get(IMcpGatewayService), accessor.get(ILoggerMainService)));
-		mainProcessElectronServer.registerChannel(McpGatewayChannelName, mcpGatewayChannel);
 
 		// Logger
 		const loggerChannel = this._register(new LoggerChannel(accessor.get(ILoggerMainService)));
@@ -1542,6 +1560,10 @@ export class CodeApplication extends Disposable {
 		// Extension Host Starter
 		const extensionHostStarterChannel = ProxyChannel.fromService(accessor.get(IExtensionHostStarter), disposables);
 		mainProcessElectronServer.registerChannel(ipcExtensionHostStarterChannelName, extensionHostStarterChannel);
+
+		// Extension Locks
+		const extensionLockChannel = ProxyChannel.fromService(accessor.get(IExtensionLockMainService), disposables);
+		mainProcessElectronServer.registerChannel(ipcExtensionLockChannelName, extensionLockChannel);
 
 		// Utility Process Worker
 		const utilityProcessWorkerChannel = ProxyChannel.fromService(accessor.get(IUtilityProcessWorkerMainService), disposables);

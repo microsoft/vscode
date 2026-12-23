@@ -43,7 +43,9 @@ import { getWindowHost, ISessionHost, SessionHostKind } from '../../../../workbe
 import { BlockedSessionsList, IBlockedSessionsHeaderActionContext, ICommandCenterSessionsHeaderActionContext, registerBlockedSessionsItemActions, SessionsCommandCenterList } from './blockedSessionsList.js';
 import { SessionActionFeedback } from './sessionActionFeedback.js';
 import { BlockedSessionsIndicatorModel, RequiresInputKind } from './blockedSessionsIndicatorModel.js';
-import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../browser/sessionWorkspace.js';
+import { getSessionWorkspaceDisplayInfo, ISessionWorkspaceDisplayInfo } from '../../../../workbench/services/sessions/common/sessionWorkspaceDisplay.js';
+import { ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceTitleAriaLabel, renderSessionWorkspaceTitle } from '../../../../workbench/services/sessions/browser/sessionWorkspaceTitle.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../../workbench/services/environment/browser/environmentService.js';
 import { isAgentHostProvider } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
@@ -54,10 +56,13 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 
 /**
- * Internal command behind the command-center dropdown header's "Show All
+ * Internal command behind the blocked-sessions dropdown header's "Show All
  * Sessions" action.
  */
 const SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.showAllSessions';
+
+/** Internal command behind the command-center dropdown header's Search action. */
+const SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.searchSessions';
 
 /** Internal command behind the blocked-sessions dropdown header's bulk-ignore action. */
 const IGNORE_ALL_INPUT_NEEDED_COMMAND_ID = 'sessions.blockedSessions.ignoreAllInputNeeded';
@@ -68,7 +73,7 @@ const IGNORE_ALL_INPUT_NEEDED_COMMAND_ID = 'sessions.blockedSessions.ignoreAllIn
  */
 const HIDE_COMMAND_CENTER_SESSIONS_COMMAND_ID = 'sessions.commandCenter.hideSessions';
 
-const COMMAND_CENTER_DROPDOWN_SHOW_DELAY = 50;
+const COMMAND_CENTER_DROPDOWN_SHOW_DELAY = 500;
 const COMMAND_CENTER_DROPDOWN_HIDE_DELAY = 200;
 const COMMAND_CENTER_DROPDOWN_CLOSE_ANIMATION_DURATION = 100;
 const COMMAND_CENTER_DROPDOWN_CLOSING_CLASS = 'agent-sessions-command-center-list-closing';
@@ -81,9 +86,9 @@ export function registerCommandCenterSessionsHeaderActions(): IDisposable {
 	return combinedDisposable(
 		MenuRegistry.appendMenuItem(Menus.CommandCenterSessionsHeader, {
 			command: {
-				id: SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
-				title: localize('showAllSessions', "Show All Sessions"),
-				icon: Codicon.listSelection,
+				id: SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
+				title: localize('searchCommandCenterSessions', "Search Sessions"),
+				icon: Codicon.search,
 			},
 			group: 'navigation',
 			order: 1,
@@ -138,6 +143,9 @@ export function registerBlockedSessionsHeaderCommands(): IDisposable {
 	return combinedDisposable(
 		CommandsRegistry.registerCommand(SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
 			context.showAllSessions();
+		}),
+		CommandsRegistry.registerCommand(SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
+			context.search?.();
 		}),
 		CommandsRegistry.registerCommand(IGNORE_ALL_INPUT_NEEDED_COMMAND_ID, (_accessor, context: IBlockedSessionsHeaderActionContext) => {
 			context.ignoreAllSessions();
@@ -264,6 +272,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		@IChatWindowService private readonly chatWindowService: IChatWindowService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IContextMenuService contextMenuService: IContextMenuService,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 	) {
 		super(undefined, action, options);
 		this._windowHost = getWindowHost(sessionHost);
@@ -291,6 +300,10 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 			this._showDropdownScheduler.cancel();
 		}));
 		this._register(contextMenuService.onDidHideContextMenu(() => this._contextMenuVisible = false));
+		this._register(this.quickInputService.onShow(() => {
+			this._showDropdownScheduler.cancel();
+			this._openContextView?.close();
+		}));
 
 		// Replay the attention blink when the model reports a genuinely new, not-yet-
 		// visible block. Invalidate the cached render state so the identical pill is
@@ -303,7 +316,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		// Re-render when the active session's workspace or quick-chat kind changes
 		this._register(autorun(reader => {
 			const sessionData = this._windowHost.session.read(reader);
-			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader);
+			this._workspaceInfo = getSessionWorkspaceDisplayInfo(sessionData, this._windowHost.chat.read(reader), reader, sessionWorkspacesService);
 			this._isQuickChat = sessionData?.isQuickChat?.read(reader) ?? false;
 			this._lastRenderState = undefined;
 			this._render();
@@ -351,7 +364,7 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 			this._pointerOverAnchor = true;
 			this._hideDropdownScheduler.cancel();
 			this._cancelDropdownCloseAnimation();
-			if (!this._openContextView && !this._contextMenuVisible) {
+			if (!this._openContextView && !this._contextMenuVisible && !this.quickInputService.currentQuickInput) {
 				this._showDropdownScheduler.schedule();
 			}
 		}));
@@ -468,9 +481,8 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 			: reminderCount > 1
 				? localize('nSessionAttentionReminders', "{0} sessions still require attention", reminderCount)
 				: undefined;
-		const accessibleTitleWithBranch = contextTitle && workspaceInfo?.branch
-			? localize('agentSessionsSessionWithBranchAccessible', "{0}, branch {1}", contextTitle, workspaceInfo.branch)
-			: contextTitle;
+		const title = contextTitle ? { label: contextTitle, icon: workspaceInfo?.icon ?? (this._isQuickChat ? Codicon.commentDiscussion : undefined), branch: workspaceInfo?.branch } : undefined;
+		const accessibleTitleWithBranch = title && getSessionWorkspaceTitleAriaLabel(title);
 		const accessibleTitle = accessibleTitleWithBranch
 			? localize('agentSessionsShowSessionsWithTitle', "Show Sessions: {0}", accessibleTitleWithBranch)
 			: localize('agentSessionsShowSessions', "Show Sessions");
@@ -484,45 +496,8 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 		// Center group: workspace icon and name
 		const centerGroup = $('div.agent-sessions-titlebar-center');
 
-		if (contextTitle) {
-			const workspaceGroup = $('div.agent-sessions-titlebar-workspace-group');
-			if (workspaceInfo) {
-				const workspaceIconEl = $(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(workspaceInfo.icon)}`, { 'aria-hidden': 'true' });
-				workspaceGroup.appendChild(workspaceIconEl);
-			} else if (this._isQuickChat) {
-				const workspaceIconEl = $(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(Codicon.commentDiscussion)}`, { 'aria-hidden': 'true' });
-				workspaceGroup.appendChild(workspaceIconEl);
-			}
-
-			const workspaceEl = $('div.agent-sessions-titlebar-workspace');
-			workspaceEl.textContent = contextTitle;
-			workspaceGroup.appendChild(workspaceEl);
-			centerGroup.appendChild(workspaceGroup);
-			this._dynamicDisposables.add(this.hoverService.setupManagedHover(
-				this.options.hoverDelegate ?? getDefaultHoverDelegate('element'),
-				workspaceEl,
-				() => workspaceEl.scrollWidth > workspaceEl.clientWidth ? contextTitle : undefined,
-			));
-		}
-
-		if (workspaceInfo?.branch) {
-			const separatorEl = $('span.agent-sessions-titlebar-separator', { 'aria-hidden': 'true' });
-			separatorEl.textContent = '·';
-			centerGroup.appendChild(separatorEl);
-
-			const branchGroup = $('div.agent-sessions-titlebar-branch-group');
-			const branchIconEl = $(`div.agent-sessions-titlebar-branch-icon${ThemeIcon.asCSSSelector(Codicon.gitBranchCompact)}`, { 'aria-hidden': 'true' });
-			branchGroup.appendChild(branchIconEl);
-
-			const branchEl = $('div.agent-sessions-titlebar-branch');
-			branchEl.textContent = workspaceInfo.branch;
-			branchGroup.appendChild(branchEl);
-			centerGroup.appendChild(branchGroup);
-			this._dynamicDisposables.add(this.hoverService.setupManagedHover(
-				this.options.hoverDelegate ?? getDefaultHoverDelegate('element'),
-				branchEl,
-				() => branchEl.scrollWidth > branchEl.clientWidth ? workspaceInfo.branch : undefined,
-			));
+		if (title) {
+			this._dynamicDisposables.add(renderSessionWorkspaceTitle(centerGroup, title, this.hoverService, this.options.hoverDelegate ?? getDefaultHoverDelegate('element')));
 		}
 
 		sessionPill.appendChild(centerGroup);
@@ -742,7 +717,6 @@ export class SessionsTitleBarWidget extends BaseActionViewItem {
 					this.contextViewService.layout();
 				}));
 
-				store.add(this.quickInputService.onShow(() => this._openContextView?.close()));
 				store.add(addDisposableListener(viewContainer, EventType.MOUSE_ENTER, () => {
 					this._pointerOverDropdown = true;
 					this._hideDropdownScheduler.cancel();

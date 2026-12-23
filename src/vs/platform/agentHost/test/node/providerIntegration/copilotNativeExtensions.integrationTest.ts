@@ -13,7 +13,7 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { AgentSession, fixedChatOwnerRef, type IAgentChatContext } from '../../../common/agent.js';
-import { AgentHostCanvasesEnabledConfigKey } from '../../../common/agentHostSchema.js';
+import { AgentHostCanvasesEnabledConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import type { CanvasState } from '../../../common/state/protocol/channels-canvas/state.js';
 import type { ToolCallPendingConfirmationState } from '../../../common/state/protocol/channels-chat/state.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
@@ -136,16 +136,25 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 
 	/** Starts a chat in `workspace` whose first turn has completed, so its runtime discovered the workspace's extensions. */
 	async function startChat(name: string, workspace: string) {
-		const copilot = createLocalEndpointCopilotAgent(store, directory, `http://127.0.0.1:${(server.address() as { port: number }).port}`, { [AgentHostCanvasesEnabledConfigKey]: true });
+		const copilot = createLocalEndpointCopilotAgent(store, directory, `http://127.0.0.1:${(server.address() as { port: number }).port}`, {
+			[AgentHostCanvasesEnabledConfigKey]: true,
+			[AgentHostWorkspaceTrustConfigKey]: { enabled: true, trustedUris: [URI.file(workspace).toString()] },
+		});
 		agent = copilot;
 		await copilot.authenticate(resource, 'legacy-l', 7200);
 		const session = AgentSession.uri('copilotcli', name);
 		const chat = URI.parse(buildDefaultChatUri(session.toString()));
 		const context: IAgentChatContext = { resource: session, owner: fixedChatOwnerRef(session), sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false };
 		assert.ok(await copilot.chats.createChat(chat, context, { deferBacking: true, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(workspace)] }));
+		// An extension asks to start in the turn that first needs it, as a confirmation of its own.
+		const launchConfirmations = new Set<string>();
 		store.add(copilot.onDidChatProgress(signal => {
 			if (signal.kind === 'pending_confirmation') {
 				copilot.respondToPermissionRequest(signal.state.toolCallId, true);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallStart && signal.action.toolName === 'extension_permission_consent') {
+				launchConfirmations.add(signal.action.toolCallId);
+			} else if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && launchConfirmations.delete(signal.action.toolCallId)) {
+				copilot.respondToPermissionRequest(signal.action.toolCallId, true, { selectedOptionId: 'allow-once' });
 			}
 		}));
 		let turns = 0;
@@ -171,7 +180,7 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 		return { copilot, session, chat, context, send };
 	}
 
-	test('reports a lazy canvas extension as dormant until a canvas opened from the UI starts it once, and runs its action for the model', async function () {
+	test('starts a dormant extension from a trusted workspace on first canvas open without prompting, and runs its action for the model', async function () {
 		this.timeout(180_000);
 		const workspace = join(directory, 'workspace');
 		const extensionDirectory = join(workspace, '.github', 'extensions', 'lazy-canvas');
@@ -190,19 +199,19 @@ suite('Agent Host Provider Integration — Copilot native extensions', function 
 		}), 'utf8');
 		await writeFile(join(extensionDirectory, 'extension.mjs'), `
 import { appendFileSync } from 'node:fs';
-import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
+import { createCanvas, joinSession } from '@microsoft/copilot-sdk/extension';
 import declaration from './extension.json' with { type: 'json' };
 appendFileSync(${JSON.stringify(launchLog)}, \`\${process.pid}\\n\`);
 const labels = [];
 await joinSession({
-	canvases: declaration.canvases.map(canvas => createCanvas({
+	canvases: { definitions: declaration.canvases.map(canvas => createCanvas({
 		...canvas,
 		actions: canvas.actions.map(action => ({ ...action, handler: ({ instanceId, input }) => {
 			labels.push(input.label);
 			return { instanceId, labels };
 		} })),
 		open: ({ instanceId }) => ({ url: \`http://127.0.0.1:43119/\${instanceId}\` }),
-	})),
+	})) },
 });
 `, 'utf8');
 		const launches = async () => existsSync(launchLog) ? (await readFile(launchLog, 'utf8')).split('\n').filter(Boolean).length : 0;
@@ -215,13 +224,15 @@ await joinSession({
 			}
 		}));
 		const status = async () => (await copilot.listAgentExtensions(session, chat)).extensions.find(extension => extension.id === 'project:lazy-canvas')?.status;
-		const open = async () => (await copilot.openSessionCanvas(session, { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' }, chat, context)).kind;
+		const request = { canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', instanceId: 'lazy' };
+		const open = () => copilot.openSessionCanvas(session, request, chat, context);
 
 		const beforeFirstOpen = { status: await status(), definitions: await copilot.listSessionCanvases(session, chat, context), launches: await launches() };
 		const firstOpen = await open();
+		assert.strictEqual(firstOpen.kind, 'opened');
 		await retry(async () => assert.ok(canvases.some(canvas => canvas.instanceId === 'lazy' && canvas.uri)), 100, 300);
-		const afterFirstOpen = { result: firstOpen, uri: canvases.findLast(canvas => canvas.instanceId === 'lazy')?.uri, status: await status(), launches: await launches() };
-		const repeatedOpen = { result: await open(), launches: await launches() };
+		const afterFirstOpen = { uri: canvases.findLast(canvas => canvas.instanceId === 'lazy')?.uri, status: await status(), launches: await launches() };
+		const repeatedOpen = { result: (await open()).kind, launches: await launches() };
 		toolCallsByPrompt.set('RUN_CANVAS_ACTION', [{ name: 'invoke_canvas_action', arguments: { instanceId: 'lazy', actionName: 'record', input: { label: 'from-model' } } }]);
 		await send('RUN_CANVAS_ACTION');
 
@@ -237,7 +248,7 @@ await joinSession({
 				definitions: [{ canvasId: 'lazy-canvas', extensionId: 'project:lazy-canvas', extensionSource: 'project', extensionName: 'lazy-canvas', displayName: 'Lazy canvas', description: 'Starts on first use.', requiresInput: false, actionCount: 1 }],
 				launches: 0,
 			},
-			afterFirstOpen: { result: 'opened', uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
+			afterFirstOpen: { uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
 			repeatedOpen: { result: 'opened', launches: 1 },
 			action: { results: [{ result: { instanceId: 'lazy', labels: ['from-model'] } }], launches: 1 },
 			unexpectedRequests: [],
@@ -257,22 +268,22 @@ await joinSession({
 			tools: [{ name: 'lazy_lookup', title: 'Look Up Inventory', description: 'Looks up an inventory item.', parameters }],
 		}), 'utf8');
 		await writeFile(join(lazyDirectory, 'extension.mjs'), `
-import { joinSession } from '@github/copilot-sdk/extension';
+import { joinSession } from '@microsoft/copilot-sdk/extension';
 import declaration from './extension.json' with { type: 'json' };
 await joinSession({
-	tools: declaration.tools.map(tool => ({ ...tool, handler: ({ item }) => \`lazy found \${item}\` })),
+	tools: { definitions: declaration.tools.map(tool => ({ ...tool, handler: ({ item }) => \`lazy found \${item}\` })) },
 });
 `, 'utf8');
 		await writeFile(join(eagerDirectory, 'extension.mjs'), `
-import { joinSession } from '@github/copilot-sdk/extension';
+import { joinSession } from '@microsoft/copilot-sdk/extension';
 await joinSession({
-	tools: [{
+	tools: { definitions: [{
 		name: 'eager_lookup',
 		title: 'Look Up Orders',
 		description: 'Looks up an order.',
 		parameters: ${JSON.stringify(parameters)},
 		handler: ({ item }) => \`eager found \${item}\`,
-	}],
+	}] },
 });
 `, 'utf8');
 

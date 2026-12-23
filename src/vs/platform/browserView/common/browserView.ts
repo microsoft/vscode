@@ -10,6 +10,7 @@ import { extUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, IExtUri } fro
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri, toAgentHostUri } from '../../agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SESSION_LINK_SCHEME } from '../../agentHost/common/openSessionLink.js';
 import { ISandboxNetworkRestrictions } from '../../sandbox/common/sandboxSettingsResolutionHelper.js';
 import { ITunnelProxyInfo } from '../../tunnel/common/tunnelProxy.js';
 import { IPermissionCategoryState, ISerializedBrowserPermissionsSnapshot, IBrowserDeviceCandidate, BrowserDeviceType, PermissionCategory } from './browserPermissions.js';
@@ -21,6 +22,7 @@ export enum BrowserViewCommandId {
 	Open = `${commandPrefix}.open`,
 	OpenFile = `${commandPrefix}.openFile`,
 	NewTab = `${commandPrefix}.newTab`,
+	DuplicateTab = `${commandPrefix}.duplicateTab`,
 	QuickOpen = `${commandPrefix}.quickOpen`,
 	OpenOrList = `${commandPrefix}.openOrList`,
 	CloseAll = `${commandPrefix}.closeAll`,
@@ -162,6 +164,15 @@ export interface IBrowserViewWindowConfiguration {
 
 	/** Whether AI features are disabled for this window. */
 	readonly aiFeaturesDisabled?: boolean;
+	/**
+	 * User agent for the window's browser views. When unset, the default
+	 * Electron user agent is used. Device emulation still takes precedence.
+	 */
+	readonly userAgent?: string;
+	/** Default color scheme for the window's browser views. Unset means `system`. */
+	readonly colorScheme?: BrowserViewColorScheme;
+	/** Whether the window's color theme is dark, which the `theme` color scheme follows. */
+	readonly isDarkColorTheme?: boolean;
 	/** Maximum number of entries to retain per browser session history. */
 	readonly maxHistoryEntries?: number;
 	/**
@@ -211,11 +222,14 @@ export const BROWSER_REMOTE_FILE_SCHEMES: readonly string[] = [Schemas.vscodeRem
  * location on that remote's own file system, or `undefined` for anything else. The inverse of {@link fileUrlToRemoteUri}.
  */
 export function getBrowserViewRemoteFile(uri: URI): { readonly scheme: string; readonly authority: string; readonly fileUri: URI } | undefined {
+	// A remote URI can have a path starting with `//` (such as a trusted folder `vscode-remote://ssh-remote+host//home/x`),
+	// but a `file:` URI without an authority cannot, so collapse them to the single root they mean on the remote.
+	const path = uri.path.replace(/^\/{2,}/, '/');
 	if (uri.scheme === Schemas.vscodeRemote) {
-		return { scheme: uri.scheme, authority: uri.authority, fileUri: uri.with({ scheme: Schemas.file, authority: '' }) };
+		return { scheme: uri.scheme, authority: uri.authority, fileUri: uri.with({ scheme: Schemas.file, authority: '', path }) };
 	}
 	if (uri.scheme === AGENT_HOST_SCHEME) {
-		const fileUri = fromAgentHostUri(uri);
+		const fileUri = fromAgentHostUri(uri.with({ path }));
 		// A file with an authority (`file://server/share`) is not on the host's own file system.
 		if (fileUri.scheme === Schemas.file && !fileUri.authority) {
 			return { scheme: uri.scheme, authority: uri.authority, fileUri };
@@ -317,14 +331,18 @@ export const enum BrowserViewPresentation {
 	Unlisted = 'unlisted',
 }
 
-export function getBrowserViewPopupAction(presentation: BrowserViewPresentation, url: string, hasRecentUserGesture: boolean, remoteNetwork = false): { action: 'integrated' | 'external' | 'deny'; consumeUserGesture: boolean } {
+/**
+ * @param allowAgentSessionLinks Whether the window hosting the view has an opener for `agent-host-session://` links,
+ * which makes them open externally as web links do. Otherwise they are denied.
+ */
+export function getBrowserViewPopupAction(presentation: BrowserViewPresentation, url: string, hasRecentUserGesture: boolean, remoteNetwork = false, allowAgentSessionLinks = false): { action: 'integrated' | 'external' | 'deny'; consumeUserGesture: boolean } {
 	if (presentation === BrowserViewPresentation.Listed) {
 		return { action: 'integrated', consumeUserGesture: false };
 	}
 	if (remoteNetwork) {
 		return { action: 'deny', consumeUserGesture: hasRecentUserGesture };
 	}
-	if (hasRecentUserGesture && matchesSomeScheme(url, Schemas.http, Schemas.https)) {
+	if (hasRecentUserGesture && (matchesSomeScheme(url, Schemas.http, Schemas.https) || (allowAgentSessionLinks && matchesSomeScheme(url, AGENT_HOST_SESSION_LINK_SCHEME)))) {
 		return { action: 'external', consumeUserGesture: true };
 	}
 	return { action: 'deny', consumeUserGesture: false };
@@ -371,6 +389,8 @@ export interface IBrowserViewCreationContext {
 	readonly presentation?: BrowserViewPresentation;
 	/** Grants automation clients access before the view is announced to other processes. */
 	readonly initialAudiences?: readonly IBrowserViewAudience[];
+	/** Replaces the window's default color scheme for this view and its popups. */
+	readonly colorScheme?: BrowserViewColorScheme;
 }
 
 /** Complete main-process creation contract for a browser view. */
@@ -469,11 +489,38 @@ export interface IBrowserViewState {
 	session: IBrowserViewSessionOptions;
 	storageKeys: IBrowserViewStorageKeys;
 	permissions: ISerializedBrowserPermissionsSnapshot;
+	pendingDialog?: IBrowserViewDialog;
 	browserZoomIndex: number;
 	elementSelectionState: IBrowserElementSelectionState;
 	isAreaSelectionActive: boolean;
 	device: IBrowserDeviceProfile | undefined;
+	/** The view's color scheme override, if any. */
+	colorScheme: 'light' | 'dark' | undefined;
 	audiences: IBrowserViewAudience[];
+}
+
+/**
+ * Only the current top-level origin or a pending main-frame navigation may request website sign-in.
+ * This is stricter than Chrome, which only blocks cross-origin images.
+ */
+export function getBrowserViewAuthenticationOrigin(url: string, mainFrameOrigin: string, navigationOrigin: string | undefined): string | undefined {
+	const origin = URL.parse(url)?.origin;
+	return origin && origin !== 'null' && (origin === mainFrameOrigin || origin === navigationOrigin) ? origin : undefined;
+}
+
+export interface IBrowserViewDialog {
+	readonly requestId: string;
+	readonly type: 'login' | 'alert' | 'confirm' | 'prompt';
+	readonly origin: string;
+	readonly message?: string;
+	readonly defaultPrompt?: string;
+}
+
+export interface IBrowserViewDialogResponse {
+	readonly accept: boolean;
+	readonly username?: string;
+	readonly password?: string;
+	readonly promptText?: string;
 }
 
 export interface IBrowserViewNavigationEvent {
@@ -669,6 +716,26 @@ export interface IBrowserDeviceProfile {
 }
 
 /**
+ * The `prefers-color-scheme` a view reports: `system` follows Electron's native theme,
+ * `theme` follows the window's VS Code color theme, and `light` and `dark` are fixed.
+ */
+export type BrowserViewColorScheme = 'system' | 'theme' | 'light' | 'dark';
+
+export function isBrowserViewColorScheme(value: unknown): value is BrowserViewColorScheme {
+	return value === 'system' || value === 'theme' || value === 'light' || value === 'dark';
+}
+
+/** The scheme a view reports for `scheme`, or `undefined` to follow the native theme. */
+export function resolveBrowserViewColorScheme(scheme: BrowserViewColorScheme | undefined, isDark: boolean): 'light' | 'dark' | undefined {
+	switch (scheme) {
+		case 'theme': return isDark ? 'dark' : 'light';
+		case 'light':
+		case 'dark': return scheme;
+		default: return undefined;
+	}
+}
+
+/**
  * This should match the isolated world ID defined in `preload-browserView.ts`.
  */
 export const browserViewIsolatedWorldId = 999;
@@ -691,8 +758,10 @@ export interface BrowserViewEventData {
 	onDidPickArea: IBrowserViewRect | undefined;
 	onDidChangeAreaSelectionActive: boolean;
 	onDidChangeDeviceEmulation: IBrowserDeviceProfile | undefined;
+	onDidChangeColorScheme: 'light' | 'dark' | undefined;
 	onDidChangeAudiences: IBrowserViewAudience[];
 	onDidRequestPermission: IBrowserViewPermissionRequestEvent;
+	onDidChangeDialog: IBrowserViewDialog | undefined;
 	onDidChangePermissions: ISerializedBrowserPermissionsSnapshot;
 	onDidRequestOpenExternal: string;
 }
@@ -894,6 +963,9 @@ export interface IBrowserViewService {
 	/** Set or clear the active device profile for a browser view. */
 	setDeviceEmulation(id: string, device: IBrowserDeviceProfile | undefined): Promise<void>;
 
+	/** Override the view's color scheme, or clear the override to follow the view's default. */
+	setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void>;
+
 	/**
 	 * Trust a certificate for a given host in the browser view's session.
 	 * The page will be automatically reloaded after trusting.
@@ -944,6 +1016,9 @@ export interface IBrowserViewService {
 	 * @param deviceId The selected device id, or `null` to cancel
 	 */
 	selectDevice(id: string, requestId: string, deviceId: string | null): Promise<void>;
+
+	/** Answer the current browser dialog, identified by its request ID. */
+	respondToDialog(id: string, requestId: string, response: IBrowserViewDialogResponse): Promise<void>;
 
 	/**
 	 * Get captured console logs for a browser view.

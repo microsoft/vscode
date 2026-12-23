@@ -32,18 +32,18 @@ The main implementation layers are:
 
 Account selection and sign-in UX belong to the caller or host binding, not the engine. The [workbench service](../../workbench/services/github/common/githubService.ts) offers:
 
-- `acquireAccountApiClient(providerId, session, signal)`: capture the exact provider/session/account/scopes/issuer grant from an existing authentication session, without forwarding its token or choosing another session.
-- `acquireDefaultAccountApiClient(signal)`: use the selected default account's existing repository grant.
-- `acquireAnonymousApiClient(signal)`: read GitHub.com data without selecting an account or obtaining credentials.
+- `acquireAccountApiClient(providerId, session, cancellationToken)`: capture the exact provider/session/account/scopes/issuer grant from an existing authentication session, without forwarding its credential or choosing another session.
+- `acquireDefaultAccountApiClient(cancellationToken)`: use the selected default account's existing repository grant: the default GitHub account, or, while the default account is not a GitHub account, the person's GitHub account for repository data; not for Copilot features.
+- `acquireAnonymousApiClient(cancellationToken)`: read GitHub.com data without selecting an account or obtaining credentials.
 
 Callers retaining a grant for cache keys or comparisons can use `toGitHubAuthorizationContext(providerId, session)`, which shares the session-based acquisition's token-free conversion.
 
 ```ts
-const client = await gitHubService.acquireAccountApiClient(providerId, session, signal);
+const client = await gitHubService.acquireAccountApiClient(providerId, session, cancellationToken);
 try {
 	const repository = await client.repositories.get(
 		{ owner: 'microsoft', repo: 'vscode' },
-		signal,
+		cancellationToken,
 		{ caller: 'repositoryPicker' },
 	);
 	// Use repository.
@@ -56,7 +56,7 @@ These portable clients are directly disposable. The older `IGitHubService.acquir
 
 Important lifetime rules:
 
-- The acquisition signal controls acquisition, not the acquired client's lifetime. Dispose the client when its owning operation or feature ends.
+- The acquisition token controls acquisition, not the acquired client's lifetime. Dispose the client when its owning operation or feature ends.
 - Grant changes invalidate affected clients. Consumers retaining clients must discard account-bound state when invalidated.
 - Same-session token renewal retains the lease while replacing credentials; it does not replay interrupted writes.
 - Different grants and endpoints have separate private state. Releasing a client does not reset live server cooldowns.
@@ -88,14 +88,16 @@ The [account interface](common/account/account.ts) is the authoritative list of 
 | Mission Control | [Automations](common/missionControl/automations.ts), [tasks](common/missionControl/tasks.ts), [environments](common/missionControl/environments.ts) |
 | Copilot Connector catalog and connection management | [Connectors](common/connectors/connectors.ts) |
 
-Repository operations use `RepositoryRef` (`{ owner, repo }`); [toRepositoryRef](common/client/routing.ts) converts an `owner/repository` identifier without silently dropping extra path segments. Typed request methods take an `AbortSignal` and optional trailing request options. They normally return parsed domain data or `void`, not transport objects, ETags, or header collections. Domain-specific counts, cursors, nullable values, and acceptance states remain meaningful; HTTP success does not necessarily mean an asynchronous operation has completed.
+Repository operations use `RepositoryRef` (`{ owner, repo }`); [toRepositoryRef](common/client/routing.ts) converts an `owner/repository` identifier without silently dropping extra path segments. Typed request methods take a `CancellationToken` and optional trailing request options. They normally return parsed domain data or `void`, not transport objects, ETags, or header collections. Domain-specific counts, cursors, nullable values, and acceptance states remain meaningful; HTTP success does not necessarily mean an asynchronous operation has completed.
 
 ### Domain-specific boundaries
 
 - **Mission Control:** bindings approve service endpoints; individual calls cannot choose a host or supply authentication. Environment connection and task-feed credentials are not cached or coalesced. Feed negotiation uses a separately approved GitHub gateway. Feed renewal prefers server-relative lifetimes to avoid client-clock skew, retaining the timestamp fallback for older servers. Dispatched mutations with uncertain outcomes require reconciliation, not blind retries. See the [execution provider](common/client/localMissionControlRequestProvider.ts).
+- **Environment ports:** `environments.listPorts`, `forwardPort`, and `stopForwardingPort` use a separately approved ports gateway. Any other request to an environment's ports route, such as one with a query string, dot segments, a different case, or an encoded segment, is rejected before it is sent instead of falling back to the default API. Forwarding is private-only, and the service authorizes each operation. Lists are neither cached nor coalesced; mutations are not replayed automatically. Callers reconcile uncertain outcomes by listing again. Returned HTTPS URLs are navigation targets, not API endpoints, and must not receive the API credential. Callers read the list when a session opens and on demand, never on a timer. The Mission Control live feed doesn't advertise port changes yet; once it does, a change it advertises should prompt the next read.
 - **Connectors:** the [workbench consumer](../../workbench/contrib/chat/browser/aiCustomization/copilotConnectorsService.ts) owns account selection, consent, and polling. Catalog status does not grant runtime MCP access. The [provider](common/client/localConnectorsRequestProvider.ts) enforces its response-size bound, no redirects, and no automatic replay.
 - **Raw repository content:** reads are anonymous and confined to the configured raw origin and pinned repository/commit path. The text-download limit is 1 MiB; mutable refs must first be resolved to a full SHA-1 or SHA-256 commit. Raw files are not fetched through arbitrary response-provided URLs. See the [content client](common/content/contentClient.ts).
 - **Legacy resources and guarded mutations:** existing [subscriptions](common/githubQueryService.ts) and [compound mutations](common/githubPullRequestMutationService.ts) retain their own polling, reconciliation, and authorization rules. A raw endpoint call is not a replacement for guarded merging or reply-and-resolve behavior; an unpublished review reply must not be treated as a published comment.
+- **Pull request subscriptions:** [closed and merged PRs](common/pullRequestResourceService.ts) stop polling. While a subscriber is active, a read blocked by SAML single sign-on still retries with backoff so it can pick up a fresh authorization link or recognize restored access. This retries reads, not actions.
 - **Issue reporter:** classic web and desktop issue creation uses the existing selected GitHub session through the [form-service bridge](../../workbench/contrib/issue/browser/issueFormService.ts), without selecting the default account or requesting additional scopes. The reporter captures the selected session ID, account, scopes, and issuer alongside its credential, so token renewal retains the same authorization. Unavailable or changed grants fail rather than substituting credentials. Similar-issue search uses the anonymous client. Browser previews and the separate attachment-upload pipeline retain their existing behavior and authentication.
 
 The workbench's [session feed](../../workbench/contrib/chat/browser/remoteAgentHost/cloudSandboxSessionFeed.ts) uses exponential reconnect backoff with jitter (one-second base, 60-second cap), resetting only after a connection stays healthy for 60 seconds. A failed HTTP negotiation still stops feed retries for that lifetime; discovery polling remains available.
@@ -127,6 +129,8 @@ Request and response bodies cross IPC as buffered text; domain parsers run besid
 
 Bindings own their fetch implementation. There is no automatic move to another machine or executor after a failed request.
 
+Fetch implementations accept a cancellation token and a disposable lifetime that covers the request and its response body. The [base fetch adapter](../../base/parts/request/common/fetch.ts) translates cancellation for native networking; the engine disposes that lifetime after consuming or cancelling the body, not when headers arrive. Request deadlines and credential invalidation retain their domain errors independently of caller cancellation.
+
 - **Browser:** CORS and browser/OS proxy and certificate behavior apply. A restricted repository-read fallback can follow browser-opaque redirects; it validates the final destination but cannot guarantee that no intermediate origin was contacted.
 - **Shared process:** [createFetch](electron-utility/githubFetch.ts) uses local-machine proxy/PAC, authentication, shell environment, and certificate integration. Remote-workspace settings do not select its proxy.
 - **Agent Host:** the binding reuses the host's existing network implementation.
@@ -156,7 +160,7 @@ Gist results contain only the ID, browser URL, and inline file content with bina
 2. Reuse request providers, routing helpers, and execution policy. Do not add another fetch stack, credential path, or arbitrary authenticated URL escape hatch.
 3. Verify response fields against the service contract. Preserve meaningful omission and null values; do not replace unavailable data with success-shaped defaults.
 4. Choose [schema parsers](common/client/schema.ts) deliberately: `parse.object` retains extra fields and reuses unchanged inputs; `parse.copyObject` projects declared fields, with nested filtering composed explicitly. `parse.optional(parser, defaultValue)` defaults only `undefined`, not `null`.
-5. Supply the fixed API domain for telemetry, forward caller/signal/options, and add focused contract tests. Exercise serialized IPC when changing the execution boundary.
+5. Supply the fixed API domain for telemetry, forward caller/token/options, and add focused contract tests. Exercise serialized IPC when changing the execution boundary.
 
 ## Telemetry
 

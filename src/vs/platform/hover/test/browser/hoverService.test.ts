@@ -24,7 +24,7 @@ import { TestAccessibilityService } from '../../../accessibility/test/common/tes
 import { mainWindow } from '../../../../base/browser/window.js';
 import { NoMatchingKb } from '../../../keybinding/common/keybindingResolver.js';
 import { IMarkdownRendererService } from '../../../markdown/browser/markdownRenderer.js';
-import type { IHoverWidget } from '../../../../base/browser/ui/hover/hover.js';
+import type { IHoverWidget, IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { AnchorAlignment, AnchorPosition } from '../../../../base/common/layout.js';
 import type { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -60,7 +60,8 @@ suite('HoverService', () => {
 				return {
 					getLabel() { return ''; },
 					getAriaLabel() { return ''; },
-					getElectronAccelerator() { return null; },
+					getElectronGlobalShortcutAccelerator() { return null; },
+					getElectronMenuAccelerator() { return null; },
 					getUserSettingsLabel() { return null; },
 					isWYSIWYG() { return false; },
 					hasMultipleChords() { return false; },
@@ -1195,6 +1196,37 @@ suite('HoverService', () => {
 			assert.deepStrictEqual({ blocked, calls }, { blocked: [], calls: ['show'] });
 		}));
 
+		test('shows a hover requested by show() unless it is hidden or disposed first', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const shown: string[] = [];
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			const cancels = {
+				hidden: (hover: IManagedHover) => hover.hide(),
+				disposed: (hover: IManagedHover) => hover.dispose(),
+				pressed: (_hover: IManagedHover, target: HTMLElement) => target.dispatchEvent(new MouseEvent('mousedown')),
+				// The pointer leaving the target must not drop a hover shown by command.
+				left: (_hover: IManagedHover, target: HTMLElement) => target.dispatchEvent(new MouseEvent('mouseleave')),
+			};
+			for (const [label, cancel] of Object.entries(cancels)) {
+				const target = createTarget();
+				const hover = store.add(hoverService.setupManagedHover(delegate, target, label, { onDidShow: () => shown.push(label) }));
+				hover.show();
+				cancel(hover, target);
+			}
+			await timeout(0);
+			assert.deepStrictEqual({ shown, hovers: fixture.querySelectorAll('.monaco-hover').length }, { shown: ['left'], hovers: 1 });
+		}));
+
+		test('a second show() replaces a pending one', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const target = createTarget();
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			const hover = store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+			hover.show(false);
+			hover.show(true);
+			await timeout(0);
+			const hovers = fixture.querySelectorAll<HTMLElement>('.monaco-hover');
+			assert.deepStrictEqual({ hovers: hovers.length, focused: hovers[0]?.contains(document.activeElement) }, { hovers: 1, focused: true });
+		}));
+
 		test('should use native title attribute when showNativeHover is true', () => {
 			const target = createTarget();
 			const hover = hoverService.setupManagedHover(
@@ -1390,6 +1422,32 @@ suite('HoverService', () => {
 
 			const hovers = fixture.querySelectorAll('.monaco-hover');
 			assert.strictEqual(hovers.length, 0, 'Hover should not re-show on window reactivation');
+		}));
+
+		test('should not show hover on focus restored by a closing quick input, but still on focus moves within it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const delegate = store.add(instantiationService.createInstance(WorkbenchHoverDelegate, 'element', undefined, {}));
+			const quickInput = fixture.appendChild(document.createElement('div'));
+			quickInput.classList.add('quick-input-widget');
+			const quickInputBox = quickInput.appendChild(document.createElement('input'));
+			const hoverCountAfterFocus = async (target: HTMLElement) => {
+				store.add(hoverService.setupManagedHover(delegate, target, 'Test'));
+				target.dispatchEvent(new FocusEvent('focus', { bubbles: true, relatedTarget: quickInputBox }));
+				await timeout(500);
+				const count = fixture.querySelectorAll('.monaco-hover').length;
+				hoverService.hideHover(true);
+				await timeout(0);
+				return count;
+			};
+
+			const outside = createTarget();
+			const quickInputButton = quickInput.appendChild(document.createElement('div'));
+			assert.deepStrictEqual({
+				focusLeavingQuickInput: await hoverCountAfterFocus(outside),
+				focusWithinQuickInput: await hoverCountAfterFocus(quickInputButton),
+			}, {
+				focusLeavingQuickInput: 0,
+				focusWithinQuickInput: 1,
+			});
 		}));
 	});
 

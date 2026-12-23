@@ -11,7 +11,6 @@ import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import Severity from '../../../../base/common/severity.js';
-// eslint-disable-next-line local/code-translation-remind -- Experimental entry is excluded from production translation resources.
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -19,6 +18,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
+import { QuickInputController } from '../../../../platform/quickinput/browser/quickInputController.js';
 import { IInputOptions, IPickOptions, IQuickPickItem, QuickPickInput } from '../../../../platform/quickinput/common/quickInput.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { QuickInputService } from '../../../../workbench/services/quickinput/browser/quickInputService.js';
@@ -48,6 +48,10 @@ export class MobileQuickInputService extends QuickInputService {
 		@IOpenerService openerService: IOpenerService,
 	) {
 		super(configurationService, instantiationService, keybindingService, contextKeyService, themeService, layoutService, openerService);
+	}
+
+	protected override createController(): QuickInputController {
+		return super.createController(this.layoutService, { minimumItemHeight: 44, dockToBottom: true });
 	}
 
 	override async pick<T extends IQuickPickItem, O extends IPickOptions<T>>(picks: Promise<QuickPickInput<T>[]> | QuickPickInput<T>[], options?: O, token: CancellationToken = CancellationToken.None): Promise<(O extends { canPickMany: true } ? T[] : T) | undefined> {

@@ -5,8 +5,8 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
-import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
+import { VSBuffer, encodeBase64 } from '../../../../../base/common/buffer.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -26,8 +26,8 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../services/github/common/githubService.js';
-import { BrowserPluginGitCommandService } from '../../browser/pluginGitCommandService.js';
 import { parseGitHubCloneUrl } from '../../browser/githubRepoFetcher.js';
+import { BrowserPluginGitCommandService } from '../../browser/pluginGitCommandService.js';
 
 suite('BrowserPluginGitCommandService', () => {
 	const disposables = new DisposableStore();
@@ -304,7 +304,7 @@ suite('BrowserPluginGitCommandService', () => {
 			await started.p;
 			await timeout(0);
 			const settledBeforePeer = settled;
-			const peerCancelled = github.requests.find(value => value.request.path.endsWith('/blobs/late'))?.signal.aborted;
+			const peerCancelled = github.requests.find(value => value.request.path.endsWith('/blobs/late'))?.cancellationToken.isCancellationRequested;
 			await release.complete();
 			await rejected;
 			assert.deepStrictEqual({
@@ -319,9 +319,9 @@ suite('BrowserPluginGitCommandService', () => {
 			await clone();
 			queueResolve(github, sha2);
 			queueTree(github, sha2, [{ path: 'a.txt', mode: GitTreeEntryMode.File, type: 'blob', sha: 'revoked' }]);
-			github.queue(/\/git\/blobs\/revoked$/, async signal => {
+			github.queue(/\/git\/blobs\/revoked$/, async cancellationToken => {
 				github.leases.at(-1)!.invalidate();
-				signal.throwIfAborted();
+				CancellationToken.throwIfCanceled(cancellationToken);
 				return jsonResponse(blob('revoked', VSBuffer.fromString('new')));
 			});
 			github.queue(/\/commits\/main$/, new GitHubRequestError('Unauthorized', 'authentication', 401));
@@ -422,14 +422,16 @@ suite('BrowserPluginGitCommandService', () => {
 			});
 		});
 
-		test('materializes a different full SHA without ref resolution', async () => {
-			await clone();
-			queueRepoFetch(github, sha2, { 'a.txt': 'new' });
-			await service.checkout(targetDir, sha2, true);
-			assert.deepStrictEqual({
-				content: (await fileService.readFile(URI.joinPath(targetDir, 'a.txt'))).value.toString(), sha: await service.revParse(targetDir, 'HEAD'),
-			}, { content: 'new', sha: sha2 });
-		});
+		for (const sha of [sha2, '3'.repeat(64)]) {
+			test(`materializes a different full ${sha.length} character SHA without ref resolution`, async () => {
+				await clone();
+				queueRepoFetch(github, sha, { 'a.txt': 'new' });
+				await service.checkout(targetDir, sha, true);
+				assert.deepStrictEqual({
+					content: (await fileService.readFile(URI.joinPath(targetDir, 'a.txt'))).value.toString(), sha: await service.revParse(targetDir, 'HEAD'),
+				}, { content: 'new', sha });
+			});
+		}
 
 		test('resolves branch names and remembers the selected ref for later pulls', async () => {
 			await clone();
@@ -440,14 +442,15 @@ suite('BrowserPluginGitCommandService', () => {
 			assert.deepStrictEqual({ changed: await service.pull(targetDir), sha: await service.revParse(targetDir, 'HEAD') }, { changed: false, sha: sha2 });
 		});
 
-		test('checkoutCommit validates and materializes the exact requested commit', async () => {
-			await clone();
-			const pinned = 'a'.repeat(40);
-			queueResolve(github, pinned, pinned);
-			queueRepoFetch(github, pinned, { 'a.txt': 'pinned' });
-			await service.checkoutCommit(targetDir, pinned.toUpperCase());
-			assert.strictEqual(await service.revParse(targetDir, 'HEAD'), pinned);
-		});
+		for (const pinned of ['a'.repeat(40), 'b'.repeat(64)]) {
+			test(`checkoutCommit validates and materializes the exact requested ${pinned.length} character commit`, async () => {
+				await clone();
+				queueResolve(github, pinned, pinned);
+				queueRepoFetch(github, pinned, { 'a.txt': 'pinned' });
+				await service.checkoutCommit(targetDir, pinned.toUpperCase());
+				assert.strictEqual(await service.revParse(targetDir, 'HEAD'), pinned);
+			});
+		}
 
 		test('checkoutCommit rejects a mismatching resolved SHA without changing the cached tree', async () => {
 			await clone();
@@ -458,7 +461,7 @@ suite('BrowserPluginGitCommandService', () => {
 
 		test('rejects missing metadata and invalid pinned SHAs', async () => {
 			await assert.rejects(service.checkout(targetDir, 'main'), /no cached metadata/);
-			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full SHA-1/);
+			await assert.rejects(service.checkoutCommit(targetDir, 'short'), /not a full commit hash/);
 		});
 	});
 
@@ -476,11 +479,11 @@ suite('BrowserPluginGitCommandService', () => {
 	});
 });
 
-type ResponseFactory = ApiResponse<string> | Error | ((signal: AbortSignal) => Promise<ApiResponse<string>>);
+type ResponseFactory = ApiResponse<string> | Error | ((cancellationToken: CancellationToken) => Promise<ApiResponse<string>>);
 
 class StubGitHubService extends mock<IWorkbenchGitHubService>() {
 	private readonly responses: { path: RegExp; response: ResponseFactory }[] = [];
-	readonly requests: { request: Omit<ApiRequest, 'body'>; authorization: GitHubAuthorizationContext | undefined; signal: AbortSignal }[] = [];
+	readonly requests: { request: Omit<ApiRequest, 'body'>; authorization: GitHubAuthorizationContext | undefined; cancellationToken: CancellationToken }[] = [];
 	readonly leases: { authorization: GitHubAuthorizationContext | undefined; invalidate: () => void; disposed: boolean }[] = [];
 
 	constructor(private readonly store: DisposableStore) {
@@ -493,15 +496,15 @@ class StubGitHubService extends mock<IWorkbenchGitHubService>() {
 
 	override async acquireAccountApiClient(...args: Parameters<IWorkbenchGitHubService['acquireAccountApiClient']>): Promise<AccountClient> {
 		assert.ok(args.length === 3);
-		const [providerId, session, signal] = args;
+		const [providerId, session, cancellationToken] = args;
 		const authorization = toGitHubAuthorizationContext(providerId, session);
-		signal.throwIfAborted();
+		CancellationToken.throwIfCanceled(cancellationToken);
 		const { provider, lifetime, invalidated } = this.providers(authorization);
 		return this.store.add(new AccountClient(authorization, { rest: provider, graphql: provider, onDidInvalidate: invalidated.event }, lifetime));
 	}
 
-	override async acquireAnonymousApiClient(signal: AbortSignal): Promise<AnonymousClient> {
-		signal.throwIfAborted();
+	override async acquireAnonymousApiClient(cancellationToken: CancellationToken): Promise<AnonymousClient> {
+		CancellationToken.throwIfCanceled(cancellationToken);
 		const { provider, lifetime } = this.providers(undefined);
 		return this.store.add(new AnonymousClient(provider, undefined, lifetime));
 	}
@@ -509,31 +512,31 @@ class StubGitHubService extends mock<IWorkbenchGitHubService>() {
 	private providers(authorization: GitHubAuthorizationContext | undefined) {
 		const lifetime = new DisposableStore();
 		const invalidated = lifetime.add(new Emitter<void>());
-		const controller = new AbortController();
+		const controller = lifetime.add(new CancellationTokenSource());
 		const lease = {
 			authorization, disposed: false,
 			invalidate: () => {
-				controller.abort(new GitHubRequestError('GitHub client grant is no longer available', 'authentication'));
+				controller.cancel();
 				invalidated.fire();
 			},
 		};
 		this.leases.push(lease);
-		lifetime.add(toDisposable(() => { lease.disposed = true; controller.abort(); }));
-		const take = async (request: Omit<ApiRequest, 'body'>, signal: AbortSignal): Promise<ApiResponse<string>> => {
-			this.requests.push({ request, authorization, signal });
+		lifetime.add(toDisposable(() => { lease.disposed = true; controller.cancel(); }));
+		const take = async (request: Omit<ApiRequest, 'body'>, cancellationToken: CancellationToken): Promise<ApiResponse<string>> => {
+			this.requests.push({ request, authorization, cancellationToken });
 			const index = this.responses.findIndex(value => value.path.test(request.path));
 			assert.notStrictEqual(index, -1, `Unexpected ${request.method} ${request.path}`);
 			const [{ response }] = this.responses.splice(index, 1);
 			if (response instanceof Error) {
 				throw response;
 			}
-			return typeof response === 'function' ? response(signal) : response;
+			return typeof response === 'function' ? response(cancellationToken) : response;
 		};
 		const provider = new class extends BufferedApiRequestProvider {
-			protected override execute(request: Omit<ApiRequest, 'body'>, signal: AbortSignal): Promise<ApiResponse<string>> {
-				return take(request, signal);
+			protected override execute(request: Omit<ApiRequest, 'body'>, cancellationToken: CancellationToken): Promise<ApiResponse<string>> {
+				return take(request, cancellationToken);
 			}
-		}(controller.signal);
+		}(controller.token);
 		return { provider, lifetime, invalidated };
 	}
 }

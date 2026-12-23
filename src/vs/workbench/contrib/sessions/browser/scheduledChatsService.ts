@@ -24,11 +24,15 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { Message, MessageKind } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { validateAutomationRunAt } from '../../../../platform/agentHost/common/automationRequest.js';
+import { IActionWidgetService } from '../../../../platform/actionWidget/browser/actionWidget.js';
+import { IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { isPhoneLayout } from '../../../browser/parts/sessions/mobileLayout.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { ChatInteractivity, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
 import { ChatDynamicVariableModel } from '../../chat/browser/attachments/chatDynamicVariables.js';
@@ -51,7 +55,7 @@ import { ISessionGroupsService } from './sessionGroupsService.js';
 import { ISessionsService } from './sessionsService.js';
 import { IPendingSessionItem } from './views/pendingSessions.js';
 import { IChatScheduledRequest, IChatScheduledRequestEditing } from '../../chat/common/model/chatViewModel.js';
-import { pickScheduledChatTime } from './scheduledChatTimePicker.js';
+import { pickScheduledChatTime, pickScheduledChatTimeAtAnchor } from './scheduledChatTimePicker.js';
 
 const handoffStorageKey = 'sessions.scheduledChatHandoffs';
 const receiptStorageKey = 'sessions.scheduledChatReceipts';
@@ -146,6 +150,9 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 		@IChatService private readonly chatService: IChatService,
 		@ISessionsService private readonly sessionsService: ISessionsService,
 		@ISessionGroupsService groupsService: ISessionGroupsService,
+		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
+		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 	) {
 		super();
 		const configured = observableConfigValue(SESSIONS_SEND_LATER_ENABLED_SETTING, false, configurationService);
@@ -232,7 +239,7 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 						harness: handoff?.target.harness,
 						applicationId: handoff?.target.applicationId,
 						isQuickChat: automation.target.kind === 'quickChat',
-						open: async () => { if (conversation) { this.startEditing(automation); } else { await this.preview(automation); } },
+						open: async () => { if (conversation) { await this.startEditing(automation); } else { await this.preview(automation); } },
 						editAction: conversation ? editAction : undefined,
 						editing: requestEditing,
 						actions: requestEditing ? [
@@ -660,7 +667,15 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 	}
 
 	private async pickTime(anchor?: HTMLElement, onSendNow?: () => Promise<void>): Promise<Date | undefined> {
-		return pickScheduledChatTime(this.quickInputService, anchor, onSendNow);
+		// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control.
+		const choice = anchor && !isPhoneLayout(this.layoutService)
+			? await pickScheduledChatTimeAtAnchor(this.actionWidgetService, this.contextViewService, anchor, !!onSendNow)
+			: await pickScheduledChatTime(this.quickInputService, !!onSendNow);
+		if (choice === 'sendNow') {
+			await onSendNow?.();
+			return undefined;
+		}
+		return choice;
 	}
 
 	private async preview(automation: IAutomationDescriptor): Promise<void> {
@@ -706,11 +721,12 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 		return result.automation;
 	}
 
-	private startEditing(automation: IAutomationDescriptor): void {
+	private async startEditing(automation: IAutomationDescriptor): Promise<void> {
 		this.assertEnabled();
 		this.assertWritable(automation);
 		const current = this.editingRequest.get();
 		if (current?.id === automation.id) {
+			await this.revealScheduledRequest(automation);
 			return;
 		}
 		if (current && this.automationService.automations.get().some(item => item.id === current.id && !item.oneTimeDispatchedAt)) {
@@ -759,6 +775,28 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 			},
 		};
 		this.editingRequest.set({ id: automation.id, state }, undefined);
+		try {
+			await this.revealScheduledRequest(automation);
+		} catch (error) {
+			if (this.editingRequest.get()?.state === state) {
+				this.editingRequest.set(undefined, undefined);
+			}
+			throw error;
+		}
+	}
+
+	private async revealScheduledRequest(automation: IAutomationDescriptor): Promise<void> {
+		const handoff = this.readHandoffs().find(candidate => candidate.automationId === automation.id || candidate.id === automation.creationId);
+		const conversation = automation.conversation ?? handoff?.conversation;
+		if (!conversation) {
+			return;
+		}
+		const getWidget = () => [...this.chatInputs.keys()].find(widget => widget.visible && isEqual(widget.viewModel?.sessionResource, conversation.chatResource));
+		const session = this.sessionsManagementService.getSession(conversation.sessionResource);
+		if (session && !getWidget()) {
+			await this.sessionsService.openChat(session, conversation.chatResource);
+		}
+		getWidget()?.revealScheduledRequest(automation.id);
 	}
 
 	private async saveEditedRequest(automation: IAutomationDescriptor, state: Pick<IChatScheduledRequestEditing, 'text' | 'input' | 'runAt'>, newSession?: { target: ISavedSessionDraftTarget; session: ISession }): Promise<IAutomationDescriptor> {

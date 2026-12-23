@@ -12,6 +12,7 @@ import { IViewEditorRegistry, ViewEditorExtensions } from '../../../../../workbe
 import { ChatWindowLayoutMode } from '../../../../../workbench/contrib/chatWindow/common/chatWindowLayout.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { setARIAContainer } from '../../../../../base/browser/ui/aria/aria.js';
+import { pixelSpinnerIcon } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { INewSessionDraftHost } from '../../../../../workbench/contrib/sessions/browser/parts/chatView.js';
@@ -46,9 +47,14 @@ import { Verbosity } from '../../../../../workbench/common/editor.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IChat, ISession, ISessionPreparationProgress, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
-import { ChatEditorInput, getChatEditorInputDetails, ChatEditorView, IInputOnlySessionView, ISessionChatViewHost, SESSION_CHAT_VIEW_HOST_OPTIONS, SESSION_CHAT_VIEW_MINIMUM_HEIGHT, SESSION_CHAT_VIEW_TYPE, SessionChatViewInputOnly, registerSessionChatViewEditor } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditor.js';
+import { ChatEditorInput, getChatEditorInputDetails, ChatEditorView, registerSessionChatViewEditor, IInputOnlySessionView, ISessionChatViewHost, SESSION_CHAT_VIEW_HOST_OPTIONS, SESSION_CHAT_VIEW_MINIMUM_HEIGHT, SESSION_CHAT_VIEW_TYPE, SessionChatViewInputOnly } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditor.js';
 import { IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { ChatWindowSessionDropTarget } from '../../browser/chatWindowSessionDropTarget.js';
+import '../../../../../workbench/contrib/sessions/browser/media/chatBackground.css';
+// What paints the layers of the session view of a chat editor, and the color of a chat that is not the active one
+import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionsGridContent.css';
+import '../../../../../workbench/contrib/sessions/browser/parts/media/chatGroupsView.css';
+import '../../../../../workbench/contrib/sessions/browser/parts/media/sessionView.css';
 
 suite('Session chat view editor', () => {
 
@@ -245,6 +251,79 @@ suite('Session chat view editor', () => {
 		assert.deepStrictEqual({ chatViews: chatViews.length, shownTabStrips: shownTabStrips.length, chatsToSwitchTo: view.element.querySelectorAll('.chat-composite-bar-tab').length - 1 }, { chatViews: 1, shownTabStrips: 0, chatsToSwitchTo: 0 });
 	});
 
+	test('over a chat background, a chat editor paints the surfaces over it, such as its pinned request, with the active session color, which follows the theme; without one, it paints nothing new', () => {
+		const { instantiationService } = createServices();
+		const host: ISessionChatViewHost = {
+			content: constObservable(testPaneContentOf(createTestActiveSession('session', true), () => { })),
+			window: constObservable(undefined),
+			active: constObservable(true),
+			attach: () => Disposable.None,
+			view: constObservable(undefined),
+		};
+		const view = disposables.add(instantiationService.createInstance(ChatEditorView, host));
+		const workbench = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		disposables.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-activeSessionView-background', '#112233');
+		const surface = workbench.appendChild($('.sessions-chat-surface'));
+		surface.appendChild(view.element);
+		const replica = view.element.querySelector('.session-view-content')!.appendChild($('.sessions-chat-background-replica'));
+		const read = () => ({
+			sessionViewBackground: mainWindow.getComputedStyle(replica).getPropertyValue('--session-view-background').trim(),
+			replicaBackground: mainWindow.getComputedStyle(replica).backgroundColor,
+		});
+
+		const withoutBackground = read();
+		surface.classList.add('has-chat-background');
+		const withBackground = read();
+		workbench.style.setProperty('--vscode-activeSessionView-background', '#aabbcc');
+		const themeChanged = read();
+
+		assert.deepStrictEqual({ withoutBackground, withBackground, themeChanged }, {
+			withoutBackground: { sessionViewBackground: '', replicaBackground: 'rgba(0, 0, 0, 0)' },
+			withBackground: { sessionViewBackground: '#112233', replicaBackground: 'rgb(17, 34, 51)' },
+			themeChanged: { sessionViewBackground: '#aabbcc', replicaBackground: 'rgb(170, 187, 204)' },
+		});
+	});
+
+	test('in an editor part that is not a chat surface, such as the side pane with a side chat, a chat editor paints the active session color once behind all of its chat, also a translucent one, and a chat that is not the active one the inactive color over it; over a chat surface, it shows the surface through', () => {
+		const { instantiationService } = createServices();
+		const active = observableValue('active', true);
+		const host: ISessionChatViewHost = {
+			content: constObservable(testPaneContentOf(createTestActiveSession('session', true), () => { })),
+			window: constObservable(undefined),
+			active,
+			attach: () => Disposable.None,
+			view: constObservable(undefined),
+		};
+		const view = disposables.add(instantiationService.createInstance(ChatEditorView, host));
+		const workbench = mainWindow.document.body.appendChild($('.monaco-workbench'));
+		disposables.add(toDisposable(() => workbench.remove()));
+		workbench.style.setProperty('--vscode-activeSessionView-background', '#112233');
+		workbench.style.setProperty('--vscode-inactiveSessionView-background', '#445566');
+		const part = workbench.appendChild($('.part.editor'));
+		part.appendChild(view.element);
+		// The layers of a chat editor that the session view background styles, each over the one before it
+		const layers = [view.sessionView.element, ...view.element.querySelectorAll('.session-view-content, .chat-group-view, .chat-group-view-surface')];
+		const read = () => layers.map(layer => mainWindow.getComputedStyle(layer).backgroundColor);
+
+		const sidePane = read();
+		workbench.style.setProperty('--vscode-activeSessionView-background', 'rgba(170, 187, 204, 0.5)');
+		const translucent = read();
+		active.set(false, undefined);
+		const inactiveChat = read();
+		active.set(true, undefined);
+		part.classList.add('sessions-chat-surface');
+		const chatSurface = read();
+
+		const none = 'rgba(0, 0, 0, 0)';
+		assert.deepStrictEqual({ sidePane, translucent, inactiveChat, chatSurface }, {
+			sidePane: ['rgb(17, 34, 51)', none, none, none],
+			translucent: ['rgba(170, 187, 204, 0.5)', none, none, none],
+			inactiveChat: ['rgba(170, 187, 204, 0.5)', none, 'rgb(68, 85, 102)', none],
+			chatSurface: [none, none, none, none],
+		});
+	});
+
 	test('a chat of another window dragged over a chat editor shows where it opens, and opens beside the chat of the editor on drop', async () => {
 		const { instantiationService } = createServices();
 		const opened: { chat: string; tabOf: string | undefined }[] = [];
@@ -252,6 +331,9 @@ suite('Session chat view editor', () => {
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override readonly onDidChangeSessions = Event.None;
 			override readonly onDidChangeSessionTypes = Event.None;
+			override getSession() {
+				return undefined;
+			}
 			override getSessionForChatResource() {
 				const chat = new class extends mock<IChat>() {
 					override readonly resource = other.mainChat.get().resource;
@@ -288,7 +370,7 @@ suite('Session chat view editor', () => {
 		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer }), 'other', URI.parse('test-chat://other'));
 
 		view.element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer }));
-		const overlay = view.element.querySelector<HTMLElement>('.chat-window-session-drop-overlay');
+		const overlay = view.element.querySelector<HTMLElement>('.session-chat-drop-overlay');
 		overlay?.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
 		await timeout(0);
 
@@ -432,7 +514,7 @@ suite('Session chat view editor', () => {
 		view.setProvidedTitleVisible(true);
 		const aloneAgain = headerShown();
 
-		const { menuId, contextKeyService, options } = view.titleMenu;
+		const { menuId, contextKeyService, options } = view.titleMenu!;
 		assert.deepStrictEqual({ alone, withTabs, aloneAgain, menu: menuId.id, inChatEditorScope: SessionInChatEditorContext.getValue(contextKeyService), onSession: options.args?.[0] === session }, {
 			alone: true,
 			withTabs: false,
@@ -475,8 +557,8 @@ suite('Session chat view editor', () => {
 		const withPullRequest = read();
 
 		assert.deepStrictEqual({ inProgress, unchanged, unread, withPullRequest }, {
-			inProgress: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
-			unchanged: { icon: 'loading~spin', title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			inProgress: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
+			unchanged: { icon: pixelSpinnerIcon.id, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: In Progress', labelChanges: 1 },
 			unread: { icon: `${SessionStatus.Completed}-unread`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed, unread', labelChanges: 2 },
 			withPullRequest: { icon: `${SessionStatus.Completed}-${Codicon.gitPullRequest.id}`, title: 'The session / Side chat', ariaLabel: 'The session / Side chat, State: Completed', labelChanges: 3 },
 		});
@@ -688,11 +770,11 @@ suite('Session chat view editor', () => {
 		const multipleSessions = MultipleSessionsVisibleContext.bindTo(contextKeyService);
 		const aiEnabled = ChatContextKeys.enabled.bindTo(contextKeyService);
 		// Its entry among the session header's actions, as the tab bar shows them while the header hides
-		const close = MenuRegistry.getMenuItems(view.titleMenu.menuId).filter(isIMenuItem).find(item => item.command.id === CLOSE_SESSION_COMMAND_ID && item.group === 'secondary/0_pane');
+		const close = MenuRegistry.getMenuItems(view.titleMenu!.menuId).filter(isIMenuItem).find(item => item.command.id === CLOSE_SESSION_COMMAND_ID && item.group === 'secondary/0_pane');
 		const offersClose = (multiple: boolean, ai = true) => {
 			multipleSessions.set(multiple);
 			aiEnabled.set(ai);
-			return !!close && view.titleMenu.contextKeyService.contextMatchesRules(close.when);
+			return !!close && view.titleMenu!.contextKeyService.contextMatchesRules(close.when);
 		};
 
 		const composer = { singleSession: offersClose(false), severalSessions: offersClose(true), aiHidden: offersClose(true, false) };
@@ -703,6 +785,47 @@ suite('Session chat view editor', () => {
 		assert.deepStrictEqual({ composer, created }, {
 			composer: { singleSession: false, severalSessions: false, aiHidden: false },
 			created: { singleSession: true, severalSessions: true },
+		});
+	});
+
+	test('a host that shows the session header for a composer too, as the chat part of an editor window does, shows it for the composer\'s session, titled as new and without a status, with its session\'s actions, and a middle-click on its title closes the composer, as on a chat\'s; once created, the chat\'s', () => {
+		const { instantiationService } = createServices();
+		const draft = createTestActiveSession('draft', false);
+		const content = observableValue<ISessionPaneContent | undefined>('content', undefined);
+		let closed = 0;
+		const view = disposables.add(instantiationService.createInstance(ChatEditorView, {
+			content,
+			composer: constObservable({ draftHost: upcastPartial<INewSessionDraftHost>({}), session: constObservable(draft), close: () => closed++ }),
+			window: constObservable(undefined),
+			active: constObservable(true),
+			attach: () => Disposable.None,
+			view: constObservable(undefined),
+			hostOptions: { ...SESSION_CHAT_VIEW_HOST_OPTIONS, showComposerHeader: true },
+		}));
+		mainWindow.document.body.appendChild(view.element);
+		disposables.add(toDisposable(() => view.element.remove()));
+		view.layout(800, 600, 0, 0);
+		const read = () => {
+			const header = view.element.querySelector<HTMLElement>('.session-header-bar');
+			return {
+				shown: !!header && header.style.display !== 'none',
+				title: header?.querySelector('.chat-composite-bar-session-title-text')?.textContent,
+				status: header?.querySelector<HTMLElement>('.chat-composite-bar-session-icon')?.style.display !== 'none',
+				onSession: view.titleMenu!.options.args?.[0] === draft,
+			};
+		};
+
+		const composing = read();
+		view.element.querySelector<HTMLElement>('.session-header-bar .chat-composite-bar-session-title')!.dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+		const middleClickClosed = closed;
+		draft.isCreated.set(true, undefined);
+		content.set(testPaneContentOf(draft, () => { }), undefined);
+		const created = read();
+
+		assert.deepStrictEqual({ composing, middleClickClosed, created }, {
+			composing: { shown: true, title: 'New Session', status: false, onSession: true },
+			middleClickClosed: 1,
+			created: { shown: true, title: 'Main Chat', status: true, onSession: true },
 		});
 	});
 
