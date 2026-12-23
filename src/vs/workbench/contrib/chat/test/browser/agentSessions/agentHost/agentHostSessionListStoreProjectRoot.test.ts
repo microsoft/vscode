@@ -308,14 +308,16 @@ suite('AgentHostSessionListStore - project root', () => {
 			log.push(shown().join(','));
 			notify({ type: 'root/sessionAdded', channel: ROOT_STATE_URI, summary: { resource: resource('other'), provider: 'copilot', title: 'Other', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), workingDirectories: [URI.file('/work/other.worktrees/x').toString()], project: { uri: URI.file('/work/other').toString(), displayName: 'other' } } });
 			log.push(shown().join(','));
+			notify({ type: 'root/sessionAdded', channel: ROOT_STATE_URI, summary: { resource: resource('added-worktree'), provider: 'copilot', title: 'Added', status: SessionStatus.Idle, createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(), workingDirectories: [URI.file('/work/vscode.worktrees/added').toString()], project: { uri: URI.file('/work/vscode').toString(), displayName: 'vscode' } } });
+			log.push(shown().join(','));
 			logs[kind.name] = log;
 		}
 
 		assert.deepStrictEqual(logs, {
-			local: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
-			'remote agent host': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
-			'editor remote': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
-			strict: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree'],
+			local: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree', 'added-worktree,no-project,worktree'],
+			'remote agent host': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree', 'added-worktree,no-project,worktree'],
+			'editor remote': ['no-project,worktree', 'no-project,worktree', 'no-project,worktree', 'added-worktree,no-project,worktree'],
+			strict: ['no-project,worktree', 'no-project,worktree', 'no-project,worktree', 'added-worktree,no-project,worktree'],
 		});
 	});
 });
