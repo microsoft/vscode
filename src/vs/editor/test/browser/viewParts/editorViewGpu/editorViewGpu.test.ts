@@ -208,6 +208,79 @@ suite('EditorViewGpu', () => {
 	}
 });
 
+suite('EditorViewGpu measurements', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('use the styles of changed decorations, and send nothing when none changed', async () => {
+		const style = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
+		style.textContent = '.test-big-text { font-size: 30px; } .test-hidden-text { font-size: 0; }';
+		const root = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => {
+			style.remove();
+			root.remove();
+		}));
+		const model = store.add(createTextModel('hello world'));
+		const editor = store.add(createTestCodeEditor(model));
+		const context = new ViewContext(store.add(new TestConfiguration({ guides: { indentation: false }, envConfig: { outerWidth: 500, outerHeight: 100 } })), new TestColorTheme(), editor.getViewModel()!);
+		const lines: LineInput[] = [];
+		const sent: string[] = [];
+		// Ten pixels a character, unless its token says otherwise.
+		const offset = (line: number, column: number) => (lines[line].tokens ?? []).reduce((sum, token) =>
+			sum + Math.max(0, Math.min(column, token.endColumn) - token.startColumn) * (token.collapsed ? 0 : token.fontSize ?? 10), 0);
+		const renderer = upcastPartial<EditorView>({
+			setConfig() { },
+			setLines() { lines.length = 0; },
+			applyDelta(delta) {
+				sent.push(delta.type);
+				if (delta.type === 'replaceLines') {
+					lines.splice(delta.start, delta.deleteCount, ...delta.insert);
+				}
+			},
+			setViewport() { },
+			setFoldingControls() { },
+			resize() { },
+			render() { return true; },
+			columnOffset: (line, column) => offset(line, column),
+			maxLineWidth: start => offset(start, lines[start].text.length),
+			dispose() { }
+		});
+		const ready = new DeferredPromise<void>();
+		const gpu = store.add(new class extends EditorViewGpu {
+			protected override async _loadEditorViewModule(): Promise<EditorViewModule> {
+				return { EditorView: { create: async () => renderer } };
+			}
+		}(context, root, root, new TestConfigurationService()));
+		store.add(gpu.onDidChangeReady(() => ready.complete()));
+		await ready.p;
+
+		const measure = () => {
+			sent.length = 0;
+			const widths = [gpu.getColumnOffset(1, 12), gpu.getLineWidth(1), gpu.getMaxLineWidth(1, 1)];
+			return { widths, sent: [...sent] };
+		};
+		const decorate = (inlineClassName: string) => model.deltaDecorations([], [{ range: new Range(1, 7, 1, 12), options: { description: 'test', inlineClassName } }]);
+		const results = [measure()];
+		const big = decorate('test-big-text');
+		results.push(measure(), measure());
+		model.deltaDecorations(big, []);
+		results.push(measure());
+		decorate('test-hidden-text');
+		results.push(measure());
+		sent.length = 0;
+		gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		assert.deepStrictEqual({ results, sentByFrame: sent }, {
+			results: [
+				{ widths: [110, 110, 110], sent: [] },
+				{ widths: [210, 210, 210], sent: ['setDecorations', 'replaceLines'] },
+				{ widths: [210, 210, 210], sent: [] },
+				{ widths: [110, 110, 110], sent: ['setDecorations', 'replaceLines'] },
+				{ widths: [60, 60, 60], sent: ['setDecorations', 'replaceLines'] },
+			],
+			sentByFrame: []
+		});
+	});
+});
+
 suite('editorViewFontSmoothing', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();

@@ -1593,6 +1593,22 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 	}
 
+	/**
+	 * Before measuring: {@link _syncModel}, and the decorations of the next frame
+	 * if they changed, as inline classes can change the width of a line's text.
+	 * Frames measure before {@link render}, several times each.
+	 */
+	private _syncForMeasurement(): void {
+		this._syncModel();
+		if (!this._decorationsDirty) {
+			return;
+		}
+		const { height, dpr } = this._measure();
+		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
+		const { top, margin } = this._canvasPlacementFor(scrollTop, height, dpr);
+		this._syncDecorations(this._rendererLineRange(top, height + 2 * margin), this._visibleRange(), scrollTop !== this._presentedScrollTop);
+	}
+
 	private _syncGuides({ start, end }: { start: number; end: number }): void {
 		const guideOptions = this._context.configuration.options.get(EditorOption.guides);
 		if (!guideOptions.indentation && guideOptions.bracketPairs === false) {
@@ -1656,7 +1672,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		const { width, height, dpr } = this._measure();
 		this._editorView.setConfig(this._buildConfig());
-		this._syncModel();
+		this._syncForMeasurement();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
 		const lines = this._rendererLineRange(scrollTop, height);
@@ -1775,6 +1791,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._mouseCursorLine = undefined;
 		this._decorationsDirty = false;
 		this._lineStateDirty = true;
+		// Lines whose paint changed are sent again before they are next painted
+		// or measured.
+		for (let line = start; line < Math.min(end, this._sentTextStyle.length); line++) {
+			if (this._sentTextStyle[line] !== undefined && this._lineTextStyle(line + 1).key !== this._sentTextStyle[line]) {
+				this._sentTextStyle[line] = undefined;
+			}
+		}
 	}
 
 	/**
@@ -2083,6 +2106,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * scroll. See the README.
 	 */
 	private _placeCanvas(scrollTop: number, height: number, dpr: number): { top: number; height: number } {
+		const placement = this._canvasPlacementFor(scrollTop, height, dpr);
+		this._canvasPlacement = placement;
+		return { top: placement.top, height: height + 2 * placement.margin };
+	}
+
+	/** Where {@link _placeCanvas} would put the canvas, without moving it. */
+	private _canvasPlacementFor(scrollTop: number, height: number, dpr: number): { top: number; margin: number } {
 		const margin = this._canOverscan(dpr) ? Math.ceil(height / 4) : 0;
 		const previous = this._canvasPlacement;
 		let top: number;
@@ -2095,8 +2125,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		} else {
 			top = scrollTop - 2 * margin;
 		}
-		this._canvasPlacement = { top: margin > 0 ? Math.max(0, Math.round(top)) : scrollTop, margin };
-		return { top: this._canvasPlacement.top, height: height + 2 * margin };
+		return { top: margin > 0 ? Math.max(0, Math.round(top)) : scrollTop, margin };
 	}
 
 	/**
@@ -2139,10 +2168,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	// --- horizontal metrics (IEditorViewLineWidthProvider) -------------------
 	//
 	// `ViewLines.renderText` runs in the render phase *before* our
-	// `render()` → `_present()`, so ensure the model mirror is current before
-	// measuring. `_syncModel` reads the final view-model state and is idempotent
-	// (a subsequent `_present` in the same frame takes an empty plan), so calling
-	// it here does not double-apply edits. The configuration is sent when it
+	// `render()` → `_present()`, so ensure the model mirror and line styles are
+	// current before measuring. `_syncForMeasurement` reads the final view-model
+	// state and is idempotent (a subsequent `_present` in the same frame takes an
+	// empty plan and queries no decorations), so calling it here does not
+	// double-apply edits. The configuration is sent when it
 	// changes (`_sendConfig`), so these needn't send it.
 
 	/**
@@ -2153,7 +2183,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncForMeasurement();
 		const lineCount = this._context.viewModel.getLineCount();
 		const start = Math.max(0, Math.min(startLineNumber, lineCount) - 1);
 		const end = Math.max(0, Math.min(endLineNumber, lineCount) - 1);
@@ -2171,7 +2201,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView || lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncForMeasurement();
 		this._fillLines(lineNumber - 1, lineNumber);
 		return this._editorView.columnOffset(lineNumber - 1, column - 1);
 	}
@@ -2199,7 +2229,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView || lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncForMeasurement();
 		this._fillLines(lineNumber - 1, lineNumber);
 		const column = this._editorView.columnAtOffset(lineNumber - 1, mouseContentHorizontalOffset);
 		return column === undefined ? undefined : new Position(lineNumber, column + 1);
