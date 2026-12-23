@@ -13,7 +13,7 @@ import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/w
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { ExtensionType, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE_EXTENSIONS, EXTENSIONS_AGENTS_WINDOW_MANAGEMENT, IExtension, IExtensionManifest, isAuthenticationProviderExtension, isLanguagePackExtension, isResolverExtension } from '../../../../platform/extensions/common/extensions.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { StorageManager } from '../../../../platform/extensionManagement/common/extensionEnablementService.js';
@@ -156,12 +156,25 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 			});
 		}
 
-		this.ensureChatExtensionInitialDisabledState();
+		this.ensureChatExtensionInitialDisabledState(true /* onStartup */);
 	}
 
-	private ensureChatExtensionInitialDisabledState(): void {
+	private ensureChatExtensionInitialDisabledState(onStartup = false): void {
 		if (!this._chatExtensionId || this.environmentService.isSessionsWindow || this.environmentService.skipBuiltinExtensions?.some(id => id.toLowerCase() === this._chatExtensionId)) {
 			return;
+		}
+
+		// Apply an opt-out made while the window was closed before extensions are selected for activation.
+		if (onStartup) {
+			const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
+			if (disabled.value === true) {
+				const identifier = { id: this._chatExtensionId };
+				if (disabled.workspaceValue === true) {
+					this._disableExtensionInWorkspace(identifier);
+				} else {
+					this._disableExtension(identifier).catch(error => this.logService.error('Failed to disable the chat extension at startup', error));
+				}
+			}
 		}
 
 		const builtinChatExtensionEnablementMigrationKey = 'builtinChatExtensionEnablementMigration';
@@ -346,6 +359,16 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 		const changedExtensions = extensions.filter((e, index) => result[index]);
 		if (changedExtensions.length) {
 			this._onEnablementChanged.fire(changedExtensions);
+
+			// Only an explicit enablement change, not extension discovery, can undo an AI opt-out.
+			if (this.isEnabledEnablementState(newState) && changedExtensions.some(e => e.identifier.id.toLowerCase() === this._chatExtensionId && this.isEnabled(e))) {
+				const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
+				if (workspace && disabled.workspaceValue === true) {
+					await this.configurationService.updateValue(ChatAIDisabledSettingId, false, ConfigurationTarget.WORKSPACE);
+				} else if (!workspace && disabled.value === true) {
+					await this.configurationService.updateValue(ChatAIDisabledSettingId, false);
+				}
+			}
 		}
 		return result;
 	}

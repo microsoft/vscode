@@ -15,7 +15,8 @@ import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } 
 import { EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE_EXTENSIONS, EXTENSIONS_AGENTS_WINDOW_MANAGEMENT, IExtensionContributions, ExtensionType, IExtension, IExtensionManifest, IExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { isUndefinedOrNull } from '../../../../../base/common/types.js';
 import { areSameExtensions } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -1295,6 +1296,45 @@ suite('ExtensionEnablementService Test', () => {
 		assert.strictEqual(testObject.getEnablementState(extension), EnablementState.DisabledGlobally);
 		assert.strictEqual(target.args[0][0].length, 1);
 		assert.deepStrictEqual((<IExtension>target.args[0][0][0]).identifier, { id: 'pub.a' });
+	});
+
+	test('a migrated profile respects the AI opt-out at startup until chat is explicitly enabled', async () => {
+		const chatExtension = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
+		installed.push(chatExtension);
+		await testObject.setEnablement([chatExtension], EnablementState.EnabledGlobally);
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		await configurationService.setUserConfiguration(ChatAIDisabledSettingId, true);
+		const updateValue = configurationService.updateValue = sinon.spy();
+
+		const restarted = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		const initialState = restarted.getEnablementState(chatExtension);
+		await restarted.setEnablement([chatExtension], EnablementState.EnabledWorkspace);
+		assert.deepStrictEqual({ initialState, writes: updateValue.args }, { initialState: EnablementState.DisabledGlobally, writes: [] });
+
+		await restarted.setEnablement([chatExtension], EnablementState.EnabledGlobally);
+		assert.deepStrictEqual(updateValue.args, [[ChatAIDisabledSettingId, false]]);
+	});
+
+	test('a workspace AI opt-out only disables and re-enables chat in that workspace', async () => {
+		const chatExtension = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
+		installed.push(chatExtension);
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string): IConfigurationValue<T> {
+				const value = super.inspect<T>(key);
+				return key === ChatAIDisabledSettingId ? { ...value, workspaceValue: value.value } : value;
+			}
+		}({ [ChatAIDisabledSettingId]: true });
+		const updateValue = configurationService.updateValue = sinon.spy();
+		instantiationService.stub(IConfigurationService, configurationService);
+
+		const restarted = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		const initialState = restarted.getEnablementState(chatExtension);
+		await restarted.setEnablement([chatExtension], EnablementState.EnabledWorkspace);
+		assert.deepStrictEqual({ initialState, disabledGlobally: restarted.isDisabledGlobally(chatExtension), writes: updateValue.args }, {
+			initialState: EnablementState.DisabledWorkspace,
+			disabledGlobally: false,
+			writes: [[ChatAIDisabledSettingId, false, ConfigurationTarget.WORKSPACE]],
+		});
 	});
 
 	test('test chat extension is disabled on profile switch when setup is not completed', async () => {
