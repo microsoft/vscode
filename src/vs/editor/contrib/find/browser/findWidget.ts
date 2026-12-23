@@ -903,9 +903,12 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		}
 
 		if (this._selectFindInputScheduler?.isScheduled() && !e.altKey && !e.metaKey) {
-			// Native caret movement uses the selection without firing beforeinput, but a bound shortcut may use the same key.
 			const movesCaret = [KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.Home, KeyCode.End, KeyCode.PageUp, KeyCode.PageDown].includes(e.keyCode);
-			if (movesCaret && this._keybindingService.softDispatch(e, e.target).kind === ResultKind.NoMatchingKb) {
+			if (movesCaret) {
+				// Let bound keys bubble before the multiline checks see the temporary collapsed caret.
+				if (this._keybindingService.softDispatch(e, e.target).kind !== ResultKind.NoMatchingKb) {
+					return;
+				}
 				this._selectFindInputScheduler.flush();
 			}
 		}

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { addDisposableListener } from '../../../../../base/browser/dom.js';
 import { Delayer, timeout } from '../../../../../base/common/async.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import * as platform from '../../../../../base/common/platform.js';
@@ -27,6 +28,8 @@ import { IContextViewService } from '../../../../../platform/contextview/browser
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 
@@ -230,6 +233,28 @@ suite('FindController', () => {
 		assert.deepStrictEqual({ immediate, deferred: input.value.slice(input.selectionStart, input.selectionEnd) }, {
 			immediate: { escape: false, tab: false, focusEditor: false, find: false, replace: false, matchCase: false, capsLock: false },
 			deferred: 'needle'
+		});
+	});
+
+	linuxNativeTest('issue #130208: queued Down Arrow reaches Find history without selecting a multiline seed', async () => {
+		const { editor, services, input, selectAll } = await openFindWithSeed();
+		await executeAction(services, editor, new StartFindWithArgsAction(), { searchString: 'first\nsecond' });
+		const binding = sinon.stub(services.get(IKeybindingService), 'softDispatch').returns({
+			kind: ResultKind.KbFound, commandId: 'history.showNext', commandArgs: undefined, isBubble: false
+		});
+		disposables.add(toDisposable(() => binding.restore()));
+		const onKeyDown = sinon.spy();
+		disposables.add(addDisposableListener(editor.getContainerDomNode(), 'keydown', onKeyDown));
+		const down = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 40, bubbles: true }));
+
+		down();
+		const queued = { bubbled: onKeyDown.called, selected: selectAll.called };
+		await timeout(0);
+		input.setSelectionRange(1, 1);
+		onKeyDown.resetHistory();
+		down();
+		assert.deepStrictEqual({ query: input.value, queued, insideQuery: onKeyDown.called }, {
+			query: 'first\nsecond', queued: { bubbled: true, selected: false }, insideQuery: false
 		});
 	});
 
