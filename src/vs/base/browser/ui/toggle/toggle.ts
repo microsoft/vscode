@@ -10,7 +10,7 @@ import { IMarkdownString, isMarkdownString } from '../../../common/htmlContent.j
 import { getCodiconAriaLabel, stripIcons } from '../../../common/iconLabels.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { ThemeIcon } from '../../../common/themables.js';
-import { $, addDisposableGenericMouseDownListener, addDisposableListener, EventType, isActiveElement, isHTMLElement } from '../../dom.js';
+import { $, addDisposableGenericMouseDownListener, addDisposableListener, EventHelper, EventType, isActiveElement, isHTMLElement } from '../../dom.js';
 import { IKeyboardEvent } from '../../keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../actionbar/actionViewItems.js';
 import { IActionViewItemProvider } from '../actionbar/actionbar.js';
@@ -71,6 +71,7 @@ export class ToggleActionViewItem extends BaseActionViewItem {
 		this._register(this.toggle.onChange(() => {
 			this._action.checked = !!this.toggle && this.toggle.checked;
 		}));
+		this._register(addDisposableListener(this.toggle.domNode, EventType.DBLCLICK, event => EventHelper.stop(event, true)));
 	}
 
 	override render(container: HTMLElement): void {
@@ -233,7 +234,11 @@ export class Toggle extends Widget {
 
 	protected applyStyles(): void {
 		if (this.domNode) {
-			this.domNode.style.borderColor = (this._checked && this._opts.inputActiveOptionBorder) || '';
+			if (this._checked && this._opts.inputActiveOptionBorder) {
+				this.domNode.style.setProperty('--monaco-custom-toggle-border-color', this._opts.inputActiveOptionBorder);
+			} else {
+				this.domNode.style.removeProperty('--monaco-custom-toggle-border-color');
+			}
 			this.domNode.style.color = (this._checked && this._opts.inputActiveOptionForeground) || 'inherit';
 			this.domNode.style.backgroundColor = (this._checked && this._opts.inputActiveOptionBackground) || '';
 		}

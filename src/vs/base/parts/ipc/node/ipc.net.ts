@@ -8,6 +8,7 @@ import type * as http from 'http';
 import { Server as NetServer, Socket, createConnection, createServer } from 'net';
 import { tmpdir } from 'os';
 import { DeflateRaw, InflateRaw, ZlibOptions, createDeflateRaw, createInflateRaw } from 'zlib';
+import { localize } from '../../../../nls.js';
 import { VSBuffer } from '../../../common/buffer.js';
 import { onUnexpectedError } from '../../../common/errors.js';
 import { Emitter, Event } from '../../../common/event.js';
@@ -737,7 +738,7 @@ class ZlibDeflateStream extends Disposable {
 export const XDG_RUNTIME_DIR = process.env['XDG_RUNTIME_DIR'];
 
 const safeIpcPathLengths: { [platform: number]: number } = {
-	[Platform.Linux]: 107,
+	[Platform.Linux]: 108,
 	[Platform.Mac]: 103
 };
 
@@ -770,34 +771,31 @@ export function createRandomIPCHandle(): string {
 	return join(basePath, `vscode-ipc-${suffix}.sock`);
 }
 
-export function createStaticIPCHandle(directoryPath: string, type: string, version: string): string {
-	const scope = createHash('sha256').update(directoryPath).digest('hex');
-	const scopeForSocket = scope.substr(0, 8);
+export function createStaticIPCHandle(directoryPath: string, type: string, version: string, { runtimeDir, portable } = { runtimeDir: XDG_RUNTIME_DIR, portable: !!process.env['VSCODE_PORTABLE'] }): string {
+	const versionForSocket = version.substr(0, 4);
+	const typeForSocket = type.substr(0, 6);
+	const userDataHandle = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
+	const linuxLimit = safeIpcPathLengths[Platform.Linux];
 
-	// Windows: use named pipe
+	if (process.platform === 'linux' && portable && runtimeDir && VSBuffer.byteLength(userDataHandle) > linuxLimit) {
+		// Encode 128 bits in 22 filename characters so that a longer scope doesn't cost us socket path space.
+		const identity = JSON.stringify([directoryPath, versionForSocket, typeForSocket]);
+		const scope = createHash('sha256').update(identity).digest().subarray(0, 16).toString('base64url');
+		const handle = join(runtimeDir, `vs-${scope}.sock`);
+		if (VSBuffer.byteLength(handle) > linuxLimit) {
+			throw new Error(localize('portableIPCHandleTooLong', "Both the portable socket path '{0}' and the XDG_RUNTIME_DIR fallback '{1}' exceed the Linux limit of {2} bytes.", userDataHandle, handle, linuxLimit));
+		}
+		return handle;
+	}
+
+	const scopeForSocket = createHash('sha256').update(directoryPath).digest('hex').slice(0, 8);
 	if (process.platform === 'win32') {
 		return `\\\\.\\pipe\\${scopeForSocket}-${version}-${type}-sock`;
 	}
 
-	// Mac & Unix: Use socket file
-	// Unix: Prefer XDG_RUNTIME_DIR over user data path, unless portable
-	// Trim the version and type values for the socket to prevent too large
-	// file names causing issues: https://unix.stackexchange.com/q/367008
-
-	const versionForSocket = version.substr(0, 4);
-	const typeForSocket = type.substr(0, 6);
-
-	let result: string;
-	if (process.platform !== 'darwin' && XDG_RUNTIME_DIR && !process.env['VSCODE_PORTABLE']) {
-		result = join(XDG_RUNTIME_DIR, `vscode-${scopeForSocket}-${versionForSocket}-${typeForSocket}.sock`);
-	} else {
-		result = join(directoryPath, `${versionForSocket}-${typeForSocket}.sock`);
-	}
-
-	// Validate length. Unlike `createRandomIPCHandle`, the path here must be derived
-	// deterministically from `directoryPath` so that the server and its clients agree
-	// on the same socket. There is no random component to trim, so an over-long
-	// `--user-data-dir` can still produce a path that exceeds the platform limit.
+	const result = process.platform !== 'darwin' && runtimeDir && !portable
+		? join(runtimeDir, `vscode-${scopeForSocket}-${versionForSocket}-${typeForSocket}.sock`)
+		: userDataHandle;
 	validateIPCHandleLength(result);
 
 	return result;
@@ -805,7 +803,7 @@ export function createStaticIPCHandle(directoryPath: string, type: string, versi
 
 function validateIPCHandleLength(handle: string): void {
 	const limit = safeIpcPathLengths[platform];
-	if (typeof limit === 'number' && handle.length >= limit) {
+	if (typeof limit === 'number' && handle.length > limit) {
 		// https://nodejs.org/api/net.html#net_identifying_paths_for_ipc_connections
 		console.warn(`WARNING: IPC handle "${handle}" is longer than ${limit} chars, try a shorter --user-data-dir`);
 	}

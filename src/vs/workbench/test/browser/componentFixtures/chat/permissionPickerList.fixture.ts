@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ActionListItemKind, ActionListWidget, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
@@ -19,6 +20,7 @@ interface PermissionPickerListFixtureOptions {
 	readonly showStandaloneSandboxToggle?: boolean;
 	/** Whether the inline toggle renders in the on (checked) state. */
 	readonly sandboxingEnabled?: boolean;
+	readonly width?: number;
 }
 
 function buildItems(options: PermissionPickerListFixtureOptions): IActionListItem<IActionWidgetDropdownAction>[] {
@@ -90,6 +92,7 @@ function buildItems(options: PermissionPickerListFixtureOptions): IActionListIte
 		}),
 	];
 	if (options.showStandaloneSandboxToggle) {
+		const checked = observableValue('sandboxToggle.checked', sandboxOn);
 		items.splice(3, 0,
 			{
 				label: '',
@@ -102,12 +105,13 @@ function buildItems(options: PermissionPickerListFixtureOptions): IActionListIte
 				...actionTemplate,
 				id: 'chat.permissions.sandbox',
 				label: localize('permissions.sandbox.toggle', "Sandboxing for terminal"),
-				icon: ThemeIcon.fromId(Codicon.blank.id),
+				icon: ThemeIcon.fromId(Codicon.shield.id),
 				checked: false,
 				standaloneToggle: {
 					label: localize('permissions.sandbox.toggle', "Sandboxing for terminal"),
-					checked: sandboxOn,
-					onChange: () => { },
+					checkedObservable: checked,
+					get checked() { return checked.get(); },
+					onChange: value => checked.set(value, undefined),
 				},
 			})
 		);
@@ -115,8 +119,9 @@ function buildItems(options: PermissionPickerListFixtureOptions): IActionListIte
 	return items;
 }
 
-function renderPermissionPickerList(context: ComponentFixtureContext, options: PermissionPickerListFixtureOptions = {}): void {
+export function renderPermissionPickerList(context: ComponentFixtureContext, options: PermissionPickerListFixtureOptions = {}): void {
 	const { container, disposableStore } = context;
+	const width = options.width ?? 320;
 	const instantiationService = createEditorServices(disposableStore, { colorTheme: context.theme });
 
 	const items = buildItems(options);
@@ -136,7 +141,7 @@ function renderPermissionPickerList(context: ComponentFixtureContext, options: P
 	));
 
 	container.classList.add('monaco-workbench');
-	container.style.width = '320px';
+	container.style.width = `${width}px`;
 	container.style.padding = '8px';
 	container.style.backgroundColor = 'var(--vscode-editor-background)';
 
@@ -152,7 +157,7 @@ function renderPermissionPickerList(context: ComponentFixtureContext, options: P
 	const actionHeight = defaultItemHeight + 44 * 2 + 24 + (options.showStandaloneSandboxToggle ? 24 : 0);
 	const separatorHeight = options.showStandaloneSandboxToggle ? 16 : 8;
 	const totalHeight = actionHeight + separatorHeight;
-	widget.layout(totalHeight, 320);
+	widget.layout(totalHeight, width);
 }
 
 export default defineThemedFixtureGroup({ path: 'chat/input/permissionPickerList' }, {

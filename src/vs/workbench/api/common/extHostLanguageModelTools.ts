@@ -20,6 +20,7 @@ import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/ex
 import { Dto, SerializableObjectWithBuffers } from '../../services/extensions/common/proxyIdentifier.js';
 import { ExtHostLanguageModelToolsShape, IMainContext, IToolDataDto, IToolDefinitionDto, MainContext, MainThreadLanguageModelToolsShape } from './extHost.protocol.js';
 import { ExtHostLanguageModels } from './extHostLanguageModels.js';
+import { LanguageModelError } from './extHostTypes.js';
 import * as typeConvert from './extHostTypeConverters.js';
 import { URI } from '../../../base/common/uri.js';
 
@@ -194,13 +195,25 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 			options.chatInteractionId = dto.chatInteractionId;
 			options.chatSessionResource = URI.revive(dto.context?.sessionResource);
 			options.workingDirectory = URI.revive(dto.context?.workingDirectory);
+			options.resolvedReadPath = URI.revive(dto.resolvedReadPath);
 			options.subAgentInvocationId = dto.subAgentInvocationId;
 			options.traceparent = dto.traceparent;
 			options.tracestate = dto.tracestate;
 		}
 
 		if (isProposedApiEnabled(item.extension, 'chatParticipantAdditions') && dto.modelId) {
-			options.model = await this.getModel(dto.modelId, item.extension);
+			try {
+				options.model = await this._languageModels.getLanguageModelForRequest(item.extension, dto.modelId);
+			} catch (error) {
+				if (!(error instanceof LanguageModelError) || error.code !== LanguageModelError.NotFound.name) {
+					throw error;
+				}
+				// Model-independent tools can run even when the selected model belongs to an external agent runtime.
+				Object.defineProperty(options, 'model', {
+					enumerable: true,
+					get: () => { throw error; },
+				});
+			}
 		}
 		if (isProposedApiEnabled(item.extension, 'chatParticipantAdditions') && dto.chatStreamToolCallId) {
 			options.chatStreamToolCallId = dto.chatStreamToolCallId;
@@ -241,21 +254,6 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		return typeConvert.LanguageModelToolResult.from(extensionResult, item.extension);
 	}
 
-	private async getModel(modelId: string, extension: IExtensionDescription): Promise<vscode.LanguageModelChat> {
-		let model: vscode.LanguageModelChat | undefined;
-		if (modelId) {
-			model = await this._languageModels.getLanguageModelByIdentifier(extension, modelId);
-		}
-		if (!model) {
-			model = await this._languageModels.getDefaultLanguageModel(extension);
-			if (!model) {
-				throw new Error('Language model unavailable');
-			}
-		}
-
-		return model;
-	}
-
 	async $handleToolStream(toolId: string, context: IToolInvocationStreamContext, token: CancellationToken): Promise<IStreamedToolInvocation | undefined> {
 		const item = this._registeredTools.get(toolId);
 		if (!item) {
@@ -287,7 +285,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		};
 	}
 
-	async $prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+	async $prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<Dto<IPreparedToolInvocation> | undefined> {
 		const item = this._registeredTools.get(toolId);
 		if (!item) {
 			throw new Error(`Unknown tool ${toolId}`);
@@ -310,7 +308,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 				return undefined;
 			}
 
-			if (result.pastTenseMessage || result.presentation) {
+			if (result.pastTenseMessage || result.presentation || result.externalReadTarget) {
 				checkProposedApiEnabled(item.extension, 'chatParticipantPrivate');
 			}
 
@@ -330,6 +328,11 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 				confirmationMessages: result.confirmationMessages ? {
 					title: typeof result.confirmationMessages.title === 'string' ? result.confirmationMessages.title : typeConvert.MarkdownString.from(result.confirmationMessages.title),
 					message: typeof result.confirmationMessages.message === 'string' ? result.confirmationMessages.message : typeConvert.MarkdownString.from(result.confirmationMessages.message),
+					externalReadTarget: result.externalReadTarget && {
+						requested: URI.revive(result.externalReadTarget.requested),
+						resolved: URI.revive(result.externalReadTarget.resolved),
+						isDirectory: result.externalReadTarget.isDirectory,
+					},
 					approveCombination: approveCombinationLabel && approveCombinationKey ? { label: approveCombinationLabel, key: approveCombinationKey, arguments: approveCombination!.arguments } : undefined,
 				} : undefined,
 				invocationMessage: typeConvert.MarkdownString.fromStrict(result.invocationMessage),

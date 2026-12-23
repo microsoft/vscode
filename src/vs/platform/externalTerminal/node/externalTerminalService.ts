@@ -68,7 +68,9 @@ export class WindowsExternalTerminalService extends ExternalTerminalService impl
 
 		return new Promise<void>((c, e) => {
 			const env = getSanitizedEnvironment(process);
-			const child = spawner.spawn(command, cmdArgs, { cwd, env, detached: true });
+			// Don't spawn detached: on Windows that creates a new process group, which disables
+			// Ctrl+C for the terminal and every program started in it (#205417)
+			const child = spawner.spawn(command, cmdArgs, { cwd, env });
 			child.on('error', e);
 			child.on('exit', () => c());
 		});
@@ -319,18 +321,26 @@ export class LinuxExternalTerminalService extends ExternalTerminalService implem
 		return LinuxExternalTerminalService._DEFAULT_TERMINAL_LINUX_READY;
 	}
 
-	spawnTerminal(spawner: typeof cp, configuration: IExternalTerminalSettings, cwd?: string): Promise<void> {
-		const execPromise = configuration.linuxExec ? Promise.resolve(configuration.linuxExec) : LinuxExternalTerminalService.getDefaultTerminalLinuxReady();
+	async spawnTerminal(spawner: typeof cp, configuration: IExternalTerminalSettings, cwd?: string): Promise<void> {
+		const exec = configuration.linuxExec || await LinuxExternalTerminalService.getDefaultTerminalLinuxReady();
+		const env = getSanitizedEnvironment(process);
+		const basename = path.basename(exec).toLowerCase();
+		let isPtyxis = basename === 'ptyxis';
+		if (basename === 'x-terminal-emulator') {
+			const executable = await processes.findExecutable(exec, cwd, undefined, env);
+			isPtyxis = !!executable && path.basename(await pfs.Promises.realpath(executable)) === 'ptyxis';
+		}
+
+		// Ptyxis otherwise activates its existing window and ignores the launcher's cwd.
+		const args = isPtyxis ? ['--new-window'] : [];
+		if (cwd && (isPtyxis || basename === 'ghostty')) {
+			args.push(`--working-directory=${cwd}`);
+		}
 
 		return new Promise<void>((c, e) => {
-			execPromise.then(exec => {
-				const env = getSanitizedEnvironment(process);
-				const basename = path.basename(exec).toLowerCase();
-				const args = basename === 'ghostty' && cwd ? [`--working-directory=${cwd}`] : [];
-				const child = spawner.spawn(exec, args, { cwd, env });
-				child.on('error', e);
-				child.on('exit', () => c());
-			});
+			const child = spawner.spawn(exec, args, { cwd, env });
+			child.on('error', e);
+			child.on('exit', () => c());
 		});
 	}
 }

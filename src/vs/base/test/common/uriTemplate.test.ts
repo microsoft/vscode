@@ -111,6 +111,19 @@ suite('UriTemplate', () => {
 		testResolution('{x}', { x: '\r' }, '%0D');
 	});
 
+	test('non-ASCII values are percent-encoded as UTF-8', () => {
+		testResolution('resource://docs/{name}', { name: 'caf\u00e9' }, 'resource://docs/caf%C3%A9');
+		testResolution('{/name}', { name: '\u4e2d\u6587' }, '/%E4%B8%AD%E6%96%87');
+		testResolution('{?name}', { name: '\u{1f680}' }, '?name=%F0%9F%9A%80');
+		testResolution('{name}', { name: '\u00e9!\'()*' }, '%C3%A9%21%27%28%29%2A');
+	});
+
+	test('prefix lengths count Unicode code points', () => {
+		testResolution('{name:1}', { name: '\u{1f680}mission' }, '%F0%9F%9A%80');
+		testResolution('{+name:1}', { name: '\u{1f680}/mission' }, '%F0%9F%9A%80');
+		testResolution('{name:2}', { name: 'a\u{1f680}mission' }, 'a%F0%9F%9A%80');
+	});
+
 	test('Level 2 - Reserved expansion', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
@@ -338,6 +351,17 @@ suite('UriTemplate', () => {
 		testResolution('{/list*,path:4}', variables, '/red/green/blue/%2Ffoo');
 		testResolution('{/keys}', variables, '/semi,;,dot,.,comma,,');
 		testResolution('{/keys*}', variables, '/semi=%3B/dot=./comma=%2C');
+		testResolution('{/var,list}', variables, '/value/red,green,blue');
+		testResolution('{/list,var}', variables, '/red,green,blue/value');
+		testResolution('{/var,keys}', variables, '/value/semi,;,dot,.,comma,,');
+		testResolution('{/empty_keys}', { empty_keys: {} }, '');
+		testResolution('{/empty_keys*}', { empty_keys: {} }, '');
+		testResolution('{/empty_keys,var}', { empty_keys: {}, var: 'value' }, '/value');
+		testResolution('{/var,empty_keys}', { empty_keys: {}, var: 'value' }, '/value');
+		testResolution('{/empty_list}', { empty_list: [] }, '');
+		testResolution('{/empty_list*}', { empty_list: [] }, '');
+		testResolution('{/empty_list,var}', { empty_list: [], var: 'value' }, '/value');
+		testResolution('{/var,empty_list}', { empty_list: [], var: 'value' }, '/value');
 	});
 
 	test('Level 4 - Path-style parameters with value modifiers', () => {
@@ -414,6 +438,7 @@ suite('UriTemplate', () => {
 
 		// Fragment expansion
 		testResolution('{#defined,undef,null,empty}', variables, '#value,');
+		testResolution('{#undef,null}', variables, '');
 
 		// Label expansion
 		testResolution('X{.defined,undef,null,empty}', variables, 'X.value');

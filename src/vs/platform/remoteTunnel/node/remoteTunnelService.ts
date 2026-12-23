@@ -37,12 +37,16 @@ type RemoteTunnelConnectedClassification = {
 	owner: 'aeschli';
 	comment: 'Reporting when a Remote Tunnel connection is established';
 	tunnelName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the connected tunnel' };
-	isAttached: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the connection is attached to an existing tunnel process' };
+	isAttached: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the connection is attached to an existing tunnel process' };
+	tunnelSessionId?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The VS Code telemetry session ID supplied to the CLI.' };
+	operationId?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The operation ID supplied to the CLI for tunnel service requests.' };
 };
 
 type RemoteTunnelConnectedEvent = {
 	tunnelName: string;
 	isAttached: boolean;
+	tunnelSessionId?: string;
+	operationId?: string;
 };
 
 const restartTunnelOnConfigurationChanges: readonly string[] = [
@@ -52,6 +56,7 @@ const restartTunnelOnConfigurationChanges: readonly string[] = [
 
 const TUNNEL_ACCESS_SESSION = 'remoteTunnelSession';
 const TUNNEL_ACCESS_IS_SERVICE = 'remoteTunnelIsService';
+const TUNNEL_ACCESS_IS_SECONDARY = 'remoteTunnelIsSecondary';
 
 /** Publishes Remote Tunnel Access status while the coordinator owns the CLI process. */
 export class RemoteTunnelService extends Disposable implements IRemoteTunnelService {
@@ -69,6 +74,8 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 
 	private readonly _logger: ILogger;
 	private readonly _startTunnelProcessDelayer = this._register(new Delayer<void>(100));
+	/** Starts whose tunnel process hasn't been updated yet, while the status can still be the previous tunnel's. */
+	private _pendingStarts = 0;
 	private _mode: TunnelMode = INACTIVE_TUNNEL_MODE;
 	private _tunnelStatus: TunnelStatus = TunnelStates.uninitialized;
 	private _initialized = false;
@@ -78,7 +85,7 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		@INativeEnvironmentService private readonly environmentService: INativeEnvironmentService,
 		@ILoggerService loggerService: ILoggerService,
 		@ISharedProcessLifecycleService sharedProcessLifecycleService: ISharedProcessLifecycleService,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ITunnelProcessCoordinator private readonly tunnelProcessCoordinator: ITunnelProcessCoordinator,
 	) {
@@ -123,12 +130,24 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 			return this._tunnelStatus;
 		}
 		this.setMode(mode);
+		this._pendingStarts++;
 		try {
 			await this._startTunnelProcessDelayer.trigger(() => this.updateTunnelProcess());
 		} catch (error) {
 			this._logger.error(error);
+		} finally {
+			this._pendingStarts--;
 		}
 		return this._tunnelStatus;
+	}
+
+	async startSecondaryTunnel(session: IRemoteTunnelSession): Promise<TunnelStatus> {
+		// Decided on the current mode, so a tunnel the user started or promoted to the sharing method in the meantime
+		// stays as the user shares the computer through it.
+		if (this._mode.active && this._tunnelStatus.type !== 'disconnected') {
+			return this._tunnelStatus;
+		}
+		return this.startTunnel(this._mode.active ? { ...this._mode, session } : { active: true, asService: false, secondary: true, session });
 	}
 
 	async stopTunnel(): Promise<void> {
@@ -143,8 +162,28 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		this.setTunnelStatus(TunnelStates.disconnected());
 	}
 
-	getTunnelName(): Promise<string | undefined> {
-		return Promise.resolve(this.tunnelProcessCoordinator.getIntendedTunnelName());
+	async promoteSecondaryTunnel(): Promise<TunnelMode> {
+		// Decided on the current mode, so a promotion that arrives after the tunnel stopped can't start it again.
+		if (this._mode.active && this._mode.secondary) {
+			this.setMode({ ...this._mode, secondary: false });
+		}
+		return this._mode;
+	}
+
+	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean }): Promise<void> {
+		// Decided on the current mode and status, so a tunnel that was promoted, or that a client got, keeps running.
+		if (this._mode.active && this._mode.secondary
+			&& !(options?.unlessConnected && this._tunnelStatus.type === 'connected')
+			&& !(options?.onlyIfDisconnected && (this._tunnelStatus.type !== 'disconnected' || this._pendingStarts > 0))) {
+			await this.stopTunnel();
+		}
+	}
+
+	async getTunnelName(): Promise<string | undefined> {
+		// Callers in a window may have just written the host name setting. This
+		// process otherwise only sees that write after its file watcher fires.
+		await this.configurationService.reloadConfiguration();
+		return this.tunnelProcessCoordinator.getIntendedTunnelName();
 	}
 
 	private setMode(mode: TunnelMode): void {
@@ -221,11 +260,17 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 			return;
 		}
 		if (event.status.type === 'connected') {
-			const { tunnelName, isAttached, link, domain } = event.status;
-			const info: ConnectionInfo = { tunnelName, isAttached, ...(link === undefined ? {} : { link, domain }) };
+			const { tunnelName, tunnelId, isAttached, link, domain } = event.status;
+			const info: ConnectionInfo = {
+				tunnelName,
+				isAttached,
+				...(tunnelId === undefined ? {} : { tunnelId }),
+				...(link === undefined ? {} : { link, domain }),
+			};
 			this.telemetryService.publicLog2<RemoteTunnelConnectedEvent, RemoteTunnelConnectedClassification>('remoteTunnel.connected', {
 				tunnelName: info.tunnelName,
 				isAttached: info.isAttached,
+				...(event.correlation ? { tunnelSessionId: event.correlation.sessionId, operationId: event.correlation.operationId } : {}),
 			});
 			this.setTunnelStatus(TunnelStates.connected(info, this.tunnelProcessCoordinator.getStatus().serviceInstallFailed));
 		} else if (event.status.type === 'tokenError') {
@@ -245,10 +290,11 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		try {
 			const tunnelAccessSession = this.storageService.get(TUNNEL_ACCESS_SESSION, StorageScope.APPLICATION);
 			const asService = this.storageService.getBoolean(TUNNEL_ACCESS_IS_SERVICE, StorageScope.APPLICATION, false);
+			const secondary = this.storageService.getBoolean(TUNNEL_ACCESS_IS_SECONDARY, StorageScope.APPLICATION, false);
 			if (tunnelAccessSession) {
 				const session = JSON.parse(tunnelAccessSession) as IRemoteTunnelSession;
 				if (session && isString(session.accountLabel) && isString(session.sessionId) && isString(session.providerId)) {
-					return { active: true, session, asService };
+					return { active: true, session, asService, ...(secondary ? { secondary } : {}) };
 				}
 				this._logger.error('Problems restoring session from storage, invalid format', session);
 			}
@@ -263,9 +309,15 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 			const sessionWithoutToken = { providerId: mode.session.providerId, sessionId: mode.session.sessionId, accountLabel: mode.session.accountLabel };
 			this.storageService.store(TUNNEL_ACCESS_SESSION, JSON.stringify(sessionWithoutToken), StorageScope.APPLICATION, StorageTarget.MACHINE);
 			this.storageService.store(TUNNEL_ACCESS_IS_SERVICE, mode.asService, StorageScope.APPLICATION, StorageTarget.MACHINE);
+			if (mode.secondary) {
+				this.storageService.store(TUNNEL_ACCESS_IS_SECONDARY, true, StorageScope.APPLICATION, StorageTarget.MACHINE);
+			} else {
+				this.storageService.remove(TUNNEL_ACCESS_IS_SECONDARY, StorageScope.APPLICATION);
+			}
 		} else {
 			this.storageService.remove(TUNNEL_ACCESS_SESSION, StorageScope.APPLICATION);
 			this.storageService.remove(TUNNEL_ACCESS_IS_SERVICE, StorageScope.APPLICATION);
+			this.storageService.remove(TUNNEL_ACCESS_IS_SECONDARY, StorageScope.APPLICATION);
 		}
 	}
 }
@@ -281,7 +333,7 @@ function isSameMode(a: TunnelMode, b: TunnelMode): boolean {
 	if (a.active !== b.active) {
 		return false;
 	} else if (a.active && b.active) {
-		return a.asService === b.asService && isSameSession(a.session, b.session);
+		return a.asService === b.asService && !!a.secondary === !!b.secondary && isSameSession(a.session, b.session);
 	}
 	return true;
 }

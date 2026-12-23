@@ -17,7 +17,7 @@ import * as nls from '../../../../nls.js';
 import { IMenuService, MenuId, MenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Extensions as JSONExtensions, IJSONContributionRegistry } from '../../../../platform/jsonschemas/common/jsonContributionRegistry.js';
@@ -51,8 +51,10 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 	private debugExtensionsAvailable!: IContextKey<boolean>;
 	private readonly _onDidRegisterDebugger = this._register(new Emitter<void>());
 	private readonly _onDidDebuggersExtPointRead = this._register(new Emitter<void>());
+	private readonly _onDidChangeBreakpointSupport = this._register(new Emitter<void>());
 	private breakpointContributions: Breakpoints[] = [];
 	private debuggerWhenKeys = new Set<string>();
+	private breakpointWhenKeys = new Set<string>();
 	private taskLabels: string[] = [];
 
 	/** Extensions that were already active before any debugger activation events */
@@ -88,6 +90,9 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 				this.debuggersAvailable.set(this.hasEnabledDebuggers());
 				this.updateDebugAdapterSchema();
 			}
+			if (e.affectsSome(this.breakpointWhenKeys)) {
+				this._onDidChangeBreakpointSupport.fire();
+			}
 		}));
 		this._register(this.onDidDebuggersExtPointRead(() => {
 			this.debugExtensionsAvailable.set(this.debuggers.length > 0);
@@ -111,7 +116,31 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 	}
 
 	private registerListeners(): void {
-		debuggersExtPoint.setHandler((extensions, delta) => {
+		this._register(debuggersExtPoint.setHandler((extensions, delta) => {
+			const addDebugger = (extension: typeof extensions[number], rawAdapter: typeof extensions[number]['value'][number]) => {
+				const existing = this.getDebugger(rawAdapter.type);
+				if (existing) {
+					existing.merge(rawAdapter, extension.description);
+				} else {
+					const debuggerContribution = this.instantiationService.createInstance(Debugger, this, rawAdapter, extension.description);
+					debuggerContribution.when?.keys().forEach(key => this.debuggerWhenKeys.add(key));
+					this.debuggers.push(debuggerContribution);
+				}
+			};
+
+			const removedTypes = [...new Set(delta.removed.flatMap(removed => removed.value.map(rawAdapter => rawAdapter.type)).filter(type => type !== '*'))];
+			if (removedTypes.length) {
+				const isRemovedType = (type: string) => removedTypes.some(removedType => strings.equalsIgnoreCase(removedType, type));
+				this.debuggers = this.debuggers.filter(debuggerContribution => !isRemovedType(debuggerContribution.type));
+				extensions.forEach(extension => {
+					extension.value.forEach(rawAdapter => {
+						if (rawAdapter.type !== '*' && isRemovedType(rawAdapter.type)) {
+							addDebugger(extension, rawAdapter);
+						}
+					});
+				});
+			}
+
 			delta.added.forEach(added => {
 				added.value.forEach(rawAdapter => {
 					if (!rawAdapter.type || (typeof rawAdapter.type !== 'string')) {
@@ -119,39 +148,34 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 					}
 
 					if (rawAdapter.type !== '*') {
-						const existing = this.getDebugger(rawAdapter.type);
-						if (existing) {
-							existing.merge(rawAdapter, added.description);
-						} else {
-							const dbg = this.instantiationService.createInstance(Debugger, this, rawAdapter, added.description);
-							dbg.when?.keys().forEach(key => this.debuggerWhenKeys.add(key));
-							this.debuggers.push(dbg);
-						}
+						addDebugger(added, rawAdapter);
 					}
 				});
 			});
 
-			// take care of all wildcard contributions
 			extensions.forEach(extension => {
 				extension.value.forEach(rawAdapter => {
 					if (rawAdapter.type === '*') {
-						this.debuggers.forEach(dbg => dbg.merge(rawAdapter, extension.description));
+						this.debuggers.forEach(debuggerContribution => debuggerContribution.merge(rawAdapter, extension.description));
 					}
 				});
-			});
-
-			delta.removed.forEach(removed => {
-				const removedTypes = removed.value.map(rawAdapter => rawAdapter.type);
-				this.debuggers = this.debuggers.filter(d => removedTypes.indexOf(d.type) === -1);
 			});
 
 			this.updateDebugAdapterSchema();
 			this._onDidDebuggersExtPointRead.fire();
-		});
+		}));
 
-		breakpointsExtPoint.setHandler(extensions => {
-			this.breakpointContributions = extensions.flatMap(ext => ext.value.map(breakpoint => this.instantiationService.createInstance(Breakpoints, breakpoint)));
-		});
+		this._register(breakpointsExtPoint.setHandler(extensions => {
+			const breakpointContributions = extensions.flatMap(ext => ext.value);
+			this.breakpointContributions = breakpointContributions.map(breakpoint => this.instantiationService.createInstance(Breakpoints, breakpoint));
+			this.breakpointWhenKeys.clear();
+			for (const breakpoint of breakpointContributions) {
+				if (typeof breakpoint.when === 'string') {
+					ContextKeyExpr.deserialize(breakpoint.when)?.keys().forEach(key => this.breakpointWhenKeys.add(key));
+				}
+			}
+			this._onDidChangeBreakpointSupport.fire();
+		}));
 	}
 
 	private updateTaskLabels() {
@@ -307,6 +331,10 @@ export class AdapterManager extends Disposable implements IAdapterManager {
 
 	get onDidRegisterDebugger(): Event<void> {
 		return this._onDidRegisterDebugger.event;
+	}
+
+	get onDidChangeBreakpointSupport(): Event<void> {
+		return this._onDidChangeBreakpointSupport.event;
 	}
 
 	get onDidDebuggersExtPointRead(): Event<void> {

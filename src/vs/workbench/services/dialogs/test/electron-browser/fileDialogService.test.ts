@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { OpenDialogOptions, SaveDialogOptions } from '../../../../../base/parts/sandbox/common/electronTypes.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
@@ -39,7 +40,7 @@ import { IRemoteAgentService } from '../../../remote/common/remoteAgentService.j
 
 class TestFileDialogService extends FileDialogService {
 	constructor(
-		private simple: ISimpleFileDialog,
+		private simple: ISimpleFileDialog | undefined,
 		@IHostService hostService: IHostService,
 		@IWorkspaceContextService contextService: IWorkspaceContextService,
 		@IHistoryService historyService: IHistoryService,
@@ -200,5 +201,88 @@ suite('FileDialogService', function () {
 
 		await dialogService.defaultFolderPath();
 		assert.deepStrictEqual(getLastActiveWorkspaceRoot.args[1], [Schemas.vscodeRemote, 'testRemote']);
+	});
+
+	test('explicit local browsing supports native multi-selection even with simple file dialogs enabled', async () => {
+		const configurationService = new TestConfigurationService();
+		await configurationService.setUserConfiguration('files', { simpleDialog: { enable: true } });
+		instantiationService.stub(IConfigurationService, configurationService);
+		const first = URI.file('/work/first');
+		const second = URI.file('/work/second');
+		const nativeOptions: OpenDialogOptions[] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async showOpenDialog(options: OpenDialogOptions) {
+				nativeOptions.push(options);
+				return { canceled: false, filePaths: [first.fsPath, second.fsPath] };
+			}
+		});
+		const simplifiedOptions: IOpenDialogOptions[] = [];
+		const dialogService = instantiationService.createInstance(TestFileDialogService, {
+			async showOpenDialog(options) { simplifiedOptions.push(options); return undefined; },
+			async showSaveDialog() { return undefined; },
+			dispose() { },
+		});
+		const options = { defaultUri: first, canSelectFiles: false, canSelectFolders: true, canSelectMany: true };
+		await dialogService.showOpenDialog({ ...options });
+		const picked = await dialogService.showOpenDialog({ ...options, preferNative: true });
+
+		assert.deepStrictEqual({
+			simplified: simplifiedOptions.length,
+			properties: nativeOptions.map(options => options.properties),
+			picked: picked?.map(uri => uri.fsPath),
+		}, {
+			simplified: 1,
+			properties: [['createDirectory', 'openDirectory', 'multiSelections']],
+			picked: [first.fsPath, second.fsPath],
+		});
+	});
+
+	test('Native dialogs always provide an explicit default path', async function () {
+		const configurationService = new TestConfigurationService();
+		await configurationService.setUserConfiguration('files', { simpleDialog: { enable: false } });
+		instantiationService.stub(IConfigurationService, configurationService);
+
+		const nativeOptions: { open: (string | undefined)[]; save: (string | undefined)[] } = { open: [], save: [] };
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async showOpenDialog(options: OpenDialogOptions) {
+				nativeOptions.open.push(options.defaultPath);
+				return { canceled: true, filePaths: [] };
+			}
+
+			override async showSaveDialog(options: SaveDialogOptions) {
+				nativeOptions.save.push(options.defaultPath);
+				return { canceled: true, filePath: '' };
+			}
+		});
+
+		const simplifiedDialog = new class implements ISimpleFileDialog {
+			showOpenDialog(): Promise<URI[] | undefined> {
+				throw new Error('Unexpected simplified open dialog');
+			}
+
+			showSaveDialog(): Promise<URI | undefined> {
+				throw new Error('Unexpected simplified save dialog');
+			}
+
+			dispose(): void { }
+		};
+		const dialogService = instantiationService.createInstance(TestFileDialogService, simplifiedDialog);
+		const defaultFolder = URI.file('/default/folder');
+		const defaultFile = URI.file('/default/file');
+		const providedOpen = URI.file('/provided/open');
+		const providedSave = URI.file('/provided/save');
+		sinon.stub(dialogService, 'defaultFolderPath').resolves(defaultFolder);
+		sinon.stub(dialogService, 'defaultFilePath').resolves(defaultFile);
+
+		await dialogService.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+		await dialogService.showOpenDialog({ canSelectFiles: true, canSelectFolders: true, canSelectMany: false });
+		await dialogService.showOpenDialog({ defaultUri: providedOpen, canSelectFiles: true, canSelectFolders: false, canSelectMany: false });
+		await dialogService.showSaveDialog({});
+		await dialogService.showSaveDialog({ defaultUri: providedSave });
+
+		assert.deepStrictEqual(nativeOptions, {
+			open: [defaultFolder.fsPath, defaultFile.fsPath, providedOpen.fsPath],
+			save: [defaultFile.fsPath, providedSave.fsPath]
+		});
 	});
 });

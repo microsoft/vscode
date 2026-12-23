@@ -9,6 +9,7 @@ import { RunOnceScheduler } from '../../../../../../../base/common/async.js';
 import { IMarkdownString, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { count } from '../../../../../../../base/common/strings.js';
+import { equals } from '../../../../../../../base/common/objects.js';
 import { isEmptyObject } from '../../../../../../../base/common/types.js';
 import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { ElementSizeObserver } from '../../../../../../../editor/browser/config/elementSizeObserver.js';
@@ -105,6 +106,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				toolId: this.toolInvocation.toolId,
 				source: this.toolInvocation.source,
 				parameters: state.parameters,
+				externalReadTarget: state.confirmationMessages?.externalReadTarget,
 				chatSessionResource: this.context.element.sessionResource,
 				combination,
 			});
@@ -157,9 +159,13 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 		}
 		const { message, disclaimer } = state.confirmationMessages!;
 		const toolInvocation = this.toolInvocation as IChatToolInvocation;
+		const inputData = toolInvocation.toolSpecificData?.kind === 'input'
+			&& toolInvocation.toolSpecificData.rawInput && !isEmptyObject(toolInvocation.toolSpecificData.rawInput)
+			? toolInvocation.toolSpecificData : undefined;
 
-		if (typeof message === 'string' && !disclaimer) {
-			return message;
+		if (typeof message === 'string' && !disclaimer && !inputData) {
+			// A paragraph, so that literal text is spaced like a Markdown message.
+			return dom.$('.message-wrapper', undefined, dom.$('p', undefined, message));
 		} else {
 			const codeBlockRenderOptions: ICodeBlockRenderOptions = {
 				hideToolbar: true,
@@ -182,13 +188,14 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				dom.h('.disclaimer@disclaimer'),
 			]);
 
-			if (toolInvocation.toolSpecificData?.kind === 'input' && toolInvocation.toolSpecificData.rawInput && !isEmptyObject(toolInvocation.toolSpecificData.rawInput)) {
+			if (inputData) {
 
 				const titleEl = document.createElement('h3');
 				titleEl.textContent = localize('chat.input', "Input");
 				elements.editor.appendChild(titleEl);
 
-				const inputData = toolInvocation.toolSpecificData;
+				// Editable unless a producer opts out, so tools that predate the flag are unchanged.
+				const isEditable = inputData.editable ?? true;
 
 				const codeBlockRenderOptions: ICodeBlockRenderOptions = {
 					hideToolbar: true,
@@ -197,7 +204,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 					verticalPadding: 5,
 					editorOptions: {
 						wordWrap: 'off',
-						readOnly: false,
+						readOnly: !isEditable,
 						ariaLabel: this.getTitle(),
 					}
 				};
@@ -265,13 +272,20 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 					uri: model.uri,
 					chatSessionResource: this.context.element.sessionResource
 				});
-				this._register(model.onDidChangeContent(e => {
-					try {
-						inputData.rawInput = JSON.parse(model.getValue());
-					} catch {
-						// ignore
-					}
-				}));
+				if (isEditable) {
+					this._register(model.onDidChangeContent(e => {
+						try {
+							const rawInput = JSON.parse(model.getValue());
+							// Showing more of the input only formats it anew
+							if (!equals(rawInput, inputData.rawInput)) {
+								inputData.userEdited = true;
+							}
+							inputData.rawInput = rawInput;
+						} catch {
+							// ignore
+						}
+					}));
+				}
 
 				elements.editor.append(editor.object.element);
 
@@ -293,7 +307,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 				}
 			}
 
-			const mdPart = this._makeMarkdownPart(elements.message, message!, codeBlockRenderOptions);
+			const mdPart = this._makeMarkdownPart(elements.message, typeof message === 'string' ? new MarkdownString().appendText(message) : message!, codeBlockRenderOptions);
 
 			const messageSeeMoreObserver = this._register(new ElementSizeObserver(mdPart.domNode, undefined));
 			const updateSeeMoreDisplayed = () => {
@@ -346,7 +360,7 @@ export class ToolConfirmationSubPart extends AbstractToolConfirmationSubPart {
 			this.codeBlockStartIndex,
 			this.renderer,
 			undefined,
-			this.currentWidthDelegate(),
+			this.currentWidthDelegate,
 			{ codeBlockRenderOptions },
 		));
 		renderFileWidgets(part.domNode, this.instantiationService, this.chatMarkdownAnchorService, this._store, this.openedEditors.fileWidgetOptions);

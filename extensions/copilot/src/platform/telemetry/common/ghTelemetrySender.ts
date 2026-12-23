@@ -32,7 +32,7 @@ export class BaseGHTelemetrySender implements ITelemetrySender {
 	) {
 		this._processToken(this._tokenStore.copilotToken);
 		this._standardTelemetryLogger = this._createTelemetryLogger(false);
-		this._disposables.add(this._tokenStore.onDidStoreUpdate(() => {
+		this._disposables.add(this._tokenStore.onDidChangeTokenData(() => {
 			const token = this._tokenStore.copilotToken;
 			this._processToken(token);
 		}));
@@ -48,18 +48,10 @@ export class BaseGHTelemetrySender implements ITelemetrySender {
 	}
 
 	private _processToken(token: CopilotToken | undefined) {
-		if (!token) {
-			if (this._enhancedTelemetryLogger) {
-				this._enhancedTelemetryLogger.dispose();
-				this._enhancedTelemetryLogger = undefined;
-			}
-		}
-		if (token?.getTokenValue('rt') === '1') {
-			this._enhancedTelemetryLogger = this._createTelemetryLogger(true);
+		if (token?.restrictedTelemetryEnabled) {
+			this._enhancedTelemetryLogger ??= this._createTelemetryLogger(true);
 		} else {
-			if (this._enhancedTelemetryLogger) {
-				this._enhancedTelemetryLogger.dispose();
-			}
+			this._enhancedTelemetryLogger?.dispose();
 			this._enhancedTelemetryLogger = undefined;
 		}
 	}
@@ -69,6 +61,10 @@ export class BaseGHTelemetrySender implements ITelemetrySender {
 	}
 	sendTelemetryErrorEvent(eventName: string, properties?: TelemetryEventProperties | undefined, measurements?: TelemetryEventMeasurements | undefined): void {
 		this._standardTelemetryLogger.logError(eventName, this.markAsIssuedAndMakeReadyForSending(properties, measurements));
+	}
+
+	get isEnhancedTelemetryEnabled(): boolean {
+		return this._enhancedTelemetryLogger !== undefined;
 	}
 
 	sendEnhancedTelemetryEvent(eventName: string, properties?: TelemetryEventProperties, measurements?: TelemetryEventMeasurements): void {

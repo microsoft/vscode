@@ -3,13 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* When docked in the chat input area, hide the container when it's empty so
- * we don't reserve space. */
-.interactive-session .interactive-input-part > .chat-plan-review-widget-container:empty,
-.interactive-session .interactive-input-part .interactive-input-and-edit-session > .chat-plan-review-widget-container:empty {
-	display: none;
-}
-
 .interactive-session .interactive-input-part > .chat-plan-review-widget-container,
 .interactive-session .interactive-input-part .interactive-input-and-edit-session > .chat-plan-review-widget-container {
 	width: 100%;
@@ -17,11 +10,6 @@
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-}
-
-.interactive-session .interactive-input-part > .chat-plan-review-widget-container:not(:empty),
-.interactive-session .interactive-input-part .interactive-input-and-edit-session > .chat-plan-review-widget-container:not(:empty) {
-	margin-top: 8px;
 }
 
 /* When the part is docked inside the input container, drop our own
@@ -54,6 +42,7 @@
 
 /* In the Agents window / editor the surface is the editor background. */
 .agent-sessions-workbench .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review,
+.sessions-chat .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review,
 .editor-instance .interactive-session .chat-plan-review-container > .chat-confirmation-widget2.chat-plan-review {
 	background-color: var(--vscode-editor-background);
 }
@@ -79,7 +68,7 @@
 
 .interactive-session .chat-plan-review-container .chat-plan-review-title-label {
 	min-width: 0;
-	font-weight: var(--vscode-agents-fontWeight-semiBold);
+	font-weight: var(--vscode-fontWeight-semiBold);
 	font-size: var(--vscode-chat-font-size-body-s);
 	white-space: nowrap;
 	overflow: hidden;
@@ -246,7 +235,6 @@
 	font-size: var(--vscode-chat-font-size-body-s);
 	box-sizing: border-box;
 	overflow-y: hidden;
-	align-content: center;
 }
 
 .interactive-session .chat-plan-review-container .chat-plan-review-feedback-textarea:focus {
@@ -378,11 +366,6 @@
 	align-items: center;
 }
 
-/* ---------- Hidden helper ---------- */
-.interactive-session .chat-plan-review-container .monaco-button.chat-plan-review-hidden {
-	display: none;
-}
-
 /* ---------- Collapsed state ---------- */
 .interactive-session .chat-plan-review-container.chat-plan-review-collapsed > .chat-confirmation-widget2.chat-plan-review > .chat-confirmation-widget-message-scrollable,
 .interactive-session .chat-plan-review-container.chat-plan-review-collapsed > .chat-confirmation-widget2.chat-plan-review > .chat-plan-review-feedback,
@@ -398,4 +381,14 @@
 .interactive-session .chat-plan-review-container.chat-plan-review-used > .chat-confirmation-widget2.chat-plan-review > .chat-plan-review-feedback,
 .interactive-session .chat-plan-review-container.chat-plan-review-used > .chat-confirmation-widget2.chat-plan-review > .chat-confirmation-widget-buttons {
 	display: none;
+}
+
+/* Keyboard focus keeps its own outline, also on a split button's wrapper. */
+.interactive-session .chat-plan-review-container .chat-plan-review-suggested-action:not(:focus-within) {
+	outline: 1px dashed var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.interactive-session .chat-plan-review-container .chat-plan-review-feedback-textarea.chat-plan-review-feedback-suggested::placeholder {
+	font-style: italic;
 }
