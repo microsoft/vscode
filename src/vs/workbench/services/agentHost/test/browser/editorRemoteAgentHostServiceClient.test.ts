@@ -367,6 +367,15 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		});
 	});
 
+	test('does not forward explicit restart requests while AI is disabled', async () => {
+		const service = createService({
+			agentHostRestartSupported: observableValue('restart supported', true),
+			requestAgentHostRestart: async () => assert.fail('Must not restart the remote host'),
+		}, 'ssh-remote+test');
+		await assert.rejects(service.restartAgentHost(), /remote agent host is disabled/);
+		await assert.rejects(service.requestAgentHostRestart(), /remote agent host is disabled/);
+	});
+
 	test('waits for enablement and the remote environment before connecting to Agent Host', async () => {
 		const channel: IChannel = {
 			call: <T>() => Promise.resolve(undefined as T),
@@ -382,6 +391,11 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			connectionAvailable,
 			clientId: 'test-client',
 			clientConnectionKind: AgentHostClientConnectionKind.RemoteExtensionHost,
+			disconnect: () => connectionAvailable.set(false, undefined),
+			reconnectFromClosed: () => {
+				connectionAvailable.set(true, undefined);
+				return true;
+			},
 			connect: async () => {
 				connectCalls++;
 				throw new Error('Initial connection failed');
@@ -452,18 +466,24 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			}
 		}));
 		const started = Event.toPromise(service.onAgentHostStart);
+		const environmentRequests = sinon.spy(remoteAgentService, 'getRawEnvironment');
+		service.startAgentHost();
+		const requestsWhileDisabled = environmentRequests.callCount;
 		agentHostEnabled.set(true, undefined);
 		const beforeReady = connectCalls;
-
+		agentHostEnabled.set(false, undefined);
 		remoteAgentService.environmentReady.complete(upcastPartial<IRemoteAgentEnvironment>({}));
+		await remoteAgentService.environmentReady.p;
+		const connectsWhileDisabled = connectCalls;
+		agentHostEnabled.set(true, undefined);
 		while (connectCalls === 0) {
 			await Promise.resolve();
 		}
 		onDidChangeConnectionState.fire(AgentHostClientState.Connected);
 		connectionAvailable.set(true, undefined);
 		await started;
-		connectionAvailable.set(false, undefined);
-		connectionAvailable.set(true, undefined);
+		agentHostEnabled.set(false, undefined);
+		agentHostEnabled.set(true, undefined);
 
 		const protocolClientCall = createInstanceSpy.getCalls().find(call => call.args[0] === AgentHostProtocolClient);
 		const createTransport = protocolClientCall?.args[2] as () => IClientTransport;
@@ -471,6 +491,8 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 		const openedTcpConnection = await service.openTcpConnection({ host: 'canvas.test', port: 4321 });
 		assert.deepStrictEqual({
 			availability,
+			requestsWhileDisabled,
+			connectsWhileDisabled,
 			beforeReady,
 			afterReady: connectCalls,
 			connectionKind: service.clientConnectionKind,
@@ -485,6 +507,8 @@ suite('EditorRemoteAgentHostServiceClient', () => {
 			openedTcpConnection: openedTcpConnection === tcpConnection,
 		}, {
 			availability: [false, true, false, true],
+			requestsWhileDisabled: 0,
+			connectsWhileDisabled: 0,
 			beforeReady: 0,
 			afterReady: 1,
 			connectionKind: AgentHostClientConnectionKind.RemoteExtensionHost,

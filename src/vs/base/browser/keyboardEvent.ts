@@ -150,7 +150,9 @@ export class StandardKeyboardEvent implements IKeyboardEvent {
 		this.altKey = e.altKey;
 		this.metaKey = e.metaKey;
 		this.altGraphKey = e.getModifierState?.('AltGraph');
-		this.code = e.code;
+
+		// X11 keycode 113 is Right Alt on XFree86 keyboards but Left Arrow on evdev (#24783).
+		this.code = platform.isLinux && e.code === 'ArrowLeft' && e.key === 'AltGraph' ? 'AltRight' : e.code;
 
 		// Browsers are inconsistent while an IME composition is in flight: most keystrokes arrive as
 		// `keyCode: 229` (which maps to `KEY_IN_COMPOSITION`), but some platform/IME combinations

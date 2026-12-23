@@ -32,6 +32,7 @@ import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../..
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AgentsVoiceStorageKeys } from '../../../agentsVoice/common/agentsVoice.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { ChatAIDisabledSettingId } from '../../common/constants.js';
 import { ChatMessageRole, ILanguageModelsService } from '../../common/languageModels.js';
 import { IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
@@ -489,8 +490,13 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 	private _maiFinalTranscript: DeferredPromise<void> | undefined;
 	private _maiReceivedFinal = false;
 
+	private get _isEnabled(): boolean {
+		return this._configurationService.getValue<boolean>(ChatAIDisabledSettingId) !== true
+			&& this._configurationService.getValue<boolean>(ENABLED_SETTING) !== false;
+	}
+
 	get isConfigured(): boolean {
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return false;
 		}
 		const backend = this._getBackend();
@@ -591,8 +597,12 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			}
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+			if (e.affectsConfiguration(ChatAIDisabledSettingId) || e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+				void this._refreshGitHubSession();
 				this._updateConfiguredContextKey();
+				if (!this._isEnabled && this.isBusy) {
+					void this.cancel();
+				}
 			}
 		}));
 		this._register(this._chatEntitlementService.onDidChangeEntitlement(() => {
@@ -676,6 +686,10 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 
 	private async _refreshGitHubSession(): Promise<void> {
 		const generation = ++this._githubSessionGeneration;
+		if (!this._isEnabled || this._getBackend() !== 'mai') {
+			this._hasGitHubSession = false;
+			return;
+		}
 		try {
 			const sessions = await this._authenticationService.getSessions('github', [], { silent: true });
 			if (generation !== this._githubSessionGeneration || this._store.isDisposed) {
@@ -786,7 +800,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			return;
 		}
 
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return;
 		}
 

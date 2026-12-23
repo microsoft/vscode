@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
+import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
 
 /** A version token in a model id, e.g. the `5.6` in `example-5.6-sol`. */
 const VERSION_TOKEN = /^v?(\d+(?:\.\d+)*)$/;

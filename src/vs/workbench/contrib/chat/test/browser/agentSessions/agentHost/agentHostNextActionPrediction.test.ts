@@ -506,6 +506,44 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual({ notified: notifications.map(n => n.body), reports }, { notified: ['text s1'], reports: [] });
 		});
 
+		test('a steer another window took never shows, marks or notifies here, also once it loses its taken mark', async () => {
+			const { resource, drafts, notifications, attention, push } = setup();
+			push([suggestion('s1', { kind: 'steer', taken: true })]);
+			const taken = [drafts.getSuggestedRequests(resource), attention.getAttention(resource)];
+			// The host's one taken mark moves on to a reply the user takes.
+			push([suggestion('s1', { kind: 'steer' })]);
+			await timeout(0);
+			assert.deepStrictEqual({ taken, untaken: drafts.getSuggestedRequests(resource), notifications }, { taken: [[], undefined], untaken: [], notifications: [] });
+		});
+
+		test('a steer row expires, reporting nothing, once another window takes it, and never comes back', () => {
+			const { resource, drafts, reports, push } = setup();
+			const outcomes: string[] = [];
+			disposables.add(drafts.onDidResolveSuggestedRequest(r => outcomes.push(r.outcome)));
+			push([suggestion('s1', { kind: 'steer' })]);
+			const shown = drafts.getSuggestedRequests(resource).length;
+			push([suggestion('s1', { kind: 'steer', taken: true })]);
+			const afterTake = drafts.getSuggestedRequests(resource);
+			push([suggestion('s1', { kind: 'steer' })]);
+			assert.deepStrictEqual({ shown, afterTake, afterMarkLost: drafts.getSuggestedRequests(resource), outcomes, dismissed: reports.filter(r => r.action === 'dismissed') },
+				{ shown: 1, afterTake: [], afterMarkLost: [], outcomes: ['expired'], dismissed: [] });
+		});
+
+		test('the window editing a steer keeps it, with no row beside it, once it is marked taken, also when its chat is bound anew', () => {
+			const { resource, chat, feeder, drafts, push } = setup();
+			push([suggestion('s1', { kind: 'steer' })]);
+			const draft = drafts.takeForEditing(drafts.getSuggestedRequests(resource)[0].id)!;
+			push([suggestion('s1', { kind: 'steer', taken: true })]);
+			const marked = [drafts.editingSuggestedRequest(resource)?.id, drafts.getSuggestedRequests(resource)];
+			// The session handler binds the session to another chat and back: the chat's entry starts afresh.
+			const elsewhere = feeder.bind(resource, 'ahp-chat:/elsewhere');
+			const again = feeder.bind(resource, chat);
+			const rebound = [drafts.editingSuggestedRequest(resource)?.id, drafts.getSuggestedRequests(resource)];
+			again.dispose();
+			elsewhere.dispose();
+			assert.deepStrictEqual({ marked, rebound }, { marked: [draft.id, []], rebound: [draft.id, []] });
+		});
+
 		test('reports presence for the chats it shows, with the answer box that has focus', async () => {
 			const { resource, chat, presence, activeSessions, activeChanged, push, focusAnswer } = setup();
 			push([]);

@@ -20,7 +20,7 @@ import { ILanguageFeaturesService } from '../../../../../editor/common/services/
 import { InlineCompletionsController } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { IChatAddRequestEvent, IChatChangeEvent, IChatRequestModel } from '../../common/model/chatModel.js';
-import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequest, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
+import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, IChatSuggestedOption, IChatSuggestedRequest, IChatSuggestedRequestService, NextActionPredictionEnabledSettingId, shownSuggestedAnswer, suggestedAnswerForQuestion, suggestedOptionLabels } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
 import { IChatWidgetContrib } from '../widget/chatWidget.js';
 import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
@@ -101,12 +101,12 @@ function completion(current: string, text: string): string {
 
 /** Whether an answer uses the suggestion: through what the user took, at face value, or a pick of the option it stars. */
 function answerUsesSuggestion(e: IEntry, selected: readonly string[], questions?: readonly { readonly selected: readonly string[]; readonly options?: readonly IChatSuggestedOption[] }[]): boolean {
-	const picks = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], options: readonly IChatSuggestedOption[] = picked.map(label => ({ label }))) => suggestedOptionLabels(q?.selectedOptions, options).some(l => picked.includes(l));
+	const picks = (q: IChatInputSuggestionQuestionAnswer | undefined, picked: readonly string[], options: readonly IChatSuggestedOption[] = picked.map(label => ({ label }))) => suggestedOptionLabels(shownSuggestedAnswer(q, options)?.selectedOptions, options).some(l => picked.includes(l));
 	const suggested = e.suggestion.answer;
-	// Several questions are compared one by one: a pick one suggestion gives another question isn't its.
-	return !!e.accepted || (suggested?.questions && questions
-		? suggested.questions.some((q, i) => !!questions[i] && picks(q, questions[i].selected, questions[i].options))
-		: [suggested, ...suggested?.questions ?? []].some(q => picks(q, selected, questions?.length === 1 ? questions[0].options : undefined)));
+	// Each question is compared with what it shows of the suggestion: not a pick the suggestion gives another question, nor one the agent's recommendation hides.
+	return !!e.accepted || (questions?.length
+		? questions.some((q, i) => picks(suggestedAnswerForQuestion(suggested, i, questions.length), q.selected, q.options))
+		: [suggested, ...suggested?.questions ?? []].some(q => picks(q, selected)));
 }
 
 type AnswerKind = 'answer' | 'planDecision';
@@ -181,6 +181,8 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					if (!state && this.fits(w)) {
 						reshow.value = disposableTimeout(() => this.showIn(w), 0);
 					}
+					// No toolbar on hover over Next Action Prediction's draft; the option touches no key or command.
+					w.inputEditor.updateOptions({ inlineSuggest: { showToolbar: state?.inlineSuggestion?.source.provider === provider ? 'never' : 'onHover' } });
 				}));
 			}
 			this.widgetListeners.set(w, store);
@@ -379,7 +381,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 
 	private readonly answerSurfaces = new ResourceMap<Set<IAnswerSurface>>();
 	/** The carousel question each answer box answers, as its carousel bound it to its surface. */
-	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number }>();
+	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number; readonly options?: readonly IChatSuggestedOption[] }>();
 	private readonly focusedAnswers = new ResourceMap<{ readonly requestId: string; readonly question: number }>();
 	private readonly _onDidChangeFocusedAnswer = this._register(new Emitter<URI>());
 	readonly onDidChangeFocusedAnswer = this._onDidChangeFocusedAnswer.event;
@@ -485,11 +487,11 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					this._onDidChangeSuggestions.fire(session);
 				}
 			},
-			bindAnswerBox: (model, index, count) => {
+			bindAnswerBox: (model, index, count, options) => {
 				if (kind !== 'answer' || requestId === undefined) {
 					return Disposable.None;
 				}
-				const box = { session, requestId, index, count };
+				const box = { session, requestId, index, count, options };
 				this.answerBoxes.set(model, box);
 				return toDisposable(() => {
 					if (this.answerBoxes.get(model) === box) {
@@ -529,7 +531,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 			}
 			session = question.session;
 			entry = this.answerBoxEntry(session, question.requestId);
-			text = suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count)?.freeform;
+			text = shownSuggestedAnswer(suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count), question.options ?? [])?.freeform;
 		} else {
 			const widget = this.chatWidgetService.getAllWidgets().find(w => w.inputEditor.getModel() === model);
 			session = widget?.viewModel?.sessionResource;

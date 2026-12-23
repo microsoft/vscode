@@ -10,6 +10,8 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
 
 # Produces the dictation-runtime for ONE VS Code build:
 #   - STAMP: writes the (target-agnostic) product.dictationRuntime results file
@@ -37,7 +39,7 @@ parameters:
 steps:
   # The SDK validation pipeline (sdk-validation-build.yml) never publishes
   # and must not reference the vscode connection.
-  - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+  - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
     - task: AzureCLI@2
       displayName: "Dictation runtime: fetch CDN credentials"
       condition: and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'))
@@ -62,10 +64,11 @@ steps:
         exec { node build/dictation-runtime/produce.ts --vscode-platform=${{ parameters.vscodePlatform }} --arch=$(VSCODE_ARCH) }
       env:
         DICTATION_RUNTIME_RESULTS_FILE: $(Build.SourcesDirectory)/.build/dictation-runtime/${{ parameters.vscodePlatform }}-$(VSCODE_ARCH).json
-        AZURE_STORAGE_ACCOUNT: vscodeweb
-        AZURE_TENANT_ID: $(AZURE_TENANT_ID)
-        AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
-        AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
+        ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
+          AZURE_STORAGE_ACCOUNT: vscodeweb
+          AZURE_TENANT_ID: $(AZURE_TENANT_ID)
+          AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
+          AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
       displayName: "Dictation runtime: build + upload"
 
   - ${{ if ne(parameters.vscodePlatform, 'win32') }}:
@@ -74,10 +77,11 @@ steps:
         node build/dictation-runtime/produce.ts --vscode-platform=${{ parameters.vscodePlatform }} --arch=$(VSCODE_ARCH)
       env:
         DICTATION_RUNTIME_RESULTS_FILE: $(Build.SourcesDirectory)/.build/dictation-runtime/${{ parameters.vscodePlatform }}-$(VSCODE_ARCH).json
-        AZURE_STORAGE_ACCOUNT: vscodeweb
-        AZURE_TENANT_ID: $(AZURE_TENANT_ID)
-        AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
-        AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
+        ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
+          AZURE_STORAGE_ACCOUNT: vscodeweb
+          AZURE_TENANT_ID: $(AZURE_TENANT_ID)
+          AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
+          AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
       displayName: "Dictation runtime: build + upload"
 
   # Only the ONNX downloads need the access token from the NuGetAuthenticate@1

@@ -3,14 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isHTMLAnchorElement } from '../../../../../../../base/browser/dom.js';
-import { renderMarkdown } from '../../../../../../../base/browser/markdownRenderer.js';
-import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
-import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
-import { URI } from '../../../../../../../base/common/uri.js';
-import { localize } from '../../../../../../../nls.js';
-import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
-import { ILanguageModelChatMetadata } from '../../../../common/languageModels.js';
+import { isHTMLAnchorElement } from '../../../../../base/browser/dom.js';
+import { renderMarkdown } from '../../../../../base/browser/markdownRenderer.js';
+import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { localize } from '../../../../../nls.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
 
 /** One cost metric, with the value for each context tier. */
 export interface IModelCostMetric {

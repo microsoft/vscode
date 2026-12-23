@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import * as dom from '../../../../../../../base/browser/dom.js';
-import { asCSSUrl } from '../../../../../../../base/browser/cssValue.js';
-import { Button } from '../../../../../../../base/browser/ui/button/button.js';
-import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
-import { ThemeIcon } from '../../../../../../../base/common/themables.js';
-import { defaultButtonStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
+import * as dom from '../../../../../base/browser/dom.js';
+import { asCSSUrl } from '../../../../../base/browser/cssValue.js';
+import { Button } from '../../../../../base/browser/ui/button/button.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { getProviderIconForIdentity } from './modelProviderIcons.js';
 import { IModelPickerDestination } from './modelPickerTabs.js';
 

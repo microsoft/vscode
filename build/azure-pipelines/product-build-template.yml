@@ -94,6 +94,7 @@ stages:
           - template: product-quality-checks.yml@self
             parameters:
               VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+              VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_WINDOWS'], true) }}:
         - stage: Windows
@@ -183,6 +184,7 @@ stages:
                   VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                   VSCODE_RUN_TESTS: true
                   VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                  VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
               # Same test jobs as the Windows CI jobs above
               - template: win32/product-build-win32-test.yml@self
                 parameters:
@@ -267,6 +269,7 @@ stages:
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_X64'], true) }}:
         - stage: LinuxX64
@@ -289,6 +292,7 @@ stages:
                 VSCODE_RUN_TESTS: true
                 VSCODE_BUILD_LINUX_SNAP: ${{ parameters.VSCODE_BUILD_LINUX_SNAP }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
             # Same test jobs as the Linux CI jobs
             - template: linux/product-build-linux-test.yml@self
@@ -371,6 +375,7 @@ stages:
                 VSCODE_ARCH: arm64
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if and(eq(variables['VSCODE_BUILD_STAGE_LINUX'], true), eq(variables['VSCODE_CIBUILD'], true)) }}:
         - stage: Linux
@@ -458,6 +463,7 @@ stages:
                 parameters:
                   VSCODE_ARCH: x64
                   VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                  VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
               - template: alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: x64
@@ -467,6 +473,7 @@ stages:
                 parameters:
                   VSCODE_ARCH: arm64
                   VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                  VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
               - template: alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: arm64
@@ -571,6 +578,7 @@ stages:
                 VSCODE_ARCH: x64
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_MACOS_ARM64'], true) }}:
         - stage: macOSARM64
@@ -596,6 +604,7 @@ stages:
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_RUN_TESTS: true
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
             # Same test jobs as the macOS CI jobs
             - template: darwin/product-build-darwin-test.yml@self
@@ -678,6 +687,7 @@ stages:
             - template: web/product-build-web.yml@self
               parameters:
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if and(eq(variables['VSCODE_CIBUILD'], false), eq(parameters.VSCODE_BUILD_WEB_MOBILE, true)) }}:
         - stage: Mobile
@@ -687,6 +697,7 @@ stages:
               parameters:
                 mobile: true
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_PUBLISH'], true) }}:
         - stage: Publish

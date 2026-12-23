@@ -1062,6 +1062,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				bypassInitializeQueue: true,
 				acceptResult: value => this._applySecondaryAssignmentContext(readAgentHostSecondaryAssignmentContext(value)),
 			}));
+			if (this._state.kind !== AgentHostClientState.Connecting) {
+				throw transportLostError(this._address);
+			}
 			this._logService.info(`[RemoteAgentHostProtocol] Initialized: address=${this._address} clientId=${this._clientId} durationMs=${watch.elapsed()}`);
 			this._canSendHandshakeConfig = true;
 			const workspaceTrustReady = this._applyInitializeResult(result);
@@ -1136,6 +1139,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 */
 	notifyTransportClosed(): void {
 		this._handleTransportClose('externalClose');
+	}
+
+	/** Close this client's transport without retrying or shutting down a host shared by other windows. */
+	disconnect(): void {
+		this._handleClose(connectionClosedError(this._address));
+		this._transportListeners.clear();
 	}
 
 	/**
@@ -1232,7 +1241,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	/**
-	 * Reopens a terminal connection after its host has been explicitly restarted.
+	 * Reopens a closed connection after a host restart or explicit re-enablement.
 	 */
 	reconnectFromClosed(): boolean {
 		if (this._state.kind !== AgentHostClientState.Closed || !this._transportFactory || this._store.isDisposed) {
