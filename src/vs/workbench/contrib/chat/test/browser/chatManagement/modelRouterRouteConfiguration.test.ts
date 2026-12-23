@@ -72,7 +72,7 @@ suite('ModelRouterRouteConfiguration', () => {
 		const { schema } = createModelRouterModelConfiguration(model, { effort: undefined, contextSize: undefined }, 'auto', undefined);
 		assert.deepStrictEqual({ default: defaults.effort, offered: schema.properties!.thinkingLevel.enumItemLabels, written: written.map(({ effort, shown }) => ({ effort, shown })) }, {
 			default: 'auto',
-			offered: ['Auto', 'Low', 'High'],
+			offered: ['Default', 'Low', 'High'],
 			written: [
 				{ effort: 'low', shown: { thinkingLevel: 'low' } },
 				// The model's default, which the router could otherwise pick another level in place of.

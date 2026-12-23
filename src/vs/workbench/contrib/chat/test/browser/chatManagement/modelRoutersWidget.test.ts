@@ -251,10 +251,11 @@ suite('ModelRoutersWidget', () => {
 			return details;
 		};
 		/** Chooses a setting in the details of a route's model, and closes them once the route has it, which its field then shows. */
-		const chooseSetting = async (position: number, label: string) => {
-			openDetails(position);
-			[...mainWindow.document.querySelectorAll<HTMLElement>('.chat-model-card [role="radio"]')].find(choice => choice.textContent === label)!.click();
-			await shows(() => !!modelField(position).settings?.split(' \u00b7 ').includes(label));
+		const chooseSetting = async (position: number, heading: 'Effort Level' | 'Context', label: string) => {
+			const { settings } = openDetails(position);
+			const section = [...mainWindow.document.querySelectorAll('.chat-model-card .chat-model-card-section')].find(candidate => candidate.querySelector('.chat-model-card-section-heading')?.textContent === heading)!;
+			[...section.querySelectorAll<HTMLElement>('[role="radio"]')].find(choice => choice.textContent === label)!.click();
+			await shows(() => modelField(position).settings !== settings);
 			await closeDetails();
 		};
 		return { modelField, modelFields, listedModels, pickModel, readDetails, chooseSetting, widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
@@ -442,8 +443,8 @@ suite('ModelRoutersWidget', () => {
 		modelField(1).button.click();
 		// Without an effort of its own the route runs at the one the router picks.
 		const details = await readDetails(1);
-		await chooseSetting(1, 'Low');
-		await chooseSetting(1, '1M');
+		await chooseSetting(1, 'Effort Level', 'Low');
+		await chooseSetting(1, 'Context', '1M');
 		type('Guidance for route 1', 'Plan first.\nThen run the tests.');
 		// A field says what is wrong with it while it has the focus.
 		container.querySelector<HTMLElement>('[aria-label="Router name"]')!.focus();
@@ -479,9 +480,9 @@ suite('ModelRoutersWidget', () => {
 			offered: ['Haiku', 'Opus'],
 			details: {
 				model: 'Opus',
-				settings: 'Auto \u00b7 200K',
+				settings: 'Default \u00b7 200K',
 				card: [
-					{ heading: 'Effort Level', choices: ['Auto (checked)', 'Low', 'High'] },
+					{ heading: 'Effort Level', choices: ['Default (checked)', 'Low', 'High'] },
 					{ heading: 'Context', choices: ['200K (checked)', '1M'] },
 				],
 				canReset: false,
@@ -541,7 +542,7 @@ suite('ModelRoutersWidget', () => {
 		const route = container.querySelector('.model-router-form-route')!;
 		const elements = [route, route.querySelector('[aria-label="Guidance for route 1"]')!, modelField(1).button];
 		const field = () => [modelField(1).model, modelField(1).settings];
-		await chooseSetting(1, 'Low');
+		await chooseSetting(1, 'Effort Level', 'Low');
 		const changed = field();
 		pickModel(1, 'Haiku');
 		const haiku = field();
@@ -549,7 +550,7 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ changed, haiku, opusAgain: field(), kept: elements.every(element => element.isConnected) }, {
 			changed: ['Opus', 'Low \u00b7 200K'],
 			haiku: ['Haiku', ''],
-			opusAgain: ['Opus', 'Auto \u00b7 200K'],
+			opusAgain: ['Opus', 'Default \u00b7 200K'],
 			kept: true,
 		});
 	});
@@ -566,7 +567,7 @@ suite('ModelRoutersWidget', () => {
 			return { settings, choices: card[0].choices, canReset };
 		};
 		const own = await effort();
-		await chooseSetting(1, 'High');
+		await chooseSetting(1, 'Effort Level', 'High');
 		const chosen = await effort();
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Save').click();
@@ -589,27 +590,27 @@ suite('ModelRoutersWidget', () => {
 		const field = () => [modelField(1).model, modelField(1).settings];
 		const { card } = await readDetails(1);
 		const opened = field();
-		await chooseSetting(1, 'Low');
-		await chooseSetting(1, 'Default');
+		await chooseSetting(1, 'Effort Level', 'Low');
+		await chooseSetting(1, 'Context', 'Default');
 		const changed = field();
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		pickModel(1, 'Haiku');
 		const replaced = field();
 		pickModel(1, 'opus');
 		const goneBackTo = field();
-		await chooseSetting(1, 'High');
+		await chooseSetting(1, 'Effort Level', 'High');
 		button('Save').click();
 		await written;
 		assert.deepStrictEqual({ card, opened, changed, replaced, goneBackTo, saved: (await fileService.readFile(file)).value.toString() }, {
 			card: [
 				// The efforts of the models that the agent lists.
-				{ heading: 'Effort Level', choices: ['Auto', 'Low', 'High (checked)'] },
+				{ heading: 'Effort Level', choices: ['Default', 'Low', 'High (checked)'] },
 				{ heading: 'Context', choices: ['Default', 'Long (checked)'] },
 			],
 			opened: ['opus', 'High \u00b7 Long'],
 			changed: ['opus', 'Low \u00b7 Default'],
 			replaced: ['Haiku', ''],
-			goneBackTo: ['opus', 'Auto \u00b7 Default'],
+			goneBackTo: ['opus', 'Default \u00b7 Default'],
 			saved: content('    effort: high\n'),
 		});
 	});
@@ -632,10 +633,10 @@ suite('ModelRoutersWidget', () => {
 		};
 		await fileService.writeFile(file, VSBuffer.fromString(content('    effort: low\n')));
 		await openForm();
-		await chooseSetting(1, 'High');
+		await chooseSetting(1, 'Effort Level', 'High');
 		const fixed = await save();
 		const reopened = await openForm();
-		await chooseSetting(1, 'Auto');
+		await chooseSetting(1, 'Effort Level', 'Default');
 		assert.deepStrictEqual({ fixed, reopened, automatic: await save() }, { fixed: content('    effort: high\n'), reopened: 'High \u00b7 200K', automatic: content('') });
 	});
 
@@ -647,7 +648,7 @@ suite('ModelRoutersWidget', () => {
 		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
 		await shows(() => !!container.querySelector('.model-router-form'));
 		const { settings, card } = await readDetails(2);
-		await chooseSetting(2, 'Default');
+		await chooseSetting(2, 'Context', 'Default');
 		const changed = modelField(2).settings;
 		const written = Event.toPromise(fileService.onDidRunOperation);
 		button('Save').click();
