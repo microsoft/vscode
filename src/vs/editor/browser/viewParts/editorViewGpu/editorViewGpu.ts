@@ -332,6 +332,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _sentTextStyle: (string | undefined)[] = [];
 	/** The folding controls and indentation guides the renderer has, so frames send only changes. */
 	private readonly _lineState = new EditorViewLineState();
+	/**
+	 * 0-based `[start, end)` view lines whose guides the renderer has, or
+	 * `undefined` once anything besides the scroll position, or the
+	 * renderer's lines, changed since they were sent.
+	 */
+	private _guidesRange: { readonly start: number; readonly end: number } | undefined;
 	/** Text-style key of lines built by `_buildLine`, recorded when they are sent. */
 	private readonly _builtTextStyle = new WeakMap<LineInput, string>();
 	/**
@@ -439,8 +445,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._present();
 			}
 		}));
-		// The configuration has the model's indent size, whose changes send no view event.
-		this._register(context.viewModel.model.onDidChangeOptions(() => this._configDirty = true));
+		// The configuration and guides depend on the model's indent size, whose changes send no view event.
+		this._register(context.viewModel.model.onDidChangeOptions(() => {
+			this._configDirty = true;
+			this._guidesRange = undefined;
+		}));
 		this._register(addDisposableListener(editorRoot, EventType.MOUSE_OVER, e => {
 			if (this._isMarginTarget(e.target)) {
 				this._setFoldingControlsHovered(true);
@@ -1443,6 +1452,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
+				// Lines sent again lose their guides.
+				this._guidesRange = undefined;
 			}
 		} catch (err) {
 			onUnexpectedError(err);
@@ -1472,6 +1483,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
+		this._guidesRange = undefined;
 	}
 
 	/**
@@ -2022,7 +2034,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Before re-sending lines, which carry their folding control and label.
 		this._syncDecorations(styleLines, this._visibleRange(), scrollTop !== this._presentedScrollTop);
 		this._syncLineDerivedState(styleLines);
-		this._syncGuides(styleLines);
+		if (this._guidesRange?.start !== styleLines.start || this._guidesRange.end !== styleLines.end) {
+			this._syncGuides(styleLines);
+			this._guidesRange = styleLines;
+		}
 		this._editorView.setViewport({
 			width,
 			height: canvas.height,
@@ -2222,6 +2237,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (e.type !== ViewEventType.ViewScrollChanged || e.scrollLeftChanged || e.scrollWidthChanged || e.scrollHeightChanged) {
 				this._changedBesidesScrollTop = true;
 			}
+			if (e.type !== ViewEventType.ViewScrollChanged) {
+				this._guidesRange = undefined;
+			}
 			switch (e.type) {
 				case ViewEventType.ViewScrollChanged:
 					// The current-line highlight is as wide as the content.
@@ -2242,6 +2260,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._changedBesidesScrollTop = true;
 		this._whitespacesDirty = true;
 		this._configDirty = true;
+		this._guidesRange = undefined;
 		super.forceShouldRender();
 	}
 

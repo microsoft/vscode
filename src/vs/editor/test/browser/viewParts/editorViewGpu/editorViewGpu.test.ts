@@ -18,6 +18,7 @@ import { EditorView, EditorViewModule } from '../../../../browser/viewParts/edit
 import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
+import { ScrollType } from '../../../../common/editorCommon.js';
 import { ViewFocusChangedEvent, ViewScrollChangedEvent, ViewThemeChangedEvent } from '../../../../common/viewEvents.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
@@ -223,6 +224,42 @@ suite('EditorViewGpu', () => {
 			indentSizeChanged: 1,
 			marginHovered: 1,
 			forced: 1,
+			unchangedAgain: 0,
+		});
+	});
+
+	test('computes guides only for other lines or after something besides the scroll position changed', async () => {
+		const { gpu, editor, viewModel } = await createGpu('BrowserWebGpu', 100, 100, '\t\tline\n'.repeat(1000));
+		const getLinesIndentGuides = viewModel.getLinesIndentGuides.bind(viewModel);
+		let computed = 0;
+		viewModel.getLinesIndentGuides = (start, end) => {
+			computed++;
+			return getLinesIndentGuides(start, end);
+		};
+		gpu.render(frame);
+		const draw = (change?: () => void) => {
+			computed = 0;
+			change?.();
+			gpu.render(frame);
+			return computed;
+		};
+
+		const actual = {
+			unchanged: draw(),
+			scrolledHorizontally: draw(() => gpu.handleEvents([scrolled({ scrollLeftChanged: true })])),
+			scrolledToOtherLines: draw(() => viewModel.viewLayout.setScrollPosition({ scrollTop: 5000 }, ScrollType.Immediate)),
+			cursorMoved: draw(() => editor.setPosition(new Position(3, 2))),
+			edited: draw(() => editor.getModel()!.applyEdits([EditOperation.insert(new Position(1, 1), '\t')])),
+			indentSizeChanged: draw(() => editor.getModel()!.updateOptions({ indentSize: 3 })),
+			unchangedAgain: draw(),
+		};
+		assert.deepStrictEqual(actual, {
+			unchanged: 0,
+			scrolledHorizontally: 0,
+			scrolledToOtherLines: 1,
+			cursorMoved: 1,
+			edited: 1,
+			indentSizeChanged: 1,
 			unchangedAgain: 0,
 		});
 	});
