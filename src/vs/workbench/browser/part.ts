@@ -8,11 +8,11 @@ import './media/floatingPanels.css';
 import { Component } from '../common/component.js';
 import { IThemeService, IColorTheme } from '../../platform/theme/common/themeService.js';
 import { ISizeService } from '../../platform/theme/common/sizeService.js';
-import { Dimension, size, IDimension, getActiveDocument, prepend, IDomPosition, isHTMLElement, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
+import { Dimension, size, IDimension, getActiveDocument, getActiveElement, isAncestorUsingFlowTo, prepend, IDomPosition, isHTMLElement, getWindow, scheduleAtNextAnimationFrame } from '../../base/browser/dom.js';
 import { IStorageService } from '../../platform/storage/common/storage.js';
 import { Grid, GridNode, ISerializableView, IViewSize, isGridBranchNode } from '../../base/browser/ui/grid/grid.js';
 import { Event, Emitter } from '../../base/common/event.js';
-import { IWorkbenchLayoutService } from '../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, Parts } from '../services/layout/browser/layoutService.js';
 import { assertReturnsDefined } from '../../base/common/types.js';
 import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../base/common/lifecycle.js';
 
@@ -104,6 +104,21 @@ export class PartOverlayCorners extends Disposable {
 		} else {
 			this.element.style.borderRadius = radius;
 		}
+	}
+}
+
+/** A retained webview can keep keyboard focus even after the panel has hidden its editor. */
+export function moveEditorFocusToPanel(layoutService: IWorkbenchLayoutService, editor: ISerializableView, panel: ISerializableView): void {
+	const focused = getActiveElement();
+	if (!focused || !isAncestorUsingFlowTo(focused, editor.element)) {
+		return;
+	}
+
+	layoutService.focusPart(Parts.PANEL_PART);
+	if (getActiveElement() === focused) {
+		// The panel's view may still be opening or have no focusable content.
+		panel.element.tabIndex = -1;
+		panel.element.focus();
 	}
 }
 
