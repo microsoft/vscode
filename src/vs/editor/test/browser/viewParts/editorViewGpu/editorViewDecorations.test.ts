@@ -7,13 +7,17 @@ import assert from 'assert';
 import { Range } from '../../../../common/core/range.js';
 import { ModelDecorationOptions } from '../../../../common/model/textModel.js';
 import { ViewModelDecoration } from '../../../../common/viewModel/viewModelDecoration.js';
+import { DecorationDomPaint } from '../../../../browser/viewParts/decorations/decorations.js';
 import { EditorViewDecorationResolver, parseContentStrings } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
 import { createBareFontInfoFromRawSettings } from '../../../../common/config/fontInfoFromSettings.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import type { IDecorationRenderOptions } from '../../../../common/editorCommon.js';
+import { TestCodeEditorService } from '../../editorTestServices.js';
 
 suite('EditorViewDecorationResolver', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	let editorRoot: HTMLElement;
 	let styleElement: HTMLStyleElement;
@@ -295,7 +299,7 @@ suite('EditorViewDecorationResolver', () => {
 	test('keeps unsupported computed paint on the DOM fallback', () => {
 		const cssResolver = resolver(`
 			.monaco-editor .mixed-border { border-top: 1px solid red; border-bottom: 2px dashed blue; }
-			.monaco-editor .double-border { background-color: #123456; border: 4px double red; box-sizing: border-box; }
+			.monaco-editor .double-border { border: 4px double red; box-sizing: border-box; }
 			.monaco-editor .dashed-border { border: 1px dashed red; box-sizing: border-box; }
 			.monaco-editor .content-box-border { border: 1px solid red; }
 			.monaco-editor .pseudo::before { content: ""; display: block; background-color: red; }
@@ -309,6 +313,91 @@ suite('EditorViewDecorationResolver', () => {
 		assert.strictEqual(cssResolver.resolve(decoration('pseudo'), 2), undefined, 'painted pseudo-element smaller than the box');
 		assert.strictEqual(cssResolver.resolve(decoration('pseudo-border'), 3), undefined, 'bordered pseudo-element');
 		assert.strictEqual(cssResolver.resolve(decoration('missing-rule'), 3), undefined, 'unknown CSS');
+	});
+
+	/** The renderer's and the DOM overlay's part of a decoration type, from the CSS that the editor generates for its options. */
+	function resolveDecorationType(options: IDecorationRenderOptions, theme: 'vs' | 'vs-dark') {
+		const service = store.add(new TestCodeEditorService(new TestThemeService()));
+		store.add(service.registerDecorationType('test', 'extension-type', options));
+		editorRoot.className = `monaco-editor ${theme}`;
+		const cssResolver = resolver(service.globalStyleSheet.read());
+		const { className, inlineClassName } = service.resolveDecorationOptions('extension-type', false);
+		const viewDecoration = decoration(className!);
+		return {
+			kinds: cssResolver.resolve(viewDecoration, 1)?.map(item => item.kind),
+			domPaint: cssResolver.getContentDecorationDomPaint(viewDecoration),
+			foreground: inlineClassName ? cssResolver.resolveInlineStyle(inlineClassName)?.foreground : undefined,
+		};
+	}
+
+	test('keeps the background of Todo Tree\'s decoration types below the text', () => {
+		const options: IDecorationRenderOptions = {
+			borderRadius: '0.2em',
+			isWholeLine: false,
+			fontWeight: 'normal',
+			fontStyle: 'normal',
+			textDecoration: '',
+			overviewRulerColor: '#ffd700',
+			light: { backgroundColor: '#ffd700', color: '#000000' },
+			dark: { backgroundColor: '#006400', color: '#ffffff' },
+		};
+		assert.deepStrictEqual([resolveDecorationType(options, 'vs'), resolveDecorationType(options, 'vs-dark')], [
+			{ kinds: [{ kind: 'background', color: 0xffd700ff }], domPaint: DecorationDomPaint.None, foreground: 0x000000ff },
+			{ kinds: [{ kind: 'background', color: 0x006400ff }], domPaint: DecorationDomPaint.None, foreground: 0xffffffff },
+		]);
+	});
+
+	test('keeps the background and border of Color Highlight\'s decoration types below the text', () => {
+		assert.deepStrictEqual(resolveDecorationType({
+			overviewRulerColor: '#ff0000',
+			backgroundColor: '#ff0000',
+			color: '#ffffff',
+			border: '3px solid #ff0000',
+			borderRadius: '3px',
+		}, 'vs-dark'), {
+			kinds: [
+				{ kind: 'background', color: 0xff0000ff },
+				{ kind: 'border', color: 0xff0000ff, style: 'solid', width: 3 },
+			],
+			domPaint: DecorationDomPaint.None,
+			foreground: 0xffffffff,
+		});
+	});
+
+	test('leaves only what the renderer cannot draw of a decoration type to the DOM overlay', () => {
+		const background = { kind: 'background', color: 0x123456ff };
+		const split = { kinds: [background], domPaint: DecorationDomPaint.ExceptBackground, foreground: undefined };
+		assert.deepStrictEqual({
+			outline: resolveDecorationType({ backgroundColor: '#123456', outline: '1px solid red' }, 'vs'),
+			dashed: resolveDecorationType({ backgroundColor: '#123456', border: '1px dashed red', borderRadius: '2px' }, 'vs'),
+			// Without a background, the overlay hides no text and keeps the corners.
+			rounded: resolveDecorationType({ border: '1px solid red', borderRadius: '2px' }, 'vs'),
+		}, {
+			outline: split,
+			dashed: split,
+			rounded: { kinds: undefined, domPaint: DecorationDomPaint.All, foreground: undefined },
+		});
+	});
+
+	test('draws a background apart from its class only when it fills the decoration\'s range', () => {
+		const cssResolver = resolver(`
+			.monaco-editor .content-box { background-color: #123456; border: 1px solid red; }
+			.monaco-editor .pseudo { background-color: #123456; }
+			.monaco-editor .pseudo::after { content: "x"; }
+			.monaco-editor .faded { background-color: #123456; border-radius: 2px; opacity: 0.5; }
+			.monaco-editor .dot { background-color: #123456; border-radius: 50%; width: 8px !important; height: 8px !important; }
+			.monaco-editor .moved { background-color: #123456; border: 1px solid red; margin: -2px 0 0 -2px; }
+			.monaco-editor .gone { background-color: #123456; border: 1px solid red; display: none; }
+		`);
+		const domPaint = (className: string) => cssResolver.getContentDecorationDomPaint(decoration(className));
+		assert.deepStrictEqual(['content-box', 'pseudo', 'faded', 'dot', 'moved', 'gone'].map(domPaint), [
+			DecorationDomPaint.ExceptBackground,
+			DecorationDomPaint.ExceptBackground,
+			DecorationDomPaint.All,
+			DecorationDomPaint.All,
+			DecorationDomPaint.All,
+			DecorationDomPaint.All,
+		]);
 	});
 
 	test('resolves rules scoped to a focused editor in the focus state it is given', () => {
@@ -336,9 +425,9 @@ suite('EditorViewDecorationResolver', () => {
 		// Each state keeps what it resolved.
 		styleElement.textContent = '';
 		cssResolver.setFocused(false);
-		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [unfocused.scoped, false]);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.getContentDecorationDomPaint(decoration('focus-only'))], [unfocused.scoped, DecorationDomPaint.All]);
 		cssResolver.setFocused(true);
-		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.ownsContentDecoration(decoration('focus-only'))], [focused.scoped, true]);
+		assert.deepStrictEqual([resolve('focus-scoped'), cssResolver.getContentDecorationDomPaint(decoration('focus-only'))], [focused.scoped, DecorationDomPaint.None]);
 	});
 
 	test('resolves the text paint inline decorations apply to token spans', () => {

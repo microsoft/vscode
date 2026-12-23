@@ -46,6 +46,7 @@ import { EditorViewMinimapPainter } from './editorViewMinimap.js';
 import { EditorViewOverviewRulerPainter } from './editorViewOverviewRuler.js';
 import type { IEditorViewSurfaceHost } from './editorViewSurfaces.js';
 import type { IMinimapPainter } from '../minimap/minimap.js';
+import type { DecorationDomPaint } from '../decorations/decorations.js';
 import type { IOverviewRulerPainter } from '../overviewRuler/decorationsOverviewRuler.js';
 import { localize } from '../../../../nls.js';
 
@@ -86,7 +87,8 @@ export interface EditorViewGpuCapabilities {
 	/**
 	 * Supported content decoration paints (`className`) are GPU-owned
 	 * individually; the DOM overlay remains mounted for every unsupported
-	 * class/style. Inline decorations (`inlineClassName`) have no DOM fallback:
+	 * class/style, whose background color the renderer still paints when it
+	 * can, so it stays below the text. Inline decorations (`inlineClassName`) have no DOM fallback:
 	 * the renderer draws their text, and paint it can't draw is left out.
 	 */
 	readonly supportedContentDecorations: boolean;
@@ -1642,8 +1644,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 	}
 
-	public ownsContentDecoration(decoration: ViewModelDecoration): boolean {
-		return this._decorationResolver.ownsContentDecoration(decoration);
+	/** What the DOM overlay above the canvas must paint of `decoration`'s `className`. */
+	public getContentDecorationDomPaint(decoration: ViewModelDecoration): DecorationDomPaint {
+		return this._decorationResolver.getContentDecorationDomPaint(decoration);
 	}
 
 	/** Horizontal ranges of each request's range on each visible line, measured in one renderer call. */

@@ -10,11 +10,14 @@ import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDec
 import { mainWindow } from '../../../../base/browser/window.js';
 import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
+import { DecorationDomPaint } from '../decorations/decorations.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
 interface IResolvedDecorationPaint {
 	readonly styleId: number;
 	readonly kinds: readonly DecorationKindInput[];
+	/** What the kinds leave to the DOM overlay. */
+	readonly domPaint: DecorationDomPaint;
 }
 
 /** Elements that carry a `className` decoration's class, and what its style is compared with. */
@@ -889,10 +892,17 @@ export class EditorViewDecorationResolver {
 		return style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`);
 	}
 
-	public ownsContentDecoration(decoration: ViewModelDecoration): boolean {
-		return this.resolve(decoration, 0) !== undefined;
+	/**
+	 * What the DOM overlay must paint of `decoration`'s `className`, in the
+	 * current focus state. The overlay sits above the text, so a background
+	 * there covers it.
+	 */
+	public getContentDecorationDomPaint(decoration: ViewModelDecoration): DecorationDomPaint {
+		const className = decoration.options.className?.trim();
+		return (className ? this._resolvePaint(className)?.domPaint : undefined) ?? DecorationDomPaint.All;
 	}
 
+	/** The paint the renderer draws of `decoration`'s `className`; see {@link getContentDecorationDomPaint} for the rest. */
 	public resolve(decoration: ViewModelDecoration, firstId: number, strokeStyles?: readonly DecorationStrokeStyle[]): readonly DecorationInput[] | undefined {
 		const className = decoration.options.className?.trim();
 		if (!className) {
@@ -944,21 +954,21 @@ export class EditorViewDecorationResolver {
 			return cached ?? undefined;
 		}
 
-		const kinds = this._readComputedPaint(className);
+		const paint = this._readComputedPaint(className);
 		let resolved: IResolvedDecorationPaint | undefined;
-		if (kinds) {
+		if (paint) {
 			let styleId = this._styleIds.get(className);
 			if (styleId === undefined) {
 				styleId = this._nextStyleId++;
 				this._styleIds.set(className, styleId);
 			}
-			resolved = { styleId, kinds };
+			resolved = { styleId, ...paint };
 		}
 		cache.set(className, resolved ?? null);
 		return resolved;
 	}
 
-	private _readComputedPaint(className: string): readonly DecorationKindInput[] | undefined {
+	private _readComputedPaint(className: string): Omit<IResolvedDecorationPaint, 'styleId'> | undefined {
 		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
@@ -970,84 +980,108 @@ export class EditorViewDecorationResolver {
 		try {
 			const baseline = window.getComputedStyle(baselineProbe);
 			const style = window.getComputedStyle(probe);
-			const before = window.getComputedStyle(probe, '::before');
-			const after = window.getComputedStyle(probe, '::after');
-
-			if (this._hasUnsupportedPaint(style, baseline)
-				|| this._pseudoElementPaints(after)) {
+			if (this._changesBackground(style, baseline)) {
 				return undefined;
 			}
-			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(baselineProbe, '::before'));
-			if (boxFill === null) {
-				return undefined;
-			}
-
-			const kinds: DecorationKindInput[] = [];
 			const background = this._visibleColor(style.backgroundColor);
-			const hasImage = style.backgroundImage !== 'none';
-			if (background && hasImage) {
-				return undefined;
+			// Its background can be drawn below the text apart from the rest.
+			const plainBackground = background !== undefined && !this._changesBox(style, baseline);
+			const kinds = this._readFullPaint(window, style, baseline, background, plainBackground);
+			if (kinds) {
+				return { kinds, domPaint: DecorationDomPaint.None };
 			}
-			if (background) {
-				kinds.push({ kind: 'background', color: this._packColor(background) });
-			}
-			if (hasImage) {
-				const waveColor = this._readWaveColor(style);
-				if (!waveColor) {
-					return undefined;
-				}
-				kinds.push({
-					kind: 'underline',
-					color: this._packColor(waveColor),
-					style: 'wavy',
-					width: 3,
-					inside: true,
-				});
-			}
-			const stroke = this._readBorderPaint(style);
-			if (stroke === null) {
-				return undefined;
-			}
-			if (stroke) {
-				kinds.push(stroke);
-			}
-			// A child paints after its parent's background and border.
-			if (boxFill) {
-				kinds.push({ kind: 'background', color: this._packColor(boxFill) });
-			}
-			return kinds.length > 0 ? kinds : undefined;
+			return plainBackground
+				? { kinds: [{ kind: 'background', color: this._packColor(background) }], domPaint: DecorationDomPaint.ExceptBackground }
+				: undefined;
 		} finally {
 			this._detach(this._container);
 		}
 	}
 
-	private _hasUnsupportedPaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		if (this._hasVisibleOutline(style)) {
-			return true;
+	/**
+	 * All the paint of the content probe, or `undefined` if the renderer can't
+	 * draw some of it. It draws square corners only; `squareCorners` accepts
+	 * them for rounded ones, which the overlay would draw over the text.
+	 */
+	private _readFullPaint(window: Window, style: CSSStyleDeclaration, baseline: CSSStyleDeclaration, background: Color | undefined, squareCorners: boolean): readonly DecorationKindInput[] | undefined {
+		const before = window.getComputedStyle(this._contentProbe.probe, '::before');
+		const after = window.getComputedStyle(this._contentProbe.probe, '::after');
+		if (this._hasUnsupportedPaint(style, baseline)
+			|| (!squareCorners && this._differs(style, baseline, ['border-radius']))
+			|| this._pseudoElementPaints(after)) {
+			return undefined;
+		}
+		const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._contentProbe.baseline, '::before'));
+		if (boxFill === null) {
+			return undefined;
 		}
 
-		const properties = [
-			'opacity',
-			'box-shadow',
-			'text-shadow',
-			'filter',
-			'backdrop-filter',
-			'transform',
-			'mix-blend-mode',
-			'clip-path',
-			'mask-image',
-			'border-radius',
-			'text-decoration-line',
-		];
-		if (properties.some(property =>
-			style.getPropertyValue(property) !== baseline.getPropertyValue(property)
-		)) {
-			return true;
+		const kinds: DecorationKindInput[] = [];
+		const hasImage = style.backgroundImage !== 'none';
+		if (background && hasImage) {
+			return undefined;
 		}
-		const paddingChanged = ['top', 'right', 'bottom', 'left'].some(side =>
-			style.getPropertyValue(`padding-${side}`) !== baseline.getPropertyValue(`padding-${side}`)
-		);
-		return paddingChanged && style.boxSizing !== 'border-box';
+		if (background) {
+			kinds.push({ kind: 'background', color: this._packColor(background) });
+		}
+		if (hasImage) {
+			const waveColor = this._readWaveColor(style);
+			if (!waveColor) {
+				return undefined;
+			}
+			kinds.push({
+				kind: 'underline',
+				color: this._packColor(waveColor),
+				style: 'wavy',
+				width: 3,
+				inside: true,
+			});
+		}
+		const stroke = this._readBorderPaint(style);
+		if (stroke === null) {
+			return undefined;
+		}
+		if (stroke) {
+			kinds.push(stroke);
+		}
+		// A child paints after its parent's background and border.
+		if (boxFill) {
+			kinds.push({ kind: 'background', color: this._packColor(boxFill) });
+		}
+		return kinds.length > 0 ? kinds : undefined;
+	}
+
+	/** Whether the class draws its background color otherwise than as a plain fill of its range. */
+	private _changesBackground(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		const paddingChanged = this._differs(style, baseline, ['top', 'right', 'bottom', 'left'].map(side => `padding-${side}`));
+		return (paddingChanged && style.boxSizing !== 'border-box')
+			|| this._differs(style, baseline, [
+				'opacity',
+				'filter',
+				'backdrop-filter',
+				'transform',
+				'mix-blend-mode',
+				'clip-path',
+				'mask-image',
+			]);
+	}
+
+	/** Whether the class hides, moves or resizes the box the overlay gives it, as a rounded dot does. */
+	private _changesBox(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		// Fractional display scales round used sizes, so they aren't exact.
+		const resized = (['width', 'height'] as const).some(property =>
+			Math.abs(Number.parseFloat(style[property]) - Number.parseFloat(this._contentProbe.probe.style[property])) > 0.5);
+		return resized
+			|| this._differs(style, baseline, ['display', 'top', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left']);
+	}
+
+	private _hasUnsupportedPaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return this._hasVisibleOutline(style)
+			|| this._differs(style, baseline, ['box-shadow', 'text-shadow', 'text-decoration-line']);
+	}
+
+	private _differs(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration, properties: readonly string[]): boolean {
+		return properties.some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
 	}
 
 	private _pseudoElementPaints(style: CSSStyleDeclaration): boolean {

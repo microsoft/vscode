@@ -225,6 +225,17 @@ document leaves the cursor at 1:1 and the focus unchanged. The one stacking
 difference from DOM mode is that DOM layers drawn below text there (rulers,
 fallback decorations) draw above the GPU text here.
 
+A background there would tint or hide the text, so the renderer draws the
+background color of a content decoration (`className`) even when the rest of its
+paint, such as an outline, a dashed border or a full `content-box` border, stays
+in the overlay, which then draws the class with a transparent background. The
+renderer's decorations have square corners, so a background with
+`border-radius`, as many extensions' decoration types set, loses its rounding,
+and so does its border when the renderer draws that too. The overlay still draws
+all of a class whose background isn't a plain fill of its range: one with
+opacity, filters, transforms or clipping, padding outside a `border-box`, or
+another size, position or display than the overlay gives it.
+
 ## Mouse cursor
 
 The DOM view lines hold no text in this mode, so over text the mouse is over the empty `.view-lines` element, whose `cursor: text` would show everywhere. Inline decorations that set another cursor, such as `pointer` on a link that the trigger modifier (Cmd or Ctrl) activates (`goto-definition-link`, `detected-link-active`) or `default` on an inlay hint with text edits, show it on `.view-lines` while the mouse is over their text, as their DOM spans would. The adapter notes which lines have such a decoration in its decoration query, reading each class's computed `cursor` with the inline decoration probe. For the line under the mouse, it combines all of the line's inline decorations, including injected text, as `ViewLine` does, so rules for a combination of classes apply too. It finds the character under the mouse with the renderer's hit testing. It does this as the mouse moves and after every frame, because such decorations usually appear under a still mouse once a definition or link provider answers. A rule that sets a cursor only for a combination of classes, none of which sets one alone, is not followed.

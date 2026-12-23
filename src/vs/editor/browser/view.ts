@@ -319,7 +319,7 @@ export class View extends ViewEventHandler {
 			const editorViewGpu = gpu?.supportedContentDecorations ? this._editorViewGpu : undefined;
 			contentOverlays.push(new DecorationsOverlay(
 				this._context,
-				editorViewGpu ? decoration => !editorViewGpu.ownsContentDecoration(decoration) : undefined,
+				editorViewGpu ? decoration => editorViewGpu.getContentDecorationDomPaint(decoration) : undefined,
 			));
 		}
 		if (!gpu?.whitespace) {
