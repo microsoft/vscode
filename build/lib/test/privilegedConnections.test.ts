@@ -90,6 +90,26 @@ test('build installs, native packaging and runtime downloads only receive the re
 	assert.deepStrictEqual(violations, []);
 });
 
+test('sanity jobs do not request GitHub credentials while macOS x64 is download-only', () => {
+	const template = 'common/sanity-tests.yml';
+	for (const [file, document] of files) {
+		visit(document, node => {
+			if (templatePath(file, node) === template) {
+				const parameters = node.parameters as YamlObject;
+				if (parameters.name === 'macos_x64') {
+					assert.match(String(parameters.args), /(?:^|\s)--no-detection(?:\s|$)/, file);
+				}
+			}
+		});
+	}
+
+	visit(files.get(template)!, node => {
+		assert.notEqual(node.azureSubscription, 'vscode');
+		assert.equal(node.GITHUB_ACCOUNT, undefined);
+		assert.equal(node.GITHUB_PASSWORD, undefined);
+	});
+});
+
 test('GitHub workflows keep the job token out of build-only and script-free installs, Playwright downloads and telemetry extraction', async () => {
 	const root = new URL('../../../.github/workflows/', import.meta.url);
 	const violations = new Set<string>();

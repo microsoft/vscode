@@ -267,6 +267,8 @@ For the following platforms only downloads are validated (and not install/runtim
 
 - macOS x64
 
+The only enabled [Dev Tunnel test](src/devTunnel.test.ts) targets macOS x64. Its download-only run checks the CLI archive and signature without signing in, so the pipeline does not fetch GitHub account credentials. If runtime tunnel coverage is enabled, scope credentials to the job that runs it.
+
 **Linux Containers (amd64 and arm64):**
 
 - Alpine 3.22
