@@ -136,9 +136,8 @@ export class SessionBrowserViewController extends Disposable implements IWorkben
 		store.add(input.onBeforeDispose(e => {
 			const activeSession = host?.session.get();
 
-			// If the input is being disposed, but we are not currently in the owning session,
-			// assume a session swap is happening and do not actually dispose the browser yet.
-			if (session.sessionId !== activeSession?.sessionId) {
+			// Switching chats within the owning session can also close the tab during a working-set restore.
+			if (session.sessionId !== activeSession?.sessionId || this._editorGroupsService.isApplyingWorkingSet) {
 				e.veto();
 			}
 		}));
