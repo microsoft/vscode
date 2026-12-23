@@ -6,7 +6,7 @@
 import { MessageParam, TextBlockParam } from '@anthropic-ai/sdk/resources';
 import { Raw } from '@vscode/prompt-tsx';
 import { expect, suite, test } from 'vitest';
-import { LanguageModelChatMessage, LanguageModelDataPart, LanguageModelToolResultPart } from '../../../../vscodeTypes';
+import { LanguageModelChatMessage, LanguageModelDataPart, LanguageModelTextPart, LanguageModelThinkingPart, LanguageModelToolResultPart } from '../../../../vscodeTypes';
 import { anthropicMessagesToRawMessages, anthropicMessagesToRawMessagesForLogging, apiMessageToAnthropicMessage } from '../anthropicMessageConverter';
 
 suite('apiMessageToAnthropicMessage', function () {
@@ -51,6 +51,23 @@ suite('apiMessageToAnthropicMessage', function () {
 					}
 				}]
 			}]
+		}]);
+	});
+
+	test('ignores reasoning source field metadata on thinking parts', function () {
+		const result = apiMessageToAnthropicMessage([
+			LanguageModelChatMessage.Assistant([
+				new LanguageModelThinkingPart('thought', 'rs_1', { _completeThinking: 'thought', signature: 'sig', reasoningSourceField: 'reasoning_content' }),
+				new LanguageModelTextPart('answer'),
+			])
+		]);
+
+		expect(result.messages).toEqual([{
+			role: 'assistant',
+			content: [
+				{ type: 'thinking', thinking: 'thought', signature: 'sig' },
+				{ type: 'text', text: 'answer' },
+			]
 		}]);
 	});
 });

@@ -276,6 +276,21 @@ describe('OpenAIEndpoint - Reasoning Properties', () => {
 			expect(message.reasoning_content ?? message.reasoning).toBe('I should read the file first.');
 		});
 
+		it('replays the recorded source field after switching chat-completions models', () => {
+			const endpoint = instaService.createInstance(OpenAIEndpoint,
+				{ ...modelMetadata, id: 'other-chat-model', name: 'Other Chat Model', supported_endpoints: [ModelSupportedEndpoint.ChatCompletions] },
+				'test-api-key',
+				'https://api.example.com/v1/chat/completions');
+
+			const body = endpoint.createRequestBody(createTestOptions([
+				createThinkingMessage('reasoning-1', 'I should read the file first.', { reasoningSourceField: 'reasoning' })
+			]));
+			const message = (body.messages as any[])[0];
+
+			expect(message.reasoning_content).toBeUndefined();
+			expect(message.reasoning).toBe('I should read the file first.');
+		});
+
 		it.each([
 			['reasoning', 'reasoning_content'],
 			['reasoning_content', 'reasoning'],

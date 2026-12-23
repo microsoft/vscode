@@ -51,6 +51,7 @@ interface IResponsesInputItem {
 	readonly id?: string;
 	readonly summary?: IResponsesSummaryPart[];
 	readonly encrypted_content?: string | null;
+	readonly metadata?: unknown;
 	readonly call_id?: string;
 	readonly name?: string;
 	readonly arguments?: string;
@@ -171,6 +172,23 @@ function requiredString(value: string | undefined, path: string): string {
 	return value;
 }
 
+/**
+ * Previously this bridge dropped reasoning metadata; it now forwards only
+ * reasoningSourceField, which chat-completions needs to pick its replay key,
+ * while other keys stay behind to keep the change scoped. To forward all
+ * reasoning metadata later, return the plain metadata object here instead;
+ * reasoningSourceField stays included.
+ */
+function toReasoningSourceFieldMetadata(value: unknown): Record<string, unknown> | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+		return undefined;
+	}
+	const sourceField = (value as Record<string, unknown>).reasoningSourceField;
+	return sourceField === 'reasoning' || sourceField === 'reasoning_content'
+		? { reasoningSourceField: sourceField }
+		: undefined;
+}
+
 function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInputItem {
 	switch (item.type) {
 		case 'message':
@@ -179,7 +197,8 @@ function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInp
 				role: toBridgeRole(item.role),
 				content: toContentParts(item.content, `input[${index}].content`),
 			};
-		case 'reasoning':
+		case 'reasoning': {
+			const metadata = toReasoningSourceFieldMetadata(item.metadata);
 			return {
 				type: 'reasoning',
 				id: item.id,
@@ -190,7 +209,9 @@ function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInp
 					return part.text;
 				}),
 				encryptedContent: item.encrypted_content ?? undefined,
+				...(metadata ? { metadata } : {}),
 			};
+		}
 		case 'function_call':
 			return {
 				type: 'function_call',
@@ -424,7 +445,7 @@ function sseEvent(eventName: string, data: unknown): string {
 
 type ResponsesOutputItem =
 	| { readonly id: string; readonly type: 'message'; readonly role: 'assistant'; readonly status: 'completed'; readonly content: Array<{ readonly type: 'output_text'; readonly text: string; readonly annotations: unknown[]; readonly logprobs: unknown[] }> }
-	| { readonly id: string; readonly type: 'reasoning'; readonly status: 'completed'; readonly summary: Array<{ readonly type: 'summary_text'; readonly text: string }>; readonly encrypted_content: string | null }
+	| { readonly id: string; readonly type: 'reasoning'; readonly status: 'completed'; readonly summary: Array<{ readonly type: 'summary_text'; readonly text: string }>; readonly encrypted_content: string | null; readonly metadata?: Record<string, unknown> }
 	| { readonly id: string; readonly type: 'function_call'; readonly status: 'completed'; readonly call_id: string; readonly name: string; readonly arguments: string }
 	| { readonly id: string; readonly type: 'custom_tool_call'; readonly status: 'completed'; readonly call_id: string; readonly name: string; readonly input: string };
 
@@ -472,14 +493,17 @@ function toResponsesOutputItem(item: IByokLmOutputItem, id: string = outputItemI
 				status: 'completed',
 				content: item.content.map(part => ({ type: 'output_text', text: part.text, annotations: [], logprobs: [] })),
 			};
-		case 'reasoning':
+		case 'reasoning': {
+			const metadata = toReasoningSourceFieldMetadata(item.metadata);
 			return {
 				id,
 				type: 'reasoning',
 				status: 'completed',
 				summary: item.summary.map(text => ({ type: 'summary_text', text })),
 				encrypted_content: item.encryptedContent ?? null,
+				...(metadata ? { metadata } : {}),
 			};
+		}
 		case 'function_call':
 			return {
 				id,

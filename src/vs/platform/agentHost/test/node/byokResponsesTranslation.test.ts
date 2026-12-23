@@ -34,7 +34,7 @@ suite('byokResponsesTranslation', () => {
 			max_output_tokens: 256,
 			input: [
 				{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
-				{ type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'considered it' }], encrypted_content: 'encrypted' },
+				{ type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'considered it' }], encrypted_content: 'encrypted', metadata: { reasoningSourceField: 'reasoning', toolId: 'tool-1' } },
 				{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'checking' }] },
 				{ type: 'function_call', call_id: 'call_1', name: 'getWeather', arguments: '{"city":"NYC"}' },
 				{ type: 'function_call_output', call_id: 'call_1', output: 'sunny' },
@@ -53,7 +53,7 @@ suite('byokResponsesTranslation', () => {
 			instructions: 'be helpful',
 			input: [
 				{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] },
-				{ type: 'reasoning', id: 'rs_1', summary: ['considered it'], encryptedContent: 'encrypted' },
+				{ type: 'reasoning', id: 'rs_1', summary: ['considered it'], encryptedContent: 'encrypted', metadata: { reasoningSourceField: 'reasoning' } },
 				{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'checking' }] },
 				{ type: 'function_call', callId: 'call_1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
 				{ type: 'function_call_output', callId: 'call_1', output: 'sunny' },
@@ -68,6 +68,22 @@ suite('byokResponsesTranslation', () => {
 			reasoningEffort: 'high',
 			modelOptions: { temperature: 0.5, top_p: 0.9, max_tokens: 256 },
 		});
+	});
+
+	test('drops non-object or unrelated reasoning metadata from Responses input', () => {
+		const request = responsesRequestToBridge('acme', {
+			model: 'm',
+			input: [
+				{ type: 'reasoning', id: 'rs_1', summary: [], metadata: ['not', 'a', 'record'] },
+				{ type: 'reasoning', id: 'rs_2', summary: [], metadata: 'not a record' },
+				{ type: 'reasoning', id: 'rs_3', summary: [], metadata: { reasoningSourceField: 'other', toolId: 'tool-1' } },
+			],
+		});
+		assert.deepStrictEqual(request.input, [
+			{ type: 'reasoning', id: 'rs_1', summary: [], encryptedContent: undefined },
+			{ type: 'reasoning', id: 'rs_2', summary: [], encryptedContent: undefined },
+			{ type: 'reasoning', id: 'rs_3', summary: [], encryptedContent: undefined },
+		]);
 	});
 
 	test('maps string input to a user message', () => {
@@ -257,7 +273,7 @@ suite('byokResponsesTranslation', () => {
 		const result: IByokLmChatResult = {
 			responseId: 'resp_provider',
 			output: [
-				{ type: 'reasoning', id: 'rs_1', summary: ['first', 'second'], encryptedContent: 'encrypted' },
+				{ type: 'reasoning', id: 'rs_1', summary: ['first', 'second'], encryptedContent: 'encrypted', metadata: { reasoningSourceField: 'reasoning_content', signature: 'sig' } },
 				{ type: 'message', content: [{ type: 'text', text: 'hello' }] },
 				{ type: 'function_call', callId: 'call_1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
 				{ type: 'custom_tool_call', callId: 'call_2', name: 'apply_patch', input: 'patch' },
@@ -272,7 +288,7 @@ suite('byokResponsesTranslation', () => {
 				data: JSON.parse(lines[1].slice('data: '.length)) as Record<string, unknown>,
 			};
 		});
-		const completed = events.at(-1)?.data.response as { id: string; output: Array<{ type: string }>; usage: unknown };
+		const completed = events.at(-1)?.data.response as { id: string; output: Array<{ type: string; metadata?: unknown }>; usage: unknown };
 
 		assert.deepStrictEqual({
 			eventTypes: events.map(event => event.event),
@@ -281,6 +297,7 @@ suite('byokResponsesTranslation', () => {
 				.map(event => (event.data.item as { status: string }).status),
 			responseId: completed.id,
 			outputTypes: completed.output.map(item => item.type),
+			reasoningMetadata: completed.output[0].metadata,
 			usage: completed.usage,
 		}, {
 			eventTypes: [
@@ -315,6 +332,7 @@ suite('byokResponsesTranslation', () => {
 			addedStatuses: ['in_progress', 'in_progress', 'in_progress', 'in_progress'],
 			responseId: 'resp_provider',
 			outputTypes: ['reasoning', 'message', 'function_call', 'custom_tool_call'],
+			reasoningMetadata: { reasoningSourceField: 'reasoning_content' },
 			usage: {
 				input_tokens: 10,
 				input_tokens_details: { cached_tokens: 0 },
@@ -517,7 +535,7 @@ suite('byokResponsesTranslation', () => {
 		const body = JSON.parse(bridgeResultToResponsesBody({
 			responseId: 'resp_provider',
 			output: [
-				{ type: 'reasoning', id: 'thinking_1', summary: ['thought'], encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig"}' },
+				{ type: 'reasoning', id: 'thinking_1', summary: ['thought'], encryptedContent: 'vscode-reasoning-metadata:{"signature":"sig"}', metadata: { reasoningSourceField: 'reasoning', signature: 'sig' } },
 				{ type: 'message', content: [{ type: 'text', text: 'answer' }] },
 			],
 			usage: { inputTokens: 3, outputTokens: 2, reasoningTokens: 1 },
@@ -525,7 +543,7 @@ suite('byokResponsesTranslation', () => {
 			id: string;
 			created_at: number;
 			status: string;
-			output: Array<{ id: string; type: string; encrypted_content?: string | null }>;
+			output: Array<{ id: string; type: string; encrypted_content?: string | null; metadata?: unknown }>;
 			output_text: string;
 			usage: unknown;
 		};
@@ -557,5 +575,6 @@ suite('byokResponsesTranslation', () => {
 		assert.deepStrictEqual(body.output.map(item => item.type), ['reasoning', 'message']);
 		assert.match(body.output[0].id, /^rs_byok_/);
 		assert.strictEqual(body.output[0].encrypted_content, 'vscode-reasoning-metadata:{"signature":"sig"}');
+		assert.deepStrictEqual(body.output[0].metadata, { reasoningSourceField: 'reasoning' });
 	});
 });

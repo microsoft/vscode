@@ -123,7 +123,7 @@ suite('Agent Host Provider Integration - Copilot BYOK Responses', function () {
 			return {
 				responseId: 'resp_provider',
 				output: [
-					{ type: 'reasoning', id: 'rs_provider', summary: ['considered options'], encryptedContent: 'opaque' },
+					{ type: 'reasoning', id: 'rs_provider', summary: ['considered options'], encryptedContent: 'opaque', metadata: { reasoningSourceField: 'reasoning' } },
 					{ type: 'message', content: [{ type: 'text', text: 'hello' }] },
 				],
 				usage: { inputTokens: 1, outputTokens: 2, reasoningTokens: 1 },
@@ -173,6 +173,7 @@ suite('Agent Host Provider Integration - Copilot BYOK Responses', function () {
 					id: 'rs_provider',
 					summary: ['considered options'],
 					encryptedContent: 'opaque',
+					metadata: { reasoningSourceField: 'reasoning' },
 				},
 			});
 		}, {}, () => captured.length === 0
