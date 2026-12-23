@@ -18,7 +18,7 @@ import { EditorView, EditorViewModule } from '../../../../browser/viewParts/edit
 import { EditOperation } from '../../../../common/core/editOperation.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
-import { ViewScrollChangedEvent } from '../../../../common/viewEvents.js';
+import { ViewFocusChangedEvent, ViewScrollChangedEvent, ViewThemeChangedEvent } from '../../../../common/viewEvents.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { createTextModel } from '../../../common/testTextModel.js';
@@ -177,6 +177,53 @@ suite('EditorViewGpu', () => {
 			linesDeleted: { reads: 1, sent: [[500, 4, 10]] },
 			resized: { reads: 1, sent: [[500, 4, 20]] },
 			removed: { reads: 1, sent: [[499, 6, 10]] },
+		});
+	});
+
+	test('sends the configuration only in frames after something it holds changed', async () => {
+		const { gpu, renderer, editor, root, viewModel } = await createGpu('BrowserWebGpu', 100, 100, 'line\n'.repeat(100));
+		let sent = 0;
+		renderer.setConfig = () => { sent++; };
+		gpu.render(frame);
+		const draw = (change?: () => void) => {
+			sent = 0;
+			change?.();
+			gpu.render(frame);
+			return sent;
+		};
+		const margin = root.appendChild(mainWindow.document.createElement('div'));
+		margin.className = 'margin-view-overlays';
+
+		const actual = {
+			unchanged: draw(),
+			scrolled: draw(() => gpu.handleEvents([scrolled({ scrollTopChanged: true })])),
+			scrolledHorizontally: draw(() => gpu.handleEvents([scrolled({ scrollLeftChanged: true })])),
+			decorated: draw(() => editor.createDecorationsCollection([{ range: new Range(1, 1, 1, 3), options: { description: 'test', className: 'test' } }])),
+			contentWidened: draw(() => gpu.handleEvents([scrolled({ scrollWidthChanged: true })])),
+			cursorMoved: draw(() => editor.setPosition(new Position(3, 2))),
+			focused: draw(() => gpu.handleEvents([new ViewFocusChangedEvent(true)])),
+			themeChanged: draw(() => gpu.handleEvents([new ViewThemeChangedEvent(new TestColorTheme())])),
+			linesFolded: draw(() => viewModel.setHiddenAreas([new Range(5, 1, 6, 1)])) > 0,
+			indentSizeChanged: draw(() => editor.getModel()!.updateOptions({ indentSize: 3 })),
+			// Draws at once; the next frame has nothing to send.
+			marginHovered: draw(() => margin.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))),
+			forced: draw(() => gpu.forceShouldRender()),
+			unchangedAgain: draw(),
+		};
+		assert.deepStrictEqual(actual, {
+			unchanged: 0,
+			scrolled: 0,
+			scrolledHorizontally: 0,
+			decorated: 0,
+			contentWidened: 1,
+			cursorMoved: 1,
+			focused: 1,
+			themeChanged: 1,
+			linesFolded: true,
+			indentSizeChanged: 1,
+			marginHovered: 1,
+			forced: 1,
+			unchangedAgain: 0,
 		});
 	});
 });

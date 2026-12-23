@@ -266,6 +266,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Folding control of each 0-based view line in {@link _decorationWindow} that has one. */
 	private _foldingControls = new Map<number, FoldingControlInput>();
 	private _bracketGuideColors: EditorViewBracketGuideColors | undefined;
+	/**
+	 * Whether anything {@link _buildConfig} reads may have changed since the
+	 * renderer got its result: most frames that only scroll need not resolve
+	 * the theme's colors and send the same configuration again.
+	 */
+	private _configDirty = true;
 	/** Last vertical layout sent to the renderer: `[paddingTop, beforeLine0, height0, ...]`. */
 	private _verticalLayout: number[] = [0];
 	/** Whether view zones may have changed since {@link _verticalLayout} was last compared with them. */
@@ -429,9 +435,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._glyphCache = readGlyphCache();
 				this._incrementalRendering = readIncrementalRendering();
 				this._overscan = readOverscan();
+				this._configDirty = true;
 				this._present();
 			}
 		}));
+		// The configuration has the model's indent size, whose changes send no view event.
+		this._register(context.viewModel.model.onDidChangeOptions(() => this._configDirty = true));
 		this._register(addDisposableListener(editorRoot, EventType.MOUSE_OVER, e => {
 			if (this._isMarginTarget(e.target)) {
 				this._setFoldingControlsHovered(true);
@@ -680,6 +689,18 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 	}
 
+	/**
+	 * Send the configuration if it may have changed, and always while the
+	 * renderer isn't painting: it may be new or have lost its device.
+	 */
+	private _syncConfig(editorView: EditorView): void {
+		if (this._configDirty || !this._ready) {
+			editorView.setConfig(this._buildConfig());
+			this._configDirty = false;
+		}
+	}
+
+	/** Whatever this reads must set {@link _configDirty} when it changes; view events do in {@link handleEvents}. */
 	private _buildConfig(): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
@@ -878,6 +899,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (style !== TextEditorCursorBlinkingStyle.Solid) {
 			this._blinkTimer.cancelAndSet(() => {
 				this._caretOn = !this._caretOn;
+				this._configDirty = true;
 				this._present();
 			}, EditorViewGpu.BLINK_INTERVAL, getWindow(this._editorRoot));
 		}
@@ -956,6 +978,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		this._foldingControlsHovered = hovered;
+		this._configDirty = true;
 		this._present();
 	}
 
@@ -1651,7 +1674,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return requests.map(() => null);
 		}
 		const { width, height, dpr } = this._measure();
-		this._editorView.setConfig(this._buildConfig());
+		this._syncConfig(this._editorView);
 		this._syncModel();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
@@ -1993,7 +2016,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
-		this._editorView.setConfig(this._buildConfig());
+		this._syncConfig(this._editorView);
 		const styleLines = this._rendererLineRange(canvas.top, canvas.height);
 		this._syncModel();
 		// Before re-sending lines, which carry their folding control and label.
@@ -2198,7 +2221,17 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		for (const e of events) {
 			if (e.type !== ViewEventType.ViewScrollChanged || e.scrollLeftChanged || e.scrollWidthChanged || e.scrollHeightChanged) {
 				this._changedBesidesScrollTop = true;
-				break;
+			}
+			switch (e.type) {
+				case ViewEventType.ViewScrollChanged:
+					// The current-line highlight is as wide as the content.
+					this._configDirty ||= e.scrollWidthChanged;
+					break;
+				case ViewEventType.ViewDecorationsChanged:
+				case ViewEventType.ViewTokensChanged:
+					break;
+				default:
+					this._configDirty = true;
 			}
 		}
 		super.handleEvents(events);
@@ -2208,6 +2241,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// A forced frame draws, and presents if asked to (`presentNextFrame`).
 		this._changedBesidesScrollTop = true;
 		this._whitespacesDirty = true;
+		this._configDirty = true;
 		super.forceShouldRender();
 	}
 
@@ -2325,7 +2359,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 	public override onThemeChanged(e: viewEvents.ViewThemeChangedEvent): boolean {
-		// Base colors are re-pushed via config every present, but token foreground
+		// Base colors are re-pushed via config (`_configDirty`), but token foreground
 		// colors are baked into per-line tokens, so rebuild them all.
 		this._sync.scheduleFullReload();
 		this._decorationResolver.clear();
