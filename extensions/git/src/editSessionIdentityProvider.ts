@@ -6,6 +6,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { RefType } from './api/git.constants';
+import { getUpstreamRemoteName } from './git';
 import { Model } from './model';
 
 export class GitEditSessionIdentityProvider implements vscode.EditSessionIdentityProvider, vscode.Disposable {
@@ -37,17 +38,18 @@ export class GitEditSessionIdentityProvider implements vscode.EditSessionIdentit
 		const repository = this.model.getRepository(workspaceFolder.uri);
 		await repository?.status();
 
-		if (!repository || !repository?.HEAD?.upstream) {
+		const head = repository?.HEAD;
+		if (!repository || !head?.upstream) {
 			return undefined;
 		}
 
-		const remoteUrl = repository.remotes.find((remote) => remote.name === repository.HEAD?.upstream?.remote)?.pushUrl?.replace(/^(git@[^\/:]+)(:)/i, 'ssh://$1/');
+		const remoteUrl = repository.remotes.find((remote) => remote.name === head.upstream?.remote)?.pushUrl?.replace(/^(git@[^\/:]+)(:)/i, 'ssh://$1/');
 		const remote = remoteUrl ? await vscode.workspace.getCanonicalUri(vscode.Uri.parse(remoteUrl), { targetScheme: 'https' }, token) : null;
 
 		return JSON.stringify({
 			remote: remote?.toString() ?? remoteUrl,
-			ref: repository.HEAD?.upstream?.name ?? null,
-			sha: repository.HEAD?.commit ?? null,
+			ref: getUpstreamRemoteName(head.upstream),
+			sha: head.commit ?? null,
 		});
 	}
 

@@ -12,7 +12,7 @@ import which from 'which';
 import { EventEmitter } from 'events';
 import { fileTypeFromBuffer } from 'file-type';
 import { assign, groupBy, IDisposable, toDisposable, dispose, mkdirp, readBytes, detectUnicodeEncoding, Encoding, onceEvent, splitInChunks, Limiter, Versions, isWindows, pathEquals, isMacintosh, isDescendant, relativePathWithNoFallback, Mutable } from './util';
-import { CancellationError, CancellationToken, ConfigurationChangeEvent, LogOutputChannel, Progress, Uri, workspace } from 'vscode';
+import { CancellationError, CancellationToken, ConfigurationChangeEvent, l10n, LogOutputChannel, Progress, Uri, workspace } from 'vscode';
 import type { Commit as ApiCommit, Ref, Branch, UpstreamRef, Remote, LogOptions, Change, CommitOptions, RefQuery as ApiRefQuery, InitOptions, DiffChange, Worktree as ApiWorktree } from './api/git';
 import { RefType, ForcePushMode, GitErrorCodes, Status } from './api/git.constants';
 import * as byline from 'byline';
@@ -1468,13 +1468,27 @@ function parseUpstream(upstream: string, remote?: string, remoteRef?: string): G
 
 	// A fetch refspec can map a different remote ref to the local tracking branch.
 	const prefix = remote === '.' ? 'refs/heads/' : `refs/remotes/${remote}/`;
-	const remoteBranch = remoteRef.startsWith('refs/heads/') ? remoteRef.substring(11) : remoteRef;
-	const name = upstream.startsWith(prefix) ? upstream.substring(prefix.length) : remoteBranch;
-	return remoteBranch === name ? { remote, name } : { remote, name, remoteRef };
+	const name = upstream.startsWith(prefix) ? upstream.substring(prefix.length) : remoteRef.replace(/^refs\/heads\//, '');
+
+	// Only a matching branch can safely use its short name as a push destination.
+	return remoteRef === `refs/heads/${name}` ? { remote, name } : { remote, name, remoteRef };
 }
 
 export function getUpstreamRemoteRef(upstream: GitUpstreamRef): string {
 	return upstream.remoteRef ?? upstream.name;
+}
+
+export function getUpstreamPushRefspec(branch: string, upstream: GitUpstreamRef): string {
+	// Git can infer refs/heads/ for an unqualified destination and create the wrong branch.
+	if (upstream.remoteRef && !upstream.remoteRef.startsWith('refs/')) {
+		throw new Error(l10n.t("Cannot push to the unqualified upstream ref '{0}'.", upstream.remoteRef));
+	}
+
+	return `${branch}:${getUpstreamRemoteRef(upstream)}`;
+}
+
+export function getUpstreamRemoteName(upstream: GitUpstreamRef): string {
+	return upstream.remoteRef?.replace(/^refs\/heads\//, '') ?? upstream.name;
 }
 
 export class Repository {

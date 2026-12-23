@@ -18,7 +18,7 @@ import { ForcePushMode, GitErrorCodes, RefType, Status } from './api/git.constan
 import { AutoFetcher } from './autofetch';
 import { GitBranchProtectionProvider, IBranchProtectionProviderRegistry } from './branchProtection';
 import { debounce, memoize, sequentialize, throttle } from './decorators';
-import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, getUpstreamRemoteRef, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, Stash, Submodule, Worktree } from './git';
+import { Repository as BaseRepository, BlameInformation, Commit, CommitShortStat, getUpstreamPushRefspec, getUpstreamRemoteRef, GitError, IDotGit, LogFileOptions, LsTreeElement, PullOptions, RefQuery, Stash, Submodule, Worktree } from './git';
 import { GitHistoryProvider } from './historyProvider';
 import { Operation, OperationKind, OperationManager, OperationResult } from './operation';
 import { CommitCommandsCenter, IPostCommitCommandsProviderRegistry } from './postCommitCommands';
@@ -2460,7 +2460,7 @@ export class Repository implements Disposable {
 
 		if (head && head.name && head.upstream) {
 			remote = head.upstream.remote;
-			branch = `${head.name}:${getUpstreamRemoteRef(head.upstream)}`;
+			branch = getUpstreamPushRefspec(head.name, head.upstream);
 		}
 
 		await this.run(Operation.Push, () => this._push(remote, branch, undefined, undefined, forcePushMode));
@@ -2507,7 +2507,7 @@ export class Repository implements Disposable {
 		if (head.name && head.upstream) {
 			remoteName = head.upstream.remote;
 			pullBranch = getUpstreamRemoteRef(head.upstream);
-			pushBranch = `${head.name}:${pullBranch}`;
+			pushBranch = getUpstreamPushRefspec(head.name, head.upstream);
 		}
 
 		await this.run(Operation.Sync, async () => {
