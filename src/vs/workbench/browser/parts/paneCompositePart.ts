@@ -162,6 +162,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	private blockOpening: DeferredPromise<PaneComposite | undefined> | undefined = undefined;
 	protected contentDimension: Dimension | undefined;
 	private floatingLayoutDimension: Dimension | undefined;
+	private layoutCompactConnectedTitleHeight: number | undefined;
 
 	constructor(
 		readonly partId: SINGLE_WINDOW_PARTS,
@@ -208,11 +209,16 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 			titleBorderColor,
 			partId,
 			{
-				titleHeight: () => layoutService.mainContainer.classList.contains(COMPACT_CONNECTED_EDITOR_TABS_CLASS) ? AbstractPaneCompositePart.COMPACT_CONNECTED_TITLE_HEIGHT : undefined,
+				titleHeight: () => AbstractPaneCompositePart.getCompactConnectedTitleHeight(layoutService),
+				headerHeight: () => AbstractPaneCompositePart.getCompactConnectedTitleHeight(layoutService),
 				...partOptions
 			}
 		);
 		this.registerListeners();
+	}
+
+	private static getCompactConnectedTitleHeight(layoutService: IWorkbenchLayoutService): number | undefined {
+		return layoutService.mainContainer.classList.contains(COMPACT_CONNECTED_EDITOR_TABS_CLASS) ? AbstractPaneCompositePart.COMPACT_CONNECTED_TITLE_HEIGHT : undefined;
 	}
 
 	private registerListeners(): void {
@@ -248,10 +254,15 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 			this.layoutCompositeBar();
 		}));
 
-		// Relayout after the Modern UI contribution has applied the new title height for compact connected editor tabs.
-		const relayoutTitle = this._register(new RunOnceScheduler(() => this.relayout(), 0));
+		// Relayout after the Modern UI contribution has applied the new title height for compact connected editor tabs,
+		// unless the part has already been laid out with it.
+		const relayoutTitle = this._register(new RunOnceScheduler(() => {
+			if (AbstractPaneCompositePart.getCompactConnectedTitleHeight(this.layoutService) !== this.layoutCompactConnectedTitleHeight) {
+				this.relayout();
+			}
+		}, 0));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('window.density.editorTabHeight') || e.affectsConfiguration(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE)) {
+			if (e.affectsConfiguration(LayoutSettings.MODERN_UI) || e.affectsConfiguration('window.density.editorTabHeight') || e.affectsConfiguration(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE)) {
 				relayoutTitle.schedule();
 			}
 		}));
@@ -704,6 +715,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		// applied) so relayouts triggered by internal changes (title/header/footer) feed
 		// back this original dimension instead of a repeatedly shrunk one.
 		this.floatingLayoutDimension = new Dimension(width, height);
+		this.layoutCompactConnectedTitleHeight = AbstractPaneCompositePart.getCompactConnectedTitleHeight(this.layoutService);
 
 		// When the floating panels experiment is enabled, shrink the content to
 		// leave room for the card margin and border applied via CSS on the part.

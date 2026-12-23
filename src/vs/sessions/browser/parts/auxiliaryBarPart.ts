@@ -25,6 +25,7 @@ import { assertReturnsDefined } from '../../../base/common/types.js';
 import { LayoutPriority } from '../../../base/browser/ui/splitview/splitview.js';
 import { AbstractPaneCompositePart, CompositeBarPosition } from '../../../workbench/browser/parts/paneCompositePart.js';
 import { Part } from '../../../workbench/browser/part.js';
+import { Dimension } from '../../../base/browser/dom.js';
 import { ActionsOrientation, IActionViewItem } from '../../../base/browser/ui/actionbar/actionbar.js';
 import { IPaneCompositeBarOptions } from '../../../workbench/browser/parts/paneCompositeBar.js';
 import { IMenuService, IMenu, MenuId, MenuItemAction } from '../../../platform/actions/common/actions.js';
@@ -320,6 +321,11 @@ export class AuxiliaryBarPart extends AbstractPaneCompositePart {
 		// Restore the full grid-allocated dimensions so that Part.relayout() works correctly.
 		// Part.layout() only stores _dimension and _contentPosition - no other side effects.
 		Part.prototype.layout.call(this, width, height, top, left);
+	}
+
+	protected override getRelayoutDimension(): Dimension | undefined {
+		// Relayout from the full grid allocation restored in `layout()`, not the reduced one
+		return this.dimension;
 	}
 
 	override toJSON(): object {

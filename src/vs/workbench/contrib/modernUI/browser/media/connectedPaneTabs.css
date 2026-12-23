@@ -280,10 +280,11 @@
 	content: none;
 }
 
-/* Compact editor tabs: pane titles line up with the 28px row of editor tabs.
+/* Compact editor tabs: pane titles and top Activity Bar headers line up with the 28px row of editor tabs.
  * KEEP IN SYNC WITH: paneCompositePart.ts AbstractPaneCompositePart.COMPACT_CONNECTED_TITLE_HEIGHT */
 .modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .title,
-.modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .title > .title-actions {
+.modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .title > .title-actions,
+.modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .header-or-footer.header {
 	height: 28px;
 }
 
@@ -291,7 +292,7 @@
 	line-height: 28px;
 }
 
-.modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item {
+.modern-ui.modern-ui-connected-editor-tabs.modern-ui-compact-connected-editor-tabs.monaco-workbench:not(.agent-sessions-workbench) .pane-composite-part > :is(.title, .header-or-footer.header) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item {
 	height: 28px;
 	min-height: 28px;
 	max-height: 28px;
