@@ -78,8 +78,17 @@ export class EditorViewLineState {
 	}
 }
 
+/** The most entries {@link spliceUnknown} passes to `splice` as arguments, well below what overflows the stack. */
+const maxSpreadInsertCount = 10_000;
+
 /** Replace `deleteCount` entries at `start` with `insertCount` unknown ones, without spreading a large insert. */
-function spliceUnknown<T>(values: (T | undefined)[], start: number, deleteCount: number, insertCount: number): void {
+export function spliceUnknown<T>(values: (T | undefined)[], start: number, deleteCount: number, insertCount: number): void {
+	if (insertCount <= maxSpreadInsertCount) {
+		// `splice` moves the entries below natively; an edit at the top of a
+		// large file must not copy each of them in script.
+		values.splice(start, deleteCount, ...new Array<undefined>(insertCount));
+		return;
+	}
 	const tail = values.splice(start + deleteCount);
 	values.length = Math.min(values.length, start);
 	for (let i = 0; i < insertCount; i++) {
