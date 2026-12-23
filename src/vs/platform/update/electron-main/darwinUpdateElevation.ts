@@ -40,6 +40,6 @@ async function canWrite(path: string): Promise<boolean> {
 	} catch (error) {
 		// Only missing permissions lead to a privileged install: read-only volumes, for example, make Squirrel.Mac fail
 		// before an update is downloaded. Like Squirrel.Mac, assume no elevation is needed for any other error.
-		return error.code !== 'EACCES' && error.code !== 'EPERM';
+		return error.code !== 'EACCES' && error.code !== 'EPERM' && error.code !== 'EROFS';
 	}
 }
