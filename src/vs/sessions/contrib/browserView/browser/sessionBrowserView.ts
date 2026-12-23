@@ -136,7 +136,7 @@ export class SessionBrowserViewController extends Disposable implements IWorkben
 		store.add(input.onBeforeDispose(e => {
 			const activeSession = host?.session.get();
 
-			// Switching chats within the owning session can also close the tab during a working-set restore.
+			// A different active session suggests a session swap; working-set restores can close tabs even within the same session.
 			if (session.sessionId !== activeSession?.sessionId || this._editorGroupsService.isApplyingWorkingSet) {
 				e.veto();
 			}
