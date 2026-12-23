@@ -24,7 +24,7 @@ import { ToolDataSource, type CountTokensCallback, type IPreparedToolInvocation,
 import { BrowserViewSharingState, IBrowserViewWorkbenchService } from '../../common/browserView.js';
 import { BrowserEditorInput } from '../../common/browserEditorInput.js';
 import { BrowserChatToolReferenceName } from '../../../../../platform/browserView/common/browserChatToolReferenceNames.js';
-import { createBrowserPageLink, errorResult, findExistingPagesByHost, getBrowserNetworkPolicyError, getExistingPagesResult, getExternalTunnelNetworkPolicyError, getSessionId, localNetworkFallbackNotice, remoteUrlRewriteNotice, rewriteRemoteLocalhostUrl } from './browserToolHelpers.js';
+import { createBrowserPageLink, errorResult, findExistingPagesByHost, formatBrowserConfirmationUrl, getBrowserNetworkPolicyError, getExistingPagesResult, getExternalTunnelNetworkPolicyError, getSessionId, localNetworkFallbackNotice, remoteUrlRewriteNotice, rewriteRemoteLocalhostUrl } from './browserToolHelpers.js';
 import { IRemoteExplorerService } from '../../../../services/remote/common/remoteExplorerService.js';
 import { getAgentBrowserViewCreationDefaults } from '../../../../../platform/browserView/common/browserView.js';
 import { ISandboxNetworkRestrictions } from '../../../../../platform/sandbox/common/sandboxSettingsResolutionHelper.js';
@@ -111,7 +111,7 @@ export class OpenBrowserTool implements IToolImpl {
 			pastTenseMessage: localize('browser.open.past', "Opened browser page at {0}", parsed.href),
 			confirmationMessages: {
 				title: localize('browser.open.confirmTitle', 'Open Browser Page?'),
-				message: localize('browser.open.confirmMessage', 'This will open {0} in the integrated browser. The agent will be able to read and interact with its contents.', parsed.href),
+				message: new MarkdownString(localize('browser.open.confirmMessage', "This will open {0} in the integrated browser. The agent will be able to read and interact with its contents.", formatBrowserConfirmationUrl(parsed))),
 				allowAutoConfirm: true,
 			},
 		};

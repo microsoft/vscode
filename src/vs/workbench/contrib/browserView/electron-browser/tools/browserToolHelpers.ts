@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { escapeMarkdownLinkText, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IBrowserViewNetwork } from '../../../../../platform/browserView/common/browserView.js';
@@ -230,6 +230,16 @@ export function errorResult(message: string): IToolResult {
 		toolResultError: error,
 		toolResultMessage: failedMessage,
 	};
+}
+
+export function formatBrowserConfirmationUrl(url: URL): string {
+	const label = escapeMarkdownLinkText(url.href);
+	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+		return label;
+	}
+	// The Markdown renderer removes escapes from the destination again after marked parses it.
+	const destination = url.href.replaceAll('\\', '\\\\');
+	return new MarkdownString().appendLink(destination, label).value;
 }
 
 export function getBrowserNetworkPolicyError(url: string, agentNetworkFilterService: IAgentNetworkFilterService): string | undefined {
