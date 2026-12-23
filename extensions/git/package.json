@@ -3731,6 +3731,21 @@
           "default": 50,
           "description": "%config.detectWorktreesLimit%"
         },
+        "git.worktreeConflictOpenBehavior": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "currentWindow",
+            "newWindow"
+          ],
+          "enumDescriptions": [
+            "%config.worktreeConflictOpenBehavior.prompt%",
+            "%config.worktreeConflictOpenBehavior.currentWindow%",
+            "%config.worktreeConflictOpenBehavior.newWindow%"
+          ],
+          "default": "prompt",
+          "description": "%config.worktreeConflictOpenBehavior%"
+        },
         "git.worktreeIncludeFiles": {
           "type": "array",
           "items": {

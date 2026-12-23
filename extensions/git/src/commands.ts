@@ -3802,16 +3802,34 @@ export class CommandCenter {
 			return;
 		}
 
+		const config = workspace.getConfiguration('git');
+		const openBehavior = config.get<'prompt' | 'currentWindow' | 'newWindow'>('worktreeConflictOpenBehavior', 'prompt');
+
+		if (openBehavior === 'currentWindow') {
+			await this.openWorktreeInCurrentWindow(worktreeRepository);
+			return;
+		} else if (openBehavior === 'newWindow') {
+			await this.openWorktreeInNewWindow(worktreeRepository);
+			return;
+		}
+
 		const openWorktree = l10n.t('Open Worktree in Current Window');
 		const openWorktreeInNewWindow = l10n.t('Open Worktree in New Window');
-		const choice = await window.showWarningMessage(message, { modal: true }, openWorktree, openWorktreeInNewWindow);
+		const alwaysOpenWorktree = l10n.t('Always Open in Current Window');
+		const alwaysOpenWorktreeInNewWindow = l10n.t('Always Open in New Window');
+		const choice = await window.showWarningMessage(message, { modal: true }, openWorktree, openWorktreeInNewWindow, alwaysOpenWorktree, alwaysOpenWorktreeInNewWindow);
 
-		if (choice === openWorktree) {
+		if (choice === alwaysOpenWorktree) {
+			await config.update('worktreeConflictOpenBehavior', 'currentWindow', true);
+		} else if (choice === alwaysOpenWorktreeInNewWindow) {
+			await config.update('worktreeConflictOpenBehavior', 'newWindow', true);
+		}
+
+		if (choice === openWorktree || choice === alwaysOpenWorktree) {
 			await this.openWorktreeInCurrentWindow(worktreeRepository);
-		} else if (choice === openWorktreeInNewWindow) {
+		} else if (choice === openWorktreeInNewWindow || choice === alwaysOpenWorktreeInNewWindow) {
 			await this.openWorktreeInNewWindow(worktreeRepository);
 		}
-		return;
 	}
 
 	@command('git.deleteWorktree', { repository: true, repositoryFilter: ['repository', 'submodule'] })
