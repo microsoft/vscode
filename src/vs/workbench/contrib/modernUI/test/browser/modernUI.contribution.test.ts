@@ -498,6 +498,53 @@ suite('ModernUIContribution', () => {
 		});
 	});
 
+	test('marks compact connected editor tabs and relayouts when the editor tab height changes', async () => {
+		const configurationService = new TestConfigurationService({
+			[LayoutSettings.MODERN_UI]: true,
+			[LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE]: ModernUIEditorTabStyle.Connected,
+			'window.density.editorTabHeight': 'compact',
+		});
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const layoutService = new ModernUITestLayoutService();
+		store.add(layoutService.onDidAddContainerEmitter);
+		const contribution = store.add(new ModernUIContribution(configurationService, layoutService, new ModernUITestAuxiliaryWindowService(), store.add(new TestLifecycleService())));
+		const getState = () => ({
+			compactConnected: layoutService.containers.map(container => container.classList.contains('modern-ui-compact-connected-editor-tabs')),
+			layoutCount: layoutService.layoutCount,
+		});
+		const update = async (key: string, value: string) => {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: setting => setting === key,
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+			});
+		};
+
+		const startup = getState();
+		await update('window.density.editorTabHeight', 'default');
+		const defaultHeight = getState();
+		await update(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE, ModernUIEditorTabStyle.Pill);
+		const pill = getState();
+		await update('window.density.editorTabHeight', 'compact');
+		const compactPill = getState();
+		await update(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE, ModernUIEditorTabStyle.Connected);
+		const compactConnected = getState();
+		contribution.dispose();
+
+		assert.deepStrictEqual({
+			startup, defaultHeight, pill, compactPill, compactConnected, disposed: getState(),
+		}, {
+			startup: { compactConnected: [true], layoutCount: 0 },
+			defaultHeight: { compactConnected: [false], layoutCount: 1 },
+			pill: { compactConnected: [false], layoutCount: 2 },
+			compactPill: { compactConnected: [false], layoutCount: 2 },
+			compactConnected: { compactConnected: [true], layoutCount: 3 },
+			disposed: { compactConnected: [false], layoutCount: 3 },
+		});
+	});
+
 	test('leaves its classes and sizes in place when disposed as the window closes', () => {
 		const configurationService = new TestConfigurationService({
 			[LayoutSettings.MODERN_UI]: true,

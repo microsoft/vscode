@@ -23,6 +23,7 @@ import { IComposite } from '../../../common/composite.js';
 import { Composite } from '../../../browser/composite.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { PanelPart } from '../../../browser/parts/panel/panelPart.js';
+import { COMPACT_CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { CompositeBar } from '../../../browser/parts/compositeBar.js';
 import { CompositeBarAction } from '../../../browser/parts/compositeBarActions.js';
 import { IWorkbenchLayoutService, LayoutSettings, Parts, Position } from '../../../services/layout/browser/layoutService.js';
@@ -101,6 +102,10 @@ class TestPanelPart extends PanelPart {
 
 	get floatingContentDimension() {
 		return assertReturnsDefined(this.contentDimension);
+	}
+
+	get contentAreaHeightForTesting(): string {
+		return assertReturnsDefined(this.contentArea).style.height;
 	}
 
 	updateTitleForTesting(id: string, title: string): void {
@@ -334,6 +339,41 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: false, right: false, top: false, bottom: false },
 			},
 		});
+	});
+
+	test('lines up the title with compact connected editor tabs once the editor tab height changes', async () => {
+		const root = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const container = append(root, $('.part.panel'));
+		const layoutService = new TestPaneCompositeLayoutService(root);
+		layoutService.floatingPanelsEnabled = true;
+		layoutService.modernUICompact = true;
+		const configurationService = new TestConfigurationService();
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchLayoutService, layoutService);
+		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		const part = store.add(instantiationService.createInstance(TestPanelPart));
+		part.create(container);
+		part.floatingBorderWidth = 0;
+		part.layout(300, 200, 0, 0);
+		const changeEditorTabHeight = async (compact: boolean) => {
+			root.classList.toggle(COMPACT_CONNECTED_EDITOR_TABS_CLASS, compact);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(setting: string): boolean {
+					return setting === 'window.density.editorTabHeight';
+				}
+			});
+			await timeout(0);
+			return part.contentAreaHeightForTesting;
+		};
+
+		const defaultHeight = part.contentAreaHeightForTesting;
+		const compactHeight = await changeEditorTabHeight(true);
+		const restoredHeight = await changeEditorTabHeight(false);
+
+		assert.deepStrictEqual({ defaultHeight, compactHeight, restoredHeight }, { defaultHeight: '168px', compactHeight: '172px', restoredHeight: '168px' });
 	});
 
 	test('when the active composite is deregistered, opens a composite the user has not hidden, or hides the part', () => {
