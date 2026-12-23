@@ -124,6 +124,12 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 			this._extensionUnificationEnabled = this.configurationService.getValue<boolean>(EXTENSION_UNIFICATION_SETTING);
 		}
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (this._chatExtensionId && e.affectsConfiguration(ChatAIDisabledSettingId)) {
+				const chat = this.extensionsManager.extensions.filter(ext => ext.identifier.id.toLowerCase() === this._chatExtensionId);
+				if (chat.length) {
+					this._onEnablementChanged.fire(this._withDependents(chat));
+				}
+			}
 			if (e.affectsConfiguration(EXTENSION_UNIFICATION_SETTING)) {
 				const extensionUnificationEnabled = this.configurationService.getValue<boolean>(EXTENSION_UNIFICATION_SETTING);
 				if (!extensionUnificationEnabled) {
@@ -156,25 +162,12 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 			});
 		}
 
-		this.ensureChatExtensionInitialDisabledState(true /* onStartup */);
+		this.ensureChatExtensionInitialDisabledState();
 	}
 
-	private ensureChatExtensionInitialDisabledState(onStartup = false): void {
+	private ensureChatExtensionInitialDisabledState(): void {
 		if (!this._chatExtensionId || this.environmentService.isSessionsWindow || this.environmentService.skipBuiltinExtensions?.some(id => id.toLowerCase() === this._chatExtensionId)) {
 			return;
-		}
-
-		// Apply an opt-out made while the window was closed before extensions are selected for activation.
-		if (onStartup) {
-			const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
-			if (disabled.value === true) {
-				const identifier = { id: this._chatExtensionId };
-				if (disabled.workspaceValue === true) {
-					this._disableExtensionInWorkspace(identifier);
-				} else {
-					this._disableExtension(identifier).catch(error => this.logService.error('Failed to disable the chat extension at startup', error));
-				}
-			}
 		}
 
 		const builtinChatExtensionEnablementMigrationKey = 'builtinChatExtensionEnablementMigration';
@@ -329,6 +322,8 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 	async setEnablement(extensions: IExtension[], newState: EnablementState): Promise<boolean[]> {
 		await this.extensionsManager.whenInitialized();
 
+		// Enabling a dependency or an extension pack must not undo an AI opt-out.
+		const chatIndex = extensions.findIndex(e => e.identifier.id.toLowerCase() === this._chatExtensionId);
 		if (newState === EnablementState.EnabledGlobally || newState === EnablementState.EnabledWorkspace) {
 			extensions.push(...this.getExtensionsToEnableRecursively(extensions, this.extensionsManager.extensions, newState, { dependencies: true, pack: true }));
 		}
@@ -360,8 +355,7 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 		if (changedExtensions.length) {
 			this._onEnablementChanged.fire(changedExtensions);
 
-			// Only an explicit enablement change, not extension discovery, can undo an AI opt-out.
-			if (this.isEnabledEnablementState(newState) && changedExtensions.some(e => e.identifier.id.toLowerCase() === this._chatExtensionId && this.isEnabled(e))) {
+			if (this.isEnabledEnablementState(newState) && chatIndex !== -1 && result[chatIndex]) {
 				const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
 				if (workspace && disabled.workspaceValue === true) {
 					await this.configurationService.updateValue(ChatAIDisabledSettingId, false, ConfigurationTarget.WORKSPACE);
@@ -671,6 +665,13 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 	}
 
 	private _getUserEnablementState(identifier: IExtensionIdentifier): EnablementState {
+		// Settings Sync can change extension enablement independently of the AI opt-out.
+		if (identifier.id.toLowerCase() === this._chatExtensionId) {
+			const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
+			if (disabled.value === true) {
+				return disabled.workspaceValue === true ? EnablementState.DisabledWorkspace : EnablementState.DisabledGlobally;
+			}
+		}
 		if (this.hasWorkspace) {
 			if (this._getWorkspaceEnabledExtensions().filter(e => areSameExtensions(e, identifier))[0]) {
 				return EnablementState.EnabledWorkspace;

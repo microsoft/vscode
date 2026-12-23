@@ -1315,6 +1315,50 @@ suite('ExtensionEnablementService Test', () => {
 		assert.deepStrictEqual(updateValue.args, [[ChatAIDisabledSettingId, false]]);
 	});
 
+	test('sync cannot activate chat while AI is disabled, but lifting the opt-out honors the synced state', async () => {
+		const chat = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
+		installed.push(chat);
+		testObject = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		await testObject.setEnablement([chat], EnablementState.DisabledGlobally);
+		const configurationService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+		await configurationService.setUserConfiguration(ChatAIDisabledSettingId, true);
+
+		const sync = disposableStore.add(new GlobalExtensionEnablementService(instantiationService.get(IStorageService), instantiationService.get(IWorkbenchExtensionManagementService)));
+		const states: EnablementState[] = [];
+		disposableStore.add(testObject.onEnablementChanged(extensions => {
+			if (extensions.includes(chat)) {
+				states.push(testObject.getEnablementState(chat));
+			}
+		}));
+		await sync.enableExtension(chat.identifier);
+		assert.deepStrictEqual({
+			states,
+			selected: filterEnabledExtensions(new NullLogService(), testObject, [toExtensionDescription(chat)], false),
+			disabledInProfile: sync.getDisabledExtensions(),
+		}, { states: [EnablementState.DisabledGlobally], selected: [], disabledInProfile: [] });
+
+		await configurationService.setUserConfiguration(ChatAIDisabledSettingId, false);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatAIDisabledSettingId }));
+		assert.deepStrictEqual(states, [EnablementState.DisabledGlobally, EnablementState.EnabledGlobally]);
+	});
+
+	test('the Agents window respects the AI opt-out at startup without running the chat migration', async () => {
+		const chat = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
+		installed.push(chat);
+		await testObject.waitUntilInitialized();
+		testObject.dispose();
+		const storage = instantiationService.get(IStorageService);
+		storage.remove('builtinChatExtensionEnablementMigration', StorageScope.PROFILE);
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatAIDisabledSettingId]: true }));
+
+		const agents = disposableStore.add(new TestExtensionEnablementService(instantiationService));
+		assert.deepStrictEqual({
+			selected: filterEnabledExtensions(new NullLogService(), agents, [toExtensionDescription(chat)], false),
+			migrated: storage.getBoolean('builtinChatExtensionEnablementMigration', StorageScope.PROFILE),
+		}, { selected: [], migrated: undefined });
+	});
+
 	test('a workspace AI opt-out only disables and re-enables chat in that workspace', async () => {
 		const chatExtension = aLocalExtension(productService.defaultChatAgent!.chatExtensionId, undefined, ExtensionType.System);
 		installed.push(chatExtension);
