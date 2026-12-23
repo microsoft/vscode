@@ -2515,8 +2515,8 @@ suite('LanguageModelPicker', () => {
 			}
 			return counts;
 		};
-		const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-		assert.deepStrictEqual({ six: rows(levels.slice(1)), seven: rows(levels) }, { six: [6], seven: [4, 3] });
+		const levels = ['Low', 'Medium', 'High', 'Extra High', 'Max'];
+		assert.deepStrictEqual({ six: rows(['None', ...levels]), sixLonger: rows(['Default', ...levels]), seven: rows(['None', 'Minimal', ...levels]) }, { six: [6], sixLonger: [3, 3], seven: [4, 3] });
 	});
 
 	test('a host without settings of its own shows and changes the user\'s, and follows changes made elsewhere', async () => {

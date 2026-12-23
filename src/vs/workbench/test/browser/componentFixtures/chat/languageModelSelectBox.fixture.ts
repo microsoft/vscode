@@ -32,6 +32,13 @@ function model(id: string, name: string, configurationSchema?: ILanguageModelCha
 
 const effort = { type: 'string', group: 'navigation', enum: ['low', 'medium', 'high'], enumItemLabels: ['Low', 'Medium', 'High'], default: 'medium' } as const;
 const opus = model('claude-opus-5.5', 'Claude Opus 5.5', { properties: { reasoningEffort: { ...effort, enum: [...effort.enum], enumItemLabels: [...effort.enumItemLabels] }, contextSize: { type: 'number', group: 'tokens', enum: [200_000, 1_000_000], default: 200_000 } } });
+// A host's own choice before a model's levels, which together don't fit in one row.
+const manyLevels = model('claude-opus-5.6', 'Claude Opus 5.6', {
+	properties: {
+		reasoningEffort: { type: 'string', group: 'navigation', enum: ['unset', 'low', 'medium', 'high', 'xhigh', 'max'], enumItemLabels: ['Default', 'Low', 'Medium', 'High', 'Extra High', 'Max'], default: 'unset' },
+		contextSize: { type: 'number', group: 'tokens', enum: ['unset', 200_000, 1_000_000], enumItemLabels: ['Default', '200K', '1M'], default: 'unset' },
+	},
+});
 const haiku = model('claude-haiku-5.5', 'Claude Haiku 5.5');
 const longName = model('claude-opus-5.5-preview', 'Claude Opus 5.5 with a Name Too Long for the Field', opus.metadata.configurationSchema);
 const models = [opus, haiku, longName];
@@ -114,6 +121,20 @@ export default defineThemedFixtureGroup({ path: 'chat/languageModelSelectBox/' }
 			interact: async (field, { container, disposableStore }) => {
 				field.open();
 				await waitForFixtureDomCondition(container, () => !!container.querySelector('.action-widget .monaco-list-row'), disposableStore);
+			},
+		}),
+	}),
+	/** The chosen model's effort and context, with more levels than fit in a row. */
+	Details: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderFields(context, {
+			height: 360,
+			fields: [{ models: constObservable([manyLevels, haiku]), selectedModel: constObservable(manyLevels) }],
+			interact: async (field, { container, disposableStore }) => {
+				field.open();
+				await waitForFixtureDomCondition(container, () => !!container.querySelector('[aria-label^="Claude Opus 5.6 Details"]'), disposableStore);
+				container.querySelector<HTMLElement>('[aria-label^="Claude Opus 5.6 Details"]')!.click();
+				await waitForFixtureDomCondition(container, () => !!container.querySelector('.chat-model-card [role="radio"]'), disposableStore);
 			},
 		}),
 	}),
