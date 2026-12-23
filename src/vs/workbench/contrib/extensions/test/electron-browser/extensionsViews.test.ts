@@ -7,7 +7,8 @@ import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
-import { ExtensionsListView } from '../../browser/extensionsViews.js';
+import { ExtensionsListView, ServerInstalledExtensionsView } from '../../browser/extensionsViews.js';
+import { ExtensionsList } from '../../browser/extensionsViewer.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IExtensionsWorkbenchService, IExtension as IWorkbenchExtension } from '../../common/extensions.js';
 import { Extension, ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
@@ -18,10 +19,11 @@ import {
 import { IWorkbenchExtensionEnablementService, EnablementState, IExtensionManagementServerService, IExtensionManagementServer, IProfileAwareExtensionManagementService, IWorkbenchExtensionManagementService } from '../../../../services/extensionManagement/common/extensionManagement.js';
 import { IExtensionRecommendationsService, ExtensionRecommendationReason } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { getGalleryExtensionId } from '../../../../../platform/extensionManagement/common/extensionManagementUtil.js';
-import { TestExtensionEnablementService } from '../../../../services/extensionManagement/test/browser/extensionEnablementService.test.js';
+import { anExtensionManagementServerService, TestExtensionEnablementService } from '../../../../services/extensionManagement/test/browser/extensionEnablementService.test.js';
 import { ExtensionGalleryService } from '../../../../../platform/extensionManagement/common/extensionGalleryService.js';
 import { IURLService } from '../../../../../platform/url/common/url.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IPager } from '../../../../../base/common/paging.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -37,7 +39,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { SinonStub } from 'sinon';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { RemoteAgentService } from '../../../../services/remote/electron-browser/remoteAgentService.js';
-import { ExtensionType, IExtension } from '../../../../../platform/extensions/common/extensions.js';
+import { ExtensionType, IExtension, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
 import { ISharedProcessService } from '../../../../../platform/ipc/electron-browser/services.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -214,6 +216,7 @@ suite('ExtensionsViews Tests', () => {
 		});
 
 		instantiationService.stub(IExtensionService, {
+			onDidRegisterExtensions: Event.None,
 			onDidChangeExtensions: Event.None,
 			extensions: [
 				toExtensionDescription(localEnabledTheme),
@@ -313,6 +316,71 @@ suite('ExtensionsViews Tests', () => {
 			assert.strictEqual(actual[i], expected[i], 'Unexpected extension for @installed query with outadted extension.');
 		}
 	});
+
+	test('Installed views sort existing entries by running location only on initial registration', () => runWithFakedTimers({}, async () => {
+		const local = instantiationService.get(IExtensionManagementServerService).localExtensionManagementServer!;
+		const remote = { ...local, id: 'remote', label: 'Remote' };
+		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(local, remote, null));
+		const registered = disposableStore.add(new Emitter<void>());
+		const changed = disposableStore.add(new Emitter<{ added: IExtensionDescription[]; removed: IExtensionDescription[] }>());
+		// During remote startup only the resolver may be registered at first.
+		const running = [toExtensionDescription(localRandom)];
+		instantiationService.stub(IExtensionService, {
+			extensions: running,
+			onDidRegisterExtensions: registered.event,
+			onDidChangeExtensions: changed.event
+		});
+
+		// Observe the displayed model without issuing a new query, which would sort it again.
+		class TestInstalledView extends ServerInstalledExtensionsView {
+			override render(): void {
+				this.renderBody(this.element);
+			}
+		}
+		const show = async (query: string) => {
+			const list = upcastPartial<ExtensionsList['list']>({
+				contextKeyService: new MockContextKeyService(),
+				onDidChangeFocus: Event.None
+			});
+			instantiationService.stubInstance(ExtensionsList, { list, dispose() { } });
+			const view = disposableStore.add(instantiationService.createInstance(TestInstalledView, { server: local }, { id: 'installed', title: 'Installed' }));
+			view.render();
+			await view.show(query);
+			return list;
+		};
+		const list = await show('');
+		const sortedList = await show('@sort:name');
+		const sortedModel = sortedList.model;
+		const names = () => Array.from({ length: list.model.length }, (_, i) => list.model.get(i).name);
+		const initial = names();
+
+		// The disabled theme is registered on the remote host, not the local one.
+		running.push(
+			toExtensionDescription(localEnabledTheme),
+			{ ...toExtensionDescription(localDisabledTheme), extensionLocation: URI.from({ scheme: Schemas.vscodeRemote, path: '/theme' }) }
+		);
+		registered.fire();
+		// A change in the same debounce period must not mask initial registration.
+		const language = toExtensionDescription(localEnabledLanguage);
+		running.push(language);
+		changed.fire({ added: [language], removed: [] });
+		await timeout(200);
+		const afterRegistration = list.model;
+
+		changed.fire({ added: [], removed: running.splice(0, 1) });
+		await timeout(200);
+		assert.deepStrictEqual({
+			initial,
+			current: names(),
+			stableAfterRemoval: list.model === afterRegistration,
+			explicitSortUnchanged: sortedList.model === sortedModel
+		}, {
+			initial: [localRandom, localDisabledTheme, localEnabledTheme, localDisabledLanguage, localEnabledLanguage].map(e => e.manifest.name),
+			current: [localEnabledTheme, localRandom, localEnabledLanguage, localDisabledTheme, localDisabledLanguage].map(e => e.manifest.name),
+			stableAfterRemoval: true,
+			explicitSortUnchanged: true,
+		});
+	}));
 
 	test('Test installed query results', async () => {
 		await testableView.show('@installed').then(result => {

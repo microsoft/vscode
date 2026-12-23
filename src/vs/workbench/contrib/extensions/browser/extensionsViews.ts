@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Event, Emitter } from '../../../../base/common/event.js';
 import { isCancellationError, getErrorMessage, CancellationError } from '../../../../base/common/errors.js';
 import { PagedModel, IPagedModel, DelayedPagedModel, IPager } from '../../../../base/common/paging.js';
@@ -343,23 +343,29 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 		const isDeprecatedQuery = /@deprecated/i.test(query.value);
 
 		if (canIncludeInstalledExtensions) {
-			let isDisposed: boolean = false;
-			disposables.add(toDisposable(() => isDisposed = true));
-			disposables.add(Event.debounce(Event.any(
+			const onDidChange = Event.any(
 				Event.filter(this.extensionsWorkbenchService.onChange, e => e?.state === ExtensionState.Installed || (isDeprecatedQuery && !e)),
 				this.extensionService.onDidChangeExtensions
-			), () => undefined)(async () => {
+			);
+
+			// A restored view can sort before running locations are known. Re-sort once on
+			// registration, but keep existing rows in place for subsequent installs and removals.
+			const onDidRegister = options.sortBy === undefined && /@installed/i.test(query.value)
+				? Event.once(this.extensionService.onDidRegisterExtensions)
+				: Event.None;
+			disposables.add(Event.debounce(Event.any(
+				Event.map(onDidChange, () => isDeprecatedQuery),
+				Event.map(onDidRegister, () => true)
+			), (previous, refresh) => previous || refresh)(async refresh => {
 				const local = this.options.server ? this.extensionsWorkbenchService.installed.filter(e => e.server === this.options.server) : this.extensionsWorkbenchService.local;
 				const { extensions: newExtensions } = await this.filterLocal(local, this.extensionService.extensions, query, options);
-				if (!isDisposed) {
-					if (isDeprecatedQuery && equals(extensions, newExtensions)) {
-						return;
-					}
-					const mergedExtensions = isDeprecatedQuery ? newExtensions : this.mergeAddedExtensions(extensions, newExtensions);
-					if (mergedExtensions) {
-						extensions = mergedExtensions;
-						onDidChangeModel.fire(new PagedModel(extensions));
-					}
+				if (disposables.isDisposed || (refresh && equals(extensions, newExtensions))) {
+					return;
+				}
+				const updatedExtensions = refresh ? newExtensions : this.mergeAddedExtensions(extensions, newExtensions);
+				if (updatedExtensions) {
+					extensions = updatedExtensions;
+					onDidChangeModel.fire(new PagedModel(extensions));
 				}
 			}));
 		}
