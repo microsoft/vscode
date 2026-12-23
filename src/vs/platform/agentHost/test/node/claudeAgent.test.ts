@@ -932,9 +932,10 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 
 	// Phase 6 doesn't exercise the rest of the Query control surface; if a
 	// test trips one of these, surface it loudly so we know to model it.
-	async setPermissionMode(mode: PermissionMode): Promise<void> {
+	async setPermissionMode(mode: PermissionMode): Promise<undefined> {
 		this.recordedPermissionModes.push(mode);
 		await this._sdk.permissionModeAdvance?.(mode);
+		return undefined;
 	}
 	async setModel(model?: string): Promise<void> { this.recordedModels.push(model); }
 	setMcpPermissionModeOverride(): never { throw new Error('FakeQuery: setMcpPermissionModeOverride not modeled'); }
