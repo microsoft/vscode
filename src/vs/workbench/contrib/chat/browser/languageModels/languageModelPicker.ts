@@ -87,6 +87,13 @@ function isComparisonConfigurationValue(value: unknown): value is string | numbe
 /** Who made a choice: the user, or the picker itself when the selected model stopped being available to them. */
 export type LanguageModelPickerSelectionSource = 'user' | 'automatic';
 
+/** A message of the host's, shown above the list or a model's details until it is dismissed. */
+export interface ILanguageModelPickerNotice {
+	readonly text: string;
+	readonly link?: IActionListHeaderLink;
+	readonly dismiss: () => void;
+}
+
 /** What a host gives the picker: the available models, the selected one and where a choice goes. */
 export interface ILanguageModelPickerInput {
 	readonly models: readonly ILanguageModelChatMetadataAndIdentifier[];
@@ -96,6 +103,10 @@ export interface ILanguageModelPickerInput {
 	readonly onConfigurationChanged?: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
 	/** Where the list opens relative to its anchor when there is room. Above by default, as the chat input sits at the bottom of its view. */
 	readonly preferredAnchorPosition?: AnchorPosition;
+	/** What to know before choosing a model. The list shows {@link detailsNotice} when there is none. */
+	readonly listNotice?: ILanguageModelPickerNotice;
+	/** What to know before changing a model's settings. Dismissing it there dismisses {@link listNotice} too. */
+	readonly detailsNotice?: ILanguageModelPickerNotice;
 }
 
 /** Everything the list shows and reports, as it works with it. What goes beyond an {@link ILanguageModelPickerInput} is a chat's. */
@@ -146,9 +157,6 @@ export interface ILanguageModelPickerContext extends ILanguageModelPickerInput {
 	readonly onDidSearch: () => void;
 	/** Reports a configuration change made from a model's details. */
 	readonly onConfigurationChanged: (model: ILanguageModelChatMetadataAndIdentifier, ...change: Parameters<ModelConfigChangeListener>) => void;
-	/** Warning banner shown when switching options mid-session would reset the prompt cache. */
-	readonly cacheBreakHint?: { readonly text: string; readonly link: IActionListHeaderLink | undefined; readonly dismiss: () => void };
-	readonly configurationCacheBreakHint?: ILanguageModelPickerContext['cacheBreakHint'];
 	/** The "On This Device" tab's rows and direct-row presentation, when the chat's Agent Host offers on-device models. */
 	readonly localModels?: IModelPickerLocalModels;
 	/** Lists the on-device models among the others, for a host without the "On This Device" tab that only a chat has. */
@@ -632,7 +640,7 @@ export class LanguageModelPicker extends Disposable {
 						: destination.id === MODEL_PICKER_ROUTERS_DESTINATION
 							? this._buildRouterItems(destination, sections, current)
 							: this._buildItems(destination, sections, current);
-				const hint = step ? { text: step.description, link: undefined, dismiss: undefined } : current.cacheBreakHint ?? current.configurationCacheBreakHint;
+				const notice = step ? { text: step.description, link: undefined, dismiss: undefined } : current.listNotice ?? current.detailsNotice;
 				const baseListOptions = withActionWidgetDropdownMotion({
 					className: 'chat-model-picker-dropdown chat-model-picker-tabbed',
 					stopToolbarPointerPropagation: true,
@@ -653,10 +661,10 @@ export class LanguageModelPicker extends Disposable {
 						this._filterValue = text;
 						current.onDidSearch();
 					},
-					headerText: hint?.text,
-					headerIcon: hint ? Codicon.info : undefined,
-					headerLink: hint?.link,
-					headerDismiss: hint?.dismiss,
+					headerText: notice?.text,
+					headerIcon: notice ? Codicon.info : undefined,
+					headerLink: notice?.link,
+					headerDismiss: notice?.dismiss,
 					collapsedByDefault: this._collapsedSections(sections, current, !!forSizing, forSizing ? undefined : initialFocusItemId),
 					onDidToggleSection: (section, collapsed) => {
 						if (section === OTHER_MODELS_SECTION) {
@@ -1873,9 +1881,9 @@ export class LanguageModelPicker extends Disposable {
 			},
 			render: container => {
 				const store = new DisposableStore();
-				const hint = context.configurationCacheBreakHint;
-				if (hint) {
-					const message = hint.link ? `${hint.text} [${hint.link.label}](${hint.link.uri.toString()})` : hint.text;
+				const notice = context.detailsNotice;
+				if (notice) {
+					const message = notice.link ? `${notice.text} [${notice.link.label}](${notice.link.uri.toString()})` : notice.text;
 					const banner = createMessageBanner(message, 'chat-model-picker-configuration-hint', Codicon.info, store, this._openerService);
 					const actions = store.add(new ActionBar(banner));
 					actions.push(toAction({
@@ -1883,11 +1891,11 @@ export class LanguageModelPicker extends Disposable {
 						label: localize('chat.modelPicker.dismissConfigurationHint', "Dismiss Hint"),
 						class: ThemeIcon.asClassName(Codicon.close),
 						run: () => {
-							hint.dismiss();
+							notice.dismiss();
 							card.focus();
 							banner.remove();
 							if (this._context) {
-								this._context = { ...this._context, cacheBreakHint: undefined, configurationCacheBreakHint: undefined };
+								this._context = { ...this._context, listNotice: undefined, detailsNotice: undefined };
 							}
 							this._widget.refreshActiveList();
 						},

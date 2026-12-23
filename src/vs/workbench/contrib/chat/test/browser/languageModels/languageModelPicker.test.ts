@@ -349,8 +349,7 @@ suite('LanguageModelPicker', () => {
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
-			cacheBreakHint: undefined,
-			configurationCacheBreakHint: options.cacheWarm ? { text: 'Changing options resets the prompt cache.', link: undefined, dismiss: () => { hintDismissed = true; } } : undefined,
+			detailsNotice: options.cacheWarm ? { text: 'Changing options resets the prompt cache.', dismiss: () => { hintDismissed = true; } } : undefined,
 		};
 		const picker = disposables.add(instantiationService.createInstance(LanguageModelPicker));
 		picker.showChat(anchor, context, options.details, false, options.contextViewLayer);

@@ -207,16 +207,3 @@ export function getModelPickerUnavailableReason(context: {
 	}
 	return context.requiresSetup ? ModelPickerUnavailableReason.SetupRequired : undefined;
 }
-
-export function shouldShowCacheBreakHint(context: {
-	readonly dismissed: boolean;
-	readonly cacheWarm: boolean;
-	readonly noModelsAvailable: boolean;
-	readonly excludeAutoModel: boolean;
-	readonly selectedModelIsAuto: boolean;
-}): boolean {
-	if (context.dismissed || !context.cacheWarm || context.noModelsAvailable) {
-		return false;
-	}
-	return !(context.excludeAutoModel && context.selectedModelIsAuto);
-}
