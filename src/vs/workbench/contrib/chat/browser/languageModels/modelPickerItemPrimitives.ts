@@ -3,23 +3,23 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { renderAsPlaintext } from '../../../../../../../base/browser/markdownRenderer.js';
-import { Codicon } from '../../../../../../../base/common/codicons.js';
-import { IStringDictionary } from '../../../../../../../base/common/collections.js';
-import { escapeMarkdownSyntaxTokens, MarkdownString } from '../../../../../../../base/common/htmlContent.js';
-import { stripIcons } from '../../../../../../../base/common/iconLabels.js';
-import * as semver from '../../../../../../../base/common/semver/semver.js';
-import Severity from '../../../../../../../base/common/severity.js';
-import { ThemeIcon } from '../../../../../../../base/common/themables.js';
-import { localize } from '../../../../../../../nls.js';
-import { ActionListItemKind, IActionListItem } from '../../../../../../../platform/actionWidget/browser/actionList.js';
-import { IActionWidgetDropdownAction } from '../../../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
-import { withSeverityPrefix } from '../../../../../../../platform/notification/common/notification.js';
-import { StateType } from '../../../../../../../platform/update/common/update.js';
-import { ChatEntitlement, IChatEntitlementService } from '../../../../../../services/chat/common/chatEntitlementService.js';
-import { getOrganizationSupportActionLabel } from '../../../../../../services/policies/common/organizationSupport.js';
-import { getLanguageModelProviderDisplayName, getLanguageModelProviderIcon, IModelControlEntry, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, LanguageModelProviderIcon } from '../../../../common/languageModels.js';
-import { languageModelSourcePresentationRegistry } from '../../../../common/languageModelSourcePresentation.js';
+import { renderAsPlaintext } from '../../../../../base/browser/markdownRenderer.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
+import { escapeMarkdownSyntaxTokens, MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { stripIcons } from '../../../../../base/common/iconLabels.js';
+import * as semver from '../../../../../base/common/semver/semver.js';
+import Severity from '../../../../../base/common/severity.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { localize } from '../../../../../nls.js';
+import { ActionListItemKind, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
+import { IActionWidgetDropdownAction } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
+import { withSeverityPrefix } from '../../../../../platform/notification/common/notification.js';
+import { StateType } from '../../../../../platform/update/common/update.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { getOrganizationSupportActionLabel } from '../../../../services/policies/common/organizationSupport.js';
+import { getLanguageModelProviderDisplayName, getLanguageModelProviderIcon, IModelControlEntry, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, LanguageModelProviderIcon } from '../../common/languageModels.js';
+import { languageModelSourcePresentationRegistry } from '../../common/languageModelSourcePresentation.js';
 import { getPriceCategoryLabel, isAutoModel, isModelRouter, isMultiplierPricing } from './modelPickerPresentation.js';
 
 export function isVersionAtLeast(current: string, required: string): boolean {

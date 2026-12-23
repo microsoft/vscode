@@ -6,9 +6,9 @@ aliases:
   - "language-model-picker"
   - "model-picker"
 component:
-  implementation: "src/vs/workbench/contrib/chat/browser/widget/input/modelPicker/languageModelSelectBox.ts"
+  implementation: "src/vs/workbench/contrib/chat/browser/languageModels/languageModelSelectBox.ts"
   relatedSources:
-    - "src/vs/workbench/contrib/chat/browser/widget/input/modelPicker/languageModelPicker.ts"
+    - "src/vs/workbench/contrib/chat/browser/languageModels/languageModelPicker.ts"
   api:
     - "ILanguageModelSelectBoxOptions.models"
     - "ILanguageModelSelectBoxOptions.selectedModel"
@@ -30,7 +30,7 @@ A form field for choosing a language model together with its settings, such as e
 | --- | --- |
 | A form, editor or dialog with a field for a model | `LanguageModelSelectBox` |
 | A control of your own that should open the list of models | [`LanguageModelPicker.show()`](languageModelPicker.ts) |
-| A chat input | [`ModelPickerActionItem`](modelPickerActionItem.ts), which adds what only a chat has, such as pinned models and comparison |
+| A chat input | [`ModelPickerActionItem`](../widget/input/modelPicker/modelPickerActionItem.ts), which adds what only a chat has, such as pinned models and comparison |
 
 Don't build another list of models from a `SelectBox`, a Quick Pick or a menu, and don't put effort or context in fields of their own beside the model. They belong to the model: which values there are, and which is the default, changes with it.
 
@@ -43,7 +43,7 @@ Don't build another list of models from a `SelectBox`, a Quick Pick or a menu, a
 - Without `modelConfiguration`, changing effort or context changes the user's own settings for that model everywhere. A surface that stores its own values, such as an editor for a file, must pass its own.
 - When leaving a setting out means something other than the model's own default, offer that as a choice of its own. A route without an effort leaves it to the router, so the Model Routers form adds "Default"; showing the model's default level instead would say something untrue, and choosing that level would save nothing. The same goes for a route with models to fall back to, which can each have another default.
 - Keep the field while models or settings change, and update the observables instead. Creating it again closes a list that is open and loses the focus.
-- When a stored value names a model that isn't listed, offer that name as a model too, so that it stays visible and can be configured and chosen again. The [Model Routers form](../../../chatManagement/modelRouterForm.ts) does this for families such as `opus`.
+- When a stored value names a model that isn't listed, offer that name as a model too, so that it stays visible and can be configured and chosen again. The [Model Routers form](../chatManagement/modelRouterForm.ts) does this for families such as `opus`.
 - The list opens below the field when there is room for it, and above otherwise. Pass `contextViewLayer` when the host is shown above other context views.
 
 ## Accessibility

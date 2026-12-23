@@ -4,22 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { mainWindow } from '../../../../../../../../base/browser/window.js';
-import { toDisposable } from '../../../../../../../../base/common/lifecycle.js';
-import { URI } from '../../../../../../../../base/common/uri.js';
-import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { IResourceEditorInput } from '../../../../../../../../platform/editor/common/editor.js';
-import { IAgentModelRouterRoute } from '../../../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
-import { ModelRouterSwitching } from '../../../../../../../../platform/agentHost/common/modelRouter.js';
-import { IHoverService } from '../../../../../../../../platform/hover/browser/hover.js';
-import { NullHoverService } from '../../../../../../../../platform/hover/test/browser/nullHoverService.js';
-import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ILabelService } from '../../../../../../../../platform/label/common/label.js';
-import { IOpenerService } from '../../../../../../../../platform/opener/common/opener.js';
-import { NullOpenerService } from '../../../../../../../../platform/opener/test/common/nullOpenerService.js';
-import { IEditorService } from '../../../../../../../services/editor/common/editorService.js';
-import { ModelRouterDetails } from '../../../../../browser/widget/input/modelPicker/modelPickerRouterDetails.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IResourceEditorInput } from '../../../../../../platform/editor/common/editor.js';
+import { IAgentModelRouterRoute } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { ModelRouterSwitching } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILabelService } from '../../../../../../platform/label/common/label.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { ModelRouterDetails } from '../../../browser/languageModels/modelPickerRouterDetails.js';
 
 suite('ModelRouterDetails', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();

@@ -22,7 +22,7 @@ This ensures consistency when implementing AI-powered UI functionality across th
 
 ## Choosing a Language Model
 
-- To let the user choose a model outside a chat input, use `LanguageModelSelectBox`, or `LanguageModelPicker.show()` from a control of your own. Don't build another list of models, or separate fields for a model's effort and context. See the [language model select box specification](../../src/vs/workbench/contrib/chat/browser/widget/input/modelPicker/language-model-select-box.design.md) for how a host stores the choice and its settings.
+- To let the user choose a model outside a chat input, use `LanguageModelSelectBox`, or `LanguageModelPicker.show()` from a control of your own. Don't build another list of models, or separate fields for a model's effort and context. See the [language model select box specification](../../src/vs/workbench/contrib/chat/browser/languageModels/language-model-select-box.design.md) for how a host stores the choice and its settings.
 
 ## Rendering Agent-Provided Markdown
 

@@ -4,19 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Codicon } from '../../../../../../../../base/common/codicons.js';
-import { IStringDictionary } from '../../../../../../../../base/common/collections.js';
-import { ThemeIcon } from '../../../../../../../../base/common/themables.js';
-import { URI } from '../../../../../../../../base/common/uri.js';
-import { upcastPartial } from '../../../../../../../../base/test/common/mock.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
-import { IModelConfigurationAccess, getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, isExtendedContext, MODEL_CONFIG_GROUP_CONTEXT } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { getModelBadge } from '../../../../../browser/widget/input/modelPicker/modelPickerBadges.js';
-import { compareModelNames, latestOfEachLine, parseModelLine } from '../../../../../browser/widget/input/modelPicker/modelPickerLineage.js';
-import { buildSpeedVariants, collapseSpeedVariants } from '../../../../../browser/widget/input/modelPicker/modelPickerVariants.js';
-import { buildModelPickerDestinations, buildModelPickerSections, hasPromotedModels, IModelPickerProviderPlaceholder } from '../../../../../browser/widget/input/modelPicker/modelPickerTabs.js';
-import { getProviderGroupKey } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, LanguageModelProviderIcon } from '../../../../../common/languageModels.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
+import { IStringDictionary } from '../../../../../../base/common/collections.js';
+import { ThemeIcon } from '../../../../../../base/common/themables.js';
+import { URI } from '../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { IModelConfigurationAccess, getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, isExtendedContext, MODEL_CONFIG_GROUP_CONTEXT } from '../../../browser/languageModels/modelPickerModelConfig.js';
+import { getModelBadge } from '../../../browser/languageModels/modelPickerBadges.js';
+import { compareModelNames, latestOfEachLine, parseModelLine } from '../../../browser/languageModels/modelPickerLineage.js';
+import { buildSpeedVariants, collapseSpeedVariants } from '../../../browser/languageModels/modelPickerVariants.js';
+import { buildModelPickerDestinations, buildModelPickerSections, hasPromotedModels, IModelPickerProviderPlaceholder } from '../../../browser/languageModels/modelPickerTabs.js';
+import { getProviderGroupKey } from '../../../browser/languageModels/modelPickerItemPrimitives.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, LanguageModelProviderIcon } from '../../../common/languageModels.js';
 
 interface IFixtureModelOptions {
 	readonly vendor?: string;

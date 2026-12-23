@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { localize } from '../../../../../../../nls.js';
-import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
-import { ManagedModelDefaultMode, ManagedSettingsData } from '../../../../../../../platform/policy/common/copilotManagedSettings.js';
-import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
-import { getOrganizationDefaultModelValue, resolveConfiguredModel } from '../../../../common/modelSelection.js';
+import { localize } from '../../../../../nls.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ManagedModelDefaultMode, ManagedSettingsData } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
+import { getOrganizationDefaultModelValue, resolveConfiguredModel } from '../../common/modelSelection.js';
 
 export const organizationDefaultLabel = localize('chat.modelPicker.organizationDefault', "Org default");
 
