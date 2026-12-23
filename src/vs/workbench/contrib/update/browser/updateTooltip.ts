@@ -233,7 +233,7 @@ export class UpdateTooltip extends Disposable {
 				break;
 			case DisablementReason.Policy:
 				this.renderMessage(
-					localize('updateTooltip.disabledByPolicy', "Updates are disabled by organization policy."),
+					localize('updateTooltip.disabledByPolicy', "Updates are disabled by your organization."),
 					Codicon.info);
 				break;
 			case DisablementReason.MissingConfiguration:
@@ -301,7 +301,7 @@ export class UpdateTooltip extends Disposable {
 	private renderAvailableForDownload({ update, requiresElevation }: AvailableForDownload) {
 		this.renderTitleAndInfo(localize('updateTooltip.updateAvailableTitle', "Update Available"), update);
 		if (requiresElevation) {
-			this.renderMessage(localize('updateTooltip.requiresElevation', "Installing this update requires administrator privileges."), Codicon.shield);
+			this.renderMessage(localize('updateTooltip.requiresElevation', "macOS may ask for administrator approval to add the helper tool that installs this update."), Codicon.shield);
 		}
 		this.renderActionButton(localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');
 	}

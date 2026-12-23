@@ -6,26 +6,27 @@ The following test plan outlines the scenarios and specifications for the AI Cus
 
 - [`../AI_CUSTOMIZATIONS.md`](../AI_CUSTOMIZATIONS.md)
 
-## LOCAL EXPERIMENT OVERRIDES
+## SIDEBAR LAYOUT
 
-Production behavior reads the `sessions.list.rearrage` treatment directly from the assignment service. For local testing only, use the assignment service's standard developer override in the user `settings.json`:
-
-- Treatment: `"experiments.override.sessions.list.rearrage": true`
-- Control: `"experiments.override.sessions.list.rearrage": false`
-
-The Agents sidebar updates reactively when the override changes. Remove the override to use the automatically assigned experiment variant.
-
-In the treatment, Automations and Customizations are the first rows in the Sessions tree and scroll with its content. The Sessions header follows them and remains sticky while session rows scroll beneath it. The control keeps the expandable Customizations pane above the Sessions list.
+On desktop, the Agents window's sidebar shows New Session, Automations, and Customizations as rows above the Sessions header, followed by the pinned canvases. The Sessions header follows them and remains sticky while session rows scroll beneath it. On phones and while AI features are disabled or hidden, the sidebar shows no Customizations row.
 
 ## SCENARIOS
+
+### Customizations entry points
+
+1. Leave `chat.customizations.showInChatInput` unset. Both editor and Agents windows show Customizations in the chat input; editor windows do not also show it in the Chat toolbar.
+2. Set it to `false`. Editor windows show Customizations in the Chat toolbar instead. Agents windows hide it from the input without adding a chat toolbar button.
+3. In the Agents window, verify the Sessions view keeps its Customizations row above the Sessions header with either input setting.
+4. Navigate to each entry using the keyboard and activate it with Enter or Space. Verify the Customizations editor opens and the hover's settings link opens `chat.customizations.showInChatInput`.
+5. Disable AI features and verify all Customizations entry points are hidden.
 
 ### Customization discovery
 
 #### Preconditions
 
 - AI features are enabled.
-- Enable `chat.customizations.marketplace.enabled` (experimental and disabled by default) to show Discover. Existing configured MCP and Plugin marketplaces then move from their management surfaces into Discover. `chat.customizations.marketplace.sources.publicFeed.enabled` independently controls the SDK-backed GitHub Feed when the active harness provides it. Local never provides that source. Default and custom registries remain available regardless of the GitHub Feed setting.
-- Enable `chat.customizations.copilotConnectors.enabled` independently to include authenticated Copilot connectors.
+- Keep `chat.customizations.marketplace.enabled` enabled (preview and enabled by default) to show Discover. Existing configured MCP and Plugin marketplaces then move from their management surfaces into Discover. `chat.customizations.marketplace.sources.publicFeed.enabled` independently controls the SDK-backed GitHub Feed when the active harness provides it. Local never provides that source. Default and custom registries remain available regardless of the GitHub Feed setting.
+- Keep `chat.customizations.copilotConnectors.enabled` enabled (an independent preview setting, enabled by default) to include authenticated Copilot connectors. Disabling editor preview features by policy overrides both settings, including explicit opt-ins, and disables connector access in agent sessions. Removing the policy restores explicit preferences or the defaults.
 - Open Agent Customizations in either the editor workbench or Agents Window.
 
 #### Actions and Expected Results
@@ -97,9 +98,9 @@ This tests the baseline empty state before any session or workspace is active. T
 
 #### Actions
 
-1. Open the sidebar customizations section
+1. Open the management editor from the Customizations row above the Sessions header
 2. Observe no sidebar counts are shown for any section (Agents, Skills, Instructions, Prompts, Hooks)
-3. Open the management editor by clicking on one of the sections (e.g., "Instructions")
+3. Select one of the sections (e.g., "Instructions")
 4. Observe the empty state messages
 5. Click through each section in the sidebar
 6. Run Developer: Customizations Debug and read the report
@@ -234,7 +235,7 @@ This tests the transition from the empty state to having an active workspace sel
 
 #### Notes
 
-- This validates that `AgenticPromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
+- This validates that `PromptsService.getSourceFolders()` correctly redirects user creation to `~/.copilot/`
 - The VS Code profile folder should never be used for user creation in sessions
 
 ---
@@ -311,6 +312,7 @@ This tests the transition from the empty state to having an active workspace sel
 
 - The migration settings and candidates from Scenario 6
 - The new-chat view with an agent-host session type selected
+- At least 3 sessions started in the Agents window. Before that, no banner shows below the composer, the notice included.
 
 #### Actions and expected results
 
@@ -321,3 +323,4 @@ This tests the transition from the empty state to having an active workspace sel
 5. Complete all migrations, then return to new chat. The notice disappears. Profile-only migrations also show in a workspace without local candidates or in a workspace-less quick chat.
 6. Disable the migration settings or AI features. No notice appears and disabled migration categories are not scanned for the notice.
 7. Verify light, dark, high-contrast, and keyboard focus states. Dismissal returns focus to the input.
+8. With a getting-started tip available, only the notice shows below the composer, because the banners there show one at a time. Dismissing the notice brings the tip back. A worktree suggestion (`sessions.chat.worktreeSuggestion` set to `inlineHint`) replaces the notice while it shows.

@@ -19,7 +19,7 @@ import { Emitter } from '../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../base/common/filters.js';
 import { HistoryNavigator } from '../../../../base/common/history.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI as uri } from '../../../../base/common/uri.js';
@@ -30,7 +30,6 @@ import { CodeEditorWidget } from '../../../../editor/browser/widget/codeEditor/c
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { EDITOR_FONT_DEFAULTS } from '../../../../editor/common/config/fontInfo.js';
 import { Position } from '../../../../editor/common/core/position.js';
-import { Range } from '../../../../editor/common/core/range.js';
 import { IDecorationOptions } from '../../../../editor/common/editorCommon.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { CompletionContext, CompletionItem, CompletionItemInsertTextRule, CompletionItemKind, CompletionItemKinds, CompletionItemLabel, CompletionList } from '../../../../editor/common/languages.js';
@@ -42,10 +41,11 @@ import { SuggestController } from '../../../../editor/contrib/suggest/browser/su
 import { localize, localize2 } from '../../../../nls.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, IMenu, IMenuService, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenu, IMenuService, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { registerAndCreateHistoryNavigationContext } from '../../../../platform/history/browser/contextScopedHistoryWidget.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -57,11 +57,13 @@ import { WorkbenchAsyncDataTree } from '../../../../platform/list/browser/listSe
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { editorForeground, resolveColorValue } from '../../../../platform/theme/common/colorRegistry.js';
+import { asCssVariable, editorForeground, resolveColorValue } from '../../../../platform/theme/common/colorRegistry.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { registerNavigableContainer } from '../../../browser/actions/widgetNavigationCommands.js';
 import { FilterViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
+import { viewFilterSubmenu } from '../../../browser/parts/views/viewFilter.js';
 import { IViewDescriptorService } from '../../../common/views.js';
+import { SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
@@ -70,6 +72,7 @@ import { getSimpleCodeEditorWidgetOptions, getSimpleEditorOptions } from '../../
 import { CONTEXT_DEBUG_STATE, CONTEXT_IN_DEBUG_REPL, CONTEXT_MULTI_SESSION_REPL, DEBUG_SCHEME, IDebugConfiguration, IDebugService, IDebugSession, IReplConfiguration, IReplElement, IReplOptions, REPL_VIEW_ID, State, getStateLabel } from '../common/debug.js';
 import { Variable } from '../common/debugModel.js';
 import { resolveChildSession } from '../common/debugUtils.js';
+import { getReplCompletionRange, getReplHistoryCompletion } from '../common/replCompletions.js';
 import { ReplEvaluationResult, ReplGroup } from '../common/replModel.js';
 import { FocusSessionActionViewItem } from './debugActionViewItems.js';
 import { DEBUG_COMMAND_CATEGORY, FOCUS_REPL_ID } from './debugCommands.js';
@@ -84,7 +87,9 @@ const $ = dom.$;
 const HISTORY_STORAGE_KEY = 'debug.repl.history';
 const FILTER_HISTORY_STORAGE_KEY = 'debug.repl.filterHistory';
 const FILTER_VALUE_STORAGE_KEY = 'debug.repl.filterValue';
+const FILTERS_SETTING = 'debug.console.filters';
 const DECORATION_KEY = 'replinputdecoration';
+const CONTEXT_REPL_FILTER_FOCUS = new RawContextKey<boolean>('debugConsoleFilterFocus', false);
 
 function revealLastElement(tree: WorkbenchAsyncDataTree<any, any, any>) {
 	tree.scrollTop = tree.scrollHeight - tree.renderHeight;
@@ -104,6 +109,11 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private tree?: WorkbenchAsyncDataTree<IDebugSession, IReplElement, FuzzyScore>;
 	private replOptions: ReplOptions;
 	private previousTreeScrollHeight: number = 0;
+	/** Whether growing content should keep the tree scrolled to the bottom. Cleared when the user expands or collapses an element. */
+	private followOutput = true;
+	private followOutputVersion = 0;
+	private readonly autoExpandedReplGroups = new Set<string>();
+	private readonly autoExpandingReplGroups = new Set<string>();
 	private replDelegate!: ReplDelegate;
 	private container!: HTMLElement;
 	private treeContainer!: HTMLElement;
@@ -119,6 +129,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 	private completionItemProvider: IDisposable | undefined;
 	private modelChangeListener: IDisposable = Disposable.None;
 	private filter: ReplFilter;
+	private readonly filterPresetsDisposable = this._register(new DisposableStore());
 	private multiSessionRepl: IContextKey<boolean>;
 	private menu: IMenu;
 	private replDataSource: IAsyncDataSource<IDebugSession, IReplElement> | undefined;
@@ -152,14 +163,17 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				placeholder: localize({ key: 'workbench.debug.filter.placeholder', comment: ['Text in the brackets after e.g. is not localizable'] }, "Filter (e.g. text, !exclude, \\escape)"),
 				text: filterText,
 				history: JSON.parse(storageService.get(FILTER_HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]')) as string[],
+				focusContextKey: CONTEXT_REPL_FILTER_FOCUS.key,
 			}
 		}, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
+		this.filterWidget.element.classList.add('debug-console-filter');
 		this.menu = menuService.createMenu(MenuId.DebugConsoleContext, contextKeyService);
 		this._register(this.menu);
 		this.history = this._register(new HistoryNavigator(new Set(JSON.parse(this.storageService.get(HISTORY_STORAGE_KEY, StorageScope.WORKSPACE, '[]'))), 100));
 		this.filter = new ReplFilter();
 		this.filter.filterQuery = filterText;
+		this.updateFilterMenu();
 		this.multiSessionRepl = CONTEXT_MULTI_SESSION_REPL.bindTo(contextKeyService);
 		this.replOptions = this._register(this.instantiationService.createInstance(ReplOptions, this.id, () => this.getLocationBasedColors().background));
 		this._register(this.replOptions.onDidChange(() => this.onDidStyleChange()));
@@ -244,6 +258,9 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 					acceptSuggestionOnEnter: config.console.acceptSuggestionOnEnter === 'on' ? 'on' : 'off'
 				});
 			}
+			if (e.affectsConfiguration(FILTERS_SETTING)) {
+				this.updateFilterMenu();
+			}
 		}));
 
 		this._register(this.editorService.onDidActiveEditorChange(() => {
@@ -256,7 +273,26 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				this.tree.refilter();
 				revealLastElement(this.tree);
 			}
+			this.updateFilterBadge();
 		}));
+	}
+
+	private updateFilterMenu(): void {
+		this.filterPresetsDisposable.clear();
+		const filters = this.configurationService.getValue<Record<string, string>>(FILTERS_SETTING) ?? {};
+		Object.entries(filters).forEach(([name, filter], index) => {
+			const commandId = `${REPL_VIEW_ID}.filterPreset.${index}`;
+			this.filterPresetsDisposable.add(CommandsRegistry.registerCommand(commandId, () => {
+				this.filterWidget.setFilterText(filter);
+				this.focusFilter();
+			}));
+			this.filterPresetsDisposable.add(MenuRegistry.appendMenuItem(viewFilterSubmenu, {
+				command: { id: commandId, title: name },
+				group: '1_filter',
+				order: index,
+				when: ContextKeyExpr.equals('view', REPL_VIEW_ID)
+			}));
+		});
 	}
 
 	private async onDidFocusSession(session: IDebugSession | undefined): Promise<void> {
@@ -279,10 +315,14 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 							const response = await session.completions(frameId, focusedStackFrame?.thread.threadId || 0, text, position, token);
 
 							const suggestions: CompletionItem[] = [];
-							const computeRange = (length: number) => Range.fromPositions(position.delta(0, -length), position);
 							if (response && response.body && response.body.targets) {
 								response.body.targets.forEach(item => {
 									if (item && item.label) {
+										const range = getReplCompletionRange(model, position, item);
+										if (!range) {
+											return;
+										}
+
 										let insertTextRules: CompletionItemInsertTextRule | undefined = undefined;
 										let insertText = item.text || item.label;
 										if (typeof item.selectionStart === 'number') {
@@ -301,7 +341,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 											insertText,
 											kind: CompletionItemKinds.fromString(item.type || 'property'),
 											filterText: (item.start && item.length) ? text.substring(item.start, item.start + item.length).concat(item.label) : undefined,
-											range: computeRange(item.length || 0),
+											range,
 											sortText: item.sortText,
 											insertTextRules
 										});
@@ -312,13 +352,22 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 							if (this.configurationService.getValue<IDebugConfiguration>('debug').console.historySuggestions) {
 								const history = this.history.getHistory();
 								const idxLength = String(history.length).length;
-								history.forEach((h, i) => suggestions.push({
-									label: h,
-									insertText: h,
-									kind: CompletionItemKind.Text,
-									range: computeRange(h.length),
-									sortText: 'ZZZ' + String(history.length - i).padStart(idxLength, '0')
-								}));
+								history.forEach((h, i) => {
+									const completion = getReplHistoryCompletion(model, position, h);
+									if (!completion) {
+										return;
+									}
+
+									const { insertText, range } = completion;
+									suggestions.push({
+										label: h,
+										insertText,
+										filterText: insertText,
+										kind: CompletionItemKind.Text,
+										range,
+										sortText: 'ZZZ' + String(history.length - i).padStart(idxLength, '0')
+									});
+								});
 							}
 
 							return { suggestions };
@@ -399,6 +448,9 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 			});
 
 			const replInputLineHeight = this.replInput.getOption(EditorOption.lineHeight);
+			// Side bar colors can be rescoped by Modern UI, so follow the variable there.
+			const locationBackground = this.getLocationBasedColors().background;
+			const replInputBackground = locationBackground === SIDE_BAR_BACKGROUND ? asCssVariable(locationBackground) : this.replOptions.replConfiguration.backgroundColor;
 
 			// Set the font size, font family, line height and align the twistie to be centered, and input theme color
 			this.styleElement.textContent = `
@@ -407,7 +459,7 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				}
 
 				.repl .repl-input-wrapper .monaco-editor .lines-content {
-					background-color: ${this.replOptions.replConfiguration.backgroundColor};
+					background-color: ${replInputBackground};
 				}
 			`;
 			const cssFontFamily = this.replOptions.replConfiguration.fontFamily === 'default' ? 'var(--monaco-monospace-font)' : this.replOptions.replConfiguration.fontFamily;
@@ -505,6 +557,10 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 		}
 	}
 
+	getSelectedText(): string | undefined {
+		return this.tree?.getUserSelectionText();
+	}
+
 	getVisibleContent(): string {
 		let text = '';
 		if (this.model && this.tree) {
@@ -589,12 +645,13 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 
 	@memoize
 	private get refreshScheduler(): RunOnceScheduler {
-		const autoExpanded = new Set<string>();
 		return new RunOnceScheduler(async () => {
 			if (!this.tree || !this.tree.getInput() || !this.isVisible()) {
 				return;
 			}
 
+			const wasScrolledToBottom = this.tree.scrollTop + this.tree.renderHeight >= this.tree.scrollHeight - 2;
+			const followOutputVersion = this.followOutputVersion;
 			await this.tree.updateChildren(undefined, true, false, { diffIdentityProvider: identityProvider });
 
 			const session = this.tree.getInput();
@@ -603,9 +660,15 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				const autoExpandElements = async (elements: IReplElement[]) => {
 					for (const element of elements) {
 						if (element instanceof ReplGroup) {
-							if (element.autoExpand && !autoExpanded.has(element.getId())) {
-								autoExpanded.add(element.getId());
-								await this.tree!.expand(element);
+							const id = element.getId();
+							if (element.autoExpand && !this.autoExpandedReplGroups.has(id)) {
+								this.autoExpandedReplGroups.add(id);
+								this.autoExpandingReplGroups.add(id);
+								try {
+									await this.tree!.expand(element);
+								} finally {
+									this.autoExpandingReplGroups.delete(id);
+								}
 							}
 							if (!this.tree!.isCollapsed(element)) {
 								// Repl groups can have children which are repl groups thus we might need to expand those as well
@@ -616,10 +679,21 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				};
 				await autoExpandElements(session.getReplElements());
 			}
+			if (this.followOutputVersion === followOutputVersion) {
+				// New output resumes auto-scrolling if the user was at the bottom before it arrived
+				this.followOutput = wasScrolledToBottom;
+				if (wasScrolledToBottom) {
+					revealLastElement(this.tree);
+				}
+			}
 			// Repl elements count changed, need to update filter stats on the badge
-			const { total, filtered } = this.getFilterStats();
-			this.filterWidget.updateBadge(total === filtered || total === 0 ? undefined : localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total));
+			this.updateFilterBadge();
 		}, Repl.REFRESH_DELAY);
+	}
+
+	private updateFilterBadge(): void {
+		const { total, filtered } = this.getFilterStats();
+		this.filterWidget.updateBadge(this.filterWidget.getFilterText() && total ? localize('showing filtered repl lines', "Showing {0} of {1}", filtered, total) : undefined);
 	}
 
 	// --- Creation
@@ -696,15 +770,33 @@ export class Repl extends FilterViewPane implements IHistoryNavigationWidget {
 				// Due to rounding, the scrollTop + renderHeight will not exactly match the scrollHeight.
 				// Consider the tree to be scrolled all the way down if it is within 2px of the bottom.
 				const lastElementWasVisible = tree.scrollTop + tree.renderHeight >= this.previousTreeScrollHeight - 2;
-				if (lastElementWasVisible) {
+				if (this.followOutput && lastElementWasVisible) {
 					setTimeout(() => {
 						// Can't set scrollTop during this event listener, the list might overwrite the change
-						revealLastElement(tree);
+						if (this.followOutput) {
+							revealLastElement(tree);
+						}
 					}, 0);
 				}
 			}
 
 			this.previousTreeScrollHeight = tree.scrollHeight;
+		}));
+		this._register(tree.onDidScroll(e => {
+			if (e.scrollTopChanged && e.scrollTop < e.oldScrollTop && e.scrollHeight === e.oldScrollHeight) {
+				this.followOutput = false;
+				this.followOutputVersion++;
+			}
+		}));
+		this._register(tree.onDidChangeCollapseState(e => {
+			const element = e.node.element?.element;
+			const isAutomaticExpansion = element instanceof ReplGroup
+				&& this.autoExpandingReplGroups.has(element.getId())
+				&& !e.node.collapsed;
+			if (!isAutomaticExpansion) {
+				this.followOutput = false;
+				this.followOutputVersion++;
+			}
 		}));
 
 		this._register(tree.onContextMenu(e => this.onContextMenu(e)));
@@ -1015,6 +1107,19 @@ registerEditorAction(AcceptReplInputAction);
 registerEditorAction(ReplCopyAllAction);
 registerAction2(FilterReplAction);
 registerAction2(FindReplAction);
+registerAction2(class extends ViewAction<Repl> {
+	constructor() {
+		super({
+			viewId: REPL_VIEW_ID,
+			id: 'repl.action.clearFilterText',
+			title: localize('repl.action.clearFilterText', "Debug Console: Clear Filter Text"),
+			keybinding: { when: CONTEXT_REPL_FILTER_FOCUS, weight: KeybindingWeight.WorkbenchContrib, primary: KeyCode.Escape }
+		});
+	}
+	runInView(_accessor: ServicesAccessor, view: Repl): void {
+		view.filterWidget.setFilterText('');
+	}
+});
 
 class SelectReplActionViewItem extends FocusSessionActionViewItem {
 
@@ -1190,8 +1295,7 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, element: IReplElement): Promise<void> {
 		const clipboardService = accessor.get(IClipboardService);
 		const debugService = accessor.get(IDebugService);
-		const nativeSelection = dom.getActiveWindow().getSelection();
-		const selectedText = nativeSelection?.toString();
+		const selectedText = getReplView(accessor.get(IViewsService))?.getSelectedText();
 		if (selectedText && selectedText.length > 0) {
 			return clipboardService.writeText(selectedText);
 		} else if (element) {

@@ -22,6 +22,10 @@ const mode = app.commandLine.getSwitchValue('gpu-test-mode');
 const software = mode === 'software';
 if (software) {
 	app.disableHardwareAcceleration();
+} else {
+	// Headless CI runners start in Chromium's final software compositing fallback mode,
+	// so 3 synthetic GPU crashes would otherwise hit the fallback crash limit and abort the browser.
+	app.commandLine.appendSwitch('disable-gpu-process-crash-limit');
 }
 
 let phase = 'startup';

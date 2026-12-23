@@ -26,17 +26,17 @@ import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keyb
 import { IQuickInputButton, IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
-import { logSessionsInteraction } from '../../../common/sessionsTelemetry.js';
+import { logSessionsInteraction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
-import { SessionsCategories } from '../../../common/categories.js';
-import { ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
-import { SessionWorkspaceIsVirtualContext, SessionsWelcomeVisibleContext } from '../../../common/contextkeys.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
+import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { getFocusedSessionChatSource, getWindowHost, IFocusedSessionHostService, ISessionChatSource, ISessionHost } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { SessionWorkspaceIsVirtualContext, SessionsWelcomeVisibleContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
-import { Menus } from '../../../browser/menus.js';
-import { INonSessionTaskEntry, ISessionsTasksService, ISessionTaskWithTarget, ITaskEntry, TaskStorageTarget } from './sessionsTasksService.js';
-import { IsAuxiliaryWindowContext } from '../../../../workbench/common/contextkeys.js';
+import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
+import { INonSessionTaskEntry, ISessionsTasksService, ISessionTaskIdentity, ISessionTaskWithTarget, ITaskEntry, TaskStorageTarget } from './sessionsTasksService.js';
+import { IsAuxiliaryWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
 import { IRunScriptCustomTaskWidgetResult, RunScriptCustomTaskWidget } from './runScriptCustomTaskWidget.js';
 
 
@@ -94,19 +94,17 @@ function formatBrowserUrlDescription(url: string | undefined, maxLength: number)
 	return `${stripped.substring(0, maxLength - 3)}...`;
 }
 
-function getPrimaryTask(tasks: readonly ISessionTaskWithTarget[], pinnedTaskLabel: string | undefined): ISessionTaskWithTarget | undefined {
-	if (tasks.length === 0) {
-		return undefined;
-	}
-
-	if (pinnedTaskLabel) {
-		const pinnedTask = tasks.find(task => task.task.label === pinnedTaskLabel);
-		if (pinnedTask) {
-			return pinnedTask;
+export function getPrimaryTask(tasks: readonly ISessionTaskWithTarget[], pinnedTaskLabel: string | undefined, lastRun: ISessionTaskIdentity | undefined): ISessionTaskWithTarget | undefined {
+	const isRegular = (entry: ISessionTaskWithTarget) => entry.task.runOptions?.runOn !== 'worktreeCreated';
+	if (lastRun) {
+		const recent = tasks.find(entry => entry.target === lastRun.target && entry.task.label === lastRun.label && isRegular(entry));
+		if (recent) {
+			return recent;
 		}
 	}
 
-	return tasks[0];
+	const pinned = pinnedTaskLabel ? tasks.find(entry => entry.task.label === pinnedTaskLabel) : undefined;
+	return pinned && isRegular(pinned) ? pinned : tasks.find(isRegular) ?? pinned ?? tasks[0];
 }
 
 interface IRunScriptActionContext {
@@ -114,6 +112,7 @@ interface IRunScriptActionContext {
 	readonly chat: IChat;
 	readonly tasks: readonly ISessionTaskWithTarget[];
 	readonly pinnedTaskLabel: string | undefined;
+	readonly primaryTask: ISessionTaskWithTarget | undefined;
 	readonly browserUrl: string | undefined;
 	readonly pinnedBrowser: boolean;
 }
@@ -132,7 +131,7 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionManagementService: ISessionsManagementService,
-		@ISessionsService private readonly _sessionsService: ISessionsService,
+		@IFocusedSessionHostService focusedSessionHostService: IFocusedSessionHostService,
 		@IKeybindingService _keybindingService: IKeybindingService,
 		@IQuickInputService private readonly _quickInputService: IQuickInputService,
 		@ISessionsTasksService private readonly _sessionsConfigService: ISessionsTasksService,
@@ -144,7 +143,16 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 	) {
 		super();
 
-		this._activeRunState = derivedOpts<IRunScriptActionContext | undefined>({
+		this._activeRunState = this._createRunState(getFocusedSessionChatSource(focusedSessionHostService));
+		this._activeRunState.recomputeInitiallyAndOnChange(this._store);
+
+		this._registerActionViewItemProvider();
+		this._registerActions();
+	}
+
+	/** What the Run actions act on for the session and chat `source` shows. */
+	private _createRunState(source: ISessionChatSource): IObservable<IRunScriptActionContext | undefined> {
+		return derivedOpts<IRunScriptActionContext | undefined>({
 			owner: this,
 			equalsFn: (a, b) => {
 				if (a === b) { return true; }
@@ -152,6 +160,7 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 				return a.session === b.session
 					&& a.chat === b.chat
 					&& a.pinnedTaskLabel === b.pinnedTaskLabel
+					&& a.primaryTask === b.primaryTask
 					&& a.browserUrl === b.browserUrl
 					&& a.pinnedBrowser === b.pinnedBrowser
 					&& equals(a.tasks, b.tasks, (t1, t2) =>
@@ -161,38 +170,40 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 						&& t1.task.runOptions?.runOn === t2.task.runOptions?.runOn);
 			}
 		}, reader => {
-			const activeSession = this._sessionsService.activeSession.read(reader);
+			const activeSession = source.session.read(reader);
 			if (!activeSession) {
 				return undefined;
 			}
 
-			const activeChat = activeSession.activeChat.read(reader);
+			const activeChat = source.chat.read(reader) ?? activeSession.mainChat.read(reader);
 			const tasks = this._sessionsConfigService.getSessionTasks(activeChat).read(reader);
 			const folder = activeChat.workspace.read(reader)?.folders[0];
 			const pinnedTaskLabel = this._sessionsConfigService.getPinnedTaskLabel(folder?.root).read(reader);
+			const lastRun = this._sessionsConfigService.getLastRunTask(folder?.root).read(reader);
+			const primaryTask = getPrimaryTask(tasks, pinnedTaskLabel, lastRun);
 			const browserUrl = this._sessionsConfigService.getBrowserUrl(folder?.root).read(reader);
 			const pinnedBrowser = this._sessionsConfigService.getPinnedBrowser(folder?.root).read(reader);
-			return { session: activeSession, chat: activeChat, tasks, pinnedTaskLabel, browserUrl, pinnedBrowser };
-		}).recomputeInitiallyAndOnChange(this._store);
-
-		this._registerActionViewItemProvider();
-		this._registerActions();
+			return { session: activeSession, chat: activeChat, tasks, pinnedTaskLabel, primaryTask, browserUrl, pinnedBrowser };
+		});
 	}
 
 	private _registerActionViewItemProvider(): void {
 		const that = this;
 		this._register(this._actionViewItemService.register(
-			Menus.TitleBarCenterRight,
+			AgentsWindowMenus.TitleBarCenterRight,
 			RunScriptDropdownMenuId,
 			(action, options, instantiationService) => {
 				if (!(action instanceof SubmenuItemAction)) {
 					return undefined;
 				}
+				// The session and chat of the window whose title bar it shows in, such as a chat window, whether or not it has focus.
+				const windowHost = instantiationService.invokeFunction(accessor => getWindowHost(accessor.get(ISessionHost)));
 				return instantiationService.createInstance(
 					RunScriptActionViewItem,
 					action,
 					options,
-					that._activeRunState,
+					that._createRunState(windowHost),
+					state => that._runPrimary(state),
 					(session: ISession, chat: IChat) => that._showConfigureQuickPick(session, chat),
 					(session: ISession, chat: IChat, existingTask: INonSessionTaskEntry, mode?: TaskConfigurationMode) => that._showCustomCommandInput(session, chat, existingTask, mode),
 					(session: ISession, chat: IChat) => that._generateNewTask(session, chat),
@@ -217,91 +228,75 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 			}
 
 			async run(): Promise<void> {
-				const activeState = that._activeRunState.get();
-				if (!activeState) {
-					return;
-				}
-
-				logSessionsInteraction(that._telemetryService, 'runPrimaryTask');
-
-				const { tasks, session, chat, pinnedBrowser, browserUrl } = activeState;
-				if (pinnedBrowser) {
-					await that._commandService.executeCommand('simpleBrowser.show', browserUrl);
-					return;
-				}
-
-				if (tasks.length === 0) {
-					const task = await that._showConfigureQuickPick(session, chat);
-					if (task) {
-						await that._sessionsConfigService.runTask(task, session, chat);
-					}
-					return;
-				}
-
-				const primaryTask = getPrimaryTask(tasks, activeState.pinnedTaskLabel);
-				if (!primaryTask) {
-					return;
-				}
-				await that._sessionsConfigService.runTask(primaryTask.task, session, chat);
+				await that._runPrimary(that._activeRunState.get());
 			}
 		}));
 
-		this._register(autorun(reader => {
-			const activeState = this._activeRunState.read(reader);
-			if (!activeState) {
-				return;
+		// Registered once, in one fixed group and without state-dependent conditions: they only keep the submenu
+		// non-empty (the Run view item builds its own dropdown), and any change to the menu would rebuild every
+		// toolbar showing it.
+		this._register(registerAction2(class extends Action2 {
+			constructor() {
+				super({
+					id: CONFIGURE_DEFAULT_RUN_ACTION_ID,
+					title: localize2('configureDefaultRunAction', "Add Task..."),
+					category: SessionsCategories.Sessions,
+					icon: Codicon.add,
+					menu: { id: RunScriptDropdownMenuId, group: '1_configure', order: 0 }
+				});
 			}
 
-			const { session, chat, tasks } = activeState;
-			const folder = chat.workspace.read(reader)?.folders[0];
-			const configureScriptPrecondition = folder?.workingDirectory ? ContextKeyExpr.true() : ContextKeyExpr.false();
-
-			reader.store.add(registerAction2(class extends Action2 {
-				constructor() {
-					super({
-						id: CONFIGURE_DEFAULT_RUN_ACTION_ID,
-						title: localize2('configureDefaultRunAction', "Add Task..."),
-						category: SessionsCategories.Sessions,
-						icon: Codicon.add,
-						precondition: configureScriptPrecondition,
-						menu: [{
-							id: RunScriptDropdownMenuId,
-							group: tasks.length === 0 ? 'navigation' : '1_configure',
-							order: 0
-						}]
-					});
+			async run(): Promise<void> {
+				const state = that._activeRunState.get();
+				if (!state) {
+					return;
 				}
-
-				async run(): Promise<void> {
-					logSessionsInteraction(that._telemetryService, 'addTask', 'menu');
-					const task = await that._showConfigureQuickPick(session, chat);
-					if (task) {
-						await that._sessionsConfigService.runTask(task, session, chat);
-					}
+				logSessionsInteraction(that._telemetryService, 'addTask', 'menu');
+				const task = await that._showConfigureQuickPick(state.session, state.chat);
+				if (task) {
+					await that._sessionsConfigService.runTask(task, state.session, state.chat);
 				}
-			}));
-
-			reader.store.add(registerAction2(class extends Action2 {
-				constructor() {
-					super({
-						id: GENERATE_RUN_ACTION_ID,
-						title: localize2('generateRunAction', "Generate New Task..."),
-						category: SessionsCategories.Sessions,
-						precondition: SessionWorkspaceIsVirtualContext.toNegated(),
-						menu: [{
-							id: RunScriptDropdownMenuId,
-							group: tasks.length === 0 ? 'navigation' : '1_configure',
-							order: 1
-						}]
-					});
-				}
-
-				async run(): Promise<void> {
-					logSessionsInteraction(that._telemetryService, 'generateNewTask', 'menu');
-					await that._generateNewTask(session, chat);
-				}
-			}));
+			}
 		}));
+
+		this._register(registerAction2(class extends Action2 {
+			constructor() {
+				super({
+					id: GENERATE_RUN_ACTION_ID,
+					title: localize2('generateRunAction', "Generate New Task..."),
+					category: SessionsCategories.Sessions,
+					menu: { id: RunScriptDropdownMenuId, group: '1_configure', order: 1 }
+				});
+			}
+
+			async run(): Promise<void> {
+				const state = that._activeRunState.get();
+				if (!state) {
+					return;
+				}
+				logSessionsInteraction(that._telemetryService, 'generateNewTask', 'menu');
+				await that._generateNewTask(state.session, state.chat);
+			}
+		}));
+	}
+
+	private async _runPrimary(state: IRunScriptActionContext | undefined): Promise<void> {
+		if (!state) {
+			return;
+		}
+
+		logSessionsInteraction(this._telemetryService, 'runPrimaryTask');
+
+		const { primaryTask, session, chat, pinnedBrowser, browserUrl } = state;
+		if (pinnedBrowser) {
+			await this._commandService.executeCommand('simpleBrowser.show', browserUrl);
+			return;
+		}
+
+		const task = primaryTask ?? await this._showConfigureQuickPick(session, chat);
+		if (task) {
+			await this._sessionsConfigService.runTask(task, session, chat);
+		}
 	}
 
 	private async _generateNewTask(session: ISession, chat: IChat): Promise<void> {
@@ -335,7 +330,7 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 		this._sessionsConfigService.setBrowserUrl(folder.root, url);
 	}
 
-	private async _showConfigureQuickPick(session: ISession, chat: IChat): Promise<ITaskEntry | undefined> {
+	private async _showConfigureQuickPick(session: ISession, chat: IChat): Promise<ISessionTaskWithTarget | undefined> {
 		const nonSessionTasks = await this._sessionsConfigService.getNonSessionTasks(chat);
 		if (nonSessionTasks.length === 0) {
 			// No existing tasks, go straight to custom command input
@@ -384,7 +379,7 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 		}
 	}
 
-	private async _showCustomCommandInput(session: ISession, chat: IChat, existingTask?: INonSessionTaskEntry, mode: TaskConfigurationMode = 'add', allowBackNavigation = false): Promise<ITaskEntry | undefined> {
+	private async _showCustomCommandInput(session: ISession, chat: IChat, existingTask?: INonSessionTaskEntry, mode: TaskConfigurationMode = 'add', allowBackNavigation = false): Promise<ISessionTaskWithTarget | undefined> {
 		const taskConfiguration = await this._showCustomCommandWidget(chat, existingTask, mode, allowBackNavigation);
 		if (!taskConfiguration) {
 			return undefined;
@@ -421,24 +416,28 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 				}
 
 				await this._sessionsConfigService.updateTask(existingTask.task.label, updatedTask, chat, existingTask.target, taskConfiguration.target);
-				return updatedTask;
+				return { task: updatedTask, target: taskConfiguration.target };
 			}
 
 			await this._sessionsConfigService.addTaskToSessions(existingTask.task, chat, existingTask.target, { runOn: taskConfiguration.runOn ?? 'default' });
 			return {
-				...existingTask.task,
-				inAgents: true,
-				...(taskConfiguration.runOn ? { runOptions: { runOn: taskConfiguration.runOn } } : {}),
+				target: existingTask.target,
+				task: {
+					...existingTask.task,
+					inAgents: true,
+					runOptions: { runOn: taskConfiguration.runOn ?? 'default' },
+				},
 			};
 		}
 
-		return this._sessionsConfigService.createAndAddTask(
+		const task = await this._sessionsConfigService.createAndAddTask(
 			taskConfiguration.label,
 			taskConfiguration.command,
 			chat,
 			taskConfiguration.target,
 			taskConfiguration.runOn ? { runOn: taskConfiguration.runOn } : undefined
 		);
+		return task && { task, target: taskConfiguration.target };
 	}
 
 	private _showCustomCommandWidget(chat: IChat, existingTask?: INonSessionTaskEntry, mode: TaskConfigurationMode = 'add', allowBackNavigation = false): Promise<IRunScriptCustomTaskWidgetResult | 'back' | undefined> {
@@ -526,7 +525,7 @@ export class RunScriptContribution extends Disposable implements IWorkbenchContr
 
 /**
  * Split-button action view item for the run script picker in the sessions titlebar.
- * The primary button runs the pinned task, or the first task if none is pinned.
+ * The primary button and F5 share the most recent regular task, falling back to the pin or first regular task.
  * The dropdown arrow opens a custom action widget with categories and per-item
  * toolbar actions (pin, configure, remove).
  */
@@ -540,8 +539,9 @@ class RunScriptActionViewItem extends BaseActionViewItem {
 		action: IAction,
 		_options: IActionViewItemOptions,
 		private readonly _activeRunState: IObservable<IRunScriptActionContext | undefined>,
-		private readonly _showConfigureQuickPick: (session: ISession, chat: IChat) => Promise<ITaskEntry | undefined>,
-		private readonly _showCustomCommandInput: (session: ISession, chat: IChat, existingTask: INonSessionTaskEntry, mode?: TaskConfigurationMode) => Promise<ITaskEntry | undefined>,
+		private readonly _runPrimary: (state: IRunScriptActionContext | undefined) => Promise<void>,
+		private readonly _showConfigureQuickPick: (session: ISession, chat: IChat) => Promise<ISessionTaskWithTarget | undefined>,
+		private readonly _showCustomCommandInput: (session: ISession, chat: IChat, existingTask: INonSessionTaskEntry, mode?: TaskConfigurationMode) => Promise<ISessionTaskWithTarget | undefined>,
 		private readonly _generateNewTask: (session: ISession, chat: IChat) => Promise<void>,
 		private readonly _configureBrowserUrl: (session: ISession, chat: IChat) => Promise<void>,
 		@ICommandService private readonly _commandService: ICommandService,
@@ -556,13 +556,13 @@ class RunScriptActionViewItem extends BaseActionViewItem {
 		const state = this._activeRunState.get();
 		const isPrimaryEnabled = !!state && (state.tasks.length > 0 || state.pinnedBrowser);
 
-		// Primary action button - runs the pinned task (or first task when none is pinned)
+		// Primary action button
 		this._primaryActionAction = this._register(new Action(
 			'agentSessions.runScriptPrimary',
 			this._getPrimaryActionTooltip(state),
 			ThemeIcon.asClassName(Codicon.play),
 			isPrimaryEnabled,
-			() => this._commandService.executeCommand(RUN_SCRIPT_ACTION_PRIMARY_ID)
+			() => this._runPrimary(this._activeRunState.get())
 		));
 		this._primaryAction = this._register(new ActionViewItem(undefined, this._primaryActionAction, { icon: true, label: false }));
 
@@ -648,11 +648,7 @@ class RunScriptActionViewItem extends BaseActionViewItem {
 			return withKeybinding(localize('openBrowserAction', "Open Browser"));
 		}
 
-		if (!state || state.tasks.length === 0) {
-			return localize('runPrimaryTaskTooltip', "Run Primary Task");
-		}
-
-		const primaryTask = getPrimaryTask(state.tasks, state.pinnedTaskLabel)?.task;
+		const primaryTask = state?.primaryTask?.task;
 		if (!primaryTask) {
 			return localize('runPrimaryTaskTooltip', "Run Primary Task");
 		}
@@ -732,7 +728,7 @@ class RunScriptActionViewItem extends BaseActionViewItem {
 				category: isWorktreeTask ? worktreeCategory : defaultCategory,
 				toolbarActions,
 				run: async () => {
-					await this._sessionsConfigService.runTask(task, session, chat);
+					await this._sessionsConfigService.runTask(entry, session, chat);
 				},
 			});
 		}
@@ -845,14 +841,14 @@ class ChevronActionWidgetDropdown extends ActionWidgetDropdownActionViewItem {
 
 // Register the Run split button submenu on the workbench title bar (background sessions only).
 // Placed in the center-right toolbar, immediately before the "Open in VS Code" action (order 7).
-MenuRegistry.appendMenuItem(Menus.TitleBarCenterRight, {
+MenuRegistry.appendMenuItem(AgentsWindowMenus.TitleBarCenterRight, {
 	submenu: RunScriptDropdownMenuId,
 	isSplitButton: true,
 	title: localize2('run', "Run"),
 	icon: Codicon.play,
 	group: 'navigation',
 	order: 6,
-	when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), SessionsWelcomeVisibleContext.toNegated(), SessionWorkspaceIsVirtualContext.toNegated())
+	when: ContextKeyExpr.and(ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext)!, SessionsWelcomeVisibleContext.toNegated(), SessionWorkspaceIsVirtualContext.toNegated())
 });
 
 // Disabled placeholder shown in the titlebar when the active session does not support running scripts
@@ -865,10 +861,10 @@ class RunScriptNotAvailableAction extends Action2 {
 			icon: Codicon.play,
 			precondition: ContextKeyExpr.false(),
 			menu: [{
-				id: Menus.TitleBarCenterRight,
+				id: AgentsWindowMenus.TitleBarCenterRight,
 				group: 'navigation',
 				order: 6,
-				when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), SessionsWelcomeVisibleContext.toNegated(), SessionWorkspaceIsVirtualContext)
+				when: ContextKeyExpr.and(ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext)!, SessionsWelcomeVisibleContext.toNegated(), SessionWorkspaceIsVirtualContext)
 			}]
 		});
 	}
@@ -880,10 +876,12 @@ registerAction2(RunScriptNotAvailableAction);
 
 // Register F5 keybinding at module level to ensure it's in the registry
 // before the keybinding resolver is cached. The command handler is
-// registered later by RunScriptContribution.
+// registered later by RunScriptContribution. It applies wherever the Run
+// button shows: the main window and chat windows, which run for the session
+// they show as it is the active session while they have focus.
 KeybindingsRegistry.registerKeybindingRule({
 	id: RUN_SCRIPT_ACTION_PRIMARY_ID,
 	primary: KeyCode.F5,
 	weight: KeybindingWeight.WorkbenchContrib + 100,
-	when: IsAuxiliaryWindowContext.toNegated()
+	when: ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext)
 });

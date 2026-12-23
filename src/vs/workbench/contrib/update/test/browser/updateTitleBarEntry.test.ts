@@ -213,6 +213,6 @@ suite('UpdateTooltip', () => {
 			return messageNode.style.display === 'none' ? undefined : messageNode.textContent;
 		});
 
-		assert.deepStrictEqual(messages, [undefined, 'Installing this update requires administrator privileges.']);
+		assert.deepStrictEqual(messages, [undefined, 'macOS may ask for administrator approval to add the helper tool that installs this update.']);
 	});
 });

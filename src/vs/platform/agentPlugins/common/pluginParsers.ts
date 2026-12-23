@@ -6,17 +6,19 @@
 import { parse as parseJSONC } from '../../../base/common/json.js';
 import { cloneAndChange, equals as objectEquals } from '../../../base/common/objects.js';
 import { isAbsolute } from '../../../base/common/path.js';
-import { isWindows } from '../../../base/common/platform.js';
-import { basename, extname, isEqualOrParent, joinPath, normalizePath, isEqual as isURLEquals, dirname } from '../../../base/common/resources.js';
+import { isWindows, OperatingSystem } from '../../../base/common/platform.js';
+import { basename, extname, isEqualOrParent, joinPath, normalizePath, isEqual as isURLEquals, dirname, getComparisonKey } from '../../../base/common/resources.js';
 import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import { hasKey, Mutable } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { IFileService } from '../../files/common/files.js';
 import { parseFrontMatter } from '../../../base/common/yaml.js';
 import { IMcpRemoteServerConfiguration, IMcpServerConfiguration, IMcpStdioServerConfiguration, McpServerType } from '../../mcp/common/mcpPlatformTypes.js';
-import { CustomizationType, McpServerStatus, type AgentCustomization, type HookCustomization, type McpServerCustomization, type RuleCustomization, type SkillCustomization } from '../../agentHost/common/state/protocol/state.js';
+import { CustomizationType, McpServerStatus, type AgentCustomization, type HookCustomization, type McpServerCustomization, type PromptCustomization, type RuleCustomization, type SkillCustomization } from '../../agentHost/common/state/protocol/state.js';
 import { DEFAULT_MCP_APP } from '../../agentHost/common/state/protocol/mcpAppDefaults.js';
 import { customizationId } from '../../agentHost/common/state/sessionState.js';
+import { withSkillArgumentHintMeta } from '../../agentHost/common/meta/skillCustomizationMeta.js';
+import { toAgentCustomizationMeta } from '../../agentHost/common/meta/agentCustomizationMeta.js';
 import { readAgentPluginManifest } from './agentPluginParser.js';
 
 // ---------------------------------------------------------------------------
@@ -103,6 +105,12 @@ export interface INamedPluginResource {
 /** A parsed agent resource with the frontmatter metadata shared by providers. */
 export interface IAgentPluginResource extends INamedPluginResource {
 	readonly model?: string;
+	readonly models?: readonly string[];
+	readonly reasoningEffort?: string;
+	readonly modelPolicy?: 'preferred' | 'required';
+	readonly assistedApprovalInstructions?: string;
+	readonly argumentHint?: string;
+	readonly welcomeMessage?: string;
 	readonly tools?: readonly string[];
 	readonly disableModelInvocation?: boolean;
 	readonly disableUserInvocation?: boolean;
@@ -112,6 +120,8 @@ export interface IAgentPluginResource extends INamedPluginResource {
 interface ISkillPluginResource extends INamedPluginResource {
 	readonly disableModelInvocation?: boolean;
 	readonly disableUserInvocation?: boolean;
+	/** The skill's frontmatter `argument-hint`, shown as placeholder text after its slash command. */
+	readonly argumentHint?: string;
 }
 
 /** A parsed agent paired with its protocol-level child customization. */
@@ -124,8 +134,13 @@ export interface IParsedSkill extends ISkillPluginResource {
 	readonly customization: SkillCustomization;
 }
 
+interface IRulePluginResource extends INamedPluginResource {
+	readonly globs?: readonly string[];
+	readonly alwaysApply?: boolean;
+}
+
 /** A parsed rule (instruction) paired with its protocol-level child customization. */
-export interface IParsedRule extends INamedPluginResource {
+export interface IParsedRule extends IRulePluginResource {
 	readonly customization: RuleCustomization;
 }
 
@@ -137,6 +152,7 @@ export interface IParsedPlugin {
 	readonly skills: readonly IParsedSkill[];
 	readonly agents: readonly IParsedAgent[];
 	readonly instructions: readonly IParsedRule[];
+	readonly prompts?: readonly PromptCustomization[];
 }
 
 // ---------------------------------------------------------------------------
@@ -167,8 +183,11 @@ export interface IPluginFormatConfig {
 	readonly pluginRootEnvVars: readonly string[];
 	/** The canonical plugin-root variable exposed to hook commands. */
 	readonly hookPluginRoot?: IPluginRootInterpolation;
-	/** Parses hooks from a JSON object using the format's conventions. */
-	parseHooks(hookUri: URI, json: unknown, pluginUri: URI, workspaceRoot: URI | undefined, userHome: URI): IParsedHookGroup[];
+	/**
+	 * Parses hooks from a JSON object using the format's conventions.
+	 * @param targetOs The operating system the plugin's files are on, when it can differ from the one VS Code runs on.
+	 */
+	parseHooks(hookUri: URI, json: unknown, pluginUri: URI, workspaceRoot: URI | undefined, userHome: URI, targetOs?: OperatingSystem): IParsedHookGroup[];
 }
 
 export type PluginComponent = 'commands' | 'skills' | 'agents' | 'rules' | 'hooks' | 'mcpServers' | 'automations';
@@ -186,9 +205,14 @@ const COPILOT_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
+};
+
+const GITHUB_COPILOT_FORMAT: IPluginFormatConfig = {
+	...COPILOT_FORMAT,
+	manifestPath: '.github/plugin/plugin.json',
 };
 
 const CLAUDE_FORMAT: IPluginFormatConfig = {
@@ -198,8 +222,8 @@ const CLAUDE_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: CLAUDE_PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, CLAUDE_PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, CLAUDE_PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -210,8 +234,8 @@ const OPEN_PLUGIN_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: LEGACY_PLUGIN_ROOT_TOKENS,
 	pluginRootEnvVars: LEGACY_PLUGIN_ROOT_ENV_VARS,
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -235,8 +259,8 @@ const AGENT_PLUGIN_FORMAT: IPluginFormatConfig = {
 	pluginRootTokens: [],
 	pluginRootEnvVars: [],
 	hookPluginRoot: PLUGIN_ROOT,
-	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome) {
-		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT);
+	parseHooks(hookUri, json, pluginUri, workspaceRoot, userHome, targetOs) {
+		return interpolateHookPluginRoot(hookUri, json, pluginUri, workspaceRoot, userHome, PLUGIN_ROOT, targetOs);
 	},
 };
 
@@ -247,20 +271,48 @@ const PLUGIN_FORMAT_CONFIGS: Readonly<Record<PluginFormat, IPluginFormatConfig>>
 	[PluginFormat.AgentPlugin]: AGENT_PLUGIN_FORMAT,
 };
 
-export async function detectPluginFormat(pluginUri: URI, fileService: IFileService): Promise<IPluginFormatConfig> {
+export const PLUGIN_MANIFEST_PATHS: readonly string[] = Object.freeze([
+	...new Set([GITHUB_COPILOT_FORMAT, ...Object.values(PLUGIN_FORMAT_CONFIGS)].map(format => format.manifestPath)),
+].sort((first, second) => second.length - first.length));
+
+export function normalizePluginPath(path: string | undefined): string {
+	return path?.replace(/^\/+|\/+$/g, '') ?? '';
+}
+
+async function detectManifestPluginFormat(pluginUri: URI, fileService: IFileService): Promise<IPluginFormatConfig | undefined> {
 	if (await readAgentPluginManifest(pluginUri, fileService)) {
 		return AGENT_PLUGIN_FORMAT;
 	}
 	if (await pathExists(joinPath(pluginUri, '.plugin', 'plugin.json'), fileService)) {
 		return OPEN_PLUGIN_FORMAT;
 	}
+	if (await pathExists(joinPath(pluginUri, '.claude-plugin', 'plugin.json'), fileService)) {
+		return CLAUDE_FORMAT;
+	}
+	if (await pathExists(joinPath(pluginUri, 'plugin.json'), fileService)) {
+		return COPILOT_FORMAT;
+	}
+	if (await pathExists(joinPath(pluginUri, '.github', 'plugin', 'plugin.json'), fileService)) {
+		return GITHUB_COPILOT_FORMAT;
+	}
+	return undefined;
+}
 
+export async function hasPluginManifest(pluginUri: URI, fileService: IFileService): Promise<boolean> {
+	return await detectManifestPluginFormat(pluginUri, fileService) !== undefined;
+}
+
+export async function detectPluginFormat(pluginUri: URI, fileService: IFileService): Promise<IPluginFormatConfig> {
+	const manifestFormat = await detectManifestPluginFormat(pluginUri, fileService);
+	if (manifestFormat && manifestFormat.format !== PluginFormat.Copilot) {
+		return manifestFormat;
+	}
 	const isInClaudeDirectory = pluginUri.path.split('/').includes('.claude');
-	if (isInClaudeDirectory || await pathExists(joinPath(pluginUri, '.claude-plugin', 'plugin.json'), fileService)) {
+	if (isInClaudeDirectory) {
 		return CLAUDE_FORMAT;
 	}
 
-	return COPILOT_FORMAT;
+	return manifestFormat ?? COPILOT_FORMAT;
 }
 
 export async function readPluginManifest(pluginUri: URI, format: IPluginFormatConfig, fileService: IFileService): Promise<Record<string, unknown> | undefined> {
@@ -350,6 +402,7 @@ function makeAgentCustomization(resource: IAgentPluginResource): AgentCustomizat
 		name: resource.name,
 		...(resource.description ? { description: resource.description } : {}),
 		...(resource.model ? { model: resource.model } : {}),
+		...(resource.models || resource.reasoningEffort || resource.modelPolicy || resource.argumentHint || resource.welcomeMessage || resource.assistedApprovalInstructions ? { _meta: toAgentCustomizationMeta({ 'vscode.models': resource.models, 'vscode.reasoningEffort': resource.reasoningEffort, 'vscode.modelPolicy': resource.modelPolicy, 'vscode.argumentHint': resource.argumentHint, 'vscode.welcomeMessage': resource.welcomeMessage, 'vscode.assistedApprovalInstructions': resource.assistedApprovalInstructions }) } : {}),
 		...(resource.tools?.length ? { tools: [...resource.tools] } : {}),
 		...(resource.disableModelInvocation ? { disableModelInvocation: true } : {}),
 		...(resource.disableUserInvocation ? { disableUserInvocation: true } : {}),
@@ -358,6 +411,7 @@ function makeAgentCustomization(resource: IAgentPluginResource): AgentCustomizat
 
 function makeSkillCustomization(resource: ISkillPluginResource): SkillCustomization {
 	const uri = resource.uri.toString();
+	const meta = withSkillArgumentHintMeta(undefined, resource.argumentHint);
 	return {
 		type: CustomizationType.Skill,
 		id: buildChildId(resource.uri),
@@ -366,10 +420,11 @@ function makeSkillCustomization(resource: ISkillPluginResource): SkillCustomizat
 		...(resource.description ? { description: resource.description } : {}),
 		...(resource.disableModelInvocation ? { disableModelInvocation: true } : {}),
 		...(resource.disableUserInvocation ? { disableUserInvocation: true } : {}),
+		...(meta ? { _meta: meta } : {}),
 	};
 }
 
-function makeRuleCustomization(resource: INamedPluginResource): RuleCustomization {
+function makeRuleCustomization(resource: IRulePluginResource): RuleCustomization {
 	const uri = resource.uri.toString();
 	return {
 		type: CustomizationType.Rule,
@@ -377,6 +432,8 @@ function makeRuleCustomization(resource: INamedPluginResource): RuleCustomizatio
 		uri,
 		name: resource.name,
 		...(resource.description ? { description: resource.description } : {}),
+		...(resource.globs !== undefined ? { globs: [...resource.globs] } : {}),
+		...(resource.alwaysApply !== undefined ? { alwaysApply: resource.alwaysApply } : {}),
 	};
 }
 
@@ -586,20 +643,37 @@ export function shellQuotePluginRootInCommand(command: string, fsPath: string, t
 	});
 }
 
+function isWindowsTarget(targetOs: OperatingSystem | undefined): boolean {
+	return targetOs === undefined ? isWindows : targetOs === OperatingSystem.Windows;
+}
+
+/**
+ * Returns the path of a plugin resource as the operating system the plugin is on writes it.
+ * `URI.fsPath` uses the separators of the operating system VS Code runs on, which is wrong
+ * for a plugin on a remote with a different one, such as WSL opened from Windows.
+ */
+function toTargetFsPath(uri: URI, targetOs: OperatingSystem | undefined): string {
+	const targetIsWindows = isWindowsTarget(targetOs);
+	if (targetIsWindows === isWindows) {
+		return uri.fsPath;
+	}
+	return targetIsWindows ? uri.fsPath.replace(/\//g, '\\') : uri.path;
+}
+
 /**
  * Applies the plugin-root convention for a plugin hook command.
  */
-export function interpolateHookCommandPluginRoot(hook: Record<string, unknown>, pluginUri: URI, format: PluginFormat): Record<string, unknown> {
+export function interpolateHookCommandPluginRoot(hook: Record<string, unknown>, pluginUri: URI, format: PluginFormat, targetOs?: OperatingSystem): Record<string, unknown> {
 	const root = PLUGIN_FORMAT_CONFIGS[format].hookPluginRoot;
-	return root ? interpolateHookCommandRoot(hook, pluginUri, root) : hook;
+	return root ? interpolateHookCommandRoot(hook, pluginUri, root, targetOs) : hook;
 }
 
-function interpolateHookCommandRoot(hook: Record<string, unknown>, pluginUri: URI, root: IPluginRootInterpolation): Record<string, unknown> {
-	const fsPath = pluginUri.fsPath;
+function interpolateHookCommandRoot(hook: Record<string, unknown>, pluginUri: URI, root: IPluginRootInterpolation, targetOs: OperatingSystem | undefined): Record<string, unknown> {
+	const fsPath = toTargetFsPath(pluginUri, targetOs);
 	const result = cloneAndChange(hook, value => typeof value === 'string' ? value.replaceAll(root.token, fsPath) : undefined) as Record<string, unknown>;
 	for (const field of ['command', 'windows', 'linux', 'osx', 'bash', 'powershell'] as const) {
 		if (typeof hook[field] === 'string') {
-			const shell = field === 'windows' || field === 'powershell' || (field === 'command' && isWindows) ? 'powershell' : 'posix';
+			const shell = field === 'windows' || field === 'powershell' || (field === 'command' && isWindowsTarget(targetOs)) ? 'powershell' : 'posix';
 			result[field] = shellQuotePluginRootInCommand(hook[field], fsPath, root.token, shell);
 		}
 	}
@@ -665,20 +739,21 @@ export function interpolateMcpPluginRoot(
  * Applies Agent Plugins v1 MCP path semantics, which intentionally differ from legacy plugin interpolation.
  * Only stdio args, env values, and cwd expand `PLUGIN_ROOT`; `./` commands resolve against the plugin root and remote fields remain literal.
  */
-function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: URI): IMcpServerDefinition | undefined {
+function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: URI, targetOs: OperatingSystem | undefined): IMcpServerDefinition | undefined {
 	const config = def.configuration;
 	if (config.type !== McpServerType.LOCAL) {
 		return def;
 	}
 
-	const replace = (value: string) => value.replaceAll(PLUGIN_ROOT.token, pluginRoot.fsPath);
+	const pluginFsPath = toTargetFsPath(pluginRoot, targetOs);
+	const replace = (value: string) => value.replaceAll(PLUGIN_ROOT.token, pluginFsPath);
 	const local: Mutable<IMcpStdioServerConfiguration> = { ...config };
 	if (local.command.startsWith('./')) {
 		const commandUri = normalizePath(joinPath(pluginRoot, local.command));
 		if (!isEqualOrParent(commandUri, pluginRoot)) {
 			return undefined;
 		}
-		local.command = commandUri.fsPath;
+		local.command = toTargetFsPath(commandUri, targetOs);
 	}
 	if (local.args) {
 		local.args = local.args.map(replace);
@@ -692,7 +767,7 @@ function interpolateAgentPluginMcpRoot(def: IMcpServerDefinition, pluginRoot: UR
 			local.env[key] = replace(value);
 		}
 	}
-	local.env[PLUGIN_ROOT.envVar] = pluginRoot.fsPath;
+	local.env[PLUGIN_ROOT.envVar] = pluginFsPath;
 
 	return { ...def, configuration: local };
 }
@@ -734,6 +809,7 @@ const HOOK_TYPE_MAP: Record<string, string> = {
 	'SessionStart': 'SessionStart',
 	'SessionEnd': 'SessionEnd',
 	'UserPromptSubmit': 'UserPromptSubmit',
+	'UserPromptTransformed': 'UserPromptTransformed',
 	'PreToolUse': 'PreToolUse',
 	'PostToolUse': 'PostToolUse',
 	'PreCompact': 'PreCompact',
@@ -745,8 +821,11 @@ const HOOK_TYPE_MAP: Record<string, string> = {
 	'sessionStart': 'SessionStart',
 	'sessionEnd': 'SessionEnd',
 	'userPromptSubmitted': 'UserPromptSubmit',
+	'userPromptTransformed': 'UserPromptTransformed',
 	'preToolUse': 'PreToolUse',
 	'postToolUse': 'PostToolUse',
+	'preCompact': 'PreCompact',
+	'subagentStart': 'SubagentStart',
 	'agentStop': 'Stop',
 	'subagentStop': 'SubagentStop',
 	'errorOccurred': 'ErrorOccurred',
@@ -920,11 +999,12 @@ export function interpolateHookPluginRoot(
 	workspaceRoot: URI | undefined,
 	userHome: URI,
 	root: IPluginRootInterpolation,
+	targetOs?: OperatingSystem,
 ): IParsedHookGroup[] {
 	const typedJson = json as { hooks?: Record<string, unknown[]> };
 
 	const mutateHookCommand = (hook: Record<string, unknown>): void => {
-		Object.assign(hook, interpolateHookCommandRoot(hook, pluginUri, root));
+		Object.assign(hook, interpolateHookCommandRoot(hook, pluginUri, root, targetOs));
 	};
 
 	for (const lifecycle of Object.values(typedJson.hooks ?? {})) {
@@ -946,9 +1026,10 @@ export function interpolateHookPluginRoot(
 		}
 	}
 
+	const pluginFsPath = toTargetFsPath(pluginUri, targetOs);
 	const replacer = (v: unknown): unknown => {
 		return typeof v === 'string'
-			? v.replaceAll(root.token, pluginUri.fsPath)
+			? v.replaceAll(root.token, pluginFsPath)
 			: undefined;
 	};
 
@@ -999,10 +1080,12 @@ export async function readSkills(
 			return;
 		}
 		let description: string | undefined;
+		let argumentHint: string | undefined;
 		let invocationFlags: ReturnType<typeof toSkillInvocationFlags> = {};
 		try {
 			const parsedInfo = await parseSkillFile(skillMd, fileService);
 			description = parsedInfo.description;
+			argumentHint = parsedInfo.argumentHint;
 			name = parsedInfo.name || name;
 			invocationFlags = toSkillInvocationFlags(parsedInfo.userInvocable, parsedInfo.disableModelInvocation);
 		} catch {
@@ -1012,7 +1095,7 @@ export async function readSkills(
 			return;
 		}
 		seen.add(name);
-		skills.push({ uri: skillMd, name, ...(description ? { description } : {}), ...invocationFlags });
+		skills.push({ uri: skillMd, name, ...(description ? { description } : {}), ...(argumentHint ? { argumentHint } : {}), ...invocationFlags });
 	};
 
 	await Promise.all(dirs.map(async dir => {
@@ -1075,7 +1158,7 @@ async function isResolvedWithin(root: URI, resource: URI, fileService: IFileServ
 export async function readMarkdownComponents(
 	dirs: readonly URI[],
 	fileService: IFileService,
-	options?: { readonly containmentRoot?: URI },
+	options?: { readonly containmentRoot?: URI; readonly deduplicateByName?: boolean },
 ): Promise<readonly INamedPluginResource[]> {
 	const seen = new Set<string>();
 	const items: INamedPluginResource[] = [];
@@ -1084,8 +1167,9 @@ export async function readMarkdownComponents(
 		if (options?.containmentRoot && !await isResolvedWithin(options.containmentRoot, uri, fileService)) {
 			return;
 		}
-		if (!seen.has(name)) {
-			seen.add(name);
+		const key = options?.deduplicateByName === false ? getComparisonKey(uri) : name;
+		if (!seen.has(key)) {
+			seen.add(key);
 			items.push({ uri, name });
 		}
 	};
@@ -1142,7 +1226,7 @@ export async function readInstructionComponents(
 	dirs: readonly URI[],
 	fileService: IFileService,
 	options?: { readonly containmentRoot?: URI },
-): Promise<readonly INamedPluginResource[]> {
+): Promise<readonly IRulePluginResource[]> {
 	const seen = new Set<string>();
 	const items: INamedPluginResource[] = [];
 
@@ -1188,7 +1272,10 @@ export async function readInstructionComponents(
 	}
 
 	items.sort((a, b) => a.name.localeCompare(b.name));
-	return items;
+	return Promise.all(items.map(async item => {
+		const { name, description, globs, alwaysApply } = await parseRuleFile(item.uri, fileService, item.name);
+		return { ...item, name, ...(description ? { description } : {}), globs, alwaysApply };
+	}));
 }
 
 /**
@@ -1199,7 +1286,7 @@ export async function readInstructionComponents(
 export async function readAgentComponents(
 	dirs: readonly URI[],
 	fileService: IFileService,
-	options?: { readonly containmentRoot?: URI },
+	options?: { readonly containmentRoot?: URI; readonly deduplicateByName?: boolean },
 ): Promise<readonly IAgentPluginResource[]> {
 	const files = await readMarkdownComponents(dirs, fileService, options);
 	if (files.length === 0) {
@@ -1213,6 +1300,12 @@ export async function readAgentComponents(
 				name: parsed.name || file.name,
 				...(parsed.description ? { description: parsed.description } : {}),
 				...(parsed.model ? { model: parsed.model } : {}),
+				...(parsed.models && parsed.models.length > 1 ? { models: parsed.models } : {}),
+				...(parsed.reasoningEffort ? { reasoningEffort: parsed.reasoningEffort } : {}),
+				...(parsed.modelPolicy ? { modelPolicy: parsed.modelPolicy } : {}),
+				...(parsed.assistedApprovalInstructions ? { assistedApprovalInstructions: parsed.assistedApprovalInstructions } : {}),
+				...(parsed.argumentHint ? { argumentHint: parsed.argumentHint } : {}),
+				...(parsed.welcomeMessage ? { welcomeMessage: parsed.welcomeMessage } : {}),
 				...(parsed.tools?.length ? { tools: parsed.tools } : {}),
 				...(parsed.disableModelInvocation ? { disableModelInvocation: true } : {}),
 				...(parsed.userInvocable === false ? { disableUserInvocation: true } : {}),
@@ -1221,11 +1314,11 @@ export async function readAgentComponents(
 			return file;
 		}
 	}));
-	// De-dupe again in case frontmatter `name` collides; first-seen wins.
+	// By default, frontmatter name collisions also use first-seen wins.
 	const seen = new Set<string>();
 	const result: IAgentPluginResource[] = [];
 	for (const item of enriched) {
-		if (seen.has(item.name)) {
+		if (options?.deduplicateByName !== false && seen.has(item.name)) {
 			continue;
 		}
 		seen.add(item.name);
@@ -1235,7 +1328,7 @@ export async function readAgentComponents(
 	return result;
 }
 
-export async function parseAgentFile(uri: URI, fileService: IFileService): Promise<{ name: string; description?: string; userInvocable?: boolean; model?: string; tools?: readonly string[]; disableModelInvocation?: boolean }> {
+export async function parseAgentFile(uri: URI, fileService: IFileService): Promise<{ name: string; description?: string; argumentHint?: string; userInvocable?: boolean; model?: string; models?: readonly string[]; reasoningEffort?: string; modelPolicy?: 'preferred' | 'required'; assistedApprovalInstructions?: string; welcomeMessage?: string; tools?: readonly string[]; disableModelInvocation?: boolean }> {
 	// Use regex to strip the trailing `.agent.md` or .md before parsing, so we can fall back to a cleaner name if frontmatter is missing or broken.
 	const nameFromFile = basename(uri).replace(/(\.agent)?\.md$/i, '');
 	try {
@@ -1243,12 +1336,24 @@ export async function parseAgentFile(uri: URI, fileService: IFileService): Promi
 		const frontmatter = parseFrontMatter(content.value.toString());
 		const name = frontmatter?.getStringValue('name')?.trim() || nameFromFile;
 		const description = frontmatter?.getStringValue('description')?.trim();
+		const argumentHint = frontmatter?.getStringValue('argument-hint')?.trim() || undefined;
 		const userInvocable = frontmatter?.getBooleanValue('user-invocable');
-		const model = frontmatter?.getStringArrayValue('model')?.map(value => value.trim()).find(Boolean);
+		const models = frontmatter?.getStringArrayValue('model')?.map(value => value.trim()).filter(Boolean);
+		const model = models?.[0];
+		const reasoningEffort = frontmatter?.getStringValue('reasoning-effort');
+		const policy = frontmatter?.getStringValue('model-policy');
+		const modelPolicy = policy === 'preferred' || policy === 'required' ? policy : undefined;
+		const vscode = frontmatter?.header?.type === 'map' ? frontmatter.header.properties.find(property => property.key.value === 'vscode')?.value : undefined;
+		const message = vscode?.type === 'map' ? vscode.properties.find(property => property.key.value === 'welcome-message')?.value : undefined;
+		const welcomeMessage = message?.type === 'scalar' && message.value.trim() ? message.value : undefined;
 		const tools = frontmatter?.getStringArrayValue('tools')?.map(value => value.trim()).filter(Boolean);
 		const infer = frontmatter?.getBooleanValue('infer');
 		const disableModelInvocation = resolveAgentDisableModelInvocation(infer, frontmatter?.getBooleanValue('disable-model-invocation'));
-		return { name, description, userInvocable, model, tools, disableModelInvocation };
+		// VS Code-only options live under `vscode:`.
+		const vscodeOptions = frontmatter?.header?.type === 'map' ? frontmatter.header.properties.find(p => p.key.value === 'vscode')?.value : undefined;
+		const instructionsNode = vscodeOptions?.type === 'map' ? vscodeOptions.properties.find(p => p.key.value === 'assisted-approval-instructions')?.value : undefined;
+		const assistedApprovalInstructions = instructionsNode?.type === 'scalar' ? instructionsNode.value.trim() || undefined : undefined;
+		return { name, description, ...(argumentHint ? { argumentHint } : {}), userInvocable, model, ...(models && models.length > 1 ? { models } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), ...(modelPolicy ? { modelPolicy } : {}), ...(assistedApprovalInstructions ? { assistedApprovalInstructions } : {}), ...(welcomeMessage ? { welcomeMessage } : {}), tools, disableModelInvocation };
 	} catch {
 		return { name: nameFromFile };
 	}
@@ -1259,15 +1364,16 @@ export function resolveAgentDisableModelInvocation(infer: boolean | undefined, d
 	return infer !== undefined ? !infer : (disableModelInvocation ?? fallback);
 }
 
-export async function parseSkillFile(uri: URI, fileService: IFileService): Promise<{ name: string; description?: string; userInvocable?: boolean; disableModelInvocation?: boolean }> {
+export async function parseSkillFile(uri: URI, fileService: IFileService): Promise<{ name: string; description?: string; argumentHint?: string; userInvocable?: boolean; disableModelInvocation?: boolean }> {
 	try {
 		const content = await fileService.readFile(uri);
 		const frontmatter = parseFrontMatter(content.value.toString());
 		const name = frontmatter?.getStringValue('name')?.trim() || basename(dirname(uri));
 		const description = frontmatter?.getStringValue('description')?.trim();
+		const argumentHint = frontmatter?.getStringValue('argument-hint')?.trim() || undefined;
 		const userInvocable = frontmatter?.getBooleanValue('user-invocable');
 		const disableModelInvocation = frontmatter?.getBooleanValue('disable-model-invocation');
-		return { name, description, userInvocable, disableModelInvocation };
+		return { name, description, argumentHint, userInvocable, disableModelInvocation };
 	} catch {
 		return { name: basename(dirname(uri)) };
 	}
@@ -1281,8 +1387,7 @@ export function toSkillInvocationFlags(userInvocable: boolean | undefined, disab
 	};
 }
 
-export async function parseRuleFile(uri: URI, fileService: IFileService): Promise<{ name: string; description?: string; globs?: string[]; alwaysApply?: boolean }> {
-	const nameFromFile = basename(uri).replace(/(\.instructions)?\.md$/i, '');
+export async function parseRuleFile(uri: URI, fileService: IFileService, nameFromFile = basename(uri).replace(/(\.instructions)?\.md$/i, '')): Promise<{ name: string; description?: string; globs?: string[]; alwaysApply?: boolean }> {
 	try {
 		const content = await fileService.readFile(uri);
 		const frontmatter = parseFrontMatter(content.value.toString());
@@ -1318,11 +1423,35 @@ async function readHooks(
 	return [];
 }
 
+/**
+ * Reads the hooks of the plugin at `pluginUri`: those its manifest declares inline, or else those of its hook files.
+ */
+export async function readPluginHooks(
+	pluginUri: URI,
+	formatConfig: IPluginFormatConfig,
+	manifest: Record<string, unknown> | undefined,
+	fileService: IFileService,
+	workspaceRoot: URI | undefined,
+	userHome: URI,
+	boundaryUri?: URI,
+): Promise<readonly IParsedHookGroup[]> {
+	const hooksSection = getPluginManifestComponent(formatConfig, 'hooks', manifest);
+	if (hooksSection && typeof hooksSection === 'object' && !Array.isArray(hooksSection) && !(hasKey(hooksSection, { paths: true }))) {
+		const embeddedHooks = formatConfig.parseHooks(joinPath(pluginUri, formatConfig.manifestPath), hooksSection, pluginUri, workspaceRoot, userHome);
+		if (embeddedHooks.length > 0) {
+			return embeddedHooks;
+		}
+	}
+	const hookDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'hooks', formatConfig.hookConfigPath, hooksSection, boundaryUri);
+	return readHooks(pluginUri, hookDirs, formatConfig, fileService, workspaceRoot, userHome);
+}
+
 async function readMcpServers(
 	pluginUri: URI,
 	paths: readonly URI[],
 	formatConfig: IPluginFormatConfig,
 	fileService: IFileService,
+	targetOs: OperatingSystem | undefined,
 ): Promise<readonly IMcpServerDefinition[]> {
 	const merged = new Map<string, IMcpServerDefinition>();
 	for (const mcpPath of paths) {
@@ -1330,7 +1459,7 @@ async function readMcpServers(
 			continue;
 		}
 		const json = await readJsonFile(mcpPath, fileService);
-		for (const def of parseMcpServerDefinitionMap(mcpPath, json, pluginUri, formatConfig)) {
+		for (const def of parseMcpServerDefinitionMap(mcpPath, json, pluginUri, formatConfig, targetOs)) {
 			if (!merged.has(def.name)) {
 				merged.set(def.name, def);
 			}
@@ -1344,8 +1473,9 @@ export async function readPluginMcpServers(
 	paths: readonly URI[],
 	format: IPluginFormatConfig,
 	fileService: IFileService,
+	targetOs?: OperatingSystem,
 ): Promise<readonly IMcpServerDefinition[]> {
-	return readMcpServers(pluginUri, paths, format, fileService);
+	return readMcpServers(pluginUri, paths, format, fileService, targetOs);
 }
 
 export function parseMcpServerDefinitionMap(
@@ -1353,13 +1483,14 @@ export function parseMcpServerDefinitionMap(
 	raw: unknown,
 	pluginRoot: URI,
 	formatConfig: IPluginFormatConfig,
+	targetOs?: OperatingSystem,
 ): IMcpServerDefinition[] {
 	const mcpServers = resolveMcpServersMap(raw);
 	if (!mcpServers) {
 		return [];
 	}
 
-	const pluginFsPath = pluginRoot.fsPath;
+	const pluginFsPath = toTargetFsPath(pluginRoot, targetOs);
 	const definitions: IMcpServerDefinition[] = [];
 	for (const [name, configValue] of Object.entries(mcpServers)) {
 		const configuration = normalizeMcpServerConfiguration(configValue);
@@ -1375,7 +1506,7 @@ export function parseMcpServerDefinitionMap(
 			customization: makeMcpServerCustomization(definitionURI, name),
 		};
 		if (formatConfig.format === PluginFormat.AgentPlugin) {
-			const interpolated = interpolateAgentPluginMcpRoot(def, pluginRoot);
+			const interpolated = interpolateAgentPluginMcpRoot(def, pluginRoot, targetOs);
 			if (!interpolated) {
 				continue;
 			}
@@ -1405,6 +1536,7 @@ export async function parsePlugin(
 	workspaceRoot: URI | undefined,
 	userHome: URI,
 	boundaryUri?: URI,
+	options?: { readonly deduplicateAgentsByName?: boolean },
 ): Promise<IParsedPlugin> {
 	const formatConfig = await detectPluginFormat(pluginUri, fileService);
 
@@ -1415,16 +1547,17 @@ export async function parsePlugin(
 	}
 
 	// Resolve component directories from manifest
-	const hooksSection = getPluginManifestComponent(formatConfig, 'hooks', manifest);
 	const mcpSection = getPluginManifestComponent(formatConfig, 'mcpServers', manifest);
 	const skillsSection = getPluginManifestComponent(formatConfig, 'skills', manifest);
 	const agentsSection = getPluginManifestComponent(formatConfig, 'agents', manifest);
 	const rulesSection = getPluginManifestComponent(formatConfig, 'rules', manifest);
-	const hookDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'hooks', formatConfig.hookConfigPath, hooksSection, boundaryUri);
+	const commandsSection = getPluginManifestComponent(formatConfig, 'commands', manifest);
 	const mcpDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'mcpServers', '.mcp.json', mcpSection, boundaryUri);
 	const skillDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'skills', 'skills', skillsSection, boundaryUri);
 	const agentDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'agents', 'agents', agentsSection, boundaryUri);
 	const instructionDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'rules', 'rules', rulesSection, boundaryUri);
+	const commandDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'commands', 'commands', commandsSection, boundaryUri);
+	const containment = formatConfig.format === PluginFormat.AgentPlugin ? { containmentRoot: pluginUri } : undefined;
 
 	// Handle embedded MCP servers in manifest
 	let embeddedMcp: IMcpServerDefinition[] = [];
@@ -1437,25 +1570,29 @@ export async function parsePlugin(
 		);
 	}
 
-	// Handle embedded hooks in manifest
-	let embeddedHooks: IParsedHookGroup[] = [];
-	if (hooksSection && typeof hooksSection === 'object' && !Array.isArray(hooksSection) && !(hasKey(hooksSection, { paths: true }))) {
-		const manifestUri = joinPath(pluginUri, formatConfig.manifestPath);
-		embeddedHooks = formatConfig.parseHooks(manifestUri, hooksSection, pluginUri, workspaceRoot, userHome);
-	}
-
-	const [hooks, mcpServers, skills, agents, instructions] = await Promise.all([
-		embeddedHooks.length > 0
-			? Promise.resolve(embeddedHooks)
-			: readHooks(pluginUri, hookDirs, formatConfig, fileService, workspaceRoot, userHome),
+	const [hooks, mcpServers, skills, agents, instructions, commands] = await Promise.all([
+		readPluginHooks(pluginUri, formatConfig, manifest, fileService, workspaceRoot, userHome, boundaryUri),
 		embeddedMcp.length > 0
 			? Promise.resolve(embeddedMcp)
 			: readPluginMcpServers(pluginUri, mcpDirs, formatConfig, fileService),
 		readPluginSkills(pluginUri, skillDirs, formatConfig, fileService),
-		readAgentComponents(agentDirs, fileService, formatConfig.format === PluginFormat.AgentPlugin ? { containmentRoot: pluginUri } : undefined),
-		readInstructionComponents(instructionDirs, fileService, formatConfig.format === PluginFormat.AgentPlugin ? { containmentRoot: pluginUri } : undefined),
+		readAgentComponents(agentDirs, fileService, {
+			...containment,
+			deduplicateByName: options?.deduplicateAgentsByName,
+		}),
+		readInstructionComponents(instructionDirs, fileService, containment),
+		readMarkdownComponents(commandDirs, fileService, { ...containment, deduplicateByName: false }),
 	]);
 
+	const prompts = commands.filter(command => !basename(command.uri).startsWith('.')).map((command): PromptCustomization => {
+		const dotInStem = command.name.lastIndexOf('.');
+		return {
+			type: CustomizationType.Prompt,
+			id: buildChildId(command.uri),
+			uri: command.uri.toString(),
+			name: dotInStem > 0 ? command.name.slice(0, dotInStem) : command.name,
+		};
+	});
 	return {
 		format: formatConfig.format,
 		hooks,
@@ -1463,6 +1600,7 @@ export async function parsePlugin(
 		skills: skills.map(toParsedSkill),
 		agents: agents.map(toParsedAgent),
 		instructions: instructions.map(toParsedRule),
+		...(prompts.length ? { prompts } : {}),
 	};
 }
 
@@ -1476,6 +1614,6 @@ export function toParsedSkill(resource: ISkillPluginResource): IParsedSkill {
 	return { ...resource, customization: makeSkillCustomization(resource) };
 }
 
-function toParsedRule(resource: INamedPluginResource): IParsedRule {
+function toParsedRule(resource: IRulePluginResource): IParsedRule {
 	return { ...resource, customization: makeRuleCustomization(resource) };
 }

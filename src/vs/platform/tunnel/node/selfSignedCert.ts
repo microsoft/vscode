@@ -22,7 +22,9 @@ export interface ISelfSignedCert {
  *
  * The raw ASN.1/DER construction avoids external dependencies. Only a
  * minimal X.509 v3 certificate is produced — just enough for TLS on the
- * loopback interface with certificate pinning.
+ * loopback interface with certificate pinning, or with the certificate
+ * added as a trusted root (macOS requires the `serverAuth` extended key
+ * usage for the latter).
  *
  * **Security note:** this certificate is a defence-in-depth measure for a
  * proxy that is already bound exclusively to `127.0.0.1`. TLS prevents
@@ -101,11 +103,10 @@ function createSelfSignedCertPem(
 	const sigAlgOidBytes = Buffer.from([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]);
 	const sigAlg = derSequence([derOid(sigAlgOidBytes)]);
 
-	// Extensions [3] EXPLICIT SEQUENCE — SAN with IP 127.0.0.1
-	const sanExtension = buildSanExtension();
+	// Extensions [3] EXPLICIT SEQUENCE — SAN with IP 127.0.0.1 and EKU serverAuth
 	const extensions = Buffer.concat([
 		Buffer.from([0xa3]),
-		derLengthPrefix(derSequence([sanExtension])),
+		derLengthPrefix(derSequence([buildSanExtension(), buildServerAuthExtension()])),
 	]);
 
 	// TBSCertificate
@@ -156,6 +157,21 @@ function buildSanExtension(): Buffer {
 	const sanValue = derOctetString(derSequence([ipBytes]));
 
 	return derSequence([sanOid, sanValue]);
+}
+
+/**
+ * Build an extended key usage extension with `serverAuth`. Platform
+ * verifiers on macOS (Security.framework) reject TLS server certificates
+ * without it, even when the certificate is a trusted root.
+ */
+function buildServerAuthExtension(): Buffer {
+	// Extension OID: 2.5.29.37 (extKeyUsage)
+	const ekuOid = derOid(Buffer.from([0x55, 0x1d, 0x25]));
+
+	// KeyPurposeId: 1.3.6.1.5.5.7.3.1 (id-kp-serverAuth)
+	const serverAuthOid = derOid(Buffer.from([0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]));
+
+	return derSequence([ekuOid, derOctetString(derSequence([serverAuthOid]))]);
 }
 
 // #region ASN.1 DER helpers

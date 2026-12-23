@@ -56,7 +56,7 @@ export interface IQuickItem {
 	 * directly.
 	 */
 	iconClass?: string;
-	/** Theme color applied to the quick item's icon. */
+	/** Theme color applied to the quick item's icon when the item is not focused. */
 	iconColor?: ThemeColor;
 	highlights?: IQuickItemHighlights;
 	buttons?: readonly IQuickInputButton[];
@@ -315,7 +315,6 @@ export const enum QuickInputType {
  * Represents a quick input control that allows users to make selections or provide input quickly.
  */
 export interface IQuickInput extends IDisposable {
-
 	/**
 	 * The type of the quick input.
 	 */
@@ -387,7 +386,8 @@ export interface IQuickInput extends IDisposable {
 	ignoreFocusOut: boolean;
 
 	/**
-	 * An optional anchor for the quick input.
+	 * An optional anchor for the quick input. Anchored placement is sized for pickers and input boxes:
+	 * show custom content beside a control in a context view rather than in an anchored quick widget.
 	 */
 	anchor?: unknown /* HTMLElement */ | { x: number; y: number };
 
@@ -522,7 +522,6 @@ export enum QuickPickFocus {
  * Represents a quick pick control that allows the user to select an item from a list of options.
  */
 export interface IQuickPick<T extends IQuickPickItem, O extends { useSeparators: boolean } = { useSeparators: false }> extends IQuickInput {
-
 	/**
 	 * The type of the quick input.
 	 */

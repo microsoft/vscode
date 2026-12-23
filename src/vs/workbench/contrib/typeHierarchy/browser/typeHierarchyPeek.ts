@@ -182,7 +182,7 @@ export class TypeHierarchyTreePeekWidget extends peekView.PeekViewWidget {
 			EmbeddedCodeEditorWidget,
 			editorContainer,
 			editorOptions,
-			{},
+			{ editorViewBackgrounds: { content: peekView.peekViewEditorBackground, gutter: peekView.peekViewEditorGutterBackground } },
 			this.editor
 		);
 

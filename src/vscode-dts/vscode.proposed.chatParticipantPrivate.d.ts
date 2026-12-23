@@ -242,6 +242,9 @@ declare module 'vscode' {
 		/** Whether this request was initiated by the system rather than the user. */
 		readonly isSystemInitiated?: boolean;
 
+		/** When returned in session history, omit the request row but keep its response visible. */
+		isRequestHidden?: boolean;
+
 		/**
 		 * @hidden
 		 */
@@ -340,6 +343,8 @@ declare module 'vscode' {
 		chatSessionResource?: Uri;
 		chatInteractionId?: string;
 		terminalCommand?: string;
+		/** The canonical URI approved during preparation of a built-in external read. */
+		resolvedReadPath?: Uri;
 		/**
 		 * The working directory URI for the session, if set.
 		 * In the agents window, each session can have its own working directory
@@ -396,6 +401,8 @@ declare module 'vscode' {
 	export interface PreparedToolInvocation {
 		pastTenseMessage?: string | MarkdownString;
 		presentation?: 'hidden' | 'hiddenAfterComplete' | undefined;
+		/** The requested URI (with its parent folder resolved) and the canonical URI checked by the built-in external read confirmation. */
+		externalReadTarget?: { readonly requested: Uri; readonly resolved: Uri; readonly isDirectory: boolean };
 	}
 
 	export class ExtendedLanguageModelToolResult extends LanguageModelToolResult {

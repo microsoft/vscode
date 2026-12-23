@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Codicon } from '../../../base/common/codicons.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { type IRemoteHostUnavailableEmptyStateContent, RemoteHostUnavailableEmptyState } from '../../browser/parts/remoteHostUnavailableEmptyState.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
+import { type IRemoteHostUnavailableEmptyStateContent, RemoteHostUnavailableEmptyState } from '../../../workbench/contrib/sessions/browser/parts/remoteHostUnavailableEmptyState.js';
+import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../workbench/contrib/sessions/common/layoutConstants.js';
 
 export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/' }, {
 	HostNotRunning: defineComponentFixture({
@@ -25,6 +26,17 @@ export default defineThemedFixtureGroup({ path: 'sessions/remoteHostUnavailable/
 			description: 'WSL: Ubuntu is not running.',
 			action: { label: 'Start WSL: Ubuntu', run: () => { } },
 			autoConnect: { label: 'Automatically Start WSL: Ubuntu', checked: true, onChange: () => { } },
+		}),
+	}),
+
+	// A Dev Container that stopped after inactivity, rather than one that cannot be reached.
+	DevContainerStopped: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => renderUnavailableState(context, {
+			icon: Codicon.debugPause,
+			title: 'vscode-remote-try-node [Dev Container] Stopped',
+			description: 'Stopped after 15 minutes of inactivity. Start it to continue.',
+			action: { label: 'Start vscode-remote-try-node [Dev Container]', run: () => { } },
 		}),
 	}),
 

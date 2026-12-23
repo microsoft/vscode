@@ -5,8 +5,8 @@
 
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
-import { ITaskEntry } from './sessionsTasksService.js';
+import { IChat, ISession } from '../../../../workbench/services/sessions/common/session.js';
+import { ITaskEntry, TaskStorageTarget } from './sessionsTasksService.js';
 
 /**
  * Pluggable runner that knows how to execute a session task in the runtime
@@ -31,13 +31,13 @@ export interface ISessionTaskRunner {
 	 * Executes the given task in the session's runtime. The returned promise
 	 * resolves once the task has been launched (not when it has finished).
 	 *
-	 * May resolve to an {@link IDisposable} that stops the launched task (e.g.
+	 * Resolves to an {@link IDisposable} that stops the launched task (e.g.
 	 * kills its terminal/process). Callers that auto-dispatch tasks (such as
 	 * {@link WorktreeCreatedTaskDispatcher}) use it to stop long-running setup
 	 * processes when a session is marked done. Resolves to `undefined` when the
-	 * runner has nothing to stop.
+	 * runner skipped the launch. Use Disposable.None for a launch without a stop handle.
 	 */
-	runTask(task: ITaskEntry, session: ISession, chat?: IChat): Promise<IDisposable | undefined>;
+	runTask(task: ITaskEntry, session: ISession, chat?: IChat, target?: TaskStorageTarget): Promise<IDisposable | undefined>;
 }
 
 /**

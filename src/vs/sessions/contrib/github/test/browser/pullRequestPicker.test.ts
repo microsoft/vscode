@@ -4,21 +4,162 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
-import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, createPullRequestUrl, getExistingPullRequests, getPullRequestNumberFromCheckoutRef, IPullRequestQuickPickItem, isPullRequestAvailable, mergePullRequestSummaries, pullRequestMatchesQuery, resolvePullRequestSessionRepository } from '../../browser/pullRequestPicker.js';
-import { IGitHubPullRequestSummary } from '../../common/types.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
+import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { NEW_SESSION_FROM_PULL_REQUEST_COMMAND_ID } from '../../browser/createSessionFromPullRequestAction.js';
+import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, getExistingPullRequests, getPullRequestNumberFromCheckoutRef, IPullRequestQuickPickItem, isPullRequestAvailable, resolvePullRequestSessionRepository } from '../../browser/pullRequestPicker.js';
+import { IGitHubPullRequestsPage, IGitHubPullRequestSummary } from '../../../../../workbench/contrib/sessions/common/github/types.js';
+import { createPullRequestUrl, mergePullRequestSummaries, pullRequestMatchesQuery } from '../../../../../workbench/contrib/sessions/common/github/utils.js';
 import { createAndOpenPullRequestSession } from '../../browser/pullRequestSessionCreation.js';
 
 suite('Create Session from Pull Request', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	async function openPicker(pages: IGitHubPullRequestSummary[][], overrides: Partial<IGitHubService> = {}) {
+		const services = workbenchInstantiationService(undefined, store);
+		const sessions = [sessionWithPullRequest('microsoft', 'vscode', 18, 'origin/feature-19')];
+		const loaded: number[] = [];
+		const accepted: (string | undefined)[] = [];
+		services.stub(ICommandService, {});
+		services.stub(ISessionsService, { focusActiveSession: () => { } });
+		services.stub(ISessionsManagementService, {
+			getSessions: () => sessions,
+			getSessionTypesForFolder: () => [{
+				providerId: 'test',
+				sessionType: { id: 'test', label: 'Test', icon: Codicon.copilot, authRequirement: SessionTypeAuthRequirement.None, supportsWorktreeConfiguration: true },
+			}],
+			createAndSendNewChatRequest: async (_folder, _request, options) => {
+				accepted.push(options?.pullRequestUrl);
+				return undefined;
+			},
+		});
+		services.stub(IGitHubService, {
+			getPullRequestsWaitingForReview: async () => [],
+			getPullRequestsAssignedToViewer: async () => [],
+			getPullRequests: async (_owner, _repo, cursor) => {
+				const page = Number(cursor ?? 0);
+				loaded.push(page);
+				return { pullRequests: pages[page], cursor: String(page + 1), hasNextPage: page + 1 < pages.length };
+			},
+			...overrides,
+		});
+		const quickInput = services.get(IQuickInputService);
+		await services.invokeFunction(CommandsRegistry.getCommand(NEW_SESSION_FROM_PULL_REQUEST_COMMAND_ID)!.handler, { sessions });
+		const input = mainWindow.document.activeElement;
+		assert.ok(input instanceof HTMLInputElement);
+		const widget = input.closest('.quick-input-widget')!;
+		const visibleRows = async () => {
+			await timeout(0);
+			return Array.from(widget.querySelectorAll('.quick-input-list-row:first-child .label-name'), label => label.textContent);
+		};
+		const search = (value: string) => {
+			input.value = value;
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			return visibleRows();
+		};
+		return { quickInput, search, visibleRows, loaded, accepted };
+	}
+
+	test('shows and accepts the exact draft PR URL from a later page, not a number prefix', async () => {
+		const { quickInput, search, loaded, accepted } = await openPicker([
+			[pullRequest(3377910)],
+			[pullRequest(337791, { title: 'Draft change', isDraft: true })],
+			[pullRequest(42)],
+		]);
+		const url = 'https://github.com/microsoft/vscode/pull/337791';
+		const visible = await search(url);
+		await quickInput.accept();
+		await timeout(0);
+		await quickInput.cancel();
+		assert.deepStrictEqual({ visible, loaded, accepted }, {
+			visible: ['#337791 Draft change'],
+			loaded: [0, 1],
+			accepted: [url],
+		});
+	});
+
+	test('scopes PR URLs to the configured host and repository and restores ordinary filtering', async () => {
+		const { quickInput, search } = await openPicker([[
+			pullRequest(337791, { title: 'Draft change', isDraft: true }),
+			pullRequest(17, { title: 'Ready change' }),
+			pullRequest(18), pullRequest(19), pullRequest(20, { isCrossRepository: true }),
+		]], { enterpriseHost: 'tenant.ghe.com' });
+		const prefix = 'https://tenant.ghe.com/Microsoft/VSCode/pull/';
+		const results = {
+			number: await search('337791'),
+			ready: await search(`${prefix}17`),
+			wrongOwner: await search('https://tenant.ghe.com/other/vscode/pull/337791'),
+			wrongRepo: await search('https://tenant.ghe.com/microsoft/other/pull/337791'),
+			wrongHost: await search('https://github.com/microsoft/vscode/pull/337791'),
+			existing: await search(`${prefix}18`),
+			existingBranch: await search(`${prefix}19`),
+			fork: await search(`${prefix}20`),
+			draft: await search(`${prefix}337791/?tab=files#discussion_r1`),
+			title: await search('Ready'),
+			cleared: await search(''),
+		};
+		await quickInput.cancel();
+		assert.deepStrictEqual(results, {
+			number: ['#337791 Draft change'],
+			ready: ['#17 Ready change'],
+			wrongOwner: [], wrongRepo: [], wrongHost: [], existing: [], existingBranch: [], fork: [],
+			draft: ['#337791 Draft change'],
+			title: ['#17 Ready change'],
+			cleared: ['#337791 Draft change', '#17 Ready change'],
+		});
+	});
+
+	test('shows a pasted PR only once while the viewer groups are still loading', async () => {
+		const draft = pullRequest(337791, { title: 'Draft change', isDraft: true });
+		const reviews = new DeferredPromise<IGitHubPullRequestSummary[]>();
+		const assigned = new DeferredPromise<IGitHubPullRequestSummary[]>();
+		const { quickInput, search, visibleRows } = await openPicker([[draft]], {
+			getPullRequestsWaitingForReview: () => reviews.p,
+			getPullRequestsAssignedToViewer: () => assigned.p,
+		});
+		const url = 'https://github.com/microsoft/vscode/pull/337791';
+		await timeout(0);
+		await search(url);
+		await reviews.complete([{ ...draft, reviewRequestedFromViewer: true }]);
+		const during = await visibleRows();
+		await assigned.complete([]);
+		const after = await visibleRows();
+		await quickInput.cancel();
+		assert.deepStrictEqual({ during, after }, { during: ['#337791 Draft change'], after: ['#337791 Draft change'] });
+	});
+
+	test('keeps the focused review when the assigned group is empty', async () => {
+		const firstPage = new DeferredPromise<IGitHubPullRequestsPage>();
+		const assigned = new DeferredPromise<IGitHubPullRequestSummary[]>();
+		const { quickInput, accepted } = await openPicker([], {
+			getPullRequests: () => firstPage.p,
+			getPullRequestsWaitingForReview: async () => [1, 2].map(number => pullRequest(number, { reviewRequestedFromViewer: true })),
+			getPullRequestsAssignedToViewer: () => assigned.p,
+		});
+		await timeout(0);
+		quickInput.navigate(true);
+		await assigned.complete([]);
+		await timeout(0);
+		await quickInput.accept();
+		await firstPage.complete({ pullRequests: [], hasNextPage: false, cursor: undefined });
+		await timeout(0);
+		await quickInput.cancel();
+		assert.deepStrictEqual(accepted, ['https://github.com/microsoft/vscode/pull/2']);
+	});
 
 	test('groups available pull requests by review and assignment priority', () => {
 		const items = createPullRequestQuickPickItems([
@@ -320,6 +461,7 @@ function pullRequest(number: number, overrides: Partial<IGitHubPullRequestSummar
 		headRef: `feature-${number}`,
 		isCrossRepository: false,
 		isDraft: false,
+		createdAt: new Date().toISOString(),
 		updatedAt: new Date().toISOString(),
 		additions: 1,
 		deletions: 1,

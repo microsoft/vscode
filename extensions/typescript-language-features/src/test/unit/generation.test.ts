@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { createGenerationGuardedHandler } from '../../utils/generation';
 
 suite('Generation guarded handler', () => {

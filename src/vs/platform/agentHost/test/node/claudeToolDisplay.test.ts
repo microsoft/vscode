@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { AgentPermissionKind } from '../../common/agent.js';
 import {
 	getClaudeConfirmationTitle,
 	getClaudeInvocationMessage,
@@ -35,7 +36,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 			'Bash', 'BashOutput', 'KillBash',
 			'Read', 'Glob', 'Grep', 'LS', 'NotebookRead',
 			'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'TodoWrite',
-			'WebFetch', 'Task',
+			'WebFetch', 'WebSearch', 'Task',
 			'ExitPlanMode', 'AskUserQuestion',
 			'Skill', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet',
 		] as const;
@@ -43,28 +44,29 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 		const snapshot = TOOLS.map(t => [t, getClaudePermissionKind(t), getClaudeToolDisplayName(t)] as const);
 
 		assert.deepStrictEqual(snapshot, [
-			['Bash', 'shell', 'Run shell command'],
-			['BashOutput', 'shell', 'Read shell output'],
-			['KillBash', 'shell', 'Kill shell command'],
-			['Read', 'read', 'Read file'],
-			['Glob', 'read', 'Find files'],
-			['Grep', 'read', 'Search files'],
-			['LS', 'read', 'List directory'],
-			['NotebookRead', 'read', 'Read notebook'],
-			['Write', 'write', 'Write file'],
-			['Edit', 'write', 'Edit file'],
-			['MultiEdit', 'write', 'Edit file'],
-			['NotebookEdit', 'write', 'Edit notebook'],
-			['TodoWrite', 'write', 'Update todo list'],
-			['WebFetch', 'url', 'Fetch URL'],
-			['Task', 'custom-tool', 'Run subagent task'],
-			['ExitPlanMode', 'custom-tool', 'Ready to code?'],
-			['AskUserQuestion', 'custom-tool', 'Ask user a question'],
-			['Skill', 'skill', 'Run skill'],
-			['TaskCreate', 'custom-tool', 'Create task'],
-			['TaskUpdate', 'custom-tool', 'Update task'],
-			['TaskList', 'custom-tool', 'List tasks'],
-			['TaskGet', 'custom-tool', 'Read task'],
+			['Bash', AgentPermissionKind.Shell, 'Run shell command'],
+			['BashOutput', AgentPermissionKind.Shell, 'Read shell output'],
+			['KillBash', AgentPermissionKind.Shell, 'Kill shell command'],
+			['Read', AgentPermissionKind.Read, 'Read file'],
+			['Glob', AgentPermissionKind.Read, 'Find files'],
+			['Grep', AgentPermissionKind.Read, 'Search files'],
+			['LS', AgentPermissionKind.Read, 'List directory'],
+			['NotebookRead', AgentPermissionKind.Read, 'Read notebook'],
+			['Write', AgentPermissionKind.Write, 'Write file'],
+			['Edit', AgentPermissionKind.Write, 'Edit file'],
+			['MultiEdit', AgentPermissionKind.Write, 'Edit file'],
+			['NotebookEdit', AgentPermissionKind.Write, 'Edit notebook'],
+			['TodoWrite', AgentPermissionKind.Write, 'Update todo list'],
+			['WebFetch', AgentPermissionKind.Url, 'Fetch URL'],
+			['WebSearch', AgentPermissionKind.CustomTool, 'Search the web'],
+			['Task', AgentPermissionKind.CustomTool, 'Run subagent task'],
+			['ExitPlanMode', AgentPermissionKind.CustomTool, 'Ready to code?'],
+			['AskUserQuestion', AgentPermissionKind.CustomTool, 'Ask user a question'],
+			['Skill', AgentPermissionKind.Skill, 'Run skill'],
+			['TaskCreate', AgentPermissionKind.CustomTool, 'Create task'],
+			['TaskUpdate', AgentPermissionKind.CustomTool, 'Update task'],
+			['TaskList', AgentPermissionKind.CustomTool, 'List tasks'],
+			['TaskGet', AgentPermissionKind.CustomTool, 'Read task'],
 		]);
 	});
 
@@ -74,7 +76,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 				getClaudePermissionKind('mcp__github__listIssues'),
 				getClaudeToolDisplayName('mcp__github__listIssues'),
 			],
-			['mcp', 'Run MCP tool github__listIssues'],
+			[AgentPermissionKind.Mcp, 'Run MCP tool github__listIssues'],
 		);
 	});
 
@@ -84,7 +86,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 				getClaudePermissionKind('SomeNewTool'),
 				getClaudeToolDisplayName('SomeNewTool'),
 			],
-			['custom-tool', 'SomeNewTool'],
+			[AgentPermissionKind.CustomTool, 'SomeNewTool'],
 		);
 	});
 
@@ -236,6 +238,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 			NotebookEdit: { notebook_path: '/nb.ipynb' },
 			TodoWrite: { todos: [] },
 			WebFetch: { url: 'https://example.com' },
+			WebSearch: { query: 'VS Code release notes' },
 			Task: { description: 'find the bug', subagent_type: 'Explore' },
 			ExitPlanMode: { plan: '...' },
 			AskUserQuestion: { question: 'why?' },
@@ -277,6 +280,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 			['NotebookEdit', undefined, undefined, { markdown: 'Edit [nb.ipynb](file:///nb.ipynb)' }, { markdown: 'Edit [nb.ipynb](file:///nb.ipynb)' }, '"Edit notebook" failed', '{\n  "notebook_path": "/nb.ipynb"\n}'],
 			['TodoWrite', undefined, undefined, 'Update todo list', 'Update todo list', '"Update todo list" failed', '{\n  "todos": []\n}'],
 			['WebFetch', undefined, undefined, { markdown: 'Fetching [https://example.com](https://example.com)' }, { markdown: 'Fetched [https://example.com](https://example.com)' }, '"Fetch URL" failed', '{\n  "url": "https://example.com"\n}'],
+			['WebSearch', undefined, undefined, { markdown: 'Searching the web for `VS Code release notes`' }, { markdown: 'Searched the web for `VS Code release notes`' }, '"Search the web" failed', '{\n  "query": "VS Code release notes"\n}'],
 			['Task', 'subagent', { toolKind: 'subagent' }, 'find the bug', 'Ran subagent', '"Run subagent task" failed', '{\n  "description": "find the bug",\n  "subagent_type": "Explore"\n}'],
 			['ExitPlanMode', undefined, undefined, 'Ready to code?', 'Ready to code?', '"Ready to code?" failed', '{\n  "plan": "..."\n}'],
 			['AskUserQuestion', undefined, undefined, 'Ask user a question', 'Ask user a question', '"Ask user a question" failed', '{\n  "question": "why?"\n}'],
@@ -329,6 +333,8 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 				nonObjectInput: getClaudeInvocationMessage('Bash', 'Run shell command', null),
 				undefinedInput: getClaudeInvocationMessage('Bash', 'Run shell command', undefined),
 				taskNoDescription: getClaudeInvocationMessage('Task', 'Run subagent task', {}),
+				webSearchNoQuery: getClaudeInvocationMessage('WebSearch', 'Search the web', {}),
+				webSearchNoQueryPast: getClaudePastTenseMessage('WebSearch', 'Search the web', {}, true),
 				bashFailed: getClaudePastTenseMessage('Bash', 'Run shell command', { command: 'x' }, false),
 				inputStringUndefined: getClaudeToolInputString('Bash', undefined),
 				inputStringBashNoCommand: getClaudeToolInputString('Bash', {}),
@@ -341,6 +347,8 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 				nonObjectInput: 'Running shell command',
 				undefinedInput: 'Running shell command',
 				taskNoDescription: 'Run subagent task',
+				webSearchNoQuery: 'Searching the web',
+				webSearchNoQueryPast: 'Searched the web',
 				bashFailed: '"Run shell command" failed',
 				inputStringUndefined: undefined,
 				inputStringBashNoCommand: '{}',
@@ -361,7 +369,7 @@ suite('claudeToolDisplay — §4 mapping table', () => {
 				'subagent',
 				{ toolKind: 'subagent' },
 				'Run subagent task',
-				'custom-tool',
+				AgentPermissionKind.CustomTool,
 				'review this',
 			],
 		);

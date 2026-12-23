@@ -8,7 +8,7 @@ import { FastDomNode, createFastDomNode } from '../../../../base/browser/fastDom
 import { IntervalTimer, TimeoutTimer } from '../../../../base/common/async.js';
 import { ViewPart } from '../../view/viewPart.js';
 import { IViewCursorRenderData, ViewCursor, CursorPlurality } from './viewCursor.js';
-import { TextEditorCursorBlinkingStyle, TextEditorCursorStyle, EditorOption } from '../../../common/config/editorOptions.js';
+import { TextEditorCursorBlinkingStyle, TextEditorCursorStyle, EditorOption, editorOptionsRegistry } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import {
 	editorCursorBackground, editorCursorForeground,
@@ -111,6 +111,10 @@ export class ViewCursors extends ViewPart {
 	}
 	public override onConfigurationChanged(e: viewEvents.ViewConfigurationChangedEvent): boolean {
 		const options = this._context.configuration.options;
+
+		if (e.hasChanged(EditorOption.cursorShape) && !editorOptionsRegistry.some(option => option.id !== EditorOption.cursorShape && e.hasChanged(option.id))) {
+			return false;
+		}
 
 		this._readOnly = options.get(EditorOption.readOnly);
 		this._cursorBlinking = options.get(EditorOption.cursorBlinking);

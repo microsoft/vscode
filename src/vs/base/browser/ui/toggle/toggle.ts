@@ -10,7 +10,7 @@ import { IMarkdownString, isMarkdownString } from '../../../common/htmlContent.j
 import { getCodiconAriaLabel, stripIcons } from '../../../common/iconLabels.js';
 import { KeyCode } from '../../../common/keyCodes.js';
 import { ThemeIcon } from '../../../common/themables.js';
-import { $, addDisposableGenericMouseDownListener, addDisposableListener, EventType, isActiveElement, isHTMLElement } from '../../dom.js';
+import { $, addDisposableGenericMouseDownListener, addDisposableListener, EventHelper, EventType, isActiveElement, isHTMLElement } from '../../dom.js';
 import { IKeyboardEvent } from '../../keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../actionbar/actionViewItems.js';
 import { IActionViewItemProvider } from '../actionbar/actionbar.js';
@@ -71,6 +71,7 @@ export class ToggleActionViewItem extends BaseActionViewItem {
 		this._register(this.toggle.onChange(() => {
 			this._action.checked = !!this.toggle && this.toggle.checked;
 		}));
+		this._register(addDisposableListener(this.toggle.domNode, EventType.DBLCLICK, event => EventHelper.stop(event, true)));
 	}
 
 	override render(container: HTMLElement): void {

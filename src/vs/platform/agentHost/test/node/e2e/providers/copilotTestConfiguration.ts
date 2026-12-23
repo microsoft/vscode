@@ -30,6 +30,7 @@ export const COPILOT_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsFixedInstructionDiscoveryE2E: true,
 	supportsPluginCustomizationDiscoveryE2E: true,
 	supportsWorkspaceAgentWatchE2E: true,
+	supportsWorkspaceInstructionWatchE2E: true,
 	// The shared suite runs by default in deterministic replay mode (tokenless,
 	// against committed fixtures). Recording new fixtures is opt-in via
 	// `AGENT_HOST_REPLAY_RECORD=1`.
@@ -41,6 +42,9 @@ export const COPILOT_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsSideChatsE2E: true,
 	planModeStyle: 'session-state',
 	supportsMultipleChats: true,
+	supportsInitialTitle: true,
 	supportsChatFork: true,
 	supportsChatForkE2E: true,
+	// Known issue: "Forked peer chats do not retain their source folder in host state" (see KNOWN_ISSUES.md).
+	supportsChatForkSourceWorkingDirectoriesE2E: false,
 };

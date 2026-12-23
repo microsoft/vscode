@@ -19,6 +19,7 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { convertLegacyChatSessionTiming, IChatDetail, IChatService, IChatSessionTiming } from '../../common/chatService/chatService.js';
 import { chatModelToChatDetail } from '../../common/chatService/chatServiceImpl.js';
 import { ChatSessionStatus, IChatSessionItem, IChatSessionItemController, IChatSessionItemMetadata, IChatSessionItemsDelta, IChatSessionsService, localChatSessionType } from '../../common/chatSessionsService.js';
+import { ChatEditingSessionState } from '../../common/editing/chatEditingService.js';
 import { IChatModel } from '../../common/model/chatModel.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { getInProgressSessionDescription } from '../chatSessions/chatSessionDescription.js';
@@ -121,6 +122,16 @@ export class LocalAgentsSessionsController extends Disposable implements IChatSe
 			modelListeners.add(autorun(reader => {
 				requestChangeListener.read(reader)?.read(reader);
 				modelChangeListener.read(reader);
+
+				// Undo can change a file or a single hunk without changing the chat model.
+				const editingSession = model.editingSession;
+				if (!model.requestInProgress.read(reader) && editingSession?.state.read(reader) === ChatEditingSessionState.Idle) {
+					for (const entry of editingSession.entries.read(reader)) {
+						entry.state.read(reader);
+						entry.linesAdded?.read(reader);
+						entry.linesRemoved?.read(reader);
+					}
+				}
 
 				this.tryUpdateLiveSessionItem(model, modelListeners).catch(onUnexpectedError);
 			}));

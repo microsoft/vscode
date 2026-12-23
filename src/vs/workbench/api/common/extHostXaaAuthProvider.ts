@@ -5,8 +5,9 @@
 
 import type * as vscode from 'vscode';
 import { stringHash } from '../../../base/common/hash.js';
-import { buildIdJagExchangeBody, buildResourceRedemptionBody, fetchAuthorizationServerMetadata, getClaimsFromJWT, IAuthorizationJWTClaims, IAuthorizationTokenResponse, isAuthorizationTokenResponse } from '../../../base/common/oauth.js';
-import { DynamicAuthProvider } from './extHostAuthentication.js';
+import { buildIdJagExchangeBody, buildResourceRedemptionBody, fetchAuthorizationServerMetadata, getClaimsFromJWT, IAuthorizationJWTClaims, IAuthorizationTokenResponse, isAuthorizationTokenResponse, TOKEN_TYPE_ID_TOKEN, TOKEN_TYPE_REFRESH_TOKEN } from '../../../base/common/oauth.js';
+import { URI } from '../../../base/common/uri.js';
+import { DynamicAuthProvider, IAuthorizationToken } from './extHostAuthentication.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Ctor<T> = new (...args: any[]) => T;
@@ -14,10 +15,11 @@ type Ctor<T> = new (...args: any[]) => T;
 /**
  * Scopes used when bootstrapping the IdP session for an XAA flow.
  *
- * `openid` is required because the ID-JAG token exchange uses the IdP-issued
- * `id_token` as `subject_token` (per draft-ietf-oauth-identity-assertion-authz-grant
- * section 3.1, the subject token MUST be of type `urn:ietf:params:oauth:token-type:id_token`).
- * `offline_access` is requested so we get a refresh token for the IdP session.
+ * `openid` is required to obtain an `id_token` carrying the user's identity claims,
+ * used as a fallback `subject_token` for IdPs that do not accept a `refresh_token`
+ * as subject.
+ * `offline_access` obtains a `refresh_token`, which is preferred as the `subject_token`
+ * because it does not expire as quickly as an `id_token`.
  */
 export const IDP_SCOPES: readonly string[] = ['openid', 'offline_access'];
 
@@ -28,6 +30,15 @@ interface IResourceCacheEntry {
 	/** Fallback identity (the IdP login account) for sessions built from this token, used when the resource token has no id_token of its own. */
 	readonly account: vscode.AuthenticationSessionAccountInformation;
 	readonly created_at: number;
+}
+
+/**
+ * The id of the XAA provider of an issuer. There is one provider per issuer, so that it can be
+ * reused across many enterprise-managed servers. A provider made with
+ * {@link XaaifyAuthProvider} must be constructed with this id.
+ */
+export function getXaaAuthProviderId(issuer: URI): string {
+	return `xaa:${issuer.toString(true)}`;
 }
 
 /** Cache key for resource-scoped tokens. Exported for testing. */
@@ -52,6 +63,30 @@ export function isExpired(entry: { token: { expires_in?: number }; created_at: n
 }
 
 /**
+ * Resolves the tokens of an IdP session that can be the `subject_token` in the RFC 8693 ID-JAG
+ * exchange, in the order to try them. Empty when the session has neither.
+ *
+ * The long-lived `refresh_token` comes first (immune to id_token expiry). An IdP must accept an
+ * `id_token` as subject, but only may accept a `refresh_token`, and does not advertise which. So
+ * the `id_token` follows, for the IdP that rejects the `refresh_token`.
+ *
+ * @param storedToken the stored token of `idpSession`, which carries its `refresh_token`.
+ */
+function resolveSubjectTokens(
+	idpSession: Pick<vscode.AuthenticationSession, 'idToken'>,
+	storedToken: Pick<IAuthorizationToken, 'refresh_token'> | undefined,
+): { subjectToken: string; subjectTokenType: string }[] {
+	const subjectTokens: { subjectToken: string; subjectTokenType: string }[] = [];
+	if (storedToken?.refresh_token) {
+		subjectTokens.push({ subjectToken: storedToken.refresh_token, subjectTokenType: TOKEN_TYPE_REFRESH_TOKEN });
+	}
+	if (idpSession.idToken) {
+		subjectTokens.push({ subjectToken: idpSession.idToken, subjectTokenType: TOKEN_TYPE_ID_TOKEN });
+	}
+	return subjectTokens;
+}
+
+/**
  * (Preview) Mixin that turns a {@link DynamicAuthProvider} subclass into a
  * Cross App Access (XAA) / enterprise-managed authentication provider, per
  * `draft-ietf-oauth-identity-assertion-authz-grant`.
@@ -63,7 +98,8 @@ export function isExpired(entry: { token: { expires_in?: number }; created_at: n
  *   1. `createSession` ensures an IdP session exists (delegated to the base
  *      class with {@link IDP_SCOPES}).
  *   2. It POSTs to the IdP token endpoint with `grant_type=token-exchange`,
- *      `subject_token=<id_token>`, `subject_token_type=id_token`,
+ *      `subject_token=<refresh_token>`, `subject_token_type=refresh_token`
+ *      (or the `id_token`, see {@link resolveSubjectTokens}),
  *      `requested_token_type=id-jag`, `audience=<resource AS>`,
  *      `resource=<resource indicator>`, `scope=<requested scopes>` to mint an
  *      ID-JAG.
@@ -98,11 +134,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		constructor(...args: any[]) {
 			super(...args);
-			// `authorizationServer` is exposed as a readonly field by the base class — use it
-			// directly instead of indexing into `args` so this can't silently break if the
-			// base constructor signature changes.
 			const issuer = this.authorizationServer;
-			this.id = `xaa:${issuer.toString(true)}`;
 			this._logger.trace(`[XAA] Provider constructed for issuer ${issuer.toString(true)}. authorization_endpoint=${this._serverMetadata.authorization_endpoint}, token_endpoint=${this._serverMetadata.token_endpoint}`);
 		}
 
@@ -133,7 +165,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			//    + resource redemption) without any user interaction. Per the IAuthenticationProvider
 			//    contract, getSessions MUST NOT prompt — if anything is missing we just return [].
 			const idpSession = await this._tryGetSilentIdpSession();
-			if (!idpSession?.idToken) {
+			if (!idpSession || !this._hasSubjectToken(idpSession)) {
 				return [];
 			}
 			try {
@@ -165,9 +197,6 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			// the IdP login leg is unrelated to the resource/audience, and the base provider would
 			// otherwise look for cached tokens scoped by a foreign audience.
 			const idpSession = await this._ensureIdpSession();
-			if (!idpSession.idToken) {
-				throw new Error('IdP session is missing an id_token; the issuer must support OpenID Connect and the `openid` scope.');
-			}
 
 			const minted = await this._mintResourceToken(idpSession, scopes, audience, resource, options, /* silent */ false);
 			if (!minted) {
@@ -183,7 +212,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 
 		/**
 		 * Mints a resource-scoped access token by running legs 2-4 of the XAA flow:
-		 *   2. Exchange IdP id_token → ID-JAG (RFC 8693 token exchange at issuer)
+		 *   2. Exchange IdP refresh_token or id_token → ID-JAG (RFC 8693 token exchange at issuer)
 		 *   3. Discover the resource AS token endpoint
 		 *   4. Redeem the ID-JAG at the resource AS for an access token (RFC 7523 jwt-bearer grant)
 		 *
@@ -201,8 +230,8 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			options: vscode.AuthenticationProviderSessionOptions,
 			silent: boolean,
 		): Promise<IResourceCacheEntry | undefined> {
-			// Leg 2: id_token → ID-JAG
-			const jag = await this._exchangeForIdJag(idpSession.idToken!, audience, resource, scopes);
+			// Leg 2: subject_token → ID-JAG.
+			const jag = await this._mintIdJag(idpSession, audience, resource, scopes);
 
 			// Leg 3: resource AS token endpoint
 			const resourceTokenEndpoint = await this._discoverResourceTokenEndpoint(audience);
@@ -298,6 +327,8 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		private async _ensureIdpSession(): Promise<vscode.AuthenticationSession> {
 			this._logger.trace(`[XAA] _ensureIdpSession: scopes=[${IDP_SCOPES.join(' ')}] authorization_endpoint=${this._serverMetadata.authorization_endpoint}`);
 			const silent = await this._tryGetSilentIdpSession();
+			// A session without an id_token has only its refresh_token as subject token, and an IdP need
+			// not accept that one. Signing in again gets an id_token, which every IdP accepts.
 			if (silent?.idToken) {
 				this._logger.trace(`[XAA] _ensureIdpSession: reusing existing IdP session`);
 				return silent;
@@ -306,14 +337,35 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 			return super.createSession([...IDP_SCOPES], {});
 		}
 
-		private async _exchangeForIdJag(idToken: string, audience: string, resource: string, scopes: string[]): Promise<string> {
+		private _hasSubjectToken(session: vscode.AuthenticationSession): boolean {
+			return resolveSubjectTokens(session, this._tokenStore.getToken(session)).length > 0;
+		}
+
+		/**
+		 * Exchanges a token of the IdP session for an ID-JAG. When the IdP does not take the first
+		 * subject token, the next one is tried, see {@link resolveSubjectTokens}.
+		 */
+		private async _mintIdJag(idpSession: vscode.AuthenticationSession, audience: string, resource: string, scopes: string[]): Promise<string> {
+			let lastError: unknown = new Error('IdP session has neither a refresh_token nor an id_token; cannot perform subject token exchange.');
+			for (const { subjectToken, subjectTokenType } of resolveSubjectTokens(idpSession, this._tokenStore.getToken(idpSession))) {
+				try {
+					return await this._exchangeForIdJag(subjectToken, subjectTokenType, audience, resource, scopes);
+				} catch (err) {
+					this._logger.info(`[XAA] ID-JAG exchange failed for subject_token_type=${subjectTokenType}. Error: ${(err as Error).message}`);
+					lastError = err;
+				}
+			}
+			throw lastError;
+		}
+
+		private async _exchangeForIdJag(subjectToken: string, subjectTokenType: string, audience: string, resource: string, scopes: string[]): Promise<string> {
 			const tokenEndpoint = this._serverMetadata.token_endpoint;
 			if (!tokenEndpoint) {
 				throw new Error('Issuer metadata is missing token_endpoint; cannot perform XAA token exchange.');
 			}
-			const body = buildIdJagExchangeBody(this._clientId, this._clientSecret, idToken, audience, resource, scopes);
+			const body = buildIdJagExchangeBody(this._clientId, this._clientSecret, subjectToken, subjectTokenType, audience, resource, scopes);
 			this._logger.trace(`[XAA] POST ${tokenEndpoint} (ID-JAG exchange) audience=${audience} resource=${resource} scope=${scopes.join(' ')}`);
-			const response = await fetch(tokenEndpoint, {
+			const response = await this._fetch(tokenEndpoint, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/x-www-form-urlencoded',
@@ -335,7 +387,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		}
 
 		private async _discoverResourceTokenEndpoint(audience: string): Promise<string> {
-			const { metadata, errors } = await fetchAuthorizationServerMetadata(audience);
+			const { metadata, errors } = await fetchAuthorizationServerMetadata(audience, { fetch: this._fetch });
 			if (!metadata?.token_endpoint) {
 				throw new Error(`Failed to discover resource authorization server metadata for '${audience}': ${errors.map(e => e.message).join('; ') || 'no token_endpoint in metadata'}`);
 			}
@@ -345,7 +397,7 @@ export function XaaifyAuthProvider<TBase extends Ctor<DynamicAuthProvider>>(Base
 		private async _redeemAtResource(tokenEndpoint: string, idJag: string, resource: string, scopes: string[], resourceClientId: string, resourceClientSecret: string | undefined): Promise<IAuthorizationTokenResponse> {
 			const body = buildResourceRedemptionBody(resourceClientId, resourceClientSecret, idJag, resource, scopes);
 			this._logger.trace(`[XAA] POST ${tokenEndpoint} (ID-JAG redemption) client_id=${resourceClientId} resource=${resource} scope=${scopes.join(' ')}`);
-			const response = await fetch(tokenEndpoint, {
+			const response = await this._fetch(tokenEndpoint, {
 				method: 'POST',
 				headers: {
 					'Content-Type': 'application/x-www-form-urlencoded',

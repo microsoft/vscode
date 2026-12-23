@@ -26,6 +26,7 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { LanguageFeaturesService } from '../../../../common/services/languageFeaturesService.js';
 import { ILanguageService } from '../../../../common/languages/language.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 
 suite('suggest, word distance', function () {
 
@@ -65,7 +66,7 @@ suite('suggest, word distance', function () {
 			private _worker = new EditorWorker();
 
 			constructor() {
-				super(modelService, new class extends mock<ITextResourceConfigurationService>() { }, new NullLogService(), new TestLanguageConfigurationService(), new LanguageFeaturesService(), null!);
+				super(modelService, new class extends mock<ITextResourceConfigurationService>() { }, new NullLogService(), new TestLanguageConfigurationService(), new LanguageFeaturesService(), null!, NullTelemetryService);
 				this._worker.$acceptNewModel({
 					url: model.uri.toString(),
 					lines: model.getLinesContent(),

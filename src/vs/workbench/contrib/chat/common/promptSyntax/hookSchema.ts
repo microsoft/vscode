@@ -11,23 +11,16 @@ import { isAbsolute } from '../../../../../base/common/path.js';
 import { untildify } from '../../../../../base/common/labels.js';
 import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { interpolateHookCommandPluginRoot, IParsedHookCommand, PluginFormat } from '../../../../../platform/agentPlugins/common/pluginParsers.js';
-import { HookType, HOOKS_BY_TARGET, HOOK_METADATA } from './hookTypes.js';
+import { getAgentHookMetadata, getLocalFormatHookEventNames, HookType, HOOKS_BY_TARGET, HOOK_METADATA } from './hookTypes.js';
 import { Target } from './promptTypes.js';
 import { IValue, IMapValue } from './promptFileParser.js';
 
 /**
  * A single hook command configuration.
- * Extends the platform-layer {@link IParsedHookCommand} with editor-specific
- * metadata used for UI display and field highlighting.
+ * Extends the platform-layer {@link IParsedHookCommand} with the `type` discriminator.
  */
 export interface IHookCommand extends IParsedHookCommand {
 	readonly type: 'command';
-	/** Original JSON field name that provided the windows command. */
-	readonly windowsSource?: 'windows' | 'powershell';
-	/** Original JSON field name that provided the linux command. */
-	readonly linuxSource?: 'linux' | 'bash';
-	/** Original JSON field name that provided the osx command. */
-	readonly osxSource?: 'osx' | 'bash';
 }
 
 /**
@@ -88,17 +81,24 @@ export function mergeHooks(base: ChatRequestHooks | undefined, additional: ChatR
  * Descriptions for hook command fields, used by both the JSON schema and the hover provider.
  */
 export const HOOK_COMMAND_FIELD_DESCRIPTIONS: Record<string, string> = {
-	type: nls.localize('hook.type', 'Must be "command".'),
+	type: nls.localize('hook.type', 'Hook action type. Supported values depend on the active harness.'),
 	command: nls.localize('hook.command', 'The command to execute. This is the default cross-platform command.'),
 	windows: nls.localize('hook.windows', 'Windows-specific command. If specified and running on Windows, this overrides the "command" field.'),
 	linux: nls.localize('hook.linux', 'Linux-specific command. If specified and running on Linux, this overrides the "command" field.'),
 	osx: nls.localize('hook.osx', 'macOS-specific command. If specified and running on macOS, this overrides the "command" field.'),
 	bash: nls.localize('hook.bash', 'Bash command for Linux and macOS.'),
 	powershell: nls.localize('hook.powershell', 'PowerShell command for Windows.'),
+	exec: nls.localize('hook.exec', 'Native executable path. Cannot be combined with a shell command.'),
+	args: nls.localize('hook.args', 'Arguments passed to the native executable.'),
 	cwd: nls.localize('hook.cwd', 'Working directory for the script (relative to repository root).'),
 	env: nls.localize('hook.env', 'Additional environment variables that are merged with the existing environment.'),
 	timeout: nls.localize('hook.timeout', 'Maximum execution time in seconds (default: 30).'),
 	timeoutSec: nls.localize('hook.timeoutSec', 'Maximum execution time in seconds (default: 10).'),
+	matcher: nls.localize('hook.matcher', 'Regular expression selecting matching tools or events.'),
+	url: nls.localize('hook.url', 'HTTP or HTTPS URL invoked by the hook.'),
+	headers: nls.localize('hook.headers', 'HTTP headers sent with the request.'),
+	allowedEnvVars: nls.localize('hook.allowedEnvVars', 'Environment variable names whose values may be exposed to the HTTP hook.'),
+	prompt: nls.localize('hook.prompt', 'Prompt text added when the session starts.'),
 };
 
 /**
@@ -176,11 +176,6 @@ function buildHookProperties(target: Target, arraySchema: IJSONSchema): Record<s
 }
 
 /**
- * Hook properties for the VS Code format.
- */
-const vscodeHookProperties: Record<string, IJSONSchema> = buildHookProperties(Target.VSCode, hookArraySchema);
-
-/**
  * Hook command schema for the Copilot CLI format.
  * Adds `bash`, `powershell`, and `timeoutSec` fields alongside the standard ones.
  */
@@ -189,15 +184,20 @@ const copilotCliHookCommandSchema: IJSONSchema = {
 	additionalProperties: true,
 	required: ['type'],
 	anyOf: [
+		{ required: ['command'] },
 		{ required: ['bash'] },
 		{ required: ['powershell'] }
 	],
-	errorMessage: nls.localize('hook.cliCommandRequired', 'At least one of "bash" or "powershell" must be specified.'),
+	errorMessage: nls.localize('hook.cliCommandRequired', 'At least one of "command", "bash", or "powershell" must be specified.'),
 	properties: {
 		type: {
 			type: 'string',
 			enum: ['command'],
 			description: HOOK_COMMAND_FIELD_DESCRIPTIONS.type
+		},
+		command: {
+			type: 'string',
+			description: HOOK_COMMAND_FIELD_DESCRIPTIONS.command
 		},
 		bash: {
 			type: 'string',
@@ -234,6 +234,24 @@ const copilotCliHookArraySchema: IJSONSchema = {
  */
 const copilotCliHookProperties: Record<string, IJSONSchema> = buildHookProperties(Target.GitHubCopilot, copilotCliHookArraySchema);
 
+const localFormatDeprecationMessage = nls.localize('hookFile.localFormatDeprecated', 'This event name uses the deprecated Local hook format, so this hook may not work in Copilot sessions. Migrate the hook file and its scripts with the agent: open Chat Customizations and select Migrations.');
+
+/**
+ * Capitalised (Local format) event names, each marked as deprecated, whether or not the file has a "version".
+ * In files without a "version", the Local event names keep the Local command validation they always had.
+ * Elsewhere, capitalised entries are only marked, so valid Claude-style nested entries do not gain new errors.
+ */
+function buildLocalFormatHookProperties(validateLocalCommands: boolean): Record<string, IJSONSchema> {
+	return Object.fromEntries(getLocalFormatHookEventNames().map(name => {
+		const localHookType = HOOKS_BY_TARGET[Target.VSCode][name];
+		return [name, {
+			...(validateLocalCommands && localHookType ? hookArraySchema : {}),
+			description: localHookType ? HOOK_METADATA[localHookType]?.description : getAgentHookMetadata(Target.GitHubCopilot, name)?.description,
+			deprecationMessage: localFormatDeprecationMessage,
+		}];
+	}));
+}
+
 export const hookFileSchema: IJSONSchema = {
 	$schema: 'http://json-schema.org/draft-07/schema#',
 	type: 'object',
@@ -263,7 +281,7 @@ export const hookFileSchema: IJSONSchema = {
 				description: nls.localize('hookFile.version', 'Hook configuration format version.'),
 			},
 			hooks: {
-				properties: copilotCliHookProperties
+				properties: { ...copilotCliHookProperties, ...buildLocalFormatHookProperties(false) }
 			}
 		}
 	},
@@ -271,7 +289,7 @@ export const hookFileSchema: IJSONSchema = {
 		// VS Code / PascalCase format
 		properties: {
 			hooks: {
-				properties: vscodeHookProperties
+				properties: buildLocalFormatHookProperties(true)
 			}
 		}
 	},
@@ -280,18 +298,19 @@ export const hookFileSchema: IJSONSchema = {
 			label: nls.localize('hookFile.snippet.basic', 'Basic hook configuration'),
 			description: nls.localize('hookFile.snippet.basic.description', 'A basic hook configuration with common hooks'),
 			body: {
+				version: 1,
 				hooks: {
-					SessionStart: [
+					sessionStart: [
 						{
 							type: 'command',
 							command: '${1:echo "Session started" >> session.log}',
 						}
 					],
-					PreToolUse: [
+					preToolUse: [
 						{
 							type: 'command',
 							command: '${2:./scripts/validate.sh}',
-							timeout: 15
+							timeoutSec: 15
 						}
 					]
 				}
@@ -324,7 +343,7 @@ export function toHookType(rawHookTypeId: string): HookType | undefined {
  * - powershell -> windows
  * This is an internal helper - use resolveHookCommand for the full resolution.
  */
-function normalizeHookCommand(raw: Record<string, unknown>): { command?: string; windows?: string; linux?: string; osx?: string; windowsSource?: 'windows' | 'powershell'; linuxSource?: 'linux' | 'bash'; osxSource?: 'osx' | 'bash'; cwd?: string; env?: Record<string, string>; timeout?: number } | undefined {
+function normalizeHookCommand(raw: Record<string, unknown>): { command?: string; windows?: string; linux?: string; osx?: string; cwd?: string; env?: Record<string, string>; timeout?: number } | undefined {
 	if (raw.type !== 'command') {
 		return undefined;
 	}
@@ -344,38 +363,16 @@ function normalizeHookCommand(raw: Record<string, unknown>): { command?: string;
 	const linux = hasLinux ? raw.linux as string : (hasBash ? raw.bash as string : undefined);
 	const osx = hasOsx ? raw.osx as string : (hasBash ? raw.bash as string : undefined);
 
-	// Track source field names for editor focus (which JSON field to highlight)
-	const windowsSource: 'windows' | 'powershell' | undefined = hasWindows ? 'windows' : (hasPowerShell ? 'powershell' : undefined);
-	const linuxSource: 'linux' | 'bash' | undefined = hasLinux ? 'linux' : (hasBash ? 'bash' : undefined);
-	const osxSource: 'osx' | 'bash' | undefined = hasOsx ? 'osx' : (hasBash ? 'bash' : undefined);
-
 	return {
 		...(hasCommand && { command: raw.command as string }),
 		...(windows && { windows }),
 		...(linux && { linux }),
 		...(osx && { osx }),
-		...(windowsSource && { windowsSource }),
-		...(linuxSource && { linuxSource }),
-		...(osxSource && { osxSource }),
 		...(typeof raw.cwd === 'string' && { cwd: raw.cwd }),
 		...(typeof raw.env === 'object' && raw.env !== null && { env: raw.env as Record<string, string> }),
 		...(typeof raw.timeout !== 'number' && typeof raw.timeoutSec === 'number' && { timeout: raw.timeoutSec }),
 		...(typeof raw.timeout === 'number' && { timeout: raw.timeout }),
 	};
-}
-
-/**
- * Gets a label for the given platform.
- */
-export function getPlatformLabel(os: OperatingSystem): string {
-	if (os === OperatingSystem.Windows) {
-		return 'Windows';
-	} else if (os === OperatingSystem.Macintosh) {
-		return 'macOS';
-	} else if (os === OperatingSystem.Linux) {
-		return 'Linux';
-	}
-	return '';
 }
 
 /**
@@ -395,54 +392,6 @@ export function resolveEffectiveCommand(hook: IParsedHookCommand, os: OperatingS
 
 	// Fall back to the default command
 	return hook.command;
-}
-
-/**
- * Checks if the hook is using a platform-specific command override.
- */
-export function isUsingPlatformOverride(hook: IParsedHookCommand, os: OperatingSystem): boolean {
-	if (os === OperatingSystem.Windows && hook.windows) {
-		return true;
-	} else if (os === OperatingSystem.Macintosh && hook.osx) {
-		return true;
-	} else if (os === OperatingSystem.Linux && hook.linux) {
-		return true;
-	}
-	return false;
-}
-
-/**
- * Gets the source shell type for the effective command on the given platform.
- * Returns 'powershell' if the Windows command came from a powershell field,
- * 'bash' if the Linux/macOS command came from a bash field,
- * or undefined for default shell handling.
- */
-export function getEffectiveCommandSource(hook: IHookCommand, os: OperatingSystem): 'powershell' | 'bash' | undefined {
-	if (os === OperatingSystem.Windows && hook.windows && hook.windowsSource === 'powershell') {
-		return 'powershell';
-	} else if (os === OperatingSystem.Macintosh && hook.osx && hook.osxSource === 'bash') {
-		return 'bash';
-	} else if (os === OperatingSystem.Linux && hook.linux && hook.linuxSource === 'bash') {
-		return 'bash';
-	}
-	return undefined;
-}
-
-/**
- * Gets the original JSON field key name for the given platform's command.
- * Returns the actual field name from the JSON (e.g., 'bash' instead of 'osx' if bash was used).
- * This is used for editor focus to highlight the correct field.
- */
-export function getEffectiveCommandFieldKey(hook: IHookCommand | IParsedHookCommand, os: OperatingSystem): string {
-	const h = hook as Partial<IHookCommand>;
-	if (os === OperatingSystem.Windows && hook.windows) {
-		return h.windowsSource ?? 'windows';
-	} else if (os === OperatingSystem.Macintosh && hook.osx) {
-		return h.osxSource ?? 'osx';
-	} else if (os === OperatingSystem.Linux && hook.linux) {
-		return h.linuxSource ?? 'linux';
-	}
-	return 'command';
 }
 
 /**
@@ -492,9 +441,6 @@ export function resolveHookCommand(raw: Record<string, unknown>, workspaceRootUr
 		...(normalized.windows && { windows: normalized.windows }),
 		...(normalized.linux && { linux: normalized.linux }),
 		...(normalized.osx && { osx: normalized.osx }),
-		...(normalized.windowsSource && { windowsSource: normalized.windowsSource }),
-		...(normalized.linuxSource && { linuxSource: normalized.linuxSource }),
-		...(normalized.osxSource && { osxSource: normalized.osxSource }),
 		...(cwdUri && { cwd: cwdUri }),
 		...(normalized.env && { env: normalized.env }),
 		...(normalized.timeout !== undefined && { timeout: normalized.timeout }),
@@ -513,7 +459,7 @@ export function extractHookCommandsFromItem(
 	item: unknown,
 	workspaceRootUri: URI | undefined,
 	userHome: string,
-	plugin?: { readonly uri: URI; readonly format: PluginFormat },
+	plugin?: { readonly uri: URI; readonly format: PluginFormat; readonly targetOs?: OperatingSystem },
 ): IHookCommand[] {
 	if (!item || typeof item !== 'object') {
 		return [];
@@ -530,7 +476,7 @@ export function extractHookCommandsFromItem(
 				continue;
 			}
 			const raw = nestedHook as Record<string, unknown>;
-			const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(raw, plugin.uri, plugin.format) : raw);
+			const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(raw, plugin.uri, plugin.format, plugin.targetOs) : raw);
 			const resolved = resolveHookCommand(normalized, workspaceRootUri, userHome);
 			if (resolved) {
 				commands.push(resolved);
@@ -538,7 +484,7 @@ export function extractHookCommandsFromItem(
 		}
 	} else {
 		// Direct command object
-		const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(itemObj, plugin.uri, plugin.format) : itemObj);
+		const normalized = normalizeForResolve(plugin ? interpolateHookCommandPluginRoot(itemObj, plugin.uri, plugin.format, plugin.targetOs) : itemObj);
 		const resolved = resolveHookCommand(normalized, workspaceRootUri, userHome);
 		if (resolved) {
 			commands.push(resolved);
@@ -608,7 +554,7 @@ function yamlValueToPlain(value: IValue): unknown {
  * @param workspaceRootUri Workspace root for resolving relative `cwd` paths.
  * @param userHome User home directory path for tilde expansion.
  * @param target The agent's target, used to resolve hook type names correctly.
- * @param plugin The contributing plugin, used to resolve format-specific plugin-root variables.
+ * @param plugin The contributing plugin, used to resolve format-specific plugin-root variables. Its `targetOs` is the operating system the plugin's files are on.
  * @returns Resolved hooks organized by hook type, ready for use in {@link ChatRequestHooks}.
  */
 export function parseSubagentHooksFromYaml(
@@ -616,7 +562,7 @@ export function parseSubagentHooksFromYaml(
 	workspaceRootUri: URI | undefined,
 	userHome: string,
 	target: Target = Target.Undefined,
-	plugin?: { readonly uri: URI; readonly format: PluginFormat },
+	plugin?: { readonly uri: URI; readonly format: PluginFormat; readonly targetOs?: OperatingSystem },
 ): ChatRequestHooks {
 	const result: Record<string, IHookCommand[]> = {};
 	const targetHookMap = HOOKS_BY_TARGET[target] ?? HOOKS_BY_TARGET[Target.Undefined];

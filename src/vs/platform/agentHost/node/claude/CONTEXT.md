@@ -174,12 +174,16 @@ Anthropic-canonical IDs (`claude-opus-4-6-20250929`). Translation is
 
 - `filterSupportedBetas()` in `node/claude/anthropicBetas.ts` accepts the
   `SUPPORTED_ANTHROPIC_BETAS` families: `interleaved-thinking`,
-  `context-management`, `advanced-tool-use`, and `per-turn-control`.
+  `context-management`, `advanced-tool-use`, `per-turn-control`, and
+  `thinking-display-updates`.
   Allowlist match is prefix + `-` (date-suffix discipline).
 - The filter only forwards supported betas supplied by the SDK; it does not
   inject compatibility betas.
 - The SDK's `per-turn-control` beta is passed through so CAPI can accept
   per-message `output_config`.
+- The SDK's `thinking-display-updates` beta is passed through so CAPI can
+  accept `thinking: { type: 'adaptive', display: 'updates' }`. Without it,
+  CAPI returns 400 and the SDK retries the request without `display`.
 - Applied at `POST /v1/messages` after auth, before model translation.
   If the filtered result is a non-empty string, set it on the outbound
   `ICopilotApiServiceRequestOptions.headers['anthropic-beta']`. If
@@ -708,17 +712,16 @@ to snapshot before/after content, but they are user-bypassable. And
 'bypassPermissions'`. The non-bypassable signal is the SDK message
 stream itself: the SDK has to yield the canonical assistant
 `tool_use` block and the synthetic-user `tool_result` block
-regardless of permission mode or hook configuration. So
-`ClaudeAgentSession._processMessages` interposes
-`_observeAssistantMessage` (fire-and-forget pre-snapshot) and
-`_observeUserMessage` (awaited after-snapshot, populating
-`ClaudeMapperState` before the synchronous mapper runs) directly in
-the message-pump loop. Mirrors the production extension's dispatch-time
+regardless of permission mode or hook configuration. `ClaudeSdkMessageRouter`
+starts the pre-snapshot on the assistant message and awaits the after-snapshot
+on the user message before mapping it. This mirrors the production extension's dispatch-time
 observation at
 [`claudeMessageDispatch.ts:200`](../../../../../../extensions/copilot/src/extension/chatSessions/claude/common/claudeMessageDispatch.ts#L200).
 The pre-snapshot races tool execution but the SDK's own I/O before
 the write gives sufficient microtask headroom — same guarantee
 production relies on with `stream.externalEdit`.
+
+Background subagent edits belong to the owning chat's latest SDK turn at tool start, even if the result arrives between turns. Host-local commands do not receive edit attribution. Restoring a checkpoint drains in-flight writes before pruning and discards pending snapshots from the old query.
 
 **Per-session sequencer.** Both flows funnel through the same
 `_sessionSequencer`; at most one outstanding permission/input
@@ -1268,10 +1271,7 @@ Mapping that to the IAgent lifecycle:
 | Forked session (`forkSession` already wrote the file) | Yes | `resume: <forkedSessionId>` — SDK resumes the on-disk transcript |
 | Restored / imported session (already on disk from a prior process) | Yes | `resume: <sessionId>` |
 
-The agent must track "is this session id backed by an on-disk file
-yet?" across its provisional/materialize lifecycle so it picks the
-correct field. The fork path flips the bit at `forkSession` return
-time; the fresh path flips it at `query({ sessionId })` return time.
+Rebuilds preserve fresh mode until the pipeline receives `system/init`; starting a warm subprocess alone does not establish a resumable conversation. Forked and restored chats retain resume mode even when rebuilt before their first send in the current process. Configuration changes during startup must therefore select resume mode using both the materialization context and the pipeline's initialization state.
 
 #### Fork sub-flow
 

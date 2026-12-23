@@ -6,7 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -71,13 +71,6 @@ class TestUpdateService extends AbstractUpdateService {
 
 	/** Forces the service into a given state so tests can exercise cancellation from a cancellable state. */
 	forceState(state: State, options?: { deferred?: boolean }): void { this.setState(state, options); }
-
-	/** When set, overrides whether a pending update can be replaced by a newer one. */
-	overwriteSupported: boolean | undefined;
-
-	protected override get supportsUpdateOverwrite(): boolean {
-		return this.overwriteSupported ?? super.supportsUpdateOverwrite;
-	}
 
 	feedUrl: string | undefined = 'https://update.example/feed';
 
@@ -508,23 +501,50 @@ suite('AbstractUpdateService', () => {
 		}
 	});
 
-	test('does not replace a pending update when overwriting is not supported', async () => {
+	test('unattended restarts do not download a newer update on a metered connection', async () => {
 		const clock = sinon.useFakeTimers();
 		try {
-			const service = createService('default', { supportsUpdateOverwrite: true });
-			await service.whenInitialized;
-			service.overwriteSupported = false;
-			service.setLatestVersionResult(Promise.resolve(false));
-			service.forceState(State.Ready({ version: 'pending' }, false, false));
+			const results: Record<string, { checkCount: number; state: StateType }> = {};
+			for (const unattended of [true, false]) {
+				const service = createService('default', { isConnectionMetered: true, supportsUpdateOverwrite: true });
+				await service.whenInitialized;
+				service.setLatestVersionResult(Promise.resolve(false));
+				service.forceState(State.Ready({ version: 'pending' }, false, false));
 
-			await clock.tickAsync(5 * 60 * 1000);
-			await service.quitAndInstall();
-			await clock.tickAsync(0);
+				await service.quitAndInstall({ unattended });
+				await clock.tickAsync(0);
+				results[unattended ? 'unattended' : 'explicit'] = { checkCount: service.checkCount, state: service.state.type };
+			}
 
-			assert.deepStrictEqual({ checkCount: service.checkCount, state: service.state.type }, { checkCount: 0, state: StateType.Restarting });
+			assert.deepStrictEqual(results, {
+				unattended: { checkCount: 0, state: StateType.Restarting },
+				explicit: { checkCount: 1, state: StateType.Overwriting },
+			});
 		} finally {
 			clock.restore();
 		}
+	});
+
+	test('does not shut down when the restart is cancelled while checking for a newer update', async () => {
+		const results: Record<string, StateType> = {};
+		for (const cancelled of [true, false]) {
+			const service = createService('default', { supportsUpdateOverwrite: true });
+			await service.whenInitialized;
+			const latestVersionResult = new DeferredPromise<boolean | undefined>();
+			service.setLatestVersionResult(latestVersionResult.p);
+			service.forceState(State.Ready({ version: 'pending' }, false, false));
+
+			const cts = store.add(new CancellationTokenSource());
+			const restart = service.quitAndInstall({ unattended: true, token: cts.token });
+			if (cancelled) {
+				cts.cancel(); // the user returns while checking
+			}
+			latestVersionResult.complete(true);
+			await restart;
+			results[cancelled ? 'cancelled' : 'notCancelled'] = service.state.type;
+		}
+
+		assert.deepStrictEqual(results, { cancelled: StateType.Ready, notCancelled: StateType.Restarting });
 	});
 
 	test('permanent disablement ignores runtime mode changes', async () => {

@@ -8,9 +8,10 @@ import { $, Dimension, addStandardDisposableListener, append } from '../../../..
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { ITableContextMenuEvent, ITableRenderer, ITableVirtualDelegate } from '../../../../base/browser/ui/table/table.js';
 import { binarySearch2 } from '../../../../base/common/arrays.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Color } from '../../../../base/common/color.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, MutableDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { isAbsolute } from '../../../../base/common/path.js';
 import { Constants } from '../../../../base/common/uint.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -43,6 +44,8 @@ import { InstructionBreakpoint } from '../common/debugModel.js';
 import { getUriFromSource } from '../common/debugSource.js';
 import { isUriString, sourcesEqual } from '../common/debugUtils.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { EditorsOrder } from '../../../common/editor.js';
+import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IMenu, IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
@@ -96,6 +99,7 @@ export class DisassemblyView extends EditorPane {
 	private _instructionBpList: readonly IInstructionBreakpoint[] = [];
 	private _enableSourceCodeRender: boolean = true;
 	private _loadingLock: boolean = false;
+	private _disassemblyGeneration = 0;
 	private readonly _referenceToMemoryAddress = new Map<string, bigint>();
 	private menu: IMenu;
 
@@ -154,14 +158,14 @@ export class DisassemblyView extends EditorPane {
 		return this._debugService.getModel().getSessions(false).
 			map(session => session.getAllThreads()).
 			reduce((prev, curr) => prev.concat(curr), []).
-			map(thread => thread.getTopStackFrame()).
+			map(thread => thread.getTopStackFrame(true)).
 			map(frame => frame?.instructionPointerReference).
 			map(ref => ref ? this.getReferenceAddress(ref) : undefined);
 	}
 
-	// Instruction reference of the top stack frame of the focused stack
+	// Instruction reference of the preferred disassembly frame in the focused stack
 	get focusedCurrentInstructionReference() {
-		return this._debugService.getViewModel().focusedStackFrame?.thread.getTopStackFrame()?.instructionPointerReference;
+		return this._debugService.getViewModel().focusedStackFrame?.thread.getTopStackFrame(true)?.instructionPointerReference;
 	}
 
 	get focusedCurrentInstructionAddress() {
@@ -278,16 +282,26 @@ export class DisassemblyView extends EditorPane {
 			}
 
 			if (e.oldScrollTop > e.scrollTop && e.scrollTop < e.height) {
+				const generation = this._disassemblyGeneration;
 				this._loadingLock = true;
 				const prevTop = Math.floor(e.scrollTop / this.fontInfo.lineHeight);
-				this.scrollUp_LoadDisassembledInstructions(DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD).then((loaded) => {
-					if (loaded > 0) {
+				this.scrollUp_LoadDisassembledInstructions(DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, generation).then(loaded => {
+					if (loaded > 0 && generation === this._disassemblyGeneration) {
 						this._disassembledInstructions!.reveal(prevTop + loaded, 0);
 					}
-				}).finally(() => { this._loadingLock = false; });
+				}).finally(() => {
+					if (generation === this._disassemblyGeneration) {
+						this._loadingLock = false;
+					}
+				});
 			} else if (e.oldScrollTop < e.scrollTop && e.scrollTop + e.height > e.scrollHeight - e.height) {
+				const generation = this._disassemblyGeneration;
 				this._loadingLock = true;
-				this.scrollDown_LoadDisassembledInstructions(DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD).finally(() => { this._loadingLock = false; });
+				this.scrollDown_LoadDisassembledInstructions(DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, generation).finally(() => {
+					if (generation === this._disassemblyGeneration) {
+						this._loadingLock = false;
+					}
+				});
 			}
 		}));
 
@@ -307,7 +321,7 @@ export class DisassemblyView extends EditorPane {
 				let changed = false;
 				bpEvent.added?.forEach((bp) => {
 					if (bp instanceof InstructionBreakpoint) {
-						const index = this.getIndexFromReferenceAndOffset(bp.instructionReference, bp.offset);
+						const index = this.getIndexFromAddress(bp.address);
 						if (index >= 0) {
 							this._disassembledInstructions!.row(index).isBreakpointSet = true;
 							this._disassembledInstructions!.row(index).isBreakpointEnabled = bp.enabled;
@@ -318,7 +332,7 @@ export class DisassemblyView extends EditorPane {
 
 				bpEvent.removed?.forEach((bp) => {
 					if (bp instanceof InstructionBreakpoint) {
-						const index = this.getIndexFromReferenceAndOffset(bp.instructionReference, bp.offset);
+						const index = this.getIndexFromAddress(bp.address);
 						if (index >= 0) {
 							this._disassembledInstructions!.row(index).isBreakpointSet = false;
 							changed = true;
@@ -328,7 +342,7 @@ export class DisassemblyView extends EditorPane {
 
 				bpEvent.changed?.forEach((bp) => {
 					if (bp instanceof InstructionBreakpoint) {
-						const index = this.getIndexFromReferenceAndOffset(bp.instructionReference, bp.offset);
+						const index = this.getIndexFromAddress(bp.address);
 						if (index >= 0) {
 							if (this._disassembledInstructions!.row(index).isBreakpointEnabled !== bp.enabled) {
 								this._disassembledInstructions!.row(index).isBreakpointEnabled = bp.enabled;
@@ -341,13 +355,6 @@ export class DisassemblyView extends EditorPane {
 				// get an updated list so that items beyond the current range would render when reached.
 				this._instructionBpList = this._debugService.getModel().getInstructionBreakpoints();
 
-				// breakpoints restored from a previous session can be based on memory
-				// references that may no longer exist in the current session. Request
-				// those instructions to be loaded so the BP can be displayed.
-				for (const bp of this._instructionBpList) {
-					this.primeMemoryReference(bp.instructionReference);
-				}
-
 				if (changed) {
 					this._onDidChangeStackFrame.fire();
 				}
@@ -358,6 +365,8 @@ export class DisassemblyView extends EditorPane {
 			if ((e === State.Running || e === State.Stopped) &&
 				(this._previousDebuggingState !== State.Running && this._previousDebuggingState !== State.Stopped)) {
 				// Just started debugging, clear the view
+				this._disassemblyGeneration++;
+				this._loadingLock = false;
 				this.clear();
 				this._enableSourceCodeRender = this._configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.showSourceCode;
 			}
@@ -371,16 +380,34 @@ export class DisassemblyView extends EditorPane {
 		this._disassembledInstructions?.layout(dimension.height);
 	}
 
-	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean) {
+	async goToInstructionAndOffset(instructionReference: string, offset: number, focus?: boolean, token: CancellationToken = CancellationToken.None): Promise<boolean> {
+		if (token.isCancellationRequested) {
+			return false;
+		}
+
+		const generation = ++this._disassemblyGeneration;
+		this._loadingLock = false;
 		let addr = this._referenceToMemoryAddress.get(instructionReference);
 		if (addr === undefined) {
-			await this.loadDisassembledInstructions(instructionReference, 0, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 2);
+			this._loadingLock = true;
+			try {
+				await this.loadDisassembledInstructions(instructionReference, 0, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 2, token, generation, offset);
+			} finally {
+				if (generation === this._disassemblyGeneration) {
+					this._loadingLock = false;
+				}
+			}
+			if (token.isCancellationRequested) {
+				return false;
+			}
 			addr = this._referenceToMemoryAddress.get(instructionReference);
 		}
 
-		if (addr) {
-			this.goToAddress(addr + BigInt(offset), focus);
+		if (addr !== undefined && !token.isCancellationRequested) {
+			return this.goToAddress(addr + BigInt(offset), focus);
 		}
+
+		return false;
 	}
 
 	/** Gets the address associated with the instruction reference. */
@@ -396,12 +423,16 @@ export class DisassemblyView extends EditorPane {
 			return false;
 		}
 
-		if (!address) {
+		if (address < 0n) {
 			return false;
 		}
 
 		const index = this.getIndexFromAddress(address);
 		if (index >= 0) {
+			if (this._disassembledInstructions.row(index).instruction.presentationHint === 'invalid') {
+				return false;
+			}
+
 			this._disassembledInstructions.reveal(index);
 
 			if (focus) {
@@ -414,7 +445,7 @@ export class DisassemblyView extends EditorPane {
 		return false;
 	}
 
-	private async scrollUp_LoadDisassembledInstructions(instructionCount: number): Promise<number> {
+	private async scrollUp_LoadDisassembledInstructions(instructionCount: number, generation: number): Promise<number> {
 		const first = this._disassembledInstructions?.row(0);
 		if (first) {
 			return this.loadDisassembledInstructions(
@@ -422,13 +453,15 @@ export class DisassemblyView extends EditorPane {
 				first.instructionReferenceOffset,
 				first.instructionOffset - instructionCount,
 				instructionCount,
+				CancellationToken.None,
+				generation,
 			);
 		}
 
 		return 0;
 	}
 
-	private async scrollDown_LoadDisassembledInstructions(instructionCount: number): Promise<number> {
+	private async scrollDown_LoadDisassembledInstructions(instructionCount: number, generation: number): Promise<number> {
 		const last = this._disassembledInstructions?.row(this._disassembledInstructions?.length - 1);
 		if (last) {
 			return this.loadDisassembledInstructions(
@@ -436,48 +469,35 @@ export class DisassemblyView extends EditorPane {
 				last.instructionReferenceOffset,
 				last.instructionOffset + 1,
 				instructionCount,
+				CancellationToken.None,
+				generation,
 			);
 		}
 
 		return 0;
 	}
 
-	/**
-	 * Sets the memory reference address. We don't just loadDisassembledInstructions
-	 * for this, since we can't really deal with discontiguous ranges (we can't
-	 * detect _if_ a range is discontiguous since we don't know how much memory
-	 * comes between instructions.)
-	 */
-	private async primeMemoryReference(instructionReference: string) {
-		if (this._referenceToMemoryAddress.has(instructionReference)) {
-			return true;
+	/** Loads disasembled instructions. Returns the number of instructions that were loaded. */
+	private async loadDisassembledInstructions(instructionReference: string, offset: number, instructionOffset: number, instructionCount: number, token: CancellationToken = CancellationToken.None, generation = this._disassemblyGeneration, targetOffset?: number): Promise<number> {
+		const session = this.debugSession;
+		const resultEntries = await session?.disassemble(instructionReference, offset, instructionOffset, instructionCount);
+		if (token.isCancellationRequested || generation !== this._disassemblyGeneration) {
+			return 0;
 		}
 
-		const s = await this.debugSession?.disassemble(instructionReference, 0, 0, 1);
-		if (s && s.length > 0) {
-			try {
-				this._referenceToMemoryAddress.set(instructionReference, BigInt(s[0].address));
-				return true;
-			} catch {
-				return false;
+		// Ensure we always load the baseline instructions so we know what address the instructionReference refers to.
+		if (!this._referenceToMemoryAddress.has(instructionReference) && instructionOffset !== 0 && (instructionOffset > 0 || instructionOffset + instructionCount <= 0)) {
+			await this.loadDisassembledInstructions(instructionReference, 0, 0, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD, token, generation);
+			if (token.isCancellationRequested || generation !== this._disassemblyGeneration) {
+				return 0;
 			}
 		}
 
-		return false;
-	}
-
-	/** Loads disasembled instructions. Returns the number of instructions that were loaded. */
-	private async loadDisassembledInstructions(instructionReference: string, offset: number, instructionOffset: number, instructionCount: number): Promise<number> {
-		const session = this.debugSession;
-		const resultEntries = await session?.disassemble(instructionReference, offset, instructionOffset, instructionCount);
-
-		// Ensure we always load the baseline instructions so we know what address the instructionReference refers to.
-		if (!this._referenceToMemoryAddress.has(instructionReference) && instructionOffset !== 0) {
-			await this.loadDisassembledInstructions(instructionReference, 0, 0, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD);
-		}
-
 		if (session && resultEntries && this._disassembledInstructions) {
+			// Instruction references are opaque and may point into unrelated memory, so
+			// never mix instructions loaded from different references (#291640, #291642).
 			const newEntries: IDisassembledInstructionEntry[] = [];
+			let referenceAddress: bigint | undefined;
 
 			let lastLocation: DebugProtocol.Source | undefined;
 			let lastLine: IRange | undefined;
@@ -534,7 +554,7 @@ export class DisassemblyView extends EditorPane {
 
 				// if we just loaded the first instruction for this reference, mark its address.
 				if (offset === 0 && thisInstructionOffset === 0) {
-					this._referenceToMemoryAddress.set(instructionReference, address);
+					referenceAddress = address;
 				}
 			}
 
@@ -542,25 +562,33 @@ export class DisassemblyView extends EditorPane {
 				return 0;
 			}
 
-			const refBaseAddress = this._referenceToMemoryAddress.get(instructionReference);
-			const bps = this._instructionBpList.map(p => {
-				const base = this._referenceToMemoryAddress.get(p.instructionReference);
-				if (!base) {
-					return undefined;
-				}
-				return {
-					enabled: p.enabled,
-					address: base + BigInt(p.offset || 0),
-				};
-			});
+			if (token.isCancellationRequested || generation !== this._disassemblyGeneration) {
+				return 0;
+			}
 
-			if (refBaseAddress !== undefined) {
-				for (const entry of newEntries) {
-					const bp = bps.find(p => p?.address === entry.address);
-					if (bp) {
-						entry.isBreakpointSet = true;
-						entry.isBreakpointEnabled = bp.enabled;
-					}
+			const replacesDifferentReference = this._disassembledInstructions.length > 0 && this._disassembledInstructions.row(0).instructionReference !== instructionReference;
+			if (replacesDifferentReference && targetOffset !== undefined) {
+				const targetAddress = referenceAddress ?? this._referenceToMemoryAddress.get(instructionReference);
+				const targetInstructionAddress = targetAddress === undefined ? undefined : targetAddress + BigInt(targetOffset);
+				const targetInstruction = targetInstructionAddress === undefined || targetInstructionAddress < 0n ? undefined : newEntries.find(entry => entry.address === targetInstructionAddress);
+				if (!targetInstruction || targetInstruction.instruction.presentationHint === 'invalid') {
+					return 0;
+				}
+			}
+
+			if (replacesDifferentReference) {
+				this.clear();
+			}
+
+			if (referenceAddress !== undefined) {
+				this._referenceToMemoryAddress.set(instructionReference, referenceAddress);
+			}
+
+			for (const entry of newEntries) {
+				const bp = this._instructionBpList.find(bp => bp.address === entry.address);
+				if (bp) {
+					entry.isBreakpointSet = true;
+					entry.isBreakpointEnabled = bp.enabled;
 				}
 			}
 
@@ -608,18 +636,9 @@ export class DisassemblyView extends EditorPane {
 		return 0;
 	}
 
-	private getIndexFromReferenceAndOffset(instructionReference: string, offset: number): number {
-		const addr = this._referenceToMemoryAddress.get(instructionReference);
-		if (addr === undefined) {
-			return -1;
-		}
-
-		return this.getIndexFromAddress(addr + BigInt(offset));
-	}
-
 	private getIndexFromAddress(address: bigint): number {
 		const disassembledInstructions = this._disassembledInstructions;
-		if (disassembledInstructions && disassembledInstructions.length > 0) {
+		if (disassembledInstructions && disassembledInstructions.length > 0 && disassembledInstructions.row(0) !== disassemblyNotAvailable) {
 			return binarySearch2(disassembledInstructions.length, index => {
 				const row = disassembledInstructions.row(index);
 				return Number(row.address - address);
@@ -637,10 +656,15 @@ export class DisassemblyView extends EditorPane {
 			return;
 		}
 
+		const generation = ++this._disassemblyGeneration;
 		this._loadingLock = true; // stop scrolling during the load.
 		this.clear();
 		this._instructionBpList = this._debugService.getModel().getInstructionBreakpoints();
-		this.loadDisassembledInstructions(instructionReference, offset, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 4, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 8).then(() => {
+		this.loadDisassembledInstructions(instructionReference, offset, -DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 4, DisassemblyView.NUM_INSTRUCTIONS_TO_LOAD * 8, CancellationToken.None, generation).then(() => {
+			if (generation !== this._disassemblyGeneration) {
+				return;
+			}
+
 			// on load, set the target instruction as the current instructionReference.
 			if (this._disassembledInstructions!.length > 0) {
 				let targetIndex: number | undefined = undefined;
@@ -1016,26 +1040,26 @@ class AccessibilityProvider implements IListAccessibilityProvider<IDisassembledI
 	}
 }
 
-export class DisassemblyViewContribution implements IWorkbenchContribution {
+export class DisassemblyViewContribution extends Disposable implements IWorkbenchContribution {
 
-	private readonly _onDidActiveEditorChangeListener: IDisposable;
-	private _onDidChangeModelLanguage: IDisposable | undefined;
+	static readonly ID = 'workbench.contrib.disassemblyView';
+
+	private readonly _onDidChangeModelLanguage = this._register(new MutableDisposable<IDisposable>());
 	private _languageSupportsDisassembleRequest: IContextKey<boolean> | undefined;
 
 	constructor(
 		@IEditorService editorService: IEditorService,
 		@IDebugService debugService: IDebugService,
-		@IContextKeyService contextKeyService: IContextKeyService
+		@IContextKeyService contextKeyService: IContextKeyService,
+		@IConfigurationService configurationService: IConfigurationService
 	) {
+		super();
 		contextKeyService.bufferChangeEvents(() => {
 			this._languageSupportsDisassembleRequest = CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST.bindTo(contextKeyService);
 		});
 
 		const onDidActiveEditorChangeListener = () => {
-			if (this._onDidChangeModelLanguage) {
-				this._onDidChangeModelLanguage.dispose();
-				this._onDidChangeModelLanguage = undefined;
-			}
+			this._onDidChangeModelLanguage.clear();
 
 			const activeTextEditorControl = editorService.activeTextEditorControl;
 			if (isCodeEditor(activeTextEditorControl)) {
@@ -1044,7 +1068,7 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 				// support disassembly
 				this._languageSupportsDisassembleRequest?.set(!!language && debugService.getAdapterManager().someDebuggerInterestedInLanguage(language));
 
-				this._onDidChangeModelLanguage = activeTextEditorControl.onDidChangeModelLanguage(e => {
+				this._onDidChangeModelLanguage.value = activeTextEditorControl.onDidChangeModelLanguage(e => {
 					this._languageSupportsDisassembleRequest?.set(debugService.getAdapterManager().someDebuggerInterestedInLanguage(e.newLanguage));
 				});
 			} else {
@@ -1053,12 +1077,22 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 		};
 
 		onDidActiveEditorChangeListener();
-		this._onDidActiveEditorChangeListener = editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener);
-	}
+		this._register(editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener));
 
-	dispose(): void {
-		this._onDidActiveEditorChangeListener.dispose();
-		this._onDidChangeModelLanguage?.dispose();
+		const viewModel = debugService.getViewModel();
+		let disassemblySession = viewModel.focusedSession;
+		this._register(viewModel.onDidFocusSession(session => {
+			if (session) {
+				disassemblySession = session;
+			}
+		}));
+		this._register(debugService.onDidEndSession(({ session, restart }) => {
+			if (!restart &&
+				configurationService.getValue<IDebugConfiguration>('debug').disassemblyView.closeOnEnd &&
+				disassemblySession === session) {
+				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
+			}
+		}));
 	}
 }
 

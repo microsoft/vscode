@@ -9,7 +9,7 @@ import { promisify } from 'util';
 import { ResourceQueue, timeout } from '../common/async.js';
 import { isEqualOrParent, isRootOrDriveLetter, randomPath } from '../common/extpath.js';
 import { normalizeNFC } from '../common/normalization.js';
-import { basename, dirname, join, normalize, sep } from '../common/path.js';
+import { basename, dirname, join, normalize, resolve, sep } from '../common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../common/resources.js';
 import { URI } from '../common/uri.js';
@@ -96,14 +96,23 @@ export interface IDirent {
 	isSymbolicLink(): boolean;
 }
 
+type OpenDir = (path: string, options: { bufferSize: number }) => Promise<{ read(): Promise<IDirent | null>; close(): Promise<void> }>;
+
+interface IReaddirOptions {
+	readonly withFileTypes: true;
+	/** Stop reading after this many entries, in filesystem order. */
+	readonly limit?: number;
+	readonly opendir?: OpenDir;
+}
+
 /**
  * Drop-in replacement of `fs.readdir` with support
  * for converting from macOS NFD unicon form to NFC
  * (https://github.com/nodejs/node/issues/2165)
  */
 async function readdir(path: string): Promise<string[]>;
-async function readdir(path: string, options: { withFileTypes: true }): Promise<IDirent[]>;
-async function readdir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function readdir(path: string, options: IReaddirOptions): Promise<IDirent[]>;
+async function readdir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
 	try {
 		return await doReaddir(path, options);
 	} catch (error) {
@@ -121,8 +130,56 @@ async function readdir(path: string, options?: { withFileTypes: true }): Promise
 	}
 }
 
-async function doReaddir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function doReaddir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
+	if (options?.limit !== undefined) {
+		return handleDirectoryChildren(await readDirWithLimit(path, options.limit, options.opendir));
+	}
+
 	return handleDirectoryChildren(await (options ? safeReaddirWithFileTypes(path) : fs.promises.readdir(path)));
+}
+
+async function readDirWithLimit(path: string, limit: number, opendir: OpenDir = fs.promises.opendir, bufferSize = 1024): Promise<IDirent[]> {
+	const children: IDirent[] = [];
+	if (limit === 0) {
+		return children;
+	}
+
+	const dir = await opendir(path, { bufferSize });
+	let retryWithSingleEntries = false;
+	try {
+		while (children.length < limit) {
+			let child: IDirent | null;
+			try {
+				child = await dir.read();
+			} catch (error) {
+				if (error.syscall !== 'lstat' || typeof error.path !== 'string') {
+					throw error;
+				}
+				if (bufferSize > 1) {
+					// Node discards the rest of the batch when lstat fails for an unknown entry type.
+					retryWithSingleEntries = true;
+					break;
+				}
+				child = unknownDirent(basename(error.path), error);
+			}
+			if (!child) {
+				break;
+			}
+			children.push(child);
+		}
+	} finally {
+		await dir.close();
+	}
+
+	return retryWithSingleEntries ? readDirWithLimit(path, limit, opendir, 1) : children;
+}
+
+function unknownDirent(name: string, error: NodeJS.ErrnoException): IDirent {
+	if (error.code !== 'ENOENT') {
+		console.warn('[node.js fs] unexpected error from lstat after readdir: ', error);
+	}
+
+	return { name, isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false };
 }
 
 async function safeReaddirWithFileTypes(path: string): Promise<IDirent[]> {
@@ -143,28 +200,20 @@ async function safeReaddirWithFileTypes(path: string): Promise<IDirent[]> {
 	const result: IDirent[] = [];
 	const children = await readdir(path);
 	for (const child of children) {
-		let isFile = false;
-		let isDirectory = false;
-		let isSymbolicLink = false;
-
 		try {
 			const lstat = await fs.promises.lstat(join(path, child));
-
-			isFile = lstat.isFile();
-			isDirectory = lstat.isDirectory();
-			isSymbolicLink = lstat.isSymbolicLink();
+			const isFile = lstat.isFile();
+			const isDirectory = lstat.isDirectory();
+			const isSymbolicLink = lstat.isSymbolicLink();
+			result.push({
+				name: child,
+				isFile: () => isFile,
+				isDirectory: () => isDirectory,
+				isSymbolicLink: () => isSymbolicLink
+			});
 		} catch (error) {
-			if (error.code !== 'ENOENT') {
-				console.warn('[node.js fs] unexpected error from lstat after readdir: ', error);
-			}
+			result.push(unknownDirent(child, error));
 		}
-
-		result.push({
-			name: child,
-			isFile: () => isFile,
-			isDirectory: () => isDirectory,
-			isSymbolicLink: () => isSymbolicLink
-		});
 	}
 
 	return result;
@@ -500,13 +549,7 @@ async function rename(source: string, target: string, windowsRetryTimeout: numbe
 	}
 
 	try {
-		if (isWindows && typeof windowsRetryTimeout === 'number') {
-			// On Windows, a rename can fail when either source or target
-			// is locked by AV software.
-			await renameWithRetry(source, target, Date.now(), windowsRetryTimeout);
-		} else {
-			await fs.promises.rename(source, target);
-		}
+		await renameAtomic(source, target, windowsRetryTimeout);
 	} catch (error) {
 		// In two cases we fallback to classic copy and delete:
 		//
@@ -525,9 +568,21 @@ async function rename(source: string, target: string, windowsRetryTimeout: numbe
 	}
 }
 
-async function renameWithRetry(source: string, target: string, startTime: number, retryTimeout: number, attempt = 0): Promise<void> {
+/** Renames without copy/delete fallback, retaining Windows retries for transient errors. */
+async function renameAtomic(source: string, target: string, windowsRetryTimeout: number | false = 60000, renameFn: typeof fs.promises.rename = fs.promises.rename): Promise<void> {
+	if (source === target) {
+		return;
+	}
+	if (isWindows && typeof windowsRetryTimeout === 'number') {
+		await renameWithRetry(source, target, Date.now(), windowsRetryTimeout, 0, renameFn);
+	} else {
+		await renameFn(source, target);
+	}
+}
+
+async function renameWithRetry(source: string, target: string, startTime: number, retryTimeout: number, attempt: number, renameFn: typeof fs.promises.rename): Promise<void> {
 	try {
-		return await fs.promises.rename(source, target);
+		return await renameFn(source, target);
 	} catch (error) {
 		if (error.code !== 'EACCES' && error.code !== 'EPERM' && error.code !== 'EBUSY') {
 			throw error; // only for errors we think are temporary
@@ -559,7 +614,7 @@ async function renameWithRetry(source: string, target: string, startTime: number
 		await timeout(Math.min(100, attempt * 10));
 
 		// Attempt again
-		return renameWithRetry(source, target, startTime, retryTimeout, attempt + 1);
+		return renameWithRetry(source, target, startTime, retryTimeout, attempt + 1, renameFn);
 	}
 }
 
@@ -724,14 +779,17 @@ export async function realcase(path: string, token?: CancellationToken): Promise
 	return null;
 }
 
-async function realpath(path: string): Promise<string> {
+async function realpath(path: string, options?: { readonly strict?: boolean }): Promise<string> {
 	try {
 		// DO NOT USE `fs.promises.realpath` here as it internally
 		// calls `fs.native.realpath` which will result in subst
 		// drives to be resolved to their target on Windows
 		// https://github.com/microsoft/vscode/issues/118562
 		return await promisify(fs.realpath)(path);
-	} catch {
+	} catch (error) {
+		if (options?.strict) {
+			throw error;
+		}
 
 		// We hit an error calling fs.realpath(). Since fs.realpath() is doing some path normalization
 		// we now do a similar normalization and then try again if we can access the path with read
@@ -841,6 +899,23 @@ export const Promises = new class {
 
 	//#region Implemented by us
 
+	/** Returns available filesystem bytes, using the nearest existing ancestor for a missing path. */
+	async getFreeDiskSpace(path: string): Promise<number> {
+		path = resolve(path);
+		while (true) {
+			try {
+				const { bavail, bsize } = await fs.promises.statfs(path);
+				return bavail * bsize;
+			} catch (error) {
+				const parent = dirname(path);
+				if (error.code !== 'ENOENT' || parent === path) {
+					throw error;
+				}
+				path = parent;
+			}
+		}
+	}
+
 	async exists(path: string): Promise<boolean> {
 		try {
 			await fs.promises.access(path);
@@ -859,6 +934,7 @@ export const Promises = new class {
 	get rm() { return rimraf; }
 
 	get rename() { return rename; }
+	get renameAtomic() { return renameAtomic; }
 	get copy() { return copy; }
 
 	get realpath() { return realpath; }	// `fs.promises.realpath` will use `fs.realpath.native` which we do not want

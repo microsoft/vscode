@@ -34,8 +34,8 @@ suite('extensionTarget', () => {
 			win32Ia32: undefined,
 			linuxX64: 'linux-x64',
 			linuxArm64: 'linux-arm64',
-			linuxArmhf: 'linux-armhf',
-			linuxArmProcess: 'linux-armhf',
+			linuxArmhf: undefined,
+			linuxArmProcess: undefined,
 			linuxUnsupportedArch: undefined,
 			alpineX64: 'alpine-x64',
 			alpineArm64: 'alpine-arm64',
@@ -51,7 +51,6 @@ suite('extensionTarget', () => {
 			win32Arm64: getPlatformSpecificAssetName('my-ext', 'win32-arm64'),
 			linuxX64: getPlatformSpecificAssetName('my-ext', 'linux-x64'),
 			linuxArm64: getPlatformSpecificAssetName('my-ext', 'linux-arm64'),
-			linuxArmhf: getPlatformSpecificAssetName('my-ext', 'linux-armhf'),
 			alpineX64: getPlatformSpecificAssetName('my-ext', 'alpine-x64'),
 			alpineArm64: getPlatformSpecificAssetName('my-ext', 'alpine-arm64'),
 		}, {
@@ -61,7 +60,6 @@ suite('extensionTarget', () => {
 			win32Arm64: 'my-ext-win32-arm64.vsix',
 			linuxX64: 'my-ext-linux-x64.vsix',
 			linuxArm64: 'my-ext-linux-arm64.vsix',
-			linuxArmhf: 'my-ext-linux-armhf.vsix',
 			alpineX64: 'my-ext-alpine-x64.vsix',
 			alpineArm64: 'my-ext-alpine-arm64.vsix',
 		});
@@ -70,6 +68,7 @@ suite('extensionTarget', () => {
 	test('getPlatformSpecificAssetName throws for unsupported targets', () => {
 		assert.throws(() => getPlatformSpecificAssetName('my-ext', 'linux'), /Invalid target platform/);
 		assert.throws(() => getPlatformSpecificAssetName('my-ext', 'win32-x86'), /Invalid target platform/);
+		assert.throws(() => getPlatformSpecificAssetName('my-ext', 'linux-armhf'), /Invalid target platform/);
 		assert.throws(() => getPlatformSpecificAssetName('my-ext', 'freebsd-x64'), /Invalid target platform/);
 		assert.throws(() => getPlatformSpecificAssetName('my-ext', ''), /Invalid target platform/);
 	});

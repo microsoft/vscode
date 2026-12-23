@@ -25,6 +25,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IRequestService, asText } from '../../../../../platform/request/common/request.js';
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
@@ -38,12 +39,12 @@ import { DEFAULT_MARKDOWN_STYLES, renderMarkdownDocument } from '../../../markdo
 import { IWebview, IWebviewService } from '../../../webview/browser/webview.js';
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isPluginSourceSupported } from '../../common/plugins/pluginMarketplaceService.js';
 import { AgentPluginEditorInput } from './agentPluginEditorInput.js';
-import { AgentPluginItemKind, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem } from './agentPluginItems.js';
+import { AgentPluginItemKind, findInstalledMarketplacePlugin, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem } from './agentPluginItems.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { EnablementStatusWidget, pluginEnablementLabels } from '../enablementStatusWidget.js';
-import { InstallPluginAction, createUninstallPluginAction, createEnablePluginDropDown, createDisablePluginDropDown, createPolicyManagedEnablementAction, getPluginPolicyEnablement, EnablementDropDownAction, EnablementDropdownActionViewItem } from '../agentPluginActions.js';
+import { InstallPluginAction, createUninstallPluginAction, createEnablePluginDropDown, createDisablePluginDropDown, createPolicyManagedEnablementAction, getPluginPolicyEnablement, EnablementDropDownAction, EnablementDropdownActionViewItem, OrganizationRequiredUninstallActionViewItem, UninstallPluginAction } from '../agentPluginActions.js';
 import './media/agentPluginEditor.css';
 
 interface IAgentPluginEditorTemplate {
@@ -103,6 +104,7 @@ export class AgentPluginEditor extends EditorPane {
 		@ILabelService private readonly labelService: ILabelService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IHoverService private readonly hoverService: IHoverService,
 	) {
 		super(AgentPluginEditor.ID, group, telemetryService, themeService, storageService);
 	}
@@ -126,11 +128,15 @@ export class AgentPluginEditor extends EditorPane {
 		const description = append(details, $('.description'));
 
 		const subtitle = append(details, $('.subtitle'));
-		const marketplace = append(subtitle, $('span.subtitle-entry'));
+		// The marketplace is the only subtitle entry, so it must not draw the separator that precedes a following entry.
+		const marketplace = append(subtitle, $('span.subtitle-entry.last-non-empty'));
 
 		const actionsAndStatusContainer = append(details, $('.actions-status-container'));
 		const actionBar = this._register(new ActionBar(actionsAndStatusContainer, {
 			actionViewItemProvider: (action: IAction, options: IActionViewItemOptions) => {
+				if (action instanceof UninstallPluginAction && action.requiredByOrganization) {
+					return new OrganizationRequiredUninstallActionViewItem(action, options, this.hoverService);
+				}
 				if (action instanceof EnablementDropDownAction) {
 					return new EnablementDropdownActionViewItem(
 						action,
@@ -140,6 +146,7 @@ export class AgentPluginEditor extends EditorPane {
 							label: true,
 							menuActionsOrProvider: { getActions: () => action.menuActions },
 							menuActionClassNames: action.menuActionClassNames,
+							filledSplitButton: true,
 						},
 						this.contextMenuService,
 					);
@@ -222,17 +229,10 @@ export class AgentPluginEditor extends EditorPane {
 
 			// If this was a marketplace item, check if it got installed
 			if (item.kind === AgentPluginItemKind.Marketplace) {
-				const expectedUri = this.pluginInstallService.getPluginInstallUri({
-					name: item.name,
-					description: item.description,
-					version: item.version ?? '',
-					source: item.source,
-					sourceDescriptor: item.sourceDescriptor,
-					marketplace: item.marketplace,
-					marketplaceReference: item.marketplaceReference,
-					marketplaceType: item.marketplaceType,
-				});
-				const installedPlugin = findInstalledPlugin(allPlugins, expectedUri, item);
+				const installedPlugin = findInstalledMarketplacePlugin(allPlugins, item, plugin => this.pluginInstallService.getPluginInstallUri({
+					...plugin,
+					version: plugin.version ?? '',
+				}));
 				if (installedPlugin) {
 					currentItem = this.installedPluginToItem(installedPlugin);
 				}
@@ -332,7 +332,7 @@ export class AgentPluginEditor extends EditorPane {
 			const livePlugin = cachedMarketplace.find(mp =>
 				`${mp.marketplaceReference.canonicalId}::${mp.name}` === key
 			);
-			if (livePlugin && (hasSourceChanged(storedPlugin.sourceDescriptor, livePlugin.sourceDescriptor) || !isEqual(item.plugin.uri, this.pluginInstallService.getPluginInstallUri(livePlugin)))) {
+			if (livePlugin && isPluginSourceSupported(livePlugin.sourceDescriptor.kind) && (hasSourceChanged(storedPlugin.sourceDescriptor, livePlugin.sourceDescriptor) || !isEqual(item.plugin.uri, this.pluginInstallService.getPluginInstallUri(livePlugin)))) {
 				actions.push(this.instantiationService.createInstance(UpdatePluginEditorAction, livePlugin));
 			}
 		}
@@ -591,7 +591,7 @@ class UpdatePluginEditorAction extends Action {
 		private readonly liveMarketplacePlugin: IMarketplacePlugin,
 		@IPluginInstallService private readonly pluginInstallService: IPluginInstallService,
 	) {
-		super(UpdatePluginEditorAction.ID, localize('update', "Update"), 'extension-action label prominent install');
+		super(UpdatePluginEditorAction.ID, localize('update', "Update"), 'extension-action label filled-label prominent install');
 	}
 
 	override async run(): Promise<void> {

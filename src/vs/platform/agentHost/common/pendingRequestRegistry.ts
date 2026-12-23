@@ -128,6 +128,11 @@ export class PendingRequestRegistry<TResult, TMeta = void> {
 		return this._earlyResults.has(key);
 	}
 
+	/** Drop every buffered result that no request consumed, leaving parked requests untouched. */
+	clearBufferedResults(): void {
+		this._earlyResults.clear();
+	}
+
 	/**
 	 * Resolve every parked deferred with `denyValue` and clear the registry.
 	 *

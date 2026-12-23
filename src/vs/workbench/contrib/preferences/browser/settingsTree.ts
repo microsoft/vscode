@@ -109,6 +109,7 @@ function getIncludeExcludeDisplayValue(element: SettingsTreeSettingElement): IIn
 					data: key
 				},
 				sibling,
+				isDefault: !element.isConfigured || !Object.hasOwn(element.scopeValue ?? {}, key),
 				elementType: element.valueType,
 				source
 			};
@@ -176,7 +177,7 @@ function getObjectDisplayValue(element: SettingsTreeSettingElement): IObjectData
 
 	const data = element.isConfigured ?
 		{ ...elementDefaultValue, ...elementScopeValue } :
-		element.hasPolicyValue || element.isAgentsWindowReadOnly ? element.scopeValue :
+		element.hasPolicyValue || element.isAgentsReadOnly ? element.scopeValue :
 			elementDefaultValue;
 
 	const { objectProperties, objectPatternProperties, objectAdditionalProperties } = element.setting;
@@ -819,7 +820,7 @@ export interface ISettingLinkClickEvent {
 }
 
 function removeChildrenFromTabOrder(node: Element): void {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	const focusableElements = node.querySelectorAll(`
 		[tabindex="0"],
 		input:not([tabindex="-1"]),
@@ -837,7 +838,7 @@ function removeChildrenFromTabOrder(node: Element): void {
 }
 
 function addChildrenToTabOrder(node: Element): void {
-	// eslint-disable-next-line no-restricted-syntax
+	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	const focusableElements = node.querySelectorAll(
 		`[${AbstractSettingRenderer.ELEMENT_FOCUSABLE_ATTR}="true"]`
 	);
@@ -1076,6 +1077,7 @@ export abstract class AbstractSettingRenderer extends Disposable implements ITre
 		template.indicatorsLabel.updateWorkspaceTrust(element);
 		template.indicatorsLabel.updateSyncIgnored(element, this.ignoredSettings);
 		template.indicatorsLabel.updateDefaultOverrideIndicator(element);
+		template.indicatorsLabel.updateManagedDefaultIndicator(element);
 		template.indicatorsLabel.updatePreviewIndicator(element);
 		template.indicatorsLabel.updateAdvancedIndicator(element);
 		template.elementDisposables.add(this.onDidChangeIgnoredSettings(() => {
@@ -1243,6 +1245,11 @@ export class SettingComplexRenderer extends AbstractSettingRenderer implements I
 		template.button.textContent = isLanguageTagSetting
 			? editLanguageSettingLabel
 			: SettingComplexRenderer.EDIT_IN_JSON_LABEL;
+		if (!isLanguageTagSetting && dataElement.isAgentsReadOnly) {
+			DOM.hide(template.button);
+		} else {
+			DOM.show(template.button);
+		}
 
 		const onClickOrKeydown = (e: UIEvent) => {
 			if (isLanguageTagSetting) {
@@ -1320,7 +1327,7 @@ class SettingComplexObjectRenderer extends SettingComplexRenderer implements ITr
 			showAddButton: false,
 			isReadOnly: true,
 		});
-		template.button.parentElement?.classList.toggle('hide', dataElement.hasPolicyValue || dataElement.isAgentsWindowReadOnly);
+		template.button.parentElement?.classList.toggle('hide', dataElement.hasPolicyValue || dataElement.isAgentsReadOnly);
 		super.renderValue(dataElement, template, onChange);
 	}
 }
@@ -1330,7 +1337,7 @@ class SettingArrayRenderer extends AbstractSettingRenderer implements ITreeRende
 
 	renderTemplate(container: HTMLElement): ISettingListItemTemplate {
 		const common = this.renderCommonTemplate(null, container, 'list');
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const descriptionElement = common.containerElement.querySelector('.setting-item-description')!;
 		const validationErrorMessageElement = $('.setting-item-validation-message');
 		descriptionElement.after(validationErrorMessageElement);
@@ -1416,7 +1423,7 @@ class SettingArrayRenderer extends AbstractSettingRenderer implements ITreeRende
 		template.listWidget.setValue(value, {
 			showAddButton: getShowAddButtonList(dataElement, value),
 			keySuggester,
-			isReadOnly: dataElement.hasPolicyValue || dataElement.isAgentsWindowReadOnly
+			isReadOnly: dataElement.hasPolicyValue || dataElement.isAgentsReadOnly
 		});
 		template.context = dataElement;
 
@@ -1446,7 +1453,7 @@ abstract class AbstractSettingObjectRenderer extends AbstractSettingRenderer imp
 		widget.domNode.classList.add(AbstractSettingRenderer.CONTROL_CLASS);
 		common.toDispose.add(widget);
 
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const descriptionElement = common.containerElement.querySelector('.setting-item-description')!;
 		const validationErrorMessageElement = $('.setting-item-validation-message');
 		descriptionElement.after(validationErrorMessageElement);
@@ -1568,6 +1575,7 @@ class SettingObjectRenderer extends AbstractSettingObjectRenderer implements ITr
 					isDefined(objectPatternProperties)
 				)
 				: true,
+			isReadOnly: dataElement.isAgentsReadOnly,
 			keySuggester: createObjectKeySuggester(dataElement),
 			valueSuggester: createObjectValueSuggester(dataElement),
 			propertyNames
@@ -1661,7 +1669,8 @@ class SettingBoolObjectRenderer extends AbstractSettingObjectRenderer implements
 		const { key } = dataElement.setting;
 
 		template.objectCheckboxWidget!.setValue(items, {
-			settingKey: key
+			settingKey: key,
+			isReadOnly: dataElement.isAgentsReadOnly
 		});
 
 		template.context = dataElement;
@@ -1698,23 +1707,25 @@ abstract class SettingIncludeExcludeRenderer extends AbstractSettingRenderer imp
 		if (template.context) {
 			const newValue = { ...template.context.scopeValue };
 
-			// first delete the existing entry, if present
 			if (e.type !== 'add') {
-				if (e.originalItem.value.data.toString() in template.context.defaultValue) {
-					// delete a default by overriding it
-					newValue[e.originalItem.value.data.toString()] = false;
+				const key = e.originalItem.value.data.toString();
+				// Removing an override restores the default, but renaming it replaces the default.
+				const disableDefault = e.type === 'remove' ? e.originalItem.isDefault : Object.hasOwn(template.context.defaultValue, key);
+				if (disableDefault) {
+					newValue[key] = false;
 				} else {
-					delete newValue[e.originalItem.value.data.toString()];
+					delete newValue[key];
 				}
 			}
 
 			// then add the new or updated entry, if present
 			if (e.type === 'change' || e.type === 'add' || e.type === 'move') {
-				if (e.newItem.value.data.toString() in template.context.defaultValue && !e.newItem.sibling) {
+				const key = e.newItem.value.data.toString();
+				if (Object.hasOwn(template.context.defaultValue, key) && !e.newItem.sibling) {
 					// add a default by deleting its override
-					delete newValue[e.newItem.value.data.toString()];
+					delete newValue[key];
 				} else {
-					newValue[e.newItem.value.data.toString()] = e.newItem.sibling ? { when: e.newItem.sibling } : true;
+					newValue[key] = e.newItem.sibling ? { when: e.newItem.sibling } : true;
 				}
 			}
 
@@ -1745,7 +1756,7 @@ abstract class SettingIncludeExcludeRenderer extends AbstractSettingRenderer imp
 
 	protected renderValue(dataElement: SettingsTreeSettingElement, template: ISettingIncludeExcludeItemTemplate, onChange: (value: string) => void): void {
 		const value = getIncludeExcludeDisplayValue(dataElement);
-		template.includeExcludeWidget.setValue(value, { isReadOnly: dataElement.hasPolicyValue || dataElement.isAgentsWindowReadOnly });
+		template.includeExcludeWidget.setValue(value, { isReadOnly: dataElement.hasPolicyValue || dataElement.isAgentsReadOnly });
 		template.context = dataElement;
 		template.elementDisposables.add(toDisposable(() => {
 			template.includeExcludeWidget.cancelEdit();
@@ -1816,7 +1827,7 @@ abstract class AbstractSettingTextRenderer extends AbstractSettingRenderer imple
 	protected renderValue(dataElement: SettingsTreeSettingElement, template: ISettingTextItemTemplate, onChange: (value: string) => void): void {
 		template.onChange = undefined;
 		template.inputBox.value = dataElement.value;
-		template.inputBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsWindowReadOnly);
+		template.inputBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsReadOnly);
 		template.inputBox.setAriaLabel(dataElement.setting.key);
 		template.onChange = value => {
 			if (!renderValidations(dataElement, template, false)) {
@@ -1896,7 +1907,7 @@ class SettingEnumRenderer extends AbstractSettingRenderer implements ITreeRender
 
 		common.toDispose.add(selectBox);
 		selectBox.render(common.controlElement);
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const selectElement = common.controlElement.querySelector('select');
 		if (selectElement) {
 			selectElement.classList.add(AbstractSettingRenderer.CONTROL_CLASS);
@@ -1966,7 +1977,7 @@ class SettingEnumRenderer extends AbstractSettingRenderer implements ITreeRender
 
 		template.selectBox.setOptions(displayOptions);
 		template.selectBox.setAriaLabel(dataElement.setting.key);
-		template.selectBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsWindowReadOnly);
+		template.selectBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsReadOnly);
 
 		let idx = settingEnum.indexOf(dataElement.value);
 		if (idx === -1) {
@@ -2037,7 +2048,7 @@ class SettingNumberRenderer extends AbstractSettingRenderer implements ITreeRend
 			dataElement.value.toString() : '';
 		template.inputBox.step = dataElement.valueType.includes('integer') ? '1' : 'any';
 		template.inputBox.setAriaLabel(dataElement.setting.key);
-		template.inputBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsWindowReadOnly);
+		template.inputBox.setEnabled(!dataElement.hasPolicyValue && !dataElement.isAgentsReadOnly);
 		template.onChange = value => {
 			if (!renderValidations(dataElement, template, false)) {
 				onChange(nullNumParseFn(value));
@@ -2120,7 +2131,7 @@ class SettingBoolRenderer extends AbstractSettingRenderer implements ITreeRender
 	protected renderValue(dataElement: SettingsTreeSettingElement, template: ISettingBoolItemTemplate, onChange: (value: boolean) => void): void {
 		template.onChange = undefined;
 		template.checkbox.checked = dataElement.value;
-		if (dataElement.hasPolicyValue || dataElement.isAgentsWindowReadOnly) {
+		if (dataElement.hasPolicyValue || dataElement.isAgentsReadOnly) {
 			template.checkbox.disable();
 			template.descriptionElement.classList.add('disabled');
 		} else {
@@ -2238,7 +2249,7 @@ export class SettingTreeRenderers extends Disposable {
 		this.settingActions = [
 			new Action('settings.resetSetting', localize('resetSettingLabel', "Reset Setting"), undefined, undefined, async context => {
 				if (context instanceof SettingsTreeSettingElement) {
-					if (!context.isUntrusted) {
+					if (!context.isUntrusted && !context.isAgentsReadOnly) {
 						this._onDidChangeSetting.fire({
 							key: context.setting.key,
 							value: undefined,
@@ -2312,7 +2323,7 @@ export class SettingTreeRenderers extends Disposable {
 	}
 
 	showContextMenu(element: SettingsTreeSettingElement, settingDOMElement: HTMLElement): void {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const toolbarElement = settingDOMElement.querySelector('.monaco-toolbar');
 		if (toolbarElement) {
 			this._contextMenuService.showContextMenu({
@@ -2333,7 +2344,7 @@ export class SettingTreeRenderers extends Disposable {
 	}
 
 	getDOMElementsForSettingKey(treeContainer: HTMLElement, key: string): NodeListOf<HTMLElement> {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		return treeContainer.querySelectorAll(`[${AbstractSettingRenderer.SETTING_KEY_ATTR}="${key}"]`);
 	}
 
@@ -2628,7 +2639,7 @@ class SettingsTreeDelegate extends CachedListVirtualDelegate<SettingsTreeGroupCh
 	}
 }
 
-export class NonCollapsibleObjectTreeModel<T> extends ObjectTreeModel<T> {
+class NonCollapsibleObjectTreeModel<T> extends ObjectTreeModel<T> {
 	override isCollapsible(element: T): boolean {
 		return false;
 	}

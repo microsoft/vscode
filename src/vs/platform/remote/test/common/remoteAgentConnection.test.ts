@@ -125,7 +125,7 @@ suite('RemoteAgentConnection', () => {
 	});
 
 	test('reconnection grace period is immune to wall-clock jumps', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		const disposables = new DisposableStore();
 		try {
 			const socket = new TestSocket();

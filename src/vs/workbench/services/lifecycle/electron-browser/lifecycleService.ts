@@ -35,11 +35,11 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 
 		// Main side indicates that window is about to unload, check for vetos
 		ipcRenderer.on('vscode:onBeforeUnload', async (event: unknown, ...args: unknown[]) => {
-			const reply = args[0] as { okChannel: string; cancelChannel: string; reason: ShutdownReason };
-			this.logService.trace(`[lifecycle] onBeforeUnload (reason: ${reply.reason})`);
+			const reply = args[0] as { okChannel: string; cancelChannel: string; reason: ShutdownReason; willRestart?: boolean };
+			this.logService.trace(`[lifecycle] onBeforeUnload (reason: ${reply.reason}, willRestart: ${!!reply.willRestart})`);
 
 			// trigger onBeforeShutdown events and veto collecting
-			const veto = await this.handleBeforeShutdown(reply.reason);
+			const veto = await this.handleBeforeShutdown(reply.reason, !!reply.willRestart);
 
 			// veto: cancel unload
 			if (veto) {
@@ -76,7 +76,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		});
 	}
 
-	protected async handleBeforeShutdown(reason: ShutdownReason): Promise<boolean> {
+	protected async handleBeforeShutdown(reason: ShutdownReason, willRestart = false): Promise<boolean> {
 		const logService = this.logService;
 
 		const vetos: (boolean | Promise<boolean>)[] = [];
@@ -88,6 +88,7 @@ export class NativeLifecycleService extends AbstractLifecycleService {
 		// before-shutdown event with veto support
 		this._onBeforeShutdown.fire({
 			reason,
+			willRestart,
 			veto(value, id) {
 				vetos.push(value);
 

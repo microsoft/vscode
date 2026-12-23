@@ -23,7 +23,6 @@ import { IAgentHostEnablementService } from '../../../../../../platform/agentHos
 import { IManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IAgentSdkSetupService } from '../../../../../services/agentHost/browser/agentSdkSetupService.js';
-import { ICodexAccountService } from '../../../../../services/agentHost/browser/codexAccountService.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { ACTION_ID_NEW_CHAT } from '../../actions/chatActions.js';
@@ -32,7 +31,8 @@ import { ISessionTypePickerDelegate } from '../../chat.js';
 import { IChatHarnessSwitchFeedbackSurveyService } from '../../feedbackSurvey/chatHarnessSwitchFeedbackSurveyService.js';
 import { IChatInputPickerOptions } from './chatInputPickerActionItem.js';
 import { ISessionTypeItem, SessionTypePickerActionItem } from './sessionTargetPickerActionItem.js';
-import { IGitService } from '../../../../git/common/gitService.js';
+import { ISCMService } from '../../../../scm/common/scm.js';
+import { ILocalChatAvailabilityService } from '../../../common/localChatAvailability.js';
 
 /**
  * Action view item for delegating to a remote session (Background or Cloud).
@@ -60,12 +60,12 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@IAgentHostEnablementService agentHostEnablementService: IAgentHostEnablementService,
 		@IAgentSdkSetupService agentSdkSetupService: IAgentSdkSetupService,
-		@ICodexAccountService codexAccountService: ICodexAccountService,
 		@IChatHarnessSwitchFeedbackSurveyService harnessSwitchFeedbackSurveyService: IChatHarnessSwitchFeedbackSurveyService,
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
 		@IManagedSettingsService managedSettingsService: IManagedSettingsService,
+		@ILocalChatAvailabilityService localChatAvailabilityService: ILocalChatAvailabilityService,
 	) {
-		super(action, chatSessionPosition, delegate, pickerOptions, inputUri, actionWidgetService, keybindingService, contextKeyService, chatSessionsService, commandService, openerService, telemetryService, chatEntitlementService, languageModelsService, configurationService, storageService, workspaceContextService, agentHostEnablementService, agentSdkSetupService, codexAccountService, harnessSwitchFeedbackSurveyService, managedSettingsService);
+		super(action, chatSessionPosition, delegate, pickerOptions, inputUri, actionWidgetService, keybindingService, contextKeyService, chatSessionsService, commandService, openerService, telemetryService, chatEntitlementService, languageModelsService, configurationService, storageService, workspaceContextService, agentHostEnablementService, agentSdkSetupService, harnessSwitchFeedbackSurveyService, managedSettingsService, localChatAvailabilityService);
 	}
 
 	protected override _run(sessionTypeItem: ISessionTypeItem): void {
@@ -124,7 +124,7 @@ export class DelegationSessionPickerActionItem extends SessionTypePickerActionIt
 		if (this.delegate.hasGitRepository) {
 			return this.delegate.hasGitRepository();
 		}
-		return !Iterable.isEmpty(this.gitService.repositories);
+		return !Iterable.isEmpty(this.scmService.repositories);
 	}
 
 	protected override _isVisible(type: AgentSessionTarget): boolean {

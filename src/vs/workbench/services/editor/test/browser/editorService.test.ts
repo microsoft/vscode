@@ -1722,7 +1722,7 @@ suite('EditorService', () => {
 			const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
 			const [part, service, accessor] = await createEditorService(instantiationService);
 			const resource = URI.parse('test://resource/side.editor-type-test');
-			const source = createTestFileEditorInput(resource, TEST_EDITOR_INPUT_ID);
+			const source = createTestFileEditorInput(resource, DEFAULT_EDITOR_ASSOCIATION.id);
 			source.setDirty();
 			await service.openEditor(source, { pinned: true });
 			const sourceGroup = part.activeGroup;
@@ -1734,7 +1734,7 @@ suite('EditorService', () => {
 				{},
 				{ createEditorInput: input => ({ editor: createTestFileEditorInput(input.resource, 'test.alternativeEditor') }) }
 			));
-			const available = getAvailableEditorTypes(source, accessor.editorResolverService)!;
+			const available = getAvailableEditorTypes(source, accessor.editorResolverService, accessor.modelService)!;
 			const actions = createEditorTypeActions(available, sourceGroup, accessor.editorResolverService, NullCommandService, service);
 			const alternative = actions.find(action => action.id === 'test.alternativeEditor')!.alt!;
 			for (let i = 0; i < 2; i++) {

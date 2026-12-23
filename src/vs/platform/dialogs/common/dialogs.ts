@@ -275,6 +275,12 @@ export interface IOpenDialogOptions {
 	readonly canSelectMany?: boolean;
 
 	/**
+	 * Requests the operating system dialog for an explicit local browse action on desktop,
+	 * even when the simple file dialog is configured. Ignored for non-local file systems.
+	 */
+	readonly preferNative?: boolean;
+
+	/**
 	 * A set of file filters that are used by the dialog. Each entry is a human readable label,
 	 * like "TypeScript", and an array of extensions.
 	 */
@@ -477,6 +483,9 @@ export abstract class AbstractDialogHandler implements IDialogHandler {
 export interface IDialogService {
 
 	readonly _serviceBrand: undefined;
+
+	/** Whether a modal dialog is showing or queued. */
+	readonly hasDialog: boolean;
 
 	/**
 	 * An event that fires when a dialog is about to show.

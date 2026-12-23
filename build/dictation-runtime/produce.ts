@@ -14,9 +14,9 @@
  *
  * Two independent axes:
  *
- *   - STAMP (`product.dictationRuntime = {version, urlTemplate}`): written for
+ *   - STAMP (`product.dictationRuntime = {version, urlTemplate, integrityByTarget}`): written for
  *     every build that can host dictation (`shouldStampRuntime`), regardless of
- *     `VSCODE_PUBLISH`. The stamp is target-agnostic (the runtime resolves
+ *     `VSCODE_PUBLISH`. Every job stamps the same pinned target hashes (the runtime resolves
  *     `{target}` per launch), so packaged non-publish builds — whose native
  *     payload is stripped at packaging time — still get a usable CDN source, and
  *     the Universal macOS x64 slice carries the same config as its arm64 sibling.
@@ -35,6 +35,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
 	buildCdnUrlTemplate,
+	getPinnedRuntimeIntegrityByTarget,
 	getRuntimeTargetForBuild,
 	getRuntimeVersion,
 	type IDictationRuntimeResult,
@@ -61,11 +62,16 @@ async function main(): Promise<void> {
 
 	const version = getRuntimeVersion();
 	const target = getRuntimeTargetForBuild(args.vscodePlatform, args.arch);
+	const integrityByTarget = getPinnedRuntimeIntegrityByTarget();
 
 	// PAYLOAD: build + upload this target's tarball on publish runs only.
 	if (args.upload && target) {
 		console.log(`[${SCRIPT}] producing payload for ${args.vscodePlatform}/${args.arch} → ${target}`);
 		const built = await buildOne({ target, outDir: args.tarballsDir });
+		const expected = integrityByTarget[target];
+		if (built.sha256 !== expected) {
+			throw new Error(`[${SCRIPT}] Built ${target} payload does not match the pinned checksum for ${version}.`);
+		}
 		await uploadOne({ version: built.version, target, tgzPath: built.tgzPath, sha256: built.sha256 });
 		console.log(`##vso[task.setvariable variable=DICTATION_RUNTIME_TARBALLS_PRODUCED]true`);
 	} else if (target) {
@@ -81,7 +87,7 @@ async function main(): Promise<void> {
 		return;
 	}
 
-	const result: IDictationRuntimeResult = { version, urlTemplate: buildCdnUrlTemplate(version) };
+	const result: IDictationRuntimeResult = { version, urlTemplate: buildCdnUrlTemplate(version), integrityByTarget };
 	fs.mkdirSync(path.dirname(args.resultsFile), { recursive: true });
 	fs.writeFileSync(args.resultsFile, JSON.stringify(result, null, 2) + '\n');
 	console.log(`[${SCRIPT}] Wrote dictationRuntime entry to ${args.resultsFile}`);

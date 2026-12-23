@@ -13,7 +13,7 @@ import { type ListSessionsResult, SubscribeResult } from '../../../../common/sta
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { ActionType, NotificationType, type IToolCallContentChangedAction, type IToolCallStartAction } from '../../../../common/state/sessionActions.js';
 import type { SessionAddedParams } from '../../../../common/state/protocol/notifications.js';
-import { buildDefaultChatUri, readSessionGitState, ROOT_STATE_URI, type SessionState, type TerminalState, type ToolResultContent } from '../../../../common/state/sessionState.js';
+import { readSessionGitState, ROOT_STATE_URI, type SessionState, type TerminalState, type ToolResultContent } from '../../../../common/state/sessionState.js';
 import { CopilotCliConfigKey } from '../../../../common/copilotCliConfig.js';
 import {
 	dispatchTurn,
@@ -25,7 +25,7 @@ import {
 	textFromContent,
 	initTestGitRepo,
 } from '../harness/agentHostE2ETestHarness.js';
-import { getActionEnvelope, isActionNotification } from '../../serverIntegrationTestHelpers.js';
+import { getActionEnvelope, isActionNotification, defaultChatChannel } from '../../serverIntegrationTestHelpers.js';
 import type { IAgentHostE2ETestContext } from './e2eTestContext.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
 
@@ -98,7 +98,7 @@ export function defineWorkspaceTests(context: IAgentHostE2ETestContext): void {
 		});
 		createdSessions.push(sessionUri);
 		await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
-		await context.client.call<SubscribeResult>('subscribe', { channel: buildDefaultChatUri(sessionUri) });
+		await context.client.call<SubscribeResult>('subscribe', { channel: defaultChatChannel(sessionUri) });
 		await driveTurnToCompletion(context.client, sessionUri, 'turn-worktree-include', 'Reply exactly "materialized".', 1);
 		const state = (await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri })).snapshot!.state as SessionState;
 		const worktree = URI.parse(state.workingDirectories![0]).fsPath;
@@ -112,16 +112,20 @@ export function defineWorkspaceTests(context: IAgentHostE2ETestContext): void {
 		});
 	});
 
-	// Skipped on Windows. The command and the tool name are portable now, but the
-	// host terminal assertion is not, for a reason CI surfaced that is specific
-	// to this test rather than to command portability:
+	// Skipped on Windows for providers that use the host terminal tool. The
+	// command and the tool name are portable now, but the host terminal
+	// assertion is not, for a reason CI surfaced that is specific to this test
+	// rather than to command portability:
 	//
 	//  - The host terminal tool surfaces no `chat/toolCallContentChanged` on
 	//    Windows, so the terminal resource this test subscribes to never appears,
 	//    even though the tool call itself completes.
 	//
-	// Re-enabling on Windows needs the missing terminal resource understood.
-	(config.supportsWorktreeIsolation && !isWindows && portableShellToolReplayEnabled && !config.shellToolResultTextUnreliable ? test : test.skip)('worktree session uses the resolved worktree as working directory', async function () {
+	// Providers that run shell commands inside their own SDK subprocess assert
+	// the worktree path in the tool's text result instead, so this Windows
+	// limitation does not apply to them. Re-enabling the host terminal branch
+	// on Windows needs the missing terminal resource understood.
+	(config.supportsWorktreeIsolation && !(isWindows && config.supportsHostTerminalTool) && portableShellToolReplayEnabled && !config.shellToolResultTextUnreliable ? test : test.skip)('worktree session uses the resolved worktree as working directory', async function () {
 		this.timeout(120_000);
 
 		const tempDir = createTestDirectory(`${tmpdir()}/ahp-wt-test-`);
@@ -166,7 +170,7 @@ export function defineWorkspaceTests(context: IAgentHostE2ETestContext): void {
 		// Conversation contents (turns, tool calls, …) live on the
 		// session's default chat channel in the multi-chat protocol;
 		// subscribe to it so `chat/*` action notifications are delivered.
-		await context.client.call<SubscribeResult>('subscribe', { channel: buildDefaultChatUri(sessionUri) });
+		await context.client.call<SubscribeResult>('subscribe', { channel: defaultChatChannel(sessionUri) });
 
 		context.client.dispatch({
 			channel: sessionUri,
@@ -217,7 +221,7 @@ export function defineWorkspaceTests(context: IAgentHostE2ETestContext): void {
 			|| isActionNotification(n, ActionType.SessionWorkingDirectoryReplaced)
 			|| isActionNotification(n, ActionType.ChatTurnComplete))
 			.map(n => getActionEnvelope(n))
-			.filter(envelope => envelope.channel === sessionUri || envelope.channel === buildDefaultChatUri(sessionUri))
+			.filter(envelope => envelope.channel === sessionUri || envelope.channel === defaultChatChannel(sessionUri))
 			.map(({ action }) => action.type === ActionType.SessionWorkingDirectoryReplaced
 				? { type: action.type, directory: action.directory, replacement: action.replacement }
 				: { type: action.type });

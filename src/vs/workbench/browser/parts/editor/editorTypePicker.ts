@@ -4,11 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
+import { extname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorResourceAccessor, SideBySideEditor, isDiffEditorInput, isEditorInputWithDiffResources } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
+import { canSwitchUntitledEditor } from '../../../common/contextkeys.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
 import { EditorMatches, IEditorResolverService, isUnconfiguredUniversalOptionalEditorMatch, RegisteredEditorInfo } from '../../../services/editor/common/editorResolverService.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
 import { fillActiveEditorSelection, IEditorGroupView } from './editor.js';
@@ -30,10 +33,14 @@ export interface IAvailableEditorTypes {
 
 /**
  * Determines the editors available for the given active editor's resource. Returns `undefined` when
- * there is nothing meaningful to switch between: no resource, only the default text editor, or an
- * exclusive editor (e.g. the hex editor).
+ * there is nothing meaningful to switch between: no resource, only the default text editor, an
+ * exclusive editor (e.g. the hex editor), an active editor not among the matched editors, or an
+ * untitled file whose contents a custom editor took over (see {@link canSwitchUntitledEditor}).
  */
-export function getAvailableEditorTypes(activeEditor: EditorInput | null | undefined, editorResolverService: IEditorResolverService, hiddenEditorIds?: readonly string[]): IAvailableEditorTypes | undefined {
+export function getAvailableEditorTypes(activeEditor: EditorInput | null | undefined, editorResolverService: IEditorResolverService, modelService: IModelService, hiddenEditorIds?: readonly string[]): IAvailableEditorTypes | undefined {
+	if (activeEditor && !canSwitchUntitledEditor(activeEditor, modelService)) {
+		return undefined;
+	}
 	const standardDiffResources = isDiffEditorInput(activeEditor) ? {
 		original: activeEditor.original.resource,
 		modified: activeEditor.modified.resource,
@@ -52,7 +59,7 @@ export function getAvailableEditorTypes(activeEditor: EditorInput | null | undef
 		.filter(match => !isUnconfiguredUniversalOptionalEditorMatch(match) || match.editor.id === currentId)
 		.map(match => match.editor)
 		.filter(editor => editor.id === currentId || !hiddenEditorIdSet.has(editor.id));
-	if (editorMatches.hasExclusiveMatch || editors.length <= 1) {
+	if (editorMatches.hasExclusiveMatch || editors.length <= 1 || !editors.some(editor => editor.id === currentId)) {
 		return undefined;
 	}
 	return {
@@ -131,28 +138,33 @@ export function createEditorTypeActions(
 		})
 	}));
 
-	// Persist the chosen editor as the default for this file type. For diffs this updates the
-	// specialized `workbench.diffEditorAssociations` setting instead of the general one. The
-	// effective default is checked. Setting a default also reopens the active
-	// editor with that type so the change takes effect immediately.
-	const setDefaultActions: IAction[] = available.editors.map(editor => toAction({
-		id: `setDefault.${editor.id}`,
-		label: labelWithSource(editor),
-		checked: editor.id === defaultRule.editor.id,
-		run: () => {
-			editorResolverService.setDefaultEditor(available.resource, editor.id, available.isDiffEditor);
-			return reopen(editor.id);
-		}
-	}));
-	const setDefaultSubmenu = new SubmenuAction(
-		'editorType.setDefault',
-		available.isDiffEditor
-			? localize('editorType.setDefaultDiff', "Set Default (Diff Only) for '{0}'", glob)
-			: localize('editorType.setDefault', "Set Default for '{0}'", glob),
-		setDefaultActions
-	);
+	const actions: IAction[] = [...reopenActions];
 
-	const actions: IAction[] = [...reopenActions, new Separator(), setDefaultSubmenu];
+	// Persist the chosen editor as the default for this file type. Only offered when the resource
+	// has a file extension (matching `OpenWithEditorPicker`), avoiding bogus associations such as
+	// `*.txt` for extensionless untitled files. For diffs this updates the specialized
+	// `workbench.diffEditorAssociations` setting instead of the general one. The effective default
+	// is checked. Setting a default also reopens the active editor with that type so the change
+	// takes effect immediately.
+	if (extname(available.resource) !== '') {
+		const setDefaultActions: IAction[] = available.editors.map(editor => toAction({
+			id: `setDefault.${editor.id}`,
+			label: labelWithSource(editor),
+			checked: editor.id === defaultRule.editor.id,
+			run: () => {
+				editorResolverService.setDefaultEditor(available.resource, editor.id, available.isDiffEditor, { source: 'editorTypePicker' });
+				return reopen(editor.id);
+			}
+		}));
+		const setDefaultSubmenu = new SubmenuAction(
+			'editorType.setDefault',
+			available.isDiffEditor
+				? localize('editorType.setDefaultDiff', "Set Default (Diff Only) for '{0}'", glob)
+				: localize('editorType.setDefault', "Set Default for '{0}'", glob),
+			setDefaultActions
+		);
+		actions.push(new Separator(), setDefaultSubmenu);
+	}
 
 	// For diffs, offer to open either side as a standalone editor.
 	if (available.isDiffEditor) {

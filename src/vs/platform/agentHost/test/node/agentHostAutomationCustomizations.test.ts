@@ -12,6 +12,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AGENT_CLIENT_SCHEME, toAgentClientUri } from '../../common/agentClientUri.js';
 import { CustomizationType, MessageKind, type ClientPluginCustomization, type PluginCustomization } from '../../common/state/sessionState.js';
@@ -19,6 +20,7 @@ import { CustomizationEnablementKind } from '../../common/state/protocol/channel
 import type { AutomationEntry } from '../../common/state/protocol/channels-automation/state.js';
 import { AgentHostAutomationCustomizations } from '../../node/agentHostAutomationCustomizations.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID, toAgentHostFileUri } from '../../common/agentPluginManager.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES, SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 
 suite('AgentHostAutomationCustomizations', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -29,8 +31,7 @@ suite('AgentHostAutomationCustomizations', () => {
 	const ref: ClientPluginCustomization = { type: CustomizationType.Plugin, id: 'bundle', uri: 'virtual:/bundle', name: 'Bundle', nonce: 'one' };
 
 	setup(() => {
-		fileService = store.add(new FileService(new NullLogService()));
-		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		fileService = createInMemoryFileService(store, Schemas.file);
 		store.add(fileService.registerProvider(AGENT_CLIENT_SCHEME, store.add(new InMemoryFileSystemProvider())));
 		customizations = new AgentHostAutomationCustomizations(hostPath, fileService, new NullLogService(), URI.file('/home'));
 	});
@@ -129,6 +130,13 @@ suite('AgentHostAutomationCustomizations', () => {
 			uri: destination.toString(),
 			children: [URI.joinPath(destination, 'agents/reviewer.md').toString()],
 		});
+	});
+
+	test('rejects invalid executable metadata while capturing a synced bundle', async () => {
+		const syncedRef = { ...ref, uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/bundle' }).toString() };
+		const source = toAgentClientUri(URI.parse(syncedRef.uri), 'author');
+		await fileService.writeFile(URI.joinPath(source, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(JSON.stringify(['skills/../outside'])));
+		await assert.rejects(customizations.capture('author', [syncedRef], undefined), /Invalid synced customization executable paths/);
 	});
 
 	test('still copies file plugins for remote clients', async () => {

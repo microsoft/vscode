@@ -7,8 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { McpServerStatus, type McpServerState } from '../../../common/state/protocol/channels-session/state.js';
 import { buildCodexMcpReadResult, CodexMcpInventory, codexMcpListToInventory, codexMcpServersFromConfig, codexMcpStatusToEntry, codexMcpToolsChanged, codexStartupErrorNeedsAuth, codexToolMapToArray, injectCodexMcpAuthTokens, inventoryToSdkServers, normalizeCodexMcpResourceUrl, toCodexMcpServerJson, translateCodexMcpStartupState, type ICodexMcpServerEntry } from '../../../node/codex/codexMcpServers.js';
-import type { McpServerStatus as CodexMcpServerStatus } from '../../../node/codex/protocol/generated/v2/McpServerStatus.js';
-import type { Tool } from '../../../node/codex/protocol/generated/Tool.js';
+import type { McpServerStatus as CodexMcpServerStatus, Tool } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { McpServerType } from '../../../../mcp/common/mcpPlatformTypes.js';
 
@@ -25,6 +24,7 @@ suite('codexMcpServers', () => {
 		serverInfo: null,
 		httpOrigin: null,
 		serverCapabilities: null,
+		toolListMeta: null,
 		toolsError: null,
 		tools: Object.fromEntries(tools.map(t => [t.name, t])),
 		resources: [{ name: `${name}-res`, uri: `mem://${name}/r` }],
@@ -239,6 +239,21 @@ suite('codexMcpServers', () => {
 				'with-headers': { url: 'https://mcp.eng.ms/', http_headers: { 'X-Test': 'v1', Authorization: 'Bearer tok-123' } },
 				'no-token': { url: 'https://other.example/mcp' },
 				'stdio': { command: 'run' },
+			});
+		});
+
+		test('per-server credentials override shared URL tokens and empty overrides revoke only that server', () => {
+			const url = 'https://mcp.slack.com/';
+			assert.deepStrictEqual(injectCodexMcpAuthTokens({
+				first: { url }, second: { url, http_headers: { authorization: 'Bearer configured', 'X-Test': 'keep' } },
+				legacy: { url }, moved: { url: 'https://different.example.com/' }, stdio: { command: 'run' },
+			}, new Map([[url, 'ambient']]), new Map([
+				['first', { url, token: 'targeted' }], ['second', { url, token: '' }],
+				['moved', { url, token: 'old-endpoint' }], ['stdio', { url, token: 'ignored' }],
+			])), {
+				first: { url, http_headers: { Authorization: 'Bearer targeted' } },
+				second: { url, http_headers: { 'X-Test': 'keep' } },
+				legacy: { url, http_headers: { Authorization: 'Bearer ambient' } }, moved: { url: 'https://different.example.com/' }, stdio: { command: 'run' },
 			});
 		});
 

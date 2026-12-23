@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/dictationSession.css';
+import { getActiveElement } from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -380,11 +381,17 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 	// not appear during microphone acquisition. It remains visible until
 	// transcript text is inserted, and is restored to its previous value when the
 	// session ends.
-	const previousPlaceholder = editor.getOption(EditorOption.placeholder);
+	let previousPlaceholder: string | undefined;
 	const listeningPlaceholder = localize('chatStt.listening', "Listening…");
 	// The placeholder we last applied, so we only ever restore the previous
 	// placeholder when it was ours to restore.
 	let appliedPlaceholder: string | undefined;
+	const restorePlaceholder = () => {
+		if (appliedPlaceholder !== undefined && editor.getOption(EditorOption.placeholder) === appliedPlaceholder) {
+			editor.updateOptions({ placeholder: previousPlaceholder });
+		}
+		appliedPlaceholder = undefined;
+	};
 	const applyPlaceholder = () => {
 		if (!editor.getModel()) {
 			return;
@@ -397,12 +404,12 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 			: undefined;
 		if (desired !== undefined) {
 			if (appliedPlaceholder !== desired) {
+				previousPlaceholder = editor.getOption(EditorOption.placeholder);
 				editor.updateOptions({ placeholder: desired });
 				appliedPlaceholder = desired;
 			}
-		} else if (appliedPlaceholder !== undefined) {
-			editor.updateOptions({ placeholder: previousPlaceholder });
-			appliedPlaceholder = undefined;
+		} else {
+			restorePlaceholder();
 		}
 	};
 	disposables.add(toDisposable(() => {
@@ -412,8 +419,7 @@ export async function startDictation(service: IChatSpeechToTextService, editor: 
 		if (!editor.getModel() || appliedPlaceholder === undefined) {
 			return;
 		}
-		editor.updateOptions({ placeholder: previousPlaceholder });
-		appliedPlaceholder = undefined;
+		restorePlaceholder();
 	}));
 	disposables.add(service.onDidUpdateTranscript(update => {
 		logService.trace(`${LOG_PREFIX} onDidUpdateTranscript len=${update.text.length} finalized=${update.finalizedText.length} state=${service.state}`);
@@ -515,8 +521,13 @@ async function finalizeDictation(active: IActiveDictation): Promise<void> {
 		active.disposables.dispose();
 		// Return focus to the dictation editor so the caret (just un-hidden by
 		// disposing the hide-cursor class) reappears immediately at the end of the
-		// inserted transcript, ready for the user to continue typing.
-		active.editor.focus();
+		// inserted transcript, unless the user has moved into another editor or chat
+		// input, such as one whose microphone or Voice Mode button stopped dictation
+		// (a keyboard-activated toolbar button sits outside the input's editor).
+		const focusedSurface = getActiveElement()?.closest('.monaco-editor, .interactive-input-part');
+		if (!focusedSurface || focusedSurface.contains(active.editor.getDomNode())) {
+			active.editor.focus();
+		}
 	}
 }
 

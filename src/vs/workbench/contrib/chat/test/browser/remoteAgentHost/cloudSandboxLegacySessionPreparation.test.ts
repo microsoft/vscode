@@ -84,6 +84,7 @@ suite('CloudSandboxLegacySessionPreparation', () => {
 		root.handleSnapshot(rootState([]), 0);
 		const closed = store.add(new Emitter<void>());
 		const connection = sinon.createStubInstance(AgentHostProtocolClient);
+		connection.traceRepositoryPreparation.callsFake((_phase, operation) => operation());
 		Object.defineProperties(connection, {
 			rootState: { value: root },
 			onDidClose: { value: closed.event },
@@ -434,7 +435,7 @@ suite('CloudSandboxLegacySessionPreparation', () => {
 	});
 
 	test('the five-minute deadline covers a missing reply even after a ready publication', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const { prepareSession, root } = createPreparation(store);
 		let settled = false;
 		const rejected = assert.rejects(prepareSession(repository, CancellationToken.None), /five minutes/).then(() => settled = true);
@@ -446,7 +447,7 @@ suite('CloudSandboxLegacySessionPreparation', () => {
 	});
 
 	test('the deadline also covers a clone that never becomes ready', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const { prepareSession } = createPreparation(store, [project({ status: 'cloning' })]);
 		const rejected = assert.rejects(prepareSession(repository, CancellationToken.None), /five minutes/);
 		await clock.tickAsync(5 * 60_000);
@@ -454,7 +455,7 @@ suite('CloudSandboxLegacySessionPreparation', () => {
 	});
 
 	test('a shared timeout settles every waiter and allows a user retry', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const { prepareSession, requests } = createPreparation(store);
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const first = assert.rejects(prepareSession(repository, CancellationToken.None), /five minutes/);

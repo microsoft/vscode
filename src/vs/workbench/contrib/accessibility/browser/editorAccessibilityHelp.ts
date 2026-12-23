@@ -26,7 +26,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { localize } from '../../../../nls.js';
 
 export class EditorAccessibilityHelpContribution extends Disposable {
-	static ID: 'editorAccessibilityHelpContribution';
+	static readonly ID = 'workbench.contrib.editorAccessibilityHelp';
 	constructor() {
 		super();
 		this._register(AccessibilityHelpAction.addImplementation(90, 'editor', async accessor => {
@@ -83,6 +83,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		} else {
 			content.push(AccessibilityHelpNLS.defaultWindowTitleExcludingEditorState);
 		}
+		content.push(localize('editor.simpleFileDialogSelectInitialPath', "In the simple file dialog, the pre-filled path is selected when a screen reader is detected, so typing replaces it. Change this with the files.simpleDialog.selectInitialPath setting."));
 		content.push(AccessibilityHelpNLS.toolbar);
 		content.push(localize('editorType.openToSideHelp', "In the Reopen Editor With menu, hold Alt to show alternatives labelled with (Open to the Side) after the editor name. On Windows and Linux, Shift also works. Native menus select the alternative when the menu opens; custom menus update while open. Click an entry or press Enter to run the displayed action. Editors that cannot be split do not offer this alternative for their current type. Switching editor types preserves the selection when supported by the editor."));
 
@@ -112,6 +113,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		content.push(AccessibilityHelpNLS.toggleSuggestionFocus);
 
 		if (!options.get(EditorOption.readOnly)) {
+			content.push(localize('editor.hideEmptyEditorHint', "In an empty editor, hide the empty editor hint for this file{0}.", '<keybinding:editor.action.hideEmptyEditorHint>'));
 			const dictationInfo = getDictationInfo(this._contextKeyService);
 			if (dictationInfo) {
 				content.push(dictationInfo);
@@ -127,6 +129,7 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		} else {
 			content.push(AccessibilityHelpNLS.tabFocusModeOffMsg);
 		}
+		content.push(getEditorGroupKeyRepeatInfo());
 		content.push(AccessibilityHelpNLS.codeFolding);
 		content.push(AccessibilityHelpNLS.intellisense);
 		content.push(AccessibilityHelpNLS.showOrFocusHover);
@@ -137,6 +140,11 @@ class EditorAccessibilityHelpProvider extends Disposable implements IAccessibleV
 		content.push(AccessibilityHelpNLS.addToWatch);
 		return content.join('\n');
 	}
+}
+
+/** How the arrow of the default shortcuts of Focus and Move Editor Group, which only these start, repeats them. */
+export function getEditorGroupKeyRepeatInfo(): string {
+	return localize('editor.groupKeyRepeat', "For a second after the default shortcut Ctrl+K Ctrl+arrow (Cmd+K Cmd+arrow on macOS) focuses an editor group, or Ctrl+K arrow (Cmd+K arrow on macOS) moves one, Ctrl+arrow (Cmd+arrow on macOS) or an arrow alone, respectively, does so again in that arrow's direction, and each repeat restarts the second; a remapped shortcut does not start this.");
 }
 
 export function getCommentCommandInfo(keybindingService: IKeybindingService, contextKeyService: IContextKeyService, editor: ICodeEditor): string | undefined {

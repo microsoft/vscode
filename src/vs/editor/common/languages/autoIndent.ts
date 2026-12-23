@@ -186,7 +186,7 @@ export function getInheritIndentForLine(
 				} else if (processedIndentRulesSupport.shouldIndentNextLine(i)) {
 					let stopLine = 0;
 					for (let j = i - 1; j > 0; j--) {
-						if (processedIndentRulesSupport.shouldIndentNextLine(i)) {
+						if (processedIndentRulesSupport.shouldIndentNextLine(j)) {
 							continue;
 						}
 						stopLine = j;

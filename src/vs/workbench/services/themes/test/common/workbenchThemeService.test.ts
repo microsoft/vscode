@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { migrateThemeSettingsId, ThemeSettingDefaults, ThemeSettings } from '../../common/workbenchThemeService.js';
+import { getPreferredColorThemeSettingsToReset, migrateThemeSettingsId, ThemeSettingDefaults, ThemeSettings } from '../../common/workbenchThemeService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ThemeConfiguration } from '../../common/themeConfiguration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IHostColorSchemeService } from '../../common/hostColorSchemeService.js';
 import { Event } from '../../../../../base/common/event.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 
 class TestHostColorSchemeService implements IHostColorSchemeService {
 	declare readonly _serviceBrand: undefined;
@@ -44,6 +45,22 @@ suite('WorkbenchThemeService', () => {
 				['Dark Modern', 'Dark 2026', 'Some Custom Theme', '']
 			);
 		});
+	});
+
+	test('preserves the preferred theme for the active color scheme', () => {
+		assert.deepStrictEqual([
+			getPreferredColorThemeSettingsToReset(ColorScheme.LIGHT),
+			getPreferredColorThemeSettingsToReset(ColorScheme.DARK),
+			getPreferredColorThemeSettingsToReset(ColorScheme.HIGH_CONTRAST_LIGHT),
+			getPreferredColorThemeSettingsToReset(ColorScheme.HIGH_CONTRAST_DARK),
+			getPreferredColorThemeSettingsToReset(undefined),
+		], [
+			[ThemeSettings.PREFERRED_DARK_THEME],
+			[ThemeSettings.PREFERRED_LIGHT_THEME],
+			[ThemeSettings.PREFERRED_LIGHT_THEME, ThemeSettings.PREFERRED_DARK_THEME],
+			[ThemeSettings.PREFERRED_LIGHT_THEME, ThemeSettings.PREFERRED_DARK_THEME],
+			[ThemeSettings.PREFERRED_LIGHT_THEME, ThemeSettings.PREFERRED_DARK_THEME],
+		]);
 	});
 
 	test('restores only for preferred color scheme changes', async () => {

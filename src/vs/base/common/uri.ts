@@ -538,7 +538,14 @@ const encodeTable: { [ch: number]: string } = {
 	[CharCode.Space]: '%20',
 };
 
+// Matches any character that `encodeURIComponentFast` changes in a path
+const pathCharsToEncode = /[^\w.~/-]/;
+
 function encodeURIComponentFast(uriComponent: string, isPath: boolean, isAuthority: boolean): string {
+	if (isPath && !pathCharsToEncode.test(uriComponent)) {
+		return uriComponent;
+	}
+
 	let res: string | undefined = undefined;
 	let nativeEncodePos = -1;
 
@@ -685,14 +692,14 @@ function _asFormatted(uri: URI, skipEncoding: boolean): string {
 			// <user>@<auth>
 			const userinfo = authority.substr(0, idx);
 			authority = authority.substr(idx + 1);
-			idx = userinfo.lastIndexOf(':');
+			idx = userinfo.indexOf(':');
 			if (idx === -1) {
 				res += encoder(userinfo, false, false);
 			} else {
 				// <user>:<pass>@<auth>
 				res += encoder(userinfo.substr(0, idx), false, false);
 				res += ':';
-				res += encoder(userinfo.substr(idx + 1), false, true);
+				res += encoder(userinfo.substr(idx + 1), false, false);
 			}
 			res += '@';
 		}

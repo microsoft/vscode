@@ -34,6 +34,19 @@ interface ResponseShape {
 	readonly embedding_model: string;
 }
 
+interface GithubRepositoryIdentity {
+	readonly id: number;
+	readonly nwo: string;
+}
+
+interface IndexStatusResponse {
+	readonly repository_id?: number;
+	readonly repository_nwo?: string;
+	readonly semantic_code_search_ok: boolean;
+	readonly semantic_commit_sha?: string;
+	readonly semantic_indexing_enabled: boolean;
+}
+
 type SemanticSearchResult = {
 	chunk: {
 		hash: string;
@@ -49,6 +62,7 @@ type SemanticSearchResult = {
 		commit_sha: string;
 		ref_name: string;
 		repo: {
+			id?: number;
 			nwo: string;
 			url: string;
 		};
@@ -60,6 +74,7 @@ export interface GithubCodeSearchRepoInfo {
 	readonly githubRepoId: GithubRepoId;
 	readonly localRepoRoot: URI | undefined;
 	readonly indexedCommit: string | undefined;
+	readonly resolvedRepository?: GithubRepositoryIdentity;
 }
 
 export interface GithubCodeSearchOrgInfo {
@@ -128,6 +143,8 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 
 	declare readonly _serviceBrand: undefined;
 
+	private readonly _repositoryIdentities = new Map<string, GithubRepositoryIdentity>();
+
 	constructor(
 		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
 		@ICAPIClientService private readonly _capiClientService: ICAPIClientService,
@@ -152,6 +169,7 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			return Result.error<RemoteCodeSearchError>({ type: 'not-authorized' });
 		}
 
+		const identityKey = this.repositoryIdentityKey(githubRepoId);
 		try {
 			const statusRequest = await raceCancellationError(this._capiClientService.makeRequest<Response>({
 				method: 'GET',
@@ -181,7 +199,15 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 				return Result.error<RemoteCodeSearchError>({ type: 'generic-error', error: new Error(`Failed to fetch indexing status. Response: ${statusRequest.status}.`) });
 			}
 
-			const preCheckResult = await raceCancellationError(statusRequest.json(), token);
+			const preCheckResult: IndexStatusResponse = await raceCancellationError(statusRequest.json(), token);
+			if (typeof preCheckResult.repository_id === 'number' && typeof preCheckResult.repository_nwo === 'string') {
+				this._repositoryIdentities.set(identityKey, {
+					id: preCheckResult.repository_id,
+					nwo: preCheckResult.repository_nwo,
+				});
+			} else {
+				this._repositoryIdentities.delete(identityKey);
+			}
 			if (preCheckResult.semantic_code_search_ok && preCheckResult.semantic_commit_sha) {
 				const indexedCommit = preCheckResult.semantic_commit_sha;
 				this._logService.trace(`GithubCodeSearchService::getRemoteIndexState(${repoNwo}). Found indexed commit: ${indexedCommit}.`);
@@ -240,7 +266,8 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 		}, { type: RequestType.EmbeddingsIndex, repoWithOwner: toGithubNwo(githubRepoId) });
 
 		if (!response.ok) {
-			this._logService.error(`GithubCodeSearchService.triggerIndexing(${triggerReason}). Failed to request indexing for '${githubRepoId}'. Response: ${response.status}. ${await response.text()}`);
+			const responseText = await response.text();
+			this._logService.error(`GithubCodeSearchService.triggerIndexing(${triggerReason}). Failed to request indexing for '${githubRepoId}'. Response: ${response.status}. ${responseText}`);
 
 			/* __GDPR__
 				"githubCodeSearch.triggerIndexing.error" : {
@@ -261,7 +288,16 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			});
 
 			if (response.status === 401 || response.status === 403) {
-				return Result.error({ type: 'not-authorized' });
+				let message: string | undefined;
+				try {
+					const body = JSON.parse(responseText);
+					if (typeof body?.message === 'string') {
+						message = body.message;
+					}
+				} catch (error) {
+					this._logService.trace(`GithubCodeSearchService.triggerIndexing(${triggerReason}). Could not parse authorization response: ${error}`);
+				}
+				return Result.error({ type: 'not-authorized', message });
 			}
 
 			return Result.error({ type: 'generic-error', error: new Error(`Failed to request indexing for '${githubRepoId}'. Response: ${response.status}.`) });
@@ -300,28 +336,26 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			throw new Error('No valid auth token');
 		}
 
+		const resolvedRepository = this._repositoryIdentities.get(this.repositoryIdentityKey(repo.githubRepoId));
+		const requestBody = {
+			...(resolvedRepository ? {} : {
+				scoping_query: `repo:${toGithubNwo(repo.githubRepoId)}`,
+				include_embeddings: false,
+			}),
+			// The semantic search endpoint only supports prompts of up to 8k bytes (in utf8).
+			prompt: truncateToMaxUtf8Length(searchQuery, 7800),
+			limit: maxResults,
+			embedding_model: embeddingType.id,
+		};
 		const response = await raceCancellationError(
 			this._instantiationService.invokeFunction(postRequest, {
-				endpointOrUrl: { type: RequestType.EmbeddingsCodeSearch },
+				endpointOrUrl: resolvedRepository
+					? `${this._capiClientService.dotcomAPIURL}/repositories/${resolvedRepository.id}/embeddings/code/search`
+					: { type: RequestType.EmbeddingsCodeSearch },
 				secretKey: authToken,
 				intent: 'copilot-panel',
 				requestId: '',
-				body: {
-					scoping_query: `repo:${toGithubNwo(repo.githubRepoId)}`,
-					// The semantic search endpoint only supports prompts of up to 8k bytes (in utf8)
-					// For now just truncate but we should consider a better way to handle this, such as having a model
-					// generate a short prompt
-					prompt: truncateToMaxUtf8Length(searchQuery, 7800),
-					include_embeddings: false,
-					limit: maxResults,
-					embedding_model: embeddingType.id,
-				} satisfies {
-					scoping_query: string;
-					prompt: string;
-					include_embeddings: boolean;
-					limit: number;
-					embedding_model: string;
-				} as any,
+				body: requestBody,
 				additionalHeaders: getGithubMetadataHeaders(telemetryInfo.callTracker, this._envService),
 				cancelToken: token,
 			}),
@@ -352,7 +386,7 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			throw new Error(`Code search semantic search unexpected response json shape`);
 		}
 
-		const result = await raceCancellationError(parseGithubCodeSearchResponse(body, repo, options, this._ignoreService), token);
+		const result = await raceCancellationError(parseGithubCodeSearchResponse(body, { ...repo, resolvedRepository }, options, this._ignoreService), token);
 
 		/* __GDPR__
 			"githubCodeSearch.searchRepo.success" : {
@@ -389,7 +423,8 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			throw new Error('No valid auth token');
 		}
 
-		const scopeQualifier = scope.kind === 'org' ? `org:${scope.org}` : `repo:${toGithubNwo(scope.githubRepoId)}`;
+		const resolvedRepository = scope.kind === 'repo' ? scope.resolvedRepository : undefined;
+		const scopeQualifier = scope.kind === 'org' ? `org:${scope.org}` : `repo:${resolvedRepository?.nwo ?? toGithubNwo(scope.githubRepoId)}`;
 		const searchQuery = `${query} ${scopeQualifier}`;
 		const routeSlug = `search/code?q=${encodeURIComponent(searchQuery)}&per_page=${maxResults}`;
 
@@ -454,6 +489,11 @@ export class GithubCodeSearchService implements IGithubCodeSearchService {
 			?? (await this._authenticationService.getGitHubSession('any', { silent }))?.accessToken;
 	}
 
+	private repositoryIdentityKey(repo: GithubRepoId): string {
+		// Repository IDs are only meaningful within the API origin that returned them.
+		return `${this._capiClientService.dotcomAPIURL}/${toGithubNwo(repo)}`;
+	}
+
 
 	private async isEmptyRepo(authToken: string, githubRepoId: GithubRepoId, token: CancellationToken): Promise<boolean> {
 		const response = await raceCancellationError(fetch(this._capiClientService.dotcomAPIURL + `/repos/${toGithubNwo(githubRepoId)}`, {
@@ -484,7 +524,7 @@ export async function parseGithubCodeSearchResponse(body: ResponseShape, repo: G
 	const embeddingsType = new EmbeddingType(body.embedding_model);
 
 	await Promise.all(body.results.map(async (result): Promise<FileChunkAndScore | undefined> => {
-		if (!options.skipVerifyRepo && result.location.repo.nwo.toLowerCase() !== toGithubNwo(repo.githubRepoId)) {
+		if (!options.skipVerifyRepo && !matchesRepository(result.location.repo.id, result.location.repo.nwo, repo)) {
 			return;
 		}
 
@@ -560,6 +600,7 @@ interface LexicalSearchResponseShape {
 type LexicalSearchItem = {
 	readonly path: string;
 	readonly repository: {
+		readonly id?: number;
 		readonly full_name: string;
 	};
 	readonly text_matches?: readonly {
@@ -575,7 +616,7 @@ export async function parseLexicalSearchResponse(body: LexicalSearchResponseShap
 	const outChunks: FileChunk[] = [];
 
 	await Promise.all(body.items.map(async (item): Promise<void> => {
-		if (!options.skipVerifyRepo && scope.kind === 'repo' && item.repository.full_name.toLowerCase() !== toGithubNwo(scope.githubRepoId)) {
+		if (!options.skipVerifyRepo && scope.kind === 'repo' && !matchesRepository(item.repository.id, item.repository.full_name, scope)) {
 			return;
 		}
 		if (!options.skipVerifyRepo && scope.kind === 'org' && item.repository.full_name.toLowerCase().split('/')[0] !== scope.org.toLowerCase()) {
@@ -624,4 +665,11 @@ export async function parseLexicalSearchResponse(body: LexicalSearchResponseShap
 	}));
 
 	return { chunks: outChunks, outOfSync: false };
+}
+
+function matchesRepository(id: number | undefined, nwo: string, repo: GithubCodeSearchRepoInfo): boolean {
+	if (repo.resolvedRepository && id !== undefined) {
+		return id === repo.resolvedRepository.id;
+	}
+	return nwo.toLowerCase() === (repo.resolvedRepository?.nwo.toLowerCase() ?? toGithubNwo(repo.githubRepoId));
 }

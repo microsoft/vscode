@@ -45,6 +45,20 @@ export function getConnectorActionLabel(action: ConnectorPrimaryAction): string 
 	}
 }
 
+/** Whether an action repairs a Connector by connecting it again, which also completes sign-in, review and retry. */
+export function isConnectorConnectAction(action: ConnectorRowAction | ConnectorPrimaryAction | undefined): action is 'connect' | 'sign_in' | 'reconnect' | 'review' | 'retry' {
+	switch (action) {
+		case 'connect':
+		case 'sign_in':
+		case 'reconnect':
+		case 'review':
+		case 'retry':
+			return true;
+		default:
+			return false;
+	}
+}
+
 export function getConnectorRowPresentation(connector: ICopilotConnector): IConnectorRowPresentation {
 	if (connector.connectionStatus === 'unknown') {
 		return {
@@ -101,6 +115,8 @@ export function getConnectorRowPresentation(connector: ICopilotConnector): IConn
 			return {
 				statusLabel: getConnectorStatusLabel(connector.connectionStatus),
 				statusIcon: 'pending',
+				action: 'retry',
+				actionLabel: localize('connectors.action.tryAgain', "Try Again"),
 			};
 		case 'error':
 			return {

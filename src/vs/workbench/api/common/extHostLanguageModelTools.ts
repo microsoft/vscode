@@ -195,6 +195,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 			options.chatInteractionId = dto.chatInteractionId;
 			options.chatSessionResource = URI.revive(dto.context?.sessionResource);
 			options.workingDirectory = URI.revive(dto.context?.workingDirectory);
+			options.resolvedReadPath = URI.revive(dto.resolvedReadPath);
 			options.subAgentInvocationId = dto.subAgentInvocationId;
 			options.traceparent = dto.traceparent;
 			options.tracestate = dto.tracestate;
@@ -284,7 +285,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 		};
 	}
 
-	async $prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+	async $prepareToolInvocation(toolId: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<Dto<IPreparedToolInvocation> | undefined> {
 		const item = this._registeredTools.get(toolId);
 		if (!item) {
 			throw new Error(`Unknown tool ${toolId}`);
@@ -307,7 +308,7 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 				return undefined;
 			}
 
-			if (result.pastTenseMessage || result.presentation) {
+			if (result.pastTenseMessage || result.presentation || result.externalReadTarget) {
 				checkProposedApiEnabled(item.extension, 'chatParticipantPrivate');
 			}
 
@@ -327,6 +328,11 @@ export class ExtHostLanguageModelTools implements ExtHostLanguageModelToolsShape
 				confirmationMessages: result.confirmationMessages ? {
 					title: typeof result.confirmationMessages.title === 'string' ? result.confirmationMessages.title : typeConvert.MarkdownString.from(result.confirmationMessages.title),
 					message: typeof result.confirmationMessages.message === 'string' ? result.confirmationMessages.message : typeConvert.MarkdownString.from(result.confirmationMessages.message),
+					externalReadTarget: result.externalReadTarget && {
+						requested: URI.revive(result.externalReadTarget.requested),
+						resolved: URI.revive(result.externalReadTarget.resolved),
+						isDirectory: result.externalReadTarget.isDirectory,
+					},
 					approveCombination: approveCombinationLabel && approveCombinationKey ? { label: approveCombinationLabel, key: approveCombinationKey, arguments: approveCombination!.arguments } : undefined,
 				} : undefined,
 				invocationMessage: typeConvert.MarkdownString.fromStrict(result.invocationMessage),

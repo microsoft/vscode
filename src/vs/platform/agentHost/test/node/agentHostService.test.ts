@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService, NullLoggerService } from '../../../log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { IAgentHostConnection, IAgentHostShutdownRequest, IAgentHostStarter, IAgentHostStartRequest } from '../../common/agent.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitDiagnostics, type IAgentHostProcessExitEvent } from '../../common/agentHostProcessExit.js';
 import { AgentHostOTelPolicyState, buildAgentHostOTelEnv, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { AgentHostProcessManager } from '../../node/agentHostService.js';
 
@@ -35,11 +36,13 @@ class TestAgentHostStarter implements IAgentHostStarter {
 	readonly onWillShutdown = this._onWillShutdown.event;
 	private readonly _onDidStart = new Emitter<number>();
 
-	private readonly _exitEmitters: Emitter<{ code: number; signal: string }>[] = [];
+	private readonly _exitEmitters: Emitter<IAgentHostProcessExitEvent>[] = [];
 	private readonly _channel = new TestChannel();
 	readonly connectionStores: DisposableStore[] = [];
 	startCount = 0;
 	shutdownCount = 0;
+	/** Whether each graceful shutdown was followed by a start right away. */
+	readonly shutdownRestarts: boolean[] = [];
 	isDisposed = false;
 	private _startError: Error | undefined;
 	private _startBarrier: DeferredPromise<void> | undefined;
@@ -60,7 +63,7 @@ class TestAgentHostStarter implements IAgentHostStarter {
 			this._startError = undefined;
 			throw error;
 		}
-		const exitEmitter = new Emitter<{ code: number; signal: string }>();
+		const exitEmitter = new Emitter<IAgentHostProcessExitEvent>();
 		this._exitEmitters.push(exitEmitter);
 		const store = new DisposableStore();
 		store.add(exitEmitter);
@@ -72,8 +75,9 @@ class TestAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: exitEmitter.event,
-			shutdown: async () => {
+			shutdown: async options => {
 				this.shutdownCount++;
+				this.shutdownRestarts.push(options?.restart === true);
 				await this._shutdownBarrier?.p;
 			},
 		};
@@ -101,8 +105,8 @@ class TestAgentHostStarter implements IAgentHostStarter {
 		await Event.toPromise(Event.filter(this._onDidStart.event, count => count >= startCount));
 	}
 
-	fireProcessExit(code: number): void {
-		this._exitEmitters.at(-1)?.fire({ code, signal: 'unknown' });
+	fireProcessExit(code: number, diagnostics?: IAgentHostProcessExitDiagnostics): void {
+		this._exitEmitters.at(-1)?.fire({ code, signal: 'unknown', diagnostics });
 	}
 
 	failNextStart(error: Error): void {
@@ -119,9 +123,10 @@ class TestAgentHostStarter implements IAgentHostStarter {
 		return this._shutdownBarrier;
 	}
 
-	requestShutdown(): Promise<void> {
+	requestShutdown(restart = false): Promise<void> {
 		let shutdownPromise: Promise<void> | undefined;
 		this._onWillShutdown.fire({
+			restart,
 			join: promise => shutdownPromise = promise,
 		});
 		if (!shutdownPromise) {
@@ -222,6 +227,75 @@ suite('AgentHostProcessManager', () => {
 				},
 			}],
 		});
+	});
+
+	test('reports collected exit diagnostics with the unexpected exit', async () => {
+		const { starter, telemetryService } = await createManager('linux');
+
+		starter.fireProcessExit(1, {
+			reason: 'abnormal-exit',
+			uptimeMs: 1500,
+			fatalSignature: 'startupFailure',
+			exitPath: 'processExit',
+			exitCaller: 'agentHostMain',
+			startupFailure: { name: 'Error', code: 'SQLITE_BUSY', msg: 'database is locked', callstack: 'Error: database is locked' },
+			workingSetMb: 120,
+			peakWorkingSetMb: 140,
+			memorySampleAgeMs: 900,
+			lastStartupPhase: 'database',
+			startupPhaseAgeMs: 300,
+			heartbeat: { heapUsedMb: 50, heapLimitMb: 4096, externalMb: 4, arrayBuffersMb: 2, rssMb: 110, activeTurns: 0, runningToolCalls: 0, loadedSessions: 0, connectedClients: 1, activity: 'idle' },
+			heartbeatAgeMs: 1200,
+			peakHeapUsedMb: 60,
+			context: { msSinceResume: 5000, systemSuspended: false, quitRequested: false, lifecyclePhase: 3, windowCount: 1, agentsWindowConnected: true, osSessionEnd: 'shutdown', msSinceOsSessionEnd: 70000 },
+		});
+		await starter.waitForStartCount(2);
+
+		assert.deepStrictEqual(telemetryService.errorEvents, [{
+			eventName: 'agentHost.processError',
+			data: {
+				hostLaunchKind: 'vscode_main_process',
+				kind: 'unexpectedExit',
+				code: 1,
+				restartCount: 0,
+				willRestart: true,
+				isError: true,
+				exitReason: 'abnormal-exit',
+				uptimeMs: 1500,
+				fatalSignature: 'startupFailure',
+				exitPath: 'processExit',
+				exitCaller: 'agentHostMain',
+				msg: 'database is locked',
+				callstack: 'Error: database is locked',
+				errorName: 'Error',
+				errorCode: 'SQLITE_BUSY',
+				workingSetMb: 120,
+				peakWorkingSetMb: 140,
+				memorySampleAgeMs: 900,
+				lastStartupPhase: 'database',
+				startupPhaseAgeMs: 300,
+				heartbeatAgeMs: 1200,
+				heapUsedMb: 50,
+				heapLimitMb: 4096,
+				externalMb: 4,
+				arrayBuffersMb: 2,
+				rssMb: 110,
+				activeTurns: 0,
+				runningToolCalls: 0,
+				loadedSessions: 0,
+				connectedClients: 1,
+				activity: 'idle',
+				peakHeapUsedMb: 60,
+				msSinceResume: 5000,
+				systemSuspended: false,
+				quitRequested: false,
+				lifecyclePhase: 3,
+				windowCount: 1,
+				agentsWindowConnected: true,
+				osSessionEnd: 'shutdown',
+				msSinceOsSessionEnd: 70000,
+			},
+		}]);
 	});
 
 	test('explicit restart disposes the current process and resets crash recovery', async () => {
@@ -345,6 +419,17 @@ suite('AgentHostProcessManager', () => {
 		});
 	});
 
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const { starter, telemetryService } = await createManager();
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await starter.waitForStartCount(i + 2);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errorEvents: telemetryService.errorEvents }, { startCount: 8, errorEvents: [] });
+	});
+
 	test('retries a failed start on the next connection request', async () => {
 		const starter = new TestAgentHostStarter();
 		const telemetryService = new TestTelemetryService();
@@ -461,6 +546,25 @@ suite('AgentHostProcessManager', () => {
 		}, {
 			shutdownCount: 1,
 			connectionDisposed: true,
+		});
+	});
+
+	test('tells the host whether it starts again right after shutting down', async () => {
+		const quit = await createManager();
+		await quit.starter.requestShutdown();
+		const restartToUpdate = await createManager();
+		await restartToUpdate.starter.requestShutdown(true);
+		const hostRestart = await createManager();
+		await hostRestart.manager.restart();
+
+		assert.deepStrictEqual({
+			quit: quit.starter.shutdownRestarts,
+			restartToUpdate: restartToUpdate.starter.shutdownRestarts,
+			hostRestart: hostRestart.starter.shutdownRestarts,
+		}, {
+			quit: [false],
+			restartToUpdate: [true],
+			hostRestart: [true],
 		});
 	});
 

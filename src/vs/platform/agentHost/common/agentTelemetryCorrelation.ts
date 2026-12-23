@@ -8,7 +8,14 @@ import { getErrorCode } from '../../../base/common/errors.js';
 import { hash, StringSHA1 } from '../../../base/common/hash.js';
 import { escapeRegExpCharacters } from '../../../base/common/strings.js';
 import type { URI } from '../../../base/common/uri.js';
-import { DEFAULT_CHAT_ID, parseChatUri } from './state/sessionState.js';
+import { AgentSession } from './agent.js';
+import { DEFAULT_CHAT_ID, getAgentHostChatId, parseChatUri } from './state/sessionState.js';
+
+/** Owning Agent Host session and optional session-scoped hashed chat identifier for telemetry. */
+export interface ITelemetryChatIdentity {
+	readonly agentSessionId: string;
+	readonly chatSessionId?: string;
+}
 
 /** Correlates migration diagnostics without emitting the backend session URI. */
 export function getTelemetryMigrationSessionId(session: URI): string {
@@ -37,7 +44,29 @@ export function getTelemetryMigrationErrorMessage(error: unknown, session: URI):
 	return message.replace(new RegExp(`(?:[a-z][a-z0-9+.-]*:\\/+)?(?:${alternatives})`, 'gi'), '[REDACTED: session]');
 }
 
+/**
+ * The chat identifier within its session, derived from the URI alone so the host and the client agree:
+ * a shaped default chat is `default`, any other chat uses its client chat id. An opaque default chat
+ * is indistinguishable from an opaque peer here and reports its uuid.
+ */
+export function getTelemetryChatId(chat: string | URI): string {
+	return parseChatUri(chat)?.chatId === DEFAULT_CHAT_ID ? DEFAULT_CHAT_ID : getAgentHostChatId(chat);
+}
+
 /** Hashes the chat identifier within its owning session; correlate it with the session identifier, not on its own. */
 export function getTelemetryChatSessionId(chat: string | URI): string {
-	return String(hash(parseChatUri(chat)?.chatId ?? DEFAULT_CHAT_ID));
+	return String(hash(getTelemetryChatId(chat)));
+}
+
+/** Resolves the owning session ID and optional hashed chat ID; omits chatSessionId if no chat URI is given. */
+export function getTelemetryChatIdentity(ownerSessionUri: URI | undefined, chatUri?: string | URI): ITelemetryChatIdentity | undefined {
+	if (!ownerSessionUri) {
+		return undefined;
+	}
+	const agentSessionId = AgentSession.id(ownerSessionUri);
+	if (!agentSessionId) {
+		return undefined;
+	}
+	const chatSessionId = chatUri ? getTelemetryChatSessionId(chatUri) : undefined;
+	return chatSessionId ? { agentSessionId, chatSessionId } : { agentSessionId };
 }

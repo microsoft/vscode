@@ -4,14 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
-import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IChangesetOperationContribution, IChangesetOperationContext, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
-import { SessionArtifactType, stringifySessionArtifacts } from '../common/sessionArtifacts.js';
-import { ISessionDataService } from '../common/sessionDataService.js';
+import { stringifySessionArtifacts } from '../common/sessionArtifacts.js';
+import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, hasSessionPullRequestForBranch, readFolderGitHubState, SessionLifecycle, withMostRecentRelatedSessionPullRequest, type ChangesetOperation } from '../common/state/sessionState.js';
 import { resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
@@ -19,12 +18,14 @@ import { AgentHostPullRequestOperationHandler, type PullRequestCreatedEvent } fr
 import { AgentHostPullRequestLifecycleOperationHandler } from './agentHostPullRequestLifecycleOperationHandler.js';
 import { IAgentHostPullRequestStatusService } from './agentHostPullRequestStatusService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
-import { AgentMergeConfigKey, agentMergeRootConfigSchema, readAgentMergeFolderState } from '../common/agentMerge.js';
+import { readAgentMergeFolderState } from '../common/agentMerge.js';
+import { isAgentMergeEnabled } from './agentMergeConfiguration.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { PREPARE_PULL_REQUEST_OPERATION_ID } from '../common/meta/agentPullRequestOperationMeta.js';
 import { persistSessionMetadataValues, SESSION_ARTIFACTS_KEY } from './shared/persistSessionMetadata.js';
-import { SessionArtifacts } from './shared/sessionArtifacts.js';
+import { getArtifactChangeOwner, SessionArtifacts } from './shared/sessionArtifacts.js';
+import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter } from './agentHostTelemetryReporter.js';
 
 export class AgentHostPullRequestOperationContribution extends Disposable implements IChangesetOperationContribution {
 
@@ -39,8 +40,9 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		@IAgentHostGitStateService private readonly _gitStateService: IAgentHostGitStateService,
 		@IAgentHostPullRequestStatusService private readonly _pullRequestStatusService: IAgentHostPullRequestStatusService,
 		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
-		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
+		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@ILogService private readonly _logService: ILogService,
+		@IAgentHostTelemetryReporter private readonly _telemetryReporter: AgentHostTelemetryReporter,
 	) {
 		super();
 		this._register(this._stateManager.onDidRemoveSession(sessionKey => this._lastAdvertisedOperations.delete(sessionKey)));
@@ -50,17 +52,21 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		this._registry = registry;
 		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
-		const resolveBaseBranchName = (sessionKey: string) => this._gitStateService.resolveSessionBaseBranchName(sessionKey);
+		const resolveBaseBranch = (sessionKey: string) => this._gitStateService.resolveSessionBaseBranchRef(sessionKey);
 		const onCreated = (event: PullRequestCreatedEvent) => this.recordCreatedPullRequest(event);
-		const createPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, undefined, false, getSessionState, resolveBaseBranchName, onCreated);
-		const createDraftPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, true, undefined, false, getSessionState, resolveBaseBranchName, onCreated);
-		const createAutoMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'MERGE', false, getSessionState, resolveBaseBranchName, onCreated);
-		const createAutoSquashPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'SQUASH', false, getSessionState, resolveBaseBranchName, onCreated);
-		const createAutoRebasePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'REBASE', false, getSessionState, resolveBaseBranchName, onCreated);
-		const createAgentMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, undefined, true, getSessionState, resolveBaseBranchName, onCreated);
-		const createDraftAgentMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, true, undefined, true, getSessionState, resolveBaseBranchName, onCreated);
+		const createPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, undefined, false, getSessionState, resolveBaseBranch, onCreated);
+		const createDraftPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, true, undefined, false, getSessionState, resolveBaseBranch, onCreated);
+		const createAutoMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'MERGE', false, getSessionState, resolveBaseBranch, onCreated);
+		const createAutoSquashPrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'SQUASH', false, getSessionState, resolveBaseBranch, onCreated);
+		const createAutoRebasePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, 'REBASE', false, getSessionState, resolveBaseBranch, onCreated);
+		const createAgentMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, false, undefined, true, getSessionState, resolveBaseBranch, onCreated);
+		const createDraftAgentMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, true, undefined, true, getSessionState, resolveBaseBranch, onCreated);
 		store.add(registry.registerChangesetOperationHandler(AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR, createPrHandler));
-		store.add(registry.registerChangesetOperationHandler(PREPARE_PULL_REQUEST_OPERATION_ID, { invoke: (params, token) => createPrHandler.prepare(params, token) }));
+		store.add(registry.registerChangesetOperationHandler(PREPARE_PULL_REQUEST_OPERATION_ID, {
+			changesGitState: false,
+			captureCredentialSource: (params, source) => createPrHandler.captureCredentialSource(params, source),
+			invoke: (params, token, source) => createPrHandler.prepare(params, token, source),
+		}));
 		store.add(registry.registerChangesetOperationHandler(AgentHostPullRequestOperationHandler.OPERATION_CREATE_DRAFT_PR, createDraftPrHandler));
 		store.add(registry.registerChangesetOperationHandler(AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR_AUTO_MERGE, createAutoMergePrHandler));
 		store.add(registry.registerChangesetOperationHandler(AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR_AUTO_SQUASH, createAutoSquashPrHandler));
@@ -112,9 +118,11 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 			return undefined;
 		}
 
-		// Folder session that has outgoing changes
+		// Folder session whose outgoing commits can be synced to the upstream
+		// branch. A branch without an upstream keeps the pull request operations,
+		// since creating the pull request publishes the branch.
 		const isFolderSession = state?.config?.values[SessionConfigKey.Isolation] === 'folder';
-		if (isFolderSession && gitState?.outgoingChanges && gitState.outgoingChanges > 0) {
+		if (isFolderSession && gitState?.upstreamBranchName && gitState.outgoingChanges && gitState.outgoingChanges > 0) {
 			return undefined;
 		}
 
@@ -151,7 +159,7 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 	}
 
 	private _isAgentMergeEnabled(): boolean {
-		return this._configurationService.getRootValue(agentMergeRootConfigSchema, AgentMergeConfigKey.Enabled) === true;
+		return isAgentMergeEnabled(this._configurationService);
 	}
 
 	/**
@@ -260,28 +268,36 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		this._logService.info(`[AgentHostPullRequestOperationContribution] Advertised operations changed: session=${sessionKey}, primary=${primary}, operations=[${advertised}]`);
 	}
 
-	async recordCreatedPullRequest(event: PullRequestCreatedEvent): Promise<void> {
+	/** Records the pull request as an artifact of the chat Create PR was used from, and returns the artifact's ID. */
+	async recordCreatedPullRequest(event: PullRequestCreatedEvent): Promise<string> {
 		const sessionKey = event.sessionKey;
 
 		const chat = event.conversationChat ?? resolveChangesetOwnerScope(this._stateManager, event.ownerUri).sourceUri;
 		const artifacts = new SessionArtifacts(this._stateManager, sessionKey, chat, async (session, entries) => {
-			await persistSessionMetadataValues(this._sessionDataService, session, {
+			await persistSessionMetadataValues(this._sessionStateStore, session, {
 				[SESSION_ARTIFACTS_KEY]: stringifySessionArtifacts(entries),
 			});
 		});
 		// The pull request belongs to the folder it was created from.
 		const folder = resolveGitHubStateFolder(this._stateManager, event.ownerUri);
-		await artifacts.mutate(collection => collection.addOrPromoteArtifact({
-			type: SessionArtifactType.PullRequest,
-			label: event.pullRequestTitle ?? '',
+		const { artifact, outcome } = await artifacts.recordPullRequest(event.pullRequestUrl, event.pullRequestTitle ?? '');
+		this._telemetryReporter.artifactRecorded({
+			...getArtifactChangeOwner(this._stateManager, chat, sessionKey),
+			chat,
+			turnId: undefined,
+			toolCallId: undefined,
+			source: 'createPullRequestAction',
+			kind: artifact.type,
 			isArtifact: true,
-			link: event.pullRequestUrl,
-		}, generateUuid));
+			outcome,
+			isGitHub: artifact.isGitHub === true,
+			batchSize: 1,
+		});
 
 		const gitHubState = readFolderGitHubState(this._stateManager.getSessionState(sessionKey)?._meta, folder.folderKey);
 		await this._gitStateService.setSessionGitHubState(event.ownerUri, withMostRecentRelatedSessionPullRequest(gitHubState, event.pullRequestUrl, event.branchName));
 
 		this._registry?.onDidChangeOperations(sessionKey);
-		void this._registry?.refreshSessionGitState(event.ownerUri);
+		return artifact.id;
 	}
 }

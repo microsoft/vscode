@@ -4,13 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { IKeyboardLayoutInfo, IKeyboardMapping, IMacLinuxKeyboardMapping, IWindowsKeyboardMapping, macLinuxKeyboardMappingEquals, windowsKeyboardMappingEquals } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { IKeyboardLayoutInfo, IKeyboardMapping, ILinuxKeyboardMapping, IMacLinuxKeyboardMapping, IWindowsKeyboardMapping, macLinuxKeyboardMappingEquals, windowsKeyboardMappingEquals } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
 import { IMainProcessService } from '../../../../platform/ipc/common/mainProcessService.js';
-import { INativeKeyboardLayoutService as IBaseNativeKeyboardLayoutService } from '../../../../platform/keyboardLayout/common/keyboardLayoutService.js';
+import { IKeyboardLayoutData, INativeKeyboardLayoutService as IBaseNativeKeyboardLayoutService } from '../../../../platform/keyboardLayout/common/keyboardLayoutService.js';
 import { ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+import { findKeyboardLayoutOfKeyPress, IKeyPress } from '../common/keyboardLayoutOfKeyPress.js';
 
 export const INativeKeyboardLayoutService = createDecorator<INativeKeyboardLayoutService>('nativeKeyboardLayoutService');
 
@@ -19,6 +21,16 @@ export interface INativeKeyboardLayoutService {
 	readonly onDidChangeKeyboardLayout: Event<void>;
 	getRawKeyboardMapping(): IKeyboardMapping | null;
 	getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null;
+	/**
+	 * Switches to the layout that produced the key press when the current one can't have produced it, and returns
+	 * whether it switched. Only on Linux, where the main process provides every layout of the keymap.
+	 */
+	validateKeyPress(keyPress: IKeyPress): boolean;
+	/**
+	 * Tells the main process the default value of the `keyboard.waylandKeymap` setting, which experiments assign.
+	 * It applies at the next start, unless the user's settings have a value.
+	 */
+	setWaylandKeymapDefault(enabled: boolean): void;
 }
 
 export class NativeKeyboardLayoutService extends Disposable implements INativeKeyboardLayoutService {
@@ -32,6 +44,7 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 	private _initPromise: Promise<void> | null;
 	private _keyboardMapping: IKeyboardMapping | null;
 	private _keyboardLayoutInfo: IKeyboardLayoutInfo | null;
+	private _keyboardLayouts: IKeyboardLayoutData[] | undefined;
 
 	constructor(
 		@IMainProcessService mainProcessService: IMainProcessService
@@ -41,9 +54,11 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 		this._initPromise = null;
 		this._keyboardMapping = null;
 		this._keyboardLayoutInfo = null;
+		this._keyboardLayouts = undefined;
 
-		this._register(this._keyboardLayoutService.onDidChangeKeyboardLayout(async ({ keyboardLayoutInfo, keyboardMapping }) => {
+		this._register(this._keyboardLayoutService.onDidChangeKeyboardLayout(async ({ keyboardLayoutInfo, keyboardMapping, keyboardLayouts }) => {
 			await this.initialize();
+			this._keyboardLayouts = keyboardLayouts;
 			if (keyboardMappingEquals(this._keyboardMapping, keyboardMapping)) {
 				// the mappings are equal
 				return;
@@ -64,9 +79,10 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 
 	private async _doInitialize(): Promise<void> {
 		const keyboardLayoutData = await this._keyboardLayoutService.getKeyboardLayoutData();
-		const { keyboardLayoutInfo, keyboardMapping } = keyboardLayoutData;
+		const { keyboardLayoutInfo, keyboardMapping, keyboardLayouts } = keyboardLayoutData;
 		this._keyboardMapping = keyboardMapping;
 		this._keyboardLayoutInfo = keyboardLayoutInfo;
+		this._keyboardLayouts = keyboardLayouts;
 	}
 
 	public getRawKeyboardMapping(): IKeyboardMapping | null {
@@ -75,6 +91,24 @@ export class NativeKeyboardLayoutService extends Disposable implements INativeKe
 
 	public getCurrentKeyboardLayout(): IKeyboardLayoutInfo | null {
 		return this._keyboardLayoutInfo;
+	}
+
+	public validateKeyPress(keyPress: IKeyPress): boolean {
+		if (!this._keyboardLayouts || !this._keyboardMapping) {
+			return false;
+		}
+		const layout = findKeyboardLayoutOfKeyPress(this._keyboardMapping as ILinuxKeyboardMapping, this._keyboardLayouts, keyPress);
+		if (!layout) {
+			return false;
+		}
+		this._keyboardMapping = layout.keyboardMapping;
+		this._keyboardLayoutInfo = layout.keyboardLayoutInfo;
+		this._onDidChangeKeyboardLayout.fire();
+		return true;
+	}
+
+	public setWaylandKeymapDefault(enabled: boolean): void {
+		this._keyboardLayoutService.setWaylandKeymapDefault(enabled).catch(onUnexpectedError);
 	}
 }
 

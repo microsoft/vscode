@@ -494,32 +494,12 @@ export async function fetchFishHistory(accessor: ServicesAccessor): Promise<IShe
 	};
 }
 
+/**
+ * Unescapes a `cmd` value from the fish history file, where fish stores backslashes as `\\` and
+ * new lines as `\n`. Any other backslash is kept as is.
+ */
 export function sanitizeFishHistoryCmd(cmd: string): string {
-	/**
-	 * NOTE
-	 * This repeatedReplace() call can be eliminated by using look-ahead
-	 * caluses in the original RegExp pattern:
-	 *
-	 * >>> ```ts
-	 * >>> cmds[i].replace(/(?<=^|[^\\])((?:\\\\)*)(\\n)/g, '$1\n')
-	 * >>> ```
-	 *
-	 * But since not all browsers support look aheads we opted to a simple
-	 * pattern and repeatedly calling replace method.
-	 */
-	return repeatedReplace(/(^|[^\\])((?:\\\\)*)(\\n)/g, cmd, '$1$2\n');
-}
-
-function repeatedReplace(pattern: RegExp, value: string, replaceValue: string): string {
-	let last;
-	let current = value;
-	while (true) {
-		last = current;
-		current = current.replace(pattern, replaceValue);
-		if (current === last) {
-			return current;
-		}
-	}
+	return cmd.replace(/\\([\\n])/g, (_, ch: string) => ch === 'n' ? '\n' : '\\');
 }
 
 async function fetchFileContents(

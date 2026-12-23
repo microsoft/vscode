@@ -44,11 +44,13 @@ export interface ICompletionsTelemetryUserConfigService {
 export class TelemetryUserConfig extends Disposable implements ICompletionsTelemetryUserConfigService {
 	declare _serviceBrand: undefined;
 	#properties: Partial<UserConfigProperties> = {};
-	optedIn = false;
+	get optedIn(): boolean {
+		return this.authenticationService.copilotToken?.restrictedTelemetryEnabled === true;
+	}
 	ftFlag = '';
 
 	constructor(
-		@IAuthenticationService authenticationService: IAuthenticationService
+		@IAuthenticationService private readonly authenticationService: IAuthenticationService
 	) {
 		super();
 
@@ -72,7 +74,6 @@ export class TelemetryUserConfig extends Disposable implements ICompletionsTelem
 		const properties = propertiesFromCopilotToken(copilotToken);
 		if (properties) {
 			this.#properties = properties;
-			this.optedIn = copilotToken.getTokenValue('rt') === '1';
 			this.ftFlag = copilotToken.getTokenValue('ft') ?? '';
 		}
 	}
