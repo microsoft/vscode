@@ -73,8 +73,6 @@ suite('git worktree conflict open behavior', () => {
 		directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-worktree-conflict-'));
 		directory = await fs.promises.realpath(directory);
 		root = path.join(directory, 'repository');
-		// On Windows, `Uri.fsPath` lower cases the drive letter while `fs.realpath`
-		// preserves it, so the worktree path is kept in its `Uri.fsPath` form
 		worktreePath = Uri.file(path.join(directory, 'feature')).fsPath;
 		await fs.promises.mkdir(root);
 		await git.init(root, { defaultBranch: 'main' });
