@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Sequencer } from '../../../../../base/common/async.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { VSBuffer, VSBufferReadable } from '../../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
@@ -12,11 +12,12 @@ import { revive } from '../../../../../base/common/marshalling.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { FileOperationResult, FileSystemProviderCapabilities, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -202,7 +203,10 @@ export class ChatSessionStore extends Disposable {
 		try {
 			this.storeTask = this.storeQueue.queue(async () => {
 				try {
-					await Promise.all(sessions.map(session => this.writeSession(session)));
+					// Don't hold the serialized snapshots of all loaded chats in memory at once.
+					for (const session of sessions) {
+						await this.writeSession(session);
+					}
 					await this.trimEntries();
 					await this.flushIndex();
 				} catch (e) {
@@ -363,14 +367,14 @@ export class ChatSessionStore extends Disposable {
 			const storageLocation = this.getStorageLocation(session.sessionId);
 			if (storageLocation.log) {
 				if (session instanceof ChatModel) {
-					if (!session.dataSerializer) {
-						session.dataSerializer = new ChatSessionOperationLog();
-					}
+					const serializer = session.dataSerializer ??= new ChatSessionOperationLog();
 
 					let op: 'append' | 'replace';
-					let data: VSBuffer;
+					let data: VSBuffer | VSBufferReadable;
 					try {
-						({ op, data } = session.dataSerializer.write(session));
+						({ op, data } = this.fileService.hasCapability(storageLocation.log, FileSystemProviderCapabilities.FileAtomicRename)
+							? serializer.writeForStorage(session)
+							: serializer.write(session));
 					} catch (e) {
 						// This is a big of an ugly prompt, but there is _something_ going on with
 						// missing sessions. Unfortunately it's hard to root cause because users would
@@ -393,10 +397,12 @@ export class ChatSessionStore extends Disposable {
 						throw e;
 					}
 
-					if (data.byteLength > 0) {
+					if (!(data instanceof VSBuffer)) {
+						await this.writeSnapshot(storageLocation.log, data);
+					} else if (data.byteLength > 0) {
 						await this.fileService.writeFile(storageLocation.log, data, { append: op === 'append' });
 					}
-					session.dataSerializer.confirmWrite();
+					serializer.confirmWrite();
 				} else {
 					const content = new ChatSessionOperationLog().createInitialFromSerialized(session);
 					await this.fileService.writeFile(storageLocation.log, content);
@@ -409,6 +415,24 @@ export class ChatSessionStore extends Disposable {
 			this.setIndexEntry(index, session.sessionId, getSessionMetadata(session, index.entries[session.sessionId]?.stats));
 		} catch (e) {
 			this.reportError('sessionWrite', 'Error writing chat session', e);
+		}
+	}
+
+	private async writeSnapshot(resource: URI, data: VSBufferReadable): Promise<void> {
+		// A partial sequence of complete JSONL records can look like a valid but shorter session.
+		const temporary = joinPath(this.storageRoot, `${generateUuid()}.tmp`);
+		try {
+			await this.fileService.writeFile(temporary, data);
+			await this.fileService.move(temporary, resource, true, { atomic: true });
+		} catch (error) {
+			try {
+				await this.fileService.del(temporary);
+			} catch (cleanupError) {
+				if (toFileOperationResult(cleanupError) !== FileOperationResult.FILE_NOT_FOUND) {
+					this.logService.error(cleanupError);
+				}
+			}
+			throw error;
 		}
 	}
 

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { readableToBuffer, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -207,6 +207,66 @@ suite('ChatSessionOperationLog', () => {
 		writer.read(VSBuffer.concat([initial, VSBuffer.fromString(entry.repeat(1024))]));
 		const compacted = writer.write(model);
 		assert.deepStrictEqual({ op: compacted.op, data: compacted.data.toString() }, { op: 'replace', data: initial.toString() });
+	});
+
+	test('restoring an over-threshold log does not compact it until a change is persisted', () => {
+		const model = createChatModel();
+		const request = model.addRequest({ text: 'first', parts: [] }, { variables: [] }, 0);
+		let reads = 0;
+		model.setResponse(request, { metadata: { get output() { reads++; return 'output'; } } });
+		request.response!.complete();
+		model.setCustomTitle('original');
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitial(model);
+		const update = JSON.stringify({ kind: 1, k: ['customTitle'], v: 'original' }) + '\n';
+		writer.read(VSBuffer.concat([initial, VSBuffer.fromString(update.repeat(1024))]));
+		reads = 0;
+		const idle = writer.write(model);
+		const idleReads = reads;
+		writer.confirmWrite();
+
+		model.setCustomTitle('changed');
+		const failed = writer.write(model);
+		const retry = writer.write(model);
+		writer.confirmWrite();
+		const restored = new ChatSessionOperationLog().read(retry.data);
+		assert.deepStrictEqual({
+			idleBytes: idle.data.byteLength, idleReads, first: failed.op, retry: retry.op,
+			title: restored.customTitle, output: restored.requests[0].result?.metadata?.output,
+			nextBytes: writer.write(model).data.byteLength
+		}, {
+			idleBytes: 0, idleReads: 0, first: 'replace', retry: 'replace',
+			title: 'changed', output: 'output', nextBytes: 0
+		});
+	});
+
+	test('chunked snapshots replay completed results and still track the active turn', () => {
+		const model = createChatModel();
+		const payload = 'x'.repeat(2 * 1024 * 1024);
+		const outputs = ['first', 'second', 'third', 'fourth'].map(label => `${label}\n"🚀"${payload}`);
+		for (const output of outputs) {
+			const request = model.addRequest({ text: 'test', parts: [] }, { variables: [] }, 0);
+			model.setResponse(request, { metadata: { output } });
+			request.response!.complete();
+		}
+		const active = model.addRequest({ text: 'next', parts: [] }, { variables: [] }, 0);
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.writeForStorage(model);
+		assert.ok(!(initial.data instanceof VSBuffer));
+		const snapshot = readableToBuffer(initial.data);
+		writer.confirmWrite();
+
+		const restored = new ChatSessionOperationLog();
+		const data = restored.read(snapshot);
+		const migrated = new ChatSessionOperationLog().createInitialFromSerialized(data);
+		model.setResponse(active, { metadata: { output: 'finished' } });
+		active.response!.complete();
+		const update = restored.write(model);
+		const replayed = new ChatSessionOperationLog().read(VSBuffer.concat([migrated, update.data]));
+		assert.deepStrictEqual({
+			op: initial.op, update: update.op,
+			preserved: replayed.requests.map((r, i) => r.result?.metadata?.output === (outputs[i] ?? 'finished'))
+		}, { op: 'replace', update: 'append', preserved: [true, true, true, true, true] });
 	});
 
 	suite('Transform factories', () => {

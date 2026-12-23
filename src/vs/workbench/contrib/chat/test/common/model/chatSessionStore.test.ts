@@ -9,7 +9,9 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
-import { IFileDeleteOptions, IFileService } from '../../../../../../platform/files/common/files.js';
+import { FileService } from '../../../../../../platform/files/common/fileService.js';
+import { FileSystemProviderCapabilities, IFileDeleteOptions, IFileOverwriteOptions, IFileService } from '../../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
@@ -23,9 +25,13 @@ import { TestWorkspace, Workspace } from '../../../../../../platform/workspace/t
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { IDidEnterWorkspaceEvent, IWorkspaceEditingService } from '../../../../../services/workspaces/common/workspaceEditing.js';
 import { InMemoryTestFileService, TestContextService, TestLifecycleService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { IChatService } from '../../../common/chatService/chatService.js';
+import { ChatAgentLocation } from '../../../common/constants.js';
 import { ChatModel, ISerializableChatData3 } from '../../../common/model/chatModel.js';
 import { ChatSessionStore, IChatTransfer } from '../../../common/model/chatSessionStore.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
+import { IChatAgentService } from '../../../common/participants/chatAgents.js';
+import { MockChatService } from '../chatService/mockChatService.js';
 import { MockChatModel } from './mockChatModel.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -211,6 +217,72 @@ suite('ChatSessionStore', () => {
 
 		assert.ok(session);
 		assert.strictEqual((session.value as ISerializableChatData3).sessionId, 'session-1');
+	});
+
+	test('only one session write is in flight per storage flush', async () => {
+		const files = testDisposables.add(new class extends TestChatSessionFileService {
+			private pending = 0;
+			peak = 0;
+			override async writeFile(...args: Parameters<TestChatSessionFileService['writeFile']>) {
+				this.peak = Math.max(this.peak, ++this.pending);
+				try {
+					return await super.writeFile(...args);
+				} finally {
+					this.pending--;
+				}
+			}
+		}());
+		instantiationService.stub(IFileService, files);
+		const store = createChatSessionStore();
+		const models = ['first', 'second'].map(id => testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession(id))));
+		await store.storeSessions(models);
+		assert.deepStrictEqual({ writes: files.writeOperations.length, peak: files.peak }, { writes: 2, peak: 1 });
+	});
+
+	test('a failed chunked replacement preserves the original session and can be retried', async () => {
+		const files = testDisposables.add(new FileService(new NullLogService()));
+		const provider = testDisposables.add(new class extends InMemoryFileSystemProvider {
+			failRename = true;
+			override get capabilities() { return super.capabilities | FileSystemProviderCapabilities.FileAtomicRename; }
+			async renameFileAtomic(from: URI, to: URI, options: IFileOverwriteOptions): Promise<void> {
+				if (this.failRename) {
+					throw new Error('Rename failed');
+				}
+				await this.rename(from, to, options);
+			}
+		}());
+		const root = URI.file('/test/workspaceStorage');
+		testDisposables.add(files.registerProvider(root.scheme, provider));
+		instantiationService.stub(IFileService, files);
+		instantiationService.stub(IChatAgentService, { getDefaultAgent: () => undefined });
+		instantiationService.stub(IChatService, new MockChatService());
+		const store = createChatSessionStore();
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		model.setCustomTitle('original');
+		await store.storeSessions([model]);
+
+		model.dataSerializer = undefined;
+		model.setCustomTitle('replacement');
+		const output = 'stored result';
+		for (let i = 0; i < 2; i++) {
+			const request = model.addRequest({ text: `turn ${i}`, parts: [] }, { variables: [] }, 0);
+			model.setResponse(request, { metadata: { output } });
+			request.response!.complete();
+		}
+		await store.storeSessions([model]);
+		const original = await store.readSession(model.sessionId);
+		const afterFailure = await provider.readdir(store.getChatStorageFolder());
+
+		provider.failRename = false;
+		await store.storeSessions([model]);
+		const retried = await store.readSession(model.sessionId);
+		assert.deepStrictEqual({
+			original: original?.value.requests.length,
+			afterFailure: afterFailure.map(([name]) => name),
+			retried: retried?.value.requests.map(r => r.result?.metadata?.output === output),
+		}, {
+			original: 0, afterFailure: [`${model.sessionId}.jsonl`], retried: [true, true]
+		});
 	});
 
 	test('readSession ignores and removes a legacy invalid session ID', async () => {

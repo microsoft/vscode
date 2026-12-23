@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { assertNever } from '../../../../../base/common/assert.js';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { readableToBuffer, VSBuffer, VSBufferReadable } from '../../../../../base/common/buffer.js';
 import { isUndefinedOrNull } from '../../../../../base/common/types.js';
 
 /**
@@ -27,7 +27,7 @@ function prefixError(e: Error, prefix: string): void {
  * calls. Each level adds its segment so the final message reads e.g.
  * `.responses[2].content: Cannot read property 'x' of undefined`.
  */
-function rethrowWithPathSegment(e: unknown, segment: string | number): never {
+export function rethrowWithPathSegment(e: unknown, segment: string | number): never {
 	if (e instanceof Error) {
 		const part = typeof segment === 'number' ? `[${segment}]` : `.${segment}`;
 		const needsSep = !e.message.startsWith('[') && !e.message.startsWith('.');
@@ -221,6 +221,16 @@ type Entry =
 
 const LF = VSBuffer.fromString('\n');
 
+export interface ISnapshot<T> {
+	readonly entries: VSBuffer[];
+	readonly baseline: T;
+}
+
+/** Encode an array append without parsing or re-stringifying the already serialized elements. */
+export function serializeArrayPush(key: string, elements: readonly string[]): VSBuffer {
+	return VSBuffer.fromString(`{"kind":${EntryKind.Push},"k":[${JSON.stringify(key)}],"v":[${elements.join(',')}]}\n`);
+}
+
 /**
  * Per-string cap (in UTF-16 code units, matching `string.length`) applied when
  * {@link stringifyEntryWithFallback} retries after `JSON.stringify` throws
@@ -325,28 +335,39 @@ export class ObjectMutationLog<TFrom, TTo> {
 		return value;
 	}
 
+	protected createSnapshot(current: TFrom): ISnapshot<TTo> {
+		return this.serializeSnapshot(this._transform.extract(current));
+	}
+
+	protected serializeSnapshot(value: TTo): ISnapshot<TTo> {
+		const entry: Entry = { kind: EntryKind.Initial, v: value };
+		return {
+			entries: [VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n')],
+			baseline: this.getDiffBaseline(value)
+		};
+	}
+
 	/**
 	 * Creates an initial log file from the given object.
 	 */
 	createInitial(current: TFrom): VSBuffer {
-		return this.createInitialFromSerialized(this._transform.extract(current));
+		return this._commitSnapshot(this.createSnapshot(current));
 	}
-
 
 	/**
 	 * Creates an initial log file from the serialized object.
-	 *
-	 * Unlike {@link write}, this commits state immediately without requiring
-	 * {@link confirmWrite}. This is safe because the returned buffer contains
-	 * a self-contained `Initial` entry — if it fails to persist, no
-	 * incremental entries can be appended to a non-existent file.
+	 * Unlike {@link write}, this commits the self-contained snapshot immediately.
 	 */
 	createInitialFromSerialized(value: TTo): VSBuffer {
-		this._previous = this.getDiffBaseline(value);
-		this._entryCount = 1;
+		return this._commitSnapshot(this.serializeSnapshot(value));
+	}
+
+	private _commitSnapshot(snapshot: ISnapshot<TTo>): VSBuffer {
+		const data = snapshot.entries.length === 1 ? snapshot.entries[0] : VSBuffer.concat(snapshot.entries);
+		this._previous = snapshot.baseline;
+		this._entryCount = snapshot.entries.length;
 		this._clearPending();
-		const entry: Entry = { kind: EntryKind.Initial, v: value };
-		return VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n');
+		return data;
 	}
 
 	/**
@@ -418,22 +439,22 @@ export class ObjectMutationLog<TFrom, TTo> {
 	 * corrupted log files when a write fails.
 	 */
 	write(current: TFrom): { op: 'append' | 'replace'; data: VSBuffer } {
-		const previous = this._entryCount > this._compactAfterEntries ? undefined : this._previous;
-		const currentValue = this._transform.extract(current, previous);
-		if (!previous) {
-			// No previous state, create initial
-			this._hasPendingWrite = true;
-			this._pendingPrevious = this.getDiffBaseline(currentValue);
-			this._pendingEntryCount = 1;
-			const entry: Entry = { kind: EntryKind.Initial, v: currentValue };
-			return { op: 'replace', data: VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n') };
+		const { op, data } = this.writeForStorage(current);
+		return { op, data: data instanceof VSBuffer ? data : readableToBuffer(data) };
+	}
+
+	/** Like {@link write}, but lets the file service consume large replacements in chunks. */
+	writeForStorage(current: TFrom): { op: 'append' | 'replace'; data: VSBuffer | VSBufferReadable } {
+		if (!this._previous) {
+			return this._replace(current);
 		}
 
 		// Generate diff entries
+		const currentValue = this._transform.extract(current, this._previous);
 		const entries: Entry[] = [];
 		const path: ObjectPath = [];
 		try {
-			this._diff(this._transform, path, previous, currentValue, entries);
+			this._diff(this._transform, path, this._previous, currentValue, entries);
 		} catch (e) {
 			if (e instanceof Error) {
 				const pathStr = path.map(s => typeof s === 'number' ? `[${s}]` : `.${s}`).join('') || '<root>';
@@ -448,6 +469,11 @@ export class ObjectMutationLog<TFrom, TTo> {
 			return { op: 'append', data: VSBuffer.fromString('') };
 		}
 
+		// A restored log may already exceed the threshold. Don't compact it on an idle save.
+		if (this._entryCount > this._compactAfterEntries) {
+			return this._replace(current);
+		}
+
 		this._hasPendingWrite = true;
 		this._pendingEntryCount = this._entryCount + entries.length;
 		this._pendingPrevious = this.getDiffBaseline(currentValue);
@@ -458,6 +484,18 @@ export class ObjectMutationLog<TFrom, TTo> {
 			data += stringifyEntryWithFallback(e) + '\n';
 		}
 		return { op: 'append', data: VSBuffer.fromString(data) };
+	}
+
+	private _replace(current: TFrom): { op: 'replace'; data: VSBuffer | VSBufferReadable } {
+		const { entries, baseline } = this.createSnapshot(current);
+		this._hasPendingWrite = true;
+		this._pendingPrevious = baseline;
+		this._pendingEntryCount = entries.length;
+		if (entries.length === 1) {
+			return { op: 'replace', data: entries[0] };
+		}
+		entries.reverse();
+		return { op: 'replace', data: { read: () => entries.pop() ?? null } };
 	}
 
 	/**

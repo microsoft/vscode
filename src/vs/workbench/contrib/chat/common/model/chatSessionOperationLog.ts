@@ -207,7 +207,9 @@ const pendingRequestSchema = Adapt.object<IChatPendingRequest, ISerializablePend
 	sendOptions: Adapt.v(p => serializeSendOptions(p.sendOptions), objectsEqual),
 });
 
-export const storageSchema = Adapt.object<IChatModel, ISerializableChatData>({
+type SessionHeader = Omit<ISerializableChatData, 'requests'>;
+
+const sessionFields: Adapt.Schema<IChatModel, SessionHeader> = {
 	version: Adapt.v(() => 3),
 	creationDate: Adapt.v(m => m.timestamp),
 	customTitle: Adapt.v(m => m.hasCustomTitle ? m.title : undefined),
@@ -215,14 +217,38 @@ export const storageSchema = Adapt.object<IChatModel, ISerializableChatData>({
 	inputState: Adapt.t(m => m.inputModel.toJSON(), inputStateSchema),
 	responderUsername: Adapt.v(m => m.responderUsername),
 	sessionId: Adapt.v(m => m.sessionId),
-	requests: Adapt.t(m => m.getRequests(), Adapt.array(requestSchema, (item, previous) =>
-		item.id === previous.requestId && isSealed(previous.modelState?.value) && isSealed(item.response?.stateT.value))),
 	hasPendingEdits: Adapt.v(m => m.editingSession?.entries.get().some(e => e.state.get() === ModifiedFileEntryState.Modified)),
 	repoData: Adapt.v(m => m.repoData, objectsEqual),
 	pendingRequests: Adapt.t(m => m.getPendingRequests(), Adapt.array(pendingRequestSchema)),
 	workingDirectory: Adapt.v(m => m.workingDirectory?.toString()),
 	sessionCostInfo: Adapt.v(m => m.sessionCostInfo, objectsEqual),
+};
+
+const headerSchema = Adapt.object<IChatModel, SessionHeader>(sessionFields);
+export const storageSchema = Adapt.object<IChatModel, ISerializableChatData>({
+	...sessionFields,
+	requests: Adapt.t(m => m.getRequests(), Adapt.array(requestSchema, (item, previous) =>
+		item.id === previous.requestId && isSealed(previous.modelState?.value) && isSealed(item.response?.stateT.value))),
 });
+
+function requestBaseline(request: ISerializableChatRequestData): ISerializableChatRequestData {
+	if (!isSealed(request.modelState?.value)) {
+		return request;
+	}
+
+	// Only the key and terminal state participate in future diffs.
+	return {
+		requestId: request.requestId,
+		modelState: request.modelState,
+		message: '',
+		variableData: { variables: [] },
+		response: undefined,
+	};
+}
+
+// Keep batches well below the V8 string limit and small enough to replay with Array.push(...values).
+const maxBatchChars = 4 * 1024 * 1024;
+const maxBatchRequests = 4096;
 
 export class ChatSessionOperationLog extends Adapt.ObjectMutationLog<IChatModel, ISerializableChatData> implements IChatDataSerializerLog {
 	constructor() {
@@ -230,22 +256,49 @@ export class ChatSessionOperationLog extends Adapt.ObjectMutationLog<IChatModel,
 	}
 
 	protected override getDiffBaseline(value: ISerializableChatData): ISerializableChatData {
-		return {
-			...value,
-			requests: value.requests.map(request => {
-				if (!isSealed(request.modelState?.value)) {
-					return request;
-				}
+		return { ...value, requests: value.requests.map(requestBaseline) };
+	}
 
-				// Only the key and terminal state participate in future diffs. Keep payloads out of this comparison-only copy.
-				return {
-					requestId: request.requestId,
-					modelState: request.modelState,
-					message: '',
-					variableData: { variables: [] },
-					response: undefined,
-				};
-			})
+	protected override createSnapshot(current: IChatModel): Adapt.ISnapshot<ISerializableChatData> {
+		return this._snapshotRequests(headerSchema.extract(current), current.getRequests(), request => requestSchema.extract(request));
+	}
+
+	protected override serializeSnapshot(value: ISerializableChatData): Adapt.ISnapshot<ISerializableChatData> {
+		return this._snapshotRequests(value, value.requests, request => request);
+	}
+
+	private _snapshotRequests<T>(header: SessionHeader, requests: readonly T[], extract: (request: T) => ISerializableChatRequestData): Adapt.ISnapshot<ISerializableChatData> {
+		const extractAt = (i: number) => {
+			try {
+				return extract(requests[i]);
+			} catch (e) {
+				Adapt.rethrowWithPathSegment(e, `requests[${i}]`);
+			}
 		};
+
+		// Serialize each turn before extracting the next, so completed payloads can be collected.
+		const snapshot = super.serializeSnapshot({ ...header, requests: requests.length ? [extractAt(0)] : [] });
+		const batch: string[] = [];
+		let chars = 0;
+		const flush = () => {
+			snapshot.entries.push(Adapt.serializeArrayPush('requests', batch));
+			batch.length = 0;
+			chars = 0;
+		};
+
+		for (let i = 1; i < requests.length; i++) {
+			const request = extractAt(i);
+			const json = Adapt.stringifyEntryWithFallback(request);
+			if (batch.length && (chars + json.length > maxBatchChars || batch.length >= maxBatchRequests)) {
+				flush();
+			}
+			snapshot.baseline.requests.push(requestBaseline(request));
+			batch.push(json);
+			chars += json.length;
+		}
+		if (batch.length) {
+			flush();
+		}
+		return snapshot;
 	}
 }
