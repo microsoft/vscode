@@ -547,6 +547,10 @@ export const AgentHostRestartIpcChannel = 'vscode:restartAgentHost';
 /** Main-to-renderer notification sent before replacement so each local client reconnects immediately. */
 export const AgentHostWillRestartIpcChannel = 'vscode:agentHostWillRestart';
 
+/** Cleanup through the main process's existing connection after the window disables its Agent Host. */
+export const AgentHostGetMissionControlEnvironmentIdIpcChannel = 'vscode:getAgentHostMissionControlEnvironmentId';
+export const AgentHostWithdrawMissionControlIpcChannel = 'vscode:withdrawAgentHostMissionControl';
+
 /**
  * Resolve the enterprise-policy values for the `chat.agentHost.otel.*` settings from a
  * configuration service whose policy layer includes managed settings (i.e. the renderer's).
