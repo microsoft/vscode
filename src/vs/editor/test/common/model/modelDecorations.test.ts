@@ -8,7 +8,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { EditOperation, ISingleEditOperation } from '../../../common/core/editOperation.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
-import { EndOfLineSequence, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
+import { EndOfLineSequence, IModelDecorationOptions, IModelDeltaDecoration, TrackedRangeStickiness } from '../../../common/model.js';
+import { IntervalNode } from '../../../common/model/intervalTree.js';
 import { TextModel } from '../../../common/model/textModel.js';
 import { createTextModel } from '../testTextModel.js';
 
@@ -965,6 +966,128 @@ suite('deltaDecorations', () => {
 		}]);
 		const actual = model.getDecorationRange(id);
 		assert.deepStrictEqual(actual, new Range(1, 1, 1, 1));
+
+		model.dispose();
+	});
+});
+
+suite('Margin decorations', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	const plain: IModelDecorationOptions = { description: 'plain', className: 'plain' };
+	const margin: IModelDecorationOptions = { description: 'margin', glyphMarginClassName: 'margin' };
+	const marginInOverviewRuler: IModelDecorationOptions = { ...margin, overviewRuler: { color: 'red', position: 1 } };
+	const marginWithInjectedText: IModelDecorationOptions = { ...margin, showIfCollapsed: true, after: { content: 'injected' } };
+
+	function createModelWithLines(lineCount: number): TextModel {
+		return createTextModel(new Array(lineCount).fill('0123456789').join('\n'));
+	}
+
+	function getMarginRanges(model: TextModel, ownerId?: number): string[] {
+		// Read the margin decorations first, because reading all decorations brings all nodes up to date
+		const actual = model.getAllMarginDecorations(ownerId).map(d => `${d.id} ${d.range}`).sort();
+		const expected = model.getAllDecorations(ownerId).filter(d => d.options.glyphMarginClassName).map(d => `${d.id} ${d.range}`).sort();
+		assert.deepStrictEqual(actual, expected);
+		return model.getAllMarginDecorations(ownerId).map(d => d.range.toString()).sort();
+	}
+
+	/**
+	 * Counts the nodes for which `callback` computes the offsets.
+	 */
+	function countVisitedNodes(callback: () => void): number {
+		const original = IntervalNode.prototype.setCachedOffsets;
+		let count = 0;
+		IntervalNode.prototype.setCachedOffsets = function (...args) {
+			count++;
+			return original.apply(this, args);
+		};
+		try {
+			callback();
+		} finally {
+			IntervalNode.prototype.setCachedOffsets = original;
+		}
+		return count;
+	}
+
+	test('issue #350741: finding margin decorations does not visit other decorations', () => {
+		const model = createModelWithLines(1000);
+		const decorations: IModelDeltaDecoration[] = [];
+		for (let lineNumber = 1; lineNumber <= 1000; lineNumber++) {
+			decorations.push({ range: new Range(lineNumber, 1, lineNumber, 3), options: plain });
+			decorations.push({ range: new Range(lineNumber, 4, lineNumber, 6), options: { ...plain, overviewRuler: { color: 'red', position: 1 } } });
+			decorations.push({ range: new Range(lineNumber, 7, lineNumber, 9), options: { ...plain, after: { content: 'injected' } } });
+		}
+		model.deltaDecorations([], decorations);
+
+		model.applyEdits([EditOperation.insert(new Position(1, 1), 'a\n')]);
+		assert.strictEqual(countVisitedNodes(() => assert.strictEqual(model.getAllMarginDecorations().length, 0)), 0);
+
+		model.deltaDecorations([], [margin, marginInOverviewRuler, marginWithInjectedText].map((options, i) => ({ range: new Range(500 + i, 1, 500 + i, 2), options })));
+		model.applyEdits([EditOperation.insert(new Position(1, 1), 'b\n')]);
+		assert.strictEqual(countVisitedNodes(() => assert.strictEqual(model.getAllMarginDecorations().length, 3)), 3);
+		assert.deepStrictEqual(getMarginRanges(model), ['[501,1 -> 501,2]', '[502,1 -> 502,2]', '[503,1 -> 503,2]']);
+
+		model.dispose();
+	});
+
+	for (const [name, options] of [['regular', margin], ['overview ruler', marginInOverviewRuler], ['injected text', marginWithInjectedText]] as const) {
+		test(`${name} margin decorations are moved, collapsed and deleted`, () => {
+			const model = createModelWithLines(10);
+			const ids = model.deltaDecorations([], [
+				{ range: new Range(2, 1, 2, 5), options },
+				{ range: new Range(3, 1, 3, 5), options: plain },
+				{ range: new Range(5, 2, 6, 5), options },
+			]);
+			assert.deepStrictEqual(getMarginRanges(model), ['[2,1 -> 2,5]', '[5,2 -> 6,5]']);
+
+			model.applyEdits([EditOperation.insert(new Position(1, 1), 'a\nb')]);
+			assert.deepStrictEqual(getMarginRanges(model), ['[3,1 -> 3,5]', '[6,2 -> 7,5]']);
+
+			model.applyEdits([EditOperation.delete(new Range(6, 1, 8, 1))]);
+			assert.deepStrictEqual(getMarginRanges(model), ['[3,1 -> 3,5]', '[6,1 -> 6,1]']);
+
+			model.setEOL(EndOfLineSequence.CRLF);
+			model.applyEdits([EditOperation.insert(new Position(1, 1), 'c\n')]);
+			assert.deepStrictEqual(getMarginRanges(model), ['[4,1 -> 4,5]', '[7,1 -> 7,1]']);
+
+			model.deltaDecorations([ids[0]], []);
+			assert.deepStrictEqual(getMarginRanges(model), ['[7,1 -> 7,1]']);
+
+			model.setValue('');
+			assert.deepStrictEqual(getMarginRanges(model), []);
+
+			model.dispose();
+		});
+	}
+
+	test('margin decorations follow option changes', () => {
+		const model = createModelWithLines(3);
+		const allOptions = [plain, margin, marginInOverviewRuler, marginWithInjectedText];
+		const id = model.deltaDecorations([], [{ range: new Range(2, 1, 2, 5), options: plain }])[0];
+		for (const from of allOptions) {
+			for (const to of allOptions) {
+				for (const options of [from, to]) {
+					model.changeDecorations(accessor => accessor.changeDecorationOptions(id, options));
+					assert.deepStrictEqual(getMarginRanges(model), options === plain ? [] : ['[2,1 -> 2,5]']);
+				}
+			}
+		}
+		model.dispose();
+	});
+
+	test('margin decorations of multiple owners', () => {
+		const model = createModelWithLines(3);
+		model.deltaDecorations([], [{ range: new Range(1, 1, 1, 2), options: margin }], 0);
+		model.deltaDecorations([], [{ range: new Range(2, 1, 2, 2), options: margin }], 1);
+		model.deltaDecorations([], [{ range: new Range(3, 1, 3, 2), options: marginInOverviewRuler }], 2);
+
+		assert.deepStrictEqual(getMarginRanges(model), ['[1,1 -> 1,2]', '[2,1 -> 2,2]', '[3,1 -> 3,2]']);
+		assert.deepStrictEqual(getMarginRanges(model, 1), ['[1,1 -> 1,2]', '[2,1 -> 2,2]']);
+		assert.deepStrictEqual(getMarginRanges(model, 2), ['[1,1 -> 1,2]', '[3,1 -> 3,2]']);
+
+		model.removeAllDecorationsWithOwnerId(1);
+		assert.deepStrictEqual(getMarginRanges(model), ['[1,1 -> 1,2]', '[3,1 -> 3,2]']);
 
 		model.dispose();
 	});
