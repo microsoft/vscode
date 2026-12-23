@@ -16,7 +16,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { isThenable } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { AnchorPosition } from '../../../../../base/common/layout.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
@@ -33,14 +33,11 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { defaultButtonStyles, defaultSelectBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { StateType } from '../../../../../platform/update/common/update.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
-import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { DEFAULT_EDITOR_ASSOCIATION } from '../../../../common/editor.js';
 import { COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelControlEntry, isUserProvidedModel } from '../../common/languageModels.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, IModelConfigurationAccess, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener } from './modelPickerModelConfig.js';
@@ -55,7 +52,6 @@ import { filterModelPickerControlModelsForEntitlement, filterModelPickerModelsFo
 import { modelRouterIcon } from './modelProviderIcons.js';
 import { buildModelPickerDestinations, buildModelPickerSections, getModelProviderLabel, hasPromotedModels, IModelPickerDestination, IModelPickerProviderPlaceholder, IModelPickerSections, IModelPickerUnavailableEntry, MODEL_PICKER_BUILT_IN_DESTINATION, MODEL_PICKER_ON_DEVICE_DESTINATION, MODEL_PICKER_ROUTERS_DESTINATION } from './modelPickerTabs.js';
 import { ModelPickerWelcome } from './modelPickerWelcome.js';
-import { IAgentModelPreferences, resolveAgentModelPreferences } from '../../common/promptSyntax/languageProviders/promptModelResolver.js';
 import { createMessageBanner } from './modelPickerHover.js';
 import { createLocalModelDetailsAction, isLocalModelDirectRow, LOCAL_MODEL_DETAILS_ACTION_ID, LOCAL_MODEL_PICKER_ITEM_PREFIX, type ILocalModelDetails, type IModelPickerLocalModels } from '../widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { LocalModelCard } from '../widget/input/modelPicker/modelPickerLocalModelCard.js';
@@ -107,11 +103,16 @@ export interface ILanguageModelPickerInput {
 	readonly listNotice?: ILanguageModelPickerNotice;
 	/** What to know before changing a model's settings. Dismissing it there dismisses {@link listNotice} too. */
 	readonly detailsNotice?: ILanguageModelPickerNotice;
+	/** What the host has to say about `model`, one of the listed `models`, shown after the picker's own badges. */
+	readonly getModelBadges?: (model: ILanguageModelChatMetadataAndIdentifier, models: readonly ILanguageModelChatMetadataAndIdentifier[]) => NonNullable<IActionListItem<IActionWidgetDropdownAction>['additionalBadges']>;
+	/** Lists every model at once, rather than folding away those that aren't promoted, for a host that lists only a few. */
+	readonly listsEveryModel?: boolean;
+	/** Renders content below the list, such as why only some models are listed. */
+	readonly renderFooter?: (container: HTMLElement, hidePicker: () => void) => IDisposable;
 }
 
 /** Everything the list shows and reports, as it works with it. What goes beyond an {@link ILanguageModelPickerInput} is a chat's. */
 export interface ILanguageModelPickerContext extends ILanguageModelPickerInput {
-	readonly agentModelPreferences?: IAgentModelPreferences;
 	readonly comparison?: IModelPickerComparison;
 	/** Models from every harness that can participate in a comparison. */
 	readonly comparisonModels?: readonly ILanguageModelChatMetadataAndIdentifier[];
@@ -252,7 +253,6 @@ export class LanguageModelPicker extends Disposable {
 		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IKeybindingService private readonly _keybindingService: IKeybindingService,
-		@IEditorService private readonly _editorService: IEditorService,
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 		@IProductService private readonly _productService: IProductService,
 	) {
@@ -689,24 +689,10 @@ export class LanguageModelPicker extends Disposable {
 					listOptions,
 				};
 			},
-			renderFooter: baseContext.agentModelPreferences?.required || (comparison && (step || comparison.showPickerHint?.get())) ? container => {
+			renderFooter: baseContext.renderFooter || (comparison && (step || comparison.showPickerHint?.get())) ? container => {
 				const store = new DisposableStore();
-				if (baseContext.agentModelPreferences?.required) {
-					const notice = dom.append(container, dom.$('.chat-model-picker-agent-notice'));
-					const source = baseContext.agentModelPreferences.source;
-					if (source) {
-						store.add(this.instantiationService.createInstance(Link, notice, {
-							label: localize('chat.modelPicker.agentModelsSource', "Models defined by {0}", source.name),
-							href: source.uri.toString(),
-						}, {
-							opener: () => {
-								this._widget.hide();
-								this._editorService.openEditor({ resource: source.uri, options: { override: DEFAULT_EDITOR_ASSOCIATION.id } }).catch(onUnexpectedError);
-							},
-						}));
-					} else {
-						notice.textContent = localize('chat.modelPicker.agentModels', "Models defined by the current agent");
-					}
+				if (baseContext.renderFooter) {
+					store.add(baseContext.renderFooter(container, () => this._widget.hide()));
 				}
 				if (comparison && (step || comparison.showPickerHint?.get())) {
 					const footer = dom.append(container, dom.$('div'));
@@ -1008,10 +994,8 @@ export class LanguageModelPicker extends Disposable {
 			controlModels: isBuiltIn ? context.controlModels : {},
 			preferredSpeedVariants: this._preferredSpeedVariants,
 			// Only the built-in provider curates a shortlist. A provider the user added
-			// gets a tab of its own, which is already the whole of what it offers. An agent
-			// that requires models has already narrowed the list to the ones it allows,
-			// so none of them is folded away.
-			showSuggested: isBuiltIn && !context.agentModelPreferences?.required,
+			// gets a tab of its own, which is already the whole of what it offers.
+			showSuggested: isBuiltIn && !context.listsEveryModel,
 			// Only the built-in provider has a curated catalogue to compare against.
 			showUnavailable: isBuiltIn && context.unavailableContext.show,
 			alwaysShowUnavailableModelIds: isBuiltIn && context.unavailableContext.showHydraFusionUpgrade && isHydraFusionUpgradeOnly(this._entitlementService.entitlement)
@@ -1673,9 +1657,7 @@ export class LanguageModelPicker extends Disposable {
 			badge: modelBadge?.text ?? routingBadge ?? fusionRecommendedBadge,
 			additionalBadges: [
 				...(this._getOrganizationDefaultBadges(model, context) ?? []),
-				...(context.agentModelPreferences && resolveAgentModelPreferences(context.agentModelPreferences.models, context.models).some(candidate => candidate.identifier === model.identifier)
-					? [{ label: context.agentModelPreferences.required ? localize('chat.modelPicker.agentRequired', "Agent Required") : localize('chat.modelPicker.agentPreferred', "Agent Preferred") }]
-					: []),
+				...(context.getModelBadges?.(model, context.models) ?? []),
 			],
 			ariaDescription: localDirect
 				? localDirect.ariaDescription
