@@ -588,7 +588,8 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
 		if (!isString(shellLaunchConfig.cwd) || !shellLaunchConfig.cwd) {
 			return;
 		}
-		const resource = this.remoteAuthority ? URI.file(shellLaunchConfig.cwd).with({ scheme: Schemas.vscodeRemote, authority: this.remoteAuthority }) : URI.file(shellLaunchConfig.cwd);
+		const fileUri = await this._pathService.fileURI(shellLaunchConfig.cwd);
+		const resource = this.remoteAuthority ? fileUri.with({ scheme: Schemas.vscodeRemote, authority: this.remoteAuthority }) : fileUri;
 		const stat = await this._fileService.stat(resource).catch(() => undefined);
 		if (!stat?.isDirectory) {
 			this._logService.info(`Saved cwd of restored terminal is no longer a directory, using the default cwd`, shellLaunchConfig.cwd);

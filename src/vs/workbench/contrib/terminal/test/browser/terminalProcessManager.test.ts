@@ -25,8 +25,9 @@ import { RemoteTerminalChannelClient } from '../../common/remote/remoteTerminalC
 import { IEnvironmentVariableService } from '../../common/environmentVariable.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
-import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { TestPathService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 
@@ -400,6 +401,30 @@ suite('Workbench - TerminalProcessManager', () => {
 		}
 
 		deepStrictEqual({ kept: launchedCwds[0], deletedReused: launchedCwds[1] === '/saved/deleted', replacedReused: launchedCwds[2] === '/saved/replaced' }, { kept: '/saved/kept', deletedReused: false, replacedReused: false });
+	});
+
+	test('checks the saved cwd of a terminal whose process is gone with the terminal host\'s path rules', async () => {
+		// A Windows terminal host reads a UNC path as a server and a share
+		const hostUri = URI.from({ scheme: Schemas.file, authority: 'server', path: '/share/dir' });
+		const checked: URI[] = [];
+		const pathService = new TestPathService();
+		pathService.fileURI = async () => hostUri;
+		instantiationService.stub(IPathService, pathService);
+		instantiationService.stub(IFileService, upcastPartial<IFileService>({
+			stat: async resource => {
+				checked.push(resource);
+				return upcastPartial<IFileStatWithMetadata>({ isDirectory: true });
+			}
+		}));
+		terminalInstanceService.refuseRevivedAttach = true;
+
+		const restored = store.add(instantiationService.createInstance(TerminalProcessManager, 7, undefined, undefined, undefined));
+		await restored.createProcess({
+			cwd: '\\\\server\\share\\dir',
+			attachPersistentProcess: { id: 7, pid: 100, findRevivedId: true, title: 'pwsh', titleSource: TitleEventSource.Process, cwd: '\\\\server\\share\\dir', shellIntegrationNonce: '' }
+		}, 80, 24, false);
+
+		deepStrictEqual(checked.map(uri => uri.toString()), [hostUri.toString()]);
 	});
 
 	test('ignores collection changes that affect only another terminal host', async () => {
