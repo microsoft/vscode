@@ -11,6 +11,7 @@ import { timeout } from '../../../../base/common/async.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { CharWidthRequest } from '../../../browser/config/charWidthReader.js';
+import { applyFontInfo } from '../../../browser/config/domFontInfo.js';
 import { FontMeasurementsImpl, ISerializedFontInfo } from '../../../browser/config/fontMeasurements.js';
 import { EditorFontLigatures } from '../../../common/config/editorOptions.js';
 import { FontInfo, SERIALIZED_FONT_INFO_VERSION } from '../../../common/config/fontInfo.js';
@@ -156,6 +157,19 @@ suite('FontMeasurements', () => {
 
 	test('classifies === ligatures wider just outside the tolerance as non-monospace', () => {
 		assertLigatureClassification('===', 0.006, false);
+	});
+
+	test('measures fullwidth characters without wrapping at high editor zoom', () => {
+		const fontMeasurements = store.add(new FontMeasurementsImpl());
+		const options = new FontInfo({ ...restoredFontInfo, fontSize: 300, lineHeight: 400 }, false);
+		const reference = document.createElement('span');
+		applyFontInfo(reference, options);
+		reference.textContent = '\uff4d';
+		document.body.appendChild(reference);
+		store.add(toDisposable(() => reference.remove()));
+
+		const measured = fontMeasurements.readFontInfo(mainWindow, options);
+		assert.ok(Math.abs(measured.typicalFullwidthCharacterWidth - reference.offsetWidth) < 1);
 	});
 
 	test('releases readings for unregistered windows without invalidating the main window', () => {
