@@ -768,6 +768,7 @@ export class ClaudeSdkPipeline extends Disposable {
 						turnDuration,
 						mode: this._currentPermissionMode,
 						clientContext,
+						model: this._appliedModel,
 						signal,
 					});
 				} catch (handlerErr) {

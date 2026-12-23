@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ModelUsage } from '@anthropic-ai/claude-agent-sdk';
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { URI } from '../../../../base/common/uri.js';
@@ -11,7 +12,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { AgentSignal } from '../../common/agent.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart } from '../common/chatActionBuilders.js';
-import { ResponsePartKind, ToolResultContentType } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolResultContentType, type UsageInfo } from '../../common/state/sessionState.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../common/streamingToolCallDisplay.js';
 import { ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/protocol/state.js';
 import { ClaudeMapperState, mapSDKMessageToAgentSignals } from '../../node/claude/claudeMapSessionEvents.js';
@@ -867,113 +868,48 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 	});
 
 	/** The cumulative `modelUsage` entry of one model, as the SDK reports it in a result. */
-	function makeModelUsage(inputTokens: number, outputTokens: number) {
+	function makeModelUsage(inputTokens: number, outputTokens: number): ModelUsage {
 		return { inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 1_000_000, maxOutputTokens: 128_000 };
 	}
 
-	for (const otherModelFirst of [true, false]) {
-		test(`the usage of a turn belongs to the model that answered, whatever the session's modelUsage lists (another model first: ${otherModelFirst})`, () => {
-			const state = new ClaudeMapperState();
-			const registry = r();
-			const log = new NullLogService();
-			const assistant = makeAssistantMessage(SESSION_ID, [{ type: 'text', text: 'ok', citations: null }]);
-			assistant.message.model = 'claude-opus-5-5';
-			mapSDKMessageToAgentSignals(assistant, SESSION, TURN_ID, state, log, registry);
-			const result = makeResultSuccess(SESSION_ID);
-			// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
-			const entries = [['claude-haiku-5-5', makeModelUsage(4, 239)], ['claude-opus-5-5', makeModelUsage(2, 4)]] as const;
-			result.modelUsage = Object.fromEntries(otherModelFirst ? entries : [...entries].reverse());
-			result.usage.input_tokens = 2;
-			result.usage.output_tokens = 4;
-			const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, state, log, registry);
-			assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-			const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
-			assert.deepStrictEqual(signal.action.usage, {
-				inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5',
-				_meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals },
-			});
-		});
-	}
-
-	test('the usage of a turn keeps its per-model totals when modelUsage names the model differently', () => {
-		const state = new ClaudeMapperState();
-		const registry = r();
-		const log = new NullLogService();
-		const assistant = makeAssistantMessage(SESSION_ID, [{ type: 'text', text: 'ok', citations: null }]);
-		assistant.message.model = 'claude-fable-5-1';
-		mapSDKMessageToAgentSignals(assistant, SESSION, TURN_ID, state, log, registry);
+	/** The usage reported for a turn that used 2 input and 4 output tokens, in a session with the given per-model totals. */
+	function usageOfTurn(modelUsage: Record<string, ModelUsage>, turnModel?: string): UsageInfo {
 		const result = makeResultSuccess(SESSION_ID);
-		result.modelUsage = { 'claude-fable-5-1[1m]': makeModelUsage(2, 4) };
+		result.modelUsage = modelUsage;
 		result.usage.input_tokens = 2;
 		result.usage.output_tokens = 4;
-		const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, state, log, registry);
+		const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, turnModel);
 		assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-		const turnTotals = [{ model: 'claude-fable-5-1', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
-		assert.deepStrictEqual(signal.action.usage, {
-			inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-fable-5-1',
-			_meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals },
-		});
-	});
-
-	test('the final top-level assistant model wins after a model change', () => {
-		const state = new ClaudeMapperState();
-		const registry = r();
-		const log = new NullLogService();
-		const assistant = makeAssistantMessage(SESSION_ID, []);
-		assistant.message.model = 'claude-opus';
-		mapSDKMessageToAgentSignals(assistant, SESSION, TURN_ID, state, log, registry);
-		assistant.message.model = 'claude-sonnet';
-		mapSDKMessageToAgentSignals(assistant, SESSION, TURN_ID, state, log, registry);
-		const [signal] = mapSDKMessageToAgentSignals(makeResultSuccess(SESSION_ID), SESSION, TURN_ID, state, log, registry);
-		assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-		assert.strictEqual(signal.action.usage.model, 'claude-sonnet');
-	});
-
-	test('ambiguous modelUsage without an assistant message does not invent a model or per-model totals', () => {
-		const result = makeResultSuccess(SESSION_ID);
-		result.modelUsage = { 'claude-haiku': makeModelUsage(2, 4), 'claude-opus': makeModelUsage(2, 4) };
-		const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r());
-		assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-		assert.deepStrictEqual(signal.action.usage, { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 });
-	});
-
-	test('subagent, aborted and synthetic messages do not overwrite the answering model', () => {
-		const state = new ClaudeMapperState();
-		const registry = r();
-		const log = new NullLogService();
-		const assistant = makeAssistantMessage(SESSION_ID, []);
-		assistant.message.model = 'claude-opus';
-		mapSDKMessageToAgentSignals(assistant, SESSION, TURN_ID, state, log, registry);
-		const subagent = makeAssistantMessage(SESSION_ID, []);
-		subagent.message.model = 'claude-haiku';
-		subagent.parent_tool_use_id = 'toolu_subagent';
-		mapSDKMessageToAgentSignals(subagent, SESSION, TURN_ID, state, log, registry);
-		const aborted = makeAssistantMessage(SESSION_ID, []);
-		aborted.aborted = true;
-		mapSDKMessageToAgentSignals(aborted, SESSION, TURN_ID, state, log, registry);
-		const synthetic = makeAssistantMessage(SESSION_ID, []);
-		synthetic.message.model = '<synthetic>';
-		mapSDKMessageToAgentSignals(synthetic, SESSION, TURN_ID, state, log, registry);
-		const [signal] = mapSDKMessageToAgentSignals(makeResultSuccess(SESSION_ID), SESSION, TURN_ID, state, log, registry);
-		assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-		assert.strictEqual(signal.action.usage.model, 'claude-opus');
-	});
-
-	for (const boundary of ['success', 'error', 'new-turn'] as const) {
-		test(`answering model does not leak after ${boundary}`, () => {
-			const state = new ClaudeMapperState();
-			const registry = r();
-			const log = new NullLogService();
-			mapSDKMessageToAgentSignals(makeAssistantMessage(SESSION_ID, []), SESSION, TURN_ID, state, log, registry);
-			if (boundary !== 'new-turn') {
-				const result = boundary === 'success' ? makeResultSuccess(SESSION_ID) : makeResultError(SESSION_ID, ['failure']);
-				mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, state, log, registry);
-			}
-			const [signal] = mapSDKMessageToAgentSignals(makeResultSuccess(SESSION_ID), SESSION, boundary === 'new-turn' ? 'turn-2' : TURN_ID, state, log, registry);
-			assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
-			assert.strictEqual(signal.action.usage.model, undefined);
-		});
+		return signal.action.usage;
 	}
+
+	test('the usage of a turn belongs to the model the turn ran on, in whichever order modelUsage lists the models of the session', () => {
+		// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
+		const haiku = makeModelUsage(4, 239);
+		const opus = makeModelUsage(2, 4);
+		const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
+		const expected = {
+			inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5',
+			_meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals },
+		};
+		assert.deepStrictEqual([
+			usageOfTurn({ 'claude-haiku-5-5': haiku, 'claude-opus-5-5': opus }, 'claude-opus-5-5'),
+			usageOfTurn({ 'claude-opus-5-5': opus, 'claude-haiku-5-5': haiku }, 'claude-opus-5-5'),
+		], [expected, expected]);
+	});
+
+	test('the model of a turn is the one modelUsage names while the session has used a single model', () => {
+		assert.deepStrictEqual({
+			// A session can select an alias. `modelUsage` names the model that the alias stands for.
+			aliasSelected: usageOfTurn({ 'claude-opus-5-5[1m]': makeModelUsage(2, 4) }, 'opus').model,
+			nothingSelected: usageOfTurn({ 'claude-opus-5-5': makeModelUsage(2, 4) }).model,
+			nothingSelectedAndSeveralModelsUsed: usageOfTurn({ 'claude-haiku-5-5': makeModelUsage(4, 239), 'claude-opus-5-5': makeModelUsage(2, 4) }).model,
+		}, {
+			aliasSelected: 'claude-opus-5-5[1m]',
+			nothingSelected: 'claude-opus-5-5',
+			nothingSelectedAndSeveralModelsUsed: undefined,
+		});
+	});
 
 	test('result success does not derive credits from total_cost_usd', () => {
 		// Per-turn credits come from CAPI `copilot_usage` via the proxy, not

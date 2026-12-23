@@ -9224,6 +9224,24 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 		});
 	});
 
+	test('after changeModel, the usage of the next turn names the new model, not the first model the session used', async () => {
+		const totals = { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 200_000, maxOutputTokens: 8192 };
+		const secondResult = makeResultSuccess('sdk-session');
+		secondResult.modelUsage = { 'claude-opus-4-6': totals, 'claude-sonnet-4-6': totals };
+		const { ctx, sessionUri, advance } = await materialize({ extraMessages: [secondResult] });
+		const signals: AgentSignal[] = [];
+		disposables.add(ctx.agent.onDidChatProgress(s => signals.push(s)));
+
+		await ctx.agent.chats.changeModel(defaultChatUri(sessionUri), { id: 'claude-sonnet-4.6' }, chatContext(defaultChatUri(sessionUri)));
+		const p2 = ctx.agent.chats.sendMessage(defaultChatUri(sessionUri), 'next', undefined, undefined, 'turn-2', undefined, undefined, chatContext(defaultChatUri(sessionUri)));
+		await tick();
+		advance.complete();
+		await p2;
+
+		const usages = signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatUsage ? [{ turnId: s.action.turnId, model: s.action.usage.model }] : []);
+		assert.deepStrictEqual(usages, [{ turnId: 'turn-2', model: 'claude-sonnet-4-6' }]);
+	});
+
 	test('changeModel with `max` effort passes `max` through on the runtime path', async () => {
 		const { ctx, sessionUri, query, advance } = await materialize();
 

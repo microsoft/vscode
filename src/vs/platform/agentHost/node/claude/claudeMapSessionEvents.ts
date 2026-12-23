@@ -58,19 +58,6 @@ export class ClaudeMapperState {
 	 */
 	readonly toolCalls = new ClaudeToolCallRegistry();
 	private _currentMessageId: string | undefined;
-	private _answeringModel: { turnId: string; model: string } | undefined;
-
-	/** Records the model of the latest completed top-level assistant message. */
-	recordAnsweringModel(turnId: string, model: string): void {
-		this._answeringModel = { turnId, model };
-	}
-
-	/** Consumes model attribution at each result boundary without leaking it to another turn. */
-	takeAnsweringModel(turnId: string): string | undefined {
-		const model = this._answeringModel?.turnId === turnId ? this._answeringModel.model : undefined;
-		this._answeringModel = undefined;
-		return model;
-	}
 
 	/**
 	 * Phase 8 — file-edit content pre-staged by
@@ -269,6 +256,7 @@ export function mapSDKMessageToAgentSignals(
 	registry: SubagentRegistry,
 	clientTools?: SessionClientToolsModel,
 	turnDuration?: number,
+	turnModel?: string,
 ): AgentSignal[] {
 	if (logService.getLevel() <= LogLevel.Trace) {
 		try {
@@ -287,7 +275,7 @@ export function mapSDKMessageToAgentSignals(
 				registry,
 			);
 		case 'result':
-			return mapResult(message, chat, turnId, turnDuration, state, logService, registry);
+			return mapResult(message, chat, turnId, turnDuration, turnModel, state, logService, registry);
 		case 'assistant':
 			return tagWithParent(
 				mapAssistantCanonical(message, chat, turnId, state, message.parent_tool_use_id, registry, clientTools),
@@ -348,9 +336,6 @@ function mapAssistantCanonical(
 	};
 	const completedSignals = message.aborted ? [] : [completedSignal];
 	if (parentToolUseId === null) {
-		if (!message.aborted && message.message.model && message.message.model !== '<synthetic>') {
-			state.recordAnsweringModel(turnId, message.message.model);
-		}
 		const top: AgentSignal[] = [...completedSignals];
 		for (const block of message.message.content) {
 			if (block.type !== 'tool_use' || !SUBAGENT_SPAWNING_TOOL_NAMES.has(block.name)) {
@@ -491,16 +476,17 @@ function mapResult(
 	session: URI,
 	turnId: string,
 	turnDuration: number | undefined,
+	turnModel: string | undefined,
 	state: ClaudeMapperState,
 	logService: ILogService,
 	registry: SubagentRegistry,
 ): AgentSignal[] {
 	const signals: AgentSignal[] = [];
-	const answeringModel = state.takeAnsweringModel(turnId);
 	if (message.subtype === 'success') {
-		// `usage` is this turn's main agent loop only; `modelUsage` is the session's running total for every model.
+		// `usage` is this turn's main agent loop only, while `modelUsage` is the session's running total for
+		// every model it has used. So `modelUsage` names the model of the turn only while it lists a single one.
 		const modelKeys = Object.keys(message.modelUsage);
-		const modelKey = answeringModel ?? (modelKeys.length === 1 ? modelKeys[0] : undefined);
+		const modelKey = modelKeys.length === 1 ? modelKeys[0] : turnModel;
 		// Per-turn credits are deliberately NOT derived from
 		// `total_cost_usd`: that is the SDK's Anthropic-list-price USD
 		// estimate, not what CAPI actually bills. Real Copilot credits come
