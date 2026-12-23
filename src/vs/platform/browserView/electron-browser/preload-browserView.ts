@@ -127,6 +127,12 @@ function init() {
 			}
 		}
 
+		// Let Escape natively close select pickers, dialogs whose `closedby` allows it, and non-manual popovers.
+		// Unrecognized popover values are treated as manual.
+		if (event.key === 'Escape' && document.querySelector('select:open, dialog:modal:not([closedby="none" i]), dialog[open]:is([closedby="any" i], [closedby="closerequest" i]), :is([popover=""], [popover="auto" i], [popover="hint" i]):popover-open')) {
+			return;
+		}
+
 		// Everything else should be forwarded to the workbench for potential shortcut handling.
 		event.preventDefault();
 		event.stopPropagation();

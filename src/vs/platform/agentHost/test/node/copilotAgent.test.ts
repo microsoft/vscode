@@ -2970,11 +2970,13 @@ suite('CopilotAgent', () => {
 			listExtensions: async () => [{
 				id: 'user:preview',
 				name: 'Preview',
+				resource: URI.file('/live/extensions/preview/extension.mjs'),
 				source: 'user',
 				status: 'running',
 			}, {
 				id: 'user:project-preview',
 				name: 'Project Preview',
+				resource: URI.file('/workspace/.github/extensions/project-preview/extension.mjs'),
 				source: 'project',
 				status: 'unknown',
 			}],
@@ -3038,7 +3040,7 @@ suite('CopilotAgent', () => {
 					pluginName: undefined,
 				}, {
 					id: 'user:project-preview',
-					resource: undefined,
+					resource: 'file:///workspace/.github/extensions/project-preview/extension.mjs',
 					source: 'project',
 					status: 'unknown',
 					pluginName: undefined,

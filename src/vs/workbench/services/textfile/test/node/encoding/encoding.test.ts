@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as fs from 'fs';
 import * as encoding from '../../../common/encoding.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import * as streams from '../../../../../../base/common/stream.js';
 import { newWriteableBufferStream, VSBuffer, VSBufferReadableStream, streamToBufferReadableStream } from '../../../../../../base/common/buffer.js';
 import { splitLines } from '../../../../../../base/common/strings.js';
@@ -327,6 +328,25 @@ suite('Encoding', () => {
 
 		const content = await readAllAsString(stream);
 		assert.strictEqual(content, 'ABCABCABC');
+	});
+
+	test('toDecodeStream - drains buffered UTF-8 input before the next timer', async () => {
+		const source = newWriteableBufferStream();
+		const decoded = encoding.toDecodeStream(source, {
+			acceptTextOnly: true, minBytesRequiredForDetection: 2, guessEncoding: false,
+			candidateGuessEncodings: [], overwriteEncoding: async () => encoding.UTF8
+		}).then(({ stream }) => readAllAsString(stream));
+
+		const bytes = VSBuffer.fromString('a\u20acb');
+		source.write(bytes.slice(0, 2));
+		source.end(bytes.slice(2));
+
+		const nextTurn = timeout(0);
+		try {
+			assert.strictEqual(await Promise.race([decoded, nextTurn]), 'a\u20acb');
+		} finally {
+			nextTurn.cancel();
+		}
 	});
 
 	test('toDecodeStream - some stream, expect too much data', async function () {

@@ -880,8 +880,6 @@ function rbTreeInsert(T: IntervalTree, newNode: IntervalNode): IntervalNode {
 
 	treeInsert(T, newNode);
 
-	recomputeMaxEndWalkToRoot(newNode.parent);
-
 	// repair tree
 	let x = newNode;
 	while (x !== T.root && getNodeColor(x.parent) === NodeColor.Red) {
@@ -933,6 +931,12 @@ function treeInsert(T: IntervalTree, z: IntervalNode): void {
 	const zAbsoluteStart = z.start;
 	const zAbsoluteEnd = z.end;
 	while (true) {
+		// Insertion can only raise the subtree maximum. Compare in the current node's coordinate space.
+		const relativeEnd = zAbsoluteEnd - delta;
+		if (relativeEnd > x.maxEnd) {
+			x.maxEnd = relativeEnd;
+		}
+
 		const cmp = intervalCompare(zAbsoluteStart, zAbsoluteEnd, x.start + delta, x.end + delta);
 		if (cmp < 0) {
 			// this node should be inserted to the left
