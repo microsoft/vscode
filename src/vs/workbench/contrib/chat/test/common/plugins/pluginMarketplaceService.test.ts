@@ -1202,6 +1202,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 
 	function createService(options?: {
 		configurationService?: TestConfigurationService;
+		fileService?: IFileService;
 		meteredConnectionService?: IMeteredConnectionService;
 		pluginRepositoryService?: Partial<IAgentPluginRepositoryService>;
 		managedSettingsService?: IManagedSettingsService;
@@ -1214,7 +1215,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 			[ChatConfiguration.PluginsEnabled]: true,
 		}));
 		instantiationService.stub(IEnvironmentService, { cacheHome: URI.file('/cache') } as Partial<IEnvironmentService> as IEnvironmentService);
-		instantiationService.stub(IFileService, {} as unknown as IFileService);
+		instantiationService.stub(IFileService, options?.fileService ?? {});
 		instantiationService.stub(IAgentPluginRepositoryService, {
 			agentPluginsHome: URI.file('/agent-plugins'),
 			...options?.pluginRepositoryService,
@@ -1438,6 +1439,49 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ clonesWhileDisabled: ensureRepository.callCount, checksWhileDisabled, checksAfterEnable: fetchRepository.callCount }, {
 			clonesWhileDisabled: 0, checksWhileDisabled: 0, checksAfterEnable: 1,
+		});
+	});
+
+	test('retries the update check when installed plugins finish loading after AI is re-enabled', async () => {
+		let runIdle: ((idle: IdleDeadline) => void) | undefined;
+		store.add(installFakeRunWhenIdle((_target, runner) => {
+			runIdle = runner;
+			return Disposable.None;
+		}));
+		const metadata = new DeferredPromise<void>();
+		const fileService = store.add(new class extends FileService {
+			override async readFile(resource: URI) {
+				if (basename(resource) === 'marketplace.json') {
+					await metadata.p;
+				}
+				return super.readFile(resource);
+			}
+		}(new NullLogService()));
+		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		const home = URI.file('/agent-plugins');
+		const repo = joinPath(home, 'repo');
+		const marketplace = 'https://example.com/team/plugins.git';
+		await fileService.writeFile(joinPath(home, 'installed.json'), VSBuffer.fromString(JSON.stringify({
+			version: 1,
+			installed: [{ pluginUri: joinPath(repo, 'demo').toString(), relativePath: 'repo/demo', marketplace, name: 'demo' }],
+		})));
+		await fileService.writeFile(joinPath(repo, 'marketplace.json'), VSBuffer.fromString(JSON.stringify({
+			plugins: [{ name: 'demo', source: './demo' }],
+		})));
+		const configurationService = new TestConfigurationService({ [ChatAIDisabledSettingId]: true, [ChatConfiguration.PluginsEnabled]: true });
+		const fetchRepository = sinon.stub().resolves(false);
+		const service = createService({ configurationService, fileService, pluginRepositoryService: { getRepositoryUri: () => repo, fetchRepository } });
+		assert.ok(runIdle);
+		runIdle({ didTimeout: false, timeRemaining: () => 50 });
+		await setAIDisabled(configurationService, false);
+		await timeout(0);
+		const checksBeforeHydration = fetchRepository.callCount;
+
+		metadata.complete();
+		await waitForState(service.installedPlugins, plugins => plugins.length === 1);
+		await timeout(0);
+		assert.deepStrictEqual({ checksBeforeHydration, checksAfterHydration: fetchRepository.callCount }, {
+			checksBeforeHydration: 0, checksAfterHydration: 1,
 		});
 	});
 

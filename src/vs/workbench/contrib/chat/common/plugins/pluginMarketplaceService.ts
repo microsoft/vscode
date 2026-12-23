@@ -455,6 +455,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	private readonly _queryContinuations = new LRUCache<string, IPluginMarketplaceContinuation>(maxPluginMarketplaceContinuations);
 	private _updateChecksInitialized = false;
 	private _updateCheckRunning = false;
+	private _updateCheckPendingHydration = false;
 	private _queryGeneration = 0;
 
 	readonly onDidChangeMarketplaces: Event<void>;
@@ -1066,6 +1067,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 			// now that _pluginMetadata has new entries.
 			const current = this._installedPluginsStore.get();
 			this._installedPluginsStore.set([...current], undefined);
+			if (this._updateCheckPendingHydration) {
+				this._scheduleUpdateCheck(0);
+			}
 		}
 	}
 
@@ -1183,7 +1187,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 		try {
 			const installed = this.installedPlugins.get();
-			if (installed.length === 0) {
+			// A due check can run before the installed plugin metadata is available.
+			this._updateCheckPendingHydration = installed.length === 0;
+			if (this._updateCheckPendingHydration) {
 				return;
 			}
 
