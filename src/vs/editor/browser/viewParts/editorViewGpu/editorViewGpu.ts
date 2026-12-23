@@ -2216,8 +2216,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._mousePosition = undefined;
 		}
 		// `showDeprecated` and `showUnused` scope decoration rules with editor
-		// root classes, so the resolved paint changes with them.
-		if (e.hasChanged(EditorOption.editorClassName)) {
+		// root classes, and `inlineSuggest.fontFamily` is the font of ghost
+		// text's rule, so the resolved paint changes with them.
+		if (e.hasChanged(EditorOption.editorClassName) || e.hasChanged(EditorOption.inlineSuggest)) {
 			this._sync.scheduleFullReload();
 			this._decorationResolver.clear();
 			this._decorationsDirty = true;

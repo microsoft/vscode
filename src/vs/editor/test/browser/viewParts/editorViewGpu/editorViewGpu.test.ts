@@ -7,14 +7,16 @@ import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestColorTheme } from '../../../../../platform/theme/test/common/testThemeService.js';
 import { RestrictedRenderingContext } from '../../../../browser/view/renderingContext.js';
 import { editorViewFontSmoothing, EditorViewGpu, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
 import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
-import { EditorView, EditorViewModule } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
+import { EditorView, EditorViewModule, LineInput } from '../../../../browser/viewParts/editorViewGpu/editorViewTypes.js';
 import { Range } from '../../../../common/core/range.js';
+import { ViewportData } from '../../../../common/viewLayout/viewLinesViewportData.js';
 import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 import { createTextModel } from '../../../common/testTextModel.js';
@@ -24,19 +26,26 @@ import { createTestCodeEditor } from '../../testCodeEditor.js';
 suite('EditorViewGpu', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function createGpu(backend: string, outerWidth: number, outerHeight: number) {
-		const editor = store.add(createTestCodeEditor(store.add(createTextModel('hello'))));
+	async function createGpu(backend: string, outerWidth: number, outerHeight: number, text = 'hello', root = mainWindow.document.createElement('div')) {
+		const model = store.add(createTextModel(text));
+		const editor = store.add(createTestCodeEditor(model, { envConfig: { outerWidth, outerHeight }, scrollBeyondLastLine: false }));
 		const configuration = store.add(new TestConfiguration({ envConfig: { outerWidth, outerHeight } }));
 		const context = new ViewContext(configuration, new TestColorTheme(), editor.getViewModel()!);
-		const root = mainWindow.document.createElement('div');
 		const initialized = new DeferredPromise<void>();
 		const calls: string[] = [];
 		const failures: unknown[] = [];
+		let lines: LineInput[] = [];
 		const renderer = upcastPartial<EditorView>({
 			backend,
 			setConfig() { },
-			setLines() { },
-			applyDelta() { },
+			setLines(newLines) { lines = newLines; },
+			applyDelta(delta) {
+				if (delta.type === 'replaceLines') {
+					lines.splice(delta.start, delta.deleteCount, ...delta.insert);
+				}
+			},
+			setBracketGuides() { },
+			setVerticalLayout() { },
 			setViewport() { },
 			resize(width, height) { calls.push(`resize ${width}x${height}`); },
 			render() { calls.push('render'); return true; },
@@ -63,8 +72,47 @@ suite('EditorViewGpu', () => {
 		}(context, root, root, new TestConfigurationService()));
 		store.add(gpu.onDidChangeReady(() => initialized.complete()));
 		await initialized.p;
-		return { gpu, renderer, calls, failures };
+		const viewModel = editor.getViewModel()!;
+		const frame = () => {
+			gpu.onBeforeRender(new ViewportData([], viewModel.viewLayout.getLinesViewportData(), [], viewModel));
+			gpu.render(upcastPartial<RestrictedRenderingContext>({}));
+		};
+		/** What the renderer draws a 1-based line's tokens in. */
+		const paint = (lineNumber: number) => lines[lineNumber - 1].tokens?.map(token => ({
+			text: lines[lineNumber - 1].text.substring(token.startColumn, token.endColumn),
+			alpha: token.foreground & 0xff,
+			fontFamily: token.fontFamily,
+		}));
+		return { gpu, renderer, calls, failures, model, editor, viewModel, frame, paint };
 	}
+
+	function createStyledRoot(css: string) {
+		const style = mainWindow.document.createElement('style');
+		style.textContent = css;
+		mainWindow.document.head.append(style);
+		store.add(toDisposable(() => style.remove()));
+		const root = mainWindow.document.createElement('div');
+		root.className = 'monaco-editor';
+		store.add(toDisposable(() => root.remove()));
+		return { root, style };
+	}
+
+	test('draws ghost text in the font the inline suggestion options change to', async () => {
+		const css = (fontFamily: string) => `.monaco-editor .test-ghost-text { font-family: ${fontFamily}; }`;
+		const { root, style } = createStyledRoot(css('Courier'));
+		mainWindow.document.body.append(root);
+		const { model, editor, frame, paint } = await createGpu('BrowserWebGpu', 400, 200, 'hello', root);
+		model.deltaDecorations([], [{ range: new Range(1, 1, 1, 1), options: { description: 'test', showIfCollapsed: true, after: { content: 'ghost', inlineClassName: 'test-ghost-text' } } }]);
+		frame();
+		const before = paint(1);
+		editor.updateOptions({ inlineSuggest: { fontFamily: 'Georgia' } });
+		style.textContent = css('Georgia');
+		frame();
+		assert.deepStrictEqual([before, paint(1)].map(tokens => tokens?.map(token => [token.text, token.fontFamily])), [
+			[['ghost', 'Courier'], ['hello', undefined]],
+			[['ghost', 'Georgia'], ['hello', undefined]],
+		]);
+	});
 
 	test('limits standalone creation and rejects oversized WebGL2 surfaces without limiting WebGPU', async () => {
 		const dpr = mainWindow.devicePixelRatio;
