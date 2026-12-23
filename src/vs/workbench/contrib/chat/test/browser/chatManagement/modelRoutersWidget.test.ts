@@ -239,6 +239,13 @@ suite('ModelRoutersWidget', () => {
 				canReset: !!mainWindow.document.querySelector('[aria-label="Reset to Default"]'),
 			};
 		};
+		/** What the details of a route's model say that its effort is when the route sets none. */
+		const describeDefaultEffort = async (position: number) => {
+			openDetails(position);
+			const label = mainWindow.document.querySelector('.chat-model-card [role="radio"][aria-label^="Default, "]')!.getAttribute('aria-label')!;
+			await closeDetails();
+			return label;
+		};
 		const closeDetails = async () => {
 			const card = mainWindow.document.querySelector('.chat-model-card')!;
 			const popup = card.closest('.context-view') ?? mainWindow.document.body;
@@ -258,7 +265,7 @@ suite('ModelRoutersWidget', () => {
 			await shows(() => modelField(position).settings !== settings);
 			await closeDetails();
 		};
-		return { modelField, modelFields, listedModels, pickModel, readDetails, chooseSetting, widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
+		return { describeDefaultEffort, modelField, modelFields, listedModels, pickModel, readDetails, chooseSetting, widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes under the ways to start one, and offers no search while they are few', () => {
@@ -876,6 +883,25 @@ suite('ModelRoutersWidget', () => {
 			named: { offered: ['Route 1', 'Quick *'], shown: true, marked: [false, true] },
 			removed: { offered: ['Route 1 *'], shown: false, marked: [false] },
 			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
+		});
+	});
+
+	test('the effort of a route without its own is only said to be picked by the router while there is another route, and one chosen before that is kept', async () => {
+		const { container, start, listModels, describeDefaultEffort, chooseSetting, modelField } = createWidget();
+		listModels(fusion);
+		start('Start Blank').click();
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		const fallback = (label: string) => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-button')].find(choice => choice.textContent === label)!.click();
+		const withFusion = await describeDefaultEffort(1);
+		fallback('Route 1');
+		const alone = await describeDefaultEffort(1);
+		await chooseSetting(1, 'Effort Level', 'High');
+		container.querySelector<HTMLElement>('.mcp-config-form-kv-add .monaco-button')!.click();
+		assert.deepStrictEqual({ withFusion, alone, withAnother: await describeDefaultEffort(1), kept: modelField(1).settings }, {
+			withFusion: 'Default, The router picks the effort for each chat',
+			alone: 'Default, What the model runs at by itself, while the router has no other route to pick from',
+			withAnother: 'Default, The router picks the effort for each chat',
+			kept: 'High \u00b7 200K',
 		});
 	});
 

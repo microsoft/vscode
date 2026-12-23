@@ -73,9 +73,10 @@ suite('ModelRouterRouteConfiguration', () => {
 			const { thinkingLevel, contextSize } = createModelRouterModelConfiguration(described, { effort: undefined, contextSize: undefined }, unsetEffort, routerContextSize).schema.properties!;
 			return { effort: thinkingLevel.enumDescriptions, context: contextSize.enumDescriptions };
 		};
-		assert.deepStrictEqual({ model: descriptions(undefined, undefined), router: descriptions('low', 'default'), picked: descriptions('auto', undefined) }, {
+		assert.deepStrictEqual({ model: descriptions(undefined, undefined), router: descriptions('low', 'default'), onlyRoute: descriptions('onlyRoute', undefined), picked: descriptions('auto', undefined) }, {
 			model: { effort: ['Fast', 'Thorough (default when the route sets none)'], context: ['', 'Default when the route sets none'] },
 			router: { effort: ['Fast (default when the route sets none)', 'Thorough'], context: ['Default when the route sets none', ''] },
+			onlyRoute: { effort: ['What the model runs at by itself, while the router has no other route to pick from', 'Fast', 'Thorough'], context: ['', 'Default when the route sets none'] },
 			picked: { effort: ['The router picks the effort for each chat', 'Fast', 'Thorough'], context: ['', 'Default when the route sets none'] },
 		});
 	});

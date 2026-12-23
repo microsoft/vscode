@@ -38,7 +38,7 @@ import { IconPicker } from '../../../../services/userDataProfile/browser/iconPic
 import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
 import { LanguageModelSelectBox } from '../widget/input/modelPicker/languageModelSelectBox.js';
 import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
-import { createUnlistedModel, getModelRouterEfforts, modelRouterAutoEffort, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from './modelRouterRouteConfiguration.js';
+import { createUnlistedModel, getModelRouterEfforts, modelRouterAutoEffort, modelRouterOnlyRouteEffort, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from './modelRouterRouteConfiguration.js';
 import { IModelRouterFusion, IModelRouterFusionLevel, IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -532,10 +532,14 @@ export class ModelRouterForm extends Disposable {
 			: localize('modelRouterForm.switching.oneRoute', "A router with one route has nothing to switch between.");
 	}
 
-	/** What a route on `model` runs at when it sets no effort. The router picks one with the route unless its file says otherwise. */
+	/** What a route on `model` runs at when it sets no effort. The router picks one with the route, when it has more than one, unless its file says otherwise. */
 	private getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterUnsetEffort {
 		const effort = this.existing?.router.effort ?? modelRouterAutoEffort;
-		return effort === modelRouterAutoEffort ? effort : getModelRouterEfforts(model).find(level => level === effort);
+		if (effort === modelRouterAutoEffort) {
+			// Copilot Fusion is only a route of its own where the agent has it.
+			return this.routes.length > 1 || (this.usesFusion && this.fusion) ? modelRouterAutoEffort : modelRouterOnlyRouteEffort;
+		}
+		return getModelRouterEfforts(model).find(level => level === effort);
 	}
 
 	private renderRoute(route: IModelRouterFormRoute, index: number): void {

@@ -27,6 +27,9 @@ export interface IModelRouterRouteSettings {
 /** What a router that picks the effort for each chat runs a route at, while the route sets none. */
 export const modelRouterAutoEffort = 'auto';
 
+/** What such a router runs its only route at: the effort is picked along with the route, so with one route it is left to the model. */
+export const modelRouterOnlyRouteEffort = 'onlyRoute';
+
 /**
  * The choice of a route to set nothing. It is offered where no single level or size is what the route
  * then runs at, so that choosing the one its model defaults to is not taken for setting nothing.
@@ -34,7 +37,7 @@ export const modelRouterAutoEffort = 'auto';
 const unsetChoice = 'unset';
 
 /** What a route without an effort of its own runs at: a level the router fixes, whatever the router picks for each chat, or `undefined` for the model's default. */
-export type ModelRouterUnsetEffort = ModelRouterEffortLevel | typeof modelRouterAutoEffort | undefined;
+export type ModelRouterUnsetEffort = ModelRouterEffortLevel | typeof modelRouterAutoEffort | typeof modelRouterOnlyRouteEffort | undefined;
 
 /** Stand-ins for the sizes of a model whose sizes aren't known, which only say which is the larger. They are shown by their labels. */
 const unknownContextSizes = { enum: [1, 2], enumItemLabels: [localize('modelRouterForm.route.context.default', "Default"), localize('modelRouterForm.route.context.long', "Long")] };
@@ -103,12 +106,14 @@ export function createModelRouterModelConfiguration(
 	const efforts = getModelRouterEfforts(model);
 	// What the file sets is offered even where the model does not list it, so that saving changes nothing by itself.
 	const levels = [...efforts, ...new Set([earlier.effort, route.effort].filter(isDefined).filter(level => !efforts.includes(level)))];
-	const hasUnsetEffort = levels.length > 0 && (unsetEffort === modelRouterAutoEffort || (unsetEffort === undefined && hasOtherModels));
+	const hasUnsetEffort = levels.length > 0 && (unsetEffort === modelRouterAutoEffort || unsetEffort === modelRouterOnlyRouteEffort || (unsetEffort === undefined && hasOtherModels));
 	const effortValues = hasUnsetEffort ? [unsetChoice, ...levels] : levels;
 	const effortDefault = hasUnsetEffort ? unsetChoice : levels.find(level => level === unsetEffort) ?? levels.find(level => level === effortSchema?.default);
 	const unsetEffortDescription = unsetEffort === modelRouterAutoEffort
 		? localize('modelRouterForm.route.effort.default.description', "The router picks the effort for each chat")
-		: localize('modelRouterForm.route.effort.default.ownDescription', "What each of the route's models runs at when the route sets no effort");
+		: hasOtherModels
+			? localize('modelRouterForm.route.effort.default.ownDescription', "What each of the route's models runs at when the route sets no effort")
+			: localize('modelRouterForm.route.effort.default.onlyRouteDescription', "What the model runs at by itself, while the router has no other route to pick from");
 
 	// A router chooses between a model's smallest context window and its largest; one that chooses neither runs on the model's default, which for some models is the larger.
 	const sizesOf = (schema: IModelConfigPropertySchema | undefined) => (schema?.enum ?? []).filter((size): size is number => typeof size === 'number' && size > 0).sort((a, b) => a - b);
