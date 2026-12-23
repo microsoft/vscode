@@ -34,6 +34,7 @@ import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/m
 import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
 import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
+import { IModelRouterIconService } from '../../../browser/agentSessions/agentHost/modelRouterIconService.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -85,6 +86,9 @@ suite('ModelRoutersWidget', () => {
 		}
 	}
 
+	/** The agent's Auto, as a host that has Copilot Fusion presents it. The account can run it at two of its levels. */
+	const fusion = model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion', 'hydrafusion-max'], enumItemLabels: ['Standard', 'High', 'Max'], enumItemDisabled: [false, false, true] } } } });
+
 	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider(), remoteAuthority?: string) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('div'));
 		container.style.width = '900px';
@@ -114,6 +118,10 @@ suite('ModelRoutersWidget', () => {
 			override getLanguageModelIds() { return hasListedModels ? [...models.keys(), ...laterModels.keys()].filter(key => !unlisted.has(key)) : []; }
 			override lookupLanguageModel(id: string) { return models.get(id) ?? laterModels.get(id); }
 		}());
+		instantiationService.stub(IModelRouterIconService, new class extends mock<IModelRouterIconService>() {
+			override getIcon() { return undefined; }
+			override setIcon() { }
+		});
 		instantiationService.stub(ITextFileService, new class extends mock<ITextFileService>() {
 			override isDirty() { return hasUnsavedChanges; }
 		}());
@@ -217,7 +225,7 @@ suite('ModelRoutersWidget', () => {
 			search: false,
 			all: [
 				'Daily Driver. Opus for features, Haiku for the rest.',
-				'feature (default). Opus \u00b7 High \u00b7 Building a feature.',
+				'feature (fallback). Opus \u00b7 High \u00b7 Building a feature.',
 				'Haiku. Quick questions.',
 				'broken. Broken on purpose. broken.model-router.yaml has errors: Add `version: 1`.',
 			],
@@ -263,7 +271,7 @@ suite('ModelRoutersWidget', () => {
 		for (const name of ['Review', 'Writing']) {
 			listModels(model(`model-router:${name.toLowerCase()}`, name, { tooltip: `${name}.`, modelRouterRoutes: [] }));
 		}
-		const dailyDriver = ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (default). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'];
+		const dailyDriver = ['Daily Driver. Opus for features, Haiku for the rest.', 'feature (fallback). Opus \u00b7 High \u00b7 Building a feature.', 'Haiku. Quick questions.'];
 		const searches = {
 			offered: isShown('.model-routers-search-container'),
 			spaced: search('daily driver'),
@@ -311,7 +319,7 @@ suite('ModelRoutersWidget', () => {
 				{ name: 'broken', count: '', buttons: ['Edit broken...', 'More Ways to Edit broken'] },
 			],
 			routes: [
-				['feature', 'Default', 'Building a feature.', 'Opus', 'High'],
+				['feature', 'Fallback', 'Building a feature.', 'Opus', 'High'],
 				['Haiku', '', 'Quick questions.', '', ''],
 			],
 			menus: [['Edit with AI...'], ['Edit with AI...', 'Fix with AI']],
@@ -550,7 +558,7 @@ suite('ModelRoutersWidget', () => {
 			// The example requests an earlier version listed are part of `when`.
 			when: container.querySelector<HTMLTextAreaElement>('[aria-label="When to use route 1"]')!.value,
 			// A model the agent does not list is offered as the file writes it, and a context size the model does not have stays.
-			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form select')].map(select => select.selectedOptions[0]?.textContent),
+			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form-route select')].map(select => select.selectedOptions[0]?.textContent),
 		};
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building or changing a feature.');
@@ -618,7 +626,7 @@ suite('ModelRoutersWidget', () => {
 		}, {
 			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. On its own, the message matched: quick 80%, bug-fix 12%.',
 			matchedAlone: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route.',
-			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. On its own, the message matched: bug-fix 35%, quick 30%.',
+			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the fallback route. On its own, the message matched: bug-fix 35%, quick 30%.',
 			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
 			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
 			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
@@ -645,7 +653,7 @@ suite('ModelRoutersWidget', () => {
 		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
 	});
 
-	test('a chat about changing a router starts on the model of its first route, among its own agent\'s models', () => {
+	test('a chat about changing a router starts on the model of its fallback route, among its own agent\'s models', () => {
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		const router = (routes: ILanguageModelChatMetadata['modelRouterRoutes']) => model('model-router:daily-driver', 'Daily Driver', { detailsResource: file, modelRouterRoutes: routes });
 		// Another agent host has a model of the same id, which is not this window's own agent's.
@@ -656,11 +664,118 @@ suite('ModelRoutersWidget', () => {
 		};
 		assert.deepStrictEqual({
 			firstRoute: tuningModel(elsewhere, models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku' }])),
+			markedRoute: tuningModel(models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku', fallback: true }])),
 			// A host that does not say which model a route runs on, and a model that is gone, leave the chat on its default.
 			noModelId: tuningModel(models.get('opus')!, router([{ model: 'Opus' }])),
 			modelGone: tuningModel(models.get('haiku')!, router([{ model: 'Opus', modelId: 'claude-opus' }])),
 			noRouter: tuningModel(models.get('opus')!),
-		}, { firstRoute: `${harnessId}:claude-opus`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
+		}, { firstRoute: `${harnessId}:claude-opus`, markedRoute: `${harnessId}:claude-haiku`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
+	});
+
+	test('the form\'s Fallback picks the route used when none clearly fits, and the file names it unless it is the first', async () => {
+		const { container, fileService, button, type, start } = createWidget();
+		start('Start Blank').click();
+		// The first group offers the fallback. The levels of Copilot Fusion are in another.
+		const choices = () => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
+		const fallback = () => ({
+			// The route that is chosen is starred.
+			offered: choices().map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`),
+			shown: container.querySelector<HTMLElement>('.model-router-form-fallback')!.parentElement!.style.display !== 'none',
+			// Which routes say that they are the fallback.
+			marked: [...container.querySelectorAll<HTMLElement>('.model-router-form-route-note')].map(note => note.style.display !== 'none'),
+		});
+		const opened = fallback();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		const named = fallback();
+		// Without the route, the first is the fallback again, and one route has no other to fall back from.
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		const removed = fallback();
+		button('Add Route').click();
+		type('Route 2 name', 'Quick');
+		choices()[1].click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Haiku for the rest.');
+		type('When to use route 1', 'Building a feature.');
+		type('When to use route 2', 'Quick questions.');
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({ opened, named, removed, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { offered: ['Route 1 *', 'Route 2'], shown: true, marked: [true, false] },
+			named: { offered: ['Route 1', 'Quick *'], shown: true, marked: [false, true] },
+			removed: { offered: ['Route 1 *'], shown: false, marked: [false] },
+			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Haiku for the rest.\nfallback: quick\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - name: quick\n    model: claude-haiku\n    when: Quick questions.\n',
+		});
+	});
+
+	test('a new router falls back to Copilot Fusion where the agent has it, at a level of the account\'s, or to a route', async () => {
+		const { container, fileService, button, type, start, listModels } = createWidget();
+		listModels(fusion);
+		start('Start Blank').click();
+		const groups = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-custom-radio')];
+		const choices = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>('.monaco-button')];
+		// What is chosen is starred. The levels show while Copilot Fusion is the fallback.
+		const read = (group: HTMLElement) => group.style.display === 'none' ? undefined : choices(group).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`);
+		const state = () => ({
+			fallback: read(groups()[0]),
+			level: read(groups()[1]),
+			canCreate: !button('Create').classList.contains('disabled'),
+			canSwitch: !container.querySelector('.model-router-form-switching .monaco-custom-toggle')!.classList.contains('disabled'),
+		});
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Copilot Fusion for the rest.');
+		// The one route is routed to beside Copilot Fusion, so it says when, and a chat can move between the two.
+		const opened = state();
+		type('When to use route 1', 'Building a feature.');
+		// With the route as the fallback there is nothing to route between.
+		choices(groups()[0])[1].click();
+		const route = state();
+		choices(groups()[0])[0].click();
+		choices(groups()[1])[1].click();
+		const high = state();
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({ opened, route, high, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard *', 'High'], canCreate: false, canSwitch: true },
+			route: { fallback: ['Copilot Fusion', 'Route 1 *'], level: undefined, canCreate: true, canSwitch: false },
+			high: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard', 'High *'], canCreate: true, canSwitch: true },
+			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion-high\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
+		});
+	});
+
+	test('Copilot Fusion as the fallback takes the room of one route, and is the fallback of a new router whenever the agent lists it', () => {
+		const choices = (container: HTMLElement) => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
+		const read = (container: HTMLElement) => choices(container).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}${choice.classList.contains('disabled') ? ', off' : ''}`);
+		const full = createWidget();
+		full.listModels(fusion);
+		full.start('Start Blank').click();
+		const add = () => full.button('Add Route');
+		for (let routes = 2; routes < 9; routes++) {
+			add().click();
+		}
+		const canAddToNine = !add().classList.contains('disabled');
+		// With a route as the fallback there is room for a tenth, and then none for Copilot Fusion.
+		choices(full.container)[1].click();
+		add().click();
+		// A form that opened before the agent listed its models.
+		const untouched = createWidget(false, false);
+		untouched.start('Start Blank').click();
+		const before = read(untouched.container);
+		untouched.listModels(fusion);
+		const chosen = createWidget(false, false);
+		chosen.start('Start Blank').click();
+		choices(chosen.container)[1].click();
+		chosen.listModels(fusion);
+		assert.deepStrictEqual({ canAddToNine, full: read(full.container).slice(0, 2), before, untouched: read(untouched.container), chosen: read(chosen.container) }, {
+			canAddToNine: false,
+			full: ['Copilot Fusion, off', 'Route 1 *'],
+			before: ['Route 1 *', 'Route 2'],
+			untouched: ['Copilot Fusion *', 'Route 1', 'Route 2'],
+			chosen: ['Copilot Fusion', 'Route 1', 'Route 2 *'],
+		});
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {

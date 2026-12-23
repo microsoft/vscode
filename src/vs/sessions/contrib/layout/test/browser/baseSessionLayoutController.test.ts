@@ -9,13 +9,17 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { StorageScope, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ViewContainerLocation } from '../../../../../workbench/common/views.js';
 import { TERMINAL_VIEW_ID } from '../../../../../workbench/contrib/terminal/common/terminal.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { SideBySideEditorInput } from '../../../../../workbench/common/editor/sideBySideEditorInput.js';
+import { DiffEditorInput } from '../../../../../workbench/common/editor/diffEditorInput.js';
 import { BaseLayoutController } from '../../browser/baseSessionLayoutController.js';
 import { IMenuItem, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -633,6 +637,110 @@ suite('BaseLayoutController', () => {
 		assert.deepStrictEqual(harness.activeGroupEditors.map(e => e.resource?.toString()), [regular.toString()]);
 	});
 
+	test('[B2] switching away does not revert an empty untitled editor open in an external window, and does not save a working set when only floating editors exist', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', chatLayoutMode: 'chat', desktopLayout: true, workspaceFolders });
+
+		const session = makeSession(URI.parse('session:a'));
+		const peer = addPeerChat(session, URI.parse('chat:forked'));
+		const sharedUntitled = URI.from({ scheme: 'untitled', path: '/SHARED.md' });
+		const floatingOnly = store.add(new TestStubEditorInput(URI.file('/repo/floating-changes.ts')));
+
+		harness.activeSessionObs.set(session, undefined);
+		await timeout(0);
+
+		// Empty main editor area with a floating Changes window open in another window.
+		harness.activeGroupEditors = [];
+		harness.externalGroupEditors = [floatingOnly];
+		harness.visibleEditorsList = [floatingOnly];
+
+		setActiveChat(session, peer);
+		await timeout(0);
+		const afterEmptyMainSwitch = {
+			saves: [...harness.saveWorkingSetCalls],
+			applyScopes: [...harness.applyWorkingSetScopes],
+		};
+
+		// Shared untitled editor open in both main and a floating window must not be reverted on switch.
+		const mainUntitled = store.add(new TestStubEditorInput(sharedUntitled, { dirty: true }));
+		const externalUntitled = store.add(new TestStubEditorInput(sharedUntitled, { dirty: true }));
+		harness.untitledWithPath = [{ resource: sharedUntitled, content: '' }];
+		harness.activeGroupEditors = [mainUntitled];
+		harness.externalGroupEditors = [externalUntitled];
+		harness.visibleEditorsList = [mainUntitled, externalUntitled];
+
+		setActiveChat(session, session.mainChat.get());
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			afterEmptyMainSwitch,
+			reverted: harness.revertedUntitledResources.map(r => r.toString()),
+			saveScopes: harness.saveWorkingSetScopes,
+			applyScopes: harness.applyWorkingSetScopes,
+		}, {
+			afterEmptyMainSwitch: {
+				saves: [],
+				applyScopes: ['mainWindow'],
+			},
+			reverted: [],
+			saveScopes: ['mainWindow'],
+			applyScopes: ['mainWindow', 'mainWindow'],
+		});
+	});
+
+	test('[B2] switching away discards empty path-associated untitled editors in main-window modal parts but keeps nonempty ones', async () => {
+		createController({ useModal: 'all', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		const empty = URI.from({ scheme: Schemas.untitled, path: '/empty.md' });
+		const nonempty = URI.from({ scheme: Schemas.untitled, path: '/nonempty.md' });
+		harness.untitledWithPath = [{ resource: empty, content: '' }, { resource: nonempty, content: 'Keep me' }];
+		const editors = [empty, nonempty].map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+		harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+			windowId: mainWindow.vscodeWindowId,
+			isTransient: false,
+			groups: [upcastPartial<IEditorGroup>({ id: 3, editors })],
+		})];
+
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources.map(resource => resource.toString()), [empty.toString()]);
+	});
+
+	for (const transient of [false, true]) {
+		for (const kind of ['diff', 'sideBySide'] as const) {
+			test(`[B2] preserves empty untitled models on both sides of ${kind} editors in ${transient ? 'transient main-window' : 'floating'} parts`, async () => {
+				createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+				const sessionA = makeSession(URI.parse('session:a'));
+				const sessionB = makeSession(URI.parse('session:b'));
+				harness.activeSessionObs.set(sessionA, undefined);
+				await timeout(0);
+
+				const resources = ['primary', 'secondary'].map(name => URI.from({ scheme: Schemas.untitled, path: `/${name}.md` }));
+				const [primary, secondary] = resources.map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+				harness.untitledWithPath = resources.map(resource => ({ resource, content: '' }));
+				harness.activeGroupEditors = [primary, secondary];
+				const wrapper = store.add(kind === 'diff'
+					? harness.instaService.createInstance(DiffEditorInput, 'Diff', undefined, secondary, primary, undefined)
+					: harness.instaService.createInstance(SideBySideEditorInput, 'Side by Side', undefined, secondary, primary));
+				harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+					windowId: mainWindow.vscodeWindowId + (transient ? 0 : 1),
+					isTransient: transient,
+					groups: [upcastPartial<IEditorGroup>({ id: 3, editors: [wrapper] })],
+				})];
+
+				harness.activeSessionObs.set(sessionB, undefined);
+				await timeout(0);
+
+				assert.deepStrictEqual(harness.revertedUntitledResources, []);
+			});
+		}
+	}
+
 	test('[B2] switching away from an applied session whose files moved to another window saves the placeholder-only set instead of keeping the stale one', async () => {
 		const workspaceFolders = [{ uri: URI.file('/repo') }];
 		createController({ useModal: 'some', workspaceFolders });
@@ -642,9 +750,14 @@ suite('BaseLayoutController', () => {
 
 		harness.activeSessionObs.set(sessionA, undefined);
 		await timeout(0);
-		harness.visibleEditorsList = [{}];
+		const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+		harness.activeGroupEditors = [fileA];
+		harness.visibleEditorsList = [fileA];
 		harness.activeSessionObs.set(sessionB, undefined);
 		await timeout(0);
+		const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+		harness.activeGroupEditors = [fileB];
+		harness.visibleEditorsList = [fileB];
 		harness.activeSessionObs.set(sessionA, undefined);
 		await timeout(0);
 
@@ -926,7 +1039,9 @@ suite('BaseLayoutController', () => {
 		harness.onDidReplaceSession.fire({ from: draft, to: committed });
 		await timeout(0);
 
-		harness.visibleEditorsList = [{}, {}];
+		const sameEditors = [store.add(new TestStubEditorInput(URI.file('/repo/same-a.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/same-b.ts')))];
+		harness.activeGroupEditors = sameEditors;
+		harness.visibleEditorsList = sameEditors;
 
 		harness.saveWorkingSetCalls = [];
 		harness.activeSessionObs.set(other, undefined);
@@ -957,9 +1072,11 @@ suite('BaseLayoutController', () => {
 		const laterReuse = makeSession(draftResource, { status: SessionStatus.Completed });
 		const unrelated = makeSession(URI.parse('session:unrelated'));
 
-		harness.visibleEditorsList = [{}];
 		harness.activeSessionObs.set(laterReuse, undefined);
 		await timeout(0);
+		const reusedFile = store.add(new TestStubEditorInput(URI.file('/repo/reused.ts')));
+		harness.activeGroupEditors = [reusedFile];
+		harness.visibleEditorsList = [reusedFile];
 
 		harness.saveWorkingSetCalls = [];
 		harness.activeSessionObs.set(unrelated, undefined);
@@ -983,7 +1100,9 @@ suite('BaseLayoutController', () => {
 		harness.activeSessionObs.set(session, undefined);
 		await timeout(0);
 
-		harness.visibleEditorsList = [{}];
+		const mainFile = store.add(new TestStubEditorInput(URI.file('/repo/main.ts')));
+		harness.activeGroupEditors = [mainFile];
+		harness.visibleEditorsList = [mainFile];
 		harness.activePaneCompositeId = 'view.main';
 		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.main'), viewContainerLocation: ViewContainerLocation.Panel });
 
@@ -991,7 +1110,9 @@ suite('BaseLayoutController', () => {
 		await timeout(0);
 		assert.deepStrictEqual(harness.openPaneCompositeCalls.at(-1), { id: TERMINAL_VIEW_ID, location: ViewContainerLocation.Panel }, 'a peer chat starts with no remembered panel view on first visit');
 
-		harness.visibleEditorsList = [{}, {}];
+		const peerFiles = [store.add(new TestStubEditorInput(URI.file('/repo/peer-1.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/peer-2.ts')))];
+		harness.activeGroupEditors = peerFiles;
+		harness.visibleEditorsList = peerFiles;
 		harness.activePaneCompositeId = 'view.peer';
 		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.peer'), viewContainerLocation: ViewContainerLocation.Panel });
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
@@ -1073,7 +1194,9 @@ suite('BaseLayoutController', () => {
 
 		// Session 1 keeps editors open but the user hid the editor part (e.g. by
 		// closing the Side Panel). The [B2] listener captures this eagerly.
-		harness.visibleEditorsList = [{}];
+		const session1File = store.add(new TestStubEditorInput(URI.file('/repo/s1.ts')));
+		harness.activeGroupEditors = [session1File];
+		harness.visibleEditorsList = [session1File];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 		harness.partVisibility.set(Parts.EDITOR_PART, false);
@@ -1104,7 +1227,9 @@ suite('BaseLayoutController', () => {
 		// Two sessions visible at once: the editor area is shared, so its
 		// visibility is not a per-session choice — the [B2] listener must skip
 		// capturing it even when the editor part visibility changes.
-		harness.visibleEditorsList = [{}];
+		const sharedFile = store.add(new TestStubEditorInput(URI.file('/repo/shared.ts')));
+		harness.activeGroupEditors = [sharedFile];
+		harness.visibleEditorsList = [sharedFile];
 		harness.visibleSessionsObs.set([session1, session2], undefined);
 		harness.activeSessionObs.set(session1, undefined);
 		harness.partVisibility.set(Parts.EDITOR_PART, false);
@@ -1131,7 +1256,9 @@ suite('BaseLayoutController', () => {
 		const session1 = makeSession(URI.parse('session:1'));
 		const session2 = makeSession(URI.parse('session:2'));
 
-		harness.visibleEditorsList = [{}];
+		const modalModeFile = store.add(new TestStubEditorInput(URI.file('/repo/modal.ts')));
+		harness.activeGroupEditors = [modalModeFile];
+		harness.visibleEditorsList = [modalModeFile];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 
@@ -1180,7 +1307,9 @@ suite('BaseLayoutController', () => {
 			},
 		});
 
-		harness.visibleEditorsList = [{}];
+		const eagerFile = store.add(new TestStubEditorInput(URI.file('/repo/eager.ts')));
+		harness.activeGroupEditors = [eagerFile];
+		harness.visibleEditorsList = [eagerFile];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 
@@ -1367,7 +1496,9 @@ suite('BaseLayoutController', () => {
 		});
 		const otherSession = makeSession(URI.parse('session:2'), { workspace: chatWorkspace });
 
-		harness.visibleEditorsList = [{}];
+		const gatedFile = store.add(new TestStubEditorInput(URI.file('/chat/gated.ts')));
+		harness.activeGroupEditors = [gatedFile];
+		harness.visibleEditorsList = [gatedFile];
 		harness.activeSessionObs.set(session, undefined);
 		await timeout(0);
 		harness.activeSessionObs.set(otherSession, undefined);
@@ -1497,13 +1628,17 @@ suite('BaseLayoutController', () => {
 		await timeout(0);
 		assert.ok(session.activeChat.get() === main);
 
-		harness.visibleEditorsList = [{}];
+		const mainFile = store.add(new TestStubEditorInput(URI.file('/repo/main-phone.ts')));
+		harness.activeGroupEditors = [mainFile];
+		harness.visibleEditorsList = [mainFile];
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const [mainWorkingSetName] = harness.saveWorkingSetCalls;
 
 		setActiveChat(session, peer);
 		await timeout(0);
-		harness.visibleEditorsList = [{}, {}];
+		const peerFiles = [store.add(new TestStubEditorInput(URI.file('/repo/peer-phone-1.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/peer-phone-2.ts')))];
+		harness.activeGroupEditors = peerFiles;
+		harness.visibleEditorsList = peerFiles;
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		assert.deepStrictEqual(harness.saveWorkingSetCalls.slice(0, 2), [mainWorkingSetName, mainWorkingSetName]);
 		const peerWorkingSetName = harness.saveWorkingSetCalls.at(-1);

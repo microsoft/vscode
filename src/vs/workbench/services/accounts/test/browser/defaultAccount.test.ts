@@ -633,6 +633,7 @@ suite('DefaultAccountProvider', () => {
 			requestTimeouts: [5000, 5000],
 			defaultAccount: {
 				authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
+				accountId,
 				accountName: 'octocat',
 				sessionId: 'session',
 				enterprise: false,
@@ -3021,7 +3022,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		enterprise: false,
 		copilotService: 'github',
 		entitlementsData: { chat_enabled: true },
-		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
+		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountId: 'id-octocat', accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
 	};
 	const linkedPolicyData = { cloud_session_storage_enabled: undefined, managedSettings: { 'permissions.disableBypassPermissionsMode': 'disable' } };
 

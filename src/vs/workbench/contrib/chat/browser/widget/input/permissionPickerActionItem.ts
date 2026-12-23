@@ -113,7 +113,7 @@ function getPermissionLevelMeta(level: ChatPermissionLevel): IPermissionLevelMet
 				shortLabel: localize('permissions.assisted.label', "Assisted permissions"),
 				detail: localize('permissions.assisted.subtext', "Evaluates risk before running tools"),
 				icon: ThemeIcon.fromId(Codicon.sparkle.id),
-				description: localize('permissions.assisted.description', "An LLM judge evaluates each tool call. Tools it doesn't approve require your approval."),
+				description: localize('permissions.assisted.description', "An LLM judge evaluates each tool call. If it doesn't approve the call, you decide whether to run it."),
 				elevated: true,
 			};
 		case ChatPermissionLevel.AutoApprove:

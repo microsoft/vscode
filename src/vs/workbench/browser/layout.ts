@@ -1659,6 +1659,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				this.zenModeLineNumbers.restore();
 			}
 
+			const setBreadcrumbsHidden = (hidden: boolean) => {
+				const { transitionDisposables } = this.state.runtime.zenMode;
+				if (hidden) {
+					transitionDisposables.set(ZenModeSettings.HIDE_BREADCRUMBS, this.editorGroupService.mainPart.enforcePartOptions({ showBreadcrumbs: false }));
+				} else {
+					transitionDisposables.deleteAndDispose(ZenModeSettings.HIDE_BREADCRUMBS);
+				}
+			};
+			setBreadcrumbsHidden(config.hideBreadcrumbs);
+
 			if (config.showTabs !== this.editorGroupService.partOptions.showTabs) {
 				this.state.runtime.zenMode.transitionDisposables.set(ZenModeSettings.SHOW_TABS, this.editorGroupService.mainPart.enforcePartOptions({ showTabs: config.showTabs }));
 			}
@@ -1679,6 +1689,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					const zenModeCenterLayout = this.configurationService.getValue<boolean>(ZenModeSettings.CENTER_LAYOUT);
 					zenModeExitInfo.centerLayoutChangedInZenMode ||= zenModeCenterLayout !== this.isMainEditorLayoutCentered();
 					this.centerMainEditorLayout(zenModeCenterLayout, true);
+				}
+
+				if (e.affectsConfiguration(ZenModeSettings.HIDE_BREADCRUMBS)) {
+					setBreadcrumbsHidden(this.configurationService.getValue<boolean>(ZenModeSettings.HIDE_BREADCRUMBS));
 				}
 
 				// Show Tabs
@@ -3912,6 +3926,7 @@ type ZenModeConfiguration = {
 	centerLayout: boolean;
 	fullScreen: boolean;
 	hideActivityBar: boolean;
+	hideBreadcrumbs: boolean;
 	hideLineNumbers: boolean;
 	hideStatusBar: boolean;
 	showTabs: 'multiple' | 'single' | 'none';

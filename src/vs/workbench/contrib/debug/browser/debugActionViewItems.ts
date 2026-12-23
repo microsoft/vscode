@@ -19,7 +19,7 @@ import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/w
 import { DisposableStore, IDisposable, MutableDisposable, dispose, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ADD_CONFIGURATION_ID, DEBUG_START_COMMAND_ID } from './debugCommands.js';
 import { BaseActionViewItem, IBaseActionViewItemOptions, SelectActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
-import { debugContinue, debugRemoveConfig, debugStart } from './debugIcons.js';
+import { debugConfigure, debugContinue, debugRemoveConfig, debugStart } from './debugIcons.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { UILabelProvider } from '../../../../base/common/keybindingLabels.js';
 import { OS } from '../../../../base/common/platform.js';
@@ -337,7 +337,16 @@ export class StartDebugActionViewItem extends BaseActionViewItem {
 				label, handler: async () => {
 					await manager.selectConfiguration(launch, name);
 					return true;
-				}
+				},
+				toolbarActions: launch.hidden ? undefined : [toAction({
+					id: 'debug.openLaunchConfiguration',
+					label: nls.localize('customizeLaunchConfig', "Configure Launch Configuration"),
+					class: ThemeIcon.asClassName(debugConfigure),
+					run: async () => {
+						this.dropdown.hide();
+						await launch.openConfigFile({ preserveFocus: false, name });
+					},
+				})],
 			}, { label: `configurations-${groupOrder}`, order: groupOrder });
 		});
 

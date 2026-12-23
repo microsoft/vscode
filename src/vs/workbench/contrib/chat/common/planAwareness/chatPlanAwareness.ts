@@ -190,7 +190,7 @@ const MODEL_FAMILIES: readonly { readonly name: string; readonly pattern: RegExp
  * @param copilotVendor The vendor of Copilot models. Omitted for the models of a
  * chat, which an agent host can provide under its own vendor.
  */
-function isPickableCopilotModel(model: IPlanModelInfo, copilotVendor: string | undefined): boolean {
+export function isPickableCopilotModel(model: IPlanModelInfo, copilotVendor: string | undefined): boolean {
 	// Auto picks a model for each request, so it does not stand for a model family
 	return (copilotVendor === undefined || model.vendor === copilotVendor)
 		&& !model.isBYOK && model.byokModelIdentifier === undefined
@@ -407,6 +407,16 @@ export function getPlanCreditsAmount(credits: PlanCredits | undefined, language:
 		: localize('planAwareness.premium.amount', "{0} premium requests", amount);
 }
 
+export function getPlanModelFact(summary: IPlanSummary, language: string): IPlanFact | undefined {
+	const names = summary.models.length ? summary.models : summary.modelFamilies;
+	if (!names.length) {
+		return undefined;
+	}
+	return summary.models.length && summary.hasMoreModels
+		? planListFact(localize('planAwareness.fact.models.more', "{0}, …", EMPHASIS), { kind: 'model', names, listType: 'unit' }, language)
+		: planListFact(localize('planAwareness.fact.models', "{0} models", EMPHASIS), { kind: 'model', names, listType: 'conjunction' }, language);
+}
+
 /**
  * What the plan includes, in display order: the AI credits, the most capable
  * models and the agents.
@@ -430,12 +440,9 @@ export function getPlanFacts(summary: IPlanSummary, language: string): IPlanFact
 			: localize('planAwareness.fact.plan.individual', "{0} plan", summary.planName)));
 	}
 
-	if (summary.models.length > 0) {
-		facts.push(summary.hasMoreModels
-			? planListFact(localize('planAwareness.fact.models.more', "{0}, …", EMPHASIS), { kind: 'model', names: summary.models, listType: 'unit' }, language)
-			: planListFact(localize('planAwareness.fact.models', "{0} models", EMPHASIS), { kind: 'model', names: summary.models, listType: 'conjunction' }, language));
-	} else if (summary.modelFamilies.length > 0) {
-		facts.push(planListFact(localize('planAwareness.fact.models', "{0} models", EMPHASIS), { kind: 'model', names: summary.modelFamilies, listType: 'conjunction' }, language));
+	const models = getPlanModelFact(summary, language);
+	if (models) {
+		facts.push(models);
 	}
 
 	if (summary.harnesses.length > 0) {

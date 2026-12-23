@@ -21,6 +21,7 @@ import { Range } from '../../../../../../../../editor/common/core/range.js';
 import { HoverStartMode, HoverStartSource } from '../../../../../../../../editor/contrib/hover/browser/hoverOperation.js';
 import { Selection } from '../../../../../../../../editor/common/core/selection.js';
 import { IMarkerDecorationsService } from '../../../../../../../../editor/common/services/markerDecorations.js';
+import { EditSources } from '../../../../../../../../editor/common/textModelEditSource.js';
 import { EditorContributionCtor, EditorContributionInstantiation, MultiCommand } from '../../../../../../../../editor/browser/editorExtensions.js';
 import { ContentHoverController } from '../../../../../../../../editor/contrib/hover/browser/contentHoverController.js';
 import { ShowOrFocusHoverAction } from '../../../../../../../../editor/contrib/hover/browser/hoverActions.js';
@@ -64,6 +65,7 @@ import { ChatSubmitAction } from '../../../../../browser/actions/chatExecuteActi
 import { ChatQueueMessageAction, ChatSteerWithMessageAction } from '../../../../../browser/actions/chatQueueActions.js';
 import { IChatAttachmentWidgetRegistry } from '../../../../../browser/attachments/chatAttachmentWidgetRegistry.js';
 import { ChatInlineAttachments } from '../../../../../browser/widget/input/editor/chatInlineAttachments.js';
+import { createPastedTextArtifact } from '../../../../../browser/widget/input/editor/chatPasteProviders.js';
 import '../../../../../browser/widget/input/editor/chatInputEditorHover.js';
 import { GitHubResourceDetailsResolver } from '../../../../../../github/browser/githubResourceDetails.js';
 import { IManagedHover } from '../../../../../../../../base/browser/ui/hover/hover.js';
@@ -1111,7 +1113,7 @@ suite('ChatInlineAttachments', () => {
 			const input = createInput('fix ');
 			input.editor.setPosition(new Position(1, 5));
 			// A completion inserts the text of a reference, and then adds the reference.
-			input.editor.executeEdits('snippet', [{ range: new Range(1, 5, 1, 5), text: insertText }], () => [new Selection(1, 5 + insertText.length, 1, 5 + insertText.length)]);
+			input.editor.executeEdits(EditSources.suggest({ providerId: undefined }), [{ range: new Range(1, 5, 1, 5), text: insertText }], () => [new Selection(1, 5 + insertText.length, 1, 5 + insertText.length)]);
 			const referenceText = insertText.trimEnd();
 			input.addReference({ id: 'file:///a.ts', range: new Range(1, 5, 1, 5 + referenceText.length), data: URI.file('/a.ts'), isFile: true });
 			await settle();
@@ -1124,6 +1126,30 @@ suite('ChatInlineAttachments', () => {
 		}, {
 			withSpace: { input: 'fix \uFFFC', cursor: '(1,6)', active: true },
 			withoutSpace: { input: 'fix \uFFFC', cursor: '(1,6)', active: true },
+		});
+	});
+
+	test('a pill that a paste inserted is not active, so that Enter sends the request', async () => {
+		const paste = async (insertText: string, toReference: (range: Range) => IDynamicVariable, attachment?: IChatRequestVariableEntry) => {
+			const input = createInput('fix ');
+			input.editor.setPosition(new Position(1, 5));
+			// A paste that a provider handles inserts its text as a snippet, and then adds the reference.
+			input.editor.executeEdits(EditSources.snippet(), [{ range: new Range(1, 5, 1, 5), text: insertText }], () => [new Selection(1, 5 + insertText.length, 1, 5 + insertText.length)]);
+			if (attachment) {
+				input.attachments.addContext(attachment);
+			}
+			input.addReference(toReference(new Range(1, 5, 1, 5 + insertText.trimEnd().length)));
+			await settle();
+			return { input: input.editor.getValue(), cursor: input.editor.getPosition()?.toString(), active: input.isActive() };
+		};
+		const pastedText = createPastedTextArtifact('first line\nsecond line', [], { minLength: 1 })!;
+
+		assert.deepStrictEqual({
+			longText: await paste(`${pastedText.referenceText} `, range => toAttachedContextDynamicVariable(pastedText.attachment, range), pastedText.attachment),
+			copiedPill: await paste('#file:a.ts', range => ({ id: 'file:///a.ts', range, data: URI.file('/a.ts'), isFile: true })),
+		}, {
+			longText: { input: 'fix \uFFFC ', cursor: '(1,7)', active: false },
+			copiedPill: { input: 'fix \uFFFC', cursor: '(1,6)', active: false },
 		});
 	});
 

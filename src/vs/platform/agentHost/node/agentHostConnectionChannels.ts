@@ -23,7 +23,7 @@ export interface IAgentHostServedChannel extends IDisposable {
 	/** Called after a subscribe response without windowed delivery. A channel without it is removed then. */
 	startWithoutWindow?(): void;
 	accept(message: JsonRpcNotification): void;
-	send?(message: JsonRpcNotification): void;
+	send?(message: JsonRpcNotification): void | Promise<void>;
 }
 
 class StateChannel extends Disposable implements IAgentHostServedChannel {
@@ -64,8 +64,8 @@ class StateChannel extends Disposable implements IAgentHostServedChannel {
 		}
 	}
 
-	send(message: JsonRpcNotification): void {
-		this._subscription.value?.send(message);
+	send(message: JsonRpcNotification): Promise<void> | undefined {
+		return this._subscription.value?.send(message);
 	}
 }
 
@@ -166,11 +166,11 @@ export class AgentHostConnectionChannels extends Disposable {
 		return false;
 	}
 
-	send(message: JsonRpcNotification): void {
+	send(message: JsonRpcNotification): void | Promise<void> {
 		const channel = (message.params as { channel?: string } | undefined)?.channel;
 		const served = typeof channel === 'string' ? this._channels.get(channel) : undefined;
 		if (served) {
-			served.send?.(message);
+			return served.send?.(message);
 		} else {
 			this._transport.send(message);
 		}

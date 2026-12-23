@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
+import { workspace, commands, window, Uri, ConfigurationTarget, WorkspaceEdit, Range, TextDocument, extensions, env, EventEmitter, TabInputTextDiff, TabInputCustom, TabInputNotebook, TabInputNotebookDiff } from 'vscode';
 import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -12,7 +12,8 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import type { GitExtension, API, Repository } from '../api/git';
 import { Status } from '../api/git.constants';
-import { eventToPromise } from '../util';
+import { AutoFetcher } from '../autofetch';
+import { eventToPromise, pathEquals } from '../util';
 import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
@@ -119,6 +120,74 @@ suite('git smoke test', function () {
 		}
 	});
 
+	for (const untrackedChanges of ['mixed', 'separate']) {
+		test(`updates the resource group menu contexts when staging and unstaging a file (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const { indexGroup, workingTreeGroup, untrackedGroup } = getModel().getRepository(repository.rootUri)!.sourceControl;
+			const read = () => ({
+				index: indexGroup.contextValue,
+				workingTree: workingTreeGroup.contextValue,
+				untracked: untrackedGroup.resourceStates.length
+			});
+			const newFile = file('group-context.txt');
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				await repository.status();
+				const initial = read();
+				await fs.promises.writeFile(newFile, 'new file');
+				await repository.status();
+				const created = read();
+				await repository.add([newFile]);
+				const staged = read();
+				await repository.revert([newFile]);
+				const unstaged = read();
+
+				const empty = { index: 'gitEmpty', workingTree: 'gitEmpty', untracked: 0 };
+				const pending = untrackedChanges === 'mixed' ? { ...empty, workingTree: 'gitNonEmpty' } : { ...empty, untracked: 1 };
+				assert.deepStrictEqual({ initial, created, staged, unstaged }, {
+					initial: empty,
+					created: pending,
+					staged: { ...empty, index: 'gitNonEmpty' },
+					unstaged: pending
+				});
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				await fs.promises.rm(newFile, { force: true });
+				await repository.status();
+			}
+		});
+	}
+
+	test('lists nested and top-level untracked files in a stash', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+
+		try {
+			await model.git.init(repositoryPath, { defaultBranch: 'main' });
+			await model.git.exec(repositoryPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			fs.writeFileSync(path.join(repositoryPath, 'top.txt'), 'top level');
+			fs.mkdirSync(path.join(repositoryPath, 'src', 'feature'), { recursive: true });
+			fs.writeFileSync(path.join(repositoryPath, 'src', 'feature', 'new.ts'), 'nested');
+			await model.git.exec(repositoryPath, ['stash', 'push', '--include-untracked']);
+
+			const repository = await model.openRepository(repositoryPath, { openIfParent: true });
+			assert.ok(repository);
+			// Let the initial status check finish before the temporary repository is removed.
+			await repository.status();
+
+			const files = await repository.getObjectFiles('stash^3');
+			assert.deepStrictEqual(files.map(entry => entry.file), ['src/feature/new.ts', 'top.txt']);
+		} finally {
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 
@@ -197,6 +266,98 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	test('offers only local commit actions on a detached HEAD', async function () {
+		const staged = file('detached.txt');
+		await fs.promises.writeFile(staged, 'local change');
+		await repository.add([staged]);
+
+		try {
+			await repository.checkout((await repository.getCommit('HEAD')).hash);
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				enabled: button?.enabled,
+				primary: button?.command.command,
+				secondary: button?.secondaryCommands?.map(group => group.map(c => [c.command, c.arguments?.[1]]))
+			}, {
+				enabled: true,
+				primary: 'git.commit',
+				secondary: [[['git.commit', null], ['git.commitAmend', null]]]
+			});
+		} finally {
+			await repository.revert([staged]);
+			await fs.promises.rm(staged, { force: true });
+			await repository.checkout('main');
+		}
+	});
+
+	suite('staging merge changes', () => {
+		const markers = '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n';
+
+		function addConflict(name: string, stages: number[], contents: string) {
+			fs.writeFileSync(file(name), contents);
+			const blob = cp.execFileSync('git', ['hash-object', '-w', name], { cwd, encoding: 'utf8' }).trim();
+			const input = stages.map(stage => `100644 ${blob} ${stage}\t${name}\n`).join('');
+			cp.execSync('git update-index --index-info', { cwd, input });
+		}
+
+		for (const [side, stage] of [['us', 2], ['them', 3]] as const) {
+			test(`confirms the path for a file added by ${side} and leaves it unmerged on cancel`, async () => {
+				fs.mkdirSync(file('new'), { recursive: true });
+				const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+				try {
+					addConflict('new/x.py', [stage], 'print(42)\n');
+					await repository.status();
+					const resource = getModel().getRepository(repository.rootUri)!.mergeChanges[0];
+					const index = cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' });
+
+					await commands.executeCommand('git.stage', resource);
+					await commands.executeCommand('git.stageAllMerge', repository.rootUri);
+					fs.writeFileSync(file('new/x.py'), markers);
+					await commands.executeCommand('git.stage', resource);
+
+					const expectedPath = workspace.asRelativePath(uri('new/x.py'));
+					const prompt = [`Stage "${expectedPath}" to accept this path and mark the conflict as resolved?`, { modal: true }, 'Yes'];
+					assert.deepStrictEqual({
+						warnings: warning.getCalls().map(call => call.args),
+						index: cp.execSync('git ls-files --stage', { cwd, encoding: 'utf8' })
+					}, { warnings: [prompt, prompt, prompt], index });
+				} finally {
+					warning.restore();
+					cp.execSync('git rm -f -- new/x.py', { cwd });
+					await repository.status();
+				}
+			});
+		}
+
+		test('keeps the merge warning for ordinary conflicts and mixed selections', async () => {
+			const warning = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+			try {
+				addConflict('added.txt', [2], 'added\n');
+				addConflict('both.txt', [2, 3], markers);
+				addConflict('modified.txt', [1, 2, 3], markers);
+				await repository.status();
+				const [added, bothAdded, modified] = getModel().getRepository(repository.rootUri)!.mergeChanges;
+
+				await commands.executeCommand('git.stage', bothAdded);
+				await commands.executeCommand('git.stage', modified);
+				await commands.executeCommand('git.stage', added, modified);
+				fs.writeFileSync(file('modified.txt'), 'resolved\n');
+				await commands.executeCommand('git.stage', added, modified);
+
+				assert.deepStrictEqual(warning.getCalls().map(call => call.args[0]), [
+					'Are you sure you want to stage both.txt with merge conflicts?',
+					'Are you sure you want to stage modified.txt with merge conflicts?',
+					'Are you sure you want to stage 2 files with merge conflicts?',
+					'Are you sure you want to stage added.txt with merge conflicts?'
+				]);
+			} finally {
+				warning.restore();
+				cp.execSync('git rm -f -- added.txt both.txt modified.txt', { cwd });
+				await repository.status();
+			}
+		});
 	});
 
 	test('Commit & Push finishes without waiting for a response to the no-remotes warning', async function () {
@@ -563,6 +724,77 @@ suite('git smoke test', function () {
 		} finally {
 			// On Windows, the closed repositories' watchers can hold the folder for a moment
 			await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch waits for local changes to appear when opening a repository', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const sandbox = sinon.createSandbox();
+		const changesAtFetch = Promise.withResolvers<string[]>();
+		// On Windows, the test and extension can load separate copies of the Repository class.
+		const listener = model.onDidOpenRepository(repository => {
+			if (!pathEquals(repository.root, repositoryPath)) {
+				return;
+			}
+
+			sandbox.stub(repository, 'whenIdleAndFocused').resolves();
+			sandbox.stub(repository, 'fetchDefault').callsFake(async () => {
+				changesAtFetch.resolve(repository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)));
+			});
+		});
+		try {
+			await model.git.exec(repositoryPath, ['init', '-b', 'main']);
+			await fs.promises.writeFile(path.join(repositoryPath, 'untracked.txt'), 'new');
+			sandbox.stub(model.getRepository(cwd)!, 'fetchDefault').resolves();
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+
+			assert.ok(await git.openRepository(Uri.file(repositoryPath)));
+			const timeout = setTimeout(() => changesAtFetch.reject(new Error('Timed out waiting for autofetch')), 10000);
+			assert.deepStrictEqual(await changesAtFetch.promise.finally(() => clearTimeout(timeout)), ['untracked.txt']);
+		} finally {
+			listener.dispose();
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			sandbox.restore();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
+	test('autofetch starts without another status when workspace trust is granted after status', async function () {
+		if (env.isMeteredConnection) {
+			this.skip();
+		}
+
+		const model = getModel();
+		const repository = model.getRepository(cwd)!;
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean | 'all'>('autofetch')?.globalValue;
+		const grantTrust = new EventEmitter<void>();
+		const trust = { isTrusted: false, onDidGrantWorkspaceTrust: grantTrust.event };
+		const fetch = sinon.stub(repository, 'fetchDefault').resolves();
+		const autoFetcher = new AutoFetcher(repository, model.workspaceState, trust);
+		try {
+			await config.update('autofetch', true, ConfigurationTarget.Global);
+			await repository.status();
+			const beforeTrust = autoFetcher.enabled;
+			trust.isTrusted = true;
+			grantTrust.fire();
+			assert.deepStrictEqual({ beforeTrust, afterTrust: autoFetcher.enabled }, { beforeTrust: false, afterTrust: true });
+		} finally {
+			autoFetcher.dispose();
+			grantTrust.dispose();
+			await config.update('autofetch', previous, ConfigurationTarget.Global);
+			fetch.restore();
 		}
 	});
 
