@@ -4136,27 +4136,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		const historyUnavailable = () => new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
 		const historyChanged = () => new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
-		const state = subscription.verifiedValue;
+		let state = subscription.verifiedValue;
 		if (!state) {
 			throw historyUnavailable();
 		}
 		// Cancellation may still be in flight. Truncation drops the active turn too, so it must be part of the edit.
-		const turns = state.activeTurn ? [...state.turns, state.activeTurn] : state.turns;
-		const boundary = turns.findIndex(turn => replaced.has(turn.id));
-		if (boundary < 0) {
-			const latest = turns.at(-1);
-			// A rejected request can have a local checkpoint but no host turn.
-			if (!latest || (!disabled?.length && state.turnsNextCursor === undefined) || model.getRequests().some(request => request.id === latest.id)) {
-				return;
-			}
-			throw state.turnsNextCursor === undefined ? historyChanged() : historyUnavailable();
-		}
-		const tail = turns.slice(boundary);
-		if (!tail.every(turn => replaced.has(turn.id))) {
-			throw historyChanged();
-		}
-
-		let keepTurnId = boundary > 0 ? turns[boundary - 1].id : undefined;
+		const allTurns = (chat: ChatState) => chat.activeTurn ? [...chat.turns, chat.activeTurn] : chat.turns;
+		let turns = allTurns(state);
+		let boundary = turns.findIndex(turn => replaced.has(turn.id));
 		if (boundary === 0 && state.turnsNextCursor !== undefined) {
 			if (!this._config.connection.fetchTurns) {
 				throw historyUnavailable();
@@ -4166,24 +4153,36 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 			const refreshed = subscription.verifiedValue;
-			const current = refreshed?.activeTurn ? [...refreshed.turns, refreshed.activeTurn] : refreshed?.turns;
-			const index = current?.findIndex(turn => replaced.has(turn.id)) ?? -1;
-			if (!current || current.length <= tail.length || index < 0 ||
-				!tail.every((turn, i) => current[current.length - tail.length + i].id === turn.id) ||
-				!current.slice(index).every(turn => replaced.has(turn.id)) ||
+			const current = refreshed && allTurns(refreshed);
+			if (!refreshed || !current || current.length <= turns.length ||
+				!turns.every((turn, i) => current[current.length - turns.length + i].id === turn.id) ||
 				this._chatService.getSession(request.sessionResource) !== model || model.editingSession !== controller ||
 				(controller instanceof AgentHostSnapshotController && !equals(controller.requestDisablement.get(), disabled))) {
 				throw historyChanged();
 			}
-			if (index === 0 && refreshed?.turnsNextCursor !== undefined) {
-				throw historyUnavailable();
+			state = refreshed;
+			turns = current;
+			boundary = turns.findIndex(turn => replaced.has(turn.id));
+		}
+
+		if (state.turnsNextCursor !== undefined && (boundary <= 0 || turns.length - boundary < replaced.size)) {
+			throw historyUnavailable();
+		}
+		if (boundary < 0) {
+			const latest = turns.at(-1);
+			// A rejected request can have a local checkpoint but no host turn.
+			if (!latest || !disabled?.length || model.getRequests().some(request => request.id === latest.id)) {
+				return;
 			}
-			keepTurnId = index > 0 ? current[index - 1].id : undefined;
+			throw historyChanged();
+		}
+		if (!turns.slice(boundary).every(turn => replaced.has(turn.id))) {
+			throw historyChanged();
 		}
 
 		const truncateAction: ChatTruncatedAction = {
 			type: ActionType.ChatTruncated,
-			...(keepTurnId !== undefined ? { turnId: keepTurnId } : {}),
+			...(boundary > 0 ? { turnId: turns[boundary - 1].id } : {}),
 		};
 		this._steeringMessageHandoffs.get(chatURI)?.clear();
 		const store = new DisposableStore();
@@ -4283,7 +4282,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 		}
-		if (chatModel) {
+		if (chatModel && this._pendingReplacements.get(chatModel)?.requestId === turnId) {
 			this._pendingReplacements.delete(chatModel);
 		}
 		this._clientDispatchedTurnIds.add(turnId);

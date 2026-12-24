@@ -2394,6 +2394,21 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
 			});
 
+			test('an unrelated follow-up cannot turn a refused edit into an append on retry', async () => {
+				const context = await openCheckpointSession();
+				context.requests.splice(2, 2, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+				const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
+				const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-3']), /Chat history could not be restored/);
+				context.echo(await truncating, 'Retry the history operation');
+				await rejected;
+
+				const followUp = await context.startRequest({ requestId: 'follow-up' });
+				await followUp.finish();
+				context.requests.splice(2, 1, upcastPartial<ChatRequestModel>({ id: 'follow-up' }), upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+				await assert.rejects(sendAndComplete(context, ['edit']), /chat history changed/i);
+				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'turn-3', 'follow-up']);
+			});
+
 			test('retrying an edit after turn preparation fails still replaces the original turns', async () => {
 				const context = await openCheckpointSession('turn-3');
 				const configuration = context.instantiationService.get(IConfigurationService);
@@ -2456,6 +2471,22 @@ suite('AgentHostChatContribution', () => {
 						await sending;
 						assert.deepStrictEqual(context.turnIds(), ['keep', 'replacement']);
 					}
+				});
+			}
+
+			for (const fetchPage of [false, true]) {
+				test(`a target on an unseen page blocks a partial replacement (fetch page: ${fetchPage})`, async () => {
+					const context = await openCheckpointSession(undefined, 'previous-page');
+					const fetching = fetchPage ? context.peer.nextRequest('fetchTurns') : undefined;
+					const targets = fetchPage ? ['unseen', 'turn-1', 'turn-2', 'turn-3'] : ['unseen', 'turn-3'];
+					const rejected = assert.rejects(sendAndComplete(context, targets), /checkpoint boundary is not loaded/i);
+					if (fetching) {
+						const page = await fetching;
+						context.fire({ type: ActionType.ChatTurnsLoaded, turns: completedTurns('intervening'), turnsNextCursor: 'even-earlier' });
+						context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });
+					}
+					await rejected;
+					assert.deepStrictEqual(context.dispatched, []);
 				});
 			}
 
