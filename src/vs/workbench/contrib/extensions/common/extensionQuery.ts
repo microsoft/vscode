@@ -9,17 +9,17 @@ import { EXTENSION_CATEGORIES } from '../../../../platform/extensions/common/ext
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { Extensions, IExtensionFeaturesRegistry } from '../../../services/extensionManagement/common/extensionFeatures.js';
 
-const MARKETPLACE_FILTERS = ['featured', 'popular', 'recentlypublished'];
+const MARKETPLACE_FILTERS = ['web', 'tag', 'ext', 'publisher'];
 const LOCAL_FILTERS = ['installed', 'updates', 'outdated', 'recentlyupdated', 'restartrequired', 'enabled', 'disabled', 'builtin'];
 
 /**
  * Which other filters are kept when a filter is applied. All others don't have an effect or no results together with it.
  */
 const COMBINABLE_FILTERS: Record<string, readonly string[] | undefined> = {
-	category: [...MARKETPLACE_FILTERS, ...LOCAL_FILTERS, 'tag', 'ext'],
-	featured: ['category', 'tag', 'ext'],
-	popular: ['category', 'tag', 'ext'],
-	recentlypublished: ['category', 'tag', 'ext'],
+	category: [...MARKETPLACE_FILTERS, 'featured', 'popular', 'recentlypublished', ...LOCAL_FILTERS],
+	featured: [...MARKETPLACE_FILTERS, 'category', 'popular', 'recentlypublished'],
+	popular: [...MARKETPLACE_FILTERS, 'category', 'featured'],
+	recentlypublished: [...MARKETPLACE_FILTERS, 'category', 'featured'],
 	installed: ['category'],
 	updates: ['category'],
 	enabled: ['category', 'builtin'],
@@ -32,7 +32,7 @@ const COMBINABLE_FILTERS: Record<string, readonly string[] | undefined> = {
  * `@recommended:keymaps`, are different from those without, except for the ones that always have one.
  */
 function getFilterName(part: string): string | undefined {
-	const match = /^@?(?<name>category|tag|ext):/i.exec(part) ?? /^@(?<name>.+)$/.exec(part);
+	const match = /^@?(?<name>category|tag|ext|publisher):/i.exec(part) ?? /^@(?<name>.+)$/.exec(part);
 	return match?.groups?.name.toLowerCase();
 }
 

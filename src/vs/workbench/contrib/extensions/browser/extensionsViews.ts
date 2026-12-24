@@ -593,7 +593,7 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 
 		const queryString = query.value; // @sortby is already filtered out
 
-		const match = queryString.match(/^\s*@workspaceUnsupported(?::(untrusted|virtual)(Partial)?)?(?:\s+([^\s]*))?/i);
+		const match = queryString.match(/^\s*@workspaceUnsupported(?::(untrusted|virtual)(Partial)?)?(?:\s+(.*))?/i);
 		if (!match) {
 			return [];
 		}

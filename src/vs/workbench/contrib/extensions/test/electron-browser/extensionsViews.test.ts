@@ -42,7 +42,7 @@ import { ISharedProcessService } from '../../../../../platform/ipc/electron-brow
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
-import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
+import { TestContextService, TestWorkspaceTrustManagementService } from '../../../../test/common/workbenchTestServices.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../../../common/views.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { platform } from '../../../../../base/common/platform.js';
@@ -59,6 +59,8 @@ import { IUserDataProfileService } from '../../../../services/userDataProfile/co
 import { UserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfileService.js';
 import { toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
+import { IExtensionManifestPropertiesService } from '../../../../services/extensions/common/extensionManifestPropertiesService.js';
 import { Query } from '../../common/extensionQuery.js';
 import { IListService, ListService, WorkbenchPagedList } from '../../../../../platform/list/browser/listService.js';
 
@@ -531,6 +533,27 @@ suite('ExtensionsViews Tests', () => {
 			category: [localDisabledTheme.manifest.name, localEnabledTheme.manifest.name],
 			keptCategory: [localDisabledLanguage.manifest.name],
 		});
+	});
+
+	test('Test @workspaceUnsupported query with several words', async () => {
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [
+			aLocalExtension('debugger', { displayName: 'Python Debugger' }),
+			aLocalExtension('tools', { displayName: 'Python Tools' })
+		]);
+		instantiationService.stub(IWorkspaceTrustManagementService, disposableStore.add(new TestWorkspaceTrustManagementService(false)));
+		instantiationService.stub(IExtensionManifestPropertiesService, {
+			getExtensionUntrustedWorkspaceSupportType: () => false,
+			getExtensionVirtualWorkspaceSupportType: () => true
+		});
+		instantiationService.set(IExtensionsWorkbenchService, disposableStore.add(instantiationService.createInstance(ExtensionsWorkbenchService)));
+		const view = disposableStore.add(instantiationService.createInstance(ExtensionsListView, {}, { id: '', title: '' }));
+
+		const names = async (query: string) => {
+			const result = await view.show(query);
+			return Array.from({ length: result.length }, (_, index) => result.get(index).displayName).sort();
+		};
+
+		assert.deepStrictEqual([await names('@workspaceUnsupported python'), await names('@workspaceUnsupported Python Debugger')], [['Python Debugger', 'Python Tools'], ['Python Debugger']]);
 	});
 
 	test('Test local query with sorting order', async () => {
