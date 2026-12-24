@@ -1536,8 +1536,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _activeClientEntries = new ResourceMap<ActiveClientEntry>();
 	/** Historical turns with file edits, pending hydration into the editing session. */
 	private readonly _pendingHistoryTurns = new ResourceMap<readonly Turn[]>();
-	/** A refused edit has a new local request ID, but retrying it still replaces the original host turns. */
-	private readonly _failedReplacements = new WeakMap<IChatModel, { requestId: string; turnIds: readonly string[] }>();
+	/** Until a replacement succeeds, retrying its local request must still target the original turns. */
+	private readonly _pendingReplacements = new WeakMap<IChatModel, { requestId: string; turnIds: readonly string[] }>();
 	/**
 	 * Requests a turn observer is currently rendering, keyed by
 	 * {@link _toolCallKey} for tool calls and {@link _inputRequestKey} for chat
@@ -4106,14 +4106,21 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private async _commitHistoryReplacement(
 		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
 	): Promise<void> {
-		const controller = model.editingSession;
-		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
-		const replaced = new Set(disabled?.length ? disabled.map(item => item.requestId) : request.replacedRequestIds);
-		const failed = this._failedReplacements.get(model);
-		if (failed && replaced.has(failed.requestId)) {
-			for (const id of failed.turnIds) {
+		const replaced = new Set(request.replacedRequestIds);
+		const pending = this._pendingReplacements.get(model);
+		if (pending && replaced.delete(pending.requestId)) {
+			for (const id of pending.turnIds) {
 				replaced.add(id);
 			}
+		}
+		if (replaced.size) {
+			this._pendingReplacements.set(model, { requestId: request.requestId, turnIds: [...replaced] });
+		}
+		// Checkpoints can be redone between attempts, so read their current state separately on every retry.
+		const controller = model.editingSession;
+		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
+		for (const item of disabled ?? []) {
+			replaced.add(item.requestId);
 		}
 
 		const historyUnavailable = () => new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
@@ -4173,11 +4180,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (acknowledgement.rejectionReason) {
 				throw new Error(localize('agentHost.truncationRejected', "Chat history could not be restored: {0}", acknowledgement.rejectionReason));
 			}
-		} catch (error) {
-			if (!disabled?.length) {
-				this._failedReplacements.set(model, { requestId: request.requestId, turnIds: tail.map(turn => turn.id) });
-			}
-			throw error;
 		} finally {
 			store.dispose();
 		}
@@ -4267,7 +4269,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}
 		if (chatModel) {
-			this._failedReplacements.delete(chatModel);
+			this._pendingReplacements.delete(chatModel);
 		}
 		this._clientDispatchedTurnIds.add(turnId);
 

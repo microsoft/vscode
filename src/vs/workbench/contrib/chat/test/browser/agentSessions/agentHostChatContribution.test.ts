@@ -2347,6 +2347,13 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
 			});
 
+			test('editing before a restored checkpoint replaces both the edit and disabled turns', async () => {
+				const context = await openCheckpointSession('turn-3');
+				context.requests.splice(1, 1);
+				await sendAndComplete(context, ['turn-2']);
+				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
+			});
+
 			test('retrying an earlier request cannot discard a newer host turn', async () => {
 				const context = await openCheckpointSession();
 				context.requests.splice(1, 2);
@@ -2381,6 +2388,24 @@ suite('AgentHostChatContribution', () => {
 				context.requests.splice(1, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
 				await sendAndComplete(context, ['edit']);
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
+			});
+
+			test('retrying an edit after a failed page fetch retains its original host boundary', async () => {
+				const context = await openCheckpointSession(undefined, 'previous-page');
+				context.requests.splice(0, 4, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+				const fetching = context.peer.nextRequest('fetchTurns');
+				const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-1', 'turn-2', 'turn-3']), /Page unavailable/);
+				context.peer.deliver({ jsonrpc: '2.0', id: (await fetching).id, error: { code: -32603, message: 'Page unavailable' } });
+				await rejected;
+				assert.deepStrictEqual(context.dispatched, []);
+
+				context.fire({
+					type: ActionType.ChatTurnsLoaded,
+					turns: [{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
+				});
+				context.requests.splice(0, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+				await sendAndComplete(context, ['edit']);
+				assert.deepStrictEqual(context.turnIds(), ['previous-turn', 'replacement']);
 			});
 
 			test('an unknown restore boundary cannot clear a fully loaded host history', async () => {
