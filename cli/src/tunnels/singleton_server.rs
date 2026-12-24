@@ -30,7 +30,7 @@ use crate::{
 		sync::{Barrier, ConcatReceivable},
 	},
 };
-use futures::future::Either;
+use futures_util::future::Either;
 use tokio::{
 	pin,
 	sync::{broadcast, mpsc},
@@ -189,7 +189,7 @@ pub async fn start_singleton_server(
 
 	pin!(serve_fut);
 
-	match futures::future::select(Pin::new(&mut args.server.fut), &mut serve_fut).await {
+	match futures_util::future::select(Pin::new(&mut args.server.fut), &mut serve_fut).await {
 		Either::Left((rpc_result, fut)) => {
 			// the rpc server will only end as a result of a graceful shutdown, or
 			// with an error. Return the result of the eventual shutdown of the

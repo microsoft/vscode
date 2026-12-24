@@ -21,7 +21,7 @@ use cli::{
 		prereqs::PreReqChecker,
 	},
 };
-use futures::future::LocalBoxFuture;
+use futures_util::future::LocalBoxFuture;
 use legacy_args::try_parse_legacy;
 
 #[tokio::main]

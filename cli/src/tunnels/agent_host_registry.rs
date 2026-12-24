@@ -680,7 +680,8 @@ pub async fn list_live_endpoints(
 		}
 	};
 
-	let reachability = futures::future::join_all(entries.iter().map(endpoint_is_reachable)).await;
+	let reachability =
+		futures_util::future::join_all(entries.iter().map(endpoint_is_reachable)).await;
 	let mut live = Vec::with_capacity(entries.len());
 	for (entry, reachability) in entries.into_iter().zip(reachability) {
 		match reachability {

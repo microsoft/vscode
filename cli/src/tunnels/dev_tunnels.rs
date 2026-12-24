@@ -12,8 +12,8 @@ use crate::util::errors::{
 	WrappedError,
 };
 use crate::util::input::prompt_placeholder;
-use futures::future::BoxFuture;
-use futures::{FutureExt, TryFutureExt};
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, TryFutureExt};
 use http::header::{HeaderName, HeaderValue};
 use http::StatusCode;
 use rand::prelude::IteratorRandom;
@@ -181,7 +181,7 @@ impl AccessTokenProvider for StaticAccessTokenProvider {
 	}
 
 	fn keep_alive(&self) -> BoxFuture<'static, Result<(), AnyError>> {
-		futures::future::pending().boxed()
+		futures_util::future::pending().boxed()
 	}
 }
 

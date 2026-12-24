@@ -10,7 +10,7 @@ use ahp_types::commands::{AuthenticateParams, AuthenticateResult};
 use ahp_types::errors::ahp_error_codes;
 use ahp_types::state::ProtectedResourceMetadata;
 use ahp_types::{PROTOCOL_VERSION, ROOT_RESOURCE_URI};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex as AsyncMutex;

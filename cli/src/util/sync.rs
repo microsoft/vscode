@@ -96,7 +96,7 @@ impl<T: Send> Receivable<T> for mpsc::UnboundedReceiver<T> {
 
 impl<T: Send> Receivable<T> for () {
 	fn recv_msg(&mut self) -> Pin<Box<dyn Future<Output = Option<T>> + Send + '_>> {
-		Box::pin(async move { futures::future::pending().await })
+		Box::pin(async move { futures_util::future::pending().await })
 	}
 }
 

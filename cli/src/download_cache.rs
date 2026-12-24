@@ -8,7 +8,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use futures::Future;
+use futures_util::Future;
 use uuid::Uuid;
 
 use crate::{

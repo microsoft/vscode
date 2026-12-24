@@ -16,8 +16,8 @@
 use ahp::Client;
 use ahp_types::commands::{ListSessionsParams, ListSessionsResult};
 use ahp_types::ROOT_RESOURCE_URI;
-use futures::stream::FuturesUnordered;
-use futures::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::StreamExt;
 
 use crate::log;
 use crate::tunnels::agent_host_registry::{self, AgentHostEndpointMetadata};

@@ -27,9 +27,9 @@ use crate::util::machine::kill_pid;
 use crate::util::os::os_release;
 use crate::util::sync::{new_barrier, Barrier, BarrierOpener};
 
-use futures::future::{BoxFuture, Shared};
-use futures::stream::FuturesUnordered;
-use futures::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use futures_util::stream::FuturesUnordered;
+use futures_util::FutureExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -1427,13 +1427,13 @@ async fn handle_spawn_cli(
 	wait_for_process_exit(log, &params.command, p, block_futs, poll_futs).await
 }
 
-type TokioCopyFuture = dyn futures::Future<Output = Result<u64, std::io::Error>> + Send;
+type TokioCopyFuture = dyn futures_util::Future<Output = Result<u64, std::io::Error>> + Send;
 
 async fn get_joined_result(
 	mut process: tokio::process::Child,
 	block_futs: FuturesUnordered<std::pin::Pin<Box<TokioCopyFuture>>>,
 ) -> Result<std::process::ExitStatus, std::io::Error> {
-	let (_, r) = tokio::join!(futures::future::join_all(block_futs), process.wait());
+	let (_, r) = tokio::join!(futures_util::future::join_all(block_futs), process.wait());
 	r
 }
 
@@ -1451,7 +1451,7 @@ async fn wait_for_process_exit(
 	pin!(joined);
 
 	let r = tokio::select! {
-		_ = futures::future::join_all(poll_futs) => joined.await,
+		_ = futures_util::future::join_all(poll_futs) => joined.await,
 		r = &mut joined => r,
 	};
 

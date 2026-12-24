@@ -9,7 +9,7 @@ use crate::{
 };
 use bytes::Bytes;
 use core::panic;
-use futures::stream::TryStreamExt;
+use futures_util::stream::TryStreamExt;
 use http::{
 	header::{HeaderName, HeaderValue, CONTENT_LENGTH},
 	HeaderMap, StatusCode,
@@ -192,7 +192,7 @@ impl SimpleHttp for ReqwestSimpleHttp {
 				url: Some(res.url().clone()),
 				read: Box::pin(
 					res.bytes_stream()
-						.map_err(futures::io::Error::other)
+						.map_err(futures_util::io::Error::other)
 						.into_async_read()
 						.compat(),
 				),

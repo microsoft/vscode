@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-use futures::{stream::FuturesUnordered, StreamExt};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::{fmt, path::PathBuf};
 use sysinfo::Pid;
 
@@ -80,7 +80,7 @@ impl ShutdownRequest {
 			.collect::<FuturesUnordered<_>>();
 
 		tokio::spawn(async move {
-			if let Some(s) = futures.filter_map(futures::future::ready).next().await {
+			if let Some(s) = futures.filter_map(futures_util::future::ready).next().await {
 				opener.open(s);
 			}
 		});

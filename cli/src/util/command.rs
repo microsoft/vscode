@@ -222,7 +222,7 @@ pub async fn kill_tree(process_id: u32) -> Result<(), CodeError> {
 /// Kills and processes and all of its children.
 #[cfg(not(windows))]
 pub async fn kill_tree(process_id: u32) -> Result<(), CodeError> {
-	use futures::future::join_all;
+	use futures_util::future::join_all;
 	use std::collections::VecDeque;
 	use tokio::io::{AsyncBufReadExt, BufReader};
 

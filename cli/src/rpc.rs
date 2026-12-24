@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::log;
-use futures::{future::BoxFuture, Future, FutureExt};
+use futures_util::{future::BoxFuture, Future, FutureExt};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt, DuplexStream, WriteHalf},

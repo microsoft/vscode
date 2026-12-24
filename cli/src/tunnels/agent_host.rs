@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::http::{Request, Response};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -2449,8 +2449,8 @@ async fn forward_gateway_frames<R, W>(
 	to_name: &str,
 ) -> bool
 where
-	R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+	R: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+	W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
 	loop {
 		match from.next().await {
@@ -2482,7 +2482,7 @@ where
 /// [`GATEWAY_CLOSE_TIMEOUT`] if it does not accept it.
 async fn send_gateway_close<W>(log: &log::Logger, to: &mut W, to_name: &str)
 where
-	W: futures::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+	W: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
 {
 	match tokio::time::timeout(GATEWAY_CLOSE_TIMEOUT, to.send(Message::Close(None))).await {
 		Ok(Ok(())) => {}
@@ -4184,9 +4184,9 @@ mod tests {
 	fn ready_active_agent_host(
 		active: crate::commands::agent_host::ActiveAgentHost,
 	) -> super::super::control_server::SharedActiveAgentHost {
-		use futures::FutureExt;
+		use futures_util::FutureExt;
 
-		futures::future::ready(Ok(Arc::new(active)))
+		futures_util::future::ready(Ok(Arc::new(active)))
 			.boxed()
 			.shared()
 	}
