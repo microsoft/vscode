@@ -6,7 +6,7 @@
 import * as dom from '../../../../../base/browser/dom.js';
 import { Delayer } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, combinedDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ScrollEvent } from '../../../../../base/common/scrollable.js';
@@ -259,6 +259,9 @@ export class MarkdownTestMessagePeek extends Disposable implements IPeekOutputRe
 
 	private element?: HTMLElement;
 
+	private readonly _onDidContentSizeChange = this._register(new Emitter<void>());
+	public readonly onDidContentSizeChange = this._onDidContentSizeChange.event;
+
 	constructor(
 		private readonly container: HTMLElement,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
@@ -279,7 +282,10 @@ export class MarkdownTestMessagePeek extends Disposable implements IPeekOutputRe
 		}
 
 
-		const rendered = this.rendered.add(this.markdownRendererService.render(message.message, {}));
+		const rendered = this.rendered.add(this.markdownRendererService.render(message.message, {
+			// Code blocks and images render after the initial layout and change the height.
+			asyncRenderCallback: () => this._onDidContentSizeChange.fire(),
+		}));
 		rendered.element.style.userSelect = 'text';
 		rendered.element.classList.add('preview-text');
 		this.container.appendChild(rendered.element);
