@@ -180,7 +180,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * operate on a disposed stream. Then lazily bind if nothing is bound yet.
 	 */
 	private async _ensureQueryBound(): Promise<Query> {
-		await this._recoverIfNeeded();
+		await this._whenRebound();
 		if (!this._query) {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
@@ -249,7 +249,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	private readonly _rebinds = new Queue<void>();
 
-	/** Rebind requests still waiting in {@link _rebinds}, so an abort can cancel them before they start. */
+	/** Requests still waiting for {@link _rebinds}, so an abort can cancel them before they go on. */
 	private readonly _waitingRebinds = new Set<CancellationTokenSource>();
 
 	/** Tracks whether the consumer loop is currently draining {@link _query}. */
@@ -376,16 +376,30 @@ export class ClaudeSdkPipeline extends Disposable {
 	}
 
 	/**
-	 * Waits for the rebinds queued before it, then rebuilds only if the query
-	 * is still marked dead. The old stream ends while a rebind is in flight,
-	 * so deciding before waiting would start a second rebuild.
+	 * Waits until no rebind is queued or in flight, recovering the query if
+	 * it is still marked dead, so the caller uses the runtime that is current
+	 * once every rebind has settled. The old stream ends while a rebind is in
+	 * flight, so deciding before waiting would start a second rebuild. Callers
+	 * wait for the queue to drain rather than queueing, so they never wait on
+	 * each other. An abort, shutdown or dispose at any point of the wait
+	 * cancels it.
 	 */
-	private _recoverIfNeeded(): Promise<void> {
-		return this._queueRebind(async () => {
-			if (this._needsRebind) {
-				await this._rebindQuery('recover');
+	private async _whenRebound(): Promise<void> {
+		const waiting = new CancellationTokenSource();
+		this._waitingRebinds.add(waiting);
+		try {
+			while (this._needsRebind || this._rebinds.size > 0) {
+				await (this._rebinds.size > 0
+					? this._rebinds.whenIdle()
+					: this._rebinds.queue(() => this._rebindQuery('recover')));
+				if (waiting.token.isCancellationRequested) {
+					throw new CancellationError();
+				}
 			}
-		});
+		} finally {
+			this._waitingRebinds.delete(waiting);
+			waiting.dispose();
+		}
 	}
 
 	/**
@@ -404,7 +418,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		});
 	}
 
-	/** Cancels every rebind request still waiting in {@link _rebinds}; the rebind in flight is cancelled by its own placeholder. */
+	/** Cancels every request still waiting for {@link _rebinds}; the rebind in flight is cancelled by its own placeholder. */
 	private _cancelWaitingRebinds(): void {
 		for (const waiting of this._waitingRebinds) {
 			waiting.cancel();
@@ -504,7 +518,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	async send(prompt: SDKUserMessage, turnId: string, clientContext?: IAgentHostClientTelemetryContext): Promise<void> {
 		if (this._needsRebind || this._rebinds.size > 0) {
-			await this._recoverIfNeeded();
+			await this._whenRebound();
 		}
 		if (this._abortController.signal.aborted) {
 			throw new CancellationError();

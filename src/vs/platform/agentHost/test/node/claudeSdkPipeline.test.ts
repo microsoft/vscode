@@ -336,6 +336,23 @@ async function flushMicrotasks(): Promise<void> {
 	}
 }
 
+/** Attaches a rematerializer whose n-th rebuild returns `warms[n]` once its `release` completes. */
+function attachHeldRebuilds(pipeline: ClaudeSdkPipeline, warms: readonly FakeWarmQuery[]) {
+	const rebuilds = warms.map(warm => ({ warm, entered: new DeferredPromise<void>(), release: new DeferredPromise<void>() }));
+	const reasons: Array<'restart' | 'recover'> = [];
+	pipeline.attachRematerializer({
+		async rematerialize(reason) {
+			const rebuild = rebuilds[reasons.length];
+			reasons.push(reason);
+			rebuild.entered.complete();
+			await rebuild.release.p;
+			return { warm: rebuild.warm, abortController: new AbortController(), launch: testLaunch };
+		},
+		acceptLaunch() { },
+	});
+	return { rebuilds, reasons };
+}
+
 suite('ClaudeSdkPipeline', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -953,6 +970,71 @@ suite('ClaudeSdkPipeline', () => {
 				binds: [1, 1],
 				disposals: [1, 0],
 			});
+		});
+
+		test('a send queued between two restarts is answered by the runtime of the second', async () => {
+			const [oldRuntime, first, second] = ['old', 'first', 'second'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline } = createPipeline(disposables, oldRuntime.warm);
+			const initial = pipeline.send(makePrompt('initial'), 'turn-initial');
+			await (await oldRuntime.prompts.p).next();
+			oldRuntime.messages.emitOne(makeResultSuccess('sess-1'));
+			await initial;
+
+			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [first.warm, second.warm]);
+			const restartA = pipeline.rebindForRestart();
+			await rebuilds[0].entered.p;
+			const send = pipeline.send(makePrompt('between'), 'turn-between').then(() => 'completed', (err: Error) => err.message);
+			const restartB = pipeline.rebindForRestart();
+			rebuilds[0].release.complete();
+			await restartA;
+			oldRuntime.messages.resolve();
+			await rebuilds[1].entered.p;
+			await flushMicrotasks();
+			// The second restart detached the first runtime's prompt stream, so its SDK stream ends while it is still current.
+			first.messages.resolve();
+			await first.ended.p;
+			await flushMicrotasks();
+			rebuilds[1].release.complete();
+			await restartB;
+			const delivered = await Promise.race([second.prompts.p.then(prompts => prompts.next()).then(result => result.value?.message.content), send]);
+			second.messages.emitMany(makeTextResponseMessages('sess-1', 'between response'));
+			assert.deepStrictEqual({ reasons, delivered, send: await send }, { reasons: ['restart', 'restart'], delivered: 'between', send: 'completed' });
+			second.messages.resolve();
+			await second.ended.p;
+		});
+
+		test('a customization read queued between two restarts is answered by the runtime of the second', async () => {
+			const [first, second] = ['first', 'second'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline } = createPipeline(disposables);
+			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [first.warm, second.warm]);
+			const restartA = pipeline.rebindForRestart();
+			await rebuilds[0].entered.p;
+			const snapshot = pipeline.snapshotResolvedCustomizations();
+			const restartB = pipeline.rebindForRestart();
+			rebuilds[0].release.complete();
+			await restartA;
+			await rebuilds[1].entered.p;
+			rebuilds[1].release.complete();
+			await restartB;
+			const { commands } = await snapshot;
+			assert.deepStrictEqual({ reasons, snapshot: commands.map(command => command.name) }, { reasons: ['restart', 'restart'], snapshot: ['second'] });
+		});
+
+		test('a send waiting for a restart queued after it is cancelled by an abort during that restart', async () => {
+			const [first, second] = ['first', 'second'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline } = createPipeline(disposables);
+			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [first.warm, second.warm]);
+			const restartA = pipeline.rebindForRestart();
+			await rebuilds[0].entered.p;
+			const send = pipeline.send(makePrompt('cancelled'), 'turn-cancelled').then(() => 'completed', (err: Error) => isCancellationError(err) ? 'cancelled' : err.message);
+			const restartB = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			rebuilds[0].release.complete();
+			await restartA;
+			await rebuilds[1].entered.p;
+			await pipeline.abort();
+			rebuilds[1].release.complete();
+			await restartB;
+			assert.deepStrictEqual({ send: await send, reasons, secondBound: second.prompts.isSettled }, { send: 'cancelled', reasons: ['restart', 'restart'], secondBound: false });
 		});
 
 		test('abort while a restart waits behind a rebuild cancels both, and a send after the abort recovers', async () => {
