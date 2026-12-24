@@ -21,6 +21,8 @@ export interface DidChangeUserDataProfileEvent {
 	readonly previous: IUserDataProfile;
 	readonly profile: IUserDataProfile;
 	join(promise: Promise<void>): void;
+	/** Resolves once all {@link join} promises registered for this profile change have settled. */
+	readonly settled?: Promise<void>;
 }
 
 export const IUserDataProfileService = createDecorator<IUserDataProfileService>('IUserDataProfileService');
@@ -28,6 +30,8 @@ export interface IUserDataProfileService {
 	readonly _serviceBrand: undefined;
 	readonly currentProfile: IUserDataProfile;
 	readonly onDidChangeCurrentProfile: Event<DidChangeUserDataProfileEvent>;
+	/** Resolves once an in-flight {@link updateCurrentProfile} transition finishes its joined reloads, or `undefined` when idle. */
+	readonly currentProfileSettled?: Promise<void>;
 	updateCurrentProfile(currentProfile: IUserDataProfile): Promise<void>;
 }
 

@@ -161,6 +161,9 @@ export interface IAgentHostConnectionsService {
 	/** Records an exact backend identity and adapts only its frontend provider scheme. */
 	registerSessionResource(backendSession: URI, authority?: string, provider?: string): URI;
 
+	/** Forgets a deleted backend identity while preserving owner-held aliases. */
+	unregisterSessionResource(backendSession: URI, authority?: string): void;
+
 	/** Binds a catalog resource to an acquired execution for the owner's lifetime, including while its backend is unpublished. */
 	registerSessionResourceAlias(resource: URI, backendSession: URI, authority: string, provider: string): IDisposable;
 

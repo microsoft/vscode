@@ -6,16 +6,18 @@
 import assert from 'assert';
 import { mkdir, mkdtemp, realpath, rm } from 'fs/promises';
 import { tmpdir } from 'os';
-import { DeferredPromise } from '../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { join, parse, win32 } from '../../../base/common/path.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { IChannel, IChannelClient } from '../../../base/parts/ipc/common/ipc.js';
+import { IChannel, IChannelClient, ProxyChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
 import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledError } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { readGithubEnvironmentOptions, ServerAgentHostManager, type IServerAgentHostManagerOptions } from '../../node/serverAgentHostManager.js';
@@ -70,6 +72,10 @@ class MockAgentHostStarter implements IAgentHostStarter {
 	readonly agentHostChannel = new MockChannel();
 	readonly loggerChannel: MockChannel;
 	readonly connectionTrackerChannel = new MockChannel();
+	/** Replaces {@link connectionTrackerChannel} for tests that need the real proxy channel's event handling. */
+	connectionTrackerOverride: IChannel | undefined;
+	/** Runs while the host is shutting down, before shutdown resolves. */
+	onShutdown: (() => void) | undefined;
 	readonly managementChannel = new MockChannel();
 
 	constructor() {
@@ -95,7 +101,7 @@ class MockAgentHostStarter implements IAgentHostStarter {
 					case AgentHostIpcChannels.Logger:
 						return this.loggerChannel as unknown as T;
 					case AgentHostIpcChannels.ConnectionTracker:
-						return this.connectionTrackerChannel as unknown as T;
+						return (this.connectionTrackerOverride ?? this.connectionTrackerChannel) as unknown as T;
 					case AgentHostIpcChannels.Management:
 						return this.managementChannel as unknown as T;
 					default:
@@ -107,7 +113,10 @@ class MockAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: this._onDidProcessExit.event,
-			shutdown: async () => { this.shutdownCount++; },
+			shutdown: async () => {
+				this.shutdownCount++;
+				this.onShutdown?.();
+			},
 		};
 	}
 
@@ -222,6 +231,10 @@ suite('ServerAgentHostManager', () => {
 
 	function fireGitHubEnvironmentRegistered(registered: boolean): void {
 		starter.connectionTrackerChannel.getEmitter('onDidChangeGitHubEnvironmentRegistered').fire(registered);
+	}
+
+	function fireScheduledWork(hasScheduledWork: boolean): void {
+		starter.connectionTrackerChannel.getEmitter('onDidChangeScheduledWork').fire(hasScheduledWork);
 	}
 
 	test('no lifetime token initially', async () => {
@@ -442,6 +455,18 @@ suite('ServerAgentHostManager', () => {
 		}, { error: diagnostic, ready: [], lookedUpId: false, disposed: true });
 	});
 
+	test('stops the GitHub environment without retrying when enterprise policy prohibits it', async () => {
+		starter.managementChannel.setCallResult('configureMissionControl', { error: getConnectionDiagnosticError(new MissionControlPolicyDisabledError('Disabled by policy')) });
+		const disabled: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentPolicyDisabled: reason => disabled.push(reason) });
+		await assert.rejects(manager.ensureStarted(), /Disabled by policy/);
+		starter.managementChannel.setCallResult('configureMissionControl', undefined);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		await manager.ensureStarted();
+		starter.connectionTrackerChannel.getEmitter('onDidWithdrawGitHubEnvironmentForPolicy').fire('Withdrawn by policy');
+		assert.deepStrictEqual({ disabled, starts: starter.startCount }, { disabled: ['Disabled by policy', 'Withdrawn by policy'], starts: 2 });
+	});
+
 	test('allows the CLI to gracefully shut down a registered GitHub environment', async () => {
 		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
 		const manager = createManager({ githubEnvironment });
@@ -528,7 +553,7 @@ suite('ServerAgentHostManager', () => {
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 	});
 
-	test('releases token only when sessions, standalone WebSocket connections and client GitHub environment registration are gone', async () => {
+	test('releases token only when sessions, standalone WebSocket connections, client GitHub environment registration and scheduled Automation work are gone', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
 		const states: boolean[] = [];
@@ -536,15 +561,125 @@ suite('ServerAgentHostManager', () => {
 			() => fireActiveSessions(1),
 			() => fireConnectionCount(1),
 			() => fireGitHubEnvironmentRegistered(true),
+			() => fireScheduledWork(true),
 			() => fireActiveSessions(0),
 			() => fireConnectionCount(0),
 			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
 		]) {
 			fire();
 			states.push(lifetimeService.hasActiveConsumers);
 		}
-		assert.deepStrictEqual(states, [true, true, true, true, true, false]);
+		assert.deepStrictEqual(states, [true, true, true, true, true, true, true, false]);
 	});
+
+	test('scheduled Automation work alone keeps the server alive and is reported again by a restarted host', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+		fireScheduledWork(true);
+		const states = [lifetimeService.hasActiveConsumers];
+		starter.fireProcessExit(1);
+		states.push(lifetimeService.hasActiveConsumers);
+		await manager.ensureStarted();
+		fireScheduledWork(true);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false, true]);
+	});
+
+	test('scheduled Automation work a host reports before the server subscribes keeps the server alive until it ends', async () => {
+		// The host reports its state as soon as it registers the channel, before the server subscribes.
+		const scheduledWork = ds.add(new Emitter<boolean>());
+		const tracker = {
+			onDidChangeConnectionCount: Event.None,
+			onDidChangeGitHubEnvironmentRegistered: Event.None,
+			onDidChangeScheduledWork: scheduledWork.event,
+			onDidWithdrawGitHubEnvironmentForPolicy: Event.None,
+			waitForConfiguredWebSocketServer: async () => { },
+			setAutomationOnly: async () => false,
+		};
+		const serverChannel = ProxyChannel.fromService(tracker, ds.add(new DisposableStore()));
+		starter.connectionTrackerOverride = {
+			call: <T>(command: string, arg?: unknown) => serverChannel.call(undefined, command, arg) as Promise<T>,
+			listen: <T>(event: string, arg?: unknown) => serverChannel.listen(undefined, event, arg) as Event<T>,
+		};
+		scheduledWork.fire(true);
+
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		// The channel replays earlier reports on a timeout after the first listener.
+		await timeout(0);
+		const states = [lifetimeService.hasActiveConsumers];
+		scheduledWork.fire(false);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false]);
+	});
+
+	test('a host that reports scheduled Automation work and then fails startup does not keep the server alive', async () => {
+		const ready = new DeferredPromise<void>();
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', ready.p);
+		const manager = createManager({ startMode: 'lazy' });
+		const start = manager.ensureStarted();
+
+		await Promise.resolve();
+		fireScheduledWork(true);
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', Promise.resolve());
+		ready.error(new Error('listener failed'));
+		await start;
+
+		assert.deepStrictEqual({ starts: starter.startCount, held: lifetimeService.hasActiveConsumers }, { starts: 2, held: false });
+	});
+
+	test('a lazy manager does not stay alive for scheduled Automation work its stopped host reported during shutdown', async () => {
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		starter.onShutdown = () => fireScheduledWork(true);
+
+		await lifetimeService.requestShutdown();
+		const states = [lifetimeService.hasActiveConsumers];
+		lifetimeService.abortShutdown();
+		states.push(lifetimeService.hasActiveConsumers);
+
+		assert.deepStrictEqual({ states, starts: starter.startCount }, { states: [true, false], starts: 1 });
+	});
+
+	test('a lazy host advertises when scheduled Automations are its only work and clears that on other activity', async () => {
+		starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		for (const fire of [
+			() => fireScheduledWork(true),
+			() => fireConnectionCount(1),
+			() => fireConnectionCount(0),
+			() => fireActiveSessions(1),
+			() => fireActiveSessions(0),
+			() => fireGitHubEnvironmentRegistered(true),
+			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
+		]) {
+			fire();
+		}
+		const requests = starter.connectionTrackerChannel.calls.filter(call => call.command === 'setAutomationOnly').map(call => (call.arg as boolean[])[0]);
+		assert.deepStrictEqual(requests, [true, false, true, false, true, false, true, false]);
+	});
+
+	for (const replaced of [true, false]) {
+		test(`a lazy host that ${replaced ? 'yields to another server' : 'crashes'} while kept alive only for scheduled Automations is ${replaced ? 'not ' : ''}restarted`, async () => {
+			starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
+			const manager = createManager({ startMode: 'lazy' });
+			await manager.ensureStarted();
+			fireScheduledWork(true);
+			await timeout(0);
+
+			starter.fireProcessExit(replaced ? AgentHostReplacedExitCode : 1);
+			const afterExit = { starts: starter.startCount, held: lifetimeService.hasActiveConsumers, errors: telemetryService.errorEvents.length };
+			await manager.ensureStarted();
+
+			assert.deepStrictEqual({ afterExit, starts: starter.startCount }, {
+				afterExit: { starts: replaced ? 1 : 2, held: false, errors: replaced ? 0 : 1 },
+				starts: 2,
+			});
+		});
+	}
 
 	test('process exit resets all signals and clears token', async () => {
 		const manager = createManager();
@@ -552,6 +687,7 @@ suite('ServerAgentHostManager', () => {
 		fireActiveSessions(2);
 		fireConnectionCount(1);
 		fireGitHubEnvironmentRegistered(true);
+		fireScheduledWork(true);
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 
 		starter.fireProcessExit(1);
@@ -575,6 +711,18 @@ suite('ServerAgentHostManager', () => {
 				isError: true,
 			},
 		}]);
+	});
+
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await waitForStart(manager);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errors: telemetryService.errorEvents }, { startCount: 8, errors: [] });
 	});
 
 	test('reports process start failure', async () => {

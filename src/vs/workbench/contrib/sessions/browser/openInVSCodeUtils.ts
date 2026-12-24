@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { resolveRemoteAgentHostEntryAuthority, sshAuthorityString } from '../../../../platform/agentHost/common/remoteAgentHostAuthority.js';
 import { IRemoteAgentHostLocationPreferenceService } from '../../../../platform/agentHost/common/remoteAgentHostLocationPreference.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService } from '../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ITunnelAgentHostService } from '../../../../platform/agentHost/common/tunnelAgentHost.js';
@@ -12,13 +13,20 @@ import { toLocalAgentHostSessionType } from '../../../../platform/agentHost/comm
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID, REMOTE_AGENT_HOST_PROVIDER_PREFIX } from '../common/agentHostSessionsProvider.js';
-import { encodeHex, VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri, LOCAL_AGENT_HOST_AUTHORITY } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { findDevContainerSample } from '../../../../platform/agentHost/common/devContainerSamples.js';
 import { localize } from '../../../../nls.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { canRequestAgentHostDevTunnelSignIn, getAgentHostDevTunnelErrorReason } from '../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
+import { ProtocolError } from '../../../../platform/agentHost/common/state/sessionProtocol.js';
+
+export { resolveRemoteAgentHostEntryAuthority, sshAuthorityString };
 
 export interface IDevContainerSourceWorkspace {
 	readonly folderUri: URI;
@@ -65,43 +73,6 @@ function getRemoteAgentHostEntry(
 		return undefined;
 	}
 	return remoteAgentHostService.getEntryByAddress(provider.remoteAddress);
-}
-
-export function resolveRemoteAgentHostEntryAuthority(entry: IRemoteAgentHostEntry): string | undefined {
-	switch (entry.connection.type) {
-		case RemoteAgentHostEntryType.SSH:
-			return `ssh-remote+${sshAuthorityString(entry.connection.sshConfigHost ? { hostName: entry.connection.sshConfigHost } : entry.connection)}`;
-		case RemoteAgentHostEntryType.Tunnel:
-			return `tunnel+${entry.connection.label ?? `${entry.connection.tunnelId}.${entry.connection.clusterId}`}`;
-		case RemoteAgentHostEntryType.WSL:
-			return `wsl+${entry.connection.distro}`;
-		case RemoteAgentHostEntryType.DevContainer: {
-			if (entry.connection.repository) {
-				return `dev-container+${encodeHex(VSBuffer.fromString(JSON.stringify(entry.connection.repository)))}`;
-			}
-			if (entry.connection.environmentId !== undefined) {
-				const volume = entry.connection.volume;
-				// Dev Containers opens a volume folder without a configuration in the container that its labels identify. It
-				// accepts only SSH and Tunnel parent authorities and identifies WSL by a host path, which a volume does not
-				// have, so it uses this computer's Docker engine. That is a WSL distribution's only if it has the volume.
-				const wsl = entry.connection.hostAuthority?.startsWith('wsl+');
-				if (!volume || (wsl && !entry.connection.volumeOnLocalDockerEngine)) {
-					return undefined;
-				}
-				const parentAuthority = wsl ? undefined : entry.connection.hostAuthority;
-				return `dev-container+${encodeHex(VSBuffer.fromString(JSON.stringify({ volumeName: volume.volumeName, folder: volume.folder })))}${parentAuthority ? `@${parentAuthority}` : ''}`;
-			}
-			let { hostPath, hostAuthority } = entry.connection;
-			if (hostAuthority?.startsWith('wsl+')) {
-				// Dev Containers identifies WSL through a UNC host path, not an @wsl parent authority.
-				hostPath = `\\\\wsl.localhost\\${hostAuthority.slice('wsl+'.length)}${hostPath.replace(/\//g, '\\')}`;
-				hostAuthority = undefined;
-			}
-			return `dev-container+${encodeHex(VSBuffer.fromString(hostPath))}${hostAuthority ? `@${hostAuthority}` : ''}`;
-		}
-		default:
-			return undefined;
-	}
 }
 
 /** Resolves an Agent Host folder for the Editor window, or returns undefined when no remote resolver supports it. */
@@ -193,25 +164,110 @@ export function notifyEditorWindowSessionUnsupported(notificationService: INotif
 		: localize('openInVSCode.sessionUnsupported', "The session's folder was opened in a new editor window, but editor windows can't open sessions from this kind of remote."));
 }
 
+export interface IGitHubEnvironmentTunnelAuthorityServices {
+	readonly sessionsProvidersService: ISessionsProvidersService;
+	readonly devTunnelService: IGitHubEnvironmentDevTunnelService;
+	readonly dialogService: IDialogService;
+	readonly progressService: IProgressService;
+	readonly notificationService: INotificationService;
+}
+
 /**
- * Encodes an SSH host into the authority string of the Remote - SSH extension, mirroring its
- * `HostInfo.toAuthorityString`. The string identifies the remote, e.g. for recently opened folders.
- * An SSH config alias is passed as the host name without user or port.
+ * The remote authority of a Dev Tunnel through which editor windows can reach the computer a session's provider reaches
+ * through its GitHub environment, which editor windows cannot connect through. Asks to share the computer through a
+ * Dev Tunnel if it isn't yet. Resolves to `unavailable` when the provider does not reach a computer shared as a GitHub
+ * environment, and to `canceled` when the user declines, or the computer can't be shared that way, which this reports.
  */
-export function sshAuthorityString(host: { readonly hostName: string; readonly user?: string; readonly port?: number }): string {
-	const hostName = host.hostName;
-	if (!host.user && !host.port && hostName.toLowerCase() === hostName && !/[\/\\+]/.test(hostName)) {
-		return hostName;
+export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string, services: IGitHubEnvironmentTunnelAuthorityServices): Promise<string | 'unavailable' | 'canceled'> {
+	const provider = services.sessionsProvidersService.getProvider(providerId);
+	const address = provider && isAgentHostProvider(provider) ? provider.remoteAddress : undefined;
+	const availability = provider && address ? services.devTunnelService.getSharingAvailability(address) : undefined;
+	if (!provider || !address || !availability) {
+		return 'unavailable';
 	}
+	const name = provider.label;
+	if (availability !== 'available') {
+		services.notificationService.error(availability === 'disconnected'
+			? localize('openInVSCode.gitHubEnvironmentDisconnected', "Can't open folders on '{0}' in an editor window while the Agents window isn't connected to '{0}'. Connect to '{0}', then try again.", name)
+			: localize('openInVSCode.devTunnelUnsupported', "Can't open folders on '{0}' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on '{0}' doesn't support sharing '{0}' through a Dev Tunnel.", name));
+		return 'canceled';
+	}
+	const existing = services.devTunnelService.getTunnel(address);
+	if (existing) {
+		return `tunnel+${existing.name}`;
+	}
+	const { confirmed } = await services.dialogService.confirm({
+		message: localize('openInVSCode.shareDevTunnel', "Share '{0}' through a Dev Tunnel?", name),
+		detail: localize('openInVSCode.shareDevTunnelDetail', "Editor windows can't connect through GitHub environments, but they can connect through Dev Tunnels. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
+		primaryButton: localize({ key: 'openInVSCode.shareDevTunnelButton', comment: ['&& denotes a mnemonic'] }, "&&Share and Open"),
+	});
+	if (!confirmed) {
+		return 'canceled';
+	}
+	try {
+		const tunnel = await services.progressService.withProgress({
+			location: ProgressLocation.Notification,
+			title: localize('openInVSCode.sharingDevTunnel', "Sharing '{0}' through a Dev Tunnel...", name),
+		}, () => services.devTunnelService.share(address));
+		return `tunnel+${tunnel.name}`;
+	} catch (error) {
+		const data = error instanceof ProtocolError ? error.data : undefined;
+		const reason = getAgentHostDevTunnelErrorReason(data);
+		if ((reason === 'signInRequired' || reason === 'signInRejected') && canRequestAgentHostDevTunnelSignIn(data)) {
+			await requestDevTunnelSignIn(address, name, reason, services);
+		} else {
+			services.notificationService.error(localize('openInVSCode.shareDevTunnelFailed', "Couldn't share '{0}' through a Dev Tunnel: {1}", name, describeDevTunnelError(error, name)));
+		}
+		return 'canceled';
+	}
+}
 
-	const obj: Record<string, string | number> = { hostName };
-	if (host.user) {
-		obj.user = host.user;
+/**
+ * Offers to ask VS Code on the computer named `name` to sign in to Dev Tunnels there. That computer's user may only
+ * answer later, so it tells them to try again here once they signed in.
+ */
+async function requestDevTunnelSignIn(address: string, name: string, reason: 'signInRequired' | 'signInRejected', services: IGitHubEnvironmentTunnelAuthorityServices): Promise<void> {
+	const { confirmed } = await services.dialogService.confirm({
+		message: localize('openInVSCode.requestDevTunnelSignIn', "Ask VS Code on '{0}' to sign in to Dev Tunnels?", name),
+		detail: reason === 'signInRequired'
+			? localize('openInVSCode.requestDevTunnelSignInDetail', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. VS Code on '{0}' can ask there to sign in with that account. After signing in on '{0}', try again here.", name)
+			: localize('openInVSCode.requestDevTunnelSignInAgainDetail', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. VS Code on '{0}' can ask there to sign in with that account again. After signing in on '{0}', try again here.", name),
+		primaryButton: localize({ key: 'openInVSCode.requestDevTunnelSignInButton', comment: ['&& denotes a mnemonic'] }, "&&Request Sign-In"),
+	});
+	if (!confirmed) {
+		return;
 	}
-	if (host.port) {
-		obj.port = host.port;
+	try {
+		await services.progressService.withProgress({
+			location: ProgressLocation.Notification,
+			title: localize('openInVSCode.requestingDevTunnelSignIn', "Asking VS Code on '{0}' to sign in to Dev Tunnels...", name),
+		}, () => services.devTunnelService.requestSignIn(address));
+		services.notificationService.info(localize('openInVSCode.requestedDevTunnelSignIn', "VS Code on '{0}' now asks to sign in to Dev Tunnels. After signing in on '{0}', try again here.", name));
+	} catch (error) {
+		services.notificationService.error(localize('openInVSCode.requestDevTunnelSignInFailed', "Couldn't ask VS Code on '{0}' to sign in to Dev Tunnels: {1}", name, describeDevTunnelError(error, name)));
 	}
+}
 
-	const json = JSON.stringify(obj);
-	return encodeHex(VSBuffer.fromString(json));
+/** Explains why VS Code on the computer named `name` couldn't handle a Dev Tunnel request, naming the computer each step refers to. */
+function describeDevTunnelError(error: unknown, name: string): string {
+	switch (getAgentHostDevTunnelErrorReason(error instanceof ProtocolError ? error.data : undefined)) {
+		case 'notShared':
+			return localize('openInVSCode.devTunnelNotShared', "'{0}' is no longer shared as a GitHub environment.", name);
+		case 'noWindow':
+			return localize('openInVSCode.devTunnelNoWindow', "No VS Code window is open on '{0}'. Open VS Code on '{0}', then try again.", name);
+		case 'timedOut':
+			return localize('openInVSCode.devTunnelTimedOut', "The Dev Tunnel on '{0}' didn't connect in time. Try again, or see the Remote Tunnel Service log on '{0}' for details.", name);
+		case 'shuttingDown':
+			return localize('openInVSCode.devTunnelShuttingDown', "The agent host on '{0}' is shutting down.", name);
+		case 'unsupported':
+			return localize('openInVSCode.devTunnelUnsupportedByVSCode', "VS Code on '{0}' doesn't support Dev Tunnels.", name);
+		case 'signInRequired':
+			return localize('openInVSCode.devTunnelSignInRequired', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.", name);
+		case 'signInRejected':
+			return localize('openInVSCode.devTunnelSignInRejected', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry.", name);
+		case 'failed':
+			return localize('openInVSCode.devTunnelFailed', "The Dev Tunnel on '{0}' couldn't start. See the Remote Tunnel Service log on '{0}' for details.", name);
+		default:
+			return toErrorMessage(error);
+	}
 }

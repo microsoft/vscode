@@ -36,6 +36,8 @@ export class AgentHostAcceptChangesOperationHandler implements IChangesetOperati
 
 	public static readonly OPERATION_ACCEPT_CHANGES = AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID;
 
+	readonly changesGitState = false;
+
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
@@ -103,7 +105,7 @@ export class AgentHostAcceptChangesOperationHandler implements IChangesetOperati
 			tracked.dispose();
 			// A chat whose changes were accepted before another one's failed shows that too.
 			for (const chat of acceptedChats) {
-				this._changesets.onFileEditsAccepted(chat);
+				this._changesets.onFileEditsAccepted(chat, resource);
 			}
 		}
 

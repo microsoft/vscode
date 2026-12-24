@@ -5,11 +5,12 @@
 
 import { getTelemetryChatSessionId } from '../common/agentTelemetryCorrelation.js';
 import { readUsageInfoMeta } from '../common/meta/agentUsageMeta.js';
+import { withAgentUtilityModelMeta } from '../common/meta/agentModelResponsesMeta.js';
 import { getErrorCode, getErrorMessage } from '../../../base/common/errors.js';
-import { RunOnceScheduler } from '../../../base/common/async.js';
+import { isThenable, RunOnceScheduler } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
-import type { Event } from '../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
+import { Event } from '../../../base/common/event.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { LRUCache, NKeyMap } from '../../../base/common/map.js';
 import { equals } from '../../../base/common/objects.js';
 import { autorun, IObservable, IReader } from '../../../base/common/observable.js';
@@ -29,7 +30,7 @@ import { resolveAgentMessageProvenance } from '../common/agentMessageProvenance.
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { isRenameChatTool } from '../common/serverToolNames.js';
 import { type AgentHostPrewarmSkipReason, type CodexModelProvider, AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
-import { AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
+import { AgentApprovalRequirement, AgentModelSourceUnavailableError, AgentPermissionKind, AgentSession, AgentSignal, CODEX_AGENT_PROVIDER_ID, IAgent, IAgentChatContext, IAgentToolPendingConfirmationSignal, resolveSubagentChatParent, type AgentSubagentKind, type IAgentTurnModelDecision, type AgentSubagentTaskModelSource, type IAgentModelCallCompletedSignal, type IAgentModelCallFinishedSignal, type IAgentPrewarmClaim, type IAgentSubagentStartedSignal } from '../common/agent.js';
 import { readCodexSessionModel, withCodexSessionModel } from '../common/meta/codexSessionModel.js';
 import { isPresentationOnlyToolCall, readToolCallMeta, toToolCallMeta } from '../common/meta/agentToolCallMeta.js';
 import { isAgentMergeMessage } from '../common/meta/agentMergeMessageMeta.js';
@@ -88,6 +89,7 @@ import {
 	type ToolCallContributor,
 	type IModelRoutedInfo,
 } from '../common/state/sessionState.js';
+import { AhpErrorCodes } from '../common/state/sessionProtocol.js';
 import { AgentHostInputRequestTracker } from './agentHostInputRequestTracker.js';
 import { AgentHostLocalTurns } from './agentHostLocalTurns.js';
 import { IAgentHostSessionTitleController } from './agentHostSessionTitleController.js';
@@ -96,6 +98,7 @@ import { IAgentConfigurationService, isChatConfigCompletion } from './agentConfi
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { createAgentChatContext, getSessionChatsForFanOut } from './agentChatContext.js';
 import { IAgentHostAuthenticationService } from './agentHostAuthenticationService.js';
+import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { AgentHostTelemetryReporter, getMessageOriginTelemetryKind, type ModelRouterOutcome, IAgentHostTelemetryReporter, type AgentHostMessageOriginTelemetryKind, type AgentHostTurnFailureStage, type AgentHostTurnResult, type IAgentHostTurnFailure } from './agentHostTelemetryReporter.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from './agentHostToolCallTracker.js';
 import { updateAgentHostTelemetryLevelFromConfig } from './agentHostTelemetryService.js';
@@ -104,10 +107,11 @@ import { AgentHostTurnTracker, IAgentHostTurnTracker } from './agentHostTurnTrac
 import { IAgentHostTurnService } from './agentHostTurnService.js';
 import type { IAgentHostCustomizationEnablementService } from './agentHostCustomizationEnablementService.js';
 import './localCommands/localChatCommands.contribution.js';
-import { SessionPermissionManager } from './sessionPermissions.js';
+import { SessionPermissionManager, type IToolApprovalEvent } from './sessionPermissions.js';
 import { stripProxyErrorMarker, toChatErrorMeta, tryParseForwardedChatError } from './shared/proxyChatError.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
-import { targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { publishedCustomizationEnablement, targetForMcpServer, targetForMcpSkill, targetForPlugin } from './shared/customizationEnablementGate.js';
+import { sessionReducer } from '../common/state/sessionReducers.js';
 import { IAgentHostWorktreeIsolation } from './shared/worktreeIsolation.js';
 import { IAgentHostWorktreeCleanupService } from './agentHostWorktreeCleanupService.js';
 import { IAgentHostChatOwnershipService, mintSubagentChatUri } from './agentHostChatOwnershipService.js';
@@ -262,6 +266,19 @@ interface IResumedTurnExecution {
 	readonly stopWatch: StopWatch;
 }
 
+/** Routes a tool call's confirmation to its agent. */
+interface IToolCallRoute {
+	readonly agentId: string;
+	/** Set while the user is being asked. Managed asks never seed grants or auto-approve. */
+	readonly confirmation?: { readonly signal: IAgentToolPendingConfirmationSignal; readonly sessionKey: ProtocolURI; readonly turnId: string };
+}
+
+/** The host's verdict on a confirmation before the user is asked. */
+interface IHostPermissionDecision {
+	readonly denied?: 'snapshot' | 'permissions';
+	readonly autoApproval?: ToolCallConfirmationReason;
+}
+
 /**
  * Shared implementation of agent side-effect handling.
  *
@@ -274,10 +291,10 @@ interface IResumedTurnExecution {
  */
 export class AgentSideEffects extends Disposable {
 
-	/** Maps tool call IDs to the agent that owns them, for routing confirmations. */
-	private readonly _toolCallAgents = new Map<string, string>();
-	/** Managed confirmations are human-only and must never seed host-side session permissions. */
-	private readonly _managedApprovalToolCalls = new Set<string>();
+	/** Maps chat-scoped tool calls to their owning agents and any confirmations awaiting the user. */
+	private readonly _toolCallAgents = new Map<string, IToolCallRoute>();
+	/** Cancels the in-flight reevaluation of pending confirmations when a newer one starts. */
+	private readonly _pendingConfirmationReevaluation = this._register(new MutableDisposable());
 	/** Tool entries created for a real permission request before the provider publishes its start. */
 	private readonly _permissionToolStarts = new Map<string, string>();
 	private readonly _resumedTurnExecutions = new Map<string, IResumedTurnExecution>();
@@ -343,6 +360,7 @@ export class AgentSideEffects extends Disposable {
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
+		@IAgentHostManagedSettingsService private readonly _managedSettingsService: IAgentHostManagedSettingsService,
 	) {
 		super();
 		this.onDidStartTurn = this._turnTracker.onDidStartTurn;
@@ -354,6 +372,7 @@ export class AgentSideEffects extends Disposable {
 			(session, turnId) => this._turnTracker.getSubagentKind(session, turnId),
 		);
 		this._permissionManager = this._register(this._instantiationService.createInstance(SessionPermissionManager, this._stateManager, {}));
+		this._register(Event.any(this._agentConfigService.onDidRootConfigChange, this._agentConfigService.onDidSessionConfigChange, this._agentConfigService.onDidChatConfigChange)(() => this._queuePendingConfirmationReevaluation()));
 		this._register(this._stateManager.onDidSnapshotDefaultChatTitle(event => this._persistDefaultChatTitleSnapshot(event.session, event.chat, event.title)));
 		this._register(this._chatContributions.registerHost({
 			hostLaunchKind: this._options.hostLaunchKind ?? AgentHostLaunchKind.Unknown,
@@ -596,11 +615,15 @@ export class AgentSideEffects extends Disposable {
 	 * Publishes agent descriptors using the last known model lists.
 	 */
 	private _publishAgentInfos(agents: readonly IAgent[], reader?: IReader): void {
-		const infos: AgentInfo[] = agents.map(a => {
+		// Managed-policy denials affect advertising, not routing to existing chats.
+		const deniedHarnesses = this._managedSettingsService.policy.read(reader).deniedHarnesses;
+		const infos: AgentInfo[] = agents.filter(a => !deniedHarnesses.has(a.id)).map(a => {
 			const d = a.getDescriptor();
 			const protectedResources = a.getProtectedResources(reader);
 			const models = reader ? a.models.read(reader) : a.models.get();
+			const utilityModel = reader ? a.utilityModel?.read(reader) : a.utilityModel?.get();
 			const customizations = a.getCustomizations?.();
+			const agentMeta = withAgentUtilityModelMeta(undefined, utilityModel);
 			return {
 				provider: d.provider, displayName: d.displayName, description: d.description, models: models.map(m => ({
 					id: m.id,
@@ -612,11 +635,13 @@ export class AgentSideEffects extends Disposable {
 					supportsVision: m.supportsVision,
 					policyState: m.policyState,
 					configSchema: m.configSchema,
+					...(m.modelSourceId !== undefined ? { modelSourceId: m.modelSourceId } : {}),
 					_meta: m._meta,
 				})),
 				customizations: customizations?.length ? [...customizations] : undefined,
 				protectedResources: protectedResources.length > 0 ? protectedResources : undefined,
 				capabilities: d.capabilities ? { ...d.capabilities } : undefined,
+				...(agentMeta ? { _meta: agentMeta } : {}),
 			};
 		});
 		if (equals(this._lastAgentInfos, infos)) {
@@ -1010,7 +1035,7 @@ export class AgentSideEffects extends Disposable {
 		}
 		const toolCallOwner = action.type === ActionType.ChatToolCallStart ? this._sessionOf(sessionKey) : undefined;
 		if (action.type === ActionType.ChatToolCallStart && agent && toolCallOwner !== undefined) {
-			this._toolCallAgents.set(`${sessionKey}:${action.toolCallId}`, agent.id);
+			this._toolCallAgents.set(`${sessionKey}:${action.toolCallId}`, { agentId: agent.id });
 			const modelContext = this._turnTracker.getModelTelemetryContext(sessionKey, action.turnId);
 			const mcpSourceKind = getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor);
 			// Stamp the tool call start for `languageModelToolInvoked` telemetry.
@@ -1110,9 +1135,9 @@ export class AgentSideEffects extends Disposable {
 		}
 
 		if (action.type === ActionType.ChatToolCallStart) {
-			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor);
+			this._turnTracker.toolCallStarted(sessionKey, turnId, action.toolCallId, action.toolName, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		} else if (action.type === ActionType.ChatToolCallReady) {
-			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor);
+			this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, action.toolCallId, action.contributor, getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, action.contributor));
 		}
 
 		// A denied confirmation is a terminal transition to `cancelled`: the
@@ -1186,7 +1211,7 @@ export class AgentSideEffects extends Disposable {
 			return;
 		}
 		if (turnIdRouting === 'remap') {
-			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId);
+			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId, URI.parse(sessionKey));
 		}
 		this._turnTracker.modelCallCompleted(sessionKey, turnId, signal.modelCallId);
 	}
@@ -1697,13 +1722,12 @@ export class AgentSideEffects extends Disposable {
 	// ---- Side-effect handlers --------------------------------------------------
 
 	/**
-	 * Handles a `pending_confirmation` signal end-to-end: checks for
-	 * auto-approval via the permission manager, and if not auto-approved,
-	 * dispatches the `ChatToolCallReady` action with confirmation options
-	 * for the client.
+	 * Applies host deny rules, then auto-approval as restricted by the signal's {@link AgentApprovalRequirement}.
+	 * An undefined `autoApproval` leaves the decision to the user unless denied.
+	 * Decides synchronously when neither check needs to await, so those confirmations are not delayed by an extra tick.
 	 */
-	private async _handleToolReady(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI, turnId: string, agent: IAgent): Promise<void> {
-		const approvalEvent = {
+	private _evaluateHostPermission(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI): IHostPermissionDecision | Promise<IHostPermissionDecision> {
+		const approvalEvent: IToolApprovalEvent = {
 			toolCallId: e.state.toolCallId,
 			toolName: e.state.toolName,
 			session: e.chat,
@@ -1716,17 +1740,39 @@ export class AgentSideEffects extends Disposable {
 			toolInput: e.shellCommand ?? getInlineToolInput(e.state.toolInput),
 			requestSandboxBypass: e.requestSandboxBypass,
 			shellLanguage: e.shellLanguage,
+			shellReadOnly: e.shellReadOnly,
+			approvalRequirement: e.approvalRequirement,
 		};
 		// A write to a read-only host snapshot under the session attachments dir must be refused when
 		// we get an interactive confirmation for it (#331154), so decide this before (and instead of)
 		// auto-approval. Providers that auto-approve upstream never raise this signal, so this is not a
 		// universal guarantee — the read-only attachment presentation is the primary defense there.
-		const forbiddenSnapshotWrite = this._permissionManager.isForbiddenSnapshotWrite(approvalEvent, sessionKey);
-		const deniedByPermissions = forbiddenSnapshotWrite || this._permissionManager.isDeniedByPermissions(approvalEvent, sessionKey);
-		const deniedByPolicy = typeof deniedByPermissions === 'boolean' ? deniedByPermissions : await deniedByPermissions;
-		const autoApproval = e.managedApprovalRequired || e.requiresUserConfirmation || deniedByPolicy
-			? undefined
-			: await this._permissionManager.getAutoApproval(approvalEvent, sessionKey);
+		if (this._permissionManager.isForbiddenSnapshotWrite(approvalEvent, sessionKey)) {
+			return { denied: 'snapshot' };
+		}
+		const decide = (denied: boolean): IHostPermissionDecision | Promise<IHostPermissionDecision> => {
+			if (denied) {
+				return { denied: 'permissions' };
+			}
+			// getAutoApproval never approves a managed ask either; deciding here keeps it synchronous.
+			if (e.approvalRequirement === AgentApprovalRequirement.Managed) {
+				return {};
+			}
+			return this._permissionManager.getAutoApproval(approvalEvent, sessionKey).then(autoApproval => ({ autoApproval }));
+		};
+		const denied = this._permissionManager.isDeniedByPermissions(approvalEvent, sessionKey);
+		return isThenable(denied) ? denied.then(decide) : decide(denied);
+	}
+
+	/**
+	 * Handles a `pending_confirmation` signal end-to-end: checks for
+	 * auto-approval via the permission manager, and if not auto-approved,
+	 * dispatches the `ChatToolCallReady` action with confirmation options
+	 * for the client.
+	 */
+	private async _handleToolReady(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI, turnId: string, agent: IAgent): Promise<void> {
+		const evaluation = this._evaluateHostPermission(e, sessionKey);
+		const { denied, autoApproval } = isThenable(evaluation) ? await evaluation : evaluation;
 		const activeTurn = this._stateManager.getSessionState(sessionKey)?.activeTurn;
 		if (turnId && activeTurn?.id !== turnId) {
 			this._logService.warn(`[AgentSideEffects] Rejecting permission after its turn ended: turnId=${turnId}, toolCallId=${e.state.toolCallId}`);
@@ -1741,19 +1787,17 @@ export class AgentSideEffects extends Disposable {
 			&& toolCall.status !== ToolCallStatus.PendingConfirmation) {
 			const toolCallKey = `${sessionKey}:${e.state.toolCallId}`;
 			this._toolCallAgents.delete(toolCallKey);
-			this._managedApprovalToolCalls.delete(toolCallKey);
 			this._logService.trace(`[AgentSideEffects] Dropping stale tool ready for ${e.state.toolCallId}: status=${toolCall.status}`);
 			return;
 		}
 		const contributor = e.state.contributor ?? toolCall?.contributor;
 		let effective = e;
 		const toolCallKey = `${sessionKey}:${e.state.toolCallId}`;
-		if (deniedByPolicy) {
-			this._logService.warn(forbiddenSnapshotWrite
+		if (denied) {
+			this._logService.warn(denied === 'snapshot'
 				? `[AgentSideEffects] Denying write to read-only attachment snapshot: toolCallId=${e.state.toolCallId}`
 				: `[AgentSideEffects] Denying tool call by permissions: toolCallId=${e.state.toolCallId}`);
 			this._toolCallAgents.delete(toolCallKey);
-			this._managedApprovalToolCalls.delete(toolCallKey);
 			agent.respondToPermissionRequest(e.state.toolCallId, false, { decisionSource: 'host_policy' });
 			return;
 		}
@@ -1766,28 +1810,21 @@ export class AgentSideEffects extends Disposable {
 				this._logService.warn(`[AgentSideEffects] Rejecting permission without an active turn: toolCallId=${e.state.toolCallId}`);
 			}
 			this._toolCallAgents.delete(toolCallKey);
-			this._managedApprovalToolCalls.delete(toolCallKey);
-			agent.respondToPermissionRequest(e.state.toolCallId, approved, { decisionSource: approved ? 'host_policy' : 'unattended_fallback' });
+			agent.respondToPermissionRequest(e.state.toolCallId, approved, approved ? { decisionSource: 'host_policy', confirmed: autoApproval } : { decisionSource: 'unattended_fallback' });
 			return;
 		}
-		if (e.managedApprovalRequired) {
-			this._managedApprovalToolCalls.add(toolCallKey);
-		} else {
-			this._managedApprovalToolCalls.delete(toolCallKey);
-		}
 		if (clientShouldAutoApprove) {
-			this._toolCallAgents.set(toolCallKey, agent.id);
+			this._toolCallAgents.set(toolCallKey, { agentId: agent.id });
 			effective = { ...e, state: { ...e.state, _meta: { ...toolCall?._meta, ...e.state._meta, ...toToolCallMeta({ autoApproveBySetting: true }) } } };
 		} else if (autoApproval !== undefined) {
 			this._toolCallAgents.delete(toolCallKey);
-			agent.respondToPermissionRequest(e.state.toolCallId, true, { decisionSource: 'host_policy' });
+			agent.respondToPermissionRequest(e.state.toolCallId, true, { decisionSource: 'host_policy', confirmed: autoApproval });
 			// Strip confirmationTitle so createToolReadyAction emits the
 			// auto-approved (no-options) action.
 			effective = { ...e, state: { ...e.state, confirmationTitle: undefined } };
 		} else if (e.unattended) {
 			// Nobody can answer, so hand the request back to the agent instead of showing a confirmation.
 			this._toolCallAgents.delete(toolCallKey);
-			this._managedApprovalToolCalls.delete(toolCallKey);
 			agent.respondToPermissionRequest(e.state.toolCallId, false, { decisionSource: 'unattended_fallback', userNotAvailable: true });
 			// A started call stays `Streaming` until it is ready, and only a ready call takes the failed
 			// result the agent reports. A running client tool is one its client executes, so a client tool
@@ -1800,7 +1837,7 @@ export class AgentSideEffects extends Disposable {
 			return;
 		} else if (effective.state.confirmationTitle) {
 			// Make sure the agent is registered for the eventual `ChatToolCallConfirmed` response.
-			this._toolCallAgents.set(toolCallKey, agent.id);
+			this._toolCallAgents.set(toolCallKey, { agentId: agent.id });
 		}
 
 		const pathOptions = effective.permissionKind === AgentPermissionKind.Read || effective.permissionKind === AgentPermissionKind.Write
@@ -1821,14 +1858,72 @@ export class AgentSideEffects extends Disposable {
 		}
 		const mcpSourceKind = getMcpSourceKind(this._stateManager.getSessionState(sessionKey)?.customizations, readyAction.contributor);
 		this._toolCallTracker.toolCallMetadataUpdated(sessionKey, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
-		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor);
+		this._turnTracker.toolCallMetadataUpdated(sessionKey, turnId, readyAction.toolCallId, readyAction.contributor, mcpSourceKind);
 		if (readyAction.confirmed) {
 			this._toolCallTracker.toolCallExecutionStarted(sessionKey, readyAction.toolCallId);
+		}
+		// Register the prompt just before publishing it, after the path-option lookup. A client tool's own
+		// confirmation gate decides its approval, so a later permission change must not approve it on the host.
+		const trackPendingConfirmation = contributor?.kind !== ToolCallContributorKind.Client && !!effective.state.confirmationTitle
+			&& this._stateManager.getChatState(sessionKey)?.activeTurn?.id === turnId;
+		if (trackPendingConfirmation) {
+			this._toolCallAgents.set(toolCallKey, { agentId: agent.id, confirmation: { signal: e, sessionKey, turnId } });
+		} else {
+			const existing = this._toolCallAgents.get(toolCallKey);
+			if (existing?.confirmation) {
+				this._toolCallAgents.set(toolCallKey, { agentId: existing.agentId });
+			}
 		}
 		this._stateManager.dispatchServerAction(sessionKey, readyAction);
 		// This action is synthesized here rather than routed through
 		// `_dispatchActionForSession`, so feed the hang watchdog explicitly.
 		this._turnTracker.markActivity(sessionKey, turnId, readyAction.type);
+		if (trackPendingConfirmation) {
+			this._queuePendingConfirmationReevaluation();
+		}
+	}
+
+	/** Starts a reevaluation after a configuration change or a new prompt, cancelling one in flight so it never acts on outdated rules. */
+	private _queuePendingConfirmationReevaluation(): void {
+		const cts = new CancellationTokenSource();
+		this._pendingConfirmationReevaluation.value = toDisposable(() => cts.dispose(true));
+		void this._reevaluatePendingConfirmations(cts.token).catch(error => {
+			this._logService.error('[AgentSideEffects] _reevaluatePendingConfirmations failed', error);
+		});
+	}
+
+	/** Rechecks outstanding confirmations and only acts on prompts that are still active. */
+	private async _reevaluatePendingConfirmations(token: CancellationToken): Promise<void> {
+		for (const [key, route] of [...this._toolCallAgents]) {
+			if (!route.confirmation) {
+				continue;
+			}
+			const { signal, sessionKey, turnId } = route.confirmation;
+			const { toolCallId } = signal.state;
+			const { autoApproval } = await this._evaluateHostPermission(signal, sessionKey);
+			if (token.isCancellationRequested) {
+				return;
+			}
+			if (this._toolCallAgents.get(key) !== route) {
+				continue;
+			}
+			const activeTurn = this._stateManager.getChatState(sessionKey)?.activeTurn;
+			if (activeTurn?.id !== turnId || !activeTurn.responseParts.some(part => part.kind === ResponsePartKind.ToolCall
+				&& part.toolCall.toolCallId === toolCallId && part.toolCall.status === ToolCallStatus.PendingConfirmation)) {
+				this._toolCallAgents.set(key, { agentId: route.agentId });
+				continue;
+			}
+			if (autoApproval === undefined) {
+				continue;
+			}
+			this._toolCallAgents.delete(key);
+			this._logService.trace(`[AgentSideEffects] Auto-approving pending tool call after permission change: toolCallId=${toolCallId}`);
+			this._toolCallTracker.toolCallExecutionStarted(sessionKey, toolCallId);
+			this._stateManager.dispatchServerAction(sessionKey, { type: ActionType.ChatToolCallConfirmed, turnId, toolCallId, approved: true, confirmed: autoApproval });
+			this._turnTracker.markActivity(sessionKey, turnId, ActionType.ChatToolCallConfirmed);
+			const agent = this._options.agents.get().find(a => a.id === route.agentId);
+			agent?.respondToPermissionRequest(toolCallId, true, { decisionSource: 'host_policy', confirmed: autoApproval });
+		}
 	}
 
 	handleAction(channel: ProtocolURI, action: StateAction, clientId?: string, clientContextOrType: IAgentHostClientTelemetryContext | AgentHostClientType = AgentHostClientType.Unknown, resumedTurn?: Turn, automaticArchive = false, clientSeq?: number, credentials?: IAgentHostCredentialSource, permissionFeedback?: string): void {
@@ -1928,15 +2023,16 @@ export class AgentSideEffects extends Disposable {
 					// report `runningTool` for a tool that will never run.
 					this._turnTracker.toolCallEnded(channel, action.turnId, action.toolCallId);
 				}
-				const managedApprovalRequired = this._managedApprovalToolCalls.delete(toolCallKey);
-				const agentId = this._toolCallAgents.get(toolCallKey);
-				if (agentId) {
+				const route = this._toolCallAgents.get(toolCallKey);
+				const managedApprovalRequired = route?.confirmation?.signal.approvalRequirement === AgentApprovalRequirement.Managed;
+				if (route) {
 					this._toolCallAgents.delete(toolCallKey);
-					const agent = this._options.agents.get().find(a => a.id === agentId);
+					const agent = this._options.agents.get().find(a => a.id === route.agentId);
 					agent?.respondToPermissionRequest(action.toolCallId, action.approved, {
 						...readAgentPermissionResponseMeta(action),
 						...(permissionFeedback !== undefined ? { userFeedback: permissionFeedback } : {}),
 						selectedOptionId: action.selectedOptionId,
+						...(action.approved ? { confirmed: action.confirmed } : {}),
 						origin: clientId !== undefined && clientSeq !== undefined ? { clientId, clientSeq } : undefined,
 					});
 				} else {
@@ -2156,6 +2252,29 @@ export class AgentSideEffects extends Disposable {
 		this._chatContributions.didApplyClientAction({ channel, session: sessionChannel, action, clientId, clientContext, ...(credentials ? { credentials } : {}) });
 	}
 
+	async setSessionMcpServerEnabled(session: URI, id: string, enabled: boolean): Promise<void> {
+		const channel = session.toString();
+		await this._customizationEnablementService.initializeSession(channel);
+		const state = this._stateManager.getSessionState(channel);
+		const owners = this._options.getAgent(channel)?.getMcpServerOwners?.(session);
+		const candidate = getCustomizationEnablementCandidates(state?.customizations, owners).find(entry => entry.customization.id === id);
+		if (!state || candidate?.customization.type !== CustomizationType.McpServer) {
+			throw new Error(localize('agentHost.mcpServerNoLongerAvailable', "This MCP server is no longer available in the session."));
+		}
+		const server = candidate.customization;
+		const target = targetForMcpServer(server, candidate.owningPluginUri, false);
+		const resolution = this._customizationEnablementService.setEnablement(channel, target, CustomizationEnablementKind.Session, enabled);
+		const enablement = publishedCustomizationEnablement(resolution, server.enablement);
+		if (!equals(enablement ?? [], server.enablement ?? [])) {
+			// Publish the containing row, not another toggle: the latter persists a full replacement.
+			const updated = sessionReducer(state, { type: ActionType.SessionCustomizationToggled, id, enablement: [...(enablement ?? [])] });
+			const container = updated.customizations?.find((item, index) => item !== state.customizations?.[index]);
+			if (container) {
+				this._stateManager.dispatchServerAction(channel, { type: ActionType.SessionCustomizationUpdated, customization: container });
+			}
+		}
+	}
+
 	private _recordCustomizationEnablement(session: ProtocolURI, candidate: ICustomizationEnablementCandidate, enablement: readonly CustomizationEnablement[]): void {
 		const customization = candidate.customization;
 		const target = customization.type === CustomizationType.Skill
@@ -2266,6 +2385,8 @@ export class AgentSideEffects extends Disposable {
 			let model: ModelSelection | undefined;
 			let routed: IRoutedTurnModel | undefined;
 			if (message.model && isModelRouterModelId(message.model.id)) {
+				// A router that a client registered and that is gone fails the turn here.
+				failureStage = 'modelSelection';
 				routed = await this._resolveRoutedTurnModel(agent, chatUri, turnChannel, turnId, message.model, message.text, message.agent, this._modelRouterSituation(sessionChannel, turnChannel, message.attachments, resolvedWorkingDirectories), clientOperationContext);
 				if (this._cancelledTurnIds.get(turnChannel)?.has(turnId)) {
 					await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
@@ -2291,7 +2412,7 @@ export class AgentSideEffects extends Disposable {
 				await this._discardPendingTurnStartCheckpoint(checkpointCapture, sessionChannel, chatUri, turnId);
 				return;
 			}
-			routed?.publish();
+			routed?.publish?.();
 			if (agent.id === CODEX_AGENT_PROVIDER_ID) {
 				const state = this._stateManager.getSessionState(sessionChannel);
 				if (state?.defaultChat === chat) {
@@ -2328,7 +2449,7 @@ export class AgentSideEffects extends Disposable {
 			this._turnTracker.markSendStage(turnChannel, turnId, 'attachments');
 			const resolvedAttachments = await this._resolveChatAttachments(message.attachments);
 			this._turnTracker.markSendStage(turnChannel, turnId, 'contributions');
-			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories });
+			const contribution = await this._chatContributions.outgoingTurn({ session: sessionChannel, chat, message, turnId, workingDirectories: resolvedWorkingDirectories, ...(routed?.decisions ? { modelDecisions: routed.decisions } : {}) });
 			const sendContext = {
 				...clientOperationContext,
 				originalMessageText: message.text,
@@ -2386,6 +2507,8 @@ export class AgentSideEffects extends Disposable {
 				type: ActionType.ChatError,
 				turnId,
 				duration: this._turnDuration(turnStopWatch),
+				// Not resumable, even when the model source was unavailable: resuming continues the agent's conversation, which
+				// never received this prompt. Sending it again selects the model again.
 				part: createErrorResponsePart(error),
 			});
 			const endedTurn = this._completeTurn(turnChannel, turnId, 'error', failure);
@@ -2415,6 +2538,7 @@ export class AgentSideEffects extends Disposable {
 	 * Lets the agent choose the model for a turn that selected a model router. The router id
 	 * itself never reaches `changeModel`: agents that can't route, subagents, a failed or
 	 * superseded resolution, and a resolution without a model all keep the chat's current model.
+	 * Only a router whose model source can't serve the turn fails it.
 	 * A chosen model's routing is published only once the model change succeeds, so a failed
 	 * change leaves no pick for the next turn to keep.
 	 */
@@ -2431,8 +2555,12 @@ export class AgentSideEffects extends Disposable {
 		try {
 			resolution = await agent.resolveTurnModel(chatUri, { turnId, selection, text, previousTurns: this._stateManager.getChatState(turnChannel)?.turns ?? [], situation, ...(customAgent ? { agent: customAgent } : {}) }, context, CancellationToken.None);
 		} catch (err) {
-			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._turnTracker.updateFusionTelemetry(turnChannel, turnId, { modelRouterOutcome: 'failed' satisfies ModelRouterOutcome });
+			// The router's model source can't serve the turn: it fails, as it does for any model of an unavailable source.
+			if (err instanceof AgentModelSourceUnavailableError) {
+				throw err;
+			}
+			this._logService.error(`[AgentSideEffects] Routing ${selection.id} failed for ${turnChannel}; keeping the chat's model`, err);
 			this._markUnrouted(turnChannel, turnId, selection);
 			return undefined;
 		}
@@ -2462,9 +2590,9 @@ export class AgentSideEffects extends Disposable {
 		};
 		if (!chosen) {
 			publish();
-			return undefined;
+			return { decisions: resolution.decisions };
 		}
-		return { selection: chosen, publish };
+		return { selection: chosen, publish, decisions: resolution.decisions };
 	}
 
 	private _routedTurnKey(channel: ProtocolURI, turnId: string): string {
@@ -2654,7 +2782,6 @@ export class AgentSideEffects extends Disposable {
 		}
 		this._pendingMcpServerStarts.clear();
 		this._toolCallAgents.clear();
-		this._managedApprovalToolCalls.clear();
 		this._toolCallTracker.clear();
 		this._inputRequestTracker.clear();
 		super.dispose();
@@ -2732,19 +2859,22 @@ function buildTurnFailure(stage: AgentHostTurnFailureStage, err: unknown): IAgen
 function buildTurnFailureError(stage: AgentHostTurnFailureStage, err: unknown): ErrorInfo {
 	const message = getErrorMessage(err);
 	const forwarded = tryParseForwardedChatError(err instanceof Error ? err.message : message);
-	const errorType = getErrorCode(err) === 'policyResolutionFailed' ? 'policyResolutionFailed'
+	const code = getErrorCode(err);
+	const errorType = code === 'policyResolutionFailed' || code === 'modelSourceUnavailable' ? code
 		: stage === 'modelSelection' ? 'modelSelectionFailed'
 			: stage === 'workingDirectory' ? 'workingDirectoryFailed' : 'sendFailed';
+	const errorCode = code === 'modelSourceUnavailable' ? { errorCode: AhpErrorCodes.ModelSourceUnavailable } : {};
 	if (forwarded) {
-		return { errorType, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
+		return { errorType, ...errorCode, message: stripProxyErrorMarker(message), _meta: toChatErrorMeta(forwarded) };
 	}
-	return { errorType, message };
+	return { errorType, ...errorCode, message };
 }
 
-/** A routed turn's model, and the routing to publish once the chat is on it. */
+/** A routed turn's model, and the routing to publish once the chat is on it. A turn that keeps the chat's model has neither: its routing is published already. */
 interface IRoutedTurnModel {
-	readonly selection: ModelSelection;
-	publish(): void;
+	readonly selection?: ModelSelection;
+	publish?(): void;
+	readonly decisions?: readonly IAgentTurnModelDecision[];
 }
 
 function modelRouterOutcomeOf(routed: IModelRoutedInfo | undefined): ModelRouterOutcome {

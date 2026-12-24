@@ -4,8 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { StringSHA1 } from '../../../base/common/hash.js';
+import { Schemas } from '../../../base/common/network.js';
 import { extUriBiasedIgnorePathCase, IExtUri } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
+
+/** Whether `folder` names a local folder by its path alone: an absolute `file` URI without a query or fragment. */
+export function isLocalFolderUri(folder: URI): boolean {
+	return folder.scheme === Schemas.file && folder.path.startsWith('/') && !folder.query && !folder.fragment;
+}
 
 /**
  * Returns `true` when a session spans more than one effective working
@@ -21,9 +27,9 @@ export function isMultiRootSession(workingDirectories: readonly string[] | undef
 	return (workingDirectories?.length ?? 0) > 1;
 }
 
-/** Returns a stable identity for a single working directory, used to key per-folder state. */
-export function getWorkingDirectoryKey(workingDirectory: string): string {
-	return extUriBiasedIgnorePathCase.getComparisonKey(URI.parse(workingDirectory));
+/** Returns a stable identity for a single working directory, used to key per-folder state, using OS-biased path casing unless a comparison strategy is supplied. */
+export function getWorkingDirectoryKey(workingDirectory: string, uriComparer: IExtUri = extUriBiasedIgnorePathCase): string {
+	return uriComparer.getComparisonKey(URI.parse(workingDirectory));
 }
 
 /** Returns a stable identity for an effective folder/worktree set, using OS-biased path casing unless a comparison strategy is supplied. */

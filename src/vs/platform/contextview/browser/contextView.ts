@@ -54,11 +54,11 @@ export interface IContextViewDelegate {
 	/**
 	 * Host the view inside the container passed to `showContextView` (its owner)
 	 * as a popover in the top layer. Focus then stays inside the owner, and the
-	 * context view restores focus, isolates keys and dismisses on outside pointer
+	 * context view restores focus, isolates keys by default and dismisses on outside pointer
 	 * presses itself. Requires a container; falls back to a fixed position when
 	 * popovers are unavailable.
 	 */
-	hostAsPopover?: boolean;
+	hostAsPopover?: IContextMenuDelegate['hostAsPopover'];
 }
 
 export interface IOpenContextView {

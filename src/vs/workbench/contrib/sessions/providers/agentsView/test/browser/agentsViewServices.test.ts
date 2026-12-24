@@ -30,6 +30,7 @@ import { ChatEditorView } from '../../../../browser/chatEditor/chatEditor.js';
 import { ChatEditorContent } from '../../../../browser/chatEditor/chatEditorContent.js';
 import { ChatGroupView } from '../../../../browser/parts/chatGroupView.js';
 import { SessionsList } from '../../../../browser/views/sessionsList.js';
+import { SessionChatItemRenderer, SessionItemRenderer } from '../../../../browser/views/sessionsListRenderers.js';
 import { ISessionsViewLocator, SessionsView } from '../../../../browser/views/sessionsView.js';
 import { SessionArchiveNudge } from '../../../../browser/chat/sessionArchiveNudge.js';
 import { SessionChatInputToolbar } from '../../../../browser/chat/sessionChatInputToolbar.js';
@@ -52,6 +53,22 @@ import { INewSessionWorktreeSendChoiceService } from '../../../../browser/chat/n
 // What an editor window registers for its sessions: the shared editor-window services and the Agents view's
 import '../../../../browser/editorWindow/editorWindowSessions.contribution.js';
 import '../../browser/agentsViewProviders.contribution.js';
+import { IAutomationRunner } from '../../../../../chat/common/automations/automationRunner.js';
+import { IAutomationService } from '../../../../../chat/common/automations/automationService.js';
+import { AgentFeedbackService } from '../../../../browser/agentFeedback/agentFeedbackService.js';
+import { AnnotationsAgentFeedbackItemsBackend } from '../../../../browser/agentFeedback/agentFeedbackItemsBackend.js';
+import { ActiveSessionFeedbackContextContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorActions.js';
+import { AgentFeedbackEditorOverlay, AgentFeedbackOverlayController } from '../../../../browser/agentFeedback/agentFeedbackEditorOverlay.js';
+import { AgentFeedbackAttachmentContribution } from '../../../../browser/agentFeedback/agentFeedbackAttachment.js';
+import { AgentFeedbackAttachmentWidget, AgentFeedbackAttachmentWidgetContribution } from '../../../../browser/agentFeedback/agentFeedbackAttachmentWidget.js';
+import { AgentFeedbackWorkbenchCommentsContribution } from '../../../../browser/agentFeedback/agentFeedbackWorkbenchComments.js';
+import { AgentFeedbackEditorWidgetContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorWidgetContribution.js';
+import { AgentFeedbackEditorWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorWidget.js';
+import { AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorCommentButtonContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorCommentButton.js';
+import { AgentFeedbackContextView } from '../../../../browser/agentFeedback/agentFeedbackContextView.js';
+import { EditorWindowAgentFeedbackShownChat } from '../../../../browser/agentFeedback/editorWindowAgentFeedbackShownChat.js';
+import { AgentFeedbackOverviewRulerContribution } from '../../../../browser/agentFeedback/agentFeedbackOverviewRulerContribution.js';
 
 /**
  * The services that an editor window provides without registering them here: those of the workbench's main service
@@ -60,14 +77,14 @@ import '../../browser/agentsViewProviders.contribution.js';
  */
 const CORE_SERVICES = new Set([
 	'accessibilityService', 'accessibilitySignalService', 'accountPolicyGateService', 'actionWidgetService', 'actionViewItemService', 'agentHostConnectionsService',
-	'agentHostEnablementService', 'agentHostService', 'agentPluginService', 'agentSessions', 'assignmentService', 'chatAgentNameService', 'chatAgentService', 'chatAttachmentResolveService',
-	'chatEditingService', 'chatEntitlementService', 'chatModeService', 'chatOpenDiagnosticsService', 'chatPetService', 'chatService', 'chatSessionsService', 'chatSideChatService',
-	'chatSlashCommandService', 'chatSubmitRequestHandlerService', 'chatTipService', 'chatViewHostService', 'chatWidgetHistoryService',
-	'chatWidgetService', 'clipboardService', 'commandService', 'configurationService', 'contextKeyService', 'contextMenuService', 'contextService',
+	'agentHostEnablementService', 'agentHostService', 'agentPluginService', 'agentSessions', 'agentsModeService', 'assignmentService', 'chatAgentNameService', 'chatAgentService', 'chatAttachmentResolveService', 'chatAttachmentWidgetRegistry', 'IContextPickService',
+	'chatEditingService', 'chatEntitlementService', 'chatModeService', 'chatSessionAttentionService', 'chatOpenDiagnosticsService', 'chatPetService', 'chatService', 'chatSessionsService', 'chatSideChatService',
+	'chatSlashCommandService', 'chatSubmitRequestHandlerService', 'chatTipService', 'chatViewHostService', 'chatViewSessionsListService', 'chatWidgetHistoryService',
+	'chatWidgetService', 'clipboardService', 'codeEditorService', 'commandService', 'commentService', 'configurationService', 'contextKeyService', 'contextMenuService', 'contextService',
 	'contextViewService', 'defaultAccountService', 'dialogService', 'editorGroupsService', 'editorService', 'environmentService', 'extensionService', 'externalUriOpenerService',
 	'fileDialogService', 'fileService', 'IFileDecorationsService', 'hostService', 'hoverService', 'IAuthenticationService', 'IChatService', 'IChatWidgetHistoryService',
 	'ILanguageModelsService', 'ILanguageModelToolsService', 'instantiationService', 'IPromptsService', 'IUriIdentityService', 'IUserDataProfileService', 'IUserDataProfilesService', 'keybindingService',
-	'labelService', 'languageModelsService', 'languageModelToolsService', 'layoutService', 'lifecycleService', 'listService', 'loggerService', 'logService',
+	'labelService', 'languageModelsService', 'languageModelToolsService', 'languageService', 'layoutService', 'lifecycleService', 'listService', 'loggerService', 'logService',
 	'managedSettingsService', 'markdownRendererService', 'menuService', 'micCaptureService', 'modelService', 'notificationService', 'onboardingScenarioService', 'openerService', 'paneCompositePartService', 'pathService', 'productService', 'progressService',
 	'quickInputService', 'remoteAgentHostService', 'remoteAgentService', 'requestService', 'sessionChatPillVisibilityService', 'speechService', 'storageService', 'telemetryService', 'textModelService',
 	'themeService', 'ttsPlaybackService', 'uriIdentityService', 'viewDescriptorService', 'viewsService', 'voiceClientService', 'voicePlaybackService', 'voiceSessionController', 'workingCopyService',
@@ -79,22 +96,21 @@ const CORE_SERVICES = new Set([
  * of core features, such as chat, MCP and extensions. Each is an inert stub; the sessions services only need them to exist.
  */
 const STUBBED_CORE_SERVICES = [
-	'IChatService', 'IChatWidgetHistoryService', 'IMcpService', 'IUserDataProfileStorageService', 'agentHostCustomizationService', 'chatSessionsService', 'chatViewHostService',
-	'commandService', 'customizationHarnessService', 'extensionManifestPropertiesService', 'extensionsWorkbenchService', 'gitHubService', 'onboardingScenarioService',
+	'IChatService', 'IChatWidgetHistoryService', 'IMcpService', 'IUserDataProfileStorageService', 'actionWidgetService', 'agentHostCustomizationService', 'agentHostService', 'chatSessionsService', 'chatViewHostService',
+	'commandService', 'copilotHomeService', 'customizationHarnessService', 'extensionManifestPropertiesService', 'extensionsWorkbenchService', 'gitHubService', 'onboardingScenarioService',
 	'remoteAgentHostService', 'viewsService',
 ];
 
 /** The sessions services that an editor window registers, also those that their modules register in every window. */
-function editorWindowSessionsSingletons(): readonly IEditorWindowSessionsSingleton[] {
+function editorWindowSessionsSingletons(): readonly (IEditorWindowSessionsSingleton & { readonly staticArguments?: SyncDescriptor<unknown>['staticArguments'] })[] {
 	const registered = getSingletonServiceDescriptors();
-	const descriptorOf = (id: unknown) => registered.find(([candidate]) => candidate === id)?.[1];
 	return [
 		...getEditorWindowSessionsSingletons(),
 		// Registered by their modules, which the Agents window loads too
-		{ id: ISessionAttentionService, ctor: descriptorOf(ISessionAttentionService)!.ctor },
-		{ id: IDevContainerAgentHostService, ctor: descriptorOf(IDevContainerAgentHostService)!.ctor },
-		{ id: INewSessionWorktreeSendChoiceService, ctor: descriptorOf(INewSessionWorktreeSendChoiceService)!.ctor },
-		{ id: ISessionsViewLocator, ctor: descriptorOf(ISessionsViewLocator)!.ctor },
+		...[ISessionAttentionService, IDevContainerAgentHostService, INewSessionWorktreeSendChoiceService, ISessionsViewLocator, IAutomationService, IAutomationRunner].map(id => {
+			const { ctor, staticArguments } = registered.find(([candidate]) => candidate === id)![1];
+			return { id, ctor, staticArguments };
+		}),
 	];
 }
 
@@ -103,10 +119,20 @@ function editorWindowSessionsSingletons(): readonly IEditorWindowSessionsSinglet
  * their services are checked as they are created, not as the views that create them are.
  */
 const SESSIONS_UI = [
-	SessionsView, SessionsList, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
+	SessionsView, SessionsList, SessionItemRenderer, SessionChatItemRenderer, ChatView, ChatGroupView, ChatEditorView, ChatEditorContent, NewChatWidget, NewChatInSessionWidget, SharedChatInputComposer, AgentsChatViewHost, EditorWindowChatPartService,
 	NewChatView, SessionChatInputToolbar, SessionInputBanners, SessionArchiveNudge, SessionStatusIcon, ResponseSelectionSideChatController,
 	SessionHeader, ChatCompositeBar, ChatHeader, ChatViewSessionActivityBar, RemoteHostUnavailableEmptyState, ChatReadOnlyBanner, SessionRemoteConnection,
 	SessionsListNotification, SessionsInboxScope, SessionStorageCleanupNotice, SessionsListFilters,
+];
+
+/**
+ * What the agent feedback of an editor window creates while its setting is on: the feedback service of its gate, the UI that
+ * shows the feedback, and its editor contributions.
+ */
+const AGENT_FEEDBACK = [
+	AgentFeedbackService, AnnotationsAgentFeedbackItemsBackend, ActiveSessionFeedbackContextContribution, AgentFeedbackEditorOverlay, AgentFeedbackOverlayController,
+	AgentFeedbackAttachmentContribution, AgentFeedbackAttachmentWidgetContribution, AgentFeedbackAttachmentWidget, AgentFeedbackContextView, AgentFeedbackWorkbenchCommentsContribution,
+	AgentFeedbackEditorWidgetContribution, AgentFeedbackEditorWidget, AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget, AgentFeedbackEditorCommentButtonContribution, AgentFeedbackOverviewRulerContribution, EditorWindowAgentFeedbackShownChat,
 ];
 
 /**
@@ -166,15 +192,15 @@ suite('Editor window sessions services', () => {
 		const singletons = editorWindowSessionsSingletons();
 		// Created as they are injected, not as they are first used, so that none is created after the test ends
 		const services = new ServiceCollection();
-		for (const { id, ctor } of singletons) {
-			services.set(id, new SyncDescriptor(ctor, [], false));
+		for (const { id, ctor, staticArguments } of singletons) {
+			services.set(id, new SyncDescriptor(ctor, staticArguments, false));
 		}
 		const instantiationService = disposables.add(new InstantiationService(services, true, base));
 
 		const failures: string[] = [];
-		for (const { id, ctor } of singletons) {
+		for (const { id, ctor, staticArguments } of singletons) {
 			try {
-				const instance = instantiationService.createInstance(ctor as new () => unknown);
+				const instance = instantiationService.createInstance(new SyncDescriptor(ctor, staticArguments));
 				if (isDisposable(instance)) {
 					instance.dispose();
 				}
@@ -188,6 +214,10 @@ suite('Editor window sessions services', () => {
 
 	test('an editor window registers every sessions service that its sessions list, chats and chat part depend on', () => {
 		assert.deepStrictEqual(missingServices(SESSIONS_UI, editorWindowSessionsSingletons()), []);
+	});
+
+	test('an editor window registers every sessions service that its agent feedback depends on', () => {
+		assert.deepStrictEqual(missingServices(AGENT_FEEDBACK, editorWindowSessionsSingletons()), []);
 	});
 
 	test('a sessions service that its sessions list, chats or chat part depend on is missing when the editor window does not register it, also when the Agents window does', () => {

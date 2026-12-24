@@ -127,7 +127,6 @@ function createMockHarnessService(): ICustomizationHarnessService {
 		override readonly availableHarnesses = observableValue<readonly IHarnessDescriptor[]>('harnesses', [descriptor]);
 		override findHarnessById(id: string) { return id === descriptor.id ? descriptor : undefined; }
 		override getActiveDescriptor() { return descriptor; }
-		override setActiveSession(sessionResource: URI) { activeSessionResource.set(sessionResource, undefined); }
 		override getSessionResourceForHarness() { return activeSessionResource.get(); }
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();
@@ -195,6 +194,7 @@ async function renderInstructionsTab(ctx: ComponentFixtureContext, instructionFi
 			}());
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() {
 				override readonly onDidFilesChange = Event.None;
+				override readonly onDidRunOperation = Event.None;
 			}());
 			reg.defineInstance(IProductService, new class extends mock<IProductService>() { }());
 			reg.defineInstance(IPathService, new class extends mock<IPathService>() {

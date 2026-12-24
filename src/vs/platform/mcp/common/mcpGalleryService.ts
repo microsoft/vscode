@@ -70,12 +70,14 @@ const mcpServerRequestTimeout = 30_000;
 export class UnsupportedMcpGalleryPackageError extends Error {
 	constructor(readonly repositoryUrl: URI | undefined) {
 		super('The MCP server has no supported package or remote endpoint.');
+		this.name = 'UnsupportedMcpGalleryPackageError';
 	}
 }
 
 export class McpGalleryServerUrlError extends Error {
 	constructor() {
 		super('Cannot fetch MCP server from outside the configured MCP gallery');
+		this.name = 'McpGalleryServerUrlError';
 	}
 }
 

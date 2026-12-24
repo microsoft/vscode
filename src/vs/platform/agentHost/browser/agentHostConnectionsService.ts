@@ -267,6 +267,10 @@ export class AgentHostConnectionsService extends Disposable implements IAgentHos
 		return this._frontendByBackend.get(this._backendIdentityKey(backendSession, authority));
 	}
 
+	unregisterSessionResource(backendSession: URI, authority = AMBIENT_AGENT_HOST_AUTHORITY): void {
+		this._removeSessionResource(backendSession, authority);
+	}
+
 	private _removeSessionResource(backendSession: URI, authority: string): void {
 		const key = this._backendIdentityKey(backendSession, authority);
 		if (!this._frontendByBackend.has(key) || this._pendingSessionRemovals.has(key)) {

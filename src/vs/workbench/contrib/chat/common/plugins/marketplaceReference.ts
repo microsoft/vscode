@@ -309,8 +309,8 @@ function parseUriMarketplaceReference(rawValue: string): IMarketplaceReference |
 	if (!isValidCacheSegments(pathSegments)) {
 		return undefined;
 	}
-	// Always normalize the canonical path to include .git so that URLs with and without the suffix deduplicate.
-	const canonicalPath = pathHasGitSuffix ? trimmedPath.toLowerCase() : `${trimmedPath.toLowerCase()}${gitSuffix}`;
+	// Generic Git hosts can have case-sensitive paths; only GitHub identities are case-folded.
+	const canonicalPath = pathHasGitSuffix ? trimmedPath : `${trimmedPath}${gitSuffix}`;
 
 	// Extract githubRepo for GitHub URLs so the editor can render a clickable link
 	const githubRepo = extractGitHubRepo(uri.authority, pathWithoutGit);
@@ -370,7 +370,7 @@ function parseScpMarketplaceReference(rawValue: string): IMarketplaceReference |
 		const [owner, repo] = githubRepo.split('/');
 		canonicalId = getGitHubCanonicalId(owner, repo, ref);
 	} else {
-		canonicalId = appendRefSuffix(`git:${authority.toLowerCase()}/${pathWithGit.toLowerCase()}`, ref);
+		canonicalId = appendRefSuffix(`git:${authority.toLowerCase()}/${pathWithGit}`, ref);
 	}
 
 	return {

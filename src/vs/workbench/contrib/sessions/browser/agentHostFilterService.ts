@@ -64,6 +64,9 @@ export class AgentHostFilterService extends Disposable implements IAgentHostFilt
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange: Event<void> = this._onDidChange.event;
 
+	private readonly _onDidSelectHost = this._register(new Emitter<string>());
+	readonly onDidSelectHost: Event<string> = this._onDidSelectHost.event;
+
 	private readonly _onDidChangeDiscovering = this._register(new Emitter<void>());
 	readonly onDidChangeDiscovering: Event<void> = this._onDidChangeDiscovering.event;
 
@@ -192,6 +195,7 @@ export class AgentHostFilterService extends Disposable implements IAgentHostFilt
 		if (changed) {
 			this._onDidChange.fire();
 		}
+		this._onDidSelectHost.fire(hostId);
 	}
 
 	async reconnect(hostId: string): Promise<void> {

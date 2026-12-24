@@ -3,11 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { PermissionMode, Query, SDKControlInterruptResponse, SDKMessage, SDKUserMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { AsyncIterableSource, DeferredPromise, Promises } from '../../../../base/common/async.js';
+import { AsyncIterableSource, DeferredPromise, Promises, timeout } from '../../../../base/common/async.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -23,13 +23,16 @@ import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { buildDefaultChatUri } from '../../common/state/sessionState.js';
-import { ClaudeSdkPipeline, IRematerializer } from '../../node/claude/claudeSdkPipeline.js';
+import { ClaudeSdkPipeline, IClaudeLaunch, IRematerializer } from '../../node/claude/claudeSdkPipeline.js';
 import { SubagentRegistry } from '../../node/claude/claudeSubagentRegistry.js';
 import { createSessionDataService, createZeroDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { AgentSignal, fixedChatOwnerRef } from '../../common/agent.js';
 import { makeResultSuccess, makeTextResponseMessages } from './claudeMapSessionEventsTestUtils.js';
 
 // ===== Test doubles =====
+
+/** The launch data the fake rematerializers report; the pipeline only passes it back. */
+const testLaunch: IClaudeLaunch = { transport: { kind: 'native' }, owner: URI.parse('test://owner'), mcpLaunchEnablementRevision: 0 };
 
 /**
  * `WarmQuery` stub that records `query()` calls and async-dispose count.
@@ -62,7 +65,7 @@ class ImmediatelyDoneQuery implements Query {
 	async throw(err: unknown): Promise<IteratorResult<never, void>> { throw err; }
 	async setModel(): Promise<void> { /* not exercised here */ }
 	async applyFlagSettings(_settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { /* not exercised here */ }
-	async setPermissionMode(): Promise<void> { /* not exercised here */ }
+	async setPermissionMode(_mode: PermissionMode): Promise<void> { /* not exercised here */ }
 	async setMcpPermissionModeOverride(): Promise<{ warning?: string }> { return {}; }
 	async interrupt(): Promise<SDKControlInterruptResponse | undefined> { return undefined; }
 	streamInput(): never { throw new Error('not modeled'); }
@@ -114,7 +117,7 @@ class ImmediatelyDoneQuery implements Query {
  */
 class RecordingQuery extends ImmediatelyDoneQuery {
 	constructor(
-		private readonly _flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]>,
+		private readonly _warm: RecordingWarmQuery,
 		private readonly _signal: AbortSignal,
 	) { super(); }
 	override next(): Promise<IteratorResult<never, void>> {
@@ -125,17 +128,29 @@ class RecordingQuery extends ImmediatelyDoneQuery {
 			this._signal.addEventListener('abort', () => resolve({ done: true, value: undefined }), { once: true });
 		});
 	}
-	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._flagSettings.push(settings); }
+	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._warm.flagSettings.push(settings); }
+	// Not `async`: the acknowledgement promise is returned as is, so tests control its exact microtask timing.
+	override setPermissionMode(mode: PermissionMode): Promise<void> {
+		this._warm.permissionModes.push(mode);
+		return this._warm.acknowledgePermissionMode(mode);
+	}
 }
 
 class RecordingWarmQuery extends FakeWarmQuery {
 	readonly flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]> = [];
+	readonly permissionModes: PermissionMode[] = [];
+	acknowledgePermissionMode: (mode: PermissionMode) => Promise<void> = () => Promise.resolve();
+	/** The prompt stream the pipeline handed to the SDK, to observe when a prompt is released. */
+	prompts: AsyncIterable<SDKUserMessage> | undefined;
 
 	constructor(private readonly _signal: AbortSignal) { super(); }
 
-	override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
+	override query(prompt: string | AsyncIterable<SDKUserMessage>): Query {
 		this.queryCallCount++;
-		return new RecordingQuery(this.flagSettings, this._signal);
+		if (typeof prompt !== 'string') {
+			this.prompts = prompt;
+		}
+		return new RecordingQuery(this, this._signal);
 	}
 }
 
@@ -291,53 +306,6 @@ suite('ClaudeSdkPipeline', () => {
 
 	teardown(() => sinon.restore());
 
-	suite('reloadPlugins', () => {
-
-		test('forwards to the SDK Query', async () => {
-			let reloadCallCount = 0;
-			class WarmWithReload extends FakeWarmQuery {
-				override query(_prompt: string | AsyncIterable<SDKUserMessage>): Query {
-					this.queryCallCount++;
-					const q = new ImmediatelyDoneQuery();
-					(q as unknown as { reloadPlugins: () => Promise<{ commands: { name: string }[] }> }).reloadPlugins =
-						async () => { reloadCallCount++; return { commands: [] }; };
-					return q;
-				}
-			}
-			const controller = new AbortController();
-			const warm = new WarmWithReload();
-			const fileService = createInMemoryFileService(disposables, Schemas.file);
-			const db = new TestSessionDatabase();
-			const dbRef: IReference<ISessionDatabase> = { object: db, dispose: () => { } };
-			const services = new ServiceCollection(
-				[ILogService, new NullLogService()],
-				[IFileService, fileService],
-				[ISessionDataService, createSessionDataService(db)],
-				[IDiffComputeService, createZeroDiffComputeService()],
-			);
-			const inst: IInstantiationService = disposables.add(new InstantiationService(services));
-			const subagents = disposables.add(new SubagentRegistry());
-			const pipeline = disposables.add(inst.createInstance(
-				ClaudeSdkPipeline,
-				'sess-2',
-				URI.parse(buildDefaultChatUri('claude:/sess-2')),
-				fixedChatOwnerRef(URI.parse('claude:/sess-2')),
-				URI.parse('claude:/sess-2'),
-				warm,
-				controller,
-				dbRef,
-				subagents,
-				undefined,
-			));
-			// Bind the query by issuing a send (iterator closes immediately).
-			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* expected */ });
-			await Promise.resolve();
-
-			await pipeline.reloadPlugins();
-			assert.strictEqual(reloadCallCount, 1);
-		});
-	});
-
 	suite('initial state', () => {
 
 		test('isResumed starts false and isAborted starts false', () => {
@@ -467,8 +435,9 @@ suite('ClaudeSdkPipeline', () => {
 				async rematerialize() {
 					assert.strictEqual(exited.isResolved, true, 'the old process must finish writing before resume');
 					rebuilt = true;
-					return { warm: new FakeWarmQuery(), abortController: new AbortController() };
+					return { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
 				},
+				acceptLaunch() { },
 			});
 			const recovery = pipeline.rebindForRestart();
 			message.complete({ done: false, value: makeResultSuccess('sess-1') });
@@ -518,8 +487,8 @@ suite('ClaudeSdkPipeline', () => {
 
 		test('replacement waiting for previous shutdown can be cancelled before recovery starts', async () => {
 			const { pipeline, shutdownStarted, releaseShutdown, cancelledTurn } = await createPipelineWithGatedShutdown(disposables);
-			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController() };
-			const rematerializer: IRematerializer = { async rematerialize() { return fresh; } };
+			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
+			const rematerializer: IRematerializer = { async rematerialize() { return fresh; }, acceptLaunch() { } };
 			const rebuild = sinon.spy(rematerializer, 'rematerialize');
 			pipeline.attachRematerializer(rematerializer);
 			const abort = pipeline.abort();
@@ -555,8 +524,9 @@ suite('ClaudeSdkPipeline', () => {
 			});
 			pipeline.attachRematerializer({
 				async rematerialize() {
-					return { warm: freshWarm, abortController: new AbortController() };
+					return { warm: freshWarm, abortController: new AbortController(), launch: testLaunch };
 				},
+				acceptLaunch() { },
 			});
 			const signals: AgentSignal[] = [];
 			disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
@@ -589,8 +559,8 @@ suite('ClaudeSdkPipeline', () => {
 		test('replacement waiting for previous shutdown still fails when shutdown fails', async () => {
 			const { pipeline, shutdownStarted, releaseShutdown, cancelledTurn } = await createPipelineWithGatedShutdown(disposables);
 			const failure = new Error('shutdown failed');
-			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController() };
-			const rematerializer: IRematerializer = { async rematerialize() { return fresh; } };
+			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
+			const rematerializer: IRematerializer = { async rematerialize() { return fresh; }, acceptLaunch() { } };
 			const rebuild = sinon.spy(rematerializer, 'rematerialize');
 			pipeline.attachRematerializer(rematerializer);
 			const aborted = assert.rejects(pipeline.abort(), error => error === failure);
@@ -638,17 +608,19 @@ suite('ClaudeSdkPipeline', () => {
 				await seed;
 
 				const enteredRebuild = new DeferredPromise<void>();
-				const releaseRebuild = new DeferredPromise<{ warm: FakeWarmQuery; abortController: AbortController }>();
+				const releaseRebuild = new DeferredPromise<{ warm: FakeWarmQuery; abortController: AbortController; launch: IClaudeLaunch }>();
+				const acceptLaunch = sinon.spy();
 				pipeline.attachRematerializer({
 					async rematerialize() {
 						enteredRebuild.complete();
 						return releaseRebuild.p;
 					},
+					acceptLaunch,
 				});
 				const cancelled = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
 				await enteredRebuild.p;
 				const abort = pipeline.abort();
-				const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController() };
+				const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
 				try {
 					if (first === 'rebuild') {
 						releaseRebuild.complete(fresh);
@@ -670,6 +642,7 @@ suite('ClaudeSdkPipeline', () => {
 					freshDisposals: fresh.warm.asyncDisposeCount,
 					freshQueries: fresh.warm.queryCallCount,
 					aborted: pipeline.isAborted,
+					accepted: acceptLaunch.callCount,
 				}, {
 					closedBeforeInterrupt: false,
 					queryReturns: 1,
@@ -677,6 +650,7 @@ suite('ClaudeSdkPipeline', () => {
 					freshDisposals: 1,
 					freshQueries: 0,
 					aborted: true,
+					accepted: 0,
 				});
 			});
 		}
@@ -716,7 +690,7 @@ suite('ClaudeSdkPipeline', () => {
 			const oldRemoved = sinon.spy(controller.signal, 'removeEventListener');
 			const newAdded = sinon.spy(replacement.signal, 'addEventListener');
 			const newRemoved = sinon.spy(replacement.signal, 'removeEventListener');
-			pipeline.attachRematerializer({ rematerialize: async () => ({ warm: new FakeWarmQuery(), abortController: replacement }) });
+			pipeline.attachRematerializer({ rematerialize: async () => ({ warm: new FakeWarmQuery(), abortController: replacement, launch: testLaunch }), acceptLaunch() { } });
 			await pipeline.rebindForRestart();
 			const afterRebind = { oldRemoved: oldRemoved.callCount, newAdded: newAdded.callCount, newRemoved: newRemoved.callCount };
 			pipeline.dispose();
@@ -737,8 +711,9 @@ suite('ClaudeSdkPipeline', () => {
 					const ctl = new AbortController();
 					const warm = new FakeWarmQuery();
 					built.push({ warm, controller: ctl });
-					return { warm, abortController: ctl };
+					return { warm, abortController: ctl, launch: testLaunch };
 				},
+				acceptLaunch() { },
 			};
 			pipeline.attachRematerializer(rematerializer);
 
@@ -762,11 +737,13 @@ suite('ClaudeSdkPipeline', () => {
 			const { pipeline } = createPipeline(disposables);
 			const rebuildErr = new Error('rematerialize failed');
 			let calls = 0;
+			const acceptLaunch = sinon.spy();
 			pipeline.attachRematerializer({
 				async rematerialize() {
 					calls++;
 					throw rebuildErr;
 				},
+				acceptLaunch,
 			});
 
 			pipeline.abort();
@@ -774,19 +751,21 @@ suite('ClaudeSdkPipeline', () => {
 				() => assert.fail('expected rejection'),
 				err => assert.strictEqual(err, rebuildErr),
 			);
-			assert.strictEqual(calls, 1);
+			assert.deepStrictEqual({ calls, accepted: acceptLaunch.callCount }, { calls: 1, accepted: 0 });
 		});
 
 		test('abort issued while the rematerializer is still resolving cancels the freshly-built controller (rebind-window race)', async () => {
 			const { pipeline } = createPipeline(disposables);
 			const enteredRebuild = new DeferredPromise<void>();
 			const releaseRebuild = new DeferredPromise<{ warm: FakeWarmQuery; controller: AbortController }>();
+			const acceptLaunch = sinon.spy();
 			pipeline.attachRematerializer({
 				async rematerialize() {
 					enteredRebuild.complete();
 					const pair = await releaseRebuild.p;
-					return { warm: pair.warm, abortController: pair.controller };
+					return { warm: pair.warm, abortController: pair.controller, launch: testLaunch };
 				},
+				acceptLaunch,
 			});
 
 			await pipeline.abort();
@@ -803,7 +782,8 @@ suite('ClaudeSdkPipeline', () => {
 				freshQueries: freshWarm.queryCallCount,
 				aborted: pipeline.isAborted,
 				activeTurn: pipeline.hasActiveTurn,
-			}, { freshAborted: true, freshDisposals: 1, freshQueries: 0, aborted: true, activeTurn: false });
+				accepted: acceptLaunch.callCount,
+			}, { freshAborted: true, freshDisposals: 1, freshQueries: 0, aborted: true, activeTurn: false, accepted: 0 });
 		});
 
 		test('a rebind ignores late old results and completes the replacement from its own query', async () => {
@@ -842,7 +822,7 @@ suite('ClaudeSdkPipeline', () => {
 
 			const signals: AgentSignal[] = [];
 			disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
-			pipeline.attachRematerializer({ rematerialize: async () => ({ warm: replacementRuntime.warm, abortController: new AbortController() }) });
+			pipeline.attachRematerializer({ rematerialize: async () => ({ warm: replacementRuntime.warm, abortController: new AbortController(), launch: testLaunch }), acceptLaunch() { } });
 			await pipeline.rebindForRestart();
 			const replacement = DeferredPromise.fromPromise(pipeline.send(makePrompt('replacement'), 'turn-replacement'));
 			const replacementPrompt = await (await replacementRuntime.prompts.p).next();
@@ -871,13 +851,14 @@ suite('ClaudeSdkPipeline', () => {
 
 		test('restart invokes the rebuild command with its owning receiver', async () => {
 			const { pipeline } = createPipeline(disposables);
-			const rebuilt = { warm: new FakeWarmQuery(), abortController: new AbortController() };
+			const rebuilt = { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
 			const requests: { reason: 'restart' | 'recover'; receiver: IRematerializer }[] = [];
 			const rematerializer: IRematerializer = {
 				async rematerialize(reason) {
 					requests.push({ reason, receiver: this });
 					return rebuilt;
 				},
+				acceptLaunch() { },
 			};
 			pipeline.attachRematerializer(rematerializer);
 			await pipeline.rebindForRestart();
@@ -892,21 +873,45 @@ suite('ClaudeSdkPipeline', () => {
 			});
 		});
 
+		test('an adopted rebuild hands its launch back before the rebind resolves', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const events: string[] = [];
+			const accepted: IClaudeLaunch[] = [];
+			pipeline.attachRematerializer({
+				async rematerialize() {
+					events.push('rematerialize');
+					return { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
+				},
+				acceptLaunch(launch) {
+					events.push('acceptLaunch');
+					accepted.push(launch);
+				},
+			});
+			await pipeline.rebindForRestart();
+			events.push('resolved');
+			assert.deepStrictEqual({ events, sameLaunch: accepted.length === 1 && accepted[0] === testLaunch }, {
+				events: ['rematerialize', 'acceptLaunch', 'resolved'],
+				sameLaunch: true,
+			});
+		});
+
 		test('dispose while rebuilding cancels and releases the late command result', async () => {
 			const { pipeline, warm } = createPipeline(disposables);
 			const enteredRebuild = new DeferredPromise<void>();
-			const rebuilt = new DeferredPromise<{ warm: FakeWarmQuery; abortController: AbortController }>();
+			const rebuilt = new DeferredPromise<{ warm: FakeWarmQuery; abortController: AbortController; launch: IClaudeLaunch }>();
+			const acceptLaunch = sinon.spy();
 			pipeline.attachRematerializer({
 				rematerialize() {
 					enteredRebuild.complete();
 					return rebuilt.p;
 				},
+				acceptLaunch,
 			});
 			await pipeline.abort();
 			const rejected = assert.rejects(pipeline.send(makePrompt('pending'), 'turn-A'), isCancellationError);
 			await enteredRebuild.p;
 			pipeline.dispose();
-			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController() };
+			const fresh = { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
 			rebuilt.complete(fresh);
 			await rejected;
 			assert.deepStrictEqual({
@@ -915,7 +920,8 @@ suite('ClaudeSdkPipeline', () => {
 				freshQueries: fresh.warm.queryCallCount,
 				freshAborted: fresh.abortController.signal.aborted,
 				activeTurn: pipeline.hasActiveTurn,
-			}, { originalDisposals: 1, freshDisposals: 1, freshQueries: 0, freshAborted: true, activeTurn: false });
+				accepted: acceptLaunch.callCount,
+			}, { originalDisposals: 1, freshDisposals: 1, freshQueries: 0, freshAborted: true, activeTurn: false, accepted: 0 });
 		});
 	});
 
@@ -930,6 +936,62 @@ suite('ClaudeSdkPipeline', () => {
 			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* expected: stream ends without result */ });
 			await Promise.resolve();
 			assert.strictEqual(warm.queryCallCount, 1);
+		});
+	});
+
+	suite('setPermissionMode', () => {
+
+		/** Binds a query with a first prompt and returns the SDK-side prompt reader past it. */
+		async function bindWithFirstPrompt(disposables: Pick<DisposableStore, 'add'>) {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'default');
+			pipeline.send(makePrompt('p1'), 'turn-A').catch(() => { /* stream ends on dispose */ });
+			await flushMicrotasks();
+			const prompts = warm.prompts![Symbol.asyncIterator]();
+			await prompts.next();
+			return { pipeline, warm, prompts };
+		}
+
+		test('a downgrade requested right as an elevated write is acknowledged is applied before a waiting prompt is queued', async () => {
+			const { pipeline, warm, prompts } = await bindWithFirstPrompt(disposables);
+			const acknowledgeBypass = new DeferredPromise<void>();
+			const acknowledgeDefault = new DeferredPromise<void>();
+			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : acknowledgeDefault.p;
+			const events: string[] = [];
+
+			const elevated = pipeline.setPermissionMode('bypassPermissions');
+			// Waits for the in-flight elevated write before queueing.
+			pipeline.send(makePrompt('p2'), 'turn-B').catch(() => { /* stream ends on dispose */ });
+			const queued = prompts.next().then(() => events.push('prompt queued'));
+			// Runs right after the write sees the acknowledgement and finds nothing left to apply.
+			const downgraded = acknowledgeBypass.p.then(() => pipeline.setPermissionMode('default'));
+			acknowledgeBypass.complete();
+			await timeout(0);
+			events.push('default acknowledged');
+			acknowledgeDefault.complete();
+			await Promise.all([elevated, downgraded, queued]);
+
+			assert.deepStrictEqual({ permissionModes: warm.permissionModes, events }, {
+				permissionModes: ['bypassPermissions', 'default'],
+				events: ['default acknowledged', 'prompt queued'],
+			});
+		});
+
+		test('send does not queue a prompt when the newly bound query rejects a buffered downgrade', async () => {
+			let warm!: RecordingWarmQuery;
+			const { pipeline } = createPipeline(disposables, signal => (warm = new RecordingWarmQuery(signal)));
+			pipeline.seedCurrentConfig('claude-sonnet-4-5', undefined, 'bypassPermissions');
+			// No query is bound yet, so the downgrade is buffered for the first bind.
+			await pipeline.setPermissionMode('default');
+			warm.acknowledgePermissionMode = () => Promise.reject(new Error('rejected'));
+
+			const sending = pipeline.send(makePrompt('p1'), 'turn-A').then(() => 'completed', (err: Error) => err.message);
+			// A queued prompt never settles here, because the stream stays open.
+			await timeout(0);
+			const outcome = await Promise.race([sending, Promise.resolve('queued')]);
+
+			assert.deepStrictEqual({ outcome, permissionModes: warm.permissionModes }, { outcome: 'rejected', permissionModes: ['default', 'default'] });
 		});
 	});
 
@@ -998,8 +1060,9 @@ suite('ClaudeSdkPipeline', () => {
 				async rematerialize() {
 					const ctl = new AbortController();
 					warm2 = new RecordingWarmQuery(ctl.signal);
-					return { warm: warm2, abortController: ctl };
+					return { warm: warm2, abortController: ctl, launch: testLaunch };
 				},
+				acceptLaunch() { },
 			});
 			pipeline.send(makePrompt('p2'), 'turn-B').catch(() => { /* stream ends without result */ });
 			await flushMicrotasks();
@@ -1029,18 +1092,21 @@ suite('ClaudeSdkPipeline', () => {
 
 		test('abort + send rejects with a CancellationError-shaped error after the rematerializer runs (when rematerializer rejects with one)', async () => {
 			const { pipeline } = createPipeline(disposables);
+			const acceptLaunch = sinon.spy();
 			pipeline.attachRematerializer({
 				async rematerialize() {
 					const err = new Error('Canceled');
 					err.name = 'Canceled';
 					throw err;
 				},
+				acceptLaunch,
 			});
 			pipeline.abort();
 			await pipeline.send(makePrompt('p1'), 'turn-A').then(
 				() => assert.fail('expected rejection'),
 				err => assert.ok(isCancellationError(err), `expected cancellation, got ${err}`),
 			);
+			assert.strictEqual(acceptLaunch.callCount, 0);
 		});
 	});
 });

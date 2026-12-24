@@ -26,9 +26,11 @@ import {
 	ICloudSandboxCreateSessionRequest,
 	ICloudSandboxCreatedSession,
 	ICloudSandboxDiscoveredSession,
+	ICloudSandboxEnvironmentSessionTask,
 	ICloudSandboxDiscoveryOptions,
 	ICloudSandboxDiscoveryResult,
 	ICloudSandboxEnvironment,
+	ICloudSandboxForwardedPort,
 	ICloudSandboxIdentityToken,
 	ICloudSandboxModelCatalog,
 	ICloudSandboxPreparedAuthentication,
@@ -39,6 +41,7 @@ import {
 	ICloudSandboxSessionFeedConnection,
 	IMissionControlEnvironment,
 } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { parseCloudSandboxPortRelayTarget } from '../../../../../platform/agentHost/common/cloudSandboxPortRelay.js';
 import { getGitHubRequestId } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { createPricingMetaFromBilling, normalizeCAPIBilling } from '../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { SessionModelInfo } from '../../../../../platform/agentHost/common/state/protocol/state.js';
@@ -57,7 +60,7 @@ import { RequestError } from '../../../../../platform/github/common/types.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IRequestService, asText } from '../../../../../platform/request/common/request.js';
-import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
+import { AuthenticationSession, IAuthenticationGetSessionsOptions, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { IWorkbenchGitHubService, toGitHubAuthorizationContext } from '../../../../services/github/common/githubService.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { CloudSandboxDiscovery, ICloudSandboxDiscoverySource, getTaskEnvironmentBinding, isConcreteEnvironmentId } from '../../../../../platform/agentHost/common/cloudSandboxDiscovery.js';
@@ -84,6 +87,9 @@ const DEFAULT_WAKING_RETRY_AFTER_SECONDS = 5;
 
 /** Fallback scopes when the product does not configure `defaultChatAgent.providerScopes`. */
 const FALLBACK_SCOPES = ['read:user', 'user:email', 'repo', 'workflow'];
+
+/** Pages of 100 sessions of an environment to search for one session before giving up. */
+const MAX_ENVIRONMENT_SESSION_LOOKUP_PAGES = 20;
 
 /** Coordinates sandbox lifecycle, discovery, and recorded history. Supported operations use typed GitHub clients with host-owned execution. */
 export class CloudSandboxApiService extends Disposable implements ICloudSandboxApiService {
@@ -162,13 +168,13 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 		return session ? this._accountKeyForSession(session) : undefined;
 	}
 
-	private async _resolveStableGitHubSession(): Promise<AuthenticationSession | undefined> {
+	private async _resolveStableGitHubSession(options?: IAuthenticationGetSessionsOptions): Promise<AuthenticationSession | undefined> {
 		const generation = this._accountGeneration;
-		let session = await this._resolveGitHubSession();
+		let session = await this._resolveGitHubSession(options);
 		const accountKey = session ? this._accountKeyForSession(session) : undefined;
 		if (generation !== this._accountGeneration) {
 			const currentGeneration = this._accountGeneration;
-			const currentSession = await this._resolveGitHubSession();
+			const currentSession = await this._resolveGitHubSession(options);
 			const currentAccountKey = currentSession ? this._accountKeyForSession(currentSession) : undefined;
 			if (currentGeneration !== this._accountGeneration || accountKey !== currentAccountKey) {
 				throw new CancellationError();
@@ -541,6 +547,50 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 		this._discovery.invalidate();
 	}
 
+	async listPorts(environmentId: string, token: CancellationToken): Promise<readonly ICloudSandboxForwardedPort[]> {
+		const ports = await this._withApiClient(token, { caller: 'mc.environmentClient.listPorts' },
+			(client, cancellationToken, options) => client.environments.listPorts(environmentId, cancellationToken, options),
+			{ action: 'list ports' });
+		return ports.map(({ port, url }) => ({ port, url }));
+	}
+
+	async forwardPort(environmentId: string, port: number, token: CancellationToken): Promise<ICloudSandboxForwardedPort> {
+		const forwarded = await this._withApiClient(token, { caller: 'mc.environmentClient.forwardPort', priority: 'mutation' },
+			(client, cancellationToken, options) => client.environments.forwardPort(environmentId, port, cancellationToken, options),
+			{ action: 'forward port' });
+		return { port: forwarded.port, url: forwarded.url };
+	}
+
+	async stopForwardingPort(environmentId: string, port: number, token: CancellationToken): Promise<void> {
+		await this._withApiClient(token, { caller: 'mc.environmentClient.stopForwardingPort', priority: 'mutation' },
+			(client, cancellationToken, options) => client.environments.stopForwardingPort(environmentId, port, cancellationToken, options),
+			{ action: 'stop forwarding port' });
+	}
+
+	async getForwardedPortAccessToken(environmentId: string, forwarded: ICloudSandboxForwardedPort, token: CancellationToken): Promise<string | undefined> {
+		const target = parseCloudSandboxPortRelayTarget(forwarded.url, forwarded.port);
+		if (!target) {
+			throw new Error('Invalid private forwarded port address');
+		}
+		return this._withApiClient(token, { caller: 'mc.environmentClient.listPorts', noCache: true }, async (client, cancellationToken, options) => {
+			const ports = await client.environments.listPorts(environmentId, cancellationToken, options);
+			const listed = ports.some(({ port, url }) => port === forwarded.port && parseCloudSandboxPortRelayTarget(url, port)?.url.href === target.url.href);
+			if (!listed) {
+				return undefined;
+			}
+			// A list retry can rotate the token, but the verified forward belongs only to the listing grant.
+			CancellationToken.throwIfCanceled(cancellationToken);
+			const current = await raceCancellationError(this._resolveStableGitHubSession({ silent: true }), cancellationToken);
+			if (!current?.accessToken) {
+				throw new CloudSandboxAuthenticationRequiredError();
+			}
+			if (!isEqualAuthorization(client.authorization, toGitHubAuthorizationContext(this._authenticationProviderId, current))) {
+				throw new CancellationError();
+			}
+			return current.accessToken;
+		}, { action: 'list ports' });
+	}
+
 	listSessions(token: CancellationToken, options?: ICloudSandboxDiscoveryOptions): Promise<ICloudSandboxDiscoveryResult> {
 		return this._discovery.listSessions(token, options);
 	}
@@ -623,6 +673,27 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 				this._sessionResolutions.delete(taskId);
 			}
 		}
+	}
+
+	async findEnvironmentSessionTask(environmentId: string, backendSession: string, token: CancellationToken): Promise<ICloudSandboxEnvironmentSessionTask | undefined> {
+		// Sessions are listed most recently updated first, so an open session is usually on the first page.
+		let continuation: string | undefined;
+		for (let page = 0; page < MAX_ENVIRONMENT_SESSION_LOOKUP_PAGES; page++) {
+			const response = await this._withApiClient(token, { caller: 'mc.taskClient.listSessions' },
+				(client, cancellationToken, options) => client.tasks.listSessions(cancellationToken, {
+					...options, query: { environment_id: environmentId, page_size: 100 }, continuation,
+				}),
+				{ action: 'session lookup' });
+			const session = response.sessions.find(session => session.environment_id === environmentId && session.ahp_resource_uri === backendSession);
+			if (session) {
+				return session.task_id ? { taskId: session.task_id, sessionId: session.id } : undefined;
+			}
+			if (!response.nextPath || response.nextPath === continuation) {
+				return undefined;
+			}
+			continuation = response.nextPath;
+		}
+		throw new Error(localize('environmentSessionLookupIncomplete', "Couldn't find the session among the many sessions of its environment on GitHub."));
 	}
 
 	async reserveSession(request: ICloudSandboxReserveSessionRequest, token: CancellationToken): Promise<ICloudSandboxReservedSession> {
@@ -1169,13 +1240,13 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 	}
 
 	/** A GitHub session carrying at least the configured chat provider scopes. */
-	private async _resolveGitHubSession(): Promise<AuthenticationSession | undefined> {
+	private async _resolveGitHubSession(options?: IAuthenticationGetSessionsOptions): Promise<AuthenticationSession | undefined> {
 		const providerId = this._authenticationProviderId;
 		const scopes = this._productService.defaultChatAgent?.providerScopes?.[0] ?? FALLBACK_SCOPES;
 
 		let exact: readonly AuthenticationSession[];
 		try {
-			exact = await this._authenticationService.getSessions(providerId, [...scopes], undefined, true);
+			exact = await this._authenticationService.getSessions(providerId, [...scopes], options, true);
 		} catch (error) {
 			// Throws when the auth provider extension has not registered yet.
 			this._logService.warn(`${LOG_PREFIX} getSessions('${providerId}') failed: ${toErrorMessage(error)}`);
@@ -1186,7 +1257,7 @@ export class CloudSandboxApiService extends Disposable implements ICloudSandboxA
 		}
 
 		// Fall back to the narrowest session whose scopes are a superset of what we need.
-		const all = await this._authenticationService.getSessions(providerId, undefined, undefined, true);
+		const all = await this._authenticationService.getSessions(providerId, undefined, options, true);
 		const required = new Set(scopes);
 		let best: { session: AuthenticationSession; extra: number } | undefined;
 		for (const session of all) {

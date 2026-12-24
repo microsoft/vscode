@@ -55,7 +55,7 @@ it('renders diagrams at their natural size in the VS Code theme, and follows edi
 		await page.route('https://mermaid.test/**', route => {
 			const url = route.request().url();
 			const body = url.endsWith('/editor/index.html') ? editorHtml
-				: url.endsWith('/editor/index.js') ? guest.outputFiles[0].text
+				: url.endsWith('/editor/markdown-editor.js') ? guest.outputFiles[0].text
 					: url.endsWith('/host.js') ? host.outputFiles[0].text
 						: `<html><body style="margin: 0"><iframe src="/editor/index.html" style="width: 800px; height: 150px; border: none; display: block"></iframe><script type="module" src="/host.js"></script></body></html>`;
 			return route.fulfill({ contentType: url.endsWith('.js') ? 'text/javascript' : 'text/html', body });
@@ -263,9 +263,73 @@ it('keeps subgraph titles clear of SVG text edge labels', async () => {
 	}
 });
 
+it('re-reports natural height when the frame is reused with unchanged height', async () => {
+	const build = (contents: string) => esbuild.build({
+		stdin: { contents, resolveDir: extensionDir, loader: 'ts' },
+		bundle: true,
+		write: false,
+		format: 'esm',
+		platform: 'browser',
+		loader: { '.ttf': 'dataurl', '.css': 'text' },
+	});
+	const initialText = 'flowchart TD\n A[Top] --> B[Middle]\n B --> C[Bottom]';
+	const [guest, host] = await Promise.all([
+		build(`import './preview-src/markdownEditor/index';`),
+		build(`
+			import { HubRpcConnection, WindowMessageTransport } from '@vscode/hubrpc/web';
+			import { WebEditorHost } from '@vscode/web-editors';
+			const frame = document.querySelector('iframe');
+			const host = new WebEditorHost({
+				connection: HubRpcConnection.fromTransport(new WindowMessageTransport(window, frame.contentWindow, true)),
+				initialText: ${JSON.stringify(initialText)},
+			});
+			const reportedHeights = [];
+			host.onDidReportSize(({ height }) => { reportedHeights.push(height); frame.style.height = height + 'px'; });
+			window.mermaidTest = {
+				setText: text => host.setText(text),
+				reuse: (text, readOnly) => { frame.style.height = '150px'; host.reuse(text, readOnly); },
+				reportedHeights,
+			};
+		`),
+	]);
+	const editorHtml = renderMermaidEditorHtml('').replace('<head>', `<head><style data-theme>html:root { ${themes.light} }</style>`);
+
+	const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+	try {
+		const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+		const errors: string[] = [];
+		page.on('pageerror', error => errors.push(error.message));
+		await page.route('https://mermaid-reuse.test/**', route => {
+			const url = route.request().url();
+			const body = url.endsWith('/editor/index.html') ? editorHtml
+				: url.endsWith('/editor/markdown-editor.js') ? guest.outputFiles[0].text
+					: url.endsWith('/host.js') ? host.outputFiles[0].text
+						: `<html><body style="margin: 0"><iframe src="/editor/index.html" style="width: 800px; height: 150px; border: none; display: block"></iframe><script type="module" src="/host.js"></script></body></html>`;
+			return route.fulfill({ contentType: url.endsWith('.js') ? 'text/javascript' : 'text/html', body });
+		});
+		await page.goto('https://mermaid-reuse.test/');
+		const frame = page.frames().find(f => f.url().endsWith('/editor/index.html'))!;
+		await frame.locator('svg').filter({ hasText: 'Bottom' }).waitFor();
+		await page.waitForFunction(() => window.mermaidTest.reportedHeights.length > 0);
+		const firstHeight = await page.evaluate(() => window.mermaidTest.reportedHeights.at(-1)!);
+		const countBeforeReuse = await page.evaluate(() => window.mermaidTest.reportedHeights.length);
+
+		await page.evaluate(text => window.mermaidTest.reuse!(text, true), initialText);
+		await page.waitForFunction(n => window.mermaidTest.reportedHeights.length > n, countBeforeReuse);
+		const afterReuse = await page.evaluate(() => ({
+			height: window.mermaidTest.reportedHeights.at(-1),
+			frameHeight: parseInt(document.querySelector('iframe')!.style.height, 10),
+		}));
+		assert.deepEqual(afterReuse, { height: firstHeight, frameHeight: firstHeight });
+		assert.deepEqual(errors, []);
+	} finally {
+		await browser.close();
+	}
+});
+
 declare global {
 	interface Window {
-		mermaidTest: { setText(text: string): void; reportedHeights: number[] };
+		mermaidTest: { setText(text: string): void; reuse?(text: string, readOnly: boolean): void; reportedHeights: number[] };
 		placeSubgraphTitles(svg: SVGSVGElement): boolean;
 	}
 }

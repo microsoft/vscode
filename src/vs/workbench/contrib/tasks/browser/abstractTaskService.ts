@@ -49,7 +49,7 @@ import { ITerminalProfileResolverService } from '../../terminal/common/terminal.
 
 import { CommandString, ConfiguringTask, ContributedTask, CustomTask, ExecutionEngine, InMemoryTask, InstancePolicy, ITaskConfig, ITaskEvent, ITaskIdentifier, ITaskInactiveEvent, ITaskProcessEndedEvent, ITaskSet, JsonSchemaVersion, KeyedTaskIdentifier, RerunAllRunningTasksCommandId, RuntimeType, Task, TASK_RUNNING_STATE, TaskDefinition, TaskEventKind, TaskGroup, TaskRunSource, TaskSettingId, TaskSorter, TaskSourceKind, TasksSchemaProperties, USER_TASKS_GROUP_KEY } from '../common/tasks.js';
 import { ChatAgentLocation, ChatModeKind } from '../../chat/common/constants.js';
-import { CustomExecutionSupportedContext, ICustomizationProperties, IProblemMatcherRunOptions, ITaskFilter, ITaskProvider, ITaskService, IWorkspaceFolderTaskResult, ProcessExecutionSupportedContext, ServerlessWebContext, ShellExecutionSupportedContext, TaskCommandsRegistered, TaskExecutionSupportedContext, TasksAvailableContext } from '../common/taskService.js';
+import { CustomExecutionSupportedContext, ICustomizationProperties, IProblemMatcherRunOptions, ITaskFilter, ITaskRunOptions, ITaskProvider, ITaskService, IWorkspaceFolderTaskResult, ProcessExecutionSupportedContext, ServerlessWebContext, ShellExecutionSupportedContext, TaskCommandsRegistered, TaskExecutionSupportedContext, TasksAvailableContext } from '../common/taskService.js';
 import { assertTaskWorkspaceTrust, ITaskExecuteResult, ITaskResolver, ITaskSummary, ITaskSystem, ITaskSystemInfo, ITaskTerminateResponse, TaskError, TaskErrors, TaskExecuteKind, Triggers, VerifiedTask } from '../common/taskSystem.js';
 import { getTemplates as getTaskTemplates } from '../common/taskTemplates.js';
 
@@ -1462,7 +1462,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		return executeTaskResult;
 	}
 
-	public async run(task: Task | undefined, options?: IProblemMatcherRunOptions, runSource: TaskRunSource = TaskRunSource.System): Promise<ITaskSummary | undefined> {
+	public async run(task: Task | undefined, options?: ITaskRunOptions, runSource: TaskRunSource = TaskRunSource.System): Promise<ITaskSummary | undefined> {
 		if (!(await this._trust())) {
 			return;
 		}
@@ -1475,10 +1475,10 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 			if (options && options.attachProblemMatcher && this._shouldAttachProblemMatcher(task) && !InMemoryTask.is(task)) {
 				const taskToExecute = await this._attachProblemMatcher(task);
 				if (taskToExecute) {
-					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource);
+					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource, options?.onDidSelectInstance);
 				}
 			} else {
-				executeTaskResult = await this._executeTask(task, resolver, runSource);
+				executeTaskResult = await this._executeTask(task, resolver, runSource, options?.onDidSelectInstance);
 			}
 			return executeTaskResult;
 		} catch (error) {
@@ -2090,7 +2090,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		return true;
 	}
 
-	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource): Promise<ITaskSummary> {
+	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource, onDidSelectInstance?: (task: Task) => void): Promise<ITaskSummary> {
 		let taskToRun: Task = task;
 		if (await this._saveBeforeRun()) {
 			await this._configurationService.reloadConfiguration();
@@ -2108,6 +2108,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
 		const executeResult = runSource === TaskRunSource.Reconnect ? this._getTaskSystem().reconnect(taskToRun, resolver) : this._getTaskSystem().run(taskToRun, resolver);
 		if (executeResult) {
+			onDidSelectInstance?.(executeResult.task);
 			return this._handleExecuteResult(executeResult, runSource);
 		}
 		return { exitCode: 0 };

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { getStylesLoadErrorMessage } from '../preview/preview';
 import { getSafeNotificationMessage } from '../util/notification';
 

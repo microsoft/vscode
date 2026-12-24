@@ -14,7 +14,7 @@ import { Action, ActionRunner, IAction, IActionRunner, Separator, toAction } fro
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { dispose, DisposableStore, Disposable, markAsSingleton } from '../../../../base/common/lifecycle.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
-import { INotificationViewItem, NotificationViewItem, NotificationViewItemContentChangeKind, INotificationMessage, ChoiceAction, NotificationsSettings, getNotificationsPosition } from '../../../common/notifications.js';
+import { INotificationViewItem, NotificationViewItem, NotificationViewItemContentChangeKind, INotificationMessage, ChoiceAction, NotificationsSettings, NotificationsPosition, getNotificationsPosition } from '../../../common/notifications.js';
 import { ClearNotificationAction, ExpandNotificationAction, CollapseNotificationAction, ConfigureNotificationAction, getNotificationExpandIcon, getNotificationCollapseIcon } from './notificationsActions.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { ProgressBar } from '../../../../base/browser/ui/progressbar/progressbar.js';
@@ -118,6 +118,8 @@ export class NotificationsListDelegate implements IListVirtualDelegate<INotifica
 			actions++; // secondary actions
 		}
 		this.offsetHelper.style.width = `${450 /* notifications container width */ - (10 /* padding */ + 30 /* severity icon */ + (actions * 30) /* actions */ - (Math.max(actions - 1, 0) * 4) /* less padding for actions > 1 */)}px`;
+		// Layouts with larger toolbar buttons, such as the phone workbench, size the helper themselves.
+		this.offsetHelper.style.setProperty('--notification-toolbar-actions', String(actions));
 
 		// Render message into offset helper
 		const renderedMessage = NotificationMessageRenderer.render(notification.message);
@@ -221,6 +223,7 @@ export class NotificationRenderer implements IListRenderer<INotificationViewItem
 
 	constructor(
 		private actionRunner: IActionRunner,
+		private readonly getPosition: (() => NotificationsPosition) | undefined,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@INotificationService private readonly notificationService: INotificationService
@@ -321,7 +324,7 @@ export class NotificationRenderer implements IListRenderer<INotificationViewItem
 		data.toDispose.add(data.progress);
 
 		// Renderer
-		data.renderer = this.instantiationService.createInstance(NotificationTemplateRenderer, data, this.actionRunner, this.actionRunner instanceof NotificationActionRunner ? this.actionRunner.telemetrySurface : undefined);
+		data.renderer = this.instantiationService.createInstance(NotificationTemplateRenderer, data, this.actionRunner, this.actionRunner instanceof NotificationActionRunner ? this.actionRunner.telemetrySurface : undefined, this.getPosition);
 		data.toDispose.add(data.renderer);
 
 		return data;
@@ -339,17 +342,13 @@ export class NotificationRenderer implements IListRenderer<INotificationViewItem
 export class NotificationTemplateRenderer extends Disposable {
 
 	private static closeNotificationAction: ClearNotificationAction;
-	private static expandNotificationAction: ExpandNotificationAction;
-	private static collapseNotificationAction: CollapseNotificationAction;
+	private readonly expandNotificationAction: ExpandNotificationAction;
+	private readonly collapseNotificationAction: CollapseNotificationAction;
 
-	private static updateExpandCollapseIcons(configurationService: IConfigurationService): void {
-		if (!NotificationTemplateRenderer.expandNotificationAction) {
-			return;
-		}
-
-		const position = getNotificationsPosition(configurationService);
-		NotificationTemplateRenderer.expandNotificationAction.class = ThemeIcon.asClassName(getNotificationExpandIcon(position));
-		NotificationTemplateRenderer.collapseNotificationAction.class = ThemeIcon.asClassName(getNotificationCollapseIcon(position));
+	private updateExpandCollapseIcons(configurationService: IConfigurationService): void {
+		const position = this.getPosition?.() ?? getNotificationsPosition(configurationService);
+		this.expandNotificationAction.class = ThemeIcon.asClassName(getNotificationExpandIcon(position));
+		this.collapseNotificationAction.class = ThemeIcon.asClassName(getNotificationCollapseIcon(position));
 	}
 
 	private static readonly SEVERITIES = [Severity.Info, Severity.Warning, Severity.Error];
@@ -360,6 +359,7 @@ export class NotificationTemplateRenderer extends Disposable {
 		private template: INotificationTemplateData,
 		private actionRunner: IActionRunner,
 		private readonly telemetrySurface: NotificationTelemetrySurface | undefined,
+		private readonly getPosition: (() => NotificationsPosition) | undefined,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
@@ -372,14 +372,14 @@ export class NotificationTemplateRenderer extends Disposable {
 
 		if (!NotificationTemplateRenderer.closeNotificationAction) {
 			NotificationTemplateRenderer.closeNotificationAction = markAsSingleton(instantiationService.createInstance(ClearNotificationAction, ClearNotificationAction.ID, ClearNotificationAction.LABEL));
-			NotificationTemplateRenderer.expandNotificationAction = markAsSingleton(instantiationService.createInstance(ExpandNotificationAction, ExpandNotificationAction.ID, ExpandNotificationAction.LABEL));
-			NotificationTemplateRenderer.collapseNotificationAction = markAsSingleton(instantiationService.createInstance(CollapseNotificationAction, CollapseNotificationAction.ID, CollapseNotificationAction.LABEL));
-			NotificationTemplateRenderer.updateExpandCollapseIcons(configurationService);
 		}
+		this.expandNotificationAction = this._register(instantiationService.createInstance(ExpandNotificationAction, ExpandNotificationAction.ID, ExpandNotificationAction.LABEL));
+		this.collapseNotificationAction = this._register(instantiationService.createInstance(CollapseNotificationAction, CollapseNotificationAction.ID, CollapseNotificationAction.LABEL));
+		this.updateExpandCollapseIcons(configurationService);
 
 		this._register(configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(NotificationsSettings.NOTIFICATIONS_POSITION)) {
-				NotificationTemplateRenderer.updateExpandCollapseIcons(configurationService);
+				this.updateExpandCollapseIcons(configurationService);
 			}
 		}));
 	}
@@ -498,7 +498,7 @@ export class NotificationTemplateRenderer extends Disposable {
 		}
 
 		if (showExpandCollapseAction) {
-			actions.push(notification.expanded ? NotificationTemplateRenderer.collapseNotificationAction : NotificationTemplateRenderer.expandNotificationAction);
+			actions.push(notification.expanded ? this.collapseNotificationAction : this.expandNotificationAction);
 		}
 
 		// Close (unless progress is showing)

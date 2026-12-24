@@ -14,16 +14,16 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { Dimension, size, clearNode, $, EventHelper } from '../../../../base/browser/dom.js';
+import { Dimension, size, clearNode, $, EventHelper, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { assertReturnsAllDefined } from '../../../../base/common/types.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IWorkspaceContextService, isSingleFolderWorkspaceIdentifier, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { EditorOpenSource, IEditorOptions } from '../../../../platform/editor/common/editor.js';
 import { computeEditorAriaLabel, EditorPaneDescriptor } from '../../editor.js';
-import { ButtonBar } from '../../../../base/browser/ui/button/button.js';
+import { Button, ButtonBar } from '../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
 import { SimpleIconLabel } from '../../../../base/browser/ui/iconLabel/simpleIconLabel.js';
 import { FileChangeType, FileOperationError, FileOperationResult, IFileService } from '../../../../platform/files/common/files.js';
@@ -53,7 +53,7 @@ export abstract class EditorPlaceholder extends EditorPane {
 
 	private container: HTMLElement | undefined;
 	private scrollbar: DomScrollableElement | undefined;
-	private readonly inputDisposable = this._register(new MutableDisposable());
+	private readonly inputDisposable = this._register(new MutableDisposable<DisposableStore>());
 
 	constructor(
 		id: string,
@@ -86,19 +86,17 @@ export abstract class EditorPlaceholder extends EditorPane {
 			return;
 		}
 
-		// Render Input
-		this.inputDisposable.value = await this.renderInput(input, options);
-	}
-
-	private async renderInput(input: EditorInput, options: IEditorOptions | undefined): Promise<IDisposable> {
 		const [container, scrollbar] = assertReturnsAllDefined(this.container, this.scrollbar);
 
 		// Reset any previous contents
+		const disposables = this.inputDisposable.value = new DisposableStore();
 		clearNode(container);
 
 		// Delegate to implementation for contents
-		const disposables = new DisposableStore();
 		const { icon, label, actions } = await this.getContents(input, options, disposables);
+		if (disposables.isDisposed || token.isCancellationRequested) {
+			return;
+		}
 		const truncatedLabel = truncate(label, EditorPlaceholder.PLACEHOLDER_LABEL_MAX_LENGTH);
 
 		// Icon
@@ -116,9 +114,10 @@ export abstract class EditorPlaceholder extends EditorPane {
 		container.setAttribute('aria-label', `${computeEditorAriaLabel(input, undefined, this.group, undefined)}, ${truncatedLabel}`);
 
 		// Buttons
+		let buttons: ButtonBar | undefined;
 		if (actions.length) {
 			const actionsContainer = container.appendChild($('.editor-placeholder-buttons-container'));
-			const buttons = disposables.add(new ButtonBar(actionsContainer));
+			buttons = disposables.add(new ButtonBar(actionsContainer));
 
 			for (let i = 0; i < actions.length; i++) {
 				const button = disposables.add(buttons.addButton({
@@ -140,10 +139,31 @@ export abstract class EditorPlaceholder extends EditorPane {
 		// Adjust scrollbar
 		scrollbar.scanDomNode();
 
-		return disposables;
+		let primaryActionContent: HTMLElement | undefined;
+		this.providePrimaryActionContent?.(input, disposables, content => {
+			if (disposables.isDisposed || content === primaryActionContent) {
+				return;
+			}
+			const firstButton = buttons?.buttons[0];
+			if (primaryActionContent && isAncestorOfActiveElement(primaryActionContent)) {
+				firstButton?.focus();
+			}
+			primaryActionContent?.remove();
+			primaryActionContent = content;
+			if (firstButton instanceof Button) {
+				firstButton.secondary = !!content;
+			}
+			if (content) {
+				container.appendChild(content);
+			}
+			scrollbar.scanDomNode();
+		});
 	}
 
 	protected abstract getContents(input: EditorInput, options: IEditorOptions | undefined, disposables: DisposableStore): Promise<IEditorPlaceholderContents>;
+
+	/** Optional content that takes over the primary action until cleared or replaced. */
+	protected providePrimaryActionContent?(input: EditorInput, disposables: DisposableStore, setContent: (content: HTMLElement | undefined) => void): void;
 
 	override clearInput(): void {
 		if (this.container) {

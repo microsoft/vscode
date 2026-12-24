@@ -44,8 +44,10 @@ export class MobileChatInputActionViewItem extends BaseActionViewItem {
 		dom.append(trigger, renderModelChipChevron());
 		this.renderDisposables.add(autorun(reader => {
 			const mode = this.mode.currentMode.read(reader).label.read(reader);
-			const name = this.model.currentModel.read(reader)?.metadata.name ?? localize('auto', "Auto");
+			const loading = this.model.isSessionLoading?.read(reader);
+			const name = loading ? localize('chat.modelPicker.modelsLabel', "Models") : this.model.currentModel.read(reader)?.metadata.name ?? localize('auto', "Auto");
 			label.textContent = name;
+			trigger.ariaDisabled = loading ? 'true' : null;
 			trigger.ariaLabel = localize('pick', "Pick Mode and Model, {0}, {1}", mode, name);
 		}));
 		this.renderDisposables.add(dom.addDisposableListener(trigger, dom.EventType.KEY_DOWN, event => {
@@ -65,7 +67,7 @@ export class MobileChatInputActionViewItem extends BaseActionViewItem {
 	}
 
 	private async open(): Promise<void> {
-		if (!this.trigger || this.showing) {
+		if (!this.trigger || this.showing || this.model.isSessionLoading?.get()) {
 			return;
 		}
 		this.showing = true;

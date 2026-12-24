@@ -36,7 +36,7 @@ import { ISessionGridSlot, ISessionsPartService, SessionGridRequest } from '../.
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { ChatInteractivity, IChat, ISession, ISessionCapabilities, ISessionPreparationProgress, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
-import { ITestSessionWithChat, LegacyFakePaneState, stubSessionHosts } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { ITestSessionWithChat, LegacyFakePaneState, stubChatLayoutService, stubSessionHosts } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ChatHostOpenerService, IChatHostOpenerService } from '../../../workbench/services/sessions/browser/chatHostOpener.js';
 import { ISessionChangesStatsCache } from '../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { SessionInputPickerVisibility } from '../../../workbench/contrib/sessions/common/sessionPickerVisibility.js';
@@ -107,6 +107,7 @@ export function createSessionViewTestServices(store: Pick<DisposableStore, 'add'
 	const chatViews: TestChatView[] = [];
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(IContextKeyService, contextKeyService);
+	stubChatLayoutService(instantiationService, configurationService, store);
 	instantiationService.stub(IEditorGroupsService, new class extends mock<IEditorGroupsService>() {
 		override readonly onDidChangeEditorPartOptions = Event.None;
 		override readonly partOptions = DEFAULT_EDITOR_PART_OPTIONS;

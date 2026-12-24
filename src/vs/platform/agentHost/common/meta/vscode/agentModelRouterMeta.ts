@@ -17,10 +17,22 @@ export interface IAgentModelRouterRoute {
 	readonly name?: string;
 	/** The name of the model the route runs on for this account. */
 	readonly model: string;
+	/** That model's id among the agent's models, which a chat can be started on. */
+	readonly modelId?: string;
+	/** Which requests the route is for, in the router file's words. Absent when the file gives none. */
+	readonly when?: string;
 	/** The route's fixed effort, or `auto` when the router chooses it. Absent when the model keeps its default. */
 	readonly effort?: string;
 	/** The context window, in tokens, the router sets for the route. Absent when the model keeps its own. */
 	readonly contextTokens?: number;
+	/** The route a chat runs on when none clearly fits. No route is marked when that is the first. */
+	readonly fallback?: boolean;
+}
+
+/** Whether the route at `index` is the one a chat runs on when none clearly fits: the one marked, else the first. */
+export function isAgentModelRouterFallbackRoute(routes: readonly IAgentModelRouterRoute[], index: number): boolean {
+	const marked = routes.findIndex(route => route.fallback);
+	return index === (marked === -1 ? 0 : marked);
 }
 
 /** Adds a model router's routes, in the router's order, to its model row. A row without routes is left as it is. */
@@ -38,15 +50,18 @@ export function readAgentModelRouterRoutesMeta(model: IAgentModelInfo | SessionM
 		if (!isObject(entry)) {
 			return [];
 		}
-		const { name, model: routeModel, effort, contextTokens } = entry as { name?: unknown; model?: unknown; effort?: unknown; contextTokens?: unknown };
+		const { name, model: routeModel, modelId, when, effort, contextTokens, fallback } = entry as { name?: unknown; model?: unknown; modelId?: unknown; when?: unknown; effort?: unknown; contextTokens?: unknown; fallback?: unknown };
 		if (typeof routeModel !== 'string' || !routeModel) {
 			return [];
 		}
 		return [{
 			...(typeof name === 'string' && name ? { name } : {}),
 			model: routeModel,
+			...(typeof modelId === 'string' && modelId ? { modelId } : {}),
+			...(typeof when === 'string' && when ? { when } : {}),
 			...(typeof effort === 'string' && effort ? { effort } : {}),
 			...(typeof contextTokens === 'number' && Number.isFinite(contextTokens) && contextTokens > 0 ? { contextTokens } : {}),
+			...(fallback === true ? { fallback } : {}),
 		}];
 	});
 }

@@ -1,0 +1,57 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * A session's workspace title, as the Agents window's command center shows it: workspace icon and name, then the branch.
+ * The icon rule must stay more specific than the workbench's `.monaco-workbench .codicon[class*='codicon-']`, which sets
+ * codicons to 16px and loads after this file: the compact glyph inside the action bar's 16px icon box leaves the gap to
+ * the name.
+ */
+.session-workspace-title {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	min-width: 0;
+	overflow: hidden;
+}
+
+.session-workspace-title .agent-sessions-titlebar-separator {
+	flex-shrink: 0;
+}
+
+.session-workspace-title .agent-sessions-titlebar-workspace-group,
+.session-workspace-title .agent-sessions-titlebar-branch-group {
+	display: flex;
+	align-items: center;
+	flex: 0 1 auto;
+	min-width: 0;
+	height: 100%;
+	overflow: hidden;
+}
+
+/*
+ * Workspace and branch names shown beside their icons. These must be block
+ * boxes: `text-overflow: ellipsis` has no effect on the text of a flex
+ * container, so a flex label would be clipped without an ellipsis. The
+ * parent group (a flex container with `align-items: center`) centers them.
+ */
+.session-workspace-title .agent-sessions-titlebar-workspace,
+.session-workspace-title .agent-sessions-titlebar-branch {
+	display: block;
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.session-workspace-title .agent-sessions-titlebar-workspace-group > .agent-sessions-titlebar-workspace-icon.codicon,
+.session-workspace-title .agent-sessions-titlebar-branch-group > .agent-sessions-titlebar-branch-icon.codicon {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	height: 100%;
+	font-size: var(--vscode-codiconFontSize-compact);
+}

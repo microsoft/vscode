@@ -19,6 +19,25 @@ suite('Notebook builtin output link detection', () => {
 		assert.equal(htmlWithLinks.innerHTML, 'hello');
 	});
 
+	test('file link excludes the sentence-ending period', () => {
+		const path = '/workspace/vscode-jupyter/src/interactive-window/commands/commandRegistry.ts';
+		const text = `The following file exists in your file system, but does not open in VS Code ${path}.\n`;
+		const output = linkify(text, { linkifyFilePaths: true }, true);
+		const link = output.querySelector('a');
+
+		assert.strictEqual(link?.getAttribute('href'), path);
+		assert.strictEqual(link.textContent, path);
+		assert.strictEqual(output.textContent, text);
+	});
+
+	test('file links preserve line and column numbers and ignore dates and embedded paths', () => {
+		const text = '12/4/2020 a./file.txt ./file.txt. See ~/file.test.ts:25:3.';
+		const output = linkify(text, { linkifyFilePaths: true });
+
+		assert.deepStrictEqual(Array.from(output.querySelectorAll('a'), link => link.getAttribute('href')), ['./file.txt', '~/file.test.ts:25:3']);
+		assert.strictEqual(output.textContent, text);
+	});
+
 	test('web link detection', () => {
 		const htmlWithLinks = linkify('something www.example.com something', { linkifyFilePaths: true, trustHtml: true }, true);
 		const htmlWithLinks2 = linkify('something www.example.com something', { linkifyFilePaths: false, trustHtml: false }, true);

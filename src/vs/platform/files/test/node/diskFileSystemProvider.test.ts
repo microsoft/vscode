@@ -81,6 +81,28 @@ suite('DiskFileSystemProvider', function () {
 		}, {}));
 	}
 
+	test('readdir through IPC allows the exact limit and rejects larger folders without partial results', async () => {
+		const client = createIpcClient();
+		const folder = URI.file(testDir);
+		await promises.writeFile(join(testDir, 'one'), '');
+		assert.deepStrictEqual(await client.readdir(folder, 1), [['one', FileType.File]]);
+		await promises.writeFile(join(testDir, 'two'), '');
+		await assert.rejects(client.readdir(folder, 1), error => error instanceof Error && toFileSystemProviderErrorCode(error) === FileSystemProviderErrorCode.FileTooLarge);
+		assert.strictEqual((await client.readdir(folder)).length, 2);
+	});
+
+	test('resolve stops at an oversized single-child descendant and keeps the folder', async () => {
+		const service = store.add(new FileService(new NullLogService()));
+		store.add(service.registerProvider(Schemas.file, createIpcClient()));
+		const folder = join(testDir, 'folder');
+		await promises.mkdir(folder);
+		await promises.writeFile(join(folder, 'one'), '');
+		await promises.writeFile(join(folder, 'two'), '');
+
+		const stat = await service.resolve(URI.file(testDir), { maxChildren: 1, resolveSingleChildDescendants: true });
+		assert.deepStrictEqual(stat.children?.map(child => [child.name, child.children, child.childrenLimitExceeded]), [['folder', undefined, true]]);
+	});
+
 	test('readFile reads regular files', async () => {
 		const filePath = join(testDir, 'file.txt');
 		await promises.writeFile(filePath, 'contents');

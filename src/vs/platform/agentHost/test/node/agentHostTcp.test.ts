@@ -21,6 +21,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../workspace/common/workspaceTrust.js';
+import type { IAssignmentService } from '../../../assignment/common/assignment.js';
 // This loopback integration test exercises the renderer client and native host together.
 // eslint-disable-next-line local/code-layering, local/code-import-patterns
 import { AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
@@ -35,6 +36,7 @@ import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { ProtocolServerHandler } from '../../node/protocolServerHandler.js';
+import { NullAgentHostClientForwardingService } from '../../node/agentHostClientForwarding.js';
 import { MockDevContainerService } from '../common/mockDevContainerService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
@@ -132,7 +134,7 @@ suite('AHP windowed TCP', function () {
 			const connections = store.add(new Emitter<IProtocolTransport>());
 			store.add(new ProtocolServerHandler(service, state, { onConnection: connections.event, address: 'test', dispose() { } }, {},
 				store.add(new AgentHostFileSystemProvider()), log, NullTelemetryService,
-				managedSettings, clientConnections, devContainers, NullAgentHostOTelService, createTestChatOwnershipService(state), createTestAgentHostProxyResolver()));
+				managedSettings, clientConnections, devContainers, NullAgentHostOTelService, createTestChatOwnershipService(state), createTestAgentHostProxyResolver(), NullAgentHostClientForwardingService));
 			return connections;
 		}
 		const primaryListener = listener();
@@ -168,7 +170,10 @@ suite('AHP windowed TCP', function () {
 				override readonly onDidChangeTrustedFolders = Event.None;
 				override readonly onDidChangeTrust = Event.None;
 				override getTrustedUris(): URI[] { return []; }
-			}(), new class extends mock<IWorkspaceTrustRequestService>() { }()));
+			}(), new class extends mock<IWorkspaceTrustRequestService>() { }(), new class extends mock<IAssignmentService>() {
+				override readonly onDidRefetchAssignments = Event.None;
+				override async getCurrentExperiments(): Promise<string[] | undefined> { return undefined; }
+			}()));
 		await client.connect();
 		return {
 			client, log, get wire() { return wire; }, port: address.port, newTransport: transport,

@@ -140,7 +140,7 @@ suite('AgentHostSignedOutModelsNotification', () => {
 	});
 
 	async function createFixture(options: { configuredVendors?: string[]; resolvedVendors?: string[]; entitlement?: ChatEntitlement } = {}) {
-		const clock = sinon.useFakeTimers({ shouldAdvanceTime: false });
+		const clock = sinon.useFakeTimers({ shouldAdvanceTime: false, toFake: ['setTimeout', 'clearTimeout'] });
 		const notifications = new TestChatInputNotificationService();
 		const languageModels = new TestLanguageModelsService(options.resolvedVendors ?? ['anthropic']);
 		const languageModelsConfiguration = new TestLanguageModelsConfigurationService(options.configuredVendors ?? []);

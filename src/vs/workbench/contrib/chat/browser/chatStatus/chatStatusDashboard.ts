@@ -35,6 +35,7 @@ import { IMarkdownRendererService } from '../../../../../platform/markdown/brows
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
+import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultSelectBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { DomWidget } from '../../../../../platform/domWidget/browser/domWidget.js';
@@ -42,6 +43,7 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/edi
 import { IChatEntitlementService, ChatEntitlementService, ChatEntitlement, IQuotaSnapshot, getChatPlanName, getQuotaReset, getQuotaUsage, QuotaUsageKind } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
+import { ILevelUpOpenOptions, LEVEL_UP_ENABLED_SETTING_ID, LevelUpOpenSource, OPEN_LEVEL_UP_COMMAND_ID } from '../../common/levelUp/levelUpEntryPoints.js';
 import { isNewUser } from './chatStatus.js';
 import { IChatStatusItemService, ChatStatusEntry } from './chatStatusItemService.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -105,6 +107,8 @@ export interface IChatStatusDashboardOptions {
 	 * in compact mode to place action buttons in the host header.
 	 */
 	ctaButtonsContainer?: HTMLElement;
+	/** When true, shows a row that opens the Level Up guide to techniques for working with agents, once chat can be used and Level Up is enabled. */
+	showLevelUp?: boolean;
 }
 
 export class ChatStatusDashboard extends DomWidget {
@@ -287,6 +291,14 @@ export class ChatStatusDashboard extends DomWidget {
 		// Contributed sections (e.g. Codebase Semantic Index) — each gets its own collapsible
 		if (contributedEntries.length > 0) {
 			this.renderContributedSections(contributedEntries);
+		}
+
+		if (this.options?.showLevelUp && this.canUseChat()) {
+			// Only shows when an experiment enables Level Up, so the trigger comes first, in every arm
+			logSettingExperimentTrigger(this.telemetryService, LEVEL_UP_ENABLED_SETTING_ID);
+			if (this.configurationService.getValue<boolean>(LEVEL_UP_ENABLED_SETTING_ID)) {
+				this.renderLevelUpEntry();
+			}
 		}
 
 		// New to Chat / Signed out
@@ -577,6 +589,13 @@ export class ChatStatusDashboard extends DomWidget {
 				}
 			}));
 		}
+	}
+
+	private renderLevelUpEntry(): void {
+		const entry = this.element.appendChild($('button.collapsible-header.level-up-entry'));
+		entry.appendChild($('span.collapsible-label', undefined, localize('levelUpEntry', "Work Like a Power User")));
+		entry.appendChild($(`span.collapsible-chevron${ThemeIcon.asCSSSelector(Codicon.chevronRightCompact)}`));
+		this._store.add(addDisposableListener(entry, EventType.CLICK, () => this.runCommandAndClose(OPEN_LEVEL_UP_COMMAND_ID, { source: LevelUpOpenSource.StatusDashboard } satisfies ILevelUpOpenOptions)));
 	}
 
 	private renderSetupSection(): void {

@@ -26,8 +26,10 @@ div.monaco-custom-toggle:not(.monaco-checkbox):focus {
 	outline: none;
 }
 
+/* Drawn outside the toggle with a gap, so focus stays visible against a checked fill */
 div.monaco-custom-toggle:not(.monaco-checkbox):focus-visible {
-	border: var(--vscode-strokeThickness, 1px) dashed var(--vscode-focusBorder);
+	outline: var(--vscode-strokeThickness, 1px) dashed var(--vscode-focusBorder);
+	outline-offset: var(--vscode-strokeThickness, 1px);
 }
 
 .monaco-custom-toggle.disabled {

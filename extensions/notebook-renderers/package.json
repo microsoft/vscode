@@ -51,8 +51,7 @@
 		"@types/mocha": "^10.0.10",
 		"@types/node": "24.x",
 		"@types/vscode-notebook-renderer": "^1.60.0",
-		"jsdom": "^28.1.0",
-		"mocha": "^10.8.2"
+		"jsdom": "^28.1.0"
 	},
 	"repository": {
 		"type": "git",

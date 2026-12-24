@@ -22,7 +22,7 @@ import { getTerminalExecutionTargetDescription, migrateLegacyTerminalToolSpecifi
 import { autoModeRoutingTitle } from '../../common/chatAutoModeExplainability.js';
 import { formatChatToolError } from '../../common/chatProgressFormatting.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatPullRequestContent, IChatSearchToolInvocationData, IChatSessionTargetData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTerminalToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolResourcesInvocationData, ILegacyChatTerminalToolInvocationData, IToolResultOutputDetailsSerialized, isLegacyChatTerminalToolInvocationData } from '../../common/chatService/chatService.js';
+import { IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationData, IChatAutomationConfiguredData, IChatConnectorSuggestionData, IChatExtensionsContent, IChatGeneratedImageData, IChatModifiedFilesConfirmationData, IChatPullRequestContent, IChatSearchToolInvocationData, IChatSessionTargetData, IChatSimpleToolInvocationData, IChatSubagentToolInvocationData, IChatTerminalToolInvocationData, IChatTodoListContent, IChatToolInputInvocationData, IChatToolInvocation, IChatToolResourcesInvocationData, ILegacyChatTerminalToolInvocationData, IToolResultOutputDetailsSerialized, isLegacyChatTerminalToolInvocationData } from '../../common/chatService/chatService.js';
 import { IChatProgressResponseContent } from '../../common/model/chatModel.js';
 import { IChatResponseViewModel, isResponseVM, isRequestVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
 import { annotateSpecialMarkdownContentWithSource } from '../../common/widget/annotations.js';
@@ -30,6 +30,7 @@ import { getChatRequestAccessibleText, getChatScheduledRequestAccessibleText } f
 import { IToolResultInputOutputDetails, IToolResultOutputDetails, isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { ChatTreeItem, IChatWidget, IChatWidgetService } from '../chat.js';
 import { getChatNativeComponentsRenderer, getNativeComponentsFenceInfo } from '../widget/chatContentParts/chatNativeComponents.js';
+import { getChatWorkPresentationRenderer, isWorkPresentationCodeBlock } from '../widget/chatContentParts/chatWorkPresentation.js';
 import { isLocation, Location } from '../../../../../editor/common/languages.js';
 import { EditorContextKeys } from '../../../../../editor/common/editorContextKeys.js';
 
@@ -90,6 +91,10 @@ export class ChatResponseAccessibleView implements IAccessibleViewImplementation
 
 		// A block that the widget shows as native components reads as its text alternative, not as markup.
 		const describeCodeBlock: ChatCodeBlockDescriber = (languageId, text, raw) => {
+			const presentations = verifiedWidget.rendersNativeComponents ? getChatWorkPresentationRenderer(configurationService) : undefined;
+			if (presentations && isWorkPresentationCodeBlock(languageId, raw)) {
+				return presentations.describe(text);
+			}
 			const renderer = verifiedWidget.rendersNativeComponents ? getChatNativeComponentsRenderer(configurationService) : undefined;
 			const fenceInfo = renderer && getNativeComponentsFenceInfo(languageId, raw);
 			return renderer && fenceInfo !== undefined ? renderer.describe(text, fenceInfo) : undefined;
@@ -105,7 +110,7 @@ export class ChatResponseAccessibleView implements IAccessibleViewImplementation
  */
 export type ChatCodeBlockDescriber = (languageId: string, text: string, raw: string) => string | undefined;
 
-type ToolSpecificData = IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData;
+type ToolSpecificData = IChatTerminalToolInvocationData | ILegacyChatTerminalToolInvocationData | IChatToolInputInvocationData | IChatExtensionsContent | IChatPullRequestContent | IChatTodoListContent | IChatSubagentToolInvocationData | IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatToolResourcesInvocationData | IChatModifiedFilesConfirmationData | IChatAgentFeedbackReviewConfirmationData | IChatSessionTargetData | IChatGeneratedImageData | IChatAutomationConfigurationData | IChatAutomationConfiguredData | IChatConnectorSuggestionData;
 type ResultDetails = Array<URI | Location> | IToolResultInputOutputDetails | IToolResultOutputDetails | IToolResultOutputDetailsSerialized;
 
 export const CHAT_ACCESSIBLE_VIEW_INCLUDE_THINKING_STORAGE_KEY = 'chat.accessibleView.includeThinking';
@@ -206,6 +211,8 @@ export function getToolSpecificDataDescription(toolSpecificData: ToolSpecificDat
 				: localize('automationConfigured.updated', "Edited an automation: {0}", toolSpecificData.automationName);
 		case 'sessionCreated':
 			return toolSpecificData.fullTitle ?? toolSpecificData.label;
+		case 'connectorSuggestion':
+			return toolSpecificData.description;
 		default:
 			return '';
 	}

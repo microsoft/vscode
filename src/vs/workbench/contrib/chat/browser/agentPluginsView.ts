@@ -52,9 +52,9 @@ import { AICustomizationManagementSection } from '../common/aiCustomizationWorks
 import { IAgentPlugin, IAgentPluginService } from '../common/plugins/agentPluginService.js';
 import { isContributionEnabled } from '../common/enablement.js';
 import { IPluginInstallService } from '../common/plugins/pluginInstallService.js';
-import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService } from '../common/plugins/pluginMarketplaceService.js';
+import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isMarketplacePluginRecommended, isPluginSourceSupported } from '../common/plugins/pluginMarketplaceService.js';
 import { AgentPluginEditorInput } from './agentPluginEditor/agentPluginEditorInput.js';
-import { AgentPluginItemKind, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from './agentPluginEditor/agentPluginItems.js';
+import { AgentPluginItemKind, findInstalledMarketplacePlugin, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from './agentPluginEditor/agentPluginItems.js';
 import { getInstalledPluginContextMenuActions, InstallPluginAction, OpenPluginReadmeAction } from './agentPluginActions.js';
 import { HasInstalledAgentPluginsContext, InstalledAgentPluginsViewId, RefreshAgentPluginMarketplacesCommandId } from './chat.js';
 import { CustomizationMarketplaceWelcome } from './aiCustomization/customizationMarketplaceWelcome.js';
@@ -96,7 +96,7 @@ class UpdatePluginAction extends Action {
 		private readonly liveMarketplacePlugin: IMarketplacePlugin,
 		@IPluginInstallService private readonly pluginInstallService: IPluginInstallService,
 	) {
-		super(UpdatePluginAction.ID, localize('update', "Update"), 'extension-action label prominent install');
+		super(UpdatePluginAction.ID, localize('update', "Update"), 'extension-action label filled-label prominent install');
 	}
 
 	override async run(): Promise<void> {
@@ -453,11 +453,7 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 			const recommended = this.pluginMarketplaceService.recommendedPlugins.get();
 			installed = installed.filter(p => {
 				const marketplace = p.plugin.fromMarketplace;
-				if (!marketplace) {
-					return false;
-				}
-				const key = `${marketplace.name}@${marketplace.marketplace}`;
-				return recommended.has(key);
+				return !!marketplace && isMarketplacePluginRecommended(recommended, marketplace);
 			});
 		}
 
@@ -470,10 +466,7 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 			if (isRecommended) {
 				// When @recommended, filter marketplace plugins to those in recommendations.
 				const recommended = this.pluginMarketplaceService.recommendedPlugins.get();
-				filteredMp = filteredMp.filter(p => {
-					const key = `${p.name}@${p.marketplace}`;
-					return recommended.has(key);
-				});
+				filteredMp = filteredMp.filter(p => isMarketplacePluginRecommended(recommended, p));
 			} else {
 				const lowerText = text.toLowerCase();
 				filteredMp = filteredMp.filter(p => p.name.toLowerCase().includes(lowerText) || p.description.toLowerCase().includes(lowerText) || p.marketplace.toLowerCase().includes(lowerText));
@@ -483,19 +476,10 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 
 			// Filter out marketplace items that are already installed
 			const installedPlugins = allInstalled.map(i => i.plugin);
-			const filteredMarketplace = marketplace.filter(m => {
-				const expectedUri = this.pluginInstallService.getPluginInstallUri({
-					name: m.name,
-					description: m.description,
-					version: m.version ?? '',
-					source: m.source,
-					sourceDescriptor: m.sourceDescriptor,
-					marketplace: m.marketplace,
-					marketplaceReference: m.marketplaceReference,
-					marketplaceType: m.marketplaceType,
-				});
-				return !findInstalledPlugin(installedPlugins, expectedUri, m);
-			});
+			const filteredMarketplace = marketplace.filter(m => !findInstalledMarketplacePlugin(installedPlugins, m, plugin => this.pluginInstallService.getPluginInstallUri({
+				...plugin,
+				version: plugin.version ?? '',
+			})));
 
 			items = [...installed, ...filteredMarketplace];
 		}
@@ -546,7 +530,7 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 				if (storedPlugin) {
 					const key = `${storedPlugin.marketplaceReference.canonicalId}::${storedPlugin.name}`;
 					const live = marketplaceByKey.get(key);
-					if (live && (hasSourceChanged(storedPlugin.sourceDescriptor, live.sourceDescriptor) || !isEqual(p.uri, this.pluginInstallService.getPluginInstallUri(live)))) {
+					if (live && isPluginSourceSupported(live.sourceDescriptor.kind) && (hasSourceChanged(storedPlugin.sourceDescriptor, live.sourceDescriptor) || !isEqual(p.uri, this.pluginInstallService.getPluginInstallUri(live)))) {
 						return live;
 					}
 				}

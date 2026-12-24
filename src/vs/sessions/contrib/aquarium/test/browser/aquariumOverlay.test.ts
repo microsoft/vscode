@@ -68,6 +68,12 @@ suite('AquariumService', () => {
 
 		const layoutService = new class extends mock<IWorkbenchLayoutService>() {
 			override readonly mainContainer = mainContainer;
+			override getContainer(): HTMLElement {
+				return mainContainer;
+			}
+			override isVisible(): boolean {
+				return true;
+			}
 		}();
 		const configurationService = new TestConfigurationService({ [SESSIONS_DEVELOPER_JOY_ENABLED_SETTING]: true });
 		store.add(configurationService.onDidChangeConfigurationEmitter);
@@ -322,6 +328,25 @@ suite('AquariumService', () => {
 			secondAfterLosingFocus: false,
 			third: true,
 			fourth: false,
+		});
+	}));
+
+	test('stops wiggling after the first activation even when the aquarium is turned off again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { button, isWiggling, waitForNextWiggle } = mountWiggleToggle();
+		await waitForNextWiggle();
+		const before = isWiggling();
+		button.click();
+		const activated = { active: button.classList.contains('active'), wiggling: isWiggling() };
+		button.click();
+		await waitForNextWiggle();
+		const deactivated = { active: button.classList.contains('active'), wiggling: isWiggling() };
+		await waitForNextWiggle();
+
+		assert.deepStrictEqual({ before, activated, deactivated, later: isWiggling() }, {
+			before: true,
+			activated: { active: true, wiggling: false },
+			deactivated: { active: false, wiggling: false },
+			later: false,
 		});
 	}));
 

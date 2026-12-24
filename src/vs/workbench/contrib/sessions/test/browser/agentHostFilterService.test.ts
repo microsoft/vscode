@@ -590,14 +590,15 @@ suite('AgentHostFilterService', () => {
 		assert.strictEqual(service.selectedHostId, isWeb ? pid('localhost:4321') : undefined);
 	});
 
-	test('setSelectedHostId ignores unknown hosts', () => {
+	test('setSelectedHostId ignores unknown hosts, and tells only of selected ones', () => {
 		const providers = new StubSessionsProvidersService();
 		store.add(providers.registerProvider(new StubRemoteProvider('localhost:4321', 'Host A') as unknown as ISessionsProvider));
 		const service = createService(providers);
+		const selected: string[] = [];
+		store.add(service.onDidSelectHost(id => selected.push(id)));
 		service.setSelectedHostId(pid('localhost:4321'));
-		assert.strictEqual(service.selectedHostId, pid('localhost:4321'));
 		service.setSelectedHostId('agenthost-nonexistent');
-		assert.strictEqual(service.selectedHostId, pid('localhost:4321'));
+		assert.deepStrictEqual({ selectedHostId: service.selectedHostId, selected }, { selectedHostId: pid('localhost:4321'), selected: [pid('localhost:4321')] });
 	});
 
 	test('folds grouped providers into a single entry scoping to all of them', () => {

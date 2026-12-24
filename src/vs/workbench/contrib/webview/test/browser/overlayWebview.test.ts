@@ -4,10 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isFirefox } from '../../../../../base/browser/browser.js';
 import { $, append, getWindow } from '../../../../../base/browser/dom.js';
 import { cloneGlobalStylesheets, createStyleSheet } from '../../../../../base/browser/domStylesheets.js';
+import { StandardWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { isMacintosh } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -48,6 +51,35 @@ suite('OverlayWebview', () => {
 			bottom: element.classList.contains('webview-overlay-outer-bottom'),
 		};
 	}
+
+	test('delegates a workbench wheel tick on the iframe exactly once, but not ticks inside it', () => {
+		const root = append(document.body, $('div'));
+		store.add(toDisposable(() => root.remove()));
+		const overlay = createOverlay(root);
+		const iframe = append(overlay.container, document.createElement('iframe'));
+		const reported: { deltaX: number; deltaY: number; shiftKey: boolean; altKey: boolean }[] = [];
+		store.add(overlay.onDidWheel(e => {
+			const wheel = new StandardWheelEvent({ ...e, preventDefault() { }, stopPropagation() { } });
+			reported.push({ deltaX: wheel.deltaX, deltaY: wheel.deltaY, shiftKey: e.shiftKey, altKey: e.altKey });
+		}));
+
+		iframe.contentDocument!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }));
+		assert.deepStrictEqual(reported, []);
+
+		const tick = new WheelEvent('wheel', { bubbles: true, deltaY: 100, shiftKey: true, altKey: true });
+		Object.defineProperty(tick, 'wheelDeltaY', { value: -120 });
+		iframe.dispatchEvent(tick);
+
+		// Firefox reports line deltas without the legacy wheelDelta fields.
+		const lines = new WheelEvent('wheel', { bubbles: true, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaX: 3, deltaY: -3 });
+		Object.defineProperties(lines, { wheelDeltaX: { value: undefined }, wheelDeltaY: { value: undefined } });
+		iframe.dispatchEvent(lines);
+		const delta = isFirefox && !isMacintosh ? 1 : 3;
+		assert.deepStrictEqual(reported, [
+			{ deltaX: 0, deltaY: -1, shiftKey: true, altKey: true },
+			{ deltaX: -delta, deltaY: delta, shiftKey: false, altKey: false },
+		]);
+	});
 
 	test('keeps overlay classes synchronized with the current anchor part', async () => {
 		const root = document.createElement('div');

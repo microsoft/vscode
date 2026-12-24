@@ -757,6 +757,7 @@ suite('Sessions - Agents Part Card', () => {
 				isModernUICompact: () => false,
 				getPanelSpacing() { return this.isModernUICompact() ? 0 : 4; },
 				isVisible: (partId: Parts) => partId === Parts.PANEL_PART
+					|| partId === Parts.SESSIONS_PART
 					|| (partId === Parts.SIDEBAR_PART && sidebarVisible)
 					|| ((partId === Parts.EDITOR_PART || partId === Parts.AUXILIARYBAR_PART) && editorPaneVisible),
 				getPanelAlignment: () => alignment,
@@ -764,13 +765,16 @@ suite('Sessions - Agents Part Card', () => {
 		};
 		const layoutPanel = PanelPart.prototype.layout as (this: typeof part, width: number, height: number, top: number, left: number) => void;
 		const states = [
-			{ name: 'full span', sidebar: true, editorPane: true, alignment: 'justify' as const, width: 798 },
-			{ name: 'full span without sidebar', sidebar: false, editorPane: true, alignment: 'justify' as const, width: 794 },
-			{ name: 'chat aligned', sidebar: true, editorPane: true, alignment: 'center' as const, width: 794 },
-			{ name: 'chat aligned without sidebar', sidebar: false, editorPane: true, alignment: 'center' as const, width: 790 },
-			{ name: 'chat aligned without side pane', sidebar: false, editorPane: false, alignment: 'center' as const, width: 794 },
+			{ name: 'full span', sidebar: true, editorPane: true, alignment: 'justify' as const, dock: false, width: 798 },
+			{ name: 'full span without sidebar', sidebar: false, editorPane: true, alignment: 'justify' as const, dock: false, width: 794 },
+			{ name: 'full span beside dock', sidebar: true, editorPane: true, alignment: 'justify' as const, dock: true, width: 797 },
+			{ name: 'chat aligned beside side pane', sidebar: true, editorPane: true, alignment: 'center' as const, dock: true, width: 794 },
+			{ name: 'chat aligned without sidebar', sidebar: false, editorPane: true, alignment: 'center' as const, dock: false, width: 790 },
+			{ name: 'chat aligned beside dock without side pane', sidebar: false, editorPane: false, alignment: 'center' as const, dock: true, width: 793 },
+			{ name: 'chat aligned without side pane or dock', sidebar: false, editorPane: false, alignment: 'center' as const, dock: false, width: 794 },
 		];
 
+		container.classList.add('modern-ui-tabs', 'modern-ui-connected-editor-tabs', 'dock-detail-panel', AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS);
 		const actual = states.map(state => {
 			sidebarVisible = state.sidebar;
 			editorPaneVisible = state.editorPane;
@@ -779,6 +783,7 @@ suite('Sessions - Agents Part Card', () => {
 			container.classList.toggle('noeditorpane', !state.editorPane);
 			container.classList.toggle('panel-alignment-center', state.alignment === 'center');
 			container.classList.toggle('panel-alignment-justify', state.alignment === 'justify');
+			container.classList.toggle('session-activity-bar-column-visible', state.dock);
 			layoutPanel.call(part, 800, 200, 400, 0);
 
 			return {
@@ -793,7 +798,7 @@ suite('Sessions - Agents Part Card', () => {
 			name: state.name,
 			renderedWidth: state.width,
 			contentWidth: state.width,
-			layout: [state.width, 194, 400, 0],
+			layout: [state.width, 195, 400, 0],
 		})));
 	});
 

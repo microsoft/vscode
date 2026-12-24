@@ -99,6 +99,25 @@
 .session-worktree-cleanup-editor .selection > .monaco-checkbox {
 	margin-right: 0;
 	flex-shrink: 0;
+	position: relative;
+	overflow: visible;
+}
+
+.session-worktree-cleanup-editor :is(.session-worktree-cleanup-select-all, .selection) > .monaco-checkbox:focus {
+	outline: none;
+}
+
+.session-worktree-cleanup-editor :is(.session-worktree-cleanup-select-all, .selection) > .monaco-checkbox:focus-visible::after {
+	content: '';
+	position: absolute;
+	inset: -4px;
+	border: 2px solid color-mix(in srgb, var(--vscode-focusBorder) 60%, var(--vscode-foreground));
+	border-radius: var(--vscode-cornerRadius-small);
+	pointer-events: none;
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .session-worktree-cleanup-editor :is(.session-worktree-cleanup-select-all, .selection) > .monaco-checkbox:focus-visible::after {
+	border-color: var(--vscode-focusBorder);
 }
 
 .session-worktree-cleanup-list {

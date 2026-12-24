@@ -38,7 +38,7 @@ export function autoModeRoutingTitle(part: IChatAutoModeResolutionPart): string 
 				: part.kept
 					? localize('modelRouter.kept', "{0} stayed on {1}", part.router, part.resolved.name)
 					: part.defaulted
-						? localize('modelRouter.defaulted', "{0} used {1}, its first route", part.router, part.resolved.name)
+						? localize('modelRouter.defaulted', "{0} used {1}, its fallback route", part.router, part.resolved.name)
 						: localize('modelRouter.routed', "{0} picked {1}", part.router, part.resolved.name);
 		const withEffort = part.effort
 			? localize('modelRouter.withEffort', "{0} \u00b7 {1} effort", title, getReasoningEffortLabel(part.effort))
@@ -78,7 +78,7 @@ function modelRouterNamedRouteTitle(router: string, route: string, model: string
 		return localize('modelRouter.namedRouteKept', "{0} stayed on its {1} route on {2}", router, route, model);
 	}
 	return part.defaulted
-		? localize('modelRouter.namedRouteDefaulted', "{0} used its first route, {1}, on {2}", router, route, model)
+		? localize('modelRouter.namedRouteDefaulted', "{0} used its fallback route, {1}, on {2}", router, route, model)
 		: localize('modelRouter.namedRouteRouted', "{0} picked its {1} route on {2}", router, route, model);
 }
 
@@ -88,7 +88,7 @@ export function autoModeRoutingHover(part: IChatAutoModeResolutionPart): string 
 		return undefined;
 	}
 	return part.kept
-		? localize('modelRouter.hover.kept', "The chat stays on its model unless the work clearly changes, because switching loses the prompt cache.")
+		? localize('modelRouter.hover.kept', "The chat stays on its route while a message carries on with its earlier work.")
 		: part.defaulted
 			? localize('modelRouter.hover.defaulted', "No route clearly fit this request, or routing was unavailable.")
 			: part.preference

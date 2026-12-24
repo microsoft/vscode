@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection, type AuthenticateParams } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -18,6 +19,8 @@ import { ICloudSandboxAgentHostService } from '../../../../../../platform/agentH
 import { IRemoteAgentHostConnectionInfo, type IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AuthenticateTargetKind } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
 import { McpAuthRequiredReason } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
+import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
+import type { AgentInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { AuthRequiredReason, type INotification } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -39,7 +42,11 @@ import { IWorkbenchEnvironmentService } from '../../../../../services/environmen
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
-import { IAgentHostActiveClientService } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostActiveClientService, type IAgentCustomizationScope } from '../../../browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
+import { AgentCustomizationItemProvider } from '../../../browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
+import { AgentHostCustomizationMarketplaceInstallProvider } from '../../../browser/agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostSessionHandler } from '../../../browser/agentSessions/agentHost/agentHostSessionHandler.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from '../../../browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { createCloudSandboxConnectionCustomization } from '../../../browser/remoteAgentHost/cloudSandboxConnectionCustomization.js';
 import { RemoteAgentHostAuthenticationService, IRemoteAgentHostAuthenticationService } from '../../../browser/remoteAgentHost/remoteAgentHostAuthentication.js';
@@ -47,7 +54,7 @@ import { RemoteAgentHostContribution } from '../../../browser/remoteAgentHost/re
 import { IRemoteAgentHostConnectionCustomization, IRemoteAgentHostConnectionCustomizationService } from '../../../browser/remoteAgentHost/remoteAgentHostConnectionCustomization.js';
 import { RemoteAgentHostLogForwarder } from '../../../browser/remoteAgentHost/remoteAgentHostLogForwarder.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
-import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
+import { ICustomizationHarnessService, type IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 
 suite('Remote Agent Host silent MCP authentication', () => {
@@ -63,7 +70,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		},
 	};
 
-	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = []) {
+	function fixture(customization?: IRemoteAgentHostConnectionCustomization, allowed = true, isSessionsWindow = true, address = 'cloudsandbox:remote', configuredEntries: readonly IRemoteAgentHostEntry[] = [], initialAgents?: AgentInfo[]) {
 		const instantiation = store.add(new TestInstantiationService());
 		const connectionsChanged = store.add(new Emitter<void>());
 		const notifications = store.add(new Emitter<INotification>());
@@ -75,10 +82,17 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		const errors: unknown[][] = [];
 		let handler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
 		let registered = true;
+		let rootAgents: AgentInfo[] | undefined = initialAgents;
+		const initializeResult = observableValue<InitializeResult | undefined>('initializeResult', undefined);
+		const harnesses = new Map<string, IHarnessDescriptor>();
+		let pluginManagementDisposals = 0;
+		let gate: ((params: AuthenticateParams) => Promise<void> | undefined) | undefined;
+		const providersRegistered = store.add(new Emitter<{ id: string; label: string }>());
 		const connection = new class extends mock<IAgentConnection>() {
 			override readonly clientId = 'client';
+			override readonly initializeResult = initializeResult;
 			override readonly rootState = {
-				value: undefined, verifiedValue: undefined,
+				get value() { return rootAgents && { agents: rootAgents, activeSessions: 0 }; }, verifiedValue: undefined,
 				onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None,
 			};
 			override readonly onDidNotification = notifications.event;
@@ -89,6 +103,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			override async authenticate(params: AuthenticateParams) {
 				sent.push(params);
 				void authenticationSent.complete();
+				await gate?.(params);
 				return { authenticated: true };
 			}
 		}();
@@ -106,7 +121,7 @@ suite('Remote Agent Host silent MCP authentication', () => {
 			override getConnection() { return connection; }
 		}());
 		instantiation.stub(IAuthenticationService, new class extends mock<IAuthenticationService>() {
-			override readonly onDidRegisterAuthenticationProvider = Event.None;
+			override readonly onDidRegisterAuthenticationProvider = providersRegistered.event;
 			override readonly onDidChangeSessions = Event.None;
 			override isDynamicAuthenticationProvider() { return true; }
 			override isAuthenticationProviderRegistered() { return true; }
@@ -122,15 +137,50 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IAuthenticationMcpUsageService, { addAccountUsage: () => { } });
 		instantiation.stub(IDynamicAuthenticationProviderStorageService, { getClientRegistration: async () => ({ clientId: 'docs-client' }) });
 		instantiation.stub(IRemoteAgentHostConnectionCustomizationService, { get: () => customization });
-		instantiation.stub(IRemoteAgentHostAuthenticationService, new RemoteAgentHostAuthenticationService());
+		const authenticationService = new RemoteAgentHostAuthenticationService();
+		instantiation.stub(IRemoteAgentHostAuthenticationService, authenticationService);
 		instantiation.stub(IAgentHostFileSystemService, { registerAuthority: () => Disposable.None });
 		instantiation.stubInstance(RemoteAgentHostLogForwarder, store.add(toDisposable(() => { })));
-		instantiation.stub(IChatSessionsService, {});
-		instantiation.stub(ILanguageModelsService, {});
+		instantiation.stubInstance(AgentHostSessionHandler, new class extends mock<AgentHostSessionHandler>() {
+			override dispose() { }
+		}());
+		instantiation.stubInstance(AgentCustomizationItemProvider, new class extends mock<AgentCustomizationItemProvider>() {
+			override setDraftCustomAgents() { }
+			override setDraftCustomizations() { }
+			override setClientPluginEnablement() { }
+			override setListsCustomAgentHooks() { }
+			override dispose() { }
+		}());
+		instantiation.stubInstance(AgentHostCustomizationMarketplaceInstallProvider, new class extends mock<AgentHostCustomizationMarketplaceInstallProvider>() {
+			override dispose() { pluginManagementDisposals++; }
+		}());
+		instantiation.stub(IChatSessionsService, {
+			registerChatSessionContribution: () => Disposable.None,
+			registerChatSessionContentProvider: () => Disposable.None,
+		});
+		instantiation.stub(ILanguageModelsService, {
+			deltaLanguageModelChatProviderDescriptors: () => { },
+			registerLanguageModelProvider: () => Disposable.None,
+			onDidChangeLanguageModels: Event.None,
+			getLanguageModelIds: () => [],
+		});
 		instantiation.stub(IAgentHostSessionWorkingDirectoryResolver, {});
-		instantiation.stub(ICustomizationHarnessService, {});
+		instantiation.stub(ICustomizationHarnessService, {
+			registerExternalHarness: descriptor => {
+				harnesses.set(descriptor.id, descriptor);
+				return toDisposable(() => harnesses.delete(descriptor.id));
+			},
+		});
 		instantiation.stub(IAgentHostTerminalService, {});
-		instantiation.stub(IAgentHostActiveClientService, {});
+		instantiation.stub(IAgentHostClientCustomizationsService, { getPluginEnablement: () => undefined });
+		instantiation.stub(IAgentHostActiveClientService, {
+			getSyncProvider: () => ({ onDidChange: Event.None, isDisabled: () => false, setDisabled: () => { } }),
+			acquireScope: () => new class extends mock<IAgentCustomizationScope>() {
+				override readonly customAgents = constObservable([]);
+				override readonly customizations = constObservable([]);
+				override dispose() { }
+			}(),
+		});
 		instantiation.stub(IWorkbenchEnvironmentService, { isSessionsWindow });
 		instantiation.stub(IEditorGroupsService, {});
 		instantiation.stub(IEditorService, {});
@@ -156,12 +206,74 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		instantiation.stub(IAgentHostConnectionsService, {});
 		store.add(instantiation.createInstance(RemoteAgentHostContribution));
 		return {
+			initializeResult, harnesses, pluginManagementDisposals: () => pluginManagementDisposals,
 			authenticate: (value: IAgentHostMcpAuthenticationRequest) => { assert.ok(handler); return handler(value); }, sent, sessionOptions,
 			notifications, opened, authenticationSent: authenticationSent.p, authenticationError: authenticationError.p, errors,
 			removeConnection: () => { registered = false; connectionsChanged.fire(); },
+			/** Publishes the host's agents and starts a connect round for them, as an authentication change does. */
+			advertise: (agents: AgentInfo[]) => { rootAgents = agents; providersRegistered.fire({ id: 'docs-provider', label: 'Docs' }); },
+			holdSends: (value: (params: AuthenticateParams) => Promise<void> | undefined) => { gate = value; },
+			authenticationPending: () => {
+				const reference = authenticationService.acquire(address);
+				try {
+					return reference.object.get();
+				} finally {
+					reference.dispose();
+				}
+			},
 			shown: () => handler !== undefined,
 		};
 	}
+
+	test('remote harness plugin providers follow negotiated capability without exposing unsupported SDK operations', () => {
+		const context = fixture(undefined, true, true, 'ws://remote.example:8081', [], [
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] },
+			{ provider: 'claude', displayName: 'Claude', description: '', models: [] },
+		]);
+		const summarize = () => [...context.harnesses.values()].sort((a, b) => a.label.localeCompare(b.label)).map(harness => ({
+			agent: harness.agentLabel,
+			install: !!harness.marketplaceInstallProvider,
+			marketplaces: !!harness.marketplaceManagementProvider,
+			source: !!harness.pluginInstallProvider,
+			search: !!harness.marketplaceSearchProvider,
+			mcp: !!harness.mcpConfigurationProvider,
+			folder: harness.pluginActions?.map(action => action.id),
+		}));
+		const states = [summarize()];
+		for (const capability of [true, 'true', false, true]) {
+			context.initializeResult.set({ protocolVersion: '0.1.0', serverSeq: 0, snapshots: [], _meta: { 'vscode.pluginManagement': capability } }, undefined);
+			states.push(summarize());
+		}
+		const expected = (enabled: boolean) => ['Claude', 'Copilot'].map(agent => ({
+			agent, install: enabled && agent === 'Copilot', marketplaces: enabled && agent === 'Copilot', source: enabled && agent === 'Copilot',
+			search: false, mcp: false, folder: ['remoteAgentHost.addPlugin'],
+		}));
+		context.removeConnection();
+		assert.deepStrictEqual({ states, remaining: context.harnesses.size, disposals: context.pluginManagementDisposals() }, {
+			states: [expected(false), expected(true), expected(false), expected(false), expected(true)],
+			remaining: 0, disposals: 2,
+		});
+	});
+
+	test('remote catalog and MCP provider registration is independent of native plugin capability', () => {
+		const context = fixture(undefined, true, true, 'ws://remote.example:8081', [], [
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] },
+		]);
+		const states: unknown[] = [];
+		for (const capability of [true, 'true', false]) {
+			context.initializeResult.set({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { 'vscode.customizationCatalogManagement': capability } }, undefined);
+			const harness = [...context.harnesses.values()][0];
+			states.push({
+				install: !!harness.marketplaceInstallProvider, search: !!harness.marketplaceSearchProvider,
+				mcp: harness.mcpConfigurationProvider?.label, nativePlugins: !!harness.pluginInstallProvider,
+			});
+		}
+		assert.deepStrictEqual(states, [
+			{ install: true, search: true, mcp: 'Copilot [ws://remote.example:8081]', nativePlugins: false },
+			{ install: false, search: false, mcp: undefined, nativePlugins: false },
+			{ install: false, search: false, mcp: undefined, nativePlugins: false },
+		]);
+	});
 
 	for (const address of ['cloudsandbox:remote', 'ws://remote.example:8081']) {
 		test(`editor forwards indeterminate progress and disposes it on disconnect: ${address}`, async () => {
@@ -210,6 +322,32 @@ suite('Remote Agent Host silent MCP authentication', () => {
 		const authenticated = await context.authenticate(request);
 		assert.deepStrictEqual({ authenticated, sent: context.sent }, {
 			authenticated: true, sent: [{ target: request.target, resource: 'https://docs.example/mcp', scopes: ['read'], token: 'docs-token' }],
+		});
+	});
+
+	test('a connect round ends without an error and does not settle authentication when the host replaces the resources it was started for', async () => {
+		const context = fixture();
+		const resourceFor = (name: string) => ({ resource: `https://${name}.example`, authorization_servers: ['https://issuer.example'], scopes_supported: ['read'], required: true });
+		const agentsWith = (...names: string[]): AgentInfo[] => [{ provider: 'copilot', displayName: 'Copilot', description: '', models: [], protectedResources: names.map(resourceFor) }];
+		const releases = new Map([['https://a.example', new DeferredPromise<void>()], ['https://c.example', new DeferredPromise<void>()]]);
+		context.holdSends(params => releases.get(params.resource)?.p);
+		const pending: boolean[] = [];
+
+		context.advertise(agentsWith('a', 'b'));
+		await timeout(0);
+		context.advertise(agentsWith('a', 'c'));
+		await timeout(0);
+		await releases.get('https://a.example')!.complete();
+		await timeout(0);
+		pending.push(context.authenticationPending());
+		await releases.get('https://c.example')!.complete();
+		await timeout(0);
+		pending.push(context.authenticationPending());
+
+		assert.deepStrictEqual({ sent: context.sent.map(params => params.resource), errors: context.errors, pending }, {
+			sent: ['https://a.example', 'https://c.example'],
+			errors: [],
+			pending: [true, false],
 		});
 	});
 

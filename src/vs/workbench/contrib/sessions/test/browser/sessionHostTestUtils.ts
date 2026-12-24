@@ -16,12 +16,18 @@ import { IEditorGroupsService } from '../../../../services/editor/common/editorG
 import { IFocusedSessionHostService, ISessionChatSource, ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
 import { SessionHostService } from '../../browser/sessionHostService.js';
 import { SessionsServiceNavigationService } from '../../browser/sessionsServiceNavigationService.js';
+import { ISessionsManagementService } from '../../common/sessionsManagement.js';
+import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
 import { ISessionsNavigationService } from '../../browser/sessionsNavigationService.js';
 import { ISessionsPartService, ISessionView } from '../../../../services/sessions/browser/sessionsPartService.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { IPaneViewState, ISessionPaneContent, ISessionPaneTabs } from '../../../../services/sessions/common/sessionPane.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IChatLayoutService } from '../../../chat/common/widget/chatLayoutService.js';
+import { ChatLayoutService } from '../../../chat/browser/widget/chatLayoutService.js';
 
 /**
  * What a test's host or pane shows: the provider's session and the chat of it, and, for a pane of the grid, its pin, tab
@@ -405,7 +411,7 @@ export function testPaneContentOf(session: LegacyFakePaneState, close: () => voi
 
 /** The navigation of the Agents window over `sessionsService`, with a grid that shows no session view. */
 export function navigationServiceOf(sessionsService: ISessionsService): SessionsServiceNavigationService {
-	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }));
+	return new SessionsServiceNavigationService(sessionsService, upcastPartial<ISessionsPartService>({ getActiveSessionView: () => undefined }), upcastPartial<ISessionsManagementService>({}), upcastPartial<INewSessionComposerService>({}), upcastPartial<ICommandService>({}));
 }
 
 /** Stubs `service` as the window's {@link ISessionsService} and its navigation, as the Agents window registers both. */
@@ -413,4 +419,11 @@ export function stubSessionsService<T extends Partial<ISessionsService>>(instant
 	instantiationService.stub(ISessionsService, service);
 	instantiationService.stub(ISessionsNavigationService, navigationServiceOf(upcastPartial<ISessionsService>(service)));
 	return service;
+}
+
+/**
+ * Registers a {@link ChatLayoutService} backed by the given configuration, for session views that follow `chat.maxContentWidth`.
+ */
+export function stubChatLayoutService(instantiationService: TestInstantiationService, configurationService: IConfigurationService, store: Pick<DisposableStore, 'add'>): void {
+	instantiationService.stub(IChatLayoutService, store.add(new ChatLayoutService(configurationService)));
 }

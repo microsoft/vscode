@@ -11,9 +11,14 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock } from '../../../../../base/test/common/mock.js';
-import { AccesibleViewContentProvider, AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType, IAccessibleViewContentProvider } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { AccesibleViewContentProvider, AccessibleContentProvider, AccessibleViewProviderId, AccessibleViewType, ExtensionContentProvider, IAccessibleViewContentProvider } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
+import { shouldSynchronizeModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
+import { CommonFindController, StartFindAction } from '../../../../../editor/contrib/find/browser/findController.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { NullCommandService } from '../../../../../platform/commands/test/common/nullCommandService.js';
 import { IContextViewDelegate, IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { IUserInteractionService, MockUserInteractionService } from '../../../../../platform/userInteraction/browser/userInteractionService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -21,6 +26,41 @@ import { AccessibleView } from '../../browser/accessibleView.js';
 
 suite('AccessibleView', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('issue #354218: the Find widget leaves the first-line match fully visible', async () => {
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
+		const modelService = instantiationService.get(IModelService);
+		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
+		const searchString = '龭唉𫓧㎎G㐁AⅷC\uE039D丂~荳鿍龨八超㎞HI㑃㑄BCおかOP\uE086cd丳乣y𬟽';
+		accessibleView.show(disposables.add(new AccessibleContentProvider(
+			AccessibleViewProviderId.Editor,
+			{ type: AccessibleViewType.View },
+			() => `Example file name: ${searchString}.txt`,
+			() => { },
+			'test.verbosity'
+		)));
+		await timeout(0);
+
+		const editor = accessibleView.editorWidget;
+		await instantiationService.invokeFunction(accessor => StartFindAction.runEditorCommand(accessor, editor, undefined));
+		const controller = CommonFindController.get(editor)!;
+		controller.getState().change({ searchString }, true);
+		await timeout(0);
+		editor.render(true);
+
+		const widget = editor.getDomNode()!.querySelector<HTMLElement>('.find-widget.visible')!;
+		const selection = editor.getSelection()!;
+		const matchTop = editor.getScrolledVisiblePosition(selection.getStartPosition())!.top;
+		const widgetBottom = widget.offsetTop + widget.offsetHeight;
+		const match = editor.getModel()!.getValueInRange(selection);
+		controller.closeFindWidget();
+		instantiationService.get(IContextViewService).hideContextView();
+
+		assert.strictEqual(match, searchString);
+		assert.ok(matchTop >= widgetBottom, `Match starts at ${matchTop}px, but Find extends to ${widgetBottom}px`);
+	});
 
 	for (const hasLinks of [false, true]) {
 		test(`notification help describes links conditionally (links: ${hasLinks})`, async () => {
@@ -372,6 +412,73 @@ suite('AccessibleView', () => {
 		accessibleView.showLastProvider(AccessibleViewProviderId.Terminal);
 
 		assert.deepStrictEqual({ showsWithHelp, showsAfterHelpClosed: contextViewService.showCount }, { showsWithHelp: 2, showsAfterHelpClosed: 2 });
+	});
+
+	test('opens a link with Enter and shares its text with extensions, unless the content is untrusted', async () => {
+		const contextViewService = new RenderingContextViewService();
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IContextViewService, contextViewService);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const executed: string[] = [];
+		instantiationService.stub(ICommandService, {
+			...NullCommandService,
+			executeCommand: async (id: string) => {
+				executed.push(id);
+				return undefined;
+			},
+		});
+		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
+		const modelService = instantiationService.get(IModelService);
+		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
+
+		const show = (untrustedContent: boolean, content: string) => accessibleView.show(disposables.add(new AccessibleContentProvider(
+			AccessibleViewProviderId.Editor,
+			{ type: AccessibleViewType.View, untrustedContent },
+			() => content,
+			() => { },
+			'test.verbosity'
+		)));
+		// This provider's ID only looks like the marker for untrusted content. Its model must not become the model of untrusted content.
+		accessibleView.show(disposables.add(new ExtensionContentProvider(`${AccessibleViewProviderId.Editor}-untrusted`, { type: AccessibleViewType.Help }, () => 'help', () => { })));
+		await timeout(0);
+		contextViewService.hideContextView();
+
+		const results = [];
+		for (const untrustedContent of [false, true, false]) {
+			show(untrustedContent, '[Run](command:workbench.action.terminal.new)');
+			await timeout(0);
+			executed.length = 0;
+			const editor = accessibleView.editorWidget.getDomNode()!;
+			const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+			Object.defineProperty(enter, 'keyCode', { get: () => 13 });
+			(editor.querySelector('.native-edit-context') ?? editor.querySelector('textarea'))!.dispatchEvent(enter);
+			results.push({
+				untrustedContent,
+				detectsLinks: accessibleView.editorWidget.getOption(EditorOption.links),
+				synchronizedToExtensions: shouldSynchronizeModel(accessibleView.editorWidget.getModel()!),
+				executed: [...executed],
+			});
+			contextViewService.hideContextView();
+		}
+
+		// A render that is replaced before it finishes must not put the newer, untrusted text into its own model.
+		show(false, 'trusted text');
+		show(true, 'untrusted text');
+		await timeout(0);
+		const replacedRender = {
+			shown: accessibleView.editorWidget.getModel()!.getValue().includes('untrusted text'),
+			readableByExtensions: modelService.getModels().some(model => shouldSynchronizeModel(model) && model.getValue().includes('untrusted text')),
+		};
+		contextViewService.hideContextView();
+
+		assert.deepStrictEqual({ results, replacedRender }, {
+			results: [
+				{ untrustedContent: false, detectsLinks: true, synchronizedToExtensions: true, executed: ['editor.action.openLink'] },
+				{ untrustedContent: true, detectsLinks: false, synchronizedToExtensions: false, executed: [] },
+				{ untrustedContent: false, detectsLinks: true, synchronizedToExtensions: true, executed: ['editor.action.openLink'] },
+			],
+			replacedRender: { shown: true, readableByExtensions: false },
+		});
 	});
 });
 

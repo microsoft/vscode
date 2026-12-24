@@ -142,6 +142,71 @@
 	color: var(--vscode-textLink-foreground);
 }
 
+/* The Mark as Done suggestion is a decision card too, so its actions take the
+ * same full-width 48px shape, and its prose and disclosure are set at the
+ * phone's reading size. There is no hover, so the disclosure chevron stays. */
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-body {
+	font-size: var(--vscode-fontSize-body2);
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-summary {
+	min-height: var(--mobile-target);
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-chevron {
+	opacity: 1;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-details {
+	margin-top: 0;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-footer {
+	flex-direction: column;
+	align-items: stretch;
+	margin-inline-start: 0;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge-footer > .monaco-button {
+	width: 100%;
+	min-height: 48px;
+	justify-content: center;
+	border-radius: var(--vscode-cornerRadius-small);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+/* Compact keeps the title on one line beside the dismiss, and gives the actions
+ * a full-width row of their own beneath both. */
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge.compact .chat-session-archive-nudge-header {
+	flex-wrap: wrap;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge.compact .chat-session-archive-nudge-content {
+	display: contents;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge.compact .chat-session-archive-nudge-heading {
+	flex: 1 1 0;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge.compact .chat-session-archive-nudge-footer {
+	order: 1;
+	flex: 1 1 100%;
+	flex-direction: row;
+}
+
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge.compact .chat-session-archive-nudge-footer > .monaco-button {
+	flex: 1 1 0;
+	width: auto;
+}
+
+/* The dismiss keeps its 44px target, centred on the title's first line and
+ * reaching into the card's padding. */
+.monaco-workbench.mobile-workbench .chat-session-archive-nudge .chat-session-archive-nudge-actions {
+	margin-block: calc((var(--vscode-fontSize-heading3) * 1.4 - var(--mobile-target)) / 2);
+	margin-inline-end: calc(-1 * var(--vscode-spacing-size120));
+}
+
 /* ---- Edit rows ----------------------------------------------------------- */
 
 /* An edit is a 56px row: file icon, name, +/- counts, chevron. Tapping it opens
@@ -211,7 +276,26 @@
  * specificity. */
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-container {
 	background-color: var(--vscode-agentsChatInput-background);
-	border-radius: var(--vscode-cornerRadius-xLarge);
+}
+
+/* The input owns the composer's radius and the stack republishes it, so a docked
+ * notice rounds with the input and the input squares its top under the notice. */
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .interactive-input-part {
+	--chat-input-radius: var(--vscode-cornerRadius-xLarge);
+}
+
+/* Center the 44px targets on the first line. Only the outer action can use the
+ * end padding, and only a header with no following row can use the bottom padding. */
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-widget .chat-input-notice-action {
+	margin-block: calc((var(--chat-input-notification-line-height) - var(--mobile-target)) / 2);
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-widget .chat-input-notice-action:last-child {
+	margin-inline-end: calc(-1 * var(--vscode-spacing-size120));
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-header:not(:last-child) > .chat-input-notice-action {
+	margin-block-end: 0;
 }
 
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-container {

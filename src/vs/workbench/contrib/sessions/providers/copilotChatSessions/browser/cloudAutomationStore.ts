@@ -6,6 +6,7 @@
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { asGitHubAccount } from '../../../../../../base/common/defaultAccount.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -53,6 +54,7 @@ interface ICloudAutomationCatalogueItem {
 /** Adapts the account-bound cloud store to the provider-neutral Automation contract. */
 export class CloudAutomationStore extends Disposable implements ISessionsProviderAutomations {
 	private readonly store = observableValue<GitHubCloudAutomationStore | undefined>(this, undefined);
+	readonly taskAccess = derived(this, reader => this.store.read(reader)?.taskAccess.read(reader));
 	private readonly modelsRequested = observableValue(this, false);
 	private readonly modelCatalog = derived(this, reader => this.store.read(reader)?.modelCatalog.read(reader));
 	get onDidChangeModels(): Event<void> {
@@ -75,7 +77,10 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 	readonly catalogueState = derived<AutomationCatalogueState>(this, reader =>
 		this.refreshError.read(reader) ? 'error' : this.store.read(reader)?.catalogueState.read(reader)
 			?? (this.enabled.read(reader) && !this.accountInitialized.read(reader) ? 'loading' : 'unavailable'));
-	readonly unavailableReason = this.refreshError;
+	readonly unavailableReason = derived(this, reader => this.refreshError.read(reader)
+		?? (this.enabled.read(reader) && this.accountInitialized.read(reader) && !this.store.read(reader)
+			? localize('cloudAutomations.unavailable', "Sign in to GitHub.com and enable cloud automations before continuing.")
+			: undefined));
 	readonly unavailableMessage = localize('cloudAutomations.unavailableMessage', "GitHub Cloud automations are unavailable.");
 	readonly canCreateAutomation = derived(this, reader =>
 		this.enabled.read(reader) && this.catalogueState.read(reader) === 'ready' && this.store.read(reader)?.mutationUncertain.read(reader) === false);
@@ -152,7 +157,7 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 			this.historyScheduler.cancel();
 			this.discoveryAttempts = 0;
 			this.historyRefresh = undefined;
-			const account = defaultAccountService.currentDefaultAccount;
+			const account = asGitHubAccount(defaultAccountService.currentDefaultAccount);
 			if (!account) {
 				this.accountInitialized.read(reader);
 			}
@@ -293,7 +298,12 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 
 	private async refreshCatalogueAndHistory(options?: IAutomationRefreshOptions): Promise<void> {
 		await this.accountInitialization;
-		const store = this.requireStore();
+		const account = this.defaultAccountService.currentDefaultAccount;
+		const store = account && !asGitHubAccount(account) ? this.requireStore() : this.store.get();
+		if (!store) {
+			this.historyState.set('unavailable', undefined);
+			return;
+		}
 		this.logService.trace('[CloudAutomations] Definition refresh started');
 		try {
 			await store.refresh(options);
@@ -586,13 +596,14 @@ export class CloudAutomationStore extends Disposable implements ISessionsProvide
 		const { definition, repository } = entry;
 		const schedule = cloudAutomationSchedule(definition.triggers);
 		const ownership = definition.ownership ?? definition.owner_type ?? 'user';
+		const accountName = asGitHubAccount(this.defaultAccountService.currentDefaultAccount)?.accountName;
 		return {
-			id: JSON.stringify([this.providerId, this.defaultAccountService.currentDefaultAccount?.accountName, repository.owner.toLowerCase(), repository.repo.toLowerCase(), definition.id]),
+			id: JSON.stringify([this.providerId, accountName, repository.owner.toLowerCase(), repository.repo.toLowerCase(), definition.id]),
 			name: definition.name, prompt: definition.prompt, schedule,
 			cloudTrigger: { triggers: definition.triggers ?? {}, requireActorWritePermission: definition.require_actor_write_permission },
 			ownership,
 			isCreatedByCurrentUser: !!definition.created_by.login
-				&& definition.created_by.login.toLowerCase() === this.defaultAccountService.currentDefaultAccount?.accountName.toLowerCase(),
+				&& definition.created_by.login.toLowerCase() === accountName?.toLowerCase(),
 			targetDisplay: { label: `${repository.owner}/${repository.repo}`, icon: Codicon.cloud },
 			externalResource: URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${repository.owner}/${repository.repo}/agents/automations/${definition.id}` }),
 			target: { kind: 'workspace', providerId: this.providerId, sessionTypeId: this.sessionTypeId, isolation: { kind: 'default' }, folderUri: URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/${repository.owner}/${repository.repo}/HEAD` }) },

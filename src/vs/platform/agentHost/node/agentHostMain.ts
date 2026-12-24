@@ -10,6 +10,7 @@ import { Server as UtilityProcessServer } from '../../../base/parts/ipc/node/ipc
 import { isUtilityProcess } from '../../../base/parts/sandbox/node/electronTypes.js';
 import { Emitter, type Event } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { autorun } from '../../../base/common/observable.js';
 import { isWindows } from '../../../base/common/platform.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
@@ -34,15 +35,18 @@ import { CodexAgent } from './codex/codexAgent.js';
 import { CodexSdkPackage } from './codex/codexSdk.js';
 import { createCodexProviderConfiguration } from './codex/codexProviderConfiguration.js';
 import { ByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
+import { AgentHostClientCommandsRegistry } from './agentHostClientCommandsRegistry.js';
+import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL, createAgentHostClientCommandsConnection } from '../common/agentHostClientCommandsChannel.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { IAgentSdkDownloader, type IAgentSdkDownloadProgress } from './agentSdkDownloader.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { ProtocolServerHandler, type IProtocolServerGitHubEnvironment } from './protocolServerHandler.js';
 import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, MissionControlHost } from './missionControl/missionControlHost.js';
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
+import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, registerAgentHostYieldRoute, setAgentHostAutomationOnly, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -73,7 +77,7 @@ import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, readAgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { markNodeCompileCacheReady } from '../../../base/node/nodeCompileCache.js';
-import { AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
 import { AgentHostExitHeartbeat } from './agentHostExitHeartbeat.js';
 
 // Entry point for the agent host utility process.
@@ -178,6 +182,7 @@ async function startAgentHost(): Promise<void> {
 	// after the block) can forward agent-SDK download progress to clients.
 	let sdkDownloadProgress: Event<IAgentSdkDownloadProgress> | undefined;
 	let byokLmBridgeRegistry: ByokLmBridgeRegistry;
+	const clientCommandsRegistry = new AgentHostClientCommandsRegistry(!!utilityProcessServer);
 	let proxyResolver!: IAgentHostProxyResolver;
 	const hostLaunchKind = readAgentHostLaunchKind(process.env[AgentHostLaunchKindEnvVar]);
 	try {
@@ -191,6 +196,7 @@ async function startAgentHost(): Promise<void> {
 			hostLaunchKind,
 			providerConfigurations: [createCodexProviderConfiguration(environmentService.userHome, process.env[AgentHostCodexAgentCodexHomeEnvVar])],
 			byok: { kind: 'renderer', bridgeRegistry: byokLmBridgeRegistry },
+			clientCommandsRegistry,
 			// On-device models run only in this local utility-process host, never in agentHostServerMain.
 			localModel: { kind: 'localUtilityProcess' },
 			onStartupPhase: markStartupPhase,
@@ -240,7 +246,7 @@ async function startAgentHost(): Promise<void> {
 			}, heartbeat => parentPort.postMessage(toAgentHostHeartbeatMessage(heartbeat)), { heapLimitBytes: getHeapStatistics().heap_size_limit }));
 		}
 		markStartupPhase('providers');
-		providerService.registerProvider(instantiationService.createInstance(CopilotAgent));
+		providerService.registerProvider(instantiationService.createInstance(CopilotAgent, hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess));
 		// Claude and Codex providers are gated on two things:
 		//  1. The user-facing enable toggle (`chat.agentHost.<x>Agent.enabled`,
 		//     forwarded as an env var by the starters). Claude defaults to on.
@@ -332,12 +338,20 @@ async function startAgentHost(): Promise<void> {
 	// management IPC channel.
 	const connectionCountEmitter = disposables.add(new Emitter<number>());
 	const githubEnvironmentRegisteredEmitter = disposables.add(new Emitter<boolean>());
+	const scheduledWorkEmitter = disposables.add(new Emitter<boolean>());
+	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
-	const configuredWebSocketServer = new DeferredPromise<void>();
+	const configuredWebSocketServer = new DeferredPromise<AgentHostAutomationOnlyRegistryMarker | undefined>();
+	const clientConnections = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostClientConnectionService));
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
 		onDidChangeGitHubEnvironmentRegistered: githubEnvironmentRegisteredEmitter.event,
-		waitForConfiguredWebSocketServer: () => configuredWebSocketServer.p,
+		onDidChangeScheduledWork: scheduledWorkEmitter.event,
+		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
+		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
+		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
+		waitForConfiguredWebSocketServer: async () => { await configuredWebSocketServer.p; },
+		setAutomationOnly: automationOnly => setAgentHostAutomationOnly(configuredWebSocketServer.p, automationOnly),
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
 				throw new Error('Agent Host is shutting down.');
@@ -430,6 +444,10 @@ async function startAgentHost(): Promise<void> {
 		},
 	};
 	markStartupPhase('management');
+	// On desktop, the application's windows own its Dev Tunnel and the sign-in it uses.
+	const devTunnelSharing = server instanceof UtilityProcessServer
+		? protocolIngressDisposables.add(new AgentHostDevTunnelSharing((): string | undefined => missionControl.environment.isEnabled ? missionControl.environment.accountId : undefined))
+		: undefined;
 	const missionControl = protocolIngressDisposables.add(instantiationService.createInstance(MissionControlHost, {
 		hostLaunchKind,
 		clientFileSystemProvider,
@@ -440,6 +458,7 @@ async function startAgentHost(): Promise<void> {
 				handler.dispose();
 			});
 		},
+		devTunnel: devTunnelSharing,
 	}));
 	const management = instantiationService.createInstance(
 		AgentHostManagementService,
@@ -456,9 +475,14 @@ async function startAgentHost(): Promise<void> {
 		},
 	);
 	management.setMissionControl(missionControl.environment);
+	management.setDevTunnelSharing(devTunnelSharing);
+	protocolIngressDisposables.add(missionControl.environment.onDidWithdrawForPolicy(reason => githubEnvironmentPolicyWithdrawnEmitter.fire(reason)));
 	server.registerChannel(AgentHostIpcChannels.Management, ProxyChannel.fromService(management, disposables));
 	if (!(server instanceof UtilityProcessServer)) {
-		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables));
+		// No client of this channel watches the device count, so emissions must not accumulate before one listens.
+		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables, { unbufferedEvents: ['onDidChangeRemoteDeviceCount'] }));
+		// The channel buffers events until the parent listens, so this reports the initial state too.
+		disposables.add(autorun(reader => scheduledWorkEmitter.fire(agentService.hasScheduledAutomationWork.read(reader))));
 	}
 
 	if (server instanceof UtilityProcessServer) {
@@ -474,6 +498,7 @@ async function startAgentHost(): Promise<void> {
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
 			allowExtensionMethods: false,
+			allowCustomizationManagement: true,
 		};
 		try {
 			// Handler for the renderer's MessagePort data plane.
@@ -506,6 +531,7 @@ async function startAgentHost(): Promise<void> {
 					const byokLmConnection = createAgentHostClientByokLmConnection(getChannel(AGENT_HOST_CLIENT_BYOK_LM_CHANNEL));
 					connectionStore.add(byokLmBridgeRegistry.register(clientId, byokLmConnection));
 				}
+				connectionStore.add(clientCommandsRegistry.register(clientId, createAgentHostClientCommandsConnection(getChannel(AGENT_HOST_CLIENT_COMMANDS_CHANNEL))));
 				authorityRegistrations.set(connection, connectionStore);
 			};
 			localDataPlaneDisposables.add(server.onDidAddConnection(registerConnection));
@@ -555,7 +581,9 @@ async function startAgentHost(): Promise<void> {
 					agentService,
 					stateManager,
 					localEndpoint.server,
-					localProtocolHandlerConfig,
+					// Dev Tunnel and SSH clients that use this window's agent host connect here and can run Dev Containers
+					// as on a standalone host. The window itself runs its own through the shared process.
+					{ ...localProtocolHandlerConfig, allowDevContainers: true },
 					clientFileSystemProvider,
 				));
 				protocolHandlers.push(localEndpointProtocolHandler);
@@ -604,6 +632,16 @@ async function startAgentHost(): Promise<void> {
 		count => connectionCountEmitter.fire(count),
 		handler => protocolHandlers.push(handler),
 		githubEnvironment,
+		() => {
+			logService.info('[AgentHost] Restarting at a client\'s request');
+			void management.shutdown({ restart: true }).catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
+				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
+		},
+		() => {
+			logService.info('[AgentHost] Shutting down so another agent host can take over scheduled Automations');
+			void management.shutdown().catch(error => logService.error('[AgentHost] Shutdown before replacement failed', error))
+				.finally(() => process.exit(AgentHostReplacedExitCode));
+		},
 	);
 	configuredWebSocketServer.settleWith(configuredWebSocketServerStart);
 	// Startup is complete once the last ingress has settled — successfully or
@@ -701,12 +739,14 @@ async function startWebSocketServer(
 	onConnectionCountChanged: (count: number) => void,
 	onProtocolHandlerCreated: (handler: ProtocolServerHandler) => void,
 	githubEnvironment: IProtocolServerGitHubEnvironment | undefined,
-): Promise<void> {
+	requestRestart: () => void,
+	requestReplacement: () => void,
+): Promise<AgentHostAutomationOnlyRegistryMarker | undefined> {
 	const port = process.env['VSCODE_AGENT_HOST_PORT'];
 	const socketPath = process.env['VSCODE_AGENT_HOST_SOCKET_PATH'];
 
 	if (!port && !socketPath) {
-		return;
+		return undefined;
 	}
 
 	const connectionToken = process.env['VSCODE_AGENT_HOST_CONNECTION_TOKEN'];
@@ -731,7 +771,7 @@ async function startWebSocketServer(
 	);
 	if (disposables.isDisposed) {
 		wsServer.dispose();
-		return;
+		return undefined;
 	}
 	disposables.add(wsServer);
 
@@ -747,12 +787,17 @@ async function startWebSocketServer(
 			completionTriggerCharacters,
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
+			requestRestart,
 			...(githubEnvironment ? { githubEnvironment } : {}),
 		},
 		clientFileSystemProvider,
 	));
 	onProtocolHandlerCreated(protocolHandler);
-	disposables.add(protocolHandler.onDidChangeConnectionCount(onConnectionCountChanged));
+	let connectedClientCount = 0;
+	disposables.add(protocolHandler.onDidChangeConnectionCount(count => {
+		connectedClientCount = count;
+		onConnectionCountChanged(count);
+	}));
 
 	// Wait for the listener to actually bind before reporting readiness.
 	// When the caller requested `port: 0` (let the OS pick), the bound
@@ -761,6 +806,7 @@ async function startWebSocketServer(
 	await wsServer.whenListening;
 	const registryUserDataPath = process.env['VSCODE_AGENT_HOST_REGISTRY_USER_DATA_PATH'];
 	const boundPort = wsServer.boundPort;
+	let automationOnlyMarker: AgentHostAutomationOnlyRegistryMarker | undefined;
 	if (registryUserDataPath && !socketPath && connectionToken && boundPort !== undefined && !disposables.isDisposed) {
 		const metadata: IAgentHostEndpointMetadata = {
 			schemaVersion: AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
@@ -774,6 +820,9 @@ async function startWebSocketServer(
 		};
 		try {
 			await publishLocalAgentHostEndpointMetadata(registryUserDataPath, metadata, logService);
+			// Disposed before the cleanup below, so a late marker update cannot republish the entry.
+			automationOnlyMarker = disposables.add(new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService));
+			disposables.add(registerAgentHostYieldRoute(wsServer, automationOnlyMarker, () => connectedClientCount === 0, requestReplacement));
 			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
@@ -784,4 +833,5 @@ async function startWebSocketServer(
 	logService.info(`[AgentHost] WebSocket server listening on ${listenTarget}`);
 	// Do not change this line. The CLI looks for this in the output.
 	console.log(`Agent host server listening on ${listenTarget}`);
+	return automationOnlyMarker;
 }

@@ -4,27 +4,30 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, MessageBoxOptions, MessageBoxReturnValue, WebContents } from 'electron';
 import sinon from 'sinon';
-import { isMacintosh, isWindows } from '../../../../base/common/platform.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { isLinux, isMacintosh, isWindows } from '../../../../base/common/platform.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
+import { DialogMainService } from '../../../dialogs/electron-main/dialogMainService.js';
 import { IEnvironmentMainService } from '../../../environment/electron-main/environmentMainService.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { IProductService } from '../../../product/common/productService.js';
 import { InMemoryTestStateMainService } from '../../../test/electron-main/workbenchTestServices.js';
 import { IThemeMainService } from '../../../theme/electron-main/themeMainService.js';
-import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition } from '../../../window/common/window.js';
-import { IWindowState, WindowMode } from '../../../window/electron-main/window.js';
+import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition, INativeWindowConfiguration } from '../../../window/common/window.js';
+import { ICodeWindow, ILoadEvent, IWindowState, LoadReason, WindowMode } from '../../../window/electron-main/window.js';
 import { URI } from '../../../../base/common/uri.js';
 import { NativeParsedArgs } from '../../../environment/common/argv.js';
 import { FocusMode } from '../../../native/common/native.js';
 import { release } from 'os';
 import { BaseWindow } from '../../electron-main/windowImpl.js';
-import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode } from '../../electron-main/windows.js';
+import { defaultBrowserWindowOptions, getAuxiliaryWindowRestoreMode, getClaimedAuxiliaryWindowMode, isBackgroundThrottlingAllowed, isHiddenWindowMode, runWindowRecovery } from '../../electron-main/windows.js';
 
 const displayBounds = { x: 0, y: 0, width: 1440, height: 900 };
 const workArea = { x: 0, y: 25, width: 1440, height: 875 };
@@ -48,6 +51,119 @@ class TestWindow extends BaseWindow {
 		return false;
 	}
 }
+
+suite('Window recovery', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createWindow(onWillLoad: Event<ILoadEvent> = Event.None): ICodeWindow {
+		return upcastPartial<ICodeWindow>({ win: upcastPartial<BrowserWindow>({ id: 1, isDestroyed: () => false }), onWillLoad, onDidClose: Event.None, onDidDestroy: Event.None });
+	}
+
+	const close = { response: 1, checkboxChecked: false };
+
+	test('only Linux waits for the previous dialog, but not for the window to reopen', async () => {
+		const firstShown = new DeferredPromise<void>();
+		const answer = new DeferredPromise<MessageBoxReturnValue>();
+		const reopen = new DeferredPromise<void>();
+		const events: string[] = [];
+		const first = runWindowRecovery(createWindow(), () => {
+			events.push('first dialog');
+			firstShown.complete();
+			return answer.p;
+		}, () => {
+			events.push('reopening');
+			return reopen.p;
+		}).then(() => events.push('first recovery done'));
+		const second = runWindowRecovery(createWindow(), async () => {
+			events.push('second dialog');
+			return close;
+		}, async () => { });
+
+		await firstShown.p;
+		await timeout(0);
+		events.push('answer first');
+		await answer.complete({ response: 0, checkboxChecked: false });
+		await timeout(0);
+		events.push('finish reopen');
+		await reopen.complete();
+		await Promise.all([first, second]);
+		assert.deepStrictEqual(events, isLinux
+			? ['first dialog', 'answer first', 'reopening', 'second dialog', 'finish reopen', 'first recovery done']
+			: ['first dialog', 'second dialog', 'answer first', 'reopening', 'finish reopen', 'first recovery done']);
+	});
+
+	if (isLinux) {
+		test('skips a recovery dialog invalidated in the per-window dialog queue', async () => {
+			const willLoad = store.add(new Emitter<ILoadEvent>());
+			const window = createWindow(willLoad.event);
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const queued = new DeferredPromise<void>();
+			const events: string[] = [];
+			const dialogs = new class extends DialogMainService {
+				protected override doShowMessageBox(options: MessageBoxOptions): Promise<MessageBoxReturnValue> {
+					events.push(options.message);
+					return answer.p;
+				}
+			}(store.add(new NullLogService()), upcastPartial<IProductService>({ nameLong: 'Test' }));
+
+			const existing = dialogs.showMessageBox({ message: 'existing' }, window.win!);
+			const recovery = runWindowRecovery(window, token => {
+				const result = dialogs.showMessageBox({ message: 'recovery' }, window.win!, token);
+				queued.complete();
+				return result;
+			}, async () => { events.push('recover'); });
+
+			await queued.p;
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
+			await answer.complete(close);
+			await Promise.all([existing, recovery]);
+			assert.deepStrictEqual(events, ['existing']);
+		});
+
+		test('ignores the answer when the window starts loading while its recovery dialog is open', async () => {
+			const willLoad = store.add(new Emitter<ILoadEvent>());
+			const shown = new DeferredPromise<void>();
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const recovery = runWindowRecovery(createWindow(willLoad.event), () => {
+				shown.complete();
+				return answer.p;
+			}, async () => assert.fail('should not destroy the replacement renderer'));
+
+			await shown.p;
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
+			await answer.complete(close);
+			await recovery;
+		});
+
+		test('skips windows closed or reloaded while waiting for recovery', async () => {
+			const answer = new DeferredPromise<MessageBoxReturnValue>();
+			const first = runWindowRecovery(createWindow(), () => answer.p, async () => { });
+			const closed = { ...createWindow() };
+			const reloaded = { ...createWindow(), config: upcastPartial<INativeWindowConfiguration>({}) };
+			const willLoad = store.add(new Emitter<ILoadEvent>());
+			const events: string[] = [];
+			const queue = (window: ICodeWindow, name: string) => runWindowRecovery(window, async () => {
+				events.push(`show ${name}`);
+				return close;
+			}, async () => {
+				events.push(`close ${name}`);
+			});
+			const pending = [
+				queue(closed, 'closed'),
+				queue(reloaded, 'reloaded'),
+				queue(createWindow(willLoad.event), 'reloading'),
+				queue(createWindow(), 'next')
+			];
+
+			closed.win = null;
+			reloaded.config = upcastPartial<INativeWindowConfiguration>({});
+			willLoad.fire({ workspace: undefined, reason: LoadReason.RELOAD });
+			await answer.complete(close);
+			await Promise.all([first, ...pending]);
+			assert.deepStrictEqual(events, ['show next', 'close next']);
+		});
+	}
+});
 
 suite('Window options - always on top', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

@@ -305,6 +305,7 @@ export const pullRequestListItemSchema: parse.ObjectSchema<PullRequestListItem> 
 	headRefName: parse.string,
 	isCrossRepository: parse.boolean,
 	isDraft: parse.boolean,
+	createdAt: parse.dateTime,
 	updatedAt: parse.dateTime,
 	additions: parse.nonNegativeInteger,
 	deletions: parse.nonNegativeInteger,
@@ -348,7 +349,7 @@ const parseQueueMutation = parse.object({
 /** GraphQL fields for pull request list and search results. */
 export const pullRequestListItemFields = `id number url title
 	author { __typename login avatarUrl url }
-	headRefName isCrossRepository isDraft updatedAt additions deletions`;
+	headRefName isCrossRepository isDraft createdAt updatedAt additions deletions`;
 
 const listPullRequestsQuery = `query ListPullRequests($owner: String!, $name: String!, $first: Int! = 100, $after: String) {
 	repository(owner: $owner, name: $name) {

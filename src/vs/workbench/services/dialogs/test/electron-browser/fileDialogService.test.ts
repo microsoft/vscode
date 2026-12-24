@@ -203,6 +203,40 @@ suite('FileDialogService', function () {
 		assert.deepStrictEqual(getLastActiveWorkspaceRoot.args[1], [Schemas.vscodeRemote, 'testRemote']);
 	});
 
+	test('explicit local browsing supports native multi-selection even with simple file dialogs enabled', async () => {
+		const configurationService = new TestConfigurationService();
+		await configurationService.setUserConfiguration('files', { simpleDialog: { enable: true } });
+		instantiationService.stub(IConfigurationService, configurationService);
+		const first = URI.file('/work/first');
+		const second = URI.file('/work/second');
+		const nativeOptions: OpenDialogOptions[] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async showOpenDialog(options: OpenDialogOptions) {
+				nativeOptions.push(options);
+				return { canceled: false, filePaths: [first.fsPath, second.fsPath] };
+			}
+		});
+		const simplifiedOptions: IOpenDialogOptions[] = [];
+		const dialogService = instantiationService.createInstance(TestFileDialogService, {
+			async showOpenDialog(options) { simplifiedOptions.push(options); return undefined; },
+			async showSaveDialog() { return undefined; },
+			dispose() { },
+		});
+		const options = { defaultUri: first, canSelectFiles: false, canSelectFolders: true, canSelectMany: true };
+		await dialogService.showOpenDialog({ ...options });
+		const picked = await dialogService.showOpenDialog({ ...options, preferNative: true });
+
+		assert.deepStrictEqual({
+			simplified: simplifiedOptions.length,
+			properties: nativeOptions.map(options => options.properties),
+			picked: picked?.map(uri => uri.fsPath),
+		}, {
+			simplified: 1,
+			properties: [['createDirectory', 'openDirectory', 'multiSelections']],
+			picked: [first.fsPath, second.fsPath],
+		});
+	});
+
 	test('Native dialogs always provide an explicit default path', async function () {
 		const configurationService = new TestConfigurationService();
 		await configurationService.setUserConfiguration('files', { simpleDialog: { enable: false } });

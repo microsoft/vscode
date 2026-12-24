@@ -13,6 +13,7 @@ import { DeferredPromise, timeout } from '../../../../../../base/common/async.js
 import { IAction } from '../../../../../../base/common/actions.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { Color, RGBA } from '../../../../../../base/common/color.js';
 import { getErrorMessage } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
@@ -34,23 +35,27 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { ChatConfiguration } from '../../../../chat/common/constants.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ISessionsService } from '../../../browser/sessionsService.js';
-import { ISession } from '../../../../../services/sessions/common/session.js';
+import { ISession, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus } from '../../../../../services/sessions/common/session.js';
+import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
+import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { SessionWorktreeCleanupEditor } from '../../../browser/sessionInputBanners/sessionWorktreeCleanupEditor.js';
 import { SessionWorktreeCleanupEditorInput } from '../../../browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 import { AGENT_SESSIONS_STORAGE_CLEANUP_SUGGESTION_SETTING, getWorktreeCleanupId, ISessionWorktree, ISessionWorktreeCleanupCandidate, ISessionWorktreeCleanupOperation, ISessionWorktreeCleanupService, ISessionWorktreeMeasurementProgress, SessionWorktreeCleanupProgress } from '../../../browser/sessionInputBanners/sessionWorktreeCleanupService.js';
 import '../../../../../browser/actions/listCommands.js';
+import '../../../../../browser/media/style.css';
 
 suite('SessionWorktreeCleanupEditor', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const contextMenus = new WeakMap<HTMLElement, () => readonly IAction[]>();
 
-	function createEditor(cleanupService: Partial<ISessionWorktreeCleanupService> = {}, contextKeyService?: IContextKeyService, onDidChangeSession: BaseEvent<readonly ISessionChange[]> = BaseEvent.None) {
+	function createEditor(cleanupService: Partial<ISessionWorktreeCleanupService> = {}, contextKeyService?: IContextKeyService, onDidChangeSession: BaseEvent<readonly ISessionChange[]> = BaseEvent.None, providers?: ISessionsProvidersService) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		if (contextKeyService) {
 			instantiationService.stub(IContextKeyService, contextKeyService);
 		}
 		instantiationService.stub(IListService, disposables.add(new ListService()));
 		instantiationService.stub(ILabelService, upcastPartial<ILabelService>({ getUriLabel: uri => uri.fsPath }));
+		instantiationService.stub(ISessionsProvidersService, providers ?? upcastPartial<ISessionsProvidersService>({ getProvider: () => undefined }));
 		const configuration = new TestConfigurationService({
 			[ChatConfiguration.AutoMarkAsDoneMergedSessionsAfterDays]: 0,
 			[ChatConfiguration.AutoDeleteMarkedAsDoneMergedSessionsAfterDays]: 0,
@@ -116,7 +121,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		container.querySelector<HTMLElement>('.session-worktree-cleanup-select-all [role="checkbox"]')!.click();
 	}
 
-	function menuActions(container: HTMLElement, menu: 'age' | 'workspace' | 'sort') {
+	function menuActions(container: HTMLElement, menu: 'age' | 'workspace' | 'machine' | 'sort') {
 		container.querySelector<HTMLElement>(`.session-worktree-cleanup-${menu}`)!.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 		return contextMenus.get(container)!();
 	}
@@ -158,7 +163,208 @@ suite('SessionWorktreeCleanupEditor', () => {
 		assert.deepStrictEqual({ scans, titles, focusPreserved }, { scans: 3, titles: ['discovered'], focusPreserved: true });
 	}));
 
-	test('shows ownership once for idle worktrees and hides failed worktrees without hiding progress', async () => {
+	test('filters by machine across workspaces and displays the human host name', async () => {
+		const remote = {
+			...createUnlinkedWorktree('remote'), unlinkedWorktree: {
+				...createUnlinkedWorktree('remote').unlinkedWorktree, providerId: 'ssh-686f7374',
+			}
+		};
+		const remoteOther = {
+			...remote, worktreeId: 'remote-other', unlinkedWorktree: {
+				...remote.unlinkedWorktree, repository: URI.file('/other/app').toString(), branch: 'agents/other',
+			}
+		};
+		const { editor, container } = createEditor({
+			getWorktrees: async () => [createWorktree('local', '/repos/app'), remote, remoteOther],
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === 'test' ? { id: 'local', label: 'Local' } : { id: 'ssh:host', label: 'build-server' },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		selectAllWorktrees(container);
+		const options = menuActions(container, 'machine');
+		await options.find(action => action.label === 'build-server')!.run();
+		const rows = [...container.querySelectorAll('.session-worktree-cleanup-row')];
+		assert.deepStrictEqual({
+			options: options.map(action => action.label),
+			machines: rows.map(row => row.querySelector('.machine')?.textContent),
+			labels: rows.map(row => row.parentElement?.getAttribute('aria-label')?.includes('build-server')),
+			selected: rows.map(row => row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')),
+		}, {
+			options: ['All Machines', 'build-server', 'Local'],
+			machines: ['build-server', 'build-server'],
+			labels: [true, true],
+			selected: ['false', 'false'],
+		});
+	});
+
+	test('announces the machine early and removes only remote workspace host decorations', async () => {
+		const withWorkspace = (id: string, label: string, folderName: string, remote: boolean) => {
+			const worktree = createWorktree(id, `/repos/${id}`);
+			const workspace = worktree.session.workspace.get()!;
+			return {
+				...worktree,
+				session: upcastPartial<ISession>({
+					...worktree.session,
+					providerId: remote ? 'remote' : 'test',
+					workspace: constObservable({
+						...workspace,
+						label,
+						group: remote ? SESSION_WORKSPACE_GROUP_REMOTE : undefined,
+						folders: [{ root: workspace.uri, workingDirectory: workspace.uri, name: folderName, description: undefined }],
+					}),
+				}),
+			};
+		};
+		const worktrees = [
+			withWorkspace('remote', 'repo [build-server]', 'repo', true),
+			withWorkspace('container', 'project [other-host]', 'project', true),
+			withWorkspace('bracketed', 'repo [feature] [build-server]', 'repo [feature]', true),
+			withWorkspace('undecorated', 'repo [feature]', 'repo [feature]', true),
+			withWorkspace('local', 'repo [build-server]', 'repo [build-server]', false),
+		];
+		const { editor, container } = createEditor({
+			getWorktrees: async () => worktrees,
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === 'test' ? { id: 'local', label: 'Local' } : { id: 'remote', label: 'build-server' },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const rows = [...container.querySelectorAll('.session-worktree-cleanup-row:not(.header)')];
+		const details = Object.fromEntries(rows.map(row => {
+			const title = row.querySelector('a')!.textContent!;
+			const label = row.parentElement!.getAttribute('aria-label')!;
+			return [title, {
+				workspace: row.querySelector('.workspace')?.textContent,
+				machineFirst: label.startsWith(`${title}, Machine: ${title === 'local' ? 'Local' : 'build-server'}, worktree path `),
+				machineCount: label.split('Machine:').length - 1,
+				announcedWorkspace: label.includes(`workspace ${row.querySelector('.workspace')?.textContent}, last used `),
+			}];
+		}));
+		assert.deepStrictEqual({
+			details,
+			filterLabels: menuActions(container, 'workspace').map(action => action.label),
+		}, {
+			details: {
+				remote: { workspace: 'repo', machineFirst: true, machineCount: 1, announcedWorkspace: true },
+				container: { workspace: 'project', machineFirst: true, machineCount: 1, announcedWorkspace: true },
+				bracketed: { workspace: 'repo [feature]', machineFirst: true, machineCount: 1, announcedWorkspace: true },
+				undecorated: { workspace: 'repo [feature]', machineFirst: true, machineCount: 1, announcedWorkspace: true },
+				local: { workspace: 'repo [build-server]', machineFirst: true, machineCount: 1, announcedWorkspace: true },
+			},
+			filterLabels: ['All Workspaces', 'project [other-host]', 'repo [build-server] (file:///repos/remote)', 'repo [build-server] (file:///repos/local)', 'repo [feature]', 'repo [feature] [build-server]'],
+		});
+	});
+
+	test('machine changes keep selections cleared across measurement updates and refresh', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const remote = createUnlinkedWorktree('remote');
+		const worktrees = [createWorktree('local', '/repos/app'), { ...remote, unlinkedWorktree: { ...remote.unlinkedWorktree, providerId: 'remote' } }];
+		let publish: ((worktrees: readonly ISessionWorktree[]) => void) | undefined;
+		const { editor, container } = createEditor({
+			getWorktrees: async (_age, update) => { publish = update; return worktrees; },
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>(id: string) => upcastPartial<ISessionsProvider>({
+				environment: id === 'test' ? { id: 'local', label: 'Local' } : { id: 'remote', label: 'Remote' },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		selectAllWorktrees(container);
+		await menuActions(container, 'machine').find(action => action.label === 'Remote')!.run();
+		publish!(worktrees);
+		await timeout(100);
+		const afterMeasurement = [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked'));
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		const afterRefresh = [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked'));
+		await menuActions(container, 'machine').find(action => action.label === 'All Machines')!.run();
+		publish!(worktrees);
+		await timeout(100);
+		assert.deepStrictEqual({
+			afterMeasurement, afterRefresh,
+			afterReturning: [...container.querySelectorAll('.session-worktree-cleanup-row [role="checkbox"]')].map(node => node.getAttribute('aria-checked')),
+		}, { afterMeasurement: ['false'], afterRefresh: ['false'], afterReturning: ['false', 'false'] });
+	}));
+
+	test('refresh updates an unchanged unlinked row when its machine is renamed', async () => {
+		let label = 'build-server';
+		const worktrees = [createUnlinkedWorktree('remote')];
+		const { editor, container } = createEditor({
+			getWorktrees: async () => worktrees,
+		}, undefined, BaseEvent.None, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>() => upcastPartial<ISessionsProvider>({
+				environment: { id: 'remote', label },
+			}) as T,
+		}));
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const original = container.querySelector('.machine')?.textContent;
+		label = 'renamed-server';
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			original,
+			refreshed: container.querySelector('.machine')?.textContent,
+			announced: container.querySelector('.session-worktree-cleanup-row')?.parentElement?.getAttribute('aria-label')?.includes(label),
+			filterLabels: menuActions(container, 'machine').map(action => action.label),
+		}, { original: 'build-server', refreshed: 'renamed-server', announced: true, filterLabels: ['All Machines', 'renamed-server'] });
+	});
+
+	test('refresh reloads inventory without retaining confirmed removal rows', async () => {
+		const removed = createWorktree('removed', '/repos/app');
+		const failed = { ...createWorktree('failed', '/repos/app', 'archived'), cleanupStatus: { state: 'failed' as const, message: 'locked' } };
+		const pending = { ...createWorktree('pending', '/repos/app', 'archived'), cleanupStatus: { state: 'pending' as const } };
+		const requests: (boolean | undefined)[] = [];
+		let scheduled = false;
+		const { editor, container } = createEditor({
+			cleanupWorktrees: async (candidates, onProgress) => {
+				scheduled = true;
+				return scheduleCleanup(candidates, onProgress);
+			},
+			getWorktrees: async (_age, _update, _token, force) => {
+				requests.push(force);
+				return [scheduled ? removedWorktree(removed) : removed, failed, pending];
+			},
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const row = [...container.querySelectorAll('.session-worktree-cleanup-row')].find(row => row.querySelector('a')?.textContent === 'removed')!;
+		row.querySelector<HTMLElement>('[role="checkbox"]')!.click();
+		container.querySelector<HTMLElement>('.session-worktree-cleanup-action')!.click();
+		await timeout(0);
+		const before = [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent);
+		container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			requests,
+			before,
+			after: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
+		}, { requests: [true, false, true], before: ['removed', 'failed', 'pending'], after: ['failed', 'pending'] });
+	});
+
+	test('a session becoming running loses its cleanup action without rescanning or reordering other rows', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const status = observableValue('status', SessionStatus.Completed);
+		const first = createWorktree('first', '/repos/app');
+		const active = { ...first, session: upcastPartial<ISession>({ ...first.session, status }) };
+		let scans = 0;
+		const { editor, container } = createEditor({
+			getWorktrees: async () => { scans++; return [active, createWorktree('second', '/repos/app')]; },
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(100);
+		status.set(SessionStatus.InProgress, undefined);
+		await timeout(100);
+		assert.deepStrictEqual({
+			scans,
+			rows: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
+		}, { scans: 1, rows: ['second'] });
+	}));
+
+	test('shows ownership, failed cleanup reasons, and pending progress', async () => {
 		const { container } = await openEditor([
 			createWorktree('ready', '/repos/app'),
 			createUnlinkedWorktree('unlinked'),
@@ -172,6 +378,8 @@ suite('SessionWorktreeCleanupEditor', () => {
 		])), {
 			ready: 'Has session',
 			'agents/unlinked': 'No matching session',
+			failed: 'Session marked as done: Cleanup failed; retry scheduled: locked directory',
+			'agents/failed-unlinked': 'No matching session: Cleanup failed; retry scheduled: locked directory',
 			pending: 'Session marked as done: Cleanup scheduled…',
 		});
 	});
@@ -222,7 +430,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			titles: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
 			recoveryControls: container.querySelectorAll('.session-worktree-cleanup-retry, .session-worktree-cleanup-force-remove, .session-worktree-cleanup-view').length,
 			summary: container.querySelector('.session-worktree-cleanup-summary')?.textContent,
-		}, { titles: ['eligible'], recoveryControls: 0, summary: '1 worktree. Estimated disk usage: 100B.' });
+		}, { titles: ['failed', 'eligible', 'agents/failed'], recoveryControls: 0, summary: '3 worktrees. Estimated disk usage: 100B known, 2 unmeasured.' });
 	});
 
 	test('shows remote host identity and an unavailable reason without allowing selection', async () => {
@@ -242,12 +450,12 @@ suite('SessionWorktreeCleanupEditor', () => {
 			status: rowStatus(container.querySelector('.session-worktree-cleanup-row')!),
 			selected: container.querySelectorAll('.session-worktree-cleanup-row [aria-checked="true"]').length,
 			cleaned,
-		}, { title: 'agents/remote (ssh-remote+host)', status: worktree.cleanupUnavailableReason, selected: 0, cleaned: [] });
+		}, { title: 'agents/remote', status: worktree.cleanupUnavailableReason, selected: 0, cleaned: [] });
 	});
 
 	test('shows an honest empty state and keeps settings when nothing can be cleaned up', async () => {
 		const { container } = await openEditor([createWorktree('pinned', '/repos/app', 'pinned'), {
-			...createWorktree('locked', '/repos/app', 'archived'), cleanupStatus: { state: 'failed', message: 'initializing lock' },
+			...createWorktree('locked', '/repos/app', 'archived'), cleanupStatus: { state: 'inUse' },
 		}]);
 		assert.deepStrictEqual({
 			rows: container.querySelectorAll('.session-worktree-cleanup-row').length,
@@ -274,6 +482,11 @@ suite('SessionWorktreeCleanupEditor', () => {
 					return scheduleCleanup([candidate], onProgress);
 				}
 				onProgress?.({ state: 'started' });
+				if (requests > 1) {
+					operations.set([{ candidate, state: 'pending' }], undefined);
+					onProgress?.({ state: 'scheduled', candidate });
+					return true;
+				}
 				operations.set([{ candidate, state: 'failed', message: 'index.lock exists' }], undefined);
 				onProgress?.({ state: 'failed', candidate, message: 'index.lock exists' });
 				throw new Error('index.lock exists');
@@ -303,12 +516,12 @@ suite('SessionWorktreeCleanupEditor', () => {
 			requests, errors, afterFailure, reopened, afterRetry: rowStatus(container),
 		}, {
 			requests: 2, errors: ['index.lock exists'],
-			afterFailure: { rows: 1, reason: 'Couldn\'t schedule cleanup: index.lock exists', batchHidden: true },
+			afterFailure: { rows: 1, reason: 'Couldn\'t schedule cleanup: index.lock exists', batchHidden: false },
 			reopened: { rows: 1, checkboxes: 1 }, afterRetry: 'Worktree removed',
 		});
 	});
 
-	test('a host failure is notified once and hidden without claiming removal or losing pending work', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('a host failure is notified once and remains visible without claiming removal or losing pending work', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const first = createWorktree('failed', '/repos/app', 'archived');
 		const second = createWorktree('pending', '/repos/app', 'archived');
 		const pending = [first, second].map(worktree => ({ ...worktree, cleanupStatus: { state: 'pending' as const } }));
@@ -327,7 +540,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			titles: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
 			summary: container.querySelector('.session-worktree-cleanup-batch [role="status"]')?.textContent,
 			failureCount: /\d+ failed|need attention/.test(container.textContent ?? ''),
-		}, { errors: ['index.lock exists'], checks: 2, titles: ['pending'], summary: 'Cleanup: 0 of 1 worktrees removed, 1 pending.', failureCount: false });
+		}, { errors: ['index.lock exists'], checks: 2, titles: ['failed', 'pending'], summary: 'Cleanup: 0 of 2 worktrees removed, 1 pending, 1 need attention.', failureCount: true });
 	}));
 
 	test('a failed scheduling attempt does not hide unrelated unchecked rows or count failed work as removed', async () => {
@@ -359,7 +572,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			titles: [...container.querySelectorAll('.session-worktree-cleanup-session-link')].map(link => link.textContent),
 			summary: container.querySelector('.session-worktree-cleanup-batch [role="status"]')?.textContent,
 			unchecked: container.querySelector('.session-worktree-cleanup-row [role="checkbox"]')?.getAttribute('aria-checked'),
-		}, { errors: ['locked'], titles: ['first', 'failed', 'remaining'], summary: 'Cleanup: 1 worktree removed.', unchecked: 'false' });
+		}, { errors: ['locked'], titles: ['first', 'failed', 'remaining'], summary: 'Cleanup: 1 of 2 worktrees removed, 0 pending, 1 need attention.', unchecked: 'false' });
 	});
 
 	test('keeps focus reachable when the last focused row becomes unavailable', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -455,7 +668,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			reason: rowStatus(container),
 			rows: container.querySelectorAll('.session-worktree-cleanup-row').length,
 			batchHidden: container.querySelector('.session-worktree-cleanup-batch')?.classList.contains('hidden'),
-		}, { requests: 1, reopened: { reason: 'Queued for cleanup…', busy: 'true', checkboxes: 0 }, reason: 'Couldn\'t schedule cleanup: host disconnected', rows: 1, batchHidden: true });
+		}, { requests: 1, reopened: { reason: 'Queued for cleanup…', busy: 'true', checkboxes: 0 }, reason: 'Couldn\'t schedule cleanup: host disconnected', rows: 1, batchHidden: false });
 	}));
 
 	test('refreshes restored submissions on completion and observes successful removal after reopening', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -834,7 +1047,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		}, { rows: [{ title: 'agents/removed', reason: 'Worktree removed', path: URI.file('/repos/app.worktrees/removed').fsPath, storage: '0B', checkbox: null }] });
 	}));
 
-	test('live results preserve selection and show verified removals despite stale host errors without showing failures', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('live results preserve selection, failures, and verified removals despite stale host errors', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const completedSession = createWorktree('completed-session', '/repos/app', 'archived');
 		const completedUnlinked = createUnlinkedWorktree('completed-unlinked');
 		const failed: ISessionWorktree = { ...createUnlinkedWorktree('failed'), cleanupStatus: { state: 'failed', message: 'locked' } };
@@ -869,8 +1082,8 @@ suite('SessionWorktreeCleanupEditor', () => {
 		await timeout(100);
 		const batch = 'Cleanup: 2 of 3 worktrees removed, 1 pending.';
 		assert.deepStrictEqual({ completed, refreshed: snapshot(), resultsControls: container.querySelectorAll('.session-worktree-cleanup-batch .monaco-button').length }, {
-			completed: { titles: ['agents/completed-unlinked', 'agents/pending', 'completed-session', 'remaining'], selected: 1, batch },
-			refreshed: { titles: ['agents/completed-unlinked', 'agents/pending', 'completed-session', 'remaining'], selected: 1, batch },
+			completed: { titles: ['agents/completed-unlinked', 'agents/failed', 'agents/pending', 'completed-session', 'remaining'], selected: 2, batch },
+			refreshed: { titles: ['agents/completed-unlinked', 'agents/failed', 'agents/pending', 'completed-session', 'remaining'], selected: 2, batch },
 			resultsControls: 0,
 		});
 	}));
@@ -1098,6 +1311,125 @@ suite('SessionWorktreeCleanupEditor', () => {
 		}, { emptyStateVisible: true, pickerDisabled: 'false' });
 	});
 
+	test('skips disabled cleanup and filter actions as loading and scheduling change', async () => {
+		const worktrees = [createWorktree('first', '/repos/app'), createWorktree('second', '/repos/other')];
+		const loading = new DeferredPromise<readonly ISessionWorktree[]>();
+		const scheduling = new DeferredPromise<void>();
+		let loads = 0;
+		const { editor, container } = createEditor({
+			getWorktrees: async () => ++loads === 1 ? worktrees : loading.p,
+			cleanupWorktrees: async () => { await scheduling.p; return false; },
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const cleanup = container.querySelector<HTMLElement>('.session-worktree-cleanup-action')!;
+		const age = container.querySelector<HTMLElement>('.session-worktree-cleanup-age')!;
+		const workspace = container.querySelector<HTMLElement>('.session-worktree-cleanup-workspace')!;
+		const machine = container.querySelector<HTMLElement>('.session-worktree-cleanup-machine')!;
+		const refresh = container.querySelector<HTMLElement>('[aria-label="Refresh Worktrees"]')!;
+		const state = () => ({
+			cleanup: [cleanup.getAttribute('aria-disabled'), cleanup.tabIndex],
+			age: [age.getAttribute('aria-disabled'), age.tabIndex],
+			workspace: [workspace.getAttribute('aria-disabled'), workspace.tabIndex],
+			refresh: [refresh.getAttribute('aria-disabled'), refresh.tabIndex],
+		});
+		const initial = state();
+		selectAllWorktrees(container);
+		const selected = state();
+		focusElement(age);
+		editor.showAllWorktrees();
+		const duringLoading = { ...state(), movedToMachine: dom.getActiveElement() === machine };
+		try {
+			await loading.complete(worktrees);
+			await timeout(0);
+			const loaded = state();
+			focusElement(refresh);
+			cleanup.click();
+			const duringScheduling = { ...state(), movedToAge: dom.getActiveElement() === age };
+			await scheduling.complete();
+			await timeout(0);
+			const finished = state();
+			focusElement(machine);
+			editor.showAllWorktrees();
+			const preservedFocus = { age: age.tabIndex, machine: machine.tabIndex, focused: dom.getActiveElement() === machine };
+			await timeout(0);
+			assert.deepStrictEqual({ initial, selected, duringLoading, loaded, duringScheduling, finished, preservedFocus }, {
+				initial: { cleanup: ['true', -1], age: ['false', -1], workspace: ['false', -1], refresh: [null, -1] },
+				selected: { cleanup: ['false', 0], age: ['false', -1], workspace: ['false', -1], refresh: [null, -1] },
+				duringLoading: { cleanup: ['true', -1], age: ['true', -1], workspace: ['true', -1], refresh: [null, -1], movedToMachine: true },
+				loaded: { cleanup: ['false', 0], age: ['false', -1], workspace: ['false', -1], refresh: [null, -1] },
+				duringScheduling: { cleanup: ['true', -1], age: ['false', 0], workspace: ['false', -1], refresh: ['true', -1], movedToAge: true },
+				finished: { cleanup: ['false', 0], age: ['false', 0], workspace: ['false', -1], refresh: [null, -1] },
+				preservedFocus: { age: -1, machine: 0, focused: true },
+			});
+		} finally {
+			if (!loading.isSettled) {
+				await loading.complete(worktrees);
+			}
+			if (!scheduling.isSettled) {
+				await scheduling.complete();
+			}
+		}
+	});
+
+	test('preserves toolbar action focus when the workspace filter is added or removed', async () => {
+		const first = createWorktree('first', '/repos/app');
+		const second = createWorktree('second', '/repos/other');
+		const results = [];
+		for (const { initial, updated, focused, expected } of [
+			{ initial: [first], updated: [first, second], focused: 'machine', expected: 'machine' },
+			{ initial: [first, second], updated: [first], focused: 'machine', expected: 'machine' },
+			{ initial: [first, second], updated: [first], focused: 'workspace', expected: 'machine' },
+		]) {
+			let worktrees = initial;
+			const { editor, container } = createEditor({ getWorktrees: async () => worktrees });
+			await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+			await timeout(0);
+			focusElement(container.querySelector<HTMLElement>(`.session-worktree-cleanup-${focused}`)!);
+			worktrees = updated;
+			editor.showAllWorktrees();
+			await timeout(0);
+			const action = container.querySelector<HTMLElement>(`.session-worktree-cleanup-${expected}`)!;
+			const preserved = dom.getActiveElement() === action;
+			action.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			results.push({ preserved, navigatedToSort: dom.getActiveElement() === container.querySelector('.session-worktree-cleanup-sort') });
+		}
+		assert.deepStrictEqual(results, [
+			{ preserved: true, navigatedToSort: true },
+			{ preserved: true, navigatedToSort: true },
+			{ preserved: true, navigatedToSort: true },
+		]);
+	});
+
+	test('preserves the enabled toolbar tab stop during cleanup and supports arrow navigation after re-entry', async () => {
+		const scheduling = new DeferredPromise<void>();
+		const { editor, container } = createEditor({
+			getWorktrees: async () => [createWorktree('first', '/repos/app')],
+			cleanupWorktrees: async () => { await scheduling.p; return false; },
+		});
+		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
+		await timeout(0);
+		const machine = container.querySelector<HTMLElement>('.session-worktree-cleanup-machine')!;
+		const cleanup = container.querySelector<HTMLElement>('.session-worktree-cleanup-action')!;
+		selectAllWorktrees(container);
+		focusElement(machine);
+		focusElement(cleanup);
+		await timeout(0);
+		try {
+			cleanup.click();
+			const tabStop = container.querySelector<HTMLElement>('.session-worktree-cleanup-controls [tabindex="0"]')!;
+			focusElement(tabStop);
+			tabStop.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			assert.deepStrictEqual({
+				preservedMachineTabStop: tabStop === machine,
+				navigatedToSort: dom.getActiveElement() === container.querySelector('.session-worktree-cleanup-sort'),
+			}, { preservedMachineTabStop: true, navigatedToSort: true });
+		} finally {
+			await scheduling.complete();
+			await timeout(0);
+		}
+	});
+
 	test('updates individual sizes without waiting for all scans or resetting selections', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const finished = new DeferredPromise<readonly ISessionWorktree[]>();
 		let publish: ((worktrees: readonly ISessionWorktree[]) => void) | undefined;
@@ -1136,9 +1468,9 @@ suite('SessionWorktreeCleanupEditor', () => {
 				storage: rows().map(row => row.querySelector('.storage')?.textContent),
 				checked: rows().map(row => row.querySelector('[role="checkbox"]')?.getAttribute('aria-checked')),
 			}, {
-				reordered: ['second', 'first'],
+				reordered: ['first', 'second'],
 				focused: 'second',
-				storage: ['200B', '100B'],
+				storage: ['100B', '200B'],
 				checked: ['false', 'false'],
 			});
 		} finally {
@@ -1293,7 +1625,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		const { editor, container, instantiationService } = createEditor({
 			getWorktrees: async () => [createWorktree('first', '/repos/app'), createWorktree('second', '/repos/app')],
 		});
-		editor.layout(new dom.Dimension(960, 600));
+		editor.layout(new dom.Dimension(1600, 600));
 		await editor.setInput(disposables.add(new SessionWorktreeCleanupEditorInput()), undefined, {}, CancellationToken.None);
 		await timeout(0);
 		focusElement(container.querySelector<HTMLElement>('.monaco-list')!);
@@ -1303,7 +1635,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		const headers = [...tableNode.querySelectorAll<HTMLElement>('.monaco-table-th')];
 		const row = tableNode.querySelector('.session-worktree-cleanup-row')!;
 		const cells = [...row.querySelectorAll<HTMLElement>('.monaco-table-td')];
-		const aligned = () => headers.length === 6 && cells.length === 6 && headers.every((header, index) => {
+		const aligned = () => headers.length === 7 && cells.length === 7 && headers.every((header, index) => {
 			const heading = header.getBoundingClientRect();
 			const cell = cells[index].getBoundingClientRect();
 			return heading.width > 0 && Math.abs(heading.width - cell.width) < 1 && Math.abs(heading.left - cell.left) < 1;
@@ -1328,7 +1660,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			narrow,
 			wideAligned: aligned(),
 		}, {
-			columns: ['', 'Session', 'Workspace', 'Last Session Activity', 'Disk Usage', 'Status'],
+			columns: ['', 'Session', 'Workspace', 'Machine', 'Last Session Activity', 'Disk Usage', 'Status'],
 			resized: true,
 			narrow: { overflows: true, scrolled: true, aligned: true, sameCell: true },
 			wideAligned: true,
@@ -1354,7 +1686,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		const link = row.querySelector<HTMLElement>('a')!;
 		listNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
 		const unchecked = checkbox.getAttribute('aria-checked');
-		const uncheckedLabel = rowNode.getAttribute('aria-label')?.endsWith('Not selected for cleanup.');
+		const uncheckedLabel = rowNode.getAttribute('aria-label')?.includes('Not selected for cleanup.');
 		listNode.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true, cancelable: true }));
 		const tabFocus = dom.getActiveElement() === checkbox;
 		checkbox.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true }));
@@ -1370,7 +1702,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			initialFocus,
 			focusedRow: table.getFocusedElements(),
 			activeDescendant: listNode.getAttribute('aria-activedescendant') === rowNode.id,
-			label: rowNode.getAttribute('aria-label')?.match(/second, worktree path .+, workspace app, last used .+, disk usage 100B\. .*Selected for cleanup\./)?.length === 1,
+			label: rowNode.getAttribute('aria-label')?.match(/second, Machine: Unavailable Host, worktree path .+, workspace app, last used .+, disk usage 100B\. .*Selected for cleanup\./)?.length === 1,
 			position: rowNode.getAttribute('aria-posinset'),
 			total: rowNode.getAttribute('aria-setsize'),
 			unchecked,
@@ -1391,6 +1723,68 @@ suite('SessionWorktreeCleanupEditor', () => {
 			checked: 'true',
 			opened: ['test:/second', 'test:/second', 'test:/second'],
 		});
+	});
+
+	test('shows a contrasting keyboard focus ring on header and row checkboxes', async function () {
+		if (!mainWindow.document.hasFocus()) {
+			this.skip();
+		}
+		const { container } = await openEditor([createWorktree('first', '/repos/app')]);
+		container.classList.add('monaco-workbench');
+		const header = container.querySelector<HTMLElement>('.session-worktree-cleanup-select-all [role="checkbox"]')!;
+		const row = container.querySelector<HTMLElement>('.session-worktree-cleanup-row [role="checkbox"]')!;
+		const canvas = mainWindow.document.createElement('canvas');
+		canvas.width = canvas.height = 1;
+		const context = canvas.getContext('2d', { willReadFrequently: true })!;
+		const color = (layers: readonly string[]) => {
+			context.clearRect(0, 0, 1, 1);
+			for (const layer of layers) {
+				context.fillStyle = layer;
+				context.fillRect(0, 0, 1, 1);
+			}
+			const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+			return new Color(new RGBA(r, g, b, a / 255));
+		};
+		const themes = [
+			{ name: 'vs-dark', focus: '#3994BCB3', foreground: '#bfbfbf', header: '#202122', background: '#121314', selection: '#ffffff22', hover: '#ffffff14' },
+			{ name: 'vs', focus: '#0069CC', foreground: '#202020', header: '#FAFAFD', background: '#FFFFFF', selection: '#00000025', hover: '#00000014' },
+			{ name: 'hc-black', focus: '#F38518', foreground: '#FFFFFF', header: '#0C141F', background: '#000000', selection: '#00000000', hover: '#ffffff1a' },
+			{ name: 'hc-light', focus: '#006BBD', foreground: '#292929', header: '#FFFFFF', background: '#FFFFFF', selection: '#0F4A851A', hover: '#0F4A851A' },
+		];
+		const results = themes.map(theme => {
+			container.className = `monaco-workbench ${theme.name}`;
+			container.style.setProperty('--vscode-focusBorder', theme.focus);
+			container.style.setProperty('--vscode-foreground', theme.foreground);
+			container.style.setProperty('--vscode-editorWidget-background', theme.header);
+			container.style.setProperty('--vscode-cornerRadius-small', '4px');
+			return [header, row].map(checkbox => {
+				checkbox.blur();
+				checkbox.focus({ focusVisible: false });
+				const pointerRing = mainWindow.getComputedStyle(checkbox, '::after').content;
+				checkbox.blur();
+				checkbox.focus({ focusVisible: true });
+				const focusVisible = checkbox.matches(':focus-visible');
+				const ring = mainWindow.getComputedStyle(checkbox, '::after');
+				const backgrounds = checkbox === header
+					? [[theme.header]]
+					: [[theme.background], [theme.background, theme.selection], [theme.background, theme.hover], [theme.background, theme.selection, theme.hover]];
+				const bounds = checkbox.getBoundingClientRect();
+				const cell = checkbox.parentElement!.getBoundingClientRect();
+				const fits = bounds.left - 4 >= cell.left && bounds.right + 4 <= cell.right && bounds.top - 4 >= cell.top && bounds.bottom + 4 <= cell.bottom;
+				checkbox.click();
+				const checkedRing = mainWindow.getComputedStyle(checkbox, '::after').borderTopStyle;
+				return {
+					pointerRing,
+					focusVisible,
+					ring: [ring.content, ring.borderTopStyle, ring.borderTopWidth],
+					contrast: backgrounds.every(layers => color(layers).getContrastRatio(color([...layers, ring.borderTopColor])) >= 3),
+					fits,
+					checkedRing,
+				};
+			});
+		});
+		const expected = { pointerRing: 'none', focusVisible: true, ring: ['""', 'solid', '2px'], contrast: true, fits: true, checkedRing: 'solid' };
+		assert.deepStrictEqual(results, themes.map(() => [expected, expected]));
 	});
 
 	test('header checkboxes do not inherit navigation commands for the previously focused table', async () => {
@@ -1567,7 +1961,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 				tabFocus,
 				opened,
 			}, {
-				reordered: { focused: true, session: ['first'], index: [1] },
+				reordered: { focused: true, session: ['first'], index: [0] },
 				moved: { sameTable: true, focused: true, activeDescendant: true, titles: ['second'] },
 				checkbox: true,
 				tabFocus: true,
@@ -1741,7 +2135,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		});
 	}));
 
-	test('retains completed workspace filters until reopening without showing archived cleanup failures', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('retains completed workspace filters until reopening and shows archived cleanup failures', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const first = createWorktree('first', '/repos/app');
 		const failed: ISessionWorktree = { ...createWorktree('old-timeout', '/other/app', 'archived'), cleanupStatus: { state: 'failed', message: 'git timed out' } };
 		let scheduled = false;
@@ -1794,9 +2188,9 @@ suite('SessionWorktreeCleanupEditor', () => {
 			requests: [['first']],
 			checked: [['first']],
 			completed: { workspace: 'app (file:///repos/app)', rows: ['first'], reason: 'Worktree removed' },
-			failure: undefined,
+			failure: 'Cleanup failed; retry scheduled: git timed out',
 			restoredFilter: 'Worktree removed',
-			reopened: [],
+			reopened: [{ checked: 'false', disabled: null, reason: 'Cleanup failed; retry scheduled: git timed out', title: 'old-timeout' }],
 		});
 	}));
 
@@ -2070,7 +2464,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 				queued: 'Queued for cleanup…',
 				renderCounts: [1, 1, 2, 3],
 				intervalFlushed: true,
-				summary: 'Cleanup: 0 of 49 worktrees removed, 49 pending.',
+				summary: 'Cleanup: 0 of 50 worktrees removed, 49 pending, 1 need attention.',
 			});
 		} finally {
 			editor.clearInput();
@@ -2217,8 +2611,10 @@ suite('SessionWorktreeCleanupEditor', () => {
 		return {
 			session: upcastPartial<ISession>({
 				sessionId: id,
+				providerId: 'test',
 				resource: URI.parse(`test:/${id}`),
 				title: constObservable(id),
+				status: constObservable(cleanupState === 'running' ? SessionStatus.InProgress : SessionStatus.Completed),
 				isArchived: constObservable(cleanupState === 'archived'),
 				updatedAt: constObservable(new Date(Date.now() - ageDays * 24 * 60 * 60 * 1000)),
 				workspace: constObservable({
@@ -2311,7 +2707,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		});
 	});
 
-	test('allows selecting available archived worktrees but keeps removal issues out of normal cleanup', async () => {
+	test('allows selecting failed archived worktrees for normal retry but not blocked or pending work', async () => {
 		const { container, cleaned } = await openEditor([
 			{ ...createWorktree('unknown', '/repos/app', 'archived'), cleanupStatus: { state: 'unknown' } },
 			{ ...createWorktree('failed', '/repos/app', 'archived'), cleanupStatus: { state: 'failed', message: 'permission denied' } },
@@ -2333,12 +2729,13 @@ suite('SessionWorktreeCleanupEditor', () => {
 		await timeout(0);
 		const labels = [
 			'Worktree still exists. Select to retry cleanup.',
+			'Cleanup failed; retry scheduled: permission denied',
 			'Cleanup scheduled…',
 			'Cleaning up…',
 		];
 		assert.deepStrictEqual({ states, cleaned }, {
-			states: labels.map((reason, index) => ({ disabled: index === 0 ? null : undefined, checked: index === 0 ? 'true' : undefined, reason, accessibleReason: true })),
-			cleaned: [['unknown']],
+			states: labels.map((reason, index) => ({ disabled: index < 2 ? null : undefined, checked: index < 2 ? 'true' : undefined, reason, accessibleReason: true })),
+			cleaned: [['unknown', 'failed']],
 		});
 	});
 
@@ -2426,8 +2823,8 @@ suite('SessionWorktreeCleanupEditor', () => {
 				summary: container.querySelector('.session-worktree-cleanup-batch [role="status"]')?.textContent,
 			}, {
 				rows: 0,
-				batchHidden: true,
-				summary: 'Cleanup: 0 worktrees removed.',
+				batchHidden: false,
+				summary: 'Cleanup: 0 of 1 worktrees removed, 0 pending, 1 need attention.',
 			});
 		}));
 	}
@@ -2462,7 +2859,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 		assert.deepStrictEqual(states, ['false', 'false', 'true', 'true']);
 	}));
 
-	test('keeps polling host-confirmed cleanup beyond thirty seconds and hides an actual failure', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+	test('keeps polling host-confirmed cleanup beyond thirty seconds and shows an actual failure', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const worktree = createWorktree('pending', '/repos/app', 'archived');
 		let failed = false;
 		const { editor, container } = createEditor({
@@ -2480,7 +2877,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			disabled: container.querySelector('.session-worktree-cleanup-row:not(.header) [role="checkbox"]')?.getAttribute('aria-disabled'),
 			checked: container.querySelector('.session-worktree-cleanup-row:not(.header) [role="checkbox"]')?.getAttribute('aria-checked'),
 			spinning: !!container.querySelector('.codicon-modifier-spin'),
-		}, { pending: 'Cleanup scheduled…', failed: undefined, disabled: undefined, checked: undefined, spinning: false });
+		}, { pending: 'Cleanup scheduled…', failed: 'Cleanup failed; retry scheduled: worktree is locked', disabled: null, checked: 'false', spinning: false });
 	}));
 
 	test('updates cleanup counts for worktrees already pending or running when opened', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
@@ -2630,7 +3027,7 @@ suite('SessionWorktreeCleanupEditor', () => {
 			duringError: { reason: undefined, disabled: undefined },
 			resumedPolling: true,
 			rows: 0,
-			summary: 'Cleanup: 0 worktrees removed.',
+			summary: 'Cleanup: 0 of 1 worktrees removed, 0 pending, 1 need attention.',
 		});
 	}));
 
@@ -2856,7 +3253,9 @@ suite('SessionWorktreeCleanupEditor', () => {
 			buttons: [
 				{ label: 'Filter by Inactivity: Any Time', menu: 'true' },
 				{ label: 'Filter by Workspace: All Workspaces', menu: 'true' },
+				{ label: 'Filter by Machine: All Machines', menu: 'true' },
 				{ label: 'Sort Worktrees: Session Recency (Oldest First)', menu: 'true' },
+				{ label: 'Refresh Worktrees', menu: null },
 			],
 			selects: 0,
 			settingsBeforeSummary: true,

@@ -10,18 +10,11 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IEditorPane } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
+import { SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID } from '../common/mediaPreview.js';
 import { onDidChangeActiveInnerEditorPane } from './activeMediaPreview.js';
 import { ImagePreviewEditor } from './imagePreviewEditor.js';
-import { ImageViewerScale } from './imageViewer.js';
+import { getImageZoomLabel, ImageViewerScale } from './imageViewer.js';
 import { MediaPlayerEditorInput } from './mediaPlayerEditorInput.js';
-
-export const SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID = 'imagePreview.selectZoomLevel';
-
-export function getImageZoomLabel(scale: ImageViewerScale): string {
-	return scale === 'fit'
-		? localize('imagePreview.zoomFit', "Whole Image")
-		: localize('imagePreview.zoomPercent', "{0}%", Math.round(scale * 100));
-}
 
 interface IMediaPreviewStatus {
 	readonly scale?: ImageViewerScale;

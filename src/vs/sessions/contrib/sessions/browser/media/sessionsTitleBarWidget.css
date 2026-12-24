@@ -89,44 +89,16 @@
 	justify-content: flex-start;
 	cursor: pointer;
 	overflow: hidden;
-	/* Match the dimmed VS Code window command center title without muting semantic status icons. */
+}
+
+/* Match the dimmed VS Code window command center title without muting semantic status icons. The text is dimmed with
+	its color rather than with opacity, which would render it without subpixel antialiasing. */
+.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-center :is(.agent-sessions-titlebar-workspace, .agent-sessions-titlebar-separator, .agent-sessions-titlebar-branch) {
+	color: color-mix(in srgb, currentColor 60%, transparent);
+}
+
+.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-center .codicon {
 	opacity: 0.6;
-}
-
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-separator {
-	flex-shrink: 0;
-}
-
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace-group,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch-group {
-	display: flex;
-	align-items: center;
-	flex: 0 1 auto;
-	min-width: 0;
-	height: 100%;
-	overflow: hidden;
-}
-
-/* Workspace and branch names shown beside their icons. */
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch {
-	display: flex;
-	align-items: center;
-	flex: 0 1 auto;
-	height: 100%;
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-workspace-icon,
-.command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-branch-icon {
-	display: flex;
-	align-items: center;
-	flex-shrink: 0;
-	height: 100%;
-	font-size: var(--vscode-codiconFontSize-compact);
 }
 
 .command-center .agent-sessions-titlebar-container .agent-sessions-titlebar-attention-reminder {

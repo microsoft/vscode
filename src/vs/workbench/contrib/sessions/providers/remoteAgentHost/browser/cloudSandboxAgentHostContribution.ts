@@ -37,8 +37,10 @@ import { IRemoteAgentHostSessionsProviderConfig } from './remoteAgentHostSession
 import { CloudSandboxTaskSessionsProvider, CLOUD_SANDBOX_TASK_PROVIDER_ID } from './cloudSandboxTaskSessionsProvider.js';
 import { CloudSandboxTaskSessionRegistration } from '../../../../chat/browser/remoteAgentHost/cloudSandboxTaskSessionRegistration.js';
 
+export const CLOUD_SANDBOX_HOST_GROUP_ID = 'githubsandbox';
+
 const CLOUD_SANDBOX_HOST_GROUP: IAgentHostGroup = {
-	id: 'githubsandbox',
+	id: CLOUD_SANDBOX_HOST_GROUP_ID,
 	label: localize('cloudSandbox.hostGroup', "Cloud"),
 	icon: Codicon.cloud,
 	order: 1,
@@ -140,6 +142,7 @@ export class CloudSandboxAgentHostContribution extends CloudSandboxSessionContri
 					rename: (taskId, title) => this._renameTask(taskId, title),
 					archive: (taskId, archived) => this._archiveTask(taskId, archived),
 					delete: taskId => this._deleteTask(taskId),
+					discover: taskId => this._discoverTask(taskId),
 				});
 				store.add(this._sessionsProvidersService.registerSessionBackend(isWeb ? CLOUD_SANDBOX_CREATION_PROVIDER_ID : COPILOT_PROVIDER_ID, catalog));
 				this._registerTaskRouting(store);

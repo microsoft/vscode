@@ -22,6 +22,7 @@ import { assertType, isDefined } from '../../../../base/common/types.js';
 import './renameWidget.css';
 import * as domFontInfo from '../../../browser/config/domFontInfo.js';
 import { ContentWidgetPositionPreference, ICodeEditor, IContentWidget, IContentWidgetPosition } from '../../../browser/editorBrowser.js';
+import { observableCodeEditor } from '../../../browser/observableCodeEditor.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { FontInfo } from '../../../common/config/fontInfo.js';
 import { IDimension } from '../../../common/core/2d/dimension.js';
@@ -130,7 +131,7 @@ export class RenameWidget implements IRenameWidget, IContentWidget, IDisposable 
 
 	private readonly _candidates: Set<string>;
 
-	private _visible?: boolean;
+	private readonly _visible;
 
 	/** must be reset at session start */
 	private _beforeFirstInputFieldEditSW: StopWatch;
@@ -159,6 +160,7 @@ export class RenameWidget implements IRenameWidget, IContentWidget, IDisposable 
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@ILogService private readonly _logService: ILogService,
 	) {
+		this._visible = observableCodeEditor(_editor).isRenameInputVisible;
 		this._visibleContextKey = CONTEXT_RENAME_INPUT_VISIBLE.bindTo(contextKeyService);
 
 		this._isEditingRenameCandidate = false;
@@ -276,7 +278,7 @@ export class RenameWidget implements IRenameWidget, IContentWidget, IDisposable 
 	}
 
 	getPosition(): IContentWidgetPosition | null {
-		if (!this._visible) {
+		if (!this._visible.get()) {
 			return null;
 		}
 
@@ -581,7 +583,7 @@ export class RenameWidget implements IRenameWidget, IContentWidget, IDisposable 
 	private _show(): void {
 		this._trace('invoking _show');
 		this._editor.revealLineInCenterIfOutsideViewport(this._position!.lineNumber, ScrollType.Smooth);
-		this._visible = true;
+		this._visible.set(true, undefined);
 		this._visibleContextKey.set(true);
 		this._editor.layoutContentWidget(this);
 
@@ -641,7 +643,7 @@ export class RenameWidget implements IRenameWidget, IContentWidget, IDisposable 
 
 	private _hide(): void {
 		this._trace('invoked _hide');
-		this._visible = false;
+		this._visible.set(false, undefined);
 		this._visibleContextKey.reset();
 		this._editor.layoutContentWidget(this);
 	}

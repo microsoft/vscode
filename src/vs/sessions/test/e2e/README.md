@@ -17,7 +17,6 @@ runs through the real code paths.
 |---------|------|-----|
 | `IChatEntitlementService` | Returns `ChatEntitlement.Free` | No real Copilot account in CI |
 | `IDefaultAccountService` | Returns a fake signed-in account | Hides the "Sign In" button |
-| `IGitService` | Resolves immediately (no 10s barrier) | No real git extension in web tests |
 | Chat agents (`copilotcli`, etc.) | Canned keyword-matched responses with `textEdit` progress items | No real LLM backend |
 | `mock-fs://` FileSystemProvider | `InMemoryFileSystemProvider` registered directly in the workbench (not extension host) | Must be available before any service tries to resolve workspace files |
 | GitHub authentication | Always-signed-in mock provider (extension) | No real OAuth flow |

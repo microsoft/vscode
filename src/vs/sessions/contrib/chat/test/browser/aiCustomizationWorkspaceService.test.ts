@@ -7,16 +7,18 @@ import assert from 'assert';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { autorun, constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFileContent, IFileService, IFileStatWithMetadata, IFileSystemProviderRegistrationEvent } from '../../../../../platform/files/common/files.js';
+import { IGitCommitOptions, ILocalGitService, NullLocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { INotification, INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
 import { IPromptsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
-import { GitCommitOptions, IGitRepository, IGitService } from '../../../../../workbench/contrib/git/common/gitService.js';
 import { SessionsAICustomizationWorkspaceService } from '../../browser/aiCustomizationWorkspaceService.js';
 import { IChat, ISession, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
@@ -24,14 +26,18 @@ import { ISessionsProvidersService } from '../../../../../workbench/contrib/sess
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { INewSessionComposer, INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { SessionsActiveChatSessionService } from '../../browser/activeChatSessionService.js';
+import { ISessionHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 
 interface ICreateServiceOptions {
 	readonly activeSession?: IObservable<ITestSessionWithChat | undefined>;
+	readonly hosts?: readonly ISessionHost[];
 	readonly getProvider?: (providerId: string, sessionId?: string) => ISessionsProvider | undefined;
 	readonly composer?: INewSessionComposer;
 	readonly getSession?: (resource: URI) => ISession | undefined;
 	readonly getSessionForChatResource?: (resource: URI) => { session: ISession; chat: IChat } | undefined;
-	readonly gitService?: Partial<IGitService>;
+	readonly localGitService?: Partial<ILocalGitService>;
+	readonly configurationService?: Partial<IConfigurationService>;
 	readonly logService?: Partial<ILogService>;
 	readonly fileService?: Partial<IFileService>;
 	readonly notificationService?: Partial<INotificationService>;
@@ -42,24 +48,28 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 
 	function createService(options: ICreateServiceOptions = {}): SessionsAICustomizationWorkspaceService {
 		return new SessionsAICustomizationWorkspaceService(
-			focusedSessionHostServiceOf(options.activeSession ?? constObservable(undefined)),
+			new SessionsActiveChatSessionService(
+				focusedSessionHostServiceOf(options.activeSession ?? constObservable(undefined)),
+				upcastPartial<INewSessionComposerService>({ getComposer: () => options.composer }),
+				upcastPartial<ISessionsManagementService>({
+					getSession: options.getSession ?? (() => undefined),
+					getSessionForChatResource: options.getSessionForChatResource ?? (() => undefined),
+				}),
+				new class extends mock<ISessionsProvidersService>() {
+					override getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
+						return options.getProvider?.(providerId, sessionId) as T | undefined;
+					}
+				}(),
+				upcastPartial<ISessionHostService>({ hosts: constObservable(options.hosts ?? []) }),
+			),
 			upcastPartial<IInstantiationService>({}),
 			upcastPartial<IPromptsService>({}),
-			upcastPartial<IGitService>(options.gitService ?? {}),
+			upcastPartial<ILocalGitService>(options.localGitService ?? {}),
+			upcastPartial<IConfigurationService>({ getValue: () => undefined, ...options.configurationService }),
 			upcastPartial<ILogService>(options.logService ?? {}),
 			upcastPartial<IFileService>({ hasProvider: () => true, onDidChangeFileSystemProviderRegistrations: Event.None, ...options.fileService }),
 			upcastPartial<INotificationService>(options.notificationService ?? {}),
 			upcastPartial<ILabelService>({}),
-			new class extends mock<ISessionsProvidersService>() {
-				override getProvider<T extends ISessionsProvider>(providerId: string, sessionId?: string): T | undefined {
-					return options.getProvider?.(providerId, sessionId) as T | undefined;
-				}
-			}(),
-			upcastPartial<INewSessionComposerService>({ getComposer: () => options.composer }),
-			upcastPartial<ISessionsManagementService>({
-				getSession: options.getSession ?? (() => undefined),
-				getSessionForChatResource: options.getSessionForChatResource ?? (() => undefined),
-			}),
 		);
 	}
 
@@ -130,6 +140,80 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			harness: 'Copilot',
 			workspace: 'vscode',
 			environment: 'Cloud',
+		});
+	});
+
+	test('requires a bound target even when the composer already names a remote environment', () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			composer: upcastPartial<INewSessionComposer>({
+				targetLabels: constObservable({ harness: 'Copilot', environment: 'Remote Host' }),
+			}),
+		});
+		const before = service.ensureCustomizationTarget();
+		const draft = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/workspaceless-chat') });
+		activeSession.set(draft, undefined);
+		const workspaceless = service.ensureCustomizationTarget();
+		const explicitDraft = service.ensureCustomizationTarget(draft.resource);
+		activeSession.set(undefined, undefined);
+		const cleared = service.ensureCustomizationTarget();
+		assert.deepStrictEqual({ before, workspaceless, explicitDraft, cleared, messages }, {
+			before: false, workspaceless: true, explicitDraft: true, cleared: false,
+			messages: Array(2).fill('Choose a workspace or a chat before managing customizations.'),
+		});
+	});
+
+	test('accepts explicit existing sessions and chats without falling back from an invalid explicit target', () => {
+		const session = createActiveSession(undefined, { resource: URI.parse('remote-host-copilotcli:/existing') });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('other-chat://host/opaque'), workspace: constObservable(undefined) });
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const messages: Parameters<INotificationService['info']>[0][] = [];
+		const service = createService({
+			activeSession,
+			notificationService: { info: message => { messages.push(message); } },
+			getSession: resource => isEqual(resource, session.resource) ? session : undefined,
+			getSessionForChatResource: resource => isEqual(resource, chat.resource) ? { session, chat } : undefined,
+		});
+		const explicitSession = service.ensureCustomizationTarget(session.resource);
+		const explicitChat = service.ensureCustomizationTarget(chat.resource);
+		activeSession.set(session, undefined);
+		const invalid = service.ensureCustomizationTarget(URI.parse('unknown:/stale'));
+		assert.deepStrictEqual({ explicitSession, explicitChat, invalid, messages }, {
+			explicitSession: true, explicitChat: true, invalid: false,
+			messages: ['Choose a workspace or a chat before managing customizations.'],
+		});
+	});
+
+	test('pins the opening draft and its workspace until the dialog binding is cleared', () => {
+		const first = createActiveSession(createWorkspace('/first', 'First'), { resource: URI.parse('first:/draft') });
+		const second = createActiveSession(createWorkspace('/second', 'Second'), { resource: URI.parse('second:/draft') });
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', first);
+		const service = createService({ activeSession });
+		service.setActiveSessionResource(first.resource);
+		activeSession.set(second, undefined);
+		const pinned = { root: service.activeProjectRoot.get()?.path, workspace: service.activeProjectLabel.get() };
+		service.setActiveSessionResource(undefined);
+		assert.deepStrictEqual({ pinned, current: { root: service.activeProjectRoot.get()?.path, workspace: service.activeProjectLabel.get() } }, {
+			pinned: { root: '/first', workspace: 'First' },
+			current: { root: '/second', workspace: 'Second' },
+		});
+	});
+
+	test('resolves a nonfocused unpublished draft and pins its own workspace instead of the focused host', () => {
+		const focused = createActiveSession(createWorkspace('/focused', 'Focused'), { resource: URI.parse('local:/focused') });
+		const draft = createActiveSession(createWorkspace('/remote', 'Remote'), { resource: URI.parse('remote-copilot:/draft'), environment: 'Remote Host' });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('remote-copilot:/draft-chat'), workspace: constObservable(createWorkspace('/chat', 'Chat')) });
+		const host = upcastPartial<ISessionHost>({ session: constObservable(draft), chat: constObservable(chat) });
+		const service = createService({ activeSession: constObservable(focused), hosts: [host] });
+		const accepted = [draft.resource, draft.mainChat.get().resource, chat.resource].map(resource => service.ensureCustomizationTarget(resource));
+		service.setActiveSessionResource(chat.resource);
+		assert.deepStrictEqual({ accepted, root: service.activeProjectRoot.get()?.path, labels: service.activeTargetLabels.get() }, {
+			accepted: [true, true, true],
+			root: '/chat',
+			labels: { harness: 'Other Harness', workspace: 'Chat', environment: 'Remote Host' },
 		});
 	});
 
@@ -305,10 +389,8 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			getSessionForChatResource: resource => resource.toString() === targetChat.resource.toString()
 				? { session: targetSession, chat: targetChat }
 				: undefined,
-			gitService: {
-				openRepository: async root => upcastPartial<IGitRepository>({
-					commitFiles: async () => { committedRoots.push(root.path); },
-				}),
+			localGitService: {
+				commitFiles: async (_operationId, repoPath) => { committedRoots.push(repoPath); },
 			},
 			fileService: {
 				readFile: async () => ({ value: VSBuffer.fromString('content') }) as IFileContent,
@@ -322,26 +404,37 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 
 		await service.commitFiles(worktreeRoot, [URI.file('/target-worktree/.github/skills/foo.md')]);
 
-		assert.deepStrictEqual(committedRoots, ['/target-repository', '/target-worktree']);
+		assert.deepStrictEqual(committedRoots, [repositoryRoot.fsPath, worktreeRoot.fsPath]);
 	});
 
 	suite('committing customizations', () => {
 		const repositoryRoot = URI.file('/repo');
 		const worktreeRoot = URI.file('/worktree');
 		const worktreeFile = URI.file('/worktree/.github/skills/foo.md');
+		const repoFile = URI.file('/repo/.github/skills/foo.md');
 
-		function createCommitService(options: { openRepository?: (root: URI) => Promise<IGitRepository | undefined>; notifications?: INotification[] }) {
+		function createCommitService(options: {
+			repositoryRoot?: URI;
+			worktreeRoot?: URI;
+			localGitService?: Partial<ILocalGitService>;
+			configurationService?: Partial<IConfigurationService>;
+			commitFiles?: ILocalGitService['commitFiles'];
+			notifications?: INotification[];
+		} = {}) {
+			const repoRoot = options.repositoryRoot ?? repositoryRoot;
+			const wtRoot = options.worktreeRoot ?? worktreeRoot;
 			const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', createActiveSession({
-				uri: repositoryRoot,
+				uri: repoRoot,
 				label: 'repo',
-				folders: [{ root: repositoryRoot, workingDirectory: worktreeRoot, name: 'repo', description: undefined }],
+				folders: [{ root: repoRoot, workingDirectory: wtRoot, name: 'repo', description: undefined }],
 				icon: { id: 'folder' },
 				requiresWorkspaceTrust: true,
 				isVirtualWorkspace: false,
 			}));
 			return createService({
 				activeSession,
-				gitService: { openRepository: options.openRepository ?? (async () => undefined) },
+				localGitService: options.localGitService ?? { commitFiles: options.commitFiles ?? (async () => { }) },
+				configurationService: options.configurationService,
 				logService: { error: () => { }, debug: () => { } },
 				fileService: {
 					readFile: async () => ({ value: VSBuffer.fromString('content') }) as IFileContent,
@@ -354,45 +447,102 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 		}
 
 		test('commits a saved file to the repository and the worktree', async () => {
-			const commits: { root: string; files: string[]; message: string; options: GitCommitOptions | undefined }[] = [];
+			const commits: { hasOperationId: boolean; root: string; files: readonly string[]; message: string; options: IGitCommitOptions | undefined }[] = [];
 			const service = createCommitService({
-				openRepository: async root => upcastPartial<IGitRepository>({
-					commitFiles: async (files, message, options) => { commits.push({ root: root.path, files: files.map(f => f.path), message, options }); },
-				}),
+				commitFiles: async (operationId, repoPath, filePaths, message, options) => {
+					commits.push({ hasOperationId: operationId.length > 0, root: repoPath, files: filePaths, message, options });
+				},
 			});
 
 			const succeeded = await service.commitFiles(worktreeRoot, [worktreeFile]);
 
-			const options = { noVerify: true, signCommit: false };
+			const options = { noVerify: true, signCommit: false, requireUserConfig: true };
 			assert.deepStrictEqual({ succeeded, commits }, {
 				succeeded: true,
 				commits: [
-					{ root: '/repo', files: ['/repo/.github/skills/foo.md'], message: 'Update customization: foo.md', options },
-					{ root: '/worktree', files: ['/worktree/.github/skills/foo.md'], message: 'Update customization: foo.md', options },
+					{ hasOperationId: true, root: repositoryRoot.fsPath, files: [repoFile.fsPath], message: 'Update customization: foo.md', options },
+					{ hasOperationId: true, root: worktreeRoot.fsPath, files: [worktreeFile.fsPath], message: 'Update customization: foo.md', options },
 				],
 			});
+		});
+
+		test('forwards git.requireGitUserConfig per repository resource', async () => {
+			const observed: { root: string; requireUserConfig: boolean | undefined; queriedResources: string[] }[] = [];
+			const queriedResources: string[] = [];
+			const service = createCommitService({
+				configurationService: {
+					getValue: (<T>(key?: string, overrides?: { resource?: URI }): T => {
+						if (key === 'git.requireGitUserConfig') {
+							if (overrides?.resource) {
+								queriedResources.push(overrides.resource.toString());
+							}
+							return (overrides?.resource?.path === worktreeRoot.path ? false : true) as T;
+						}
+						return undefined as T;
+					}) as IConfigurationService['getValue'],
+				},
+				commitFiles: async (_operationId, repoPath, _filePaths, _message, options) => {
+					observed.push({ root: repoPath, requireUserConfig: options?.requireUserConfig, queriedResources: [...queriedResources] });
+				},
+			});
+
+			await service.commitFiles(worktreeRoot, [worktreeFile]);
+
+			assert.deepStrictEqual(observed, [
+				{ root: repositoryRoot.fsPath, requireUserConfig: true, queriedResources: [repositoryRoot.toString()] },
+				{ root: worktreeRoot.fsPath, requireUserConfig: false, queriedResources: [repositoryRoot.toString(), worktreeRoot.toString()] },
+			]);
 		});
 
 		test('commits a deleted file to the repository and the worktree', async () => {
 			const commits: string[] = [];
 			const service = createCommitService({
-				openRepository: async root => upcastPartial<IGitRepository>({
-					commitFiles: async files => { commits.push(`${root.path} ${files.map(f => f.path).join()}`); },
-				}),
+				commitFiles: async (_operationId, repoPath, filePaths) => { commits.push(`${repoPath} ${filePaths.join()}`); },
 			});
 
 			await service.deleteFiles(worktreeRoot, [worktreeFile]);
 
-			assert.deepStrictEqual(commits, ['/repo /repo/.github/skills/foo.md', '/worktree /worktree/.github/skills/foo.md']);
+			assert.deepStrictEqual(commits, [`${repositoryRoot.fsPath} ${repoFile.fsPath}`, `${worktreeRoot.fsPath} ${worktreeFile.fsPath}`]);
 		});
 
 		test('skips folders that are not git repositories', async () => {
 			const notifications: INotification[] = [];
 			const service = createCommitService({ notifications });
 
-			await service.commitFiles(worktreeRoot, [worktreeFile]);
+			const succeeded = await service.commitFiles(worktreeRoot, [worktreeFile]);
 
-			assert.deepStrictEqual(notifications, []);
+			assert.deepStrictEqual({ succeeded, notifications }, { succeeded: true, notifications: [] });
+		});
+
+		test('succeeds as a no-op with NullLocalGitService', async () => {
+			const notifications: INotification[] = [];
+			const service = createCommitService({
+				localGitService: new NullLocalGitService(),
+				notifications,
+			});
+
+			const commit = await service.commitFiles(worktreeRoot, [worktreeFile]);
+			const deletion = await service.deleteFiles(worktreeRoot, [worktreeFile]);
+
+			assert.deepStrictEqual({ commit, deletion, notifications }, { commit: true, deletion: true, notifications: [] });
+		});
+
+		test('does not invoke localGitService when repositoryRoot is not a file URI', async () => {
+			const notifications: INotification[] = [];
+			const calls: string[] = [];
+			const remoteRoot = URI.parse('github-remote-file://github/microsoft/vscode/HEAD');
+			const remoteFile = URI.joinPath(remoteRoot, '.github/skills/foo.md');
+			const service = createCommitService({
+				repositoryRoot: remoteRoot,
+				worktreeRoot: remoteRoot,
+				notifications,
+				commitFiles: async (_operationId, repoPath) => { calls.push(repoPath); },
+			});
+
+			const commit = await service.commitFiles(remoteRoot, [remoteFile]);
+			const deletion = await service.deleteFiles(remoteRoot, [remoteFile]);
+
+			assert.deepStrictEqual({ commit, deletion, calls, notifications }, { commit: true, deletion: true, calls: [], notifications: [] });
 		});
 
 		test('reports failure when the commit to the default branch fails but still commits to the worktree', async () => {
@@ -400,34 +550,30 @@ suite('SessionsAICustomizationWorkspaceService', () => {
 			const committedRoots: string[] = [];
 			const service = createCommitService({
 				notifications,
-				openRepository: async root => upcastPartial<IGitRepository>({
-					commitFiles: async () => {
-						committedRoots.push(root.path);
-						if (root.path === '/repo') {
-							throw new Error('conflict');
-						}
-					},
-				}),
+				commitFiles: async (_operationId, repoPath) => {
+					committedRoots.push(repoPath);
+					if (repoPath === repositoryRoot.fsPath) {
+						throw new Error('conflict');
+					}
+				},
 			});
 
 			const succeeded = await service.commitFiles(worktreeRoot, [worktreeFile]);
 
 			assert.deepStrictEqual({ succeeded, committedRoots, notifications: notifications.map(n => n.severity) }, {
 				succeeded: false,
-				committedRoots: ['/repo', '/worktree'],
+				committedRoots: [repositoryRoot.fsPath, worktreeRoot.fsPath],
 				notifications: [Severity.Warning],
 			});
 		});
 
 		test('reports failure when only the worktree commit fails', async () => {
 			const service = createCommitService({
-				openRepository: async root => upcastPartial<IGitRepository>({
-					commitFiles: async () => {
-						if (root.path === '/worktree') {
-							throw new Error('index.lock exists');
-						}
-					},
-				}),
+				commitFiles: async (_operationId, repoPath) => {
+					if (repoPath === worktreeRoot.fsPath) {
+						throw new Error('index.lock exists');
+					}
+				},
 			});
 
 			assert.deepStrictEqual({
@@ -451,8 +597,10 @@ function createWorkspace(path: string, name: string): ISessionWorkspace {
 }
 
 function createActiveSession(workspace: ISessionWorkspace | undefined, session?: Partial<ITestSessionWithChat>): ITestSessionWithChat {
-	const chat = upcastPartial<IChat>({ workspace: constObservable(workspace) });
+	const resource = session?.resource ?? URI.parse('test:/session');
+	const chat = upcastPartial<IChat>({ resource, workspace: constObservable(workspace) });
 	return upcastPartial<ITestSessionWithChat>({
+		resource,
 		activeChat: constObservable(chat),
 		mainChat: constObservable(chat),
 		workspace: constObservable(workspace),

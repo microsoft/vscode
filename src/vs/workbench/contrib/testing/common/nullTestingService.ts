@@ -6,6 +6,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { Iterable } from '../../../../base/common/iterator.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { constObservable, IObservable } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Position } from '../../../../editor/common/core/position.js';
 import { Location } from '../../../../editor/common/languages.js';
@@ -16,7 +17,7 @@ import { TestExclusions } from './testExclusions.js';
 import { ITestProfileService } from './testProfileService.js';
 import { ITestResult, LiveTestResult } from './testResult.js';
 import { ITestResultService } from './testResultService.js';
-import { IMainThreadTestCollection, ITestFollowups, ITestService } from './testService.js';
+import { IMainThreadTestCollection, IMainThreadTestController, ITestFollowups, ITestService } from './testService.js';
 import { InternalTestItem } from './testTypes.js';
 
 class NullTestExclusions extends Disposable {
@@ -39,6 +40,7 @@ export class NullTestService extends Disposable implements ITestService {
 	readonly excluded = this._register(new NullTestExclusions()) as unknown as TestExclusions;
 	readonly collection: IMainThreadTestCollection;
 	readonly showInlineOutput = this._register(new MutableObservableValue<boolean>(false));
+	readonly testControllers: IObservable<ReadonlyMap<string, IMainThreadTestController>> = constObservable(new Map());
 
 	constructor(@IUriIdentityService uriIdentityService: IUriIdentityService) {
 		super();

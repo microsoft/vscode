@@ -76,6 +76,81 @@ suite('AgentHost canvases', () => {
 		});
 	});
 
+	test('does not re-emit canvases for fresh empty or unchanged reference lists, and emits on membership or state changes', () => {
+		const secondResource = URI.parse('ahp-canvas:/host-specific/second-reference');
+		const channels = new Map<string, { state: CanvasState; changed: Emitter<CanvasState> }>([
+			[resource.toString(), { state, changed: store.add(new Emitter<CanvasState>()) }],
+			[secondResource.toString(), { state: { ...state, instanceId: 'second', title: 'Second' }, changed: store.add(new Emitter<CanvasState>()) }],
+		]);
+		const requested: string[] = [];
+		const connection = new class extends mock<IAgentConnection>() {
+			override readonly initializeResult = constObservable(undefined);
+			override getSubscription<T extends StateComponents>(kind: T, channel: URI): IReference<IAgentSubscription<ComponentToState[T]>> {
+				assert.strictEqual(kind, StateComponents.Canvas);
+				const key = channel.toString();
+				requested.push(key);
+				const entry = channels.get(key);
+				assert.ok(entry);
+				return {
+					object: {
+						get value() { return entry.state as ComponentToState[T]; },
+						get verifiedValue() { return entry.state as ComponentToState[T]; },
+						onDidChange: Event.map(entry.changed.event, value => value as ComponentToState[T]),
+						onWillApplyAction: Event.None,
+						onDidApplyAction: Event.None,
+					},
+					dispose: () => { },
+				};
+			}
+		}();
+		const collection = store.add(new AgentHostCanvasCollection(owner.providerId, connection, new NullLogService(), new TestDialogService()));
+		const references = observableValue<readonly CanvasReference[] | undefined>('references', []);
+		const context = collection.createContext(owner, references);
+		const emissions: (readonly string[] | undefined)[] = [];
+		store.add(autorun(reader => {
+			emissions.push(context.canvases.read(reader)?.map(canvas => `${canvas.resource.toString()}@${canvas.title}`));
+		}));
+
+		// Fresh empty array does not re-emit or recompute the cached array.
+		const initialEmpty = context.canvases.get();
+		references.set([], undefined);
+		const retainedEmpty = context.canvases.get() === initialEmpty;
+		// Adding a canvas emits once; a fresh array with the same resource does not recompute, re-emit, or resubscribe.
+		references.set([{ resource: resource.toString() }], undefined);
+		const initialPopulated = context.canvases.get();
+		references.set([{ resource: resource.toString() }], undefined);
+		const retainedPopulated = context.canvases.get() === initialPopulated;
+		// Updating canvas state emits.
+		const firstChannel = channels.get(resource.toString())!;
+		firstChannel.state = { ...firstChannel.state, title: 'Updated' };
+		firstChannel.changed.fire(firstChannel.state);
+		// Membership addition and reordering both emit without resubscribing to existing channels.
+		references.set([{ resource: resource.toString() }, { resource: secondResource.toString() }], undefined);
+		references.set([{ resource: secondResource.toString() }, { resource: resource.toString() }], undefined);
+		// Unknown <-> known-empty transitions emit, while a subsequent fresh empty array does not recompute or re-emit.
+		references.set(undefined, undefined);
+		references.set([], undefined);
+		const recoveredEmpty = context.canvases.get();
+		references.set([], undefined);
+		const retainedRecoveredEmpty = context.canvases.get() === recoveredEmpty;
+
+		assert.deepStrictEqual({ requested, retainedEmpty, retainedPopulated, retainedRecoveredEmpty, emissions }, {
+			requested: [resource.toString(), secondResource.toString()],
+			retainedEmpty: true,
+			retainedPopulated: true,
+			retainedRecoveredEmpty: true,
+			emissions: [
+				[],
+				[`${resource.toString()}@Preview Extension`],
+				[`${resource.toString()}@Updated`],
+				[`${resource.toString()}@Updated`, `${secondResource.toString()}@Second`],
+				[`${secondResource.toString()}@Second`, `${resource.toString()}@Updated`],
+				undefined,
+				[],
+			],
+		});
+	});
+
 	test('prefers the canonical canvas URI and does not fall back when it is unsupported', () => {
 		const sources = [
 			'{"uri":"https://example.test/canonical","url":"https://example.test/legacy"}',

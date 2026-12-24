@@ -84,6 +84,7 @@ export interface IDelegate {
 	onDOMEvent?(e: Event, activeElement: HTMLElement): void;
 	onHide?(data?: unknown): void;
 	closeAnimation?: IContextViewCloseAnimation;
+	hostAsPopover?: boolean | 'allow-keybindings';
 
 	/**
 	 * context views with higher layers are rendered higher in z-index order
@@ -456,7 +457,11 @@ export class ContextView extends Disposable {
 				// window-level keybinding listeners while the view is hosted.
 				const popoverElement = this.getPopoverElement();
 				ContextView.ISOLATED_KEY_EVENTS.forEach(event => {
-					toDisposeOnSetContainer.add(DOM.addDisposableListener(popoverElement, event, e => e.stopPropagation()));
+					toDisposeOnSetContainer.add(DOM.addDisposableListener(popoverElement, event, e => {
+						if (this.delegate?.hostAsPopover !== 'allow-keybindings') {
+							e.stopPropagation();
+						}
+					}));
 				});
 			}
 
@@ -873,7 +878,7 @@ const SHADOW_ROOT_CSS = /* css */ `
 	:host-context(.mac:lang(ko)) { font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Nanum Gothic", "AppleGothic", sans-serif; }
 
 	:host-context(.windows) { font-family: "Segoe WPC", "Segoe UI", sans-serif; }
-	:host-context(.windows:lang(zh-Hans)) { font-family: "Segoe WPC", "Segoe UI", "Microsoft YaHei", sans-serif; }
+	:host-context(.windows:lang(zh-Hans)) { font-family: "Segoe WPC", "Segoe UI", "vscode-digit-full-stop", "Microsoft YaHei", sans-serif; }
 	:host-context(.windows:lang(zh-Hant)) { font-family: "Segoe WPC", "Segoe UI", "Microsoft Jhenghei", sans-serif; }
 	:host-context(.windows:lang(ja)) { font-family: "Segoe WPC", "Segoe UI", "Yu Gothic UI", "Meiryo UI", sans-serif; }
 	:host-context(.windows:lang(ko)) { font-family: "Segoe WPC", "Segoe UI", "Malgun Gothic", "Dotom", sans-serif; }

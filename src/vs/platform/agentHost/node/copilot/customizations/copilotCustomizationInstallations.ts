@@ -11,7 +11,7 @@ import { structuralEquals } from '../../../../../base/common/equals.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../../base/common/resources.js';
-import { hasKey } from '../../../../../base/common/types.js';
+import { hasKey, isObject } from '../../../../../base/common/types.js';
 import { stableStringify } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -47,6 +47,10 @@ const policySessionIdleTimeoutMs = 10 * 60_000;
 const copilotPluginMediaType = 'application/vnd.github.copilot-plugin';
 const mcpServerMediaType = 'application/mcp-server+json';
 const configuredMcpInstallationPrefix = 'mcp-config:';
+
+function configuredMcpInstallationId(serverName: string): string {
+	return `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`;
+}
 const mcpCardRequestTimeoutMs = 30_000;
 /** The runtime contract's limit for an embedded MCP server card's `data`. */
 const maxEmbeddedMcpCardBytes = 1024 * 1024;
@@ -68,6 +72,27 @@ const mcpConfiguredInstallationContract = {
 };
 
 const maxConfiguredEntries = 128;
+
+/**
+ * Resolves the receipt id of the owned (catalog-installed) MCP installation that
+ * provides `serverName`, or `undefined` for manually configured servers. The
+ * runtime refuses to start, enable, disable or stop an owned server without it.
+ */
+export async function findOwnedMcpInstallationId(rpc: Partial<Pick<CopilotClient['rpc'], 'mcp'>>, policySessionId: string, serverName: string): Promise<string | undefined> {
+	if (!rpc.mcp?.installations?.list) {
+		return undefined;
+	}
+	const result = await rpc.mcp.installations.list({ contract: mcpInstallationContract, policySessionId });
+	if (result.kind !== 'outcome' || result.outcome.kind !== 'listed' && result.outcome.kind !== 'recovered') {
+		return undefined;
+	}
+	const installation = result.outcome.installations.find(candidate => candidate.identity.serverName === serverName);
+	if (!installation) {
+		return undefined;
+	}
+	const portable: IPortableInstallationSummary = installation;
+	return portable.record?.installationId ?? portable.installationId;
+}
 const maxConfiguredKeyBytes = 1024;
 const installationSecretReferencePattern = /\$\{installation-secret:(?<id>[^}]*)\}/g;
 const planSecretPlaceholderPattern = /^\$\{secret:(?<id>[^}]+)\}$/;
@@ -541,7 +566,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 	 * an ordinary configured server, like the direct-card fallback. Secrets
 	 * never take this path.
 	 */
-	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<undefined> {
+	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<IAgentCustomizationInstallationApplyResult> {
 		const config = serverPackage
 			? toMcpPackageConfiguration(withMcpPackageValues(serverPackage, choice.requiredValues, answers.inputs))
 			: toMcpRemoteConfiguration(serverRemote!, choice.requiredValues, answers.inputs);
@@ -553,7 +578,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		} catch {
 			throw new CustomizationInstallationFailure('write-failed', localize('copilot.customizationInstallation.applyUncertain', "The installation result is unknown. Refresh the installed customizations before trying again."));
 		}
-		return undefined;
+		return { kind: 'receipt', installationId: configuredMcpInstallationId(preparation.plan.target.configKey) };
 	}
 
 	private async prepareConfiguredInstall(
@@ -679,6 +704,9 @@ export class CopilotCustomizationInstallations extends Disposable {
 			if (result) {
 				const outcome = this.assertApplied(result, operation.review.action, operation.sensitive);
 				return this.toApplyResult(operation.review, outcome);
+			}
+			if (operation.review.kind === 'mcp' && operation.review.action === 'install') {
+				return { kind: 'receipt', installationId: configuredMcpInstallationId(operation.review.target) };
 			}
 			return undefined;
 		} finally {
@@ -1209,9 +1237,9 @@ export class CopilotCustomizationInstallations extends Disposable {
 	/** Reads the plan's card, downloading a URL card, and verifies it against the plan's digest. */
 	private async readMcpCardServer(card: McpServerCardReference, plan: McpInstallPlanned): Promise<ReturnType<typeof parseMcpGalleryServerConfiguration>> {
 		// An embedded card holds the bytes the plan was made from, so it is not downloaded again.
-		const data = parseMcpCard(card.kind === 'embedded'
+		const data = normalizeMcpServerCard(parseMcpCard(card.kind === 'embedded'
 			? card.data
-			: await this.downloadMcpCard(card.url, maxMcpCardBytes, 'copilotCustomizationInstallations.resolveMcpPackageConfiguration'));
+			: await this.downloadMcpCard(card.url, maxMcpCardBytes, 'copilotCustomizationInstallations.resolveMcpPackageConfiguration')));
 		const digest = createHash('sha256').update(stableStringify(data)).digest('hex');
 		if (plan.provenance.cardDigest.algorithm !== 'sha256-rfc8785' || digest !== plan.provenance.cardDigest.value) {
 			throw new Error(localize('copilot.customizationInstallation.mcpCardChanged', "The MCP server card changed after installation review. Refresh Browse and try again."));
@@ -1515,7 +1543,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		return Object.keys(servers)
 			.filter(serverName => !receiptNames.has(serverName))
 			.map(serverName => ({
-				installationId: `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`,
+				installationId: configuredMcpInstallationId(serverName),
 				kind: 'mcp' as const,
 				mediaType: mcpServerMediaType,
 				serverName,
@@ -1829,6 +1857,17 @@ function parseMcpCard(text: string): unknown {
 	} catch {
 		throw new Error(localize('copilot.customizationInstallation.mcpCardInvalid', "The MCP server card contains invalid JSON."));
 	}
+}
+
+/**
+ * Wraps a bare `server.json` document as `{ server }`, matching the Copilot runtime's
+ * `normalise_server_card` before canonical digest verification and schema parsing.
+ */
+function normalizeMcpServerCard(data: unknown): unknown {
+	if (isObject(data) && !Object.hasOwn(data, 'server') && Object.hasOwn(data, 'name') && typeof (data as { readonly name?: unknown }).name === 'string') {
+		return { server: data };
+	}
+	return data;
 }
 
 /** Finds the single stdio package in a verified card that the plan's package choice describes. */

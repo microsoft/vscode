@@ -220,9 +220,32 @@
 	animation: host-picker-spin 1s linear infinite;
 }
 
-/* ---- Hint and empty copy ------------------------------------------------- */
+/* ---- "Add a computer" steps ---------------------------------------------- */
 
-.host-picker-hint,
+.host-picker-steps {
+	margin: var(--vscode-spacing-size40) var(--vscode-spacing-size200) var(--vscode-spacing-size80);
+	padding-inline-start: var(--vscode-spacing-size200);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.45;
+	color: var(--vscode-foreground);
+}
+
+.host-picker-steps li + li {
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.host-picker-steps li::marker {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The button's icon, drawn inline so it can be matched on the computer. */
+.host-picker-overlay .host-picker-steps .codicon {
+	vertical-align: text-bottom;
+	color: var(--vscode-textLink-foreground, var(--vscode-button-background));
+}
+
+/* ---- Empty copy ---------------------------------------------------------- */
+
 .host-picker-empty {
 	margin: var(--vscode-spacing-size20) var(--vscode-spacing-size200) var(--vscode-spacing-size60);
 	font-size: 13px;

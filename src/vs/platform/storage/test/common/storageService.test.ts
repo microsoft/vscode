@@ -178,6 +178,20 @@ export function createSuite<T extends IStorageService>(params: { setup: () => Pr
 		strictEqual(storageValueChangeEvent?.key, 'test.remove');
 	}
 
+	test('storeImmediately stores and removes a value like store, in every scope', async () => {
+		const key = 'test.storeImmediately';
+		const scopes = [StorageScope.WORKSPACE, StorageScope.PROFILE, StorageScope.APPLICATION];
+		const result: { readonly value: number | undefined; readonly keys: string[] }[] = [];
+		for (const scope of scopes) {
+			await storageService.storeImmediately(key, 42, scope, StorageTarget.MACHINE);
+			result.push({ value: storageService.getNumber(key, scope), keys: storageService.keys(scope, StorageTarget.MACHINE) });
+			await storageService.storeImmediately(key, undefined, scope, StorageTarget.MACHINE);
+			result.push({ value: storageService.getNumber(key, scope), keys: storageService.keys(scope, StorageTarget.MACHINE) });
+		}
+
+		deepStrictEqual(result, scopes.flatMap(() => [{ value: 42, keys: [key] }, { value: undefined, keys: [] }]));
+	});
+
 	test('Keys (in-memory)', () => {
 		let storageTargetEvent: IStorageTargetChangeEvent | undefined = undefined;
 		storageService.onDidChangeTarget(e => storageTargetEvent = e, undefined, disposables);

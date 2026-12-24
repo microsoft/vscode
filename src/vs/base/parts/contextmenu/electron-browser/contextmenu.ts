@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CONTEXT_MENU_CHANNEL, CONTEXT_MENU_CLOSE_CHANNEL, IContextMenuEvent, IContextMenuItem, IPopupOptions, ISerializableContextMenuItem } from '../common/contextmenu.js';
+import { CONTEXT_MENU_CHANNEL, getContextMenuCloseChannel, IContextMenuEvent, IContextMenuItem, IPopupOptions, ISerializableContextMenuItem } from '../common/contextmenu.js';
 import { ipcRenderer } from '../../sandbox/electron-browser/globals.js';
 
 let contextMenuIdPool = 0;
 
-export function popup(items: IContextMenuItem[], options?: IPopupOptions, onHide?: () => void): void {
+export function popup(items: IContextMenuItem[], options?: IPopupOptions, onHide?: () => void, ipc = ipcRenderer): void {
 	const processedItems: IContextMenuItem[] = [];
 
 	const contextMenuId = contextMenuIdPool++;
@@ -20,17 +20,12 @@ export function popup(items: IContextMenuItem[], options?: IPopupOptions, onHide
 		item?.click?.(context);
 	};
 
-	ipcRenderer.once(onClickChannel, onClickChannelHandler);
-	ipcRenderer.once(CONTEXT_MENU_CLOSE_CHANNEL, (_event: unknown, ...args: unknown[]) => {
-		const closedContextMenuId = args[0] as number;
-		if (closedContextMenuId !== contextMenuId) {
-			return;
-		}
+	ipc.once(onClickChannel, onClickChannelHandler);
+	if (onHide) {
+		ipc.once(getContextMenuCloseChannel(contextMenuId), () => onHide());
+	}
 
-		onHide?.();
-	});
-
-	ipcRenderer.send(CONTEXT_MENU_CHANNEL, contextMenuId, items.map(item => createItem(item, processedItems)), onClickChannel, options);
+	ipc.send(CONTEXT_MENU_CHANNEL, contextMenuId, items.map(item => createItem(item, processedItems)), onClickChannel, options);
 }
 
 function createItem(item: IContextMenuItem, processedItems: IContextMenuItem[]): ISerializableContextMenuItem {

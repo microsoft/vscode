@@ -8,17 +8,23 @@ import { Emitter } from '../../../../base/common/event.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { mock } from '../../../../base/test/common/mock.js';
-import { COMPUTER_USE_REQUEST_KEY, COMPUTER_USE_STATUS_KEY, type ComputerUseAction, type ComputerUsePermission, type IComputerUseStatusV1 } from '../../common/computerUse.js';
-import { readComputerUseStatus } from '../../common/meta/computerUse.js';
+import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_REQUEST_KEY, COMPUTER_USE_STATUS_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY, type ComputerUseAction, type ComputerUseAvailabilityState, type ComputerUsePermission, type IComputerUseStatusV1 } from '../../common/computerUse.js';
+import { readComputerUseAvailability, readComputerUseStatus } from '../../common/meta/computerUse.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 
-/** The root configuration the Computer Use setup reads and writes, with the status as clients read it off the wire. */
+/** The root configuration Computer Use reads and writes, with the published values as clients read them off the wire. */
 export class TestComputerUseConfiguration extends mock<IAgentConfigurationService>() implements IDisposable {
 	private readonly _onDidRootConfigChange = new Emitter<void>();
 	override readonly onDidRootConfigChange = this._onDidRootConfigChange.event;
 	readonly values: Record<string, unknown> = {};
 	/** Every published status, read back through the client's validating reader; `undefined` when withdrawn. */
 	readonly published: (IComputerUseStatusV1 | undefined)[] = [];
+	/**
+	 * Every published availability as the client holds it after reading it off the wire through its validating reader;
+	 * `undefined` when withdrawn. The wire's JSON drops a key set to `undefined`, and the client then keeps its previous
+	 * availability.
+	 */
+	readonly availability: (ComputerUseAvailabilityState | undefined)[] = [];
 
 	get status(): IComputerUseStatusV1 | undefined {
 		return this.published.at(-1);
@@ -38,12 +44,22 @@ export class TestComputerUseConfiguration extends mock<IAgentConfigurationServic
 			const value = patch[COMPUTER_USE_STATUS_KEY];
 			this.published.push(value === undefined ? undefined : readComputerUseStatus(JSON.parse(JSON.stringify(value))));
 		}
+		if (Object.hasOwn(patch, COMPUTER_USE_AVAILABILITY_KEY)) {
+			const received: Record<string, unknown> = JSON.parse(JSON.stringify(patch));
+			this.availability.push(Object.hasOwn(received, COMPUTER_USE_AVAILABILITY_KEY) ? readComputerUseAvailability(received[COMPUTER_USE_AVAILABILITY_KEY]) : this.availability.at(-1));
+		}
 	}
 
 	/** Writes a request the way a client does, with a fresh nonce unless one is given. */
 	send(request: { readonly setupId: string; readonly round: number; readonly action: ComputerUseAction; readonly permission?: ComputerUsePermission; readonly nonce?: string }): string {
 		const nonce = request.nonce ?? generateUuid();
 		this.updateRootConfig({ [COMPUTER_USE_REQUEST_KEY]: { ...request, nonce } });
+		return nonce;
+	}
+
+	/** Writes a request to turn Computer Use on the way a client does, with a fresh nonce unless one is given. */
+	turnOn(nonce = generateUuid()): string {
+		this.updateRootConfig({ [COMPUTER_USE_TURN_ON_REQUEST_KEY]: { nonce } });
 		return nonce;
 	}
 

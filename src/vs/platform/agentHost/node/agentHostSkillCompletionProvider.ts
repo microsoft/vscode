@@ -45,7 +45,11 @@ export class AgentHostSkillCompletionProvider extends Disposable implements IAge
 			return [];
 		}
 
-		const sessionUri = typeof params.channel === 'string' ? URI.parse(params.channel) : params.channel;
+		if (!context.session) {
+			return [];
+		}
+
+		const sessionUri = URI.parse(context.session);
 		const agent = this._getAgent(sessionUri);
 		if (!agent) {
 			return [];

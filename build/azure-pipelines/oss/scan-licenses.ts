@@ -677,7 +677,7 @@ export function isArchPackageName(name: string): boolean {
  * "alpine" in build config = "linuxmusl" in npm package names.
  */
 const VSCODE_SHIPPED_PLATFORMS = new Set(['darwin', 'linux', 'linuxmusl', 'win32']);
-const VSCODE_SHIPPED_ARCHS = new Set(['x64', 'arm64', 'arm']);
+const VSCODE_SHIPPED_ARCHS = new Set(['x64', 'arm64']);
 
 /**
  * npm `os` values for the platforms VS Code ships, spelled the way npm package

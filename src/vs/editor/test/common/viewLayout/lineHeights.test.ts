@@ -55,6 +55,20 @@ suite('Editor ViewLayout - LineHeightsManager', () => {
 		assert.strictEqual(manager.getAccumulatedLineHeightsIncludingLineNumber(4), 50);
 	});
 
+	test('lists custom line heights once per line, as the same array until they change', () => {
+		const manager = new LineHeightsManager(10, []);
+		manager.insertOrChangeCustomLineHeight('dec1', 3, 4, 20);
+		manager.insertOrChangeCustomLineHeight('dec2', 4, 4, 30);
+		const heights = manager.getCustomLineHeights();
+		assert.deepStrictEqual(heights, [{ lineNumber: 3, height: 20 }, { lineNumber: 4, height: 30 }]);
+		assert.strictEqual(manager.getCustomLineHeights(), heights);
+
+		manager.onLinesInserted(1, 2);
+		assert.deepStrictEqual(manager.getCustomLineHeights(), [{ lineNumber: 5, height: 20 }, { lineNumber: 6, height: 30 }]);
+		manager.removeCustomLineHeight('dec2');
+		assert.deepStrictEqual(manager.getCustomLineHeights(), [{ lineNumber: 5, height: 20 }, { lineNumber: 6, height: 20 }]);
+	});
+
 	test('can add multiple custom line heights', () => {
 		const manager = new LineHeightsManager(10, []);
 		manager.insertOrChangeCustomLineHeight('dec1', 2, 2, 15);

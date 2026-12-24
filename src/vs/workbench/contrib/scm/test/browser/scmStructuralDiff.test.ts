@@ -14,6 +14,7 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { observableValue } from '../../../../../base/common/observable.js';
 import { isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { ResourceTree } from '../../../../../base/common/resourceTree.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -308,7 +309,7 @@ suite('SCM structural diff tree', () => {
 		});
 	});
 
-	test('describes structural diff in the accessibility help only while enabled and a provider is registered', async () => {
+	test('describes structural diff in the accessibility help of the Source Control and Graph views only while enabled and a provider is registered', async () => {
 		const features = new LanguageFeaturesService();
 		const configurationService = new TestConfigurationService({ 'scm.structuralDiff.enabled': true });
 		const instantiationService = store.add(new TestInstantiationService());
@@ -319,7 +320,9 @@ suite('SCM structural diff tree', () => {
 		instantiationService.set(ILanguageFeaturesService, features);
 		const mentionsStructuralDiff = () => {
 			const provider = store.add(instantiationService.invokeFunction(accessor => new SCMAccessibilityHelp().getProvider(accessor)));
-			return provider.provideContent().includes('Show Structural Diff');
+			const content = provider.provideContent();
+			const graphSection = content.indexOf('Source Control Graph');
+			return { scm: content.substring(0, graphSection).includes('Show Structural Diff'), graph: content.substring(graphSection).includes('Show Structural Diff') };
 		};
 		const withoutProvider = mentionsStructuralDiff();
 		const registration = features.structuralDiffProvider.register('*', new class extends mock<StructuralDiffProvider>() { });
@@ -327,27 +330,31 @@ suite('SCM structural diff tree', () => {
 		await configurationService.setUserConfiguration('scm.structuralDiff.enabled', false);
 		const disabled = mentionsStructuralDiff();
 		registration.dispose();
-		assert.deepStrictEqual({ withoutProvider, enabled, disabled }, { withoutProvider: false, enabled: true, disabled: false });
+		assert.deepStrictEqual({ withoutProvider, enabled, disabled }, {
+			withoutProvider: { scm: false, graph: false },
+			enabled: { scm: true, graph: true },
+			disabled: { scm: false, graph: false },
+		});
 	});
 
-	test('the menu command toggles the active Source Control view and reports the new state', async () => {
-		const view = new class extends mock<SCMViewPane>() {
-			private show = true;
-			override get showStructuralDiff(): boolean { return this.show; }
-			override set showStructuralDiff(value: boolean) { this.show = value; }
-		};
+	test('the menu command shows or hides structural changes in the workspace and reports the new state', async () => {
+		const shown = observableValue('showStructuralDiff', true);
 		const events: Record<string, unknown>[] = [];
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IViewsService, {}, 'getActiveViewWithId', () => view);
+		instantiationService.stub(IViewsService, {}, 'getActiveViewWithId', () => new class extends mock<SCMViewPane>() { });
+		instantiationService.set(ISCMViewService, new class extends mock<ISCMViewService>() {
+			override readonly showStructuralDiff = shown;
+			override setShowStructuralDiff(show: boolean): void { shown.set(show, undefined); }
+		});
 		instantiationService.set(ITelemetryService, new class extends mock<ITelemetryService>() {
 			override publicLog2(eventName: string, data?: Record<string, unknown>): void { events.push({ eventName, ...data }); }
 		});
 		const command = CommandsRegistry.getCommand('workbench.scm.action.toggleShowStructuralDiff');
 		assert.ok(command);
 		await instantiationService.invokeFunction(command.handler);
-		const unchecked = view.showStructuralDiff;
+		const unchecked = shown.get();
 		await instantiationService.invokeFunction(command.handler);
-		assert.deepStrictEqual({ states: [unchecked, view.showStructuralDiff], events }, {
+		assert.deepStrictEqual({ states: [unchecked, shown.get()], events }, {
 			states: [false, true],
 			events: [{ eventName: 'scmStructuralDiffToggled', enabled: 0 }, { eventName: 'scmStructuralDiffToggled', enabled: 1 }],
 		});

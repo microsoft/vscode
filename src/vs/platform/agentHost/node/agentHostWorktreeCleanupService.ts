@@ -7,6 +7,7 @@ import * as fs from 'fs/promises';
 import { Limiter, RunOnceScheduler } from '../../../base/common/async.js';
 import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
+import { ResourceSet } from '../../../base/common/map.js';
 import { extUriBiasedIgnorePathCase, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { hasKey } from '../../../base/common/types.js';
@@ -142,6 +143,7 @@ export class AgentHostWorktreeCleanupService extends Disposable implements IAgen
 		const result: IAgentHostManagedWorktree[] = [];
 		const detachedPaths = await this._worktree.getDetachedWorktreePaths();
 		const removals = await this._database.listPendingWorktreeRemovals();
+		const ownedPaths = await this._getOwnedWorktreePaths(detachedPaths, removals);
 		const seen = new Set<string>();
 		const limiter = new Limiter<void>(2);
 		try {
@@ -167,7 +169,7 @@ export class AgentHostWorktreeCleanupService extends Disposable implements IAgen
 					}
 				}
 				await Promise.all(candidates.map(({ worktree, branch, removal }) => limiter.queue(async () => {
-					if (!branch || !isAgentWorktreeBranch(branch, worktree, primary) || !await this._isManagedWorktree(primary, worktree)) {
+					if (!ownedPaths.has(worktree) || !branch || !isAgentWorktreeBranch(branch, worktree, primary) || !await this._isManagedWorktree(primary, worktree)) {
 						return;
 					}
 					if (removal) {
@@ -201,6 +203,10 @@ export class AgentHostWorktreeCleanupService extends Disposable implements IAgen
 				?? (await this._database.listPendingWorktreeRemovals()).find(removal =>
 					isEqual(URI.parse(removal.repositoryRoot), repository) && isEqual(URI.parse(removal.worktreePath), worktree) && removal.branch === branch);
 			const currentBranch = await this._assertManagedWorktree(repository, worktree, branch, false, force, pending);
+			const ownedPaths = await this._getOwnedWorktreePaths(await this._worktree.getDetachedWorktreePaths(), await this._database.listPendingWorktreeRemovals());
+			if (!ownedPaths.has(worktree)) {
+				throw new Error(localize('worktreeCleanup.unknownOwner', "This host does not own this worktree. It may belong to another agent host on this machine."));
+			}
 			if (!force && await this._isManagedWorktreeInUse(worktree)) {
 				throw new Error('A session, chat, or detached worktree record is still using this worktree.');
 			}
@@ -224,6 +230,19 @@ export class AgentHostWorktreeCleanupService extends Disposable implements IAgen
 
 	private _managedRemovalOwner(worktree: URI): string {
 		return `managed:${worktree.toString()}`;
+	}
+
+	private async _getOwnedWorktreePaths(detachedPaths: readonly URI[], removals: readonly IPendingWorktreeRemoval[]): Promise<ResourceSet> {
+		// A shared directory and an agents/ branch do not establish ownership by this host.
+		const paths = new ResourceSet([...detachedPaths, ...removals.map(removal => URI.parse(removal.worktreePath))], resource => extUriBiasedIgnorePathCase.getComparisonKey(resource));
+		const sessions = new Set([...(await this._database.listSessions()), ...(await this._database.listSessionV2Registrations())].map(session => session.session));
+		for (const session of sessions) {
+			const recorded = await this._worktree.readSessionWorktreeForRemoval(URI.parse(session));
+			if (recorded) {
+				paths.add(recorded.worktree);
+			}
+		}
+		return paths;
 	}
 
 	private async _isManagedWorktreeInUse(worktree: URI): Promise<boolean> {
@@ -648,13 +667,15 @@ export class AgentHostWorktreeCleanupService extends Disposable implements IAgen
 				this._removalStatuses.delete(key);
 			}
 		}
-		for (const removal of removals) {
-			if (this._store.isDisposed) {
-				return;
-			}
-			if (removal.nextAttemptAt <= now) {
-				await this._process(removal, now);
-			}
+		const limiter = new Limiter<void>(2);
+		try {
+			await Promise.all(removals.map(removal => limiter.queue(async () => {
+				if (!this._store.isDisposed && removal.nextAttemptAt <= now) {
+					await this._process(removal, now);
+				}
+			})));
+		} finally {
+			limiter.dispose();
 		}
 		await this._runScratchPass(now);
 	}

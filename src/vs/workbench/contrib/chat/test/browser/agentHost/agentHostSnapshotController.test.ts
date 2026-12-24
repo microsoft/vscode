@@ -289,6 +289,35 @@ suite('AgentHostSnapshotController', () => {
 		assert.strictEqual(contentMap.get(file), 'original');
 	});
 
+	test('restoring removes a created file but keeps a file that was empty before the request', async () => {
+		const created = URI.file('/created.md');
+		const existing = URI.file('/existing.md');
+		const snapshot = (name: string) => URI.file(`/snap/${name}`).toString();
+		const contentMap = new Map([
+			[snapshot('created-after'), 'note'],
+			[snapshot('existing-before'), ''],
+			[snapshot('existing-after'), 'filled'],
+			[created.toString(), 'note'],
+			[existing.toString(), 'filled'],
+		]);
+		const controller = createController(store, contentMap);
+		controller.addToolCallEdits('req-1', {
+			...makeToolCall({ toolCallId: 'create', filePath: created.fsPath, beforeURI: '', afterURI: snapshot('created-after') }),
+			content: [{ type: ToolResultContentType.FileEdit, after: { uri: created.toString(), content: { uri: snapshot('created-after') } } }],
+		});
+		controller.addToolCallEdits('req-1', makeToolCall({ toolCallId: 'edit', filePath: existing.fsPath, beforeURI: snapshot('existing-before'), afterURI: snapshot('existing-after') }));
+		const files = () => ({ created: contentMap.get(created.toString()), existing: contentMap.get(existing.toString()) });
+
+		await controller.restoreSnapshot('req-1', undefined);
+		const restored = files();
+		await controller.redoInteraction();
+
+		assert.deepStrictEqual({ restored, redone: files() }, {
+			restored: { created: undefined, existing: '' },
+			redone: { created: 'note', existing: 'filled' },
+		});
+	});
+
 	test('reads and restores distinct opaque snapshots sharing the same display path', async () => {
 		const file = URI.file('/repo/index.html');
 		const before = URI.parse('opaque-content:/a1');
@@ -456,7 +485,9 @@ suite('AgentHostSnapshotController', () => {
 			beforeURI: beforeB, afterURI: afterB,
 		}));
 		await controller.restoreSnapshot('req-1', undefined);
-		assert.strictEqual(contentMap.get(file), 'v0');
+		const restored = contentMap.get(file);
+		await controller.redoInteraction();
+		assert.deepStrictEqual({ restored, redone: contentMap.get(file) }, { restored: 'v0', redone: 'v2' });
 	});
 
 	test('hasEditsInRequest reflects added tool call edits', () => {

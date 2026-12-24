@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { join, normalize } from '../../../../../base/common/path.js';
 import * as platform from '../../../../../base/common/platform.js';
-import { IDebugAdapterExecutable, IConfig, IDebugSession, IAdapterManager, IDebuggerContribution } from '../../common/debug.js';
+import { IDebugAdapterExecutable, IConfig, IDebugSession, IAdapterManager, IDebuggerContribution, debuggerDisabledMessage } from '../../common/debug.js';
 import { Debugger } from '../../common/debugger.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -16,6 +16,7 @@ import { ExtensionIdentifier, IExtensionDescription, TargetPlatform } from '../.
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IJSONSchemaMap } from '../../../../../base/common/jsonSchema.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 
 suite('Debug - Debugger', () => {
 	let _debugger: Debugger;
@@ -223,5 +224,74 @@ suite('Debug - Debugger', () => {
 		assert.strictEqual(attributes![0].properties?.['malformed'], 'integer');
 		assert.ok(warningMessage);
 		assert.match(warningMessage, /^Ignoring malformed debug configuration schema properties for type 'mock': malformed$/);
+	});
+
+	test('getSchemaAttributes does not warn about a debugger unsupported in this environment', () => {
+		const contextKeyService = new MockContextKeyService();
+		const disabledDebugger = new Debugger(adapterManager, { ...debuggerContribution, when: 'false' }, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, contextKeyService, undefined!, new NullLogService());
+
+		const typeSchema = disabledDebugger.getSchemaAttributes({ common: { properties: {} } })![0].properties!['type'];
+
+		assert.deepStrictEqual({ description: typeSchema.description, deprecationMessage: typeSchema.deprecationMessage }, { description: debuggerDisabledMessage('mock'), deprecationMessage: undefined });
+	});
+
+	test('getSchemaAttributes accepts variables in enum properties', () => {
+		const enumContribution: IDebuggerContribution = {
+			...debuggerContribution,
+			configurationAttributes: {
+				launch: {
+					properties: {
+						console: { type: 'string', description: 'Console', enum: ['a', 'b'], enumDescriptions: ['A', 'B'], anyOf: [{ minLength: 2 }] }
+					}
+				}
+			}
+		};
+		const enumDebugger = new Debugger(adapterManager, enumContribution, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, undefined!, undefined!, new NullLogService());
+
+		const attributes = enumDebugger.getSchemaAttributes({ common: { properties: {} } });
+
+		const consoleSchema = attributes![0].properties!['console'];
+		assert.deepStrictEqual({ type: consoleSchema.type, enum: consoleSchema.enum, anyOf: consoleSchema.anyOf }, {
+			type: 'string',
+			enum: undefined,
+			anyOf: [
+				{ enum: ['a', 'b'], enumDescriptions: ['A', 'B'], markdownEnumDescriptions: undefined, anyOf: [{ minLength: 2 }] },
+				{ type: 'string', pattern: '\\$\\{[^}]+\\}' }
+			]
+		});
+		assert.deepStrictEqual(attributes![0].properties!['type'].enum, ['mock']);
+	});
+
+	test('configurationSnippets preserve snippet variables and escape launch variables by syntax', () => {
+		const snippetDebugger = new Debugger(adapterManager, {
+			...debuggerContribution,
+			configurationSnippets: [{
+				label: 'Mock',
+				body: {
+					name: '${1:Mock}',
+					program: '${command:pickProgram}',
+					args: ['${workspaceFolder}/${2:file}'],
+					choice: '${1|${workspaceFolder}/a,${workspaceFolder}/b|}',
+					default: '${1:${workspaceFolder}/app}',
+					filename: '${TM_FILENAME_BASE}',
+					year: '${CURRENT_YEAR}',
+					cwd: '^"\\${workspaceFolder}"',
+					port: 9229
+				}
+			}]
+		}, extensionDescriptor0, configurationService, testResourcePropertiesService, undefined!, undefined!, undefined!, undefined!, undefined!, new NullLogService());
+
+		const body = snippetDebugger.configurationSnippets![0].body;
+		assert.deepStrictEqual(body, {
+			name: '${1:Mock}',
+			program: '^"\\${command:pickProgram}"',
+			args: ['^"\\${workspaceFolder}/${2:file}"'],
+			choice: '${1|${workspaceFolder}/a,${workspaceFolder}/b|}',
+			default: '^"${1:\\${workspaceFolder\\}/app}"',
+			filename: '${TM_FILENAME_BASE}',
+			year: '${CURRENT_YEAR}',
+			cwd: '^"\\${workspaceFolder}"',
+			port: 9229
+		});
 	});
 });

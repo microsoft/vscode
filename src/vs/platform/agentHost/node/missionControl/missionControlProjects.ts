@@ -26,7 +26,7 @@ import { readCloudSandboxCloneResult } from '../../common/meta/cloudSandboxProje
 import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import type { RootConfigState } from '../../common/state/protocol/state.js';
-import { ActionType, type ActionEnvelope } from '../../common/state/sessionActions.js';
+import { ActionType, type ProtocolActionEnvelope } from '../../common/state/sessionActions.js';
 import { IAgentHostStateManager, AgentHostStateManager } from '../agentHostStateManager.js';
 
 export interface IMissionControlProject {
@@ -84,7 +84,7 @@ export class MissionControlProjects extends Disposable {
 	private readonly _mutations = new Sequencer();
 	private readonly _progress = this._register(new ThrottledDelayer<void>(1000));
 	private readonly _clones = new Map<string, AbortController>();
-	private readonly _onDidChange = this._register(new Emitter<ActionEnvelope>());
+	private readonly _onDidChange = this._register(new Emitter<ProtocolActionEnvelope>());
 	readonly onDidChange = this._onDidChange.event;
 	private readonly _bootRoots = new Set<string>();
 	private readonly _runGit: typeof runGit;

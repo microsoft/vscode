@@ -17,9 +17,10 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IRequestService, asJson } from '../../../../platform/request/common/request.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IUserDataProfile, IUserDataProfileOptions, IUserDataProfilesService, IUserDataProfileUpdateOptions } from '../../../../platform/userDataProfile/common/userDataProfile.js';
-import { isEmptyWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, isEmptyWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceContextService, toWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { CONFIG_NEW_WINDOW_PROFILE } from '../../../common/configuration.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { IAgentsModeService } from '../../agentsMode/common/agentsMode.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
 import { IHostService } from '../../host/browser/host.js';
 import { DidChangeUserDataProfileEvent, IProfileTemplateInfo, IUserDataProfileManagementService, IUserDataProfileService } from '../common/userDataProfile.js';
@@ -40,6 +41,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ILogService private readonly logService: ILogService,
+		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._register(userDataProfileService.onDidChangeCurrentProfile(e => this.onDidChangeCurrentProfile(e)));
@@ -70,8 +72,17 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		}
 	}
 
+	/**
+	 * The workspace the window's profile belongs to: the window's own workspace, also while it shows the workspace of a
+	 * session in Agents mode.
+	 */
+	private getWorkspaceIdentifier(): IAnyWorkspaceIdentifier {
+		return this.agentsModeService.getWindowWorkspace() ?? toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
+	}
+
 	private getWorkspaceUri(): URI | undefined {
-		return this.workspaceContextService.getWorkspace().uri;
+		const workspace = this.getWorkspaceIdentifier();
+		return isSingleFolderWorkspaceIdentifier(workspace) ? workspace.uri : isWorkspaceIdentifier(workspace) ? workspace.configPath : undefined;
 	}
 
 	private getProfileToUseForCurrentWorkspace(): IUserDataProfile {
@@ -107,13 +118,13 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 	}
 
 	async createAndEnterProfile(name: string, options?: IUserDataProfileOptions): Promise<IUserDataProfile> {
-		const profile = await this.userDataProfilesService.createNamedProfile(name, options, toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()));
+		const profile = await this.userDataProfilesService.createNamedProfile(name, options, this.getWorkspaceIdentifier());
 		await this.changeCurrentProfile(profile);
 		return profile;
 	}
 
 	async createAndEnterTransientProfile(): Promise<IUserDataProfile> {
-		const profile = await this.userDataProfilesService.createTransientProfile(toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()));
+		const profile = await this.userDataProfilesService.createTransientProfile(this.getWorkspaceIdentifier());
 		await this.changeCurrentProfile(profile);
 		return profile;
 	}
@@ -150,7 +161,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 		if (workspaceUri && profile.workspaces?.some(ws => this.uriIdentityService.extUri.isEqual(ws, workspaceUri))) {
 			return;
 		}
-		const workspaceIdentifier = toWorkspaceIdentifier(this.workspaceContextService.getWorkspace());
+		const workspaceIdentifier = this.getWorkspaceIdentifier();
 		await this.userDataProfilesService.setProfileForWorkspace(workspaceIdentifier, profile);
 		if (isEmptyWorkspaceIdentifier(workspaceIdentifier)) {
 			await this.changeCurrentProfile(profile);
@@ -183,7 +194,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
 				if (!(await this.extensionService.stopExtensionHosts(localize('switch profile', "Switching to a profile")))) {
 					// If extension host did not stop, do not switch profile
 					if (this.userDataProfilesService.profiles.some(p => p.id === this.userDataProfileService.currentProfile.id)) {
-						await this.userDataProfilesService.setProfileForWorkspace(toWorkspaceIdentifier(this.workspaceContextService.getWorkspace()), this.userDataProfileService.currentProfile);
+						await this.userDataProfilesService.setProfileForWorkspace(this.getWorkspaceIdentifier(), this.userDataProfileService.currentProfile);
 					}
 					throw new CancellationError();
 				}

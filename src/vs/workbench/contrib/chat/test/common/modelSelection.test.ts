@@ -6,8 +6,12 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, ManagedSettingsData } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
-import { getDefaultModelPolicyDescription, getVisibleLanguageModelsForTarget, ModelSelectionReason, resolveConfiguredModel, resolveInitialModelSelection, resolveModelIdentifier, resolveModelIdentifierFromCatalog, resolveModelIdentifierFromLanguageModels } from '../../common/modelSelection.js';
+import { getConfiguredModelDisplayName, getDefaultModelManagedDefaultDescription, getDefaultModelPolicyDescription, getDefaultModelPreference, getVisibleLanguageModelsForTarget, ModelSelectionReason, resolveConfiguredModel, resolveInitialModelSelection, resolveModelIdentifier, resolveModelIdentifierFromCatalog, resolveModelIdentifierFromLanguageModels } from '../../common/modelSelection.js';
 
 function model(identifier: string, metadataId = identifier, family = identifier, version = '1.0'): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -33,18 +37,34 @@ suite('ModelSelection', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('explains an organization default without implying that conversation model selection is locked', () => {
-		assert.deepStrictEqual(
-			[undefined, '', '   ', 'opus', ' OPUS '].map(saved => getDefaultModelPolicyDescription('opus', saved)),
-			Array(5).fill('Your organization sets "opus" as the default for new conversations. You can choose another model for each conversation.'),
-		);
+	test('explains an organization default by the model it selects, without mentioning a saved preference', () => {
+		const nameModel = (value: string) => value === 'auto' ? 'Copilot Fusion' : undefined;
+		assert.deepStrictEqual({
+			unnamed: getDefaultModelPolicyDescription(' opus '),
+			named: getDefaultModelPolicyDescription('auto', nameModel),
+			unpublished: getDefaultModelPolicyDescription('opus', nameModel),
+		}, {
+			unnamed: 'Your organization sets "opus" as the default for new conversations. You can choose another model for each conversation.',
+			named: 'Your organization sets "Copilot Fusion" as the default for new conversations. You can choose another model for each conversation.',
+			unpublished: 'Your organization sets "opus" as the default for new conversations. You can choose another model for each conversation.',
+		});
 	});
 
-	test('names the overridden preference without claiming it was deleted', () => {
-		assert.strictEqual(
-			getDefaultModelPolicyDescription('opus', 'gemini'),
-			'Your organization sets "opus" as the default for new conversations. Your saved preference "gemini" is preserved but does not apply while this policy is in effect. You can choose another model for each conversation.',
-		);
+	test('names a configured value by the model it selects in each harness, presenting Auto as Copilot Fusion', () => {
+		const named = (base: ILanguageModelChatMetadataAndIdentifier, name: string, metadata: Partial<ILanguageModelChatMetadataAndIdentifier['metadata']> = {}): ILanguageModelChatMetadataAndIdentifier => {
+			return { ...base, metadata: { ...base.metadata, name, ...metadata } };
+		};
+		const models = [
+			named(model('general:auto', 'auto'), 'Auto'),
+			named(model('host:auto', 'auto'), 'Copilot Fusion', { targetChatSessionType: 'host', autoModelFusion: true }),
+			named(model('general:opus-4.5', 'claude-opus-4.5', 'opus', '4.5'), 'Claude Opus 4.5'),
+			named(model('general:opus-4.6', 'claude-opus-4.6', 'opus', '4.6'), 'Claude Opus 4.6'),
+			named(model('host:opus-4.6', 'claude-opus-4.6', 'opus', '4.6'), 'Claude Opus 4.6 (host)', { targetChatSessionType: 'host' }),
+			named(model('host:sol', 'gpt-sol'), 'GPT Sol', { targetChatSessionType: 'host' }),
+		];
+		assert.deepStrictEqual(['auto', 'OPUS', 'claude-opus-4.5', 'gpt-sol', 'missing'].map(value => getConfiguredModelDisplayName(value, models)), [
+			'Copilot Fusion', 'Claude Opus 4.6', 'Claude Opus 4.5', 'GPT Sol', undefined,
+		]);
 	});
 
 	test('filters model targets and respects host-specific and underlying BYOK visibility', () => {
@@ -194,5 +214,60 @@ suite('ModelSelection', () => {
 			opusAlias.identifier,
 			undefined,
 		]);
+	});
+
+	test('lets a saved user default outrank the organization model unless it is enforced', () => {
+		const organization = { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'org' };
+		const soft = { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' };
+		const lastUsed = { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' };
+		const preference = (managedSettings: ManagedSettingsData, assigned: Record<string, unknown>, user: Record<string, unknown> = {}) =>
+			getDefaultModelPreference(new TestExperimentConfigurationService(assigned, user), managedSettings);
+		assert.deepStrictEqual({
+			softWithSaved: preference(soft, {}, { [ChatConfiguration.DefaultModel]: ' personal ' }),
+			// Only user settings hold a personal default, not an experiment-assigned one.
+			softWithAssigned: preference(soft, { [ChatConfiguration.DefaultModel]: 'auto' }),
+			lastUsedWithSaved: preference(lastUsed, {}, { [ChatConfiguration.DefaultModel]: 'personal' }),
+			lastUsedWithAssigned: preference(lastUsed, { [ChatConfiguration.DefaultModel]: 'auto' }),
+			// Settings files are not validated, so a value of another type is unset rather than read.
+			softWithInvalidSaved: preference(soft, {}, { [ChatConfiguration.DefaultModel]: false }),
+			invalidWithoutOrganization: preference({}, {}, { [ChatConfiguration.DefaultModel]: 42 }),
+			// The mode alone changes nothing.
+			lastUsedWithoutOrganization: preference({ [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' }, {}, { [ChatConfiguration.DefaultModel]: 'personal' }),
+			// Stands in for the policy-forced organization model.
+			enforced: preference(organization, { [ChatConfiguration.DefaultModel]: 'org' }),
+			// A system policy locks the setting whatever the managed mode says.
+			systemPolicy: getDefaultModelPreference(new class extends TestConfigurationService {
+				override inspect<T>(key: string): IConfigurationValue<T> {
+					return { ...super.inspect<T>(key), policyValue: super.getValue<T>(key) };
+				}
+			}({ [ChatConfiguration.DefaultModel]: 'system' }), lastUsed),
+		}, {
+			softWithSaved: { personal: 'personal', configured: 'org', organizationFallback: undefined },
+			softWithAssigned: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			lastUsedWithSaved: { personal: 'personal', configured: undefined, organizationFallback: 'org' },
+			lastUsedWithAssigned: { personal: undefined, configured: undefined, organizationFallback: 'org' },
+			softWithInvalidSaved: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			invalidWithoutOrganization: { personal: undefined, configured: undefined, organizationFallback: undefined },
+			lastUsedWithoutOrganization: { personal: undefined, configured: 'personal', organizationFallback: undefined },
+			enforced: { personal: undefined, configured: 'org', organizationFallback: undefined },
+			systemPolicy: { personal: undefined, configured: 'system', organizationFallback: undefined },
+		});
+	});
+
+	test('describes an organization default for Settings only when the user can override it', () => {
+		const describe = (mode?: string) => getDefaultModelManagedDefaultDescription({ [COPILOT_TOP_LEVEL_MODEL_KEY]: 'opus', ...(mode ? { [COPILOT_MODEL_DEFAULT_MODE_KEY]: mode } : {}) });
+		assert.deepStrictEqual({
+			enforced: describe(),
+			soft: describe('soft'),
+			lastUsed: describe('last-used'),
+			named: getDefaultModelManagedDefaultDescription({ [COPILOT_TOP_LEVEL_MODEL_KEY]: 'opus', [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' }, value => value === 'opus' ? 'Claude Opus 5.5' : undefined),
+			withoutOrganization: getDefaultModelManagedDefaultDescription({ [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' }),
+		}, {
+			enforced: undefined,
+			soft: 'Your organization sets "opus" as the default for new chats. If you set a model here, new chats start on it instead.',
+			lastUsed: 'Your organization sets "opus" as the default for new chats. If you set a model here, new chats start on it instead. Otherwise, they start on the model you last chose, if you have one.',
+			named: 'Your organization sets "Claude Opus 5.5" as the default for new chats. If you set a model here, new chats start on it instead.',
+			withoutOrganization: undefined,
+		});
 	});
 });

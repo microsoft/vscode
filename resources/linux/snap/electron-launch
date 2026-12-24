@@ -48,11 +48,12 @@ function append_dir() {
 }
 
 function copy_env_variable() {
-  local -n var="$1"
-  if [[ "+$var" ]]; then
-    export "${!var}_VSCODE_SNAP_ORIG=${var}"
+  local key="$1"
+  local -n var="$key"
+  if [[ -v $key ]]; then
+    export "${key}_VSCODE_SNAP_ORIG=${var}"
   else
-    export "${!var}_VSCODE_SNAP_ORIG=''"
+    export "${key}_VSCODE_SNAP_ORIG="
   fi
 }
 
@@ -73,8 +74,6 @@ chmod 700 "$SNAP_USER_DATA/.config"
 
 if [ "$SNAP_ARCH" == "amd64" ]; then
   ARCH="x86_64-linux-gnu"
-elif [ "$SNAP_ARCH" == "armhf" ]; then
-  ARCH="arm-linux-gnueabihf"
 elif [ "$SNAP_ARCH" == "arm64" ]; then
   ARCH="aarch64-linux-gnu"
 else
@@ -82,16 +81,6 @@ else
 fi
 
 export SNAP_LAUNCHER_ARCH_TRIPLET="$ARCH"
-
-function is_subpath() {
-  dir="$(realpath "$1")"
-  parent="$(realpath "$2")"
-  [ "${dir##"${parent}"/}" != "${dir}" ] && return 0 || return 1
-}
-
-function can_open_file() {
-  [ -f "$1" ] && [ -r "$1" ]
-}
 
 # Preserve system variables that get modified below
 copy_env_variable XDG_CONFIG_DIRS
@@ -102,12 +91,31 @@ copy_env_variable GSETTINGS_SCHEMA_DIR
 copy_env_variable GDK_PIXBUF_MODULE_FILE
 copy_env_variable GDK_PIXBUF_MODULEDIR
 copy_env_variable GDK_BACKEND
+copy_env_variable XDG_SESSION_TYPE
+copy_env_variable MOZ_ENABLE_WAYLAND
+copy_env_variable LIBGL_DRIVERS_PATH
+copy_env_variable GBM_BACKENDS_PATH
+copy_env_variable VK_ADD_DRIVER_FILES
+copy_env_variable __EGL_VENDOR_LIBRARY_FILENAMES
+copy_env_variable SPA_PLUGIN_DIR
+copy_env_variable PIPEWIRE_CONFIG_NAME
+copy_env_variable PIPEWIRE_MODULE_DIR
 copy_env_variable GTK_PATH
 copy_env_variable GTK_EXE_PREFIX
 copy_env_variable GTK_IM_MODULE_FILE
+unset WAYLAND_SOCKET
 
 # XDG Config
 prepend_dir XDG_CONFIG_DIRS "$SNAP/etc/xdg"
+
+# Prefer the host's compiled schemas (including distribution defaults) without
+# changing the search order for icons, MIME data, or other desktop resources.
+IFS=':' read -r -a host_data_dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+for data_dir in "${XDG_DATA_HOME:-$HOME/.local/share}" "${host_data_dirs[@]}"; do
+  if [[ "$data_dir" = /* ]]; then
+    append_dir GSETTINGS_SCHEMA_DIR "$data_dir/glib-2.0/schemas"
+  fi
+done
 
 # Define snaps' own data dir
 prepend_dir XDG_DATA_DIRS "$SNAP/usr/share"
@@ -131,36 +139,81 @@ ensure_dir_exists "$SNAP_USER_COMMON/.cache"
 
 # Create $XDG_RUNTIME_DIR if not exists (to be removed when LP: #1656340 is fixed)
 # shellcheck disable=SC2174
-ensure_dir_exists "$XDG_RUNTIME_DIR" -m 700
+if [[ -n "${XDG_RUNTIME_DIR:-}" && "$XDG_RUNTIME_DIR" = /* ]]; then
+  ensure_dir_exists "$XDG_RUNTIME_DIR" -m 700
+fi
 
 # Ensure the app finds locale definitions (requires locales-all to be installed)
 append_dir LOCPATH "$SNAP/usr/lib/locale"
 
-# If detect wayland server socket, then set environment so applications prefer
-# wayland, and setup compat symlink (until we use user mounts. Remember,
-# XDG_RUNTIME_DIR is /run/user/<uid>/snap.$SNAP so look in the parent directory
-# for the socket. For details:
-# https://forum.snapcraft.io/t/wayland-dconf-and-xdg-runtime-dir/186/10
-# Applications that don't support wayland natively may define DISABLE_WAYLAND
-# (to any non-empty value) to skip that logic entirely.
+# Detect Wayland using the protocol-defined WAYLAND_SOCKET/WAYLAND_DISPLAY/XDG_RUNTIME_DIR
+# contract. Relative display names are resolved below XDG_RUNTIME_DIR; absolute names
+# are used verbatim by libwayland.
 wayland_available=false
-if [[ -n "$XDG_RUNTIME_DIR" && -z "$DISABLE_WAYLAND" ]]; then
-    wdisplay="wayland-0"
-    if [ -n "$WAYLAND_DISPLAY" ]; then
-        wdisplay="$WAYLAND_DISPLAY"
+if [[ -z "$DISABLE_WAYLAND" ]]; then
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        wayland_name="$WAYLAND_DISPLAY"
+    elif [[ "${XDG_SESSION_TYPE:-}" = "wayland" ]]; then
+        wayland_name="wayland-0"
+    else
+        wayland_name=""
     fi
-    wayland_sockpath="$XDG_RUNTIME_DIR/../$wdisplay"
-    wayland_snappath="$XDG_RUNTIME_DIR/$wdisplay"
-    if [ -S "$wayland_sockpath" ]; then
-        # if running under wayland, use it
-        #export WAYLAND_DEBUG=1
-        # shellcheck disable=SC2034
-        wayland_available=true
-        # create the compat symlink for now
-        if [ ! -e "$wayland_snappath" ]; then
-            ln -s "$wayland_sockpath" "$wayland_snappath"
+
+    if [[ -n "$wayland_name" ]]; then
+        if [[ "$wayland_name" = /* ]]; then
+            wayland_socket="$wayland_name"
+            wayland_fallback=""
+        elif [[ -n "${XDG_RUNTIME_DIR:-}" && "$XDG_RUNTIME_DIR" = /* ]]; then
+            wayland_socket="$XDG_RUNTIME_DIR/$wayland_name"
+            wayland_fallback="$XDG_RUNTIME_DIR/../$wayland_name"
+        else
+            wayland_socket=""
+            wayland_fallback=""
+        fi
+
+        if [[ -n "$wayland_socket" && -S "$wayland_socket" ]]; then
+            wayland_available=true
+        elif [[ -n "${wayland_fallback:-}" && -S "$wayland_fallback" ]]; then
+            wayland_available=true
+            if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+                if [[ -L "$wayland_socket" || (-f "$wayland_socket" && ! -S "$wayland_socket") ]]; then
+                    rm -f "$wayland_socket"
+                fi
+                if [[ ! -e "$wayland_socket" && ! -L "$wayland_socket" && -S "$wayland_fallback" ]]; then
+                    ln -s "$wayland_fallback" "$wayland_socket"
+                fi
+            fi
         fi
     fi
+
+    if [ "$wayland_available" = true ]; then
+        export XDG_SESSION_TYPE="wayland"
+        if [[ -z "${GDK_BACKEND:-}" ]]; then
+            export GDK_BACKEND="wayland"
+        fi
+        if [[ -z "${MOZ_ENABLE_WAYLAND:-}" ]]; then
+            export MOZ_ENABLE_WAYLAND="1"
+        fi
+    else
+        export XDG_SESSION_TYPE="x11"
+        if [[ -n "${DISPLAY:-}" && -z "${GDK_BACKEND:-}" ]]; then
+            export GDK_BACKEND="x11"
+        fi
+    fi
+fi
+
+if [[ -n "${DISABLE_WAYLAND:-}" ]]; then
+    if [[ -z "${GDK_BACKEND:-}" ]]; then
+        export GDK_BACKEND="x11"
+    fi
+fi
+
+if [ "$wayland_available" = true ]; then
+    export SPA_PLUGIN_DIR="$SNAP/usr/lib/$ARCH/spa-0.2"
+    if [[ -f "$SNAP/usr/share/pipewire/client.conf" ]]; then
+        export PIPEWIRE_CONFIG_NAME="$SNAP/usr/share/pipewire/client.conf"
+    fi
+    export PIPEWIRE_MODULE_DIR="$SNAP/usr/lib/$ARCH/pipewire-0.3"
 fi
 
 # Keep an array of data dirs, for looping through them
@@ -170,18 +223,18 @@ IFS=':' read -r -a data_dirs_array <<< "$XDG_DATA_DIRS"
 export FONTCONFIG_PATH="/etc/fonts"
 export FONTCONFIG_FILE="/etc/fonts/fonts.conf"
 
-# Build mime.cache needed for gtk and qt icon
-# TODO(deepak1556): Re-enable this once we move to core22
-# Refs https://github.com/microsoft/vscode/issues/230454#issuecomment-2418352959
+# Clearing stale MIME data avoids native file dialog crashes with the newer GTK stack.
 if [ "$needs_update" = true ]; then
   rm -rf "$SNAP_USER_DATA/.local/share/mime"
-#  if [ ! -f "$SNAP/usr/share/mime/mime.cache" ]; then
-#    if command -v $SNAP/usr/bin/update-mime-database >/dev/null; then
-#      cp --preserve=timestamps -dR "$SNAP/usr/share/mime" "$XDG_DATA_HOME"
-#      async_exec $SNAP/usr/bin/update-mime-database "$XDG_DATA_HOME/mime"
-#    fi
-#  fi
 fi
+
+# The GLib helpers are in the core24 base, not in the application snap ($SNAP).
+# Use the base's loader so the helpers don't pick up the host's libraries.
+snap_base="/snap/core24/current"
+base_lib="$snap_base/usr/lib/$ARCH"
+function run_glib_helper() {
+  "$snap_base/usr/bin/ld.so" --library-path "$SNAP/usr/lib/$ARCH:$base_lib" "$@"
+}
 
 # Gio modules and cache (including gsettings module)
 export GIO_MODULE_DIR="$SNAP_USER_COMMON/.cache/gio-modules"
@@ -190,19 +243,19 @@ function compile_giomodules {
     rm -rf "$GIO_MODULE_DIR"
     ensure_dir_exists "$GIO_MODULE_DIR"
     ln -s "$SNAP"/usr/lib/"$ARCH"/gio/modules/*.so "$GIO_MODULE_DIR"
-    "$1/glib-2.0/gio-querymodules" "$GIO_MODULE_DIR"
+    run_glib_helper "$1/glib-2.0/gio-querymodules" "$GIO_MODULE_DIR"
   fi
 }
 if [ "$needs_update" = true ]; then
-  async_exec compile_giomodules "/snap/core20/current/usr/lib/$ARCH"
+  async_exec compile_giomodules "$base_lib"
 fi
 
-# Setup compiled gsettings schema
-export GSETTINGS_SCHEMA_DIR="$SNAP_USER_DATA/.local/share/glib-2.0/schemas"
+# GLib finds the Snap's fallback schemas through XDG_DATA_DIRS.
 function compile_schemas {
+  local snap_schema_dir="$SNAP_USER_DATA/.local/share/glib-2.0/schemas"
   if [ -f "$1" ]; then
-    rm -rf "$GSETTINGS_SCHEMA_DIR"
-    ensure_dir_exists "$GSETTINGS_SCHEMA_DIR"
+    rm -rf "$snap_schema_dir"
+    ensure_dir_exists "$snap_schema_dir"
     for ((i = 0; i < ${#data_dirs_array[@]}; i++)); do
       schema_dir="${data_dirs_array[$i]}/glib-2.0/schemas"
       if [ -f "$schema_dir/gschemas.compiled" ]; then
@@ -210,20 +263,20 @@ function compile_schemas {
         continue
       fi
       if [ -n "$(ls -A "$schema_dir"/*.xml 2>/dev/null)" ]; then
-        ln -s "$schema_dir"/*.xml "$GSETTINGS_SCHEMA_DIR"
+        ln -s "$schema_dir"/*.xml "$snap_schema_dir"
       fi
       if [ -n "$(ls -A "$schema_dir"/*.override 2>/dev/null)" ]; then
-        ln -s "$schema_dir"/*.override "$GSETTINGS_SCHEMA_DIR"
+        ln -s "$schema_dir"/*.override "$snap_schema_dir"
       fi
     done
     # Only compile schemas if we copied anything
-    if [ -n "$(ls -A "$GSETTINGS_SCHEMA_DIR"/*.xml "$GSETTINGS_SCHEMA_DIR"/*.override 2>/dev/null)" ]; then
-      "$1" "$GSETTINGS_SCHEMA_DIR"
+    if [ -n "$(ls -A "$snap_schema_dir"/*.xml "$snap_schema_dir"/*.override 2>/dev/null)" ]; then
+      run_glib_helper "$1" "$snap_schema_dir"
     fi
   fi
 }
 if [ "$needs_update" = true ]; then
-  async_exec compile_schemas "/snap/core20/current/usr/lib/$ARCH/glib-2.0/glib-compile-schemas"
+  async_exec compile_schemas "$base_lib/glib-2.0/glib-compile-schemas"
 fi
 
 # Gdk-pixbuf loaders
@@ -234,11 +287,6 @@ if [ "$needs_update" = true ] || [ ! -f "$GDK_PIXBUF_MODULE_FILE" ]; then
   if [ -f "$SNAP/usr/lib/$ARCH/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" ]; then
     async_exec "$SNAP/usr/lib/$ARCH/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" > "$GDK_PIXBUF_MODULE_FILE"
   fi
-fi
-
-# shellcheck disable=SC2154
-if [ "$wayland_available" = true ]; then
-  export GDK_BACKEND="wayland"
 fi
 
 append_dir GTK_PATH "$SNAP/usr/lib/$ARCH/gtk-3.0"
@@ -258,7 +306,7 @@ if [ "$needs_update" = true ]; then
   rm -rf "$GTK_IM_MODULE_DIR"
   ensure_dir_exists "$GTK_IM_MODULE_DIR"
   ln -s "$SNAP"/usr/lib/"$ARCH"/gtk-3.0/3.0.0/immodules/*.so "$GTK_IM_MODULE_DIR"
-  async_exec "$SNAP/usr/lib/$ARCH/libgtk-3-0/gtk-query-immodules-3.0" > "$GTK_IM_MODULE_FILE"
+  async_exec "$SNAP/usr/lib/$ARCH/libgtk-3-0t64/gtk-query-immodules-3.0" > "$GTK_IM_MODULE_FILE"
 fi
 
 # shellcheck disable=SC2154
@@ -266,4 +314,114 @@ fi
 
 wait_for_async_execs
 
-exec "$@" --ozone-platform=x11
+declare -a launch_args=()
+if [[ -n "${DISABLE_WAYLAND:-}" ]]; then
+    launch_args+=(--ozone-platform=x11)
+fi
+
+binary="$1"
+shift
+
+# Prefer the Snap's bundled Mesa DRI and GBM backends so core24's glibc 2.39
+# does not load host Mesa drivers built against a newer host glibc, while
+# keeping host GBM directories available for out-of-tree backends such as
+# nvidia-drm_gbm.so.
+snap_libgl="$SNAP/usr/lib/dri:$SNAP/usr/lib/$ARCH/dri"
+if [[ -n "${LIBGL_DRIVERS_PATH:-}" ]]; then
+    snap_libgl="$snap_libgl:$LIBGL_DRIVERS_PATH"
+fi
+
+snap_gbm=""
+[[ -d "$SNAP/usr/lib/$ARCH/gbm" ]] && snap_gbm="$SNAP/usr/lib/$ARCH/gbm"
+[[ -n "${GBM_BACKENDS_PATH:-}" ]] && snap_gbm="${snap_gbm:+$snap_gbm:}$GBM_BACKENDS_PATH"
+for host_gbm_dir in "/usr/lib/$ARCH/gbm" "/usr/lib64/gbm" "/usr/lib/gbm"; do
+    if [[ -d "$host_gbm_dir" && ":$snap_gbm:" != *":$host_gbm_dir:"* ]]; then
+        snap_gbm="${snap_gbm:+$snap_gbm:}$host_gbm_dir"
+    fi
+done
+[[ -n "$snap_gbm" ]] && export GBM_BACKENDS_PATH="$snap_gbm"
+
+# core24 classic snaps set DF_1_NODEFLIB on staged ELFs, blocking bare host
+# sonames in NVIDIA's Vulkan/EGL JSON manifests. On NVIDIA hosts, cache
+# absolute-path copies of those manifests (rebuilding only when the source
+# manifest or /etc/ld.so.cache changes) instead of adding host dirs to RPATH.
+if [[ -e /dev/nvidiactl ]]; then
+    _ldconfig_cache=""
+    function rewrite_nvidia_manifest() {
+        local src="$1" dest="$2"
+        if [[ -f "$dest" && ! "$src" -nt "$dest" && ! /etc/ld.so.cache -nt "$dest" ]]; then
+            return 0
+        fi
+        local content=""
+        content="$(<"$src")" || return 1
+        [[ "$content" =~ \"library_path\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] || return 1
+        local lib="${BASH_REMATCH[1]}"
+        [[ "$lib" != */* ]] || return 1
+
+        if [[ -z "$_ldconfig_cache" ]]; then
+            local ldconfig_bin=""
+            for ldconfig_bin in /sbin/ldconfig /usr/sbin/ldconfig "$(command -v ldconfig 2>/dev/null || true)"; do
+                [[ -x "$ldconfig_bin" ]] && break
+                ldconfig_bin=""
+            done
+            [[ -n "$ldconfig_bin" ]] && _ldconfig_cache="$("$ldconfig_bin" -p 2>/dev/null || true)"
+        fi
+        [[ -n "$_ldconfig_cache" ]] || return 1
+
+        local ld_arch=""
+        case "$SNAP_ARCH" in
+            amd64) ld_arch="x86-64" ;;
+            arm64) ld_arch="AArch64" ;;
+        esac
+
+        local resolved=""
+        resolved="$(awk -v name="$lib" -v ld_arch="$ld_arch" -v triplet="$ARCH" '
+            $1 == name && (arrow = index($0, " => ")) > 0 {
+                path = substr($0, arrow + 4)
+                if (ld_arch != "" && index(substr($0, 1, arrow - 1), ld_arch) > 0) { print path; exit }
+                if (fallback == "" && index(path, "/" triplet "/") > 0) fallback = path
+            }
+            END { if (fallback != "") print fallback }
+        ' <<< "$_ldconfig_cache")"
+        [[ -n "$resolved" && -f "$resolved" ]] || return 1
+
+        ensure_dir_exists "${dest%/*}"
+        printf '%s\n' "${content/\"$lib\"/\"$resolved\"}" > "$dest.$$" && mv -f "$dest.$$" "$dest"
+    }
+
+    # Use VK_ADD_DRIVER_FILES so ANGLE's VK_ICD_FILENAMES SwiftShader override still works.
+    if [[ -z "${VK_DRIVER_FILES:-}" && -z "${VK_ICD_FILENAMES:-}" ]]; then
+        for manifest in /etc/vulkan/icd.d/nvidia_icd*.json /usr/share/vulkan/icd.d/nvidia_icd*.json; do
+            [[ -f "$manifest" ]] || continue
+            dest="$SNAP_USER_COMMON/.cache/vulkan/icd.d/${manifest##*/}"
+            if rewrite_nvidia_manifest "$manifest" "$dest"; then
+                export VK_ADD_DRIVER_FILES="${dest}${VK_ADD_DRIVER_FILES:+:$VK_ADD_DRIVER_FILES}"
+            fi
+            break
+        done
+    fi
+
+    # Rewrite NVIDIA's EGL manifest for Wayland EGL and NVIDIA Vulkan's internal EGL lookup.
+    if [[ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" && -z "${__EGL_VENDOR_LIBRARY_DIRS:-}" ]]; then
+        for manifest in /etc/glvnd/egl_vendor.d/*nvidia*.json /usr/share/glvnd/egl_vendor.d/*nvidia*.json; do
+            [[ -f "$manifest" ]] || continue
+            dest="$SNAP_USER_COMMON/.cache/glvnd/egl_vendor.d/${manifest##*/}"
+            if rewrite_nvidia_manifest "$manifest" "$dest"; then
+                egl_files="$dest"
+                for snap_egl in "$SNAP"/usr/share/glvnd/egl_vendor.d/*.json; do
+                    [[ -f "$snap_egl" ]] && egl_files="$egl_files:$snap_egl"
+                done
+                export __EGL_VENDOR_LIBRARY_FILENAMES="$egl_files"
+            fi
+            break
+        done
+    fi
+
+    # libglvnd's libGLX.so.0 resolves vendor libraries by bare soname without a
+    # JSON manifest, so DF_1_NODEFLIB blocks host libGLX_nvidia.so.0 on X11.
+    if [[ "$wayland_available" != true && -n "${DISPLAY:-}" ]]; then
+        echo "Warning: Proprietary NVIDIA graphics detected on an X11 session. Because the core24 Snap isolates bundled libraries from host system paths, hardware-accelerated GLX rendering via the host NVIDIA driver is unavailable on X11 and VS Code may fall back to software rendering or an integrated GPU. For hardware acceleration with NVIDIA, use a Wayland session or install the native .deb/.rpm package." >&2
+    fi
+fi
+
+LIBGL_DRIVERS_PATH="$snap_libgl" exec "$binary" "${launch_args[@]}" "$@"

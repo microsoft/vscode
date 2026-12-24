@@ -14,7 +14,7 @@ export interface IAgentHostAuthenticationEncryption {
 }
 
 const keyValidator = vObj({
-	use: vEnum('auth-token', 'mcp-auth-token'),
+	use: vEnum('auth-token', 'mcp-auth-token', 'model-source-token'),
 	keyId: vString(),
 	publicKey: vString(),
 	algorithm: vEnum('hpke-x25519-hkdf-sha256-aes256gcm', 'x25519-sealedbox'),

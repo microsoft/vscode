@@ -3,15 +3,18 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { VSBuffer } from '../../../base/common/buffer.js';
+import { promises as fs } from 'fs';
 import { SequencerByKey } from '../../../base/common/async.js';
+import { VSBuffer } from '../../../base/common/buffer.js';
 import { URI } from '../../../base/common/uri.js';
 import { Schemas } from '../../../base/common/network.js';
+import { isWindows } from '../../../base/common/platform.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../files/common/files.js';
 import { ILogService } from '../../log/common/log.js';
 import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, type ISyncedCustomization } from '../common/agentPluginManager.js';
 import { CustomizationLoadStatus, type ClientPluginCustomization, type PluginCustomization } from '../common/state/sessionState.js';
 import { toAgentClientUri } from '../common/agentClientUri.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES, SYNCED_CUSTOMIZATION_SCHEME } from '../common/agentHostCustomizationUri.js';
 
 /**
  * Cap on the total number of materialized plugin revisions kept on disk,
@@ -37,6 +40,42 @@ const MAX_REVISIONS_PER_PLUGIN = 8;
 interface ICacheEntry {
 	readonly uri: string;
 	readonly nonce: string;
+}
+
+/** Restores executable bits recorded by the synthetic customization bundler. */
+export async function restoreSyncedCustomizationExecutables(fileService: IFileService, destDir: URI): Promise<void> {
+	let content: string;
+	try {
+		content = (await fileService.readFile(URI.joinPath(destDir, SYNCED_CUSTOMIZATION_EXECUTABLES))).value.toString();
+	} catch (error) {
+		if (toFileOperationResult(error) === FileOperationResult.FILE_NOT_FOUND) {
+			return; // Older clients do not include executable metadata.
+		}
+		throw error;
+	}
+
+	const paths: unknown = JSON.parse(content);
+	if (!Array.isArray(paths) || !paths.every(path => typeof path === 'string' && path.startsWith('skills/') && path.split('/').length >= 3 && path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\')))) {
+		throw new Error('Invalid synced customization executable paths');
+	}
+	if (isWindows) {
+		return;
+	}
+
+	for (const path of paths) {
+		let resource = destDir;
+		const segments = path.split('/');
+		for (const [index, segment] of segments.entries()) {
+			resource = URI.joinPath(resource, segment);
+			const stat = await fs.lstat(resource.fsPath);
+			if (stat.isSymbolicLink() || (index < segments.length - 1 ? !stat.isDirectory() : !stat.isFile())) {
+				throw new Error(`Invalid synced customization executable: ${path}`);
+			}
+			if (index === segments.length - 1) {
+				await fs.chmod(resource.fsPath, stat.mode | ((stat.mode & 0o444) >> 2) | 0o100);
+			}
+		}
+	}
 }
 
 /**
@@ -158,9 +197,17 @@ export class AgentPluginManager implements IAgentPluginManager {
 			return destDir;
 		}
 
+		if (this._findEntry(ref.uri, ref.nonce)) {
+			this._removeEntry(ref.uri, ref.nonce);
+			await this._persistCache();
+		}
+
 		this._logService.info(`[AgentPluginManager] Syncing plugin: ${ref.uri} → ${destDir.toString()}`);
 
 		await this._fileService.copy(pluginUri, destDir, true);
+		if (uri.scheme === SYNCED_CUSTOMIZATION_SCHEME) {
+			await restoreSyncedCustomizationExecutables(this._fileService, destDir);
+		}
 
 		this._removeEntry(ref.uri, ref.nonce);
 		this._lru.push({ uri: ref.uri, nonce: ref.nonce ?? '' });

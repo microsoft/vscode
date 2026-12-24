@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import type { IByokLmBridgeConnection, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
@@ -227,5 +228,28 @@ suite('ByokLmBridgeRegistry', () => {
 		});
 
 		reg.dispose();
+	});
+
+	test('whenModelAvailable settles once the serving window lists the model, on timeout, or on cancellation', async () => {
+		const registry = new ByokLmBridgeRegistry();
+		const conn = pushable();
+		store.add(registry.register('client-a', conn.connection));
+		// The window connected before its extensions registered their BYOK models.
+		conn.push([]);
+		const cancellation = store.add(new CancellationTokenSource());
+
+		const reportedLater = registry.whenModelAvailable('acme/Pool/claude', 60_000, CancellationToken.None);
+		const cancelled = registry.whenModelAvailable('acme/Pool/removed', 60_000, cancellation.token);
+		const timedOut = registry.whenModelAvailable('acme/Pool/removed', 1, CancellationToken.None);
+		conn.push([{ vendor: 'globex', id: 'llama' }]);
+		conn.push([{ vendor: 'globex', id: 'llama' }, { vendor: 'acme', id: 'claude', modelIdentifier: 'acme/Pool/claude' }]);
+		cancellation.cancel();
+
+		assert.deepStrictEqual({
+			reportedLater: await reportedLater,
+			cancelled: await cancelled,
+			timedOut: await timedOut,
+			alreadyReported: await registry.whenModelAvailable('globex/llama', 60_000, CancellationToken.None),
+		}, { reportedLater: true, cancelled: false, timedOut: false, alreadyReported: true });
 	});
 });

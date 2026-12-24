@@ -4,20 +4,28 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { execFileSync } from 'child_process';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { join } from '../../../../base/common/path.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
 import { IFileDeleteOptions } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
+import { DiskFileSystemProvider } from '../../../files/node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AGENT_CLIENT_SCHEME, toAgentClientUri } from '../../common/agentClientUri.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID, toAgentHostFileUri } from '../../common/agentPluginManager.js';
 import { customizationId, type ClientPluginCustomization, type PluginCustomization } from '../../common/state/sessionState.js';
 import { CustomizationType } from '../../common/state/protocol/state.js';
-import { AgentPluginManager } from '../../node/agentPluginManager.js';
+import { AgentPluginManager, restoreSyncedCustomizationExecutables } from '../../node/agentPluginManager.js';
+import { AgentHostAutomationCustomizations } from '../../node/agentHostAutomationCustomizations.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES, SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 
 /**
  * In-memory provider that can simulate a locked (undeletable) resource, like a
@@ -107,6 +115,71 @@ suite('AgentPluginManager', () => {
 	// ---- syncCustomizations -------------------------------------------------
 
 	suite('syncCustomizations', () => {
+
+		test('rejects executable paths outside the skill bundle', async () => {
+			const ref = { ...makeRef('invalid', 'n1'), uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/bundle' }).toString() };
+			const source = toAgentClientUri(URI.parse(ref.uri), 'test-client');
+			await fileService.writeFile(URI.joinPath(source, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(JSON.stringify(['skills/../outside'])));
+			const [result] = await manager.syncCustomizations('test-client', [ref]);
+			assert.deepStrictEqual({ kind: result.customization.load?.kind, pluginDir: result.pluginDir }, { kind: 'error', pluginDir: undefined });
+		});
+
+		test('accepts bundles from clients without executable metadata', async () => {
+			const ref = { ...makeRef('legacy', 'n1'), uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/legacy' }).toString() };
+			const source = toAgentClientUri(URI.parse(ref.uri), 'test-client');
+			await fileService.writeFile(URI.joinPath(source, 'skills/probe/SKILL.md'), VSBuffer.fromString('legacy'));
+			const [result] = await manager.syncCustomizations('test-client', [ref]);
+			assert.deepStrictEqual({ kind: result.customization.load?.kind, content: (await fileService.readFile(URI.joinPath(result.pluginDir!, 'skills/probe/SKILL.md'))).value.toString() }, { kind: 'loaded', content: 'legacy' });
+		});
+
+		(isWindows ? test.skip : test)('rejects symlinks in executable metadata paths', async () => {
+			const directory = await fs.mkdtemp(join(tmpdir(), 'agent-plugin-symlink-'));
+			try {
+				disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
+				const bundle = URI.file(directory);
+				const outside = URI.joinPath(bundle, 'outside');
+				await fileService.writeFile(outside, VSBuffer.fromString('outside'));
+				await fileService.writeFile(URI.joinPath(bundle, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(JSON.stringify(['skills/probe/run'])));
+				await fs.mkdir(URI.joinPath(bundle, 'skills').fsPath);
+				await fs.symlink(directory, URI.joinPath(bundle, 'skills/probe').fsPath);
+				await assert.rejects(restoreSyncedCustomizationExecutables(fileService, bundle), /Invalid synced customization executable/);
+				assert.strictEqual((await fs.stat(outside.fsPath)).mode & 0o111, 0);
+			} finally {
+				await fs.rm(directory, { recursive: true, force: true });
+			}
+		});
+
+		(isWindows ? test.skip : test)('restores executable skill files in materialized revisions', async () => {
+			const directory = await fs.mkdtemp(join(tmpdir(), 'agent-plugin-executable-'));
+			try {
+				disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(new NullLogService()))));
+				const diskManager = new AgentPluginManager(URI.file(directory), fileService, new NullLogService());
+				const ref = { ...makeRef('skill', 'n1'), uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/bundle' }).toString() };
+				const source = toAgentClientUri(URI.parse(ref.uri), 'test-client');
+				await fileService.writeFile(URI.joinPath(source, '.plugin/plugin.json'), VSBuffer.fromString('{"name":"bundle"}'));
+				await fileService.writeFile(URI.joinPath(source, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(JSON.stringify(['skills/probe/scripts/run'])));
+				await fileService.writeFile(URI.joinPath(source, 'skills/probe/SKILL.md'), VSBuffer.fromString('---\nname: probe\ndescription: probe\n---\nProbe'));
+				await fileService.writeFile(URI.joinPath(source, 'skills/probe/scripts/run'), VSBuffer.fromString('#!/bin/sh\nprintf success'));
+				await fileService.writeFile(URI.joinPath(source, 'skills/probe/scripts/data'), VSBuffer.fromString('data'));
+				const [result] = await diskManager.syncCustomizations('test-client', [ref]);
+				assert.ok(result.pluginDir);
+				const script = URI.joinPath(result.pluginDir, 'skills/probe/scripts/run').fsPath;
+				const data = URI.joinPath(result.pluginDir, 'skills/probe/scripts/data').fsPath;
+				const [cached] = await diskManager.syncCustomizations('test-client', [ref]);
+				const automation = new AgentHostAutomationCustomizations(URI.joinPath(URI.file(directory), 'automation'), fileService, new NullLogService(), URI.file(directory));
+				const [captured] = (await automation.capture('test-client', [ref], undefined))!;
+				const capturedScript = URI.joinPath(URI.parse(captured.uri), 'skills/probe/scripts/run').fsPath;
+				assert.deepStrictEqual({
+					output: execFileSync(script, { encoding: 'utf8' }),
+					automationOutput: execFileSync(capturedScript, { encoding: 'utf8' }),
+					executable: Boolean((await fs.stat(script)).mode & 0o100),
+					dataExecutable: (await fs.stat(data)).mode & 0o111,
+					cached: cached.pluginDir?.toString() === result.pluginDir.toString(),
+				}, { output: 'success', automationOutput: 'success', executable: true, dataExecutable: 0, cached: true });
+			} finally {
+				await fs.rm(directory, { recursive: true, force: true });
+			}
+		});
 
 		test('uses agent host file URIs in place and reads file URIs from the client', async () => {
 			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
@@ -294,6 +367,20 @@ suite('AgentPluginManager', () => {
 			await manager2.syncCustomizations('test-client', [makeRef('rev', 'nonce-2')]);
 
 			assert.deepStrictEqual(await readCacheNonces(), new Set(['nonce-2']));
+		});
+
+		test('does not reuse a failed replacement of a missing cached revision', async () => {
+			const ref = { ...makeRef('replacement', 'n1'), uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/replacement' }).toString() };
+			const source = toAgentClientUri(URI.parse(ref.uri), 'test-client');
+			const metadata = URI.joinPath(source, SYNCED_CUSTOMIZATION_EXECUTABLES);
+			await fileService.writeFile(metadata, VSBuffer.fromString('[]'));
+			const [first] = await manager.syncCustomizations('test-client', [ref]);
+			await fileService.del(first.pluginDir!, { recursive: true });
+			await fileService.writeFile(metadata, VSBuffer.fromString(JSON.stringify(['skills/../outside'])));
+			const [failed] = await manager.syncCustomizations('test-client', [ref]);
+			const restarted = new AgentPluginManager(basePath, fileService, new NullLogService());
+			const [retried] = await restarted.syncCustomizations('test-client', [ref]);
+			assert.deepStrictEqual([failed.customization.load?.kind, retried.customization.load?.kind], ['error', 'error']);
 		});
 
 		test('serializes concurrent syncs of the same URI', async () => {

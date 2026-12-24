@@ -16,6 +16,7 @@ import product from '../../product/common/product.js';
 import { IProductService } from '../../product/common/productService.js';
 import { Registry } from '../../registry/common/platform.js';
 import { ClassifiedEvent, IGDPRProperty, OmitMetadata, StrictPropertyCheck } from './gdprTypings.js';
+import { ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY, readAssignmentContextTelemetry } from './assignmentContext.js';
 import { ITelemetryData, ITelemetryService, TelemetryConfiguration, TelemetryLevel, TELEMETRY_CRASH_REPORTER_SETTING_ID, TELEMETRY_OLD_SETTING_ID, TELEMETRY_SECTION_ID, TELEMETRY_SETTING_ID, ICommonProperties } from './telemetry.js';
 import { cleanData, getTelemetryLevel, ITelemetryAppender, TelemetryTrustedValue } from './telemetryUtils.js';
 
@@ -35,8 +36,8 @@ export interface ITelemetryServiceConfig {
 	 */
 	telemetryLevel?: TelemetryLevel;
 	/**
-	 * If true, telemetry events will be buffered until setExperimentProperty is called
-	 * (up to 10 seconds) to ensure experiment context is attached to all events.
+	 * If true, telemetry events will be buffered until the primary experiment assignment
+	 * property is set (up to 10 seconds) to ensure experiment context is attached to all events.
 	 */
 	waitForExperimentProperties?: boolean;
 	/**
@@ -161,8 +162,11 @@ export class TelemetryService implements ITelemetryService {
 	setExperimentProperty(name: string, value: string): void {
 		this._experimentProperties[name] = new TelemetryTrustedValue(value);
 
-		// On first call, flush all pending events that were buffered waiting for experiment properties
-		if (!this._isExperimentPropertySet) {
+		// Flush buffered startup events only once the primary ExP assignment context is set,
+		// so additive properties (e.g. secondary.assignmentcontext or capi.assignmentcontext)
+		// cannot prematurely release startup events without abexp.assignmentcontext.
+		const primaryAssignmentProperty = this._productService.tasConfig?.assignmentContextTelemetryPropertyName || ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY;
+		if (!this._isExperimentPropertySet && name === primaryAssignmentProperty) {
 			this._flushPendingEvents();
 		}
 	}
@@ -251,6 +255,12 @@ export class TelemetryService implements ITelemetryService {
 	private _doLog(eventName: string, eventLevel: TelemetryLevel, data?: ITelemetryData) {
 		// add experiment properties
 		data = mixin(data, this._experimentProperties);
+
+		// an event of a particular client or window gets its assignment context instead of the service's
+		const assignmentContext = readAssignmentContextTelemetry(data);
+		if (assignmentContext !== undefined) {
+			data = { ...data, [ASSIGNMENT_CONTEXT_TELEMETRY_PROPERTY]: new TelemetryTrustedValue(assignmentContext) };
+		}
 
 		// remove all PII from data
 		data = cleanData(data, this._cleanupPatterns, this._relativePathRootPatterns, this._userContentRootPatterns);

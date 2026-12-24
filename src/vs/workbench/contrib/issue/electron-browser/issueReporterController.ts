@@ -33,7 +33,7 @@ import { IWorkbenchAssignmentService } from '../../../services/assignment/common
 import product from '../../../../platform/product/common/product.js';
 import { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
-import { ChatMessageRole, ILanguageModelsService } from '../../chat/common/languageModels.js';
+import { ChatMessageRole } from '../../chat/common/languageModels.js';
 import { IChatUtilityModelService } from '../../chat/common/chatUtilityModelService.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IUpdateService, StateType } from '../../../../platform/update/common/update.js';
@@ -93,7 +93,6 @@ export class IssueReporterController extends Disposable {
 		@IWorkbenchAssignmentService private readonly experimentService: IWorkbenchAssignmentService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
-		@ILanguageModelsService private readonly languageModelsService: ILanguageModelsService,
 		@IChatUtilityModelService private readonly chatUtilityModelService: IChatUtilityModelService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IOpenerService private readonly openerService: IOpenerService,
@@ -311,19 +310,18 @@ export class IssueReporterController extends Disposable {
 				// workbench use (chat thinking summaries, tool-risk assessment,
 				// chat-edit explanations). The earlier `copilot-fast` id never
 				// existed and was the root cause of the empty-result regression.
-				const modelIds = await this.languageModelsService.selectLanguageModels({ vendor: 'copilot', id: 'copilot-utility-small' });
+				const model = await this.chatUtilityModelService.selectSmallModel();
 				if (!isCurrent()) {
 					return;
 				}
-				if (modelIds.length === 0) {
+				if (!model) {
 					this.logService.warn('[IssueReporterEditorPane] No language models available for title generation');
 					wizard.resetGenerateButton();
 					return;
 				}
-				const modelId = modelIds[0];
 				const response = await this.chatUtilityModelService.sendRequest({
 					purpose: 'issueTitle',
-					model: modelId,
+					model,
 					messages: [{
 						role: ChatMessageRole.User,
 						content: [{

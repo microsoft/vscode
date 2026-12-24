@@ -85,6 +85,26 @@ export default defineThemedFixtureGroup({ path: 'welcome/' }, {
 		additionalThemes: themes,
 		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CompactCard }),
 	}),
+	SignInModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.ModelsCard }),
+	}),
+	SignInGitHubModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.GitHubModelsCard }),
+	}),
+	SignInCopilotModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CopilotModelsCard }),
+	}),
+	SignInCompactModelsCard: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: themes,
+		render: context => renderWelcomePageAgentsSection(context, AgentsWindowGraphicVariant.WindowComparison, 800, { signInStyle: WelcomeSignInStyle.CompactModelsCard }),
+	}),
 	SignInGitHubCardTint: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: themes,
@@ -157,7 +177,7 @@ async function renderWelcomePageAgentsSection({ container, disposableStore, them
 	const banner = createAgentsBanner(
 		{
 			cssClass: 'getting-started-category.agents-banner',
-			graphic: { element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: constObservable(true), bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide() },
+			graphic: { element: graphic.element, design: graphic.design, shownDesign: graphic.shownDesign, signedIn: graphic.signedIn, isExposed: constObservable(true), bannerCopyResolved: graphic.bannerCopyResolved, hide: () => graphic.hide(), markBannerSeen: () => graphic.markBannerSeen(), markAgentsWindowOpened: () => graphic.markAgentsWindowOpened() },
 			signInCard: { element: signInCard.element, style: signInCard.style, hidden: signInCard.hidden, isExposed: constObservable(true), hide: () => signInCard.hide() },
 		},
 		instantiationService.get(ICommandService),

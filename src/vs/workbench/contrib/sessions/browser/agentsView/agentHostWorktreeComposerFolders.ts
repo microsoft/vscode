@@ -14,13 +14,15 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { observableConfigValue, observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
+import { observableContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IFolderLocation, IWorkspaceFolderLocationService } from '../../../../../platform/workspace/common/folderLocations.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { ChatConfiguration } from '../../../chat/common/constants.js';
+import { observeOnInAgentsMode } from '../../../chat/common/agentsModeSettings.js';
+import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
 import { IAllowedFolderPresentation } from '../chat/sessionWorkspacePicker.js';
 import { IEditorWindowComposerFoldersService } from '../editorWindow/editorWindowComposerFolders.js';
 import { IAgentHostWorktreeLocations } from '../../../chat/browser/agentSessions/agentHost/agentHostWorktreeLocationsService.js';
@@ -196,12 +198,13 @@ export class AgentHostWorktreeComposerFoldersContribution extends Disposable imp
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super();
 		if (environmentService.isSessionsWindow) {
 			return;
 		}
-		const settingEnabled = observableConfigValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree, false, configurationService);
+		const settingEnabled = observeOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, configurationService, agentsModeService);
 		const aiEnabled = observableContextKey<boolean>(ChatContextKeys.enabled.key, contextKeyService);
 		const active = derived(reader => !!settingEnabled.read(reader) && !!aiEnabled.read(reader));
 		this._register(autorun(reader => {

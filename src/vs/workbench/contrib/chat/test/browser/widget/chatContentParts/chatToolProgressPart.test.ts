@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { $ } from '../../../../../../../base/browser/dom.js';
 import { retry, timeout } from '../../../../../../../base/common/async.js';
+import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ISettableObservable, observableValue } from '../../../../../../../base/common/observable.js';
@@ -41,6 +42,7 @@ import { hasToolInvocationError, isAskQuestionsToolInvocation, isMcpToolInvocati
 import { DiffEditorPool, EditorPool } from '../../../../browser/widget/chatContentParts/chatContentCodePools.js';
 import { IChatAutomationConfiguredData, IChatSessionTargetData, IChatTerminalToolInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
 import { IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
+import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID } from '../../../../common/constants.js';
 import { ToolDataSource, type ToolDataSource as ToolDataSourceType } from '../../../../common/tools/languageModelToolsService.js';
@@ -252,12 +254,30 @@ suite('ChatToolProgressSubPart', () => {
 		));
 	}
 
+	test('updates a standalone MCP icon without remounting its tool content', () => {
+		const invocation = new ChatToolInvocation(
+			{ invocationMessage: 'Search tools' },
+			{ id: 'search', displayName: 'Search tools', modelDescription: 'Search tools', source: ToolDataSource.Internal },
+			'call-mcp', undefined, undefined,
+		);
+		const part = renderToolInvocation(invocation);
+		const icon = () => part.domNode.querySelector('.chat-tool-call-icon')?.className;
+		const content = part.domNode.querySelector('.progress-container')?.parentElement;
+		const before = icon();
+		invocation.updateIcon(Codicon.mcp);
+		assert.deepStrictEqual([before, icon(), !!content && part.domNode.querySelector('.progress-container')?.parentElement === content], [
+			'chat-tool-call-icon codicon codicon-search-compact',
+			'chat-tool-call-icon codicon codicon-mcp-compact',
+			true,
+		]);
+	});
+
 	test('does not retain an ordinary tool part when it becomes a parent subagent', () => {
 		const invocation = createToolInvocation();
 		const part = renderToolInvocation(invocation);
 		(invocation as { toolSpecificData: IChatToolInvocation['toolSpecificData'] }).toolSpecificData = { kind: 'subagent' };
 
-		assert.strictEqual(part.hasSameContent(invocation, [], {} as never), false);
+		assert.strictEqual(part.hasSameContent(invocation, [invocation], createRenderContext().element, 0), false);
 	});
 
 	test('confirmation carousel reports the active subagent title and invokes its reference action', () => {
@@ -380,7 +400,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const link = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link');
+		const link = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link');
 
 		assert.deepStrictEqual({
 			title: link?.querySelector('.chat-rich-link-title')?.textContent,
@@ -430,7 +450,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link')!;
+		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link')!;
 
 		pill.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
 		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -448,6 +468,7 @@ suite('ChatToolProgressSubPart', () => {
 	});
 
 	test('renders codicon syntax in an automation name as literal text', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const render = (automationName: string) => {
 			const part = disposables.add(instantiationService.createInstance(
 				ChatAutomationConfiguredResultSubPart,
@@ -487,6 +508,22 @@ suite('ChatToolProgressSubPart', () => {
 				injectedIcons: ['codicon-calendar'],
 			},
 		]);
+	});
+
+	test('renders configured automations as literal text without navigation in the editor window', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		const part = disposables.add(instantiationService.createInstance(
+			ChatAutomationConfiguredResultSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{ kind: 'automationConfigured', automationId: 'automation-1', automationName: '$(error)', operation: 'updated' } satisfies IChatAutomationConfiguredData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		assert.deepStrictEqual({
+			text: part.domNode.textContent,
+			button: part.domNode.querySelector('.chat-open-session-button'),
+			icon: part.domNode.querySelector('.codicon'),
+		}, { text: 'Edited an automation: $(error)', button: null, icon: null });
 	});
 
 	test('rerenders when terminal metadata changes without changing data kind', () => {
@@ -635,6 +672,24 @@ suite('ChatToolProgressSubPart', () => {
 		});
 		return calls;
 	}
+
+	test('progress lookahead ignores earlier markdown and detects a new spinner or later markdown', () => {
+		const context = createRenderContext();
+		const markdown = { kind: 'markdownContent' as const, content: new MarkdownString('Earlier') };
+		const progress = { kind: 'progressMessage' as const, content: new MarkdownString('Reading') };
+		const next = { kind: 'progressMessage' as const, content: new MarkdownString('Searching') };
+		const content = [markdown, progress, next];
+		const part = disposables.add(instantiationService.createInstance(
+			ChatProgressContentPart, progress, mockMarkdownRenderer, { ...context, content, contentIndex: 1 },
+			undefined, undefined, undefined, undefined, undefined, undefined,
+		));
+
+		assert.deepStrictEqual({
+			stillFollowedByProgress: part.hasSameContent(progress, content, context.element, 1, 0),
+			nowLast: part.hasSameContent(progress, [markdown, progress], context.element, 1, 0),
+			nowHidden: part.hasSameContent(progress, [...content, markdown], context.element, 1, 3),
+		}, { stillFollowedByProgress: true, nowLast: false, nowHidden: false });
+	});
 
 	test('renders read and write recipients through the agent host adapter as navigable pills', async () => {
 		const calls = stubSubagentNavigation();

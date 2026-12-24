@@ -140,6 +140,7 @@ export class WSLAgentHostContribution extends ManagedReconnectAgentHostContribut
 		const { distro, address } = entry.connection;
 		return {
 			connectOnDemand: () => this._connectWSLOnDemand(distro, entry.name, address),
+			isUserDisconnected: () => this._wslService.isDisconnected(distro),
 			disconnectOnDemand: () => this._disconnectWSLOnDemand(distro, address),
 			removeOnDemand: () => this._removeWSLOnDemand(distro, address),
 			onDidReportConnectProgress: this._wslService.onDidReportConnectProgress,

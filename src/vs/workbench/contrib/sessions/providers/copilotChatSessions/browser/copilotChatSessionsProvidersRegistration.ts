@@ -9,7 +9,7 @@ import { isWeb } from '../../../../../../base/common/platform.js';
 import { CopilotChatSessionsProvider } from './copilotChatSessionsProvider.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
-import { CloudSandboxEnabledSettingId, isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { isCloudSandboxEnabled } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 
@@ -32,6 +32,7 @@ export function registerCopilotChatSessionsProviders(accessor: ServicesAccessor)
 	const disposables = new DisposableStore();
 
 	const provider = disposables.add(instantiationService.createInstance(CopilotChatSessionsProvider, 'default'));
+	provider.registerAutomationTaskConversations();
 	disposables.add(sessionsProvidersService.registerProvider(provider));
 
 	if (isWeb) {
@@ -47,7 +48,7 @@ export function registerCopilotChatSessionsProviders(accessor: ServicesAccessor)
 			}
 		};
 		disposables.add(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(CloudSandboxEnabledSettingId) || event.affectsConfiguration(RemoteAgentHostsEnabledSettingId)) {
+			if (event.affectsConfiguration(RemoteAgentHostsEnabledSettingId)) {
 				updateSandboxRegistration();
 			}
 		}));

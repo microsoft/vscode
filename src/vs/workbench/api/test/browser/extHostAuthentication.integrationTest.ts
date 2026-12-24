@@ -24,13 +24,17 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { NullTelemetryService } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { MainThreadAuthentication } from '../../browser/mainThreadAuthentication.js';
 import { ExtHostContext, MainContext, MainThreadAuthenticationShape } from '../../common/extHost.protocol.js';
-import { DynamicAuthProvider, ExtHostAuthentication } from '../../common/extHostAuthentication.js';
+import { DynamicAuthProvider, ExtHostAuthentication, IAuthorizationToken } from '../../common/extHostAuthentication.js';
 import { IActivityService } from '../../../services/activity/common/activity.js';
 import { AuthenticationService } from '../../../services/authentication/browser/authenticationService.js';
 import { IAuthenticationExtensionsService, IAuthenticationProviderSessionOptions, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IExtensionService, nullExtensionDescription as extensionDescription } from '../../../services/extensions/common/extensions.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { TestRPCProtocol } from '../common/testRPCProtocol.js';
+import { createTestExtensionLocks } from '../common/testExtensionLocks.js';
+import { ExtensionLockQueue } from '../../../../platform/extensions/common/extensionLock.js';
+import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
+import { ExtensionLock, IExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
 import { TestEnvironmentService, TestHostService, TestQuickInputService, TestRemoteAgentService } from '../../../test/browser/workbenchTestServices.js';
 import { TestActivityService, TestExtensionService, TestLoggerService, TestProductService, TestStorageService } from '../../../test/common/workbenchTestServices.js';
 import type { AuthenticationConstraint, AuthenticationGetSessionOptions, AuthenticationProvider, AuthenticationProviderAuthenticationSessionsChangeEvent, AuthenticationSession } from 'vscode';
@@ -187,6 +191,10 @@ suite('ExtHostAuthentication', () => {
 	let extHostAuthentication: ExtHostAuthentication;
 	let mainInstantiationService: TestInstantiationService;
 	let rpcProtocol: TestRPCProtocol;
+	/**
+	 * The names of the locks that the extension host has created.
+	 */
+	let lockNames: string[];
 	const registrations: IDisposable[] = [];
 
 	teardown(async () => {
@@ -227,6 +235,17 @@ suite('ExtHostAuthentication', () => {
 
 		rpcProtocol.set(MainContext.MainThreadAuthentication, disposables.add(mainInstantiationService.createInstance(MainThreadAuthentication, rpcProtocol)));
 		rpcProtocol.set(MainContext.MainThreadWindow, disposables.add(mainInstantiationService.createInstance(MainThreadWindow, rpcProtocol)));
+		lockNames = [];
+		const locks = createTestExtensionLocks(disposables.add(new ExtensionLockQueue()));
+		const extensionLocks = new class extends mock<IExtHostExtensionLocks>() {
+			override createLock(extensionId: ExtensionIdentifier): ExtensionLock {
+				lockNames.push(extensionId.value);
+				return locks.createLock(extensionId);
+			}
+			override closeAll(): Promise<void> {
+				return locks.closeAll();
+			}
+		}();
 		// eslint-disable-next-line local/code-no-any-casts
 		const initData: IExtHostInitDataService = {
 			environment: {
@@ -253,7 +272,8 @@ suite('ExtHostAuthentication', () => {
 			new ExtHostUrls(rpcProtocol),
 			new ExtHostProgress(rpcProtocol),
 			disposables.add(new TestLoggerService()),
-			new NullLogService()
+			new NullLogService(),
+			extensionLocks
 		);
 		rpcProtocol.set(ExtHostContext.ExtHostAuthentication, extHostAuthentication);
 		disposables.add(extHostAuthentication.registerAuthenticationProvider('test', 'test provider', new TestAuthProvider('test')));
@@ -967,7 +987,9 @@ suite('ExtHostAuthentication', () => {
 				const loggerService = new class extends mock<ILoggerService>() {
 					override createLogger(): ILogger { return new NullLogger(); }
 				}();
+				const tokens = [{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }];
 				const proxy = new class extends mock<Proxied<MainThreadAuthenticationShape>>() {
+					override $getSessionsForDynamicAuthProvider = async () => tokens;
 					override $setSessionsForDynamicAuthProvider = async (): Promise<void> => { };
 					override $promptForClientRegistration = async (): Promise<{ clientId: string }> => {
 						registrationPrompts++;
@@ -983,10 +1005,10 @@ suite('ExtHostAuthentication', () => {
 						}();
 					}(),
 					new class extends mock<IExtHostProgress>() { }(),
-					loggerService, proxy, authorizationServer,
+					loggerService, createTestExtensionLocks(disposables.add(new ExtensionLockQueue())), proxy, authorizationServer,
 					{ issuer: authorizationServer.toString(true), response_types_supported: ['code'], token_endpoint: 'https://issuer.example/token' },
 					undefined, 'original-client', undefined, disposables.add(new Emitter()),
-					[{ access_token: 'expired-token', token_type: 'Bearer', scope: 'read', refresh_token: 'refresh-token', expires_in: 1, created_at: 0 }],
+					tokens,
 					undefined,
 					async () => {
 						refreshRequests++;
@@ -1002,6 +1024,34 @@ suite('ExtHostAuthentication', () => {
 				});
 			});
 		}
+	});
+
+	test('an XAA provider stores its tokens, and takes its lock, under the id it is registered with', async () => {
+		const tokens: IAuthorizationToken[] = [
+			{ access_token: 'first', token_type: 'Bearer', scope: 'openid', created_at: 0 },
+			{ access_token: 'second', token_type: 'Bearer', scope: 'profile', created_at: 0 },
+		];
+		const storage = mainInstantiationService.get(IDynamicAuthenticationProviderStorageService);
+		await storage.setSessionsForDynamicAuthProvider('xaa:https://idp.example/tenant', 'client', tokens);
+
+		const issuer = URI.parse('https://idp.example/tenant');
+		const providerId = await extHostAuthentication.$registerXaaAuthProvider(issuer, { issuer: issuer.toString(true), response_types_supported: ['code'] }, 'client', undefined, tokens);
+		const sessions = await extHostAuthentication.$getSessions(providerId, undefined, {});
+		await extHostAuthentication.$removeSession(providerId, sessions[0].id);
+		const stored = await storage.getSessionsForDynamicAuthProvider(providerId, 'client');
+		await extHostAuthentication.$onDidUnregisterAuthenticationProvider(providerId);
+
+		assert.deepStrictEqual({
+			providerId,
+			lockNames,
+			sessions: sessions.map(session => session.accessToken),
+			stored: stored?.map(token => token.access_token),
+		}, {
+			providerId: 'xaa:https://idp.example/tenant',
+			lockNames: ['vscode.dynamicAuthProvider/xaa:https://idp.example/tenant'],
+			sessions: ['first', 'second'],
+			stored: ['second'],
+		});
 	});
 
 	test('createIfNone - true', async () => {

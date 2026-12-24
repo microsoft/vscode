@@ -18,12 +18,15 @@ import { defaultCheckboxStyles } from '../../../../../../platform/theme/browser/
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, RawContextKey } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
+import { WindowHasLocalFolderContext } from './agentHostWindowFolder.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../common/contributions.js';
 import { IChatExecuteActionContext } from '../../actions/chatExecuteActions.js';
 import { IChatWidget, IChatWidgetService } from '../../chat.js';
 import { ChatContextKeys, ChatContextKeyExprs } from '../../../common/actions/chatContextKeys.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
+import { EditorWindowWorktreeSupportEnabled } from '../agentsModeActions.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { AgentHostWorktreeFolderChoices } from './agentHostWorktreeFolderChoices.js';
 import { AGENT_HOST_WORKTREE_SEND_CHOICE_TARGET_ID, IAgentHostWorktreeSendChoiceService } from './agentHostWorktreeSendChoice.js';
 import { markOnboardingTarget, resolveOnboardingTarget } from '../../../../onboarding/browser/spotlight/onboardingTarget.js';
@@ -92,15 +95,15 @@ export function markWorktreeSendChoiceTarget(element: HTMLElement, sendChoice: I
 
 /**
  * Where the chat input offers worktrees, by the folder chip or the New Worktree checkbox: a local agent host chat in a
- * window with a single local folder, while worktree support is on.
+ * window with a single local folder of its own, also in Agents mode, while worktree support is on.
  */
 export const agentHostWorktreeChoicesWhen = ContextKeyExpr.and(
 	ChatContextKeys.enabled,
 	ChatContextKeyExprs.isAgentHostSession,
 	// Of the local agent host only: a remote agent host's session works where its own host says
 	ContextKeyExpr.regex(ChatContextKeys.chatSessionType.key, /^agent-host-/),
-	ContextKeyExpr.equals(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true),
-	WorkbenchStateContext.isEqualTo('folder'),
+	EditorWindowWorktreeSupportEnabled,
+	WindowHasLocalFolderContext,
 	RemoteNameContext.isEqualTo(''),
 	IsSessionsWindowContext.negate(),
 );
@@ -117,6 +120,7 @@ export class AgentHostNewWorktreeToggle extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IConfigurationService configurationService: IConfigurationService,
 		@IAgentHostWorktreeSendChoiceService sendChoice: IAgentHostWorktreeSendChoiceService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
 	) {
 		super();
 		const choices = this._register(instantiationService.createInstance(AgentHostWorktreeFolderChoices, () => widget.viewModel?.sessionResource));
@@ -150,6 +154,8 @@ export class AgentHostNewWorktreeToggle extends Disposable {
 				update();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(agentsModeService.onDidChange(() => update()));
 		this._register(toDisposable(() => {
 			visible.reset();
 			chipVisible.reset();

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -71,7 +72,7 @@ suite('SimpleFileDialog', () => {
 			await timeout(0);
 			const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
 			assert.ok(picker && !picker.busy);
-			return { picker, result };
+			return { picker, result, quickInputService };
 		}
 
 		suite('initial selection', () => {
@@ -208,14 +209,21 @@ suite('SimpleFileDialog', () => {
 			});
 		});
 
-		test('allows multiple folders when folder selection is enabled', async () => {
-			const anotherFolder = resources.joinPath(root, 'another');
-			await fileService.createFolder(anotherFolder);
+		test('folder pickers stay single-select so folder rows navigate', async () => {
 			const { picker, result } = await openDialog({ canSelectFolders: true });
-			picker.selectedItems = picker.items.filter(item => item.isFolder && item.pickable);
+			const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), childFolder));
+			assert.ok(folder);
+			picker.activeItems = [folder];
 			picker.accept();
+			await timeout(0);
+			const navigated = picker.value;
+			picker.hide();
 
-			assert.deepStrictEqual((await result)?.map(uri => uri.path), [anotherFolder.path, childFolder.path]);
+			assert.deepStrictEqual({ canSelectMany: picker.canSelectMany, navigated, result: await result }, {
+				canSelectMany: false,
+				navigated: '/root/child/',
+				result: undefined,
+			});
 		});
 
 		test('save dialogs remain single-select', async () => {
@@ -228,6 +236,31 @@ suite('SimpleFileDialog', () => {
 
 			assert.deepStrictEqual({ canSelectMany, result: await result }, {
 				canSelectMany: false,
+				result: undefined,
+			});
+		});
+
+		test('editing the path in the create folder prompt continues the edit in the file picker', async () => {
+			const { picker, result, quickInputService } = await openDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false });
+			picker.value = '/root/missing';
+			await timeout(0);
+			picker.accept();
+			await timeout(10);
+			const prompt = quickInputService.currentQuickInput as IQuickPick<IQuickPickItem>;
+			const promptState = { isPrompt: prompt !== picker, title: prompt.title, value: prompt.value, selection: prompt.valueSelection };
+			// The user moves the cursor in front of the folder name and types a character.
+			const input = mainWindow.document.activeElement;
+			assert.ok(input instanceof HTMLInputElement);
+			input.value = '/root/Xmissing';
+			input.setSelectionRange('/root/X'.length, '/root/X'.length);
+			input.dispatchEvent(new Event('input'));
+			await timeout(0);
+			const pickerState = { isPicker: quickInputService.currentQuickInput === picker, value: picker.value, selection: picker.valueSelection };
+			picker.hide();
+
+			assert.deepStrictEqual({ promptState, pickerState, result: await result }, {
+				promptState: { isPrompt: true, title: 'The folder missing does not exist. Would you like to create it?', value: '/root/missing', selection: ['/root/missing'.length, '/root/missing'.length] },
+				pickerState: { isPicker: true, value: '/root/Xmissing', selection: ['/root/X'.length, '/root/X'.length] },
 				result: undefined,
 			});
 		});

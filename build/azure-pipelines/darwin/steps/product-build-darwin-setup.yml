@@ -53,6 +53,8 @@ steps:
       azureSubscription: vscode-oss-build-secrets
       KeyVaultName: vscode-oss-build-secrets
       SecretsFilter: "github-token-code-oss"
+    ${{ if eq(parameters.VSCODE_WORKSPACE_IMAGE, 'build') }}:
+      condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))
 
   - script: node build/setup-npm-registry.ts $NPM_REGISTRY
     condition: and(succeeded(), ne(variables['NPM_REGISTRY'], 'none'))
@@ -95,6 +97,8 @@ steps:
     inputs:
       artifactFeeds: Monaco/vscode
     displayName: Setup Python Package Authentication
+    ${{ if eq(parameters.VSCODE_WORKSPACE_IMAGE, 'build') }}:
+      condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))
 
   - script: |
       set -e

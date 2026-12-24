@@ -16,6 +16,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { hasReadableCustomizationContent } from '../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
+import { CustomizationDisabledReason } from '../../../../../platform/agentHost/common/customizationEnablement.js';
 import { ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -85,6 +86,7 @@ export interface IAICustomizationListItem {
 	readonly source: AICustomizationSource;
 	readonly promptType: PromptsType;
 	readonly disabled: boolean;
+	readonly disabledReason?: CustomizationDisabledReason;
 	/** When set, overrides `source` for display grouping purposes. */
 	readonly groupKey?: string;
 	/** Who this customization applies to; the primary display grouping. Derived from `source` when omitted. */
@@ -292,6 +294,7 @@ export class AICustomizationItemNormalizer {
 			origin: this.inferOrigin(item, source, scope, pluginUri, extensionId),
 			promptType,
 			disabled: item.enabled === false,
+			disabledReason: item.disabledReason,
 			groupKey,
 			pluginUri,
 			skillBundle: item.skillBundle,
@@ -420,15 +423,15 @@ export class ItemProviderItemSource extends Disposable implements IAICustomizati
 	}
 
 	async fetchProviderItems(): Promise<readonly ICustomizationItem[]> {
-		if (!this.cachedPromise) {
-			this.cachedPromise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
-		}
-		const cached = this.cachedPromise;
-		const allItems = await cached;
-		if (cached !== this.cachedPromise || !allItems) {
-			return [];
-		}
-		return allItems;
+		let cached: Promise<readonly ICustomizationItem[] | undefined>;
+		let allItems: readonly ICustomizationItem[] | undefined;
+		// A change while the provider is resolving invalidates the cache. Resolve the newest items instead of
+		// returning nothing, which callers would show as an empty list until their next refetch.
+		do {
+			cached = this.cachedPromise ??= this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
+			allItems = await cached;
+		} while (cached !== this.cachedPromise && !this._store.isDisposed);
+		return allItems ?? [];
 	}
 
 	async fetchAICustomizationItems(promptType: PromptsType): Promise<IAICustomizationListItem[]> {
@@ -605,21 +608,25 @@ export class PureItemProviderItemSource extends Disposable implements IAICustomi
 	}
 
 	async fetchProviderItems(): Promise<readonly ICustomizationItem[]> {
-		if (!this.cachedPromise) {
-			const promise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
-			this.cachedPromise = promise;
-			promise.catch(() => {
-				if (this.cachedPromise === promise) {
-					this.cachedPromise = undefined;
-				}
-			});
-		}
-		const cached = this.cachedPromise;
-		const allItems = await cached;
-		if (cached !== this.cachedPromise || !allItems) {
-			return [];
-		}
-		return allItems;
+		let cached: Promise<readonly ICustomizationItem[] | undefined>;
+		let allItems: readonly ICustomizationItem[] | undefined;
+		// A change while the provider is resolving invalidates the cache. Resolve the newest items instead of
+		// returning nothing, which callers would show as an empty list until their next refetch.
+		do {
+			cached = this.cachedPromise ??= this.provideItems();
+			allItems = await cached;
+		} while (cached !== this.cachedPromise && !this._store.isDisposed);
+		return allItems ?? [];
+	}
+
+	private provideItems(): Promise<readonly ICustomizationItem[] | undefined> {
+		const promise = this.itemProvider.provideChatSessionCustomizations(this.sessionResource, CancellationToken.None);
+		promise.catch(() => {
+			if (this.cachedPromise === promise) {
+				this.cachedPromise = undefined;
+			}
+		});
+		return promise;
 	}
 
 	async fetchAICustomizationItems(promptType: PromptsType): Promise<IAICustomizationListItem[]> {

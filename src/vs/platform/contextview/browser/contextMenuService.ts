@@ -67,6 +67,7 @@ export class ContextMenuService extends Disposable implements IContextMenuServic
 			}
 		});
 		if (didShow) {
+			delegate.onShow?.();
 			this._onDidShowContextMenu.fire();
 		}
 	}

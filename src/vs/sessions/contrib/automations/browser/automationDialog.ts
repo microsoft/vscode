@@ -14,7 +14,7 @@ import { Switch } from '../../../../base/browser/ui/toggle/switch.js';
 import { Radio } from '../../../../base/browser/ui/radio/radio.js';
 import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { AnchorPosition } from '../../../../base/browser/ui/contextview/contextview.js';
-import { ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
+import { ISelectBoxDelegate, ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { IAction } from '../../../../base/common/actions.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -59,7 +59,7 @@ import { BranchPicker, IBranchPickerBranch, NEW_WORKTREE_LABEL } from '../../../
 import { MobileSessionTypePicker } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
 import { isMobilePickerSheetTarget } from '../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_LOCAL } from '../../../../workbench/services/sessions/common/session.js';
-import { IGitRepository, IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../workbench/services/sessions/common/sessionWorkspaceAppearance.js';
 import { AutomationInterval, AutomationTarget, IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { automationScheduleToUTC, DAYS_OF_WEEK, getAutomationCronValidationError } from '../../../../workbench/contrib/chat/common/automations/schedule.js';
@@ -76,12 +76,13 @@ import { ChatInputPickerResponsiveLayout, IChatInputPickerResponsiveLayoutItem }
 import { settingsTextInputBackground, settingsTextInputBorder, settingsTextInputForeground } from '../../../../workbench/contrib/preferences/common/settingsEditorColorRegistry.js';
 import { IWorkbenchLayoutService } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { AutomationIsolationModel, normalizeAutomationBranchNames } from '../common/isolationGroupModel.js';
-import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IAutomationSessionConfiguration } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { IProviderSessionType, ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IAutomationSessionConfiguration, IFolderBranchInfo } from '../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { showMobileWorkspacePickerSheet, shouldUseMobileWorkspacePickerSheet } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileWorkspacePickerSheet.js';
 import { AutomationInputCompletions } from './automationInputCompletions.js';
 import { AutomationTriggerEditor, IAutomationTriggerFormState } from './automationTriggerEditor.js';
 import { AutomationCronInput } from './automationCronInput.js';
+import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
 import { NewChatModelPickerService, INewChatModelPickerService } from '../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
 import { createNewSessionControlToolbar } from '../../../../workbench/contrib/sessions/browser/chat/newSessionConfigToolbars.js';
 import { ISessionModelSelection, SessionModelSelection } from '../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
@@ -90,7 +91,8 @@ import { setHostSessionContextKeys } from '../../../../workbench/contrib/session
 import { SessionUsesCombinedConfigPickerContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
-import { pickDateTime } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
+import { pickDateTime, pickDateTimeAtAnchor } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
+import { isPhoneLayout } from '../../../../workbench/browser/parts/sessions/mobileLayout.js';
 
 const $ = DOM.$;
 
@@ -145,13 +147,18 @@ interface IAutomationDialogKeyboardNavigation extends IDisposable {
 	focusFirst(): void;
 }
 
-/** Keeps keyboard focus within the Automations form while allowing owned popups to handle Escape first. */
+/**
+ * Orders Tab through the Automations form and lets owned popups handle Escape first. A dialog keeps focus within the
+ * form. Inline, with `isInScope`, the form is part of its surface, so Tab past its first or last control continues
+ * in the surface's order.
+ */
 export function registerAutomationDialogKeyboardNavigation(
 	targetWindow: Window & typeof globalThis,
 	getFocusableElements: () => readonly HTMLElement[],
 	isPopupTarget: (target: HTMLElement) => boolean,
 	acceptPromptSuggestion: () => boolean = () => false,
 	cancelInputPopup: () => boolean = () => false,
+	isInScope?: (target: HTMLElement) => boolean,
 ): IAutomationDialogKeyboardNavigation {
 	const store = new DisposableStore();
 	let suppressPopupEscapeKeyUp = false;
@@ -175,6 +182,9 @@ export function registerAutomationDialogKeyboardNavigation(
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 		const target = event.target;
 		const isPopup = target instanceof targetWindow.HTMLElement && isPopupTarget(target);
+		if (isInScope && !isPopup && !(target instanceof targetWindow.HTMLElement && isInScope(target))) {
+			return;
+		}
 		// Keep ownership of the Escape press when the popup closes and key repeat targets the form.
 		if (event.key === 'Escape' && !event.repeat) {
 			const inputPopupCancelled = !isPopup && !event.altKey && !event.ctrlKey && !event.metaKey && cancelInputPopup();
@@ -209,12 +219,13 @@ export function registerAutomationDialogKeyboardNavigation(
 		if (focusedIndex < 0) {
 			focusedIndex = event.shiftKey ? 0 : -1;
 		}
-		const nextIndex = event.shiftKey
-			? (focusedIndex - 1 + focusableElements.length) % focusableElements.length
-			: (focusedIndex + 1) % focusableElements.length;
+		const nextIndex = event.shiftKey ? focusedIndex - 1 : focusedIndex + 1;
+		if (isInScope && (nextIndex < 0 || nextIndex >= focusableElements.length)) {
+			return;
+		}
 		event.preventDefault();
 		event.stopImmediatePropagation();
-		focusableElements[nextIndex].focus();
+		focusableElements[(nextIndex + focusableElements.length) % focusableElements.length].focus();
 	}, true));
 
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_UP, (event: KeyboardEvent) => {
@@ -300,6 +311,19 @@ export function getAutomationEndDateError(endDate: string | undefined, initial: 
 		: undefined;
 }
 
+/**
+ * Presentation choices that a workbench entry makes for the Automations form
+ * and its fields. Every field is optional; omitting one keeps the default presentation.
+ */
+export interface IAutomationFormPresentation {
+	/** Creates the trigger, time, and day selects. Defaults to the themed {@link SelectBox}. */
+	readonly createScheduleSelect?: (options: ISelectOptionItem[], selected: number, ariaLabel: string) => ISelectBoxDelegate;
+	/** Shows a visible label above the prompt editor. */
+	readonly showPromptLabel?: boolean;
+	/** Shows the platform's scroll indicator when the form scrolls. Defaults to the VS Code scrollbar. */
+	readonly nativeScrollbar?: boolean;
+}
+
 interface IRenderFormHandle {
 	readonly getPrompt: () => string;
 	readonly getSessionConfiguration: (token: CancellationToken) => Promise<AutomationSessionConfigurationCapture>;
@@ -321,7 +345,7 @@ interface IRenderFormHandle {
 	readonly refreshDisableConditionsWarning: () => void;
 }
 
-export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'operationError' | 'saveError';
+export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'customizationsError' | 'operationError' | 'saveError';
 
 export interface IAutomationDialogMessage {
 	readonly severity: 'info' | 'warning' | 'error';
@@ -609,7 +633,7 @@ const AUTOMATIONS_HARNESS_CHIP_ACTION_ID = 'workbench.action.chat.renderAutomati
 const AUTOMATIONS_WORKSPACE_PICKER_ACTION_ID = 'workbench.action.chat.renderAutomationsWorkspacePicker';
 const AUTOMATIONS_ISOLATION_GROUP_ACTION_ID = 'workbench.action.chat.renderAutomationsIsolationGroup';
 
-type BranchLoadState = 'noFolder' | 'loadingRepository' | 'noRepository' | 'loadingBranches' | 'ready' | 'empty' | 'error';
+type BranchLoadState = 'noFolder' | 'loading' | 'noRepository' | 'ready' | 'empty' | 'error';
 
 function setAutomationControlVisible(container: HTMLElement, visible: boolean): void {
 	container.style.display = visible ? '' : 'none';
@@ -642,12 +666,11 @@ function getAutomationToolbarResponsiveItems(toolbar: MenuWorkbenchToolBar, opti
 
 export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 	private readonly renderDisposables = this._register(new DisposableStore());
-	private readonly branchRepoDisposable = this._register(new MutableDisposable<IDisposable>());
 	private readonly branchRequest = this._register(new MutableDisposable<CancellationTokenSource>());
 	private branchRequestId = 0;
+	private lastBranchResolutionKey: string | undefined;
 	private readonly branchPicker: BranchPicker;
 	private branchLoadState: BranchLoadState = 'noFolder';
-	private repository: IGitRepository | undefined;
 	private branches: readonly string[] = [];
 	private detachedCommit: string | undefined;
 	private worktreeCapabilityResolved = false;
@@ -663,7 +686,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		private readonly revalidate: () => void,
 		options: IBaseActionViewItemOptions | undefined,
 		private readonly visible: IObservable<boolean> | undefined,
-		@IGitService private readonly gitService: IGitService,
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ILogService private readonly pickerLogService: ILogService,
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -699,7 +721,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 
 	override render(container: HTMLElement): void {
 		this.renderDisposables.clear();
-		this.branchRepoDisposable.clear();
 		this.cancelBranchRequest();
 		DOM.clearNode(container);
 		container.style.marginLeft = 'auto';
@@ -719,13 +740,20 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.renderBranchControl();
 		this.renderDisposables.add(autorun(reader => {
 			const folderUri = this.workspaceFolder.read(reader);
-			this.refreshTargetAndRender();
+			this.refreshTargetCapability();
 			void this.reloadRepository(folderUri);
 		}));
-		this.renderDisposables.add(this.onDidChangeTarget(() => {
-			this.refreshTargetAndRender();
-		}));
-		this.renderDisposables.add(this.sessionsManagementService.onDidChangeSessionTypes(() => this.refreshTargetAndRender()));
+		const handleTargetChange = () => {
+			this.refreshTargetCapability();
+			const folderUri = this.isolationModel.folderUri;
+			if (this.getBranchResolutionKey(folderUri) !== this.lastBranchResolutionKey) {
+				void this.reloadRepository(folderUri);
+				return;
+			}
+			this.renderBranchControl();
+		};
+		this.renderDisposables.add(this.onDidChangeTarget(handleTargetChange));
+		this.renderDisposables.add(this.sessionsManagementService.onDidChangeSessionTypes(handleTargetChange));
 		this.renderDisposables.add({
 			dispose: () => {
 				this.cancelBranchRequest();
@@ -744,18 +772,44 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		}
 	}
 
-	private refreshTargetCapability(): void {
-		const folderUri = this.isolationModel.folderUri;
+	private getResolvedTarget(folderUri: URI | undefined): IProviderSessionType | undefined {
 		const sessionTypeId = this.state.sessionTypeId;
 		if (!folderUri || !sessionTypeId) {
-			this.worktreeCapabilityResolved = false;
-			this.isolationModel.setSupportsWorktreeConfiguration(false);
-			return;
+			return undefined;
 		}
-		const sessionType = this.sessionsManagementService.getSessionTypesForFolder(folderUri).find(candidate =>
+		return this.sessionsManagementService.getSessionTypesForFolder(folderUri).find(candidate =>
 			candidate.sessionType.id === sessionTypeId
 			&& (this.state.providerId === undefined || candidate.providerId === this.state.providerId)
-		)?.sessionType;
+		);
+	}
+
+	private getBranchResolutionOptions(folderUri: URI): { readonly providerId?: string; readonly sessionTypeId?: string } {
+		const target = this.getResolvedTarget(folderUri);
+		return {
+			providerId: target?.providerId ?? this.state.providerId,
+			sessionTypeId: target?.sessionType.id ?? this.state.sessionTypeId,
+		};
+	}
+
+	private getBranchResolutionKey(folderUri: URI | undefined): string | undefined {
+		if (!folderUri) {
+			return undefined;
+		}
+		const folderKey = folderUri.toString();
+		if (!this.worktreeCapabilityResolved) {
+			return `pending:${folderKey}`;
+		}
+		const options = this.getBranchResolutionOptions(folderUri);
+		const canUseProvider = this.sessionsManagementService.canResolveFolderBranches?.(folderUri, options)
+			?? (this.sessionsManagementService.resolveFolderBranches !== undefined);
+		if (canUseProvider) {
+			return `provider:${options.providerId ?? ''}:${options.sessionTypeId ?? ''}:${folderKey}`;
+		}
+		return `unsupported:${folderKey}`;
+	}
+
+	private refreshTargetCapability(): void {
+		const sessionType = this.getResolvedTarget(this.isolationModel.folderUri)?.sessionType;
 		if (!sessionType) {
 			this.worktreeCapabilityResolved = false;
 			this.isolationModel.setSupportsWorktreeConfiguration(false);
@@ -767,11 +821,6 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		if (!supportsWorktreeConfiguration && this.isolationModel.isolationMode === 'worktree') {
 			this.isolationModel.selectIsolationMode('workspace');
 		}
-	}
-
-	private refreshTargetAndRender(): void {
-		this.refreshTargetCapability();
-		this.renderBranchControl();
 	}
 
 	private renderBranchControl(): void {
@@ -796,7 +845,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.branchPicker.update({
 			label: presentation.label,
 			branches,
-			status: this.branchLoadState === 'loadingRepository' || this.branchLoadState === 'loadingBranches'
+			status: this.branchLoadState === 'loading'
 				? 'loading'
 				: this.branchLoadState === 'error'
 					? 'error'
@@ -855,8 +904,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 			};
 		}
 		switch (this.branchLoadState) {
-			case 'loadingRepository':
-			case 'loadingBranches':
+			case 'loading':
 				return {
 					label: displayBranch ?? localize('automation.form.branch.loading', "Loading branches…"),
 					reason: localize('automation.form.branch.loadingReason', "Local branches are loading."),
@@ -896,8 +944,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		return this.isolationModel.branchPickerAvailable
 			&& this.branchLoadState !== 'noFolder'
 			&& this.branchLoadState !== 'noRepository'
-			&& this.branchLoadState !== 'loadingRepository'
-			&& this.branchLoadState !== 'loadingBranches';
+			&& this.branchLoadState !== 'loading';
 	}
 
 	private getWorktreeUnavailableReason(): string | undefined {
@@ -914,8 +961,7 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 			return undefined;
 		}
 		switch (this.branchLoadState) {
-			case 'loadingRepository':
-			case 'loadingBranches':
+			case 'loading':
 				return localize('automation.form.branch.loadingReason', "Local branches are loading.");
 			case 'noRepository':
 				return localize('automation.form.branch.noRepoReason', "No Git repository was found for the selected folder.");
@@ -937,80 +983,79 @@ export class AutomationIsolationGroupActionViewItem extends BaseActionViewItem {
 		this.branchRequest.clear();
 	}
 
+	private applyHead(headBranch: string | undefined, detachedCommit: string | undefined): void {
+		if (headBranch) {
+			this.detachedCommit = undefined;
+			this.isolationModel.setHeadBranch(headBranch);
+		} else if (detachedCommit) {
+			this.detachedCommit = localize('automation.form.branch.detached', "({0})", detachedCommit.slice(0, 7));
+			this.isolationModel.setHeadBranch(undefined);
+		} else {
+			this.detachedCommit = undefined;
+			this.isolationModel.setHeadBranch(undefined);
+		}
+	}
+
+	private setNoRepository(): void {
+		this.branchLoadState = 'noRepository';
+		this.isolationModel.setHeadBranch(undefined);
+		if (this.isolationModel.isolationMode === 'worktree') {
+			this.isolationModel.selectIsolationMode('workspace');
+		}
+		this.renderBranchControl();
+	}
+
 	private async reloadRepository(folder: URI | undefined): Promise<void> {
 		const requestId = ++this.branchRequestId;
 		this.cancelBranchRequest();
-		this.branchRepoDisposable.clear();
-		this.repository = undefined;
+		this.lastBranchResolutionKey = this.getBranchResolutionKey(folder);
 		this.branches = [];
 		this.detachedCommit = undefined;
+		this.isolationModel.setHeadBranch(undefined);
 		if (!folder) {
 			this.branchLoadState = 'noFolder';
-			this.isolationModel.setHeadBranch(undefined);
 			this.renderBranchControl();
 			return;
 		}
-		this.branchLoadState = 'loadingRepository';
+		this.branchLoadState = 'loading';
 		this.renderBranchControl();
+		if (!this.worktreeCapabilityResolved) {
+			return;
+		}
 		const cts = new CancellationTokenSource();
 		this.branchRequest.value = cts;
-		let repo: IGitRepository | undefined;
 		try {
-			repo = await this.gitService.openRepository(folder);
-		} catch (error) {
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
+			const targetOptions = this.getBranchResolutionOptions(folder);
+			let providerResult: IFolderBranchInfo | undefined;
+			if (this.sessionsManagementService.resolveFolderBranches) {
+				try {
+					providerResult = await this.sessionsManagementService.resolveFolderBranches(folder, targetOptions, cts.token);
+				} catch (error) {
+					if (requestId !== this.branchRequestId || cts.token.isCancellationRequested || isCancellationError(error)) {
+						return;
+					}
+					this.pickerLogService.error('[AutomationDialog] Failed to load Git branches from sessions provider.', error);
+					this.branchLoadState = 'error';
+					this.renderBranchControl();
+					return;
+				}
+				if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
+					return;
+				}
+			}
+			if (!providerResult || !providerResult.isRepository) {
+				this.setNoRepository();
 				return;
 			}
-			this.pickerLogService.error('[AutomationDialog] Failed to open Git repository for branch selection.', error);
-			this.branchLoadState = 'error';
-			this.renderBranchControl();
-			return;
-		}
-		if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
-			return;
-		}
-		if (!repo) {
-			this.branchLoadState = 'noRepository';
-			if (this.isolationModel.isolationMode === 'worktree') {
-				this.isolationModel.selectIsolationMode('workspace');
-			}
-			this.renderBranchControl();
-			return;
-		}
-		this.repository = repo;
-		const watcher = new DisposableStore();
-		watcher.add(autorun(reader => {
-			const head = repo.state.read(reader).HEAD;
-			if (head?.commit && head.name) {
-				this.detachedCommit = undefined;
-				this.isolationModel.setHeadBranch(head.name);
-			} else if (head?.commit) {
-				this.detachedCommit = localize('automation.form.branch.detached', "({0})", head.commit.slice(0, 7));
-				this.isolationModel.setHeadBranch(undefined);
-			} else {
-				this.detachedCommit = undefined;
-				this.isolationModel.setHeadBranch(undefined);
-			}
-			this.renderBranchControl();
-		}));
-		this.branchRepoDisposable.value = watcher;
-		this.branchLoadState = 'loadingBranches';
-		this.renderBranchControl();
-		try {
-			const refs = await repo.getRefs({ pattern: 'refs/heads' }, cts.token);
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested || this.repository !== repo) {
-				return;
-			}
-			this.branches = normalizeAutomationBranchNames(refs.map(ref => ref.name));
+			this.applyHead(providerResult.headBranch, providerResult.detachedCommit);
+			this.branches = normalizeAutomationBranchNames(providerResult.branches);
 			this.branchLoadState = this.branches.length > 0 ? 'ready' : 'empty';
-		} catch (error) {
-			if (requestId !== this.branchRequestId || cts.token.isCancellationRequested) {
-				return;
+			this.renderBranchControl();
+		} finally {
+			if (this.branchRequest.value === cts) {
+				this.branchRequest.clear();
 			}
-			this.pickerLogService.error('[AutomationDialog] Failed to load local branches.', error);
-			this.branchLoadState = 'error';
 		}
-		this.renderBranchControl();
 	}
 }
 
@@ -1122,6 +1167,7 @@ export function renderForm(
 	setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
 	focusDialogMessage: () => void = () => { },
 	inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'],
+	presentation: IAutomationFormPresentation = {},
 ): IRenderFormHandle {
 	let reloadCustomizations: () => void = () => { };
 	const validateForm = revalidate;
@@ -1199,19 +1245,15 @@ export function renderForm(
 		anchorPosition: AnchorPosition.ABOVE,
 		maxVisibleOptions: 6,
 	};
+	const scheduleSelect = (options: ISelectOptionItem[], selected: number, ariaLabel: string) => disposables.add(presentation.createScheduleSelect?.(options, selected, ariaLabel)
+		?? new SelectBox(options, selected, contextViewService, defaultSelectBoxStyles, { ...scheduleSelectOptions, ariaLabel }));
 
 	const intervalGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group'));
 	DOM.append(intervalGroup, $('span.automation-form-label', undefined, localize('automation.form.trigger', "Trigger")));
 	let intervals: { readonly value: AutomationInterval | AutomationTriggerFamily; readonly label: string }[] = INTERVALS;
 	const intervalOptions: ISelectOptionItem[] = intervals.map(item => ({ text: item.label }));
 	const intervalIndex = Math.max(0, INTERVALS.findIndex(item => item.value === state.interval));
-	const intervalSelect = disposables.add(new SelectBox(
-		intervalOptions,
-		intervalIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.trigger', "Trigger") },
-	));
+	const intervalSelect = scheduleSelect(intervalOptions, intervalIndex, localize('automation.form.trigger', "Trigger"));
 	const intervalSelectContainer = DOM.append(intervalGroup, $('.automation-form-schedule-select-container'));
 	intervalSelect.render(intervalSelectContainer);
 
@@ -1219,13 +1261,7 @@ export function renderForm(
 	const timeLabel = DOM.append(timeGroup, $('span.automation-form-label', undefined, localize('automation.form.time', "Time")));
 	const timeOptions = buildTimeOptions(state.hour, state.minute);
 	const initialTimeIndex = timeOptions.findIndex(option => option.hour === state.hour && option.minute === state.minute);
-	const timeSelect = disposables.add(new SelectBox(
-		timeOptions.map(opt => ({ text: opt.label } satisfies ISelectOptionItem)),
-		initialTimeIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.time', "Time") },
-	));
+	const timeSelect = scheduleSelect(timeOptions.map(opt => ({ text: opt.label })), initialTimeIndex, localize('automation.form.time', "Time"));
 	const timeSelectContainer = DOM.append(timeGroup, $('.automation-form-schedule-select-container.automation-form-time-select-container'));
 	timeSelect.render(timeSelectContainer);
 	disposables.add(timeSelect.onDidSelect(e => {
@@ -1238,13 +1274,7 @@ export function renderForm(
 	const dayGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-day-group'));
 	DOM.append(dayGroup, $('span.automation-form-label', undefined, localize('automation.form.day', "Day of week")));
 	const dayOptions: ISelectOptionItem[] = DAYS_OF_WEEK.map(d => ({ text: d }));
-	const daySelect = disposables.add(new SelectBox(
-		dayOptions,
-		Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1),
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.day', "Day of week") },
-	));
+	const daySelect = scheduleSelect(dayOptions, Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1), localize('automation.form.day', "Day of week"));
 	const daySelectContainer = DOM.append(dayGroup, $('.automation-form-schedule-select-container'));
 	daySelect.render(daySelectContainer);
 	disposables.add(daySelect.onDidSelect(e => {
@@ -1261,6 +1291,7 @@ export function renderForm(
 	const durationContent = $('.automation-duration-settings');
 	const customizationSelection = disposables.add(new AutomationCustomizationSelection(
 		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent,
+		setDialogMessage, () => configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true,
 	));
 
 	const cronGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-cron-group'));
@@ -1736,7 +1767,7 @@ export function renderForm(
 		const message = localize('automation.form.runInCloudUnavailable', "Unable to load cloud automations. Please try again in a few moments.");
 		setDialogMessage('operationError', { severity: 'error', text: message });
 	};
-	disposables.add(cloudSwitch.onChange(async checked => {
+	const switchCloud = async (checked: boolean) => {
 		setDialogMessage('operationError', undefined);
 		if (checked && !await connectCloud()) {
 			if (!disposables.isDisposed) {
@@ -1750,7 +1781,13 @@ export function renderForm(
 			return;
 		}
 		setRunInCloud(checked);
-	}));
+	};
+	disposables.add(cloudSwitch.onChange(checked => switchCloud(checked)));
+	// A new automation starts in the cloud when no other provider can run it.
+	if (!isEdit && showCloudSwitch && !runInCloud.get() && allowedProviders.get().every(id => getProviderConfiguration(id) !== undefined)) {
+		cloudSwitch.checked = true;
+		void switchCloud(true);
+	}
 	disposables.add(autorun(reader => {
 		if (isolationModel.isQuickChatObs.read(reader)) {
 			applyWorkspaceTarget(undefined);
@@ -1781,6 +1818,9 @@ export function renderForm(
 	}
 	const promptSection = DOM.append(sessionSection, $('.automation-prompt-section'));
 	const promptRow = DOM.append(promptSection, $('.automation-form-row'));
+	if (presentation.showPromptLabel) {
+		DOM.append(promptRow, $('span.automation-form-label', undefined, localize('automation.form.prompt', "Prompt")));
+	}
 	const promptHost = DOM.append(promptRow, $('.automation-form-prompt-host.interactive-session'));
 	const editorOverflowWidgetsDomNode = layoutService.getContainer(DOM.getWindow(promptHost)).appendChild($('.chat-editor-overflow.automation-dialog-editor-overflow.monaco-editor'));
 	disposables.add(toDisposable(() => editorOverflowWidgetsDomNode.remove()));
@@ -2005,25 +2045,24 @@ export function renderForm(
 	endDateButton.element.setAttribute('aria-haspopup', 'dialog');
 	endDateButton.element.setAttribute('aria-expanded', 'false');
 	endDateButton.element.setAttribute('aria-describedby', endDateError.id);
-	endDateButton.enabled = !!quickInputService;
 	const clearEndDateButton = disposables.add(new Button(durationRow, { ...defaultButtonStyles, secondary: true }));
 	clearEndDateButton.label = localize('automation.form.clearEndDate', "Clear");
 	clearEndDateButton.element.setAttribute('aria-label', localize('automation.form.clearEndDateAria', "Clear End Date"));
 	const pickerCancellation = cancelOnDispose(disposables);
 	disposables.add(endDateButton.onDidClick(async () => {
-		if (!quickInputService) {
-			return;
-		}
 		endDateButton.element.setAttribute('aria-expanded', 'true');
 		try {
-			const date = await pickDateTime(quickInputService, {
+			const options = {
 				title: localize('automation.form.pickEndDate', "End Date"),
 				confirmLabel: localize('automation.form.selectEndDate', "Select"),
 				hint: localize('automation.form.endDateHint', "Pick a day and time. Times use this device's time zone."),
-				summary: date => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
+				summary: (date: Date) => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
 				initialValue: state.endDate && isAutomationAfterDate(state.endDate) ? new Date(state.endDate) : undefined,
-				anchor: endDateButton.element,
-			}, pickerCancellation);
+			};
+			// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there.
+			const date = quickInputService && isPhoneLayout(layoutService)
+				? await pickDateTime(quickInputService, options, pickerCancellation)
+				: await pickDateTimeAtAnchor(contextViewService, endDateButton.element, options, pickerCancellation);
 			if (date && !disposables.isDisposed) {
 				state.endDate = date.toISOString();
 				revalidate();
@@ -2424,7 +2463,10 @@ export class AutomationCustomizationSelection extends Disposable {
 	private readonly toggles = new Map<string, boolean>();
 	private choices: readonly IAutomationCustomizationChoice[] | undefined;
 	private loading: Promise<void> = Promise.resolve();
+	private target: AutomationTarget | undefined;
 	private targetKey: string | undefined;
+	/** The first target an edited automation showed, compared instead of its saved definition when that isn't listed. */
+	private savedTarget: AutomationTarget | undefined;
 	private expanded = false;
 
 	constructor(
@@ -2435,6 +2477,9 @@ export class AutomationCustomizationSelection extends Disposable {
 		private readonly existingId?: string,
 		private readonly additionalContent?: HTMLElement,
 		private readonly endDateContent?: HTMLElement,
+		private readonly setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
+		/** Whether a failed load says so and offers Retry, as it does with chat.automations.modal on, instead of hiding the section. */
+		private readonly reportsLoadErrors: () => boolean = () => true,
 	) {
 		super();
 		this._register(toDisposable(() => this.request.value?.cancel()));
@@ -2513,12 +2558,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		if (key === this.targetKey) {
 			return;
 		}
+		if (this.existingId !== undefined && this.savedTarget === undefined) {
+			this.savedTarget = target;
+		}
 		this.targetKey = key;
+		this.target = target;
 		this.request.value?.cancel();
 		this.request.clear();
 		this.choices = undefined;
 		this.rows.clear();
 		DOM.clearNode(this.content);
+		if (this.reportsLoadErrors()) {
+			this.setDialogMessage('customizationsError', undefined);
+		}
 		this.customizationsVisible = false;
 		if (!target || !target.providerId || !target.sessionTypeId || !this.service?.getCustomizationChoices) {
 			this.updateVisibility();
@@ -2553,10 +2605,44 @@ export class AutomationCustomizationSelection extends Disposable {
 		} catch (error) {
 			if (!request.token.isCancellationRequested && !this._store.isDisposed) {
 				this.logService.error('[AutomationDialog] Failed to load customization choices.', error);
-				this.customizationsVisible = false;
-				this.updateVisibility();
+				if (this.reportsLoadErrors()) {
+					this.renderLoadError();
+				} else {
+					this.customizationsVisible = false;
+					this.updateVisibility();
+				}
 			}
 		}
+	}
+
+	/**
+	 * A failure is not an empty list: the section says the choices aren't loaded, the dialog's notification
+	 * explains what saving does without them, and Retry loads them again. Saving without them sends no
+	 * selection, so the provider keeps a saved one unless the target changed by its rules, which ignore
+	 * isolation and branch even though they reload the choices.
+	 */
+	private renderLoadError(): void {
+		DOM.clearNode(this.content);
+		const heading = DOM.append(this.content, $('.automation-customizations-message'));
+		DOM.append(heading, $('span.automation-form-label', undefined, localize('automation.customizations.heading', "Customizations")));
+		const notLoaded = localize('automation.customizations.notLoaded', "Not loaded");
+		DOM.append(heading, $('span', undefined, notLoaded));
+		this.summary.textContent = notLoaded;
+		const saved = this.existingId !== undefined ? this.service?.getAutomation?.(this.existingId)?.target ?? this.savedTarget : undefined;
+		const keepsSaved = !!this.target && !!saved && keepsSavedCustomizations(this.target, saved);
+		this.setDialogMessage('customizationsError', {
+			severity: 'error',
+			text: keepsSaved
+				? localize('automation.customizations.errorKeepsSaved', "Customizations couldn't be loaded. Saving keeps the customizations this automation already uses.")
+				: localize('automation.customizations.errorUsesAll', "Customizations couldn't be loaded. Saving includes every enabled customization."),
+			action: { label: localize('automation.customizations.retry', "Retry"), run: () => this.retry() },
+		});
+	}
+
+	private retry(): void {
+		const target = this.target;
+		this.targetKey = undefined;
+		this.updateTarget(target);
 	}
 
 	private updateSummary(): void {
@@ -2614,6 +2700,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		}
 		this.updateSummary();
 	}
+}
+
+/**
+ * Whether a save that sends no customization selection keeps the one saved with `saved`, the saved definition's
+ * target. The provider captures customizations again only when the agent host, harness, or folder changes, not the
+ * isolation or branch. Its session-provider check falls back to the model only without a harness, which a target
+ * that loads customizations always has.
+ */
+function keepsSavedCustomizations(target: AutomationTarget, saved: AutomationTarget): boolean {
+	return target.kind === saved.kind
+		&& target.providerId === saved.providerId
+		&& target.sessionTypeId === saved.sessionTypeId
+		&& (target.kind !== 'workspace' || saved.kind !== 'workspace' || isEqual(target.folderUri, saved.folderUri));
 }
 
 export function createAutomationTarget(state: IFormState, branch: string | undefined): AutomationTarget | undefined {
@@ -2950,7 +3049,8 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			});
 			return items;
 		}
-		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME);
+		// An automation runs in a folder, not in a workspace file
+		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME && !item.item?.opensWorkspaceFile && !item.item?.createsWorkspace);
 		const noWorkspace: IActionListItem<IWorkspacePickerItem> = {
 			kind: ActionListItemKind.Action,
 			label: this._getNoWorkspaceLabel(),
@@ -3073,7 +3173,7 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			: workspace?.label ?? (this.cloudMode?.get()
 				? localize('automation.form.selectRepository', "Select a repository")
 				: localize('automation.form.selectWorkspace', "Select workspace"));
-		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? Codicon.project;
+		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? DEFAULT_SESSION_WORKSPACE_ICON;
 
 		trigger.setAttribute('aria-label', workspace || noWorkspace
 			? localize('automation.form.workspacePicker.selectedAriaLabel', "Automation target, {0}", label)

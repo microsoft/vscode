@@ -15,6 +15,7 @@ import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { ILogService, LogLevel } from '../../log/common/log.js';
 import { AuthInfo, Credentials, systemCertificatesNodeDefault } from '../../request/common/request.js';
 import { lookupKerberosAuthorization } from '../../request/node/requestService.js';
+import { dropUnreachableLoopbackProxies } from '../../request/node/loopbackProxies.js';
 import { normalizeCertificates } from '../../request/node/certificates.js';
 import { IAgentHostClientProxyConnection } from '../common/agentHostClientProxyChannel.js';
 import { AgentHostProxyConfigKey, agentHostProxyConfigSchema } from '../common/agentHostSchema.js';
@@ -449,12 +450,14 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 	private _getProxyResolver(): { readonly params: ProxyAgentParams; readonly resolver: ReturnType<typeof createProxyResolver> } {
 		if (!this._proxyResolver) {
 			const proxyLog = createUrlRedactingProxyLog(this._logService);
+			// A client sharing this agent host's network resolves proxies on its own machine, whose loopback proxies this one may not reach.
+			const resolveSharedNetworkProxy = dropUnreachableLoopbackProxies(url => this._sharedNetworkResolveProxy(url), this._logService);
 			// Mirror `workbench/api/node/proxyResolver.ts`.
 			const params: ProxyAgentParams = {
 				// The host proxy resolution runs in VS Code: reverse-call a connected
 				// renderer, whose IRequestService.resolveProxy hits the Electron
 				// session (system settings / PAC scripts).
-				resolveProxy: (url) => this._hostResolveProxy(url),
+				resolveProxy: (url) => this._hostResolveProxy(url, resolveSharedNetworkProxy),
 				lookupProxyAuthorization: this._createProxyAuthorizationLookup(proxyLog),
 				getProxyURL: () => this.getConfigurationValue<string>(AgentHostProxyConfigKey.Proxy),
 				getProxySupport: () => this._getProxySupport(),
@@ -502,10 +505,21 @@ export class AgentHostProxyResolver extends Disposable implements IAgentHostProx
 		return globalThis.fetch;
 	}
 
-	private async _hostResolveProxy(url: string): Promise<string | undefined> {
-		for (const connection of [...this._connections.values(), ...this._sharedNetworkClients.values()]) {
+	private async _hostResolveProxy(url: string, resolveSharedNetworkProxy: (url: string) => Promise<string | undefined>): Promise<string | undefined> {
+		for (const connection of this._connections.values()) {
 			try {
 				return await connection.resolveProxy(url);
+			} catch {
+				// This client could not serve the lookup; try the next one.
+			}
+		}
+		return resolveSharedNetworkProxy(url);
+	}
+
+	private async _sharedNetworkResolveProxy(url: string): Promise<string | undefined> {
+		for (const client of this._sharedNetworkClients.values()) {
+			try {
+				return await client.resolveProxy(url);
 			} catch {
 				// This client could not serve the lookup; try the next one.
 			}

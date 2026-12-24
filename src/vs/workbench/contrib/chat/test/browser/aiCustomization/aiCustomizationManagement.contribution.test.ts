@@ -6,9 +6,9 @@
 import assert from 'assert';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { autorun, constObservable } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { isIMenuItem, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
@@ -38,7 +38,7 @@ import { IPromptsService, PromptsStorage } from '../../../common/promptSyntax/se
 import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { IConfirmationResult, IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IChatWidget, IChatWidgetService } from '../../../browser/chat.js';
-import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
+import { CustomizationHarnessServiceBase, ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { AICustomizationManagementEditorInput } from '../../../browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { AICustomizationWorkspaceService } from '../../../browser/aiCustomization/aiCustomizationWorkspaceService.js';
@@ -48,6 +48,8 @@ import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/layoutService.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { IWorkbenchExtensionManagementService } from '../../../../../services/extensionManagement/common/extensionManagement.js';
+import { IChatSessionContext, IActiveChatSessionService } from '../../../common/activeChatSessionService.js';
+import { MockPromptsService } from '../../common/promptSyntax/service/mockPromptsService.js';
 
 suite('AI customization management contribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -62,6 +64,27 @@ suite('AI customization management contribution', () => {
 
 	test('Marketplace is not registered as a separate management section', () => {
 		assert.strictEqual(aiCustomizationManagementSectionRegistry.getDefault(AICustomizationManagementSection.Marketplace), undefined);
+	});
+
+	test('the dialog owns its explicit session binding and releases it on close', () => {
+		const first = URI.parse('copilot:/first');
+		const second = URI.parse('claude:/second');
+		const context = observableValue<IChatSessionContext>(store, { sessionResource: first });
+		const harness = store.add(new CustomizationHarnessServiceBase([], 'local', new MockPromptsService(), context));
+		const workspaceTargets: (URI | undefined)[] = [];
+		const workspace = upcastPartial<IAICustomizationWorkspaceService>({ setActiveSessionResource: resource => workspaceTargets.push(resource) });
+		const input = store.add(new AICustomizationManagementEditorInput());
+		input.bindSession(first, harness, workspace);
+		context.set({ sessionResource: second }, undefined);
+		const pinned = harness.activeSessionResource.get();
+		input.bindSession(second, harness, workspace);
+		const retargeted = harness.activeSessionResource.get();
+		context.set({ sessionResource: first }, undefined);
+		input.dispose();
+		assert.deepStrictEqual({ pinned, retargeted, released: harness.activeSessionResource.get(), workspaceTargets }, {
+			pinned: first, retargeted: second, released: first,
+			workspaceTargets: [first, undefined, second, undefined],
+		});
 	});
 
 	test('phone entry points reject before constructing a desktop customization editor', async () => {
@@ -108,6 +131,40 @@ suite('AI customization management contribution', () => {
 		assert.strictEqual(opened, 0);
 	});
 
+	test('Open Customizations rejects an unavailable target before changing the harness or opening the editor', async () => {
+		const instantiationService = workbenchInstantiationService({}, store);
+		const rejectedTargets: (URI | undefined)[] = [];
+		const effects: string[] = [];
+		const stale = URI.parse('vscode-chat-session://local/stale');
+		const activeContext = observableValue<IChatSessionContext | undefined>(store, { sessionResource: undefined, labels: { environment: 'Remote Host' } });
+		instantiationService.stub(IActiveChatSessionService, { activeContext });
+		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
+			lastFocusedWidget: upcastPartial<IChatWidget>({
+				input: upcastPartial<IChatWidget['input']>({}),
+				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: stale }),
+			}),
+		}));
+		instantiationService.stub(ICustomizationHarnessService, {
+			bindSession: () => { effects.push('harness'); return toDisposable(() => { }); },
+		});
+		instantiationService.stub(IEditorService, { openEditor: async () => { effects.push('editor'); return undefined; } });
+		instantiationService.stub(IAICustomizationWorkspaceService, {
+			ensureCustomizationTarget: resource => {
+				rejectedTargets.push(resource);
+				return false;
+			},
+		});
+		const command = CommandsRegistry.getCommand(AICustomizationManagementCommands.OpenEditor)!;
+		const explicit = URI.parse('remote-host-copilotcli:/stale');
+		for (const target of [undefined, { sessionResource: explicit }]) {
+			await instantiationService.invokeFunction(accessor => command.handler(accessor, target));
+		}
+		const draft = URI.parse('remote-host-copilotcli:/draft');
+		activeContext.set({ sessionResource: draft }, undefined);
+		await instantiationService.invokeFunction(accessor => command.handler(accessor));
+		assert.deepStrictEqual({ effects, rejectedTargets }, { effects: [], rejectedTargets: [undefined, explicit, draft] });
+	});
+
 	test('restoring customizations skips the unsupported phone presentation but retains desktop restoration', () => {
 		const instantiationService = workbenchInstantiationService({}, store);
 		const container = mainWindow.document.createElement('div');
@@ -131,6 +188,8 @@ suite('AI customization management contribution', () => {
 		const harnessTargets: URI[] = [];
 		const opened: { description: string | undefined; project: string | undefined; root: string | undefined; creationDirectory: string | undefined }[] = [];
 		const instantiationService = workbenchInstantiationService({}, store);
+		const activeChatSessionService = upcastPartial<IActiveChatSessionService>({ activeContext: constObservable(undefined) });
+		instantiationService.stub(IActiveChatSessionService, activeChatSessionService);
 		instantiationService.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({
 			lastFocusedWidget: upcastPartial<IChatWidget>({
 				input: upcastPartial<IChatWidget['input']>({ pendingDelegationTarget: 'agent-host-claude' }),
@@ -138,7 +197,7 @@ suite('AI customization management contribution', () => {
 			}),
 		}));
 		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
-			override setActiveSession(target: URI) { harnessTargets.push(target); }
+			override bindSession(target: URI) { harnessTargets.push(target); return toDisposable(() => { }); }
 			override getActiveDescriptor() { return { id: 'agent-host-copilot', label: 'Copilot', icon: Codicon.copilot }; }
 		}());
 		const command = CommandsRegistry.getCommand(AICustomizationManagementCommands.OpenEditor)!;
@@ -154,6 +213,7 @@ suite('AI customization management contribution', () => {
 					onDidChangeCustomizations: Event.None,
 					getClientWorkingDirectoryUris: target => target.toString() === resource.toString() ? [URI.file('/target-project')] : [],
 				}),
+				activeChatSessionService,
 			);
 			instantiationService.stub(IAICustomizationWorkspaceService, workspaceService);
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
@@ -198,6 +258,7 @@ suite('AI customization management contribution', () => {
 				onDidChangeCustomizations: changed.event,
 				getClientWorkingDirectoryUris: () => roots,
 			}),
+			upcastPartial<IActiveChatSessionService>({ activeContext: constObservable(undefined) }),
 		);
 		const observed: { root: string | undefined; label: string | undefined }[] = [];
 		store.add(autorun(reader => {

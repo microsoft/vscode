@@ -111,8 +111,10 @@ function isKimiK3PlusModel(modelId: string): boolean {
 	if (HIDDEN_MODEL_L_HASHES.includes(sha.digest())) {
 		return true;
 	}
-	const major = /(?:^|[^a-z\d])kimi-k(?<major>\d+)(?:[.p]\d+)?(?=$|[^a-z\d])/.exec(lowerId)?.groups?.major;
-	return (major !== undefined && Number(major) >= 3) || /(?:^|\/)k3(?:\.\d+)?(?=$|[-:])/.test(lowerId);
+	// As in the extension, a `kimi-k<n>` name alone decides, and only a model id without one is read as a `k3` path segment.
+	const major = /(?:^|[^a-z\d])kimi-k(?<major>\d+)(?:[.p]\d+)?(?=$|[^a-z\d])/.exec(lowerId)?.groups?.major
+		?? (/(?:^|\/)k3(?:\.\d+)?(?=$|[-:])/.test(lowerId) ? '3' : undefined);
+	return major !== undefined && Number(major) >= 3;
 }
 
 /**

@@ -42,6 +42,7 @@ import { IWorkbenchExtensionManagementService } from '../../../../services/exten
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { AICustomizationSources, getCustomizationMigrationHintDismissedStorageKey, IAICustomizationMarketplaceOpenTarget, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
+import { IActiveChatSessionService } from '../../common/activeChatSessionService.js';
 import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';
@@ -51,7 +52,6 @@ import { ICustomizationMigrationHint } from '../../common/promptSyntax/service/c
 import { ICustomizationMigrationTelemetryService } from '../../common/promptSyntax/service/customizationMigrationTelemetryService.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { IChatWidgetService } from '../chat.js';
-import { AgentPluginItemKind } from '../agentPluginEditor/agentPluginItems.js';
 import { getPluginManagedByOrganizationMessage, isPluginRequiredByPolicy } from '../agentPluginActions.js';
 import {
 	AI_CUSTOMIZATION_ITEM_DISABLED_KEY,
@@ -661,31 +661,19 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor, context: AICustomizationContext): Promise<void> {
 		assertAICustomizationManagementSupported(accessor.get(IWorkbenchLayoutService));
-		const agentPluginService = accessor.get(IAgentPluginService);
 		const editorService = accessor.get(IEditorService);
 
 		const pluginUri = extractPluginUri(context);
 		if (!pluginUri) {
 			return;
 		}
-		const plugin = agentPluginService.plugins.get().find(p => p.uri.toString() === pluginUri.toString());
-		if (!plugin) {
-			return;
-		}
-
-		const item = {
-			kind: AgentPluginItemKind.Installed as const,
-			name: plugin.label,
-			description: plugin.fromMarketplace?.description ?? '',
-			marketplace: plugin.fromMarketplace?.marketplace,
-			plugin,
-		};
 
 		// Try to show within the active AI Customization editor (with back navigation)
 		const input = AICustomizationManagementEditorInput.getOrCreate();
 		const pane = await editorService.openEditor(input, { pinned: true });
 		if (pane instanceof AICustomizationManagementEditor) {
-			await pane.showPluginDetail(item);
+			const pluginLabel = typeof context === 'object' && !URI.isUri(context) && typeof context.pluginLabel === 'string' ? context.pluginLabel : undefined;
+			await pane.showPluginDetail(pluginUri, pluginLabel ?? basename(pluginUri));
 		}
 	}
 });
@@ -812,25 +800,23 @@ registerAction2(class extends Action2 {
 	async run(accessor: ServicesAccessor, target?: AICustomizationManagementOpenEditorTarget): Promise<void> {
 		assertAICustomizationManagementSupported(accessor.get(IWorkbenchLayoutService));
 		const editorService = accessor.get(IEditorService);
-		const chatWidgetService = accessor.get(IChatWidgetService);
 		const harnessService = accessor.get(ICustomizationHarnessService);
-		const widget = chatWidgetService.lastFocusedWidget;
-		const { section, revealUri, sessionResource, hasExplicitSessionResource, showDiscover, showPluginMarketplaces, searchQuery, migration, migrationCategory, migrationHint } = resolveAICustomizationManagementOpenEditorTarget(
+		const currentSession = accessor.get(IActiveChatSessionService).activeContext.get();
+		const { section, revealUri, sessionResource, showDiscover, showPluginMarketplaces, searchQuery, migration, migrationCategory, migrationHint } = resolveAICustomizationManagementOpenEditorTarget(
 			target,
-			widget?.input.pendingDelegationTarget,
-			widget?.viewModel?.sessionResource,
+			currentSession?.sessionResource ? undefined : currentSession?.sessionType,
+			currentSession?.sessionResource,
 			sessionType => harnessService.getSessionResourceForHarness(sessionType),
 		);
+		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
+		if (workspaceService.ensureCustomizationTarget?.(sessionResource) === false) {
+			return;
+		}
 		if (migrationHint) {
 			accessor.get(ICustomizationMigrationTelemetryService).hintClicked(migrationHint, 'review');
 		}
-		if (sessionResource) {
-			harnessService.setActiveSession(sessionResource);
-		}
-
 		const input = AICustomizationManagementEditorInput.getOrCreate();
-		const workspaceService = accessor.get(IAICustomizationWorkspaceService);
-		workspaceService.setActiveSessionResource?.(hasExplicitSessionResource ? sessionResource : undefined);
+		input.bindSession(sessionResource ?? harnessService.activeSessionResource.get(), harnessService, workspaceService);
 		const targetLabels = workspaceService.activeTargetLabels?.get();
 		input.setTargetLabels(
 			targetLabels?.harness ?? harnessService.getActiveDescriptor().label,
@@ -943,7 +929,7 @@ export class AICustomizationManagementActionsContribution extends Disposable imp
 					if (typeof target !== 'string' && target?.mcpServer) {
 						await pane.showMcpMarketplaceDetail(target.mcpServer.name, target.mcpServer.registryUrl, preserveFocus);
 					} else if (typeof target !== 'string' && target?.connectorName) {
-						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName);
+						const result = await pane.showCopilotConnectorDetail(target.connectorName, target.connectorDisplayName, target.connect);
 						if (result === CopilotConnectorDetailOpenResult.NotFound) {
 							throw new Error(`Copilot connector '${target.connectorDisplayName ?? target.connectorName}' is not available`);
 						}

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { Tool, ToolResultObject } from '@microsoft/copilot-sdk';
+import { Schemas } from '../../../../base/common/network.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Disposable, DisposableStore, type IReference, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -191,7 +192,7 @@ export class ShellManager extends Disposable {
 		}
 
 		const id = generateUuid();
-		const terminalUri = `agenthost-terminal://shell/${id}`;
+		const terminalUri = `${Schemas.agentHostTerminal}://shell/${id}`;
 
 		const claim: TerminalSessionClaim = {
 			kind: TerminalClaimKind.Session,

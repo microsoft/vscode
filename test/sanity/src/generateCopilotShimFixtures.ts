@@ -34,7 +34,7 @@ const productionTemplatePaths = [
 interface IFixtureBuildPlan {
 	schemaVersion: 1;
 	fixtureSetId: string;
-	architecture: 'x64' | 'arm64' | 'armhf';
+	architecture: 'x64' | 'arm64';
 	fixtures: readonly IFixtureBuildPlanEntry[];
 }
 
@@ -172,7 +172,7 @@ function loadPlan(planPath: string): IFixtureBuildPlan {
 		throw new Error('Fixture build plan schemaVersion must be 1.');
 	}
 	const architecture = asString(record.architecture, 'architecture');
-	if (architecture !== 'x64' && architecture !== 'arm64' && architecture !== 'armhf') {
+	if (architecture !== 'x64' && architecture !== 'arm64') {
 		throw new Error(`Unsupported fixture build architecture: ${architecture}.`);
 	}
 	const entries = asArray(record.fixtures, 'fixtures').map((entry, index) => parsePlanEntry(entry, `fixtures[${index}]`));
@@ -561,7 +561,6 @@ function debArchitecture(architecture: IFixtureBuildPlan['architecture']): strin
 	switch (architecture) {
 		case 'x64': return 'amd64';
 		case 'arm64': return 'arm64';
-		case 'armhf': return 'armhf';
 	}
 }
 
@@ -569,7 +568,6 @@ function rpmArchitecture(architecture: IFixtureBuildPlan['architecture']): strin
 	switch (architecture) {
 		case 'x64': return 'x86_64';
 		case 'arm64': return 'aarch64';
-		case 'armhf': return 'armv7hl';
 	}
 }
 

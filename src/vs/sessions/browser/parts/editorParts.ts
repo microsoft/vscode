@@ -49,6 +49,11 @@ export class EditorParts extends EditorPartsBase {
 			: this.instantiationService.createInstance(MainEditorPart, this);
 	}
 
+	protected override shouldRestoreAuxiliaryParts(): boolean {
+		// Per-owner working sets restore the main grid; floating windows restore independently.
+		return this.mainPart instanceof DesktopMainEditorPart;
+	}
+
 	override moveGroup(group: IEditorGroupView | GroupIdentifier, location: IEditorGroupView | GroupIdentifier, direction: GroupDirection): IEditorGroupView {
 		if (this.involvesDesktopMainPart(group, location)) {
 			return this.resolveGroup(group);

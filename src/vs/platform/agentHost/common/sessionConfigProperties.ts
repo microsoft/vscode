@@ -20,15 +20,6 @@ const copilotApprovalValues = new Set(['manual', 'assisted', 'allow-all']);
 const vscodeIsolationValues = new Set(['folder', 'worktree']);
 const copilotIsolationValues = new Set(['workspace', 'worktree']);
 
-/** Copilot creation-time integration options are not user-facing chat controls. */
-export function isHiddenSessionConfigProperty(key: string): boolean {
-	return key === 'remoteSession'
-		|| key === 'enableManagedSettings'
-		|| key === 'enableSessionStore'
-		|| key === 'imageGeneration'
-		|| key === 'allowTranscriptRecovery';
-}
-
 function getEnumProperty(schema: SessionConfigSchema | undefined, key: string, values: ReadonlySet<string>, required: string): ISessionConfigProperty | undefined {
 	const property = schema?.properties[key];
 	return property?.type === 'string' && !property.enumDynamic && Array.isArray(property.enum) && property.enum.includes(required)
@@ -36,7 +27,7 @@ function getEnumProperty(schema: SessionConfigSchema | undefined, key: string, v
 		? { key, schema: property } : undefined;
 }
 
-/** A published VS Code key wins even if its shape requires the generic picker. */
+/** A published VS Code key wins even if its shape is unsupported. */
 export function getSessionApprovalProperty(schema: SessionConfigSchema | undefined): ISessionConfigProperty | undefined {
 	return schema && Object.hasOwn(schema.properties, SessionConfigKey.AutoApprove)
 		? getEnumProperty(schema, SessionConfigKey.AutoApprove, KNOWN_AUTO_APPROVE_VALUES, 'default')
@@ -62,6 +53,12 @@ export function getSessionBaseBranchProperty(schema: SessionConfigSchema): ISess
 	const key = usesVSCodeWorkspaceProperties(schema) ? SessionConfigKey.Branch : 'baseBranch';
 	const property = schema.properties[key];
 	return property?.type === 'string' && (property.enumDynamic || property.enum?.every(isString)) ? { key, schema: property } : undefined;
+}
+
+export function getSessionCheckoutBranchProperty(schema: SessionConfigSchema): ISessionConfigProperty | undefined {
+	const key = 'checkoutBranch';
+	const property = schema.properties[key];
+	return property?.type === 'string' && (property.enumDynamic || (property.enum?.length && property.enum.every(isString))) ? { key, schema: property } : undefined;
 }
 
 export function getSessionWorkspaceProperties(schema: SessionConfigSchema) {

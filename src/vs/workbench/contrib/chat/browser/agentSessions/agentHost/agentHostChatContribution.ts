@@ -8,7 +8,8 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, IObservable, observableFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
+import { equals } from '../../../../../../base/common/objects.js';
+import { autorun, constObservable, derived, IObservable, observableFromEvent, observableSignalFromEvent, runOnChange } from '../../../../../../base/common/observable.js';
 import { mark } from '../../../../../../base/common/performance.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
@@ -38,23 +39,28 @@ import { ChatAgentLocation } from '../../../common/constants.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
-import { Target } from '../../../common/promptSyntax/promptTypes.js';
+import { PromptsType, Target } from '../../../common/promptSyntax/promptTypes.js';
 import { AgentCustomizationItemProvider } from './agentCustomizationItemProvider.js';
 import { agentHostProviderHasBuiltInGitHubMcpServer, COPILOT_CHAT_GITHUB_MCP_COLLECTION_ID } from './agentHostMcpServerSupport.js';
 import { createCustomizationMcpServerCompatibilityScope } from './agentHostMcpServerSupportScope.js';
 import { AgentHostMcpServerMigrationProvider } from './agentHostMcpServerMigrationProvider.js';
 import { AgentHostCustomizationMarketplaceInstallProvider } from './agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from './agentHostCustomizationHarness.js';
+import { supportsAgentHostCatalogManagement, supportsAgentHostPluginManagement } from '../../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
 import { isComputerUseSetupPlatform } from './computerUseSetup.js';
 import { AgentHostDownloadProgress } from './agentHostDownloadProgress.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from './agentHostAuth.js';
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from './agentHostLanguageModelProvider.js';
+import { IModelRouterIconService } from './modelRouterIconService.js';
 import { AgentHostSessionHandler } from './agentHostSessionHandler.js';
 import { AgentHostPromptCacheNotification } from './agentHostPromptCacheNotification.js';
+import { AgentHostModelCatalogErrorNotification } from './agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from './agentHostClientCustomizationsService.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostProtectedResourcesService } from './agentHostProtectedResourcesService.js';
 import { AICustomizationManagementSection } from '../../../common/aiCustomizationWorkspaceService.js';
-import { readAgentModelCatalogStatus } from '../../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
+import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { observableConfigValue, observableContextKey } from '../../../../../../platform/observable/common/platformObservableUtils.js';
 import { BrowserRemoteProxyEnabledSettingId } from '../../../../browserView/common/browserView.js';
 import { IChatViewSessionsListService } from '../../../common/chatViewSessionsListService.js';
@@ -186,12 +192,14 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		@ICustomizationHarnessService private readonly _customizationHarnessService: ICustomizationHarnessService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IAgentHostCustomizationService private readonly _agentHostCustomizationService: IAgentHostCustomizationService,
 		@IAgentHostProtectedResourcesService private readonly _protectedResourcesService: IAgentHostProtectedResourcesService,
 		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IChatViewSessionsListService chatViewSessionsListService: IChatViewSessionsListService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IModelRouterIconService private readonly _modelRouterIconService: IModelRouterIconService,
 	) {
 		super();
 		this._authRecovery = this._instantiationService.createInstance(AgentHostAuthenticationRecovery);
@@ -335,7 +343,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				this._historyRegistrations.set(provider, this._chatSessionsService.registerChatSessionContentProvider(`agent-host-${provider}`, this._instantiationService.createInstance(PolicyUnavailableAgentHostContentProvider)));
 			}
 		}
-		if (!allowed) {
+		if (!allowed || !rootState || rootState instanceof Error) {
 			return;
 		}
 
@@ -349,16 +357,16 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		// Register new agents and push model updates to existing ones
 		for (const agent of allowed) {
 			if (!this._agentRegistrations.has(agent.provider)) {
-				this._registerAgent(agent);
+				this._registerAgent(agent, rootState.modelSources);
 			} else {
 				// Push updated models to existing model provider
 				const modelProvider = this._modelProviders.get(agent.provider);
-				modelProvider?.updateModels(agent.models);
+				modelProvider?.updateModels(agent.models, rootState.modelSources);
 			}
 		}
 	}
 
-	private _registerAgent(agent: AgentInfo): void {
+	private _registerAgent(agent: AgentInfo, sources: RootState['modelSources']): void {
 		const store = new DisposableStore();
 		this._agentRegistrations.set(agent.provider, store);
 		const sessionType = `agent-host-${agent.provider}`;
@@ -407,8 +415,10 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		const syncProvider = this._activeClientService.getSyncProvider(sessionType);
 		const modelCatalogueStatus = observableFromEvent(this, this._agentHostService.rootState.onDidChange, () =>
 			readAgentModelCatalogStatus(this._agentHostService.rootState.value, agent.provider));
+		store.add(this._instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, observableFromEvent(this, this._agentHostService.rootState.onDidChange, () =>
+			readAgentModelCatalogError(this._agentHostService.rootState.value, agent.provider))));
 		// The management UI remains ambient while individual sessions use their working-directory scopes.
-		const ambientScope = store.add(this._activeClientService.acquireScope(sessionType, undefined));
+		const ambientScope = store.add(this._activeClientService.acquireScope(sessionType, []));
 
 		// Local mode IDs keep the ambient wrapping that predates connection resource mappers.
 		const itemProvider = store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider, { clientId: ahService.clientId, resourceUris: this._isLocalAgentHost ? createAgentHostResourceUriMapper(LOCAL_AGENT_HOST_AUTHORITY) : ahService.resourceUris }, undefined,
@@ -421,11 +431,13 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			itemProvider.listHooksNotRunning(() => this._workspaceContextService.getWorkspace().folders.map(folder => folder.uri));
 		}
 		itemProvider.setDraftCustomizations(ambientScope.customizations);
+		itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
 		const marketplaceInstallProvider = agent.provider === 'copilotcli'
 			? store.add(this._instantiationService.createInstance(
 				AgentHostCustomizationMarketplaceInstallProvider,
 				agent.provider,
 				() => this._resolveMarketplaceAuthenticationInteractively(this._protectedResourcesService.getProtectedResources(agent.provider) ?? []),
+				undefined,
 			))
 			: undefined;
 		const marketplaceManagementProvider = marketplaceInstallProvider
@@ -436,6 +448,18 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			&& this._agentHostService.refreshPluginMarketplaces
 			? marketplaceInstallProvider
 			: undefined;
+		// A restart replaces the protocol client, and with it the handshake that advertises the capabilities.
+		const hostStarted = observableSignalFromEvent(this, ahService.onAgentHostStart);
+		const capabilities = derived(this, reader => {
+			hostStarted.read(reader);
+			const initialized = ahService.initializeResult.read(reader);
+			return { pluginManagement: supportsAgentHostPluginManagement(initialized), catalogManagement: supportsAgentHostCatalogManagement(initialized) };
+		});
+		const operations = store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+			management: marketplaceInstallProvider,
+			capabilities,
+			mcpConfigurationLabel: agent.displayName,
+		}));
 		store.add(this._customizationHarnessService.registerExternalHarness({
 			id: sessionType,
 			label: agent.displayName,
@@ -445,6 +469,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			// The Tools section is surfaced for the Copilot CLI agent host only.
 			hiddenSections: agent.provider === 'copilotcli' ? [AICustomizationManagementSection.Prompts] : [AICustomizationManagementSection.Tools, AICustomizationManagementSection.Prompts],
 			hideGenerateButton: true,
+			showGenerateButtonFor: agent.provider === 'copilotcli' ? [PromptsType.hook] : undefined,
 			syncProvider,
 			itemProvider,
 			hiddenMcpServerCollectionIds: agentHostProviderHasBuiltInGitHubMcpServer(agent.provider) ? [COPILOT_CHAT_GITHUB_MCP_COLLECTION_ID] : undefined,
@@ -467,6 +492,12 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			marketplaceInstallProvider,
 			marketplaceSearchProvider: marketplaceInstallProvider,
 			marketplaceManagementProvider,
+			operations,
+			pluginUpdateProvider: marketplaceManagementProvider
+				&& this._agentHostService.checkPluginUpdates
+				&& this._agentHostService.updatePlugins
+				? marketplaceManagementProvider
+				: undefined,
 		}));
 
 		// Session handler
@@ -498,11 +529,11 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		const vendorDescriptor = { vendor, displayName: agent.displayName, configuration: undefined, managementCommand: undefined, when: undefined };
 		this._languageModelsService.deltaLanguageModelChatProviderDescriptors([vendorDescriptor], []);
 		store.add(toDisposable(() => this._languageModelsService.deltaLanguageModelChatProviderDescriptors([], [vendorDescriptor])));
-		const modelProvider = store.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => this._agentHostService.resourceUris.fromAgentHost(uri)));
+		const modelProvider = store.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => this._agentHostService.resourceUris.fromAgentHost(uri), undefined, this._modelRouterIconService));
 		this._modelProviders.set(agent.provider, modelProvider);
 		store.add(toDisposable(() => this._modelProviders.delete(agent.provider)));
 		store.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
-		modelProvider.updateModels(agent.models);
+		modelProvider.updateModels(agent.models, sources);
 
 	}
 
@@ -523,7 +554,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				}
 			}
 		}
-		await this._authenticateWithServer(agents);
+		await this._authenticateWithServer(this._getRootAgents());
 	}
 
 	private _getRootAgents(): readonly AgentInfo[] {
@@ -547,12 +578,21 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			mark('code/agentHost/willAuthenticate');
 		}
 		this._agentHostService.setAuthenticationPending(true);
+		const startedResources = agents.flatMap(agent => agent.protectedResources ?? []);
+		// The host may replace its resources while the round waits; the change that replaced them started a round for the new list.
+		// An absent or failed root state is not a replacement, so no successor would settle for it.
+		const isCurrent = () => {
+			const rootState = this._agentHostService.rootState.value;
+			return this._isAuthenticationCurrent(generation)
+				&& (!rootState || rootState instanceof Error
+					|| equals(startedResources, this._getRootAgents().flatMap(agent => agent.protectedResources ?? [])));
+		};
 		try {
 			const testToken = this._getScenarioAutomationToken();
 			if (testToken !== undefined) {
 				await authenticateAgentProtectedResourcesWithToken(agents, testToken, {
 					authTokenCache: this._authTokenCache,
-					isCurrent: () => this._isAuthenticationCurrent(generation),
+					isCurrent,
 					authenticate: request => this._authenticateIfCurrent(request, generation),
 				});
 				return;
@@ -560,7 +600,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			await this._instantiationService.invokeFunction(authenticateProtectedResources, agents, {
 				authTokenCache: this._authTokenCache,
 				logPrefix: '[AgentHost]',
-				isCurrent: () => this._isAuthenticationCurrent(generation),
+				isCurrent,
 				authenticate: request => this._authenticateIfCurrent(request, generation),
 			});
 		} catch (err) {
@@ -568,7 +608,7 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 				this._logService.error('[AgentHost] Failed to authenticate with server', err);
 			}
 		} finally {
-			if (this._isAuthenticationCurrent(generation)) {
+			if (isCurrent()) {
 				this._agentHostService.setAuthenticationPending(false);
 			}
 			if (isInitialAuthentication) {

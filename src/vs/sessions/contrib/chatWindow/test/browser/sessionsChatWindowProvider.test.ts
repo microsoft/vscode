@@ -3,14 +3,16 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { ISessionAgentMergeService, SessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import assert from 'assert';
 import { parse, stringify } from '../../../../../base/common/marshalling.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { $, append } from '../../../../../base/browser/dom.js';
 import { createStyleSheet } from '../../../../../base/browser/domStylesheets.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { constObservable, derived, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -34,6 +36,7 @@ import { ILifecycleService } from '../../../../../workbench/services/lifecycle/c
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { IChatEntitlementService, IChatSentiment } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { AccountPolicyGateState, AccountPolicyGateUnsatisfiedReason, IAccountPolicyGateInfo, IAccountPolicyGateService } from '../../../../../workbench/services/policies/common/accountPolicyService.js';
 import { IContentPart, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { ChatWindowGrid, ChatWindowGridCell } from '../../../../../workbench/contrib/chatWindow/browser/chatWindowGrid.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -57,10 +60,9 @@ import { ISessionPaneContent } from '../../../../../workbench/services/sessions/
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ChatEditorContent, IChatEditorComposer } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatEditorContent.js';
 import { CHAT_WINDOW_COMPOSERS_STORAGE_KEY } from '../../../../../workbench/contrib/sessions/browser/chatEditor/chatWindowComposer.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../common/chatWindows.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionChangesEditorFileListContext } from '../../../../../workbench/contrib/sessions/common/changes.js';
-import { SessionChangesetOperationsContext } from '../../../changes/browser/changesActions.js';
+import { SessionChangesetOperationsContext } from '../../../../../workbench/contrib/sessionChanges/browser/changesEditorActions.js';
 import { ActiveSessionState, IChangesSessionObservables, IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
@@ -127,7 +129,7 @@ suite('Sessions chat window provider', () => {
 
 	/** `beforeProvider` sets up what the provider starts with, such as what it stored as the window last closed. */
 	/** With `realChatWindowService`, the chat window service is the actual one, without windows until a test adds them. */
-	function createProvider(store: DisposableStore, sessions: ISession[], beforeProvider?: (storage: TestStorageService) => void, options?: { readonly realChatWindowService?: boolean; readonly sizes?: Record<string, number> }) {
+	function createProvider(store: DisposableStore, sessions: ISession[], beforeProvider?: (storage: TestStorageService) => void, options?: { readonly realChatWindowService?: boolean; readonly sizes?: Record<string, number>; readonly gate?: IAccountPolicyGateInfo }) {
 		const events: string[] = [];
 		// The main window shows another session than those that move into it, such as one whose opening was cancelled
 		const mainWindowActiveSession = constObservable<ITestSessionWithChat | undefined>(undefined);
@@ -136,10 +138,12 @@ suite('Sessions chat window provider', () => {
 		/** How many times the chats looked their session up. */
 		const lookups = { count: 0 };
 		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
-		const configuration = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true, [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
+		const configuration = new TestConfigurationService({ [SIZE_CUSTOMIZATIONS_SETTING]: options?.sizes ?? {} });
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const sentiment = observableValue<IChatSentiment>('sentiment', {});
 		const instantiationService = store.add(new TestInstantiationService());
+		// Created on first use, from the session providers stubbed by then
+		instantiationService.set(ISessionAgentMergeService, new SyncDescriptor(SessionAgentMergeService) as unknown as ISessionAgentMergeService);
 		stubSessionHosts(instantiationService, store);
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(ISizeService, store.add(new WorkbenchSizeService(configuration, store.add(new NullLogService()))));
@@ -168,6 +172,13 @@ suite('Sessions chat window provider', () => {
 		instantiationService.stub(IChatEntitlementService, new class extends mock<IChatEntitlementService>() {
 			override readonly sentimentObs = sentiment as IObservable<IChatSentiment>;
 		}());
+		const onDidChangeGateInfo = store.add(new Emitter<IAccountPolicyGateInfo>());
+		const gate = new class extends mock<IAccountPolicyGateService>() {
+			override gateInfo: IAccountPolicyGateInfo = options?.gate ?? { state: AccountPolicyGateState.Inactive };
+			override readonly onDidChangeGateInfo = onDidChangeGateInfo.event;
+			set(info: IAccountPolicyGateInfo) { this.gateInfo = info; onDidChangeGateInfo.fire(info); }
+		}();
+		instantiationService.stub(IAccountPolicyGateService, gate);
 		const onDidAcceptNewSessionRequest = store.add(new Emitter<INewSessionRequestAcceptedEvent>());
 		const onDidEndNewSessionRequest = store.add(new Emitter<INewSessionRequestEndedEvent>());
 		const slots: (INewSessionDraftSlot & { readonly newSession: ISettableObservable<ISession | undefined> })[] = [];
@@ -278,9 +289,13 @@ suite('Sessions chat window provider', () => {
 		}());
 		// The changes of the session a window shows: a changeset with an operation on its files.
 		const operations = [upcastPartial<ISessionChangesetOperation>({ id: 'discard', label: 'Discard Changes', scopes: [SessionChangesetOperationScope.Resource] })];
+		const changesetObs = constObservable(upcastPartial<ISessionChangeset>({ id: 'uncommitted', operations: constObservable(operations) }));
 		instantiationService.stub(IChangesViewService, upcastPartial<IChangesViewService>({
 			getSessionChanges: () => upcastPartial<IChangesSessionObservables>({
-				changesetObs: constObservable(upcastPartial<ISessionChangeset>({ id: 'uncommitted', operations: constObservable(operations) })),
+				changesetObs: changesetObs,
+				operationsChangesetObs: changesetObs,
+				repositoriesObs: constObservable([]),
+				repositoryObs: constObservable(undefined),
 				changesetOperationsObs: constObservable(operations),
 				changesObs: constObservable([]),
 				changesetsLoadingObs: constObservable(false),
@@ -306,13 +321,14 @@ suite('Sessions chat window provider', () => {
 			},
 		}));
 		instantiationService.stub(IGitHubService, upcastPartial<IGitHubService>({
+			keepSessionPullRequestCurrent: () => Disposable.None,
 			getSessionPullRequest: () => upcastPartial<ReturnType<IGitHubService['getSessionPullRequest']>>({
 				pullRequestCIObs: constObservable(upcastPartial<GitHubPullRequestCIModel>({ checks: constObservable([]), requiredChecks: constObservable(undefined), fixRequested: observableValue('fixRequested', false) })),
 			}),
 		}));
 		beforeProvider?.(storage);
 		const provider = store.add(instantiationService.createInstance(SessionsChatWindowProvider));
-		return { provider, lookups, chatWindowService, editorParts, storage, events, window, titleBars, opening, slots, onDidAcceptNewSessionRequest, onDidEndNewSessionRequest, windowInstantiationService: store.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, store.add(new ContextKeyService(configuration))]))), onDidChangeSessions, onDidReplaceSession, sentiment, configuration, editorGroups, activeChat, chatHostOpenerService, visibleSessions };
+		return { provider, lookups, chatWindowService, editorParts, storage, events, window, titleBars, opening, slots, onDidAcceptNewSessionRequest, onDidEndNewSessionRequest, windowInstantiationService: store.add(instantiationService.createChild(new ServiceCollection([IContextKeyService, store.add(new ContextKeyService(configuration))]))), onDidChangeSessions, onDidReplaceSession, sentiment, gate, configuration, editorGroups, activeChat, chatHostOpenerService, visibleSessions };
 	}
 
 	/** The window the chats show in: its active chat is `activeChat`. */
@@ -835,7 +851,7 @@ suite('Sessions chat window provider', () => {
 		assert.deepStrictEqual({ withTab, alone }, { withTab: { name: 'main', cannotClose: true }, alone: false });
 	});
 
-	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while enabled and AI features show', async () => {
+	test('a chat window restores while its chat is there, and forgets the chats of removed sessions; it restores only while AI features show', async () => {
 		const store = disposables.add(new DisposableStore());
 		const session = createSession('session', [createChat('main'), createChat('archived', true)]);
 		const { provider, onDidChangeSessions, sentiment } = createProvider(store, [session]);
@@ -854,6 +870,44 @@ suite('Sessions chat window provider', () => {
 			hidden: false,
 			removed: [['/session', '/main', '/archived']],
 		});
+	});
+
+	test('a stored chat window stays stored, without opening, while the account policy gate restricts the Agents window, also while its policy resolves, and restores once the gate permits it', async () => {
+		const store = disposables.add(new DisposableStore());
+		const { provider, windowInstantiationService, gate } = createProvider(store, [createSession('session', [createChat('main')])], storage => {
+			storage.store(OPEN_CHAT_WINDOWS_STORAGE_KEY, JSON.stringify([{ chat: 'test:/main' }]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		}, { gate: { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.PolicyNotResolved } });
+		const opened: string[] = [];
+		const finished = new DeferredPromise<void>();
+		store.add(windowInstantiationService.createInstance(ChatWindowsRestoration, {
+			provider: constObservable(upcastPartial<IChatWindowProvider>({
+				restoreEnabled: provider.restoreEnabled,
+				onDidRemoveChats: provider.onDidRemoveChats,
+				canRestore: chat => provider.canRestore(chat),
+				canonicalChatOf: chat => provider.canonicalChatOf(chat),
+				didFinishRestore: claimed => { provider.didFinishRestore(claimed); finished.complete(); },
+			})),
+			windows: constObservable<readonly IChatWindow[]>([]),
+			open: async chat => { opened.push(chat.toString()); throw new Error('The window failed to open'); },
+			terminalsShown: () => false,
+			chatPart: () => undefined,
+			createdParts: () => [],
+		}));
+
+		const states: { readonly enabled: boolean; readonly opened: string[] }[] = [];
+		for (const info of [{ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved }, { state: AccountPolicyGateState.Satisfied }]) {
+			await timeout(0);
+			states.push({ enabled: provider.restoreEnabled.get(), opened: [...opened] });
+			gate.set(info);
+		}
+		await finished.p;
+		states.push({ enabled: provider.restoreEnabled.get(), opened: [...opened] });
+
+		assert.deepStrictEqual(states, [
+			{ enabled: false, opened: [] },
+			{ enabled: false, opened: [] },
+			{ enabled: true, opened: ['test:/main'] },
+		]);
 	});
 
 	test('the main part of a chat window follows the tabs setting, with none showing one tab so that its actions show, and arranges no groups on a double click', () => {

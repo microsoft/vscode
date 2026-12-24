@@ -52,6 +52,9 @@ export interface IClipboardService {
 	 */
 	hasResources(): Promise<boolean>;
 
+	/** Whether a file manager offers files that can be pasted through a native paste event. */
+	hasNativeFiles?(): Promise<boolean>;
+
 	/**
 	 * Resets the internal state of the clipboard (if any) without touching the real clipboard.
 	 *
