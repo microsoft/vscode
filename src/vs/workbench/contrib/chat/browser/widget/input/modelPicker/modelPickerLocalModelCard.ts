@@ -30,10 +30,10 @@ import { defaultButtonStyles } from '../../../../../../../platform/theme/browser
 import { getLocalModelErrorActionLabel } from '../../../agentSessions/agentHost/localModelErrorActions.js';
 import { buildLocalModelSetUpConsent, formatLocalModelBytes, formatLocalModelDuration, getLocalModelDrainingStreams, getLocalModelLoad, getLocalModelLoadProgress, getLocalModelLoadStepKey, getLocalModelSetUpAgreement, ILocalModelLicenseLink, ILocalModelSetUpConsent, isLocalModelReload, LocalModelEntryPath, LocalModelLoadTicker } from '../../../agentSessions/agentHost/localModelSetupFlow.js';
 import { getLocalModelServerStopId } from '../../../../../../services/agentHost/common/localModelService.js';
-import { createModelCardChoiceControl, IModelCardChoice } from './modelPickerCard.js';
-import { createMessageBanner } from './modelPickerHover.js';
+import { createModelCardChoiceControl, IModelCardChoice } from '../../../languageModels/modelPickerCard.js';
+import { createMessageBanner } from '../../../languageModels/modelPickerHover.js';
 import { formatLocalModelContextTokens, getLocalModelFamilyError, getLocalModelLoadStepLabel, getLocalModelOperationPercent, getLocalModelPausedLabel, getLocalModelPausedReasonLabel, getLocalModelPreparingLabel, getLocalModelRunningAction, getLocalModelServingContextTokens, getLocalModelStateLabel, getLocalModelThinkingProperty, getLocalModelThinkingTitle, ILocalModelDetails, ILocalModelDirectModelConfig, ILocalModelFamilyError, ILocalModelPickerActionRequest, needsLocalModelSetUpConsent } from './modelPickerLocalModelItems.js';
-import { getModelConfigChoices, setModelConfigValues } from './modelPickerModelConfig.js';
+import { getModelConfigChoices, setModelConfigValues } from '../../../languageModels/modelPickerModelConfig.js';
 
 /** The parts of the Status section that follow progress without a re-render. */
 interface IProgressElements {

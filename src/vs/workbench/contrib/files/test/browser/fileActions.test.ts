@@ -9,7 +9,7 @@ import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IBulkEditService } from '../../../../../editor/browser/services/bulkEditService.js';
+import { IBulkEditService, ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
@@ -27,6 +27,74 @@ import { ExplorerItem } from '../../common/explorerModel.js';
 
 suite('Files - Paste', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('only a focused Explorer context menu requests a native paste for external files', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const folder = new ExplorerItem(URI.file('/workspace'), instantiationService.get(IFileService), configurationService, NullFilesConfigurationService, undefined, true);
+		let focused = true;
+		let pastes = 0;
+		instantiationService.stub(IClipboardService, new class extends TestClipboardService {
+			async hasNativeFiles(): Promise<boolean> { return true; }
+			override async triggerPaste(): Promise<void> { pastes++; }
+		});
+		instantiationService.stub(IExplorerService, {
+			hasViewFocus: () => focused,
+			getEditable: () => undefined,
+			getContext: () => [folder]
+		});
+
+		await instantiationService.invokeFunction(pasteFileHandler, folder.resource);
+		const fromMenu = pastes;
+		await instantiationService.invokeFunction(pasteFileHandler, {});
+		const afterMultiRootMenu = pastes;
+		await instantiationService.invokeFunction(pasteFileHandler);
+		const afterKeyboard = pastes;
+		await instantiationService.invokeFunction(pasteFileHandler, new DataTransfer().files);
+		const afterEmptyFileList = pastes;
+		focused = false;
+		await instantiationService.invokeFunction(pasteFileHandler, {});
+		assert.deepStrictEqual({ fromMenu, afterMultiRootMenu, afterKeyboard, afterEmptyFileList, afterBlur: pastes }, {
+			fromMenu: 1, afterMultiRootMenu: 2, afterKeyboard: 2, afterEmptyFileList: 2, afterBlur: 2
+		});
+	});
+
+	test('external files are copied after an Explorer cut, while an Explorer paste still moves the cut item', async () => {
+		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple', confirmPasteNative: false } });
+		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, disposables);
+		const fileService = instantiationService.get(IFileService);
+		const source = new ExplorerItem(URI.file('/workspace/cut.txt'), fileService, configurationService, NullFilesConfigurationService, undefined, false);
+		const destination = new ExplorerItem(URI.file('/workspace/target'), fileService, configurationService, NullFilesConfigurationService, undefined, true);
+		const external = URI.file('/external/copied.txt');
+		const clipboardData = new DataTransfer();
+		clipboardData.items.add(new File(['contents'], 'copied.txt'));
+		const clipboardService = new TestClipboardService();
+		instantiationService.stub(IClipboardService, clipboardService);
+		const edits: ResourceFileEdit[] = [];
+		let context = [source];
+		instantiationService.stub(IExplorerService, {
+			getContext: () => context,
+			getEditable: () => undefined,
+			setToCopy: items => clipboardService.writeResources(items.map(item => item.resource)),
+			findClosest: () => null,
+			applyBulkEdit: async changes => { edits.push(...changes); },
+			select: async () => { }
+		});
+
+		await instantiationService.invokeFunction(cutFileHandler);
+		context = [destination];
+		await instantiationService.invokeFunction(pasteFileHandler, clipboardData.files, () => external.fsPath);
+
+		context = [source];
+		await instantiationService.invokeFunction(cutFileHandler);
+		context = [destination];
+		await instantiationService.invokeFunction(pasteFileHandler);
+
+		assert.deepStrictEqual(edits.map(edit => ({ from: edit.oldResource?.path, to: edit.newResource?.path, copy: !!edit.options.copy })), [
+			{ from: external.path, to: '/workspace/target/copied.txt', copy: true },
+			{ from: source.resource.path, to: '/workspace/target/cut.txt', copy: false },
+		]);
+	});
 
 	test('cut reports an existing destination without claiming the source was deleted (#206471)', async () => {
 		const configurationService = new TestConfigurationService({ explorer: { incrementalNaming: 'simple' } });

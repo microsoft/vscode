@@ -22,14 +22,16 @@ import { ServiceCollection } from '../../../../../platform/instantiation/common/
 import { MockScopableContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
-import { IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { StorageScope, StorageTarget, IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IEditorGroupView, IEditorGroupViewOptions, IEditorPartsView } from '../../../../browser/parts/editor/editor.js';
 import { EditorPart } from '../../../../browser/parts/editor/editorPart.js';
 import { AuxiliaryEditorPartImpl, IAuxiliaryEditorPartOpenOptions, withConfiguredWindowMode } from '../../../../browser/parts/editor/auxiliaryEditorPart.js';
 import { PART_GRID_CLASS } from '../../../../browser/parts/editor/partGridClass.js';
-import { EditorGroupLockActionsHiddenContext } from '../../../../common/contextkeys.js';
+import { EditorGroupLockActionsHiddenContext, MainEditorAreaVisibleContext } from '../../../../common/contextkeys.js';
 import { EditorCloseContext, EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorOpenContext, IEditorSerializer } from '../../../../common/editor.js';
+import { Event } from '../../../../../base/common/event.js';
+import { Memento } from '../../../../common/memento.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -38,10 +40,10 @@ import { createEditorParts, registerTestEditor, TestEditorParts, TestFileEditorI
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { UntitledTextEditorInput } from '../../../untitled/common/untitledTextEditorInput.js';
 import { IUntitledTextEditorService } from '../../../untitled/common/untitledTextEditorService.js';
-import { AuxiliaryWindowMode, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { AuxiliaryWindowMode, IAuxiliaryWindow, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { IHostService } from '../../../host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../layout/browser/layoutService.js';
-import { GroupDirection, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorPart, IEditorWorkingSet, IEditorWorkingSetOptions } from '../../common/editorGroupsService.js';
+import { GroupDirection, GroupsOrder, IAuxiliaryEditorPart, IEditorGroup, IEditorGroupsService, IEditorPart, IEditorWorkingSet, IEditorWorkingSetOptions } from '../../common/editorGroupsService.js';
 
 /**
  * An editor part that is created by someone else than the editor parts
@@ -848,5 +850,162 @@ suite('Editor Parts', () => {
 		modes.push(modeOf());
 
 		assert.deepStrictEqual(modes, [AuxiliaryWindowMode.Maximized, undefined, AuxiliaryWindowMode.Normal, undefined, undefined]);
+	});
+
+	test('mainWindow-scoped working sets leave floating auxiliary windows untouched, still close main-window non-transient parts, and leave full-scope working sets unchanged', async () => {
+		const { instantiationService, parts } = await createServices();
+		disposables.add(registerTestSerializer());
+		const floatingWindowId = mainWindow.vscodeWindowId + 1;
+		const floatingWindow = new class extends mock<IAuxiliaryWindow>() {
+			override createState() { return { bounds: { x: 10, y: 20, width: 800, height: 600 } }; }
+		}();
+		instantiationService.invokeFunction(accessor => accessor.get(IAuxiliaryWindowService)).getWindow = windowId => windowId === floatingWindowId ? floatingWindow : undefined;
+
+		let floatingClosed = 0;
+		const floatingContainer = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => floatingContainer.remove() });
+		const floatingPart = disposables.add(instantiationService.createInstance(AuxiliaryEditorPartImpl, floatingWindowId, parts, undefined, 'Floating'));
+		const floatingReg = disposables.add(parts.registerPart(floatingPart));
+		disposables.add(Event.once(floatingPart.onWillClose)(() => {
+			floatingClosed++;
+			floatingReg.dispose();
+		}));
+		floatingPart.create(floatingContainer);
+		floatingPart.layout(800, 600, 0, 0);
+
+		let mainWindowModalClosed = 0;
+		const modalContainer = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => modalContainer.remove() });
+		const modalLikePart = disposables.add(instantiationService.createInstance(AuxiliaryEditorPartImpl, mainWindow.vscodeWindowId, parts, undefined, 'MainModal'));
+		const modalReg = disposables.add(parts.registerPart(modalLikePart));
+		disposables.add(Event.once(modalLikePart.onWillClose)(() => {
+			mainWindowModalClosed++;
+			modalReg.dispose();
+		}));
+		modalLikePart.create(modalContainer);
+		modalLikePart.layout(600, 400, 0, 0);
+
+		const mainFile = disposables.add(new TestFileEditorInput(URI.file('/main.txt'), 'testTypeId'));
+		const floatingFile = disposables.add(new TestFileEditorInput(URI.file('/floating.txt'), 'testTypeId'));
+		const modalFile = disposables.add(new TestFileEditorInput(URI.file('/modal.txt'), 'testTypeId'));
+		await parts.testMainPart.activeGroup.openEditor(mainFile, { pinned: true });
+		await floatingPart.activeGroup.openEditor(floatingFile, { pinned: true });
+		await modalLikePart.activeGroup.openEditor(modalFile, { pinned: true });
+
+		// Legacy full-scope working set that would otherwise spawn auxiliary windows if applied under full scope.
+		let createdAuxiliaryParts = 0;
+		parts.createAuxiliaryEditorPart = async () => {
+			createdAuxiliaryParts++;
+			throw new Error('Main-window working sets must not recreate floating windows');
+		};
+		const legacyFullSet = parts.saveWorkingSet('legacy-full');
+		const mainWindowSet = parts.saveWorkingSet('main-only', { scope: 'mainWindow' });
+
+		await parts.applyWorkingSet('empty', { preserveFocus: true, scope: 'mainWindow' });
+		const afterEmpty = {
+			floatingClosed,
+			floatingEditors: floatingPart.activeGroup.editors.map(e => e.resource?.path),
+			mainWindowModalClosed,
+			mainEditors: parts.testMainPart.activeGroup.count,
+		};
+
+		// Applying even a legacy full-scope set under mainWindow scope never spawns or closes floating windows.
+		await parts.applyWorkingSet(legacyFullSet, { preserveFocus: true, scope: 'mainWindow' });
+		await parts.applyWorkingSet(mainWindowSet, { preserveFocus: true, scope: 'mainWindow' });
+		const afterScopedRestore = {
+			floatingClosed,
+			createdAuxiliaryParts,
+			floatingEditors: floatingPart.activeGroup.editors.map(e => e.resource?.path),
+			mainEditors: parts.mainPart.activeGroup.editors.map(editor => editor.resource?.path),
+		};
+		parts.mainPart.groups.flatMap(group => group.editors).forEach(editor => disposables.add(editor));
+
+		// Default scope ('all') still closes the floating auxiliary window.
+		await parts.applyWorkingSet('empty', { preserveFocus: true });
+
+		assert.deepStrictEqual({ afterEmpty, afterScopedRestore, floatingClosedAfterDefaultEmpty: floatingClosed }, {
+			afterEmpty: {
+				floatingClosed: 0,
+				floatingEditors: ['/floating.txt'],
+				mainWindowModalClosed: 1,
+				mainEditors: 0,
+			},
+			afterScopedRestore: {
+				floatingClosed: 0,
+				createdAuxiliaryParts: 0,
+				floatingEditors: ['/floating.txt'],
+				mainEditors: ['/main.txt'],
+			},
+			floatingClosedAfterDefaultEmpty: 1,
+		});
+
+		parts.deleteWorkingSet(legacyFullSet);
+		parts.deleteWorkingSet(mainWindowSet);
+	});
+
+	test('AuxiliaryEditorPartImpl binds MainEditorAreaVisibleContext to true independently of the parent context', async () => {
+		const instantiationService = workbenchInstantiationService({ contextKeyService: () => disposables.add(new ContextKeyService(new TestConfigurationService())) }, disposables);
+		instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
+		instantiationService.stub(IAuxiliaryWindowService, new class extends mock<IAuxiliaryWindowService>() { override getWindow() { return undefined; } }());
+		const parts = await createEditorParts(instantiationService, disposables);
+		instantiationService.stub(IEditorGroupsService, parts);
+		const rootContext = instantiationService.invokeFunction(accessor => accessor.get(IContextKeyService));
+		MainEditorAreaVisibleContext.bindTo(rootContext).set(false);
+
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => container.remove() });
+		const auxiliary = disposables.add(instantiationService.createInstance(AuxiliaryEditorPartImpl, mainWindow.vscodeWindowId + 1, parts, undefined, 'Floating'));
+		disposables.add(parts.registerPart(auxiliary));
+		auxiliary.create(container);
+		auxiliary.layout(800, 600, 0, 0);
+
+		assert.deepStrictEqual({
+			mainContext: rootContext.getContextKeyValue(MainEditorAreaVisibleContext.key),
+			auxiliaryContext: auxiliary.activeGroup.scopedContextKeyService.getContextKeyValue(MainEditorAreaVisibleContext.key),
+		}, {
+			mainContext: false,
+			auxiliaryContext: true,
+		});
+	});
+
+	test('a subclass overriding shouldRestoreAuxiliaryParts restores auxiliary windows at startup even when mainPart.willRestoreState is false', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const storageService = instantiationService.invokeFunction(accessor => accessor.get(IStorageService));
+		const restoredAuxiliaryStates: (IAuxiliaryEditorPartOpenOptions | undefined)[] = [];
+
+		class SubclassEditorParts extends TestEditorParts {
+			protected override shouldRestoreAuxiliaryParts(): boolean {
+				return true;
+			}
+			override async createAuxiliaryEditorPart(options?: IAuxiliaryEditorPartOpenOptions) {
+				restoredAuxiliaryStates.push(options);
+				return new class extends mock<IAuxiliaryEditorPart>() {
+					override readonly whenReady = Promise.resolve();
+					override readonly whenRestored = Promise.resolve();
+				}();
+			}
+		}
+
+		// Seed workspace memento with one auxiliary editor part state
+		const seedParts = await createEditorParts(instantiationService, disposables);
+		const auxState = { auxiliary: [{ state: seedParts.testMainPart.createState() }], mru: [0, 1] };
+		Memento.clear(StorageScope.WORKSPACE);
+		disposables.add({ dispose: () => Memento.clear(StorageScope.WORKSPACE) });
+		storageService.store('memento/workbench.editorParts', JSON.stringify({ 'editorparts.state': auxState }), StorageScope.WORKSPACE, StorageTarget.USER);
+
+		const parts = disposables.add(instantiationService.createInstance(SubclassEditorParts));
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		disposables.add({ dispose: () => container.remove() });
+		parts.testMainPart.create(container, { restorePreviousState: false });
+		parts.testMainPart.layout(800, 600, 0, 0);
+		await parts.whenReady;
+
+		assert.deepStrictEqual({
+			mainWillRestoreState: parts.testMainPart.willRestoreState,
+			restoredCount: restoredAuxiliaryStates.length,
+		}, {
+			mainWillRestoreState: false,
+			restoredCount: 1,
+		});
 	});
 });

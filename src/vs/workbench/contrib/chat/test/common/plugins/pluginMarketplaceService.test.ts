@@ -39,7 +39,7 @@ import { IWorkbenchGitHubService } from '../../../../../services/github/common/g
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { TestContextService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { AutoUpdateConfigurationValue, IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
-import { ChatConfiguration } from '../../../common/constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../../../common/constants.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
 import { AgentPluginEnablementService } from '../../../common/plugins/agentPluginEnablement.js';
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
@@ -84,6 +84,16 @@ function stubMarketplaceServices(instantiationService: TestInstantiationService,
 	instantiationService.stub(IMeteredConnectionService, service);
 	instantiationService.stub(IAgentPluginEnablementService, { copyEnablement: () => { } });
 	instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
+}
+
+async function setAIDisabled(configurationService: TestConfigurationService, disabled: boolean): Promise<void> {
+	await configurationService.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+	configurationService.onDidChangeConfigurationEmitter.fire({
+		source: ConfigurationTarget.USER,
+		affectedKeys: new Set([ChatAIDisabledSettingId]),
+		change: { keys: [ChatAIDisabledSettingId], overrides: [] },
+		affectsConfiguration: key => key === ChatAIDisabledSettingId,
+	});
 }
 
 function stubGitHubService(instantiationService: TestInstantiationService, store: Pick<DisposableStore, 'add'>, fetch: RequestFetch): GitHubService {
@@ -660,10 +670,11 @@ suite('PluginMarketplaceService - GitHub marketplace refs', () => {
 		const files = new Map<string, string>();
 		const ensureRepository = sinon.stub().resolves(repoDir);
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({
+		const configurationService = new TestConfigurationService({
 			[ChatConfiguration.PluginMarketplaces]: marketplaces,
 			[ChatConfiguration.PluginsEnabled]: true,
-		}));
+		});
+		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IEnvironmentService, { cacheHome: URI.file('/cache') });
 		const fileService = {
 			readFile: async (resource: URI) => {
@@ -695,7 +706,7 @@ suite('PluginMarketplaceService - GitHub marketplace refs', () => {
 		instantiationService.stub(IExtensionsWorkbenchService, { getAutoUpdateValue: () => 'off' });
 		stubMarketplaceServices(instantiationService);
 		const service = store.add(instantiationService.createInstance(PluginMarketplaceService));
-		return { service, gitHubService, storageService, ensureRepository, fileService, files, repoDir };
+		return { service, configurationService, gitHubService, storageService, ensureRepository, fileService, files, repoDir };
 	}
 
 	test('resolves each configured ref once and combines the first matching pinned definitions', async () => {
@@ -844,6 +855,31 @@ suite('PluginMarketplaceService - GitHub marketplace refs', () => {
 			}, { plugins: [], aborted: true, disposals: 1, clones: 0, errors: [] });
 		});
 	}
+
+	test('disabling AI during a marketplace fetch cancels the request before clone fallback', async () => {
+		const started = new DeferredPromise<CancellationToken>();
+		const response = new DeferredPromise<Response>();
+		const { service, configurationService, ensureRepository } = createService(async (input, _init, token) => {
+			if (String(input).includes('/microsoft/vscode/')) {
+				return new Response(String(input).includes('/commits/') ? commit : '{"plugins":[{"name":"cached"}]}');
+			}
+			assert.ok(token);
+			void started.complete(token);
+			return response.p;
+		}, ['microsoft/vscode', 'microsoft/other']);
+		await service.fetchMarketplacePlugins(CancellationToken.None, new Set([parseMarketplaceReference('microsoft/vscode')!.canonicalId]));
+		const pending = service.fetchMarketplacePlugins(CancellationToken.None);
+		const token = await started.p;
+		await setAIDisabled(configurationService, true);
+		await setAIDisabled(configurationService, false);
+		await response.complete(new Response('', { status: 404 }));
+		assert.deepStrictEqual({
+			results: await pending,
+			aborted: token.isCancellationRequested,
+			clones: ensureRepository.callCount,
+			previousResults: service.lastFetchedPlugins.get().map(plugin => plugin.name),
+		}, { results: [], aborted: true, clones: 0, previousResults: ['cached'] });
+	});
 
 	test('falls back to cloning a private repository and invalidates its public catalog on refresh', async () => {
 		let privateRepo = false;
@@ -1166,6 +1202,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 
 	function createService(options?: {
 		configurationService?: TestConfigurationService;
+		fileService?: IFileService;
 		meteredConnectionService?: IMeteredConnectionService;
 		pluginRepositoryService?: Partial<IAgentPluginRepositoryService>;
 		managedSettingsService?: IManagedSettingsService;
@@ -1178,7 +1215,7 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 			[ChatConfiguration.PluginsEnabled]: true,
 		}));
 		instantiationService.stub(IEnvironmentService, { cacheHome: URI.file('/cache') } as Partial<IEnvironmentService> as IEnvironmentService);
-		instantiationService.stub(IFileService, {} as unknown as IFileService);
+		instantiationService.stub(IFileService, options?.fileService ?? {});
 		instantiationService.stub(IAgentPluginRepositoryService, {
 			agentPluginsHome: URI.file('/agent-plugins'),
 			...options?.pluginRepositoryService,
@@ -1375,6 +1412,77 @@ suite('PluginMarketplaceService - installed plugins lifecycle', () => {
 		const installed = service.installedPlugins.get();
 		assert.strictEqual(installed.length, 1);
 		assert.strictEqual(installed[0].plugin.name, 'my-plugin');
+	});
+
+	test('does not fetch plugin marketplaces or check for updates until AI features are enabled', async () => {
+		let runIdle: ((idle: IdleDeadline) => void) | undefined;
+		store.add(installFakeRunWhenIdle((_target, runner) => {
+			runIdle = runner;
+			return Disposable.None;
+		}));
+		const configurationService = new TestConfigurationService({
+			[ChatAIDisabledSettingId]: true,
+			[ChatConfiguration.PluginsEnabled]: true,
+			[ChatConfiguration.PluginMarketplaces]: ['https://example.com/team/plugins.git'],
+		});
+		const ensureRepository = sinon.stub().resolves(URI.file('/cache/plugins'));
+		const fetchRepository = sinon.stub().resolves(false);
+		const service = createService({ configurationService, pluginRepositoryService: { ensureRepository, fetchRepository } });
+		service.addInstalledPlugin(URI.file('/agent-plugins/my-plugin'), makePlugin('my-plugin', 'my-plugin'));
+		assert.ok(runIdle);
+		runIdle({ didTimeout: false, timeRemaining: () => 50 });
+		await service.fetchMarketplacePlugins(CancellationToken.None);
+		await timeout(0);
+		const checksWhileDisabled = fetchRepository.callCount;
+
+		await setAIDisabled(configurationService, false);
+		await timeout(0);
+		assert.deepStrictEqual({ clonesWhileDisabled: ensureRepository.callCount, checksWhileDisabled, checksAfterEnable: fetchRepository.callCount }, {
+			clonesWhileDisabled: 0, checksWhileDisabled: 0, checksAfterEnable: 1,
+		});
+	});
+
+	test('retries the update check when installed plugins finish loading after AI is re-enabled', async () => {
+		let runIdle: ((idle: IdleDeadline) => void) | undefined;
+		store.add(installFakeRunWhenIdle((_target, runner) => {
+			runIdle = runner;
+			return Disposable.None;
+		}));
+		const metadata = new DeferredPromise<void>();
+		const fileService = store.add(new class extends FileService {
+			override async readFile(resource: URI) {
+				if (basename(resource) === 'marketplace.json') {
+					await metadata.p;
+				}
+				return super.readFile(resource);
+			}
+		}(new NullLogService()));
+		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		const home = URI.file('/agent-plugins');
+		const repo = joinPath(home, 'repo');
+		const marketplace = 'https://example.com/team/plugins.git';
+		await fileService.writeFile(joinPath(home, 'installed.json'), VSBuffer.fromString(JSON.stringify({
+			version: 1,
+			installed: [{ pluginUri: joinPath(repo, 'demo').toString(), relativePath: 'repo/demo', marketplace, name: 'demo' }],
+		})));
+		await fileService.writeFile(joinPath(repo, 'marketplace.json'), VSBuffer.fromString(JSON.stringify({
+			plugins: [{ name: 'demo', source: './demo' }],
+		})));
+		const configurationService = new TestConfigurationService({ [ChatAIDisabledSettingId]: true, [ChatConfiguration.PluginsEnabled]: true });
+		const fetchRepository = sinon.stub().resolves(false);
+		const service = createService({ configurationService, fileService, pluginRepositoryService: { getRepositoryUri: () => repo, fetchRepository } });
+		assert.ok(runIdle);
+		runIdle({ didTimeout: false, timeRemaining: () => 50 });
+		await setAIDisabled(configurationService, false);
+		await timeout(0);
+		const checksBeforeHydration = fetchRepository.callCount;
+
+		metadata.complete();
+		await waitForState(service.installedPlugins, plugins => plugins.length === 1);
+		await timeout(0);
+		assert.deepStrictEqual({ checksBeforeHydration, checksAfterHydration: fetchRepository.callCount }, {
+			checksBeforeHydration: 0, checksAfterHydration: 1,
+		});
 	});
 
 	test('periodic update checking pauses while metered and resumes when unmetered', async () => {

@@ -26,9 +26,10 @@ import { readAgentModelGroupId, readAgentModelSourceId } from '../../../../../..
 import { parseByokModelSourceId } from '../../../../../../platform/agentHost/common/byokModelSource.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { isModelRouterRow, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
+import { isModelRouterRow, modelRouterNameFromModelId, readModelRouterDescription, readModelRouterUri } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
-import type { IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
+import { getModelRouterName, type IAgentHostModelRouterStatusService } from './agentHostModelRouterStatusService.js';
+import type { IModelRouterIconService } from './modelRouterIconService.js';
 import { AUTO_RAW_MODEL_ID, COPILOT_VENDOR_ID, ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelChatProvider, ILanguageModelConfigurationSchema, ILanguageModelsService } from '../../../common/languageModels.js';
 import { languageModelSourcePresentationRegistry } from '../../../common/languageModelSourcePresentation.js';
 import { MODEL_GATEWAY_VENDOR } from '../../../common/modelGateway.js';
@@ -87,8 +88,18 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		private readonly _fromAgentHost: (uri: URI) => URI = uri => uri,
 		/** The files on this machine of the model routers that this window registers with the host. */
 		private readonly _registeredModelRouters?: Pick<IAgentHostModelRouterStatusService, 'onDidChange' | 'getFile'>,
+		/** The icons the user gave their model routers. */
+		private readonly _modelRouterIcons?: Pick<IModelRouterIconService, 'onDidChange' | 'getIcon'>,
 	) {
 		super();
+
+		if (this._modelRouterIcons) {
+			this._register(this._modelRouterIcons.onDidChange(() => {
+				if (this._models.some(isModelRouterRow)) {
+					this._onDidChange.fire();
+				}
+			}));
+		}
 
 		// A registered router's row links to its file, which the user may add, move or remove.
 		if (this._registeredModelRouters) {
@@ -291,7 +302,7 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 	 * picker show: the one it has on the agent host, or the one on this machine of a router that this window
 	 * registers with the host. Other models have none of these.
 	 */
-	private _modelRouterDetailsFor(model: SessionModelInfo): Pick<ILanguageModelChatMetadata, 'detailsResource' | 'modelRouterRoutes' | 'modelRouterSwitching'> {
+	private _modelRouterDetailsFor(model: SessionModelInfo): Pick<ILanguageModelChatMetadata, 'detailsResource' | 'modelRouterRoutes' | 'modelRouterSwitching' | 'modelRouterIcon'> {
 		if (!isModelRouterRow(model)) {
 			return {};
 		}
@@ -300,10 +311,14 @@ export class AgentHostLanguageModelProvider extends Disposable implements ILangu
 		const file = routerUri ? this._fromAgentHost(URI.parse(routerUri))
 			: model.modelSourceId !== undefined ? this._registeredModelRouters?.getFile(model.modelSourceId) : undefined;
 		const modelRouterSwitching = readAgentModelRouterSwitchingMeta(model);
+		// A router this window registered with the host is known there by another name than the user's.
+		const router = (model.modelSourceId !== undefined ? getModelRouterName(model.modelSourceId) : undefined) ?? modelRouterNameFromModelId(model.id);
+		const modelRouterIcon = router ? this._modelRouterIcons?.getIcon(router) : undefined;
 		return {
 			...(file ? { detailsResource: file } : {}),
 			modelRouterRoutes: readAgentModelRouterRoutesMeta(model),
 			...(modelRouterSwitching ? { modelRouterSwitching } : {}),
+			...(modelRouterIcon ? { modelRouterIcon } : {}),
 		};
 	}
 

@@ -12,7 +12,7 @@ import { MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
 import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../common/modelRouterConfig.js';
 import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPickCallQuestion, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
 
-/** Routing holds up the turn, so a slow decision falls back to the router's first route. */
+/** Routing holds up the turn, so a slow decision falls back to the router's fallback route. */
 const DECISION_TIMEOUT_MS = 5000;
 /** Limits on what is sent, as UTF-8 bytes after JSON escaping, which is how the runtime measures requests. */
 export const modelRouterRequestLimits = {

@@ -320,6 +320,7 @@ suite('Agent Host Copilot Connector tool calls (mock LLM)', function () {
 				definition: {
 					type: 'multi-turn',
 					turns: [
+						{ kind: 'tool-calls', toolCalls: [{ toolNamePattern: /^tool_search_tool$/, arguments: { query: 'mail_ping' } }] },
 						// Connector server IDs embed a runtime-generated hash, so match the tool by its MCP tool name.
 						{ kind: 'tool-calls', toolCalls: [{ toolNamePattern: /^github-copilot-connector-[0-9a-f]+-mail_ping$/, arguments: {} }] },
 						{ kind: 'content', chunks: [{ content: 'CONNECTOR_TOOL_DONE', delayMs: 0 }] },

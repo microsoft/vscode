@@ -25,6 +25,9 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
+    default: false
   # What the job builds. The product and flaky-smoke builds build everything; a CI test job builds
   # only what its tests use (see product-build-linux-ci.yml).
   - name: VSCODE_BUILD_CLIENT
@@ -82,11 +85,13 @@ steps:
       parameters:
         vscodePlatform: linux
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+        VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
     - template: ../../common/dictation-runtime-produce.yml@self
       parameters:
         vscodePlatform: linux
         VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+        VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
   - template: ../../common/mixin-vscode-capi.yml@self
 
@@ -101,7 +106,7 @@ steps:
 
   # One Compile job uploads the Copilot source maps, in publishing builds only: CI builds never publish, and the
   # SDK validation build has no CDN connection.
-  - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true)) }}:
+  - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
     - template: ../../copilot/upload-sourcemaps-steps.yml@self
 
   - ${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), eq(parameters.VSCODE_BUILD_PRODUCT_ASSETS, true)) }}:

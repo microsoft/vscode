@@ -5,6 +5,7 @@
 
 import { Command, commands, Disposable, Event, EventEmitter, Memento, Uri, workspace, l10n } from 'vscode';
 import type { PostCommitCommandsProvider } from './api/git';
+import { RefType } from './api/git.constants';
 import { IRepositoryResolver, Repository } from './repository';
 import { ApiRepository } from './api/api1';
 import { dispose } from './util';
@@ -127,6 +128,14 @@ export class CommitCommandsCenter {
 	}
 
 	getSecondaryCommands(): Command[][] {
+		// A detached HEAD (including a tag) can be
+		// amended, but has no branch for post-commit
+		// commands.
+		const head = this.repository.HEAD;
+		if (!head?.name || head.type === RefType.Tag) {
+			return head?.commit ? [this.getCommitCommands()] : [];
+		}
+
 		const commandGroups: Command[][] = [];
 
 		for (const provider of this.postCommitCommandsProviderRegistry.getPostCommitCommandsProviders()) {
