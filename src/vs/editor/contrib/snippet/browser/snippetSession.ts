@@ -33,6 +33,13 @@ interface IUntransformedState {
 	readonly placeholders: Map<Placeholder, { readonly start: number; readonly end: number }>;
 }
 
+interface IEnclosedState {
+	readonly text: string;
+	readonly enclosingText: string;
+	/** Offset relative to the start of the enclosing placeholder */
+	readonly offset: number;
+}
+
 export class OneSnippet {
 
 	private _placeholderDecorations?: Map<Placeholder, string>;
@@ -43,6 +50,11 @@ export class OneSnippet {
 	 * The value is defined while the transformation is applied and allows to revert it.
 	 */
 	private readonly _mergedTransformPlaceholders = new Map<Placeholder, IUntransformedState | undefined>();
+	/**
+	 * What placeholders with a merged snippet looked like when the active placeholder, which
+	 * is around them, was entered. Used to detect that they have been overwritten.
+	 */
+	private readonly _enclosedMergedPlaceholders = new Map<Placeholder, IEnclosedState>();
 	private _offset: number = -1;
 	_placeholderGroupsIdx: number;
 	_nestingLevel: number = 1;
@@ -199,6 +211,15 @@ export class OneSnippet {
 
 		if (couldSkipThisPlaceholder) {
 			this.move(fwd);
+			return;
+		}
+
+		this._enclosedMergedPlaceholders.clear();
+		for (const placeholder of this._mergedTransformPlaceholders.keys()) {
+			const state = this._getEnclosedState(placeholder);
+			if (state) {
+				this._enclosedMergedPlaceholders.set(placeholder, state);
+			}
 		}
 	}
 
@@ -295,22 +316,44 @@ export class OneSnippet {
 	getObsoleteMergedTransforms(): number[] {
 		const result: number[] = [];
 		const entries = [...this._mergedTransformPlaceholders];
-		const active = new Set(this._placeholderGroups.at(Math.max(0, this._placeholderGroupsIdx)));
 		for (let i = 0; i < entries.length; i++) {
 			const [placeholder, untransformed] = entries[i];
-			const enclosing = this._snippet.enclosingPlaceholders(placeholder);
-			if (enclosing.some(candidate => this._mergedTransformPlaceholders.get(candidate))) {
+			if (this._snippet.enclosingPlaceholders(placeholder).some(enclosing => this._mergedTransformPlaceholders.get(enclosing))) {
 				// the transformation of an enclosing placeholder has replaced the text of this one
 				continue;
 			}
-			const text = this._getPlaceholderText(placeholder);
-			const isEdited = untransformed && text !== untransformed.transformedText;
-			const isOverwritten = !text && enclosing.some(candidate => active.has(candidate));
-			if (isEdited || isOverwritten) {
+			const isEdited = untransformed && this._getPlaceholderText(placeholder) !== untransformed.transformedText;
+			if (isEdited || this._isOverwritten(placeholder)) {
 				result.push(i);
 			}
 		}
 		return result;
+	}
+
+	private _isOverwritten(placeholder: Placeholder): boolean {
+		const before = this._enclosedMergedPlaceholders.get(placeholder);
+		const now = this._getEnclosedState(placeholder);
+		if (!before || !now || now.text) {
+			return false;
+		}
+		// The text can be empty without having been overwritten, e.g. when that's the
+		// result of the transformation. Then nothing around it must have changed.
+		return Boolean(before.text) || before.enclosingText !== now.enclosingText || before.offset !== now.offset;
+	}
+
+	private _getEnclosedState(placeholder: Placeholder): IEnclosedState | undefined {
+		const model = this._editor.getModel();
+		const enclosing = this._snippet.enclosingPlaceholders(placeholder).find(candidate => this._placeholderGroups[this._placeholderGroupsIdx]?.includes(candidate));
+		const range = this._getPlaceholderRange(placeholder);
+		const enclosingRange = enclosing && this._getPlaceholderRange(enclosing);
+		if (!model || !range || !enclosingRange) {
+			return undefined;
+		}
+		return {
+			text: model.getValueInRange(range),
+			enclosingText: model.getValueInRange(enclosingRange),
+			offset: model.getOffsetAt(range.getStartPosition()) - model.getOffsetAt(enclosingRange.getStartPosition())
+		};
 	}
 
 	/**
@@ -341,10 +384,14 @@ export class OneSnippet {
 		}
 	}
 
+	private _getPlaceholderRange(placeholder: Placeholder): Range | null {
+		const id = this._placeholderDecorations?.get(placeholder);
+		return id ? this._editor.getModel()?.getDecorationRange(id) ?? null : null;
+	}
+
 	private _getPlaceholderText(placeholder: Placeholder): string {
-		const model = this._editor.getModel()!;
-		const range = model.getDecorationRange(this._placeholderDecorations!.get(placeholder)!);
-		return range ? model.getValueInRange(range) : '';
+		const range = this._getPlaceholderRange(placeholder);
+		return range ? this._editor.getModel()!.getValueInRange(range) : '';
 	}
 
 	private _enclosingPlaceholders(placeholders: Placeholder[]): Set<Placeholder> {

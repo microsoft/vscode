@@ -786,7 +786,7 @@ suite('SnippetController2', function () {
 		});
 
 		test('transformation is dropped when an enclosing placeholder is replaced', function () {
-			start('\${1:\${2/.*/BAD/}}|$0');
+			start('${1:${2/.*/BAD/}}|$0');
 			ctrl.next();
 			ctrl.insert('foo(${1:x})');
 			ctrl.prev();
@@ -799,7 +799,7 @@ suite('SnippetController2', function () {
 		});
 
 		test('transformation is dropped when an enclosing placeholder is replaced (applied)', function () {
-			start('\${1:a\${2/.+/BAD/}}|$3|$0');
+			start('${1:a${2/.+/BAD/}}|$3|$0');
 			ctrl.next();
 			ctrl.insert('foo(${1:x})');
 			ctrl.next();
@@ -816,7 +816,7 @@ suite('SnippetController2', function () {
 
 		suite('is dropped when an enclosing placeholder is overwritten', function () {
 
-			for (const template of ['\${1:\${2/.*/BAD/}}|$0', '\${1:a\${2/.*/BAD/}}|$0', '\${1:\${2/.*/BAD/}c}|$0', '\${1:a\${2/.*/BAD/}c}|$0']) {
+			for (const template of ['${1:${2/.*/BAD/}}|$0', '${1:a${2/.*/BAD/}}|$0', '${1:${2/.*/BAD/}c}|$0', '${1:a${2/.*/BAD/}c}|$0']) {
 				for (const text of ['bar', '']) {
 					test(`${template}, ${text ? 'typing' : 'deleting'}`, function () {
 						start(template);
@@ -835,7 +835,7 @@ suite('SnippetController2', function () {
 			}
 
 			test('after it was applied', function () {
-				start('\${1:a\${2/.*/BAD/}c}|$3|$0');
+				start('${1:a${2/.*/BAD/}c}|$3|$0');
 				ctrl.next();
 				ctrl.insert('foo(${1:x})');
 				ctrl.next();
@@ -851,7 +851,7 @@ suite('SnippetController2', function () {
 			});
 
 			test('enclosing placeholder comes last and the transformed text is empty', function () {
-				start('\${2:a\${1/.*//}c}|$3|$0');
+				start('${2:a${1/.*//}c}|$3|$0');
 				ctrl.insert('foo(${1:x})');
 				ctrl.next();
 				ctrl.next();
@@ -863,11 +863,41 @@ suite('SnippetController2', function () {
 				assert.strictEqual(model.getValue(), 'bar||');
 			});
 
+			test('but not when the transformed text is empty and unchanged', function () {
+				start('${2:a${1/.*//}c}|$3|$0');
+				ctrl.insert('foo(${1:x})');
+				ctrl.next();
+				ctrl.next();
+				assert.strictEqual(model.getValue(), 'ac||');
+				assertSelections(editor, new Selection(1, 1, 1, 3));
+				ctrl.prev();
+				assert.strictEqual(model.getValue(), 'afoo(x)c||');
+				assertSelections(editor, new Selection(1, 8, 1, 8));
+				ctrl.prev();
+				assertSelections(editor, new Selection(1, 6, 1, 7));
+				ctrl.next();
+				ctrl.next();
+				assert.strictEqual(model.getValue(), 'ac||');
+			});
+
+			test('even when that is undone', function () {
+				start('${1:a${2/.*/BAD/}c}|$0');
+				ctrl.next();
+				ctrl.insert('foo(${1:x})');
+				ctrl.prev();
+				model.pushStackElement();
+				type('b');
+				model.undo();
+				assert.strictEqual(model.getValue(), 'afoo(x)c|');
+				ctrl.finish();
+				assert.strictEqual(model.getValue(), 'afoo(x)c|');
+			});
+
 			test('multiple cursors', function () {
 				ctrl = instaService.createInstance(SnippetController2, editor);
 				model.setValue('\n');
 				editor.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)]);
-				ctrl.insert('\${1:a\${2/.*/BAD/}}|$0');
+				ctrl.insert('${1:a${2/.*/BAD/}}|$0');
 				ctrl.next();
 				ctrl.insert('foo(${1:x})');
 				ctrl.prev();
@@ -877,7 +907,7 @@ suite('SnippetController2', function () {
 			});
 
 			test('but not when only a part of the nested snippet changed', function () {
-				start('\${1:a\${2/o/0/}c}|$0');
+				start('${1:a${2/o/0/}c}|$0');
 				ctrl.next();
 				ctrl.insert('foo(${1:x})');
 				ctrl.prev();
@@ -889,7 +919,7 @@ suite('SnippetController2', function () {
 			});
 
 			test('but not when leaving the enclosing placeholder unchanged', function () {
-				start('\${1:a\${2/o/0/}c}|$0');
+				start('${1:a${2/o/0/}c}|$0');
 				ctrl.next();
 				ctrl.insert('foo(${1:x})');
 				ctrl.prev();
