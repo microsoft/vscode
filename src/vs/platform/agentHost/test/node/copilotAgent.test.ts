@@ -36145,6 +36145,94 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	suite('cold idle chat history', () => {
+		const journal = (...prompts: string[]): SessionEvent[] => toSessionEvents(prompts.flatMap((prompt, index) => [
+			{ type: 'user.message', data: { content: prompt } },
+			{ type: 'assistant.message', data: { messageId: `reply-${index}`, content: `Reply ${index}`, toolRequests: [] } },
+			{ type: 'session.idle', data: {} },
+		])).map((event, index) => ({ ...event, id: `event-${index}`, timestamp: '2026-03-01T00:00:00.000Z', parentId: null }));
+
+		async function createColdChat(sessionId: string) {
+			const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/cold-history-`);
+			const sessionDataService = disposables.add(new TestSessionDataService());
+			const session = AgentSession.uri('copilotcli', sessionId);
+			const dbRef = sessionDataService.openDatabase(session);
+			try {
+				await dbRef.object.setMetadata('copilot.workingDirectory', URI.file(workingDirectory).toString());
+			} finally {
+				dbRef.dispose();
+			}
+			const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+			const runtime = new MockCopilotSession(sessionId);
+			let resumeCalls = 0;
+			client.resumeSession = async () => {
+				resumeCalls++;
+				await timeout(0);
+				return runtime as unknown as CopilotSession;
+			};
+			const { agent } = createTestAgentContext(disposables, { copilotClient: client, useRealResumePath: true, sessionDataService });
+			afterTest(async () => {
+				await disposeAgent(agent);
+				await fs.rm(workingDirectory, { recursive: true, force: true });
+			});
+			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'token');
+			const chat = defaultChatUri(session);
+			const context = exactChatContext(session, chat, session);
+			await agent.materializeChat(chat, context, JSON.stringify({ sdkSessionId: sessionId }));
+			return { agent, client, runtime, chat, context, resumeCalls: () => resumeCalls };
+		}
+
+		test('reads an idle chat from its journal, resumes once for concurrent sends, and re-reads after release', async () => {
+			const { agent, client, runtime, chat, context, resumeCalls } = await createColdChat('cold-history-lazy');
+			let journalReads = 0;
+			let events = journal('First prompt');
+			client.rpc.sessions.readPersistedEvents = async () => {
+				journalReads++;
+				return { events, cursor: 'end', hasMore: false, cursorStatus: 'ok' };
+			};
+			runtime.historyEvents.push(...events);
+			const prompts = (turns: readonly Turn[]) => turns.map(turn => turn.message.text);
+
+			const opened = prompts(await agent.chats.getMessages(chat, context));
+			const reopened = prompts(await agent.chats.getMessages(chat, context));
+			const cold = { resumeCalls: resumeCalls(), live: hasLiveChat(agent, chat), journalReads };
+
+			await Promise.all([
+				agent.chats.sendMessage(chat, 'Second prompt', undefined, undefined, undefined, undefined, context),
+				agent.chats.sendMessage(chat, 'Third prompt', undefined, undefined, undefined, undefined, context),
+			]);
+			const live = { resumeCalls: resumeCalls(), live: hasLiveChat(agent, chat), sendCalls: runtime.sendCalls, turns: prompts(await agent.chats.getMessages(chat, context)) };
+
+			await agent.chats.releaseChat(chat, context);
+			events = journal('First prompt', 'Second prompt', 'Third prompt');
+			const afterRelease = { turns: prompts(await agent.chats.getMessages(chat, context)), resumeCalls: resumeCalls(), live: hasLiveChat(agent, chat), journalReads };
+
+			assert.deepStrictEqual({ opened, reopened, cold, live, afterRelease }, {
+				opened: ['First prompt'],
+				reopened: ['First prompt'],
+				cold: { resumeCalls: 0, live: false, journalReads: 1 },
+				live: { resumeCalls: 1, live: true, sendCalls: 2, turns: ['First prompt'] },
+				afterRelease: { turns: ['First prompt', 'Second prompt', 'Third prompt'], resumeCalls: 1, live: false, journalReads: 2 },
+			});
+		});
+
+		test('resumes to read history when the journal cannot be read', async () => {
+			const { agent, client, runtime, chat, context, resumeCalls } = await createColdChat('cold-history-fallback');
+			client.rpc.sessions.readPersistedEvents = async () => {
+				throw new Error('Persisted events are unavailable');
+			};
+			runtime.historyEvents.push(...journal('Runtime prompt'));
+
+			const turns = await agent.chats.getMessages(chat, context);
+
+			assert.deepStrictEqual({ turns: turns.map(turn => turn.message.text), resumeCalls: resumeCalls(), live: hasLiveChat(agent, chat) }, {
+				turns: ['Runtime prompt'],
+				resumeCalls: 1,
+				live: true,
+			});
+		});
+	});
+
 	suite('_resumeSession dedup', () => {
 		// Regression: two concurrent paths (e.g. an outdated-config refresh in
 		// `sendMessage` and a `getSessionMessages` subscribe) each calling

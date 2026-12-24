@@ -10775,11 +10775,12 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._provisionalSessions.get(context.provisionalKey)?.sdkSessionId === context.sdkSessionId) {
 			return [];
 		}
-		// Session hydration can request history before the returning client republishes its customizations.
-		// Keep released canvas continuity cold until that publication can resume the runtime with its providers.
-		const releasedCanvasContinuity = !context.target && context.sdkSessionId ? this._releasedCanvasContinuity(context) : undefined;
-		if (!context.target && context.sdkSessionId && (context.credentials || releasedCanvasContinuity || this._readOnlyChatInputErrors.get(context.chatKey)?.errorType === 'sessionAdoptionPending')) {
-			return (await this._readPersistedChatHistory(context, context.sdkSessionId)).turns;
+		const persisted = await this._readPersistedHistoryInsteadOfResuming(context);
+		if (persisted) {
+			return persisted.turns;
+		}
+		if (this._isShuttingDown) {
+			return [];
 		}
 		const entry = await this._queueChat(context.lifetimeId, context.sequencerKey, 'getChatMessages', async () => {
 			const resolved = this._resolveChatContext(chat, sessionOrContext);
@@ -10881,14 +10882,53 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return JSON.stringify([sdkSessionId, context.ownerSession.toString(), context.resource.toString(), context.ownerRef.getSubagentChatUriFormat()]);
 	}
 
-	/** Reads an isolated chat's journal without acquiring execution credentials or starting its extensions. */
-	private _readPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
+	/**
+	 * Reads a chat's history from its persisted journal instead of resuming its runtime, or returns `undefined` when
+	 * the chat must resolve through its runtime. Viewing an idle chat needs only its journal: resuming it starts its
+	 * extensions and holds it in use, which keeps it from the residency limit's ordinary idle release. The first
+	 * operation that needs the runtime resumes it. A live, provisional or relaunching chat keeps resolving through its
+	 * runtime, and so does an ordinary chat whose journal can't be read.
+	 */
+	private async _readPersistedHistoryInsteadOfResuming(context: IResolvedCopilotChatContext): Promise<Awaited<ReturnType<typeof mapSessionEvents>> | undefined> {
+		if (context.target || !context.sdkSessionId
+			|| this._provisionalSessions.has(context.provisionalKey)
+			|| this._canvasHandoffs.has(context.chat)) {
+			return undefined;
+		}
+		// Session hydration can request history before the returning client republishes its customizations.
+		// Released canvas continuity stays cold until that publication can resume the runtime with its providers.
+		const isolated = !!context.credentials || !!this._releasedCanvasContinuity(context)
+			|| this._readOnlyChatInputErrors.get(context.chatKey)?.errorType === 'sessionAdoptionPending';
+		if (isolated) {
+			return this._readPersistedChatHistory(context, context.sdkSessionId, true);
+		}
+		// An adopted legacy chat is likelier to fail resuming (stale workspace metadata, missing extensions), and
+		// opening it resumes so such a failure blocks its input before the user types into it.
+		if (await this._isExtensionHostCliSession(context.sdkSessionId)) {
+			return undefined;
+		}
+		try {
+			return await this._readPersistedChatHistory(context, context.sdkSessionId, false);
+		} catch (error) {
+			if (isCancellationError(error) || this._isShuttingDown) {
+				throw error;
+			}
+			this._logService.info(`[Copilot:${context.ownerSessionId}] Could not read the persisted journal; resuming the chat to read its history: ${getErrorMessage(error)}`);
+			return undefined;
+		}
+	}
+
+	/**
+	 * Reads a chat's journal without acquiring execution credentials or starting its extensions. An `isolated` read
+	 * uses a storage-only client unless the chat already runs its own.
+	 */
+	private _readPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string, isolated = true): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
 		const identity = this._persistedChatHistoryIdentity(context, sdkSessionId);
 		const existing = this._persistedChatHistory.get(context.chatKey);
 		if (existing?.identity === identity) {
 			return existing.result;
 		}
-		const result = this._doReadPersistedChatHistory(context, sdkSessionId);
+		const result = this._doReadPersistedChatHistory(context, sdkSessionId, isolated);
 		this._persistedChatHistory.set(context.chatKey, { identity, result });
 		result.catch(() => {
 			if (this._persistedChatHistory.get(context.chatKey)?.result === result) {
@@ -10898,7 +10938,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return result;
 	}
 
-	private async _doReadPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
+	private async _doReadPersistedChatHistory(context: IResolvedCopilotChatContext, sdkSessionId: string, isolated: boolean): Promise<Awaited<ReturnType<typeof mapSessionEvents>>> {
 		const lifetime = this._getOrCreateSessionLifetime(context.lifetimeId);
 		const lease = await lifetime?.acquire();
 		if (!lifetime || !lease) {
@@ -10908,7 +10948,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			const token = lifetime.historyReadToken;
 			const [events, metadata] = await Promise.all([
 				this._withChatStorageClient(context.chatKey, client => readCopilotSessionEvents(cursor =>
-					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), token), true).catch(async error => {
+					client.rpc.sessions.readPersistedEvents({ sessionId: sdkSessionId, cursor, max: 1000, direction: 'backward' }), token), isolated).catch(async error => {
 						if (!isCopilotJournalCorruptionError(error)) {
 							throw error;
 						}
@@ -10977,9 +11017,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			return [];
 		}
 		const parentContext = this._resolveChatContext(spawnedFrom.chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner, resource: parentStorage, credentials });
-		if (!parentContext.target && parentContext.sdkSessionId && (parentContext.credentials || this._readOnlyChatInputErrors.get(parentContext.chatKey)?.errorType === 'sessionAdoptionPending')) {
-			const history = await this._readPersistedChatHistory(parentContext, parentContext.sdkSessionId);
-			return history.subagentTurnsByToolCallId.get(spawnedFrom.toolCallId) ?? [];
+		const persisted = await this._readPersistedHistoryInsteadOfResuming(parentContext);
+		if (persisted) {
+			return persisted.subagentTurnsByToolCallId.get(spawnedFrom.toolCallId) ?? [];
 		}
 		const parentEntry = await this._ensureResolvedChatSession(parentContext).catch(err => {
 			const error = getReadOnlyHistoryError(err);
