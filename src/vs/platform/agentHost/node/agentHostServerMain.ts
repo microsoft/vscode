@@ -32,7 +32,7 @@ import { IProductService } from '../../product/common/productService.js';
 import { parseShutdownTimeoutArg, shutdownAgentHostBeforeDispose } from './agentHostShutdown.js';
 import { flushAgentHostTelemetry } from './agentHostTelemetryService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { createAgentHostRuntime } from './agentHostBootstrap.js';
+import { createAgentHostRuntime, getAgentHostLogFileSize } from './agentHostBootstrap.js';
 import { AgentHostKeepAwake } from './agentHostKeepAwake.js';
 import { AgentHostPowerSaveBlocker } from './agentHostPowerSaveBlocker.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
@@ -192,7 +192,10 @@ async function main(): Promise<void> {
 		logService = disposables.add(new LogService(otlpLogger));
 	} else {
 		loggerService = new LoggerService(getLogLevel(environmentService), environmentService.logsHome);
-		const logger = loggerService.createLogger('agenthost-server', { name: localize('agentHostServer', "Agent Host Server") });
+		const logger = loggerService.createLogger('agenthost-server', {
+			name: localize('agentHostServer', "Agent Host Server"),
+			maxFileSize: getAgentHostLogFileSize(process.env.VSCODE_AGENT_HOST_REQUEST_DIFF_SURVIVAL_LOG),
+		});
 		logService = disposables.add(new LogService(logger, [otlpLogger]));
 		log('Starting standalone agent host server');
 	}

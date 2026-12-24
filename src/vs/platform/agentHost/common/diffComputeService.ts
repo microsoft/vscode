@@ -20,6 +20,21 @@ export interface IOffsetEdit {
 	newText: string;
 }
 
+export interface ISurvivalDiffChange {
+	readonly originalStart: number;
+	readonly originalLength: number;
+	readonly modifiedStart: number;
+	readonly modifiedLength: number;
+}
+
+export type ISurvivalDiffResult = {
+	readonly status: 'completed';
+	readonly changes: readonly ISurvivalDiffChange[];
+} | {
+	readonly status: 'failed' | 'timedOut';
+	readonly error: string;
+};
+
 export interface IDetailedDiffResult {
 	added: number;
 	removed: number;
@@ -71,6 +86,9 @@ export const DEFAULT_DIFF_TIMEOUT_MS = 5000;
  */
 export interface IDiffComputeService {
 	readonly _serviceBrand: undefined;
+
+	/** Computes exact hybrid UTF-16 changes for the opt-in request survival experiment. */
+	computeSurvivalDiff(original: string, modified: string, timeoutMs?: number): Promise<ISurvivalDiffResult>;
 
 	/**
 	 * Computes whitespace-sensitive line counts, as `git diff --numstat` counts them,

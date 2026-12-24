@@ -1449,6 +1449,23 @@ export class AgentHostGitService implements IAgentHostGitService {
 		}
 	}
 
+	async getBlobSize(workingDirectory: URI, ref: string, repoRelativePath: string): Promise<number | undefined> {
+		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
+		if (!repositoryRoot) {
+			return undefined;
+		}
+		const output = await this._runGit(repositoryRoot, ['cat-file', '-s', `${ref}:${repoRelativePath}`]);
+		if (output === undefined) {
+			return undefined;
+		}
+		const value = output.trim();
+		const size = Number(value);
+		if (!/^\d+$/.test(value) || !Number.isSafeInteger(size) || size < 0) {
+			throw new Error(`Invalid Git blob size for ${ref}:${repoRelativePath}`);
+		}
+		return size;
+	}
+
 	async showBlob(workingDirectory: URI, ref: string, repoRelativePath: string): Promise<VSBuffer | undefined> {
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
@@ -1753,14 +1770,22 @@ export class AgentHostGitService implements IAgentHostGitService {
 		return out.split('\x00').filter(Boolean);
 	}
 
-	async computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string }): Promise<readonly ISessionFileDiff[] | undefined> {
+	async computeFileDiffsBetweenRefs(workingDirectory: URI, options: { readonly sessionUri: string; readonly fromRef: string; readonly toRef: string; readonly paths?: readonly string[] }): Promise<readonly ISessionFileDiff[] | undefined> {
+		if (options.paths?.length === 0) {
+			return [];
+		}
 		const repositoryRoot = await this.getRepositoryRoot(workingDirectory);
 		if (!repositoryRoot) {
 			return undefined;
 		}
 
 		try {
-			const raw = await this._runGit(repositoryRoot, ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z', options.fromRef, options.toRef, '--']);
+			const raw = await this._runGit(repositoryRoot, [
+				'diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z',
+				...(options.paths ? ['--no-renames'] : []),
+				options.fromRef, options.toRef, '--',
+				...(options.paths?.map(path => `:(top,literal)${path}`) ?? []),
+			]);
 			if (raw === undefined) {
 				return undefined;
 			}

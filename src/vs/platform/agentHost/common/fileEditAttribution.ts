@@ -9,6 +9,7 @@ import { IOffsetEdit } from './diffComputeService.js';
 import { ToolResultFileEditContent } from './state/sessionState.js';
 import { URI } from '../../../base/common/uri.js';
 import { EditTelemetryTrigger } from '../../telemetry/common/editTelemetry.js';
+import { Event } from '../../../base/common/event.js';
 
 export const FILE_EDIT_ATTRIBUTION_PROPERTY = '_vscodeEditAttribution';
 // Workbench edit-source tracking reports a coverage gap when Agent Host attribution exceeds this cap.
@@ -78,8 +79,14 @@ export interface IAgentEditAttribution {
 
 export const IAgentEditAttributionService = createDecorator<IAgentEditAttributionService>('agentEditAttributionService');
 
+/** Metadata of an eligible, successfully recorded edit; never retains document contents. */
+export type IRecordedAgentEdit = Pick<IAgentEditAttribution, 'ownerSessionUri' | 'chatUri' | 'turnId' | 'toolCallId' | 'filePath'>;
+
 export interface IAgentEditAttributionService {
 	readonly _serviceBrand: undefined;
+	readonly isEnabled: boolean;
+	readonly onDidRecordEdit: Event<IRecordedAgentEdit>;
+	readonly onDidDisable: Event<void>;
 	/** Disabling attribution is permanent for the lifetime of the service. */
 	setEnabled(enabled: boolean): void;
 	recordEdit(edit: IAgentEditAttribution): Promise<IFileEditAttributionMarker | undefined>;
@@ -91,6 +98,9 @@ export interface IAgentEditAttributionService {
 
 export class NullAgentEditAttributionService implements IAgentEditAttributionService {
 	declare readonly _serviceBrand: undefined;
+	readonly isEnabled: boolean = false;
+	readonly onDidRecordEdit: Event<IRecordedAgentEdit> = Event.None;
+	readonly onDidDisable: Event<void> = Event.None;
 
 	setEnabled(_enabled: boolean): void { }
 

@@ -32,6 +32,7 @@ import { PullRequestChatContribution } from './pullRequest/pullRequestChatContri
 import { PullRequestCheckoutHintContribution } from './pullRequestCheckoutHint/pullRequestCheckoutHintContribution.js';
 import { SessionWorkspaceConversionContribution } from './sessionWorkspaceConversion/sessionWorkspaceConversionContribution.js';
 import { QueueDrainContribution } from './queueDrain/queueDrainContribution.js';
+import { RequestDiffSurvivalContribution } from './requestDiffSurvival/requestDiffSurvivalContribution.js';
 import { RemoteSessionOriginContribution } from './remoteSessionOrigin/remoteSessionOriginContribution.js';
 import { ResumeAfterRestartContribution } from './resumeAfterRestart/resumeAfterRestartContribution.js';
 import { ScheduledChatMovesContribution } from './scheduledChatMoves/scheduledChatMovesContribution.js';
@@ -69,6 +70,7 @@ export function registerBuiltInChatContributions(
 	registrations.add(contributions.registerContribution(WorktreeAnnouncementContribution));
 	registrations.add(contributions.registerContribution(WorktreeGitLfsContribution));
 	registrations.add(contributions.registerContribution(CheckpointAndChangesetContribution));
+	registrations.add(contributions.registerContribution(RequestDiffSurvivalContribution));
 	registrations.add(contributions.registerContribution(SessionWorkspaceConversionContribution));
 	registrations.add(contributions.registerContribution(FolderIsolationContribution));
 	registrations.add(contributions.registerContribution(ScheduledChatMovesContribution));

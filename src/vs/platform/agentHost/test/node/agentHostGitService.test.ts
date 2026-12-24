@@ -6,8 +6,9 @@
 import assert from 'assert';
 import * as fsPromises from 'fs/promises';
 import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { tmpdir } from 'os';
-import { join, relative, sep } from '../../../../base/common/path.js';
+import { basename, join, relative, sep } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { AgentHostGitService, canRestageOntoIndexCopy, formatGitError, getWorktreeAddFailureMessage, GitCheckoutProgressParser, isRetryableWorktreeRemovalError, parseChangedPaths, parseDefaultBranchRef, parseDefaultRemoteBranchRef, parseFetchRemoteUrls, parseGitDiffRawNumstat, parseGitHubRepoFromRemote, parseGitStatusV2, parseGitWorktrees, parseHasGitHubRemote, parseSingleLsTreeEntry, parseUntrackedPaths, selectDefaultPushRemote, summarizeStderrForError } from '../../node/agentHostGitService.js';
 import { buildGitBlobUri } from '../../node/gitDiffContent.js';
@@ -27,6 +28,74 @@ suite('AgentHostGitService', () => {
 	function gitArguments(): [IFileService, INativeEnvironmentService, NullLogService] {
 		return [new class extends mock<IFileService>() { }(), new class extends mock<INativeEnvironmentService>() { }(), new NullLogService()];
 	}
+
+	test('scoped checkpoint discovery uses literal paths and treats moves outside the cohort as removals', async () => {
+		const directory = await fsPromises.mkdtemp(join(tmpdir(), 'vscode-survival-cohort-'));
+		const gitCommand = promisify(execFile);
+		const git = async (...args: string[]) => (await gitCommand('git', args, { cwd: directory })).stdout.trim();
+		try {
+			await git('init', '--quiet');
+			const literal = 'file[1].txt';
+			await fsPromises.writeFile(join(directory, literal), 'original\n');
+			await fsPromises.writeFile(join(directory, 'file1.txt'), 'unrelated\n');
+			await fsPromises.writeFile(join(directory, 'deleted'), 'deleted\n');
+			await fsPromises.writeFile(join(directory, 'moved'), 'moved\n');
+			await git('add', '--all');
+			const before = await git('write-tree');
+			await fsPromises.writeFile(join(directory, literal), 'changed\n');
+			await fsPromises.writeFile(join(directory, 'file1.txt'), 'also changed\n');
+			await fsPromises.writeFile(join(directory, 'created'), 'created\n');
+			await fsPromises.unlink(join(directory, 'deleted'));
+			await fsPromises.rename(join(directory, 'moved'), join(directory, 'outside'));
+			await git('add', '--all');
+			const after = await git('write-tree');
+			const service = new AgentHostGitService(...gitArguments());
+			const options = { sessionUri: 'session', fromRef: before, toRef: after };
+			const diffs = await service.computeFileDiffsBetweenRefs(URI.file(directory), {
+				...options, paths: [literal, 'created', 'deleted', 'moved'],
+			});
+			assert.deepStrictEqual({
+				paths: diffs?.map(diff => ({
+					before: diff.before && basename(URI.parse(diff.before.uri).fsPath),
+					after: diff.after && basename(URI.parse(diff.after.uri).fsPath),
+				})),
+				empty: await service.computeFileDiffsBetweenRefs(URI.file(join(directory, 'not-a-repository')), { ...options, paths: [] }),
+			}, {
+				paths: [
+					{ before: undefined, after: 'created' },
+					{ before: 'deleted', after: undefined },
+					{ before: literal, after: literal },
+					{ before: 'moved', after: undefined },
+				],
+				empty: [],
+			});
+		} finally {
+			await fsPromises.rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	test('reads Git blob byte sizes without materializing content, including empty and unusual paths', async () => {
+		const directory = await fsPromises.mkdtemp(join(tmpdir(), 'vscode-survival-blob-size-'));
+		const gitCommand = promisify(execFile);
+		try {
+			await gitCommand('git', ['init', '--quiet'], { cwd: directory });
+			const name = 'unicode space 中文.txt';
+			await fsPromises.writeFile(join(directory, name), '中文');
+			await fsPromises.writeFile(join(directory, 'empty'), '');
+			await gitCommand('git', ['add', '--', name, 'empty'], { cwd: directory });
+			const { stdout } = await gitCommand('git', ['write-tree'], { cwd: directory });
+			const service = new AgentHostGitService(...gitArguments());
+			const repository = URI.file(directory);
+			const ref = stdout.trim();
+			assert.deepStrictEqual(await Promise.all([
+				service.getBlobSize(repository, ref, name),
+				service.getBlobSize(repository, ref, 'empty'),
+				service.getBlobSize(repository, ref, 'missing'),
+			]), [6, 0, undefined]);
+		} finally {
+			await fsPromises.rm(directory, { recursive: true, force: true });
+		}
+	});
 
 	test('parses managed inventory branches and unquoted paths without splitting embedded newlines', () => {
 		const path = '/repo.worktrees/path with\n"quotes"';

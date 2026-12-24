@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { OPTIONS, parseArgs } from '../../../environment/node/argv.js';
+import { ByteSize } from '../../../files/common/files.js';
 import { NativeEnvironmentService } from '../../../environment/node/environmentService.js';
 import { getGitHubClientInternals } from '../../../github/test/common/githubClientTestUtils.js';
 import { StrictServiceCollection } from '../../../instantiation/common/strictServiceCollection.js';
@@ -25,7 +26,7 @@ import { IAgentHostReviewService } from '../../common/agentHostReviewService.js'
 import { AgentHostProxyConfigKey, AgentHostTelemetryLevelConfigKey, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { AgentHostLaunchKind } from '../../common/agentHostTelemetry.js';
 import { SessionStatus, buildDefaultChatUri } from '../../common/state/sessionState.js';
-import { createAgentHostRuntime } from '../../node/agentHostBootstrap.js';
+import { createAgentHostRuntime, getAgentHostLogFileSize } from '../../node/agentHostBootstrap.js';
 import { IAgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostGitHubService } from '../../node/agentHostGitHubService.js';
 import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
@@ -36,6 +37,13 @@ import { NullByokLmBridgeRegistry } from '../../node/byokLmBridgeRegistry.js';
 
 suite('agentHostBootstrap', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('increases log retention only for an enabled survival experiment', () => {
+		assert.deepStrictEqual(
+			[undefined, '0', 'true', '01', '1 ', '1'].map(getAgentHostLogFileSize),
+			[undefined, undefined, undefined, undefined, undefined, 100 * ByteSize.MB],
+		);
+	});
 
 	test('constructs the renderer BYOK runtime', async () => {
 		const testDisposables = disposables.add(new DisposableStore());

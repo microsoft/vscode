@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { parentPort } from 'worker_threads';
+import { computeSurvivalDiff } from './survivalDiff.js';
 import { IArcTextReplacement } from '../../../base/common/editArcTracker.js';
 import { DateTimeout, InfiniteTimeout, type ITimeout } from '../../../editor/common/diff/defaultLinesDiffComputer/algorithms/diffAlgorithm.js';
 import { DefaultLinesDiffComputer } from '../../../editor/common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
@@ -217,7 +218,10 @@ function main() {
 
 	port.on('message', ({ id, fn, args }: { id: number; fn: string; args: unknown[] }) => {
 		try {
-			if (fn === 'computeDiffCounts') {
+			if (fn === 'computeSurvivalDiff') {
+				const res = computeSurvivalDiff(args[0] as string, args[1] as string, args[2] as number);
+				port.postMessage({ id, res });
+			} else if (fn === 'computeDiffCounts') {
 				const res = computeDiffCounts(args[0] as string, args[1] as string, args[2] as number);
 				port.postMessage({ id, res });
 			} else if (fn === 'computeDetailedDiff') {
