@@ -295,7 +295,7 @@ export interface IModelRoutedInfo {
 	readonly longContext?: boolean;
 	/** The model the router moved off on this turn. */
 	readonly switchedFrom?: string;
-	/** The router had no confident pick and used the user's first model. */
+	/** The router had no confident pick and used its fallback route. */
 	readonly defaulted?: boolean;
 	/** The chat stayed on the model it was already running. */
 	readonly kept?: boolean;

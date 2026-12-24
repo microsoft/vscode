@@ -19,12 +19,8 @@ export interface IKeyPress {
 }
 
 /**
- * Returns the layout that produced `keyPress` when `current` can't have produced it, or `undefined` to keep `current`.
- *
- * `current` can't have produced it when none of its modifier combinations produces the character on that key.
- * Another layout must produce it with or without Shift, which also covers Caps Lock. Chromium reports the
- * character of the layout also while Ctrl is held. When several different layouts produce it, the key press
- * doesn't tell which one is active.
+ * Returns the unique layout that could have produced the key press, or `undefined` to keep the current layout.
+ * Check both unshifted and shifted values to account for Caps Lock, but not AltGr values without AltGr.
  */
 export function findKeyboardLayoutOfKeyPress(current: ILinuxKeyboardMapping, layouts: readonly IKeyboardLayoutData[], keyPress: IKeyPress): IKeyboardLayoutData | undefined {
 	if (keyPress.isComposing || keyPress.altGraphKey || [...keyPress.key].length !== 1) {
@@ -32,15 +28,23 @@ export function findKeyboardLayoutOfKeyPress(current: ILinuxKeyboardMapping, lay
 		return undefined;
 	}
 	const currentKey = current[keyPress.code];
-	if (!currentKey || Object.values(currentKey).includes(keyPress.key)) {
+	if (!currentKey || currentKey.value === keyPress.key || currentKey.withShift === keyPress.key || currentKey.withLevel5 === keyPress.key) {
 		return undefined;
 	}
-	const candidates = layouts.filter(layout => {
-		const key = (layout.keyboardMapping as ILinuxKeyboardMapping)[keyPress.code];
-		return key && (key.value === keyPress.key || key.withShift === keyPress.key);
-	});
-	if (candidates.length === 0 || candidates.some(candidate => !macLinuxKeyboardMappingEquals(candidate.keyboardMapping as ILinuxKeyboardMapping, candidates[0].keyboardMapping as ILinuxKeyboardMapping))) {
-		return undefined;
+
+	let candidate: IKeyboardLayoutData | undefined;
+	for (const layout of layouts) {
+		const mapping: ILinuxKeyboardMapping = layout.keyboardMapping;
+		const key = mapping[keyPress.code];
+		if (key && (key.value === keyPress.key || key.withShift === keyPress.key)) {
+			if (candidate && !macLinuxKeyboardMappingEquals(mapping, candidate.keyboardMapping)) {
+				return undefined;
+			}
+			candidate ??= layout;
+		} else if (key?.withLevel5 === keyPress.key) {
+			// Level5 has no event flag, so a Level5-only match can rule out a switch but cannot select a layout.
+			return undefined;
+		}
 	}
-	return candidates[0];
+	return candidate;
 }

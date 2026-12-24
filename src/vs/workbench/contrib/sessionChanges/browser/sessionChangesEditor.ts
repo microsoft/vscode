@@ -47,7 +47,7 @@ import { IResourceLabel, IWorkbenchUIElementFactory, MultiDiffEditorItemLabelKin
 import { Menus } from '../../sessions/browser/menus.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ActiveSessionContextKeys, SessionChangesEditorFileListContext } from '../../sessions/common/changes.js';
-import { ISessionHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
+import { getWindowHost, ISessionHost, ISessionHostService, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
 import { ISessionsManagementService } from '../../sessions/common/sessionsManagement.js';
 import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getChangesEditorChanges, observeChangesEditorChat } from './changesMultiDiffSourceResolver.js';
@@ -340,7 +340,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	private readonly _logger: MultiDiffEditorLogger;
 	private _scopeInstance: IChangesSessionScope | undefined;
 	private get _scope(): IChangesSessionScope {
-		return this._scopeInstance ??= createChangesEditorScope(this.changesViewService, this.sessionsManagementService, this.sessionHost, this._inputChangesSource, !!this.hostLayoutService.editorsBindSessionContext);
+		return this._scopeInstance ??= createChangesEditorScope(this.changesViewService, this.sessionsManagementService, this.sessionHost, this._inputChangesSource, this.followsInputSession);
 	}
 
 	/** Whether it follows the session of its input, as in an editor window, and acts on the chat of its diffs. */
@@ -387,7 +387,9 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 			editorGroupService,
 		);
 
-		this.followsInputSession = !!hostLayoutService.editorsBindSessionContext;
+		// Floating editors inherit the main host, but must not act on a different session after it switches.
+		this.followsInputSession = !!hostLayoutService.editorsBindSessionContext
+			|| (group.windowId !== mainWindow.vscodeWindowId && getWindowHost(this.sessionHost).kind === SessionHostKind.MainWindow);
 		this._logger = this._register(new MultiDiffEditorLogger(logService));
 
 		this._register(autorun(reader => {
@@ -407,10 +409,12 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const scopedInstantiationService = this._register(this.instantiationService.createChild(
 			new ServiceCollection([IContextKeyService, scopedContextKeyService], [IChangesEditorScope, { _serviceBrand: undefined, scope: this._scope, changesPendingObs: this._changesPendingObs } satisfies IChangesEditorScope])));
 		this._scopedInstantiationService = scopedInstantiationService;
-		if (this.hostLayoutService.editorsBindSessionContext) {
+		if (this.followsInputSession) {
 			// The keys of its session, for the actions of its header and of its files: the window binds none for the sessions its
 			// editors show.
 			this._register(this.instantiationService.createInstance(SessionScopeContextKeys, this._scope, { contextKeyService: scopedContextKeyService }));
+		}
+		if (this.hostLayoutService.editorsBindSessionContext) {
 			root.classList.add('offers-header-actions');
 		}
 
@@ -435,7 +439,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		// Where the editor draws its header itself and binds the keys of its session, in its own context instead, which its header
 		// and the toolbars of its files read.
 		const paneInstantiationService = this._register(this.instantiationService.createChild(
-			new ServiceCollection([IContextKeyService, this.hostLayoutService.editorsBindSessionContext ? scopedContextKeyService : this.contextKeyService])));
+			new ServiceCollection([IContextKeyService, this.followsInputSession ? scopedContextKeyService : this.contextKeyService])));
 		const variant = observableWorkbenchMultiDiffEditorVariant(this, this.configurationService);
 		// The changed files list shows beside the diffs when the host enables it, unless the user hides it with Toggle Files.
 		this.fileListWidget = this._register(this.createFileListWidget(

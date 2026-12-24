@@ -272,6 +272,7 @@ export interface SolidRectInput {
 }
 
 export interface EditorView {
+	readonly backend?: string;
 	setLines(lines: LineInput[]): void;
 	applyDelta(delta: ModelDeltaInput): void;
 	/**

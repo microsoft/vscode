@@ -46,13 +46,8 @@ package until an editor renders with `editorView`; it then loads like other
 optional node modules, through `resolveAmdNodeModulePath`: from
 `node_modules.asar` in built apps and from `node_modules` in development runs.
 
-- Missing package, import or initialization failure, or a lost GPU device that
-  cannot be recovered: make `editorView` validate to `off` in that renderer
-  window (`disableEditorView()`), so its editors switch to the DOM renderer in
-  place, keeping their view zones, folded regions and widgets, and report the
-  window's first failure; its editors often fail together. That report goes to
-  the logs and error telemetry; no notification is shown. User settings are
-  not rewritten; reloading the window tries the renderer again.
+- A missing package, failed initialization, exception from `resize` or `render`, or unrecoverable device loss switches the window's editors to DOM rendering in place (`disableEditorView()`), preserving view zones, folded regions and widgets. Only the first failure is reported to logs and error telemetry, including the original and cleanup stacks if disposal also fails. No notification is shown. The setting is unchanged; reloading the window retries the renderer.
+- WebGL2 in `@vscode/editor-view` 0.0.8 limits each surface dimension to 2,048 device pixels, even on adapters reporting larger textures. Standalone views start within this limit until the backend is known. Oversized WebGL2 views switch to the DOM before calling `resize`. WebGPU can use the full size.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
   package error and returns to DOM rendering instead of hiding the guides.

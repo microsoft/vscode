@@ -355,6 +355,11 @@ function configureCommandlineSwitchesSync(cliArgs: NativeParsedArgs) {
 		}
 	});
 
+	// On Linux, --disable-gpu alone still lets Chromium load VA-API drivers at startup (#204159).
+	if (process.platform === 'linux' && app.commandLine.hasSwitch('disable-gpu')) {
+		app.commandLine.appendSwitch('disable-accelerated-video-decode');
+	}
+
 	// Following features are enabled from the runtime:
 	// `NetAdapterMaxBufSizeFeature` - Specify the max buffer size for NetToMojoPendingBuffer, refs https://github.com/microsoft/vscode/issues/268800
 	// `DocumentPolicyIncludeJSCallStacksInCrashReports` - https://www.electronjs.org/docs/latest/api/web-frame-main#framecollectjavascriptcallstack-experimental

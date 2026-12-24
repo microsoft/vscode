@@ -681,7 +681,10 @@ suite('ViewPaneContainer', () => {
 		const container = store.add(instantiationService.createInstance(ViewPaneContainer, viewContainer.id, { mergeViewWithContainerWhenSingleView: true }));
 		container.create(element);
 		await instantiationService.get(IExtensionService).whenInstalledExtensionsRegistered();
+		const layout = spy(container.panes[0], 'layout');
+		store.add(toDisposable(() => layout.restore()));
 		container.layout(new Dimension(300, 600));
+		const initialSizes = layout.args.map(([size]) => size);
 		const state = () => container.panes.map(pane => ({ id: pane.id, expanded: pane.isExpanded(), header: pane.headerVisible }));
 
 		// The window switches to a layout in which the single view is collapsed, and then to one in which another view shows and it is not
@@ -692,7 +695,8 @@ suite('ViewPaneContainer', () => {
 		onDidAddVisibleViewDescriptors.fire([{ viewDescriptor: viewDescriptors[1], index: 1, collapsed: false }]);
 		onDidChangeVisibleViewDescriptorStates.fire();
 
-		assert.deepStrictEqual({ merged, shown: state() }, {
+		assert.deepStrictEqual({ initialSizes, merged, shown: state() }, {
+			initialSizes: [600],
 			merged: [{ id: 'view1', expanded: true, header: false }],
 			shown: [{ id: 'view1', expanded: true, header: true }, { id: 'view2', expanded: true, header: true }],
 		});

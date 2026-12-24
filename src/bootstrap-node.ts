@@ -15,6 +15,10 @@ const isWindows = process.platform === 'win32';
 // Avoid 64 KiB pooled backing stores crossing Mojo's shared-memory threshold.
 if (process.platform === 'linux') {
 	Buffer.poolSize = 8 * 1024;
+	const maxPooledSize = (Buffer.poolSize >>> 1) - 1;
+	while (Buffer.allocUnsafe(maxPooledSize).buffer.byteLength >= 64 * 1024) {
+		// Drain Node's initial pool: changing poolSize only affects the next pool.
+	}
 }
 
 // increase number of stack frames(from 10, https://github.com/v8/v8/wiki/Stack-Trace-API)

@@ -812,7 +812,18 @@ export interface IResolvedEditorWorkingSet extends IDisposable {
 	dispose(): void;
 }
 
-export interface IEditorWorkingSetOptions {
+export type EditorWorkingSetScope = 'all' | 'mainWindow';
+
+export interface IEditorWorkingSetScopeOptions {
+
+	/**
+	 * Defaults to all windows. With `'mainWindow'`, floating windows are excluded and left untouched;
+	 * main-window modal parts retain their existing working-set lifecycle.
+	 */
+	readonly scope?: EditorWorkingSetScope;
+}
+
+export interface IEditorWorkingSetOptions extends IEditorWorkingSetScopeOptions {
 
 	/**
 	 * Keeps the focus where it is: focus outside of the editor parts is not touched,
@@ -926,7 +937,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 * Save a new editor working set from the currently opened
 	 * editors and group layout.
 	 */
-	saveWorkingSet(name: string): IEditorWorkingSet;
+	saveWorkingSet(name: string, options?: IEditorWorkingSetScopeOptions): IEditorWorkingSet;
 
 	/**
 	 * Returns all known editor working sets.
