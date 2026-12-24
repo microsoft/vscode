@@ -14,7 +14,14 @@ type YamlObject = { [key: string]: YamlNode };
 type YamlNode = string | number | boolean | null | YamlNode[] | YamlObject;
 
 const parameter = 'VSCODE_PRIVILEGED_CONNECTIONS';
-const publishingConditions = `eq(parameters.${parameter}, true), eq(variables['VSCODE_PUBLISH'], 'true')`;
+const publishingConditions = `eq(parameters.${parameter}, true), eq(parameters.VSCODE_PUBLISH, true)`;
+const cdnTemplates = [
+	'common/agent-sdk-produce.yml',
+	'common/dictation-runtime-produce.yml',
+	'linux/steps/product-build-linux-compile.yml',
+	'product-quality-checks.yml',
+	'web/product-build-web.yml',
+];
 const files = new Map<string, YamlNode>();
 
 before(async () => {
@@ -33,6 +40,11 @@ function visit(node: YamlNode, callback: (node: YamlObject, conditions: string[]
 			visit(child, callback, key.startsWith('${{ if ') ? [...conditions, key] : conditions);
 		}
 	}
+}
+
+function templatePath(file: string, node: YamlObject): string | undefined {
+	const reference = typeof node.template === 'string' ? /^(?<path>.+)@self$/.exec(node.template)?.groups?.path : undefined;
+	return reference?.startsWith('build/azure-pipelines/') ? reference.slice('build/azure-pipelines/'.length) : reference && posix.join(posix.dirname(file), reference);
 }
 
 test('artifact waiters authenticate the background process, not the local attach client', () => {
@@ -163,8 +175,7 @@ test('only builds of main and release/* branches get the privileged service conn
 
 	for (const [file, document] of files) {
 		visit(document, node => {
-			const reference = typeof node.template === 'string' ? /^(?<path>.+)@self$/.exec(node.template)?.groups?.path : undefined;
-			const template = reference?.startsWith('build/azure-pipelines/') ? reference.slice('build/azure-pipelines/'.length) : reference && posix.join(posix.dirname(file), reference);
+			const template = templatePath(file, node);
 			if (!template || !declaring.has(template)) {
 				return;
 			}
@@ -221,17 +232,30 @@ test('only builds of main and release/* branches get the privileged service conn
 	});
 });
 
+test('product builds pass the publish decision through every template leading to a CDN upload', () => {
+	function checkTemplate(file: string): boolean {
+		let needsPublish = cdnTemplates.includes(file);
+		visit(files.get(file)!, node => {
+			const template = templatePath(file, node);
+			const parameters = node.parameters as YamlObject | undefined;
+			// CI jobs reuse the compile templates without producing the assets that need the CDN.
+			if (!template || !files.has(template) || parameters?.VSCODE_BUILD_PRODUCT_ASSETS === false || !checkTemplate(template)) {
+				return;
+			}
+			const expected = file === 'product-build.yml' ? '${{ variables.VSCODE_PUBLISH }}' : '${{ parameters.VSCODE_PUBLISH }}';
+			assert.equal(parameters?.VSCODE_PUBLISH, expected, `${file} -> ${template}`);
+			needsPublish = true;
+		});
+		return needsPublish;
+	}
+	assert.ok(checkTemplate('product-build.yml'));
+	assert.ok(checkTemplate('product-build-template.yml'));
+});
+
 test('non-publishing builds omit the CDN service connections and upload tokens', () => {
-	const templates = [
-		'common/agent-sdk-produce.yml',
-		'common/dictation-runtime-produce.yml',
-		'linux/steps/product-build-linux-compile.yml',
-		'product-quality-checks.yml',
-		'web/product-build-web.yml',
-	];
 	const connections: string[] = [];
 	const tokens: string[] = [];
-	for (const file of templates) {
+	for (const file of cdnTemplates) {
 		visit(files.get(file)!, (node, conditions) => {
 			if (node.template === '../../copilot/upload-sourcemaps-steps.yml@self') {
 				assert.ok(conditions.includes(`\${{ if and(eq(parameters.VSCODE_ARCH, 'x64'), ne(parameters.VSCODE_CIBUILD, true), ${publishingConditions}) }}`), file);
@@ -250,7 +274,7 @@ test('non-publishing builds omit the CDN service connections and upload tokens',
 			}
 		});
 	}
-	assert.deepStrictEqual(connections, templates);
+	assert.deepStrictEqual(connections, cdnTemplates);
 	// Each producer has a Windows and a Unix invocation.
 	assert.deepStrictEqual(tokens, ['common/agent-sdk-produce.yml', 'common/agent-sdk-produce.yml', 'common/dictation-runtime-produce.yml', 'common/dictation-runtime-produce.yml']);
 });

@@ -609,12 +609,16 @@ export class HoverService extends Disposable implements IHoverService {
 
 		let hoverPreparation: IDisposable | undefined;
 		let hoverWidget: ManagedHoverWidget | undefined;
+		let showTimer: TimeoutTimer | undefined;
 
 		const hideHover = (disposeWidget: boolean, disposePreparation: boolean) => {
 			const hadHover = hoverWidget !== undefined;
 			if (disposeWidget) {
 				hoverWidget?.dispose();
 				hoverWidget = undefined;
+				// A pending show() would recreate the widget that was just disposed.
+				showTimer?.dispose();
+				showTimer = undefined;
 			}
 			if (disposePreparation) {
 				hoverPreparation?.dispose();
@@ -727,7 +731,7 @@ export class HoverService extends Disposable implements IHoverService {
 		const hover: IManagedHover = {
 			show: focus => {
 				hideHover(true, true); // terminate an ongoing mouse over preparation and recreate the hover with the requested focus
-				triggerShowHover(0, focus, undefined, focus); // show hover immediately
+				showTimer = triggerShowHover(0, focus, undefined, focus); // show hover immediately
 			},
 			hide: () => {
 				hideHover(true, true);

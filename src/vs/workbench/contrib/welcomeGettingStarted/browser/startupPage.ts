@@ -17,7 +17,7 @@ import { IWorkbenchConfigurationService } from '../../../services/configuration/
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
 import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
 import { ILifecycleService, LifecyclePhase, StartupKind } from '../../../services/lifecycle/common/lifecycle.js';
-import { Disposable, } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
@@ -34,11 +34,12 @@ import { TerminalCommandId } from '../../terminal/common/terminal.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { AuxiliaryBarMaximizedContext } from '../../../common/contextkeys.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { getActiveElement } from '../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getActiveElement } from '../../../../base/browser/dom.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { IOnboardingService } from '../../welcomeOnboarding/common/onboardingService.js';
 import { ONBOARDING_STORAGE_KEY } from '../../welcomeOnboarding/common/onboardingTypes.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
+import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 
 export const restoreWalkthroughsConfigurationKey = 'workbench.welcomePage.restorableWalkthroughs';
 export type RestoreWalkthroughsConfigurationValue = { folder: string; category?: string; step?: string };
@@ -104,10 +105,11 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		@IAgentsModeService private readonly agentsModeService: IAgentsModeService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
+		@IExtensionService private readonly extensionService: IExtensionService,
 	) {
 		super();
 
-		this.tryShowOnboarding();
+		this.tryShowOnboarding().catch(onUnexpectedError);
 		this.run().then(undefined, onUnexpectedError);
 		this._register(this.editorService.onDidCloseEditor((e) => {
 			if (e.editor instanceof GettingStartedInput) {
@@ -254,7 +256,7 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		return true; // do not steal focus
 	}
 
-	private tryShowOnboarding(): void {
+	private async tryShowOnboarding(): Promise<void> {
 		if (this.environmentService.skipWelcome) {
 			return; // skip welcome flag is set
 		}
@@ -263,16 +265,30 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return; // not supported on web (e.g. codespaces, github.dev)
 		}
 
+		if (!this.storageService.isNew(StorageScope.APPLICATION)) {
+			return; // only show onboarding for new users who have never used the product before
+		}
+
+		// Wait for extension-contributed defaults without taking focus if the user starts working.
+		const pendingOnboarding = this._register(new DisposableStore());
+		const cancel = () => pendingOnboarding.dispose();
+		pendingOnboarding.add(addDisposableListener(mainWindow, EventType.KEY_DOWN, cancel, true));
+		pendingOnboarding.add(addDisposableListener(mainWindow, EventType.POINTER_DOWN, cancel, true));
+		try {
+			await this.extensionService.whenInstalledExtensionsRegistered();
+			if (pendingOnboarding.isDisposed) {
+				return;
+			}
+		} finally {
+			this._store.delete(pendingOnboarding);
+		}
+
 		if (!this.configurationService.getValue<boolean>('workbench.welcomePage.experimentalOnboarding')) {
 			return; // experimental onboarding is disabled
 		}
 
 		if (this.chatEntitlementService.sentiment.hidden) {
 			return; // AI features are hidden, do not show AI-focused onboarding
-		}
-
-		if (!this.storageService.isNew(StorageScope.APPLICATION)) {
-			return; // only show onboarding for new users who have never used the product before
 		}
 
 		if (this.storageService.getBoolean(ONBOARDING_STORAGE_KEY, StorageScope.APPLICATION)) {

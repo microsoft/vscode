@@ -160,6 +160,34 @@ suite('git smoke test', function () {
 		});
 	}
 
+	test('lists nested and top-level untracked files in a stash', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+
+		try {
+			await model.git.init(repositoryPath, { defaultBranch: 'main' });
+			await model.git.exec(repositoryPath, ['-c', 'user.name=testuser', '-c', 'user.email=test@example.com', 'commit', '--no-gpg-sign', '--allow-empty', '-m', 'initial']);
+			fs.writeFileSync(path.join(repositoryPath, 'top.txt'), 'top level');
+			fs.mkdirSync(path.join(repositoryPath, 'src', 'feature'), { recursive: true });
+			fs.writeFileSync(path.join(repositoryPath, 'src', 'feature', 'new.ts'), 'nested');
+			await model.git.exec(repositoryPath, ['stash', 'push', '--include-untracked']);
+
+			const repository = await model.openRepository(repositoryPath, { openIfParent: true });
+			assert.ok(repository);
+			// Let the initial status check finish before the temporary repository is removed.
+			await repository.status();
+
+			const files = await repository.getObjectFiles('stash^3');
+			assert.deepStrictEqual(files.map(entry => entry.file), ['src/feature/new.ts', 'top.txt']);
+		} finally {
+			const repository = model.getRepository(repositoryPath);
+			if (repository) {
+				model.close(repository);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('reflects working tree changes', async function () {
 		await commands.executeCommand('workbench.view.scm');
 
@@ -238,6 +266,30 @@ suite('git smoke test', function () {
 
 		assert.strictEqual(repository.state.workingTreeChanges.length, 0);
 		assert.strictEqual(repository.state.indexChanges.length, 0);
+	});
+
+	test('offers only local commit actions on a detached HEAD', async function () {
+		const staged = file('detached.txt');
+		await fs.promises.writeFile(staged, 'local change');
+		await repository.add([staged]);
+
+		try {
+			await repository.checkout((await repository.getCommit('HEAD')).hash);
+			const button = getModel().getRepository(repository.rootUri)!.sourceControl.sourceControl.actionButton;
+			assert.deepStrictEqual({
+				enabled: button?.enabled,
+				primary: button?.command.command,
+				secondary: button?.secondaryCommands?.map(group => group.map(c => [c.command, c.arguments?.[1]]))
+			}, {
+				enabled: true,
+				primary: 'git.commit',
+				secondary: [[['git.commit', null], ['git.commitAmend', null]]]
+			});
+		} finally {
+			await repository.revert([staged]);
+			await fs.promises.rm(staged, { force: true });
+			await repository.checkout('main');
+		}
 	});
 
 	suite('staging merge changes', () => {
