@@ -1537,7 +1537,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	/** Historical turns with file edits, pending hydration into the editing session. */
 	private readonly _pendingHistoryTurns = new ResourceMap<readonly Turn[]>();
 	/** Until a replacement succeeds, retrying its local request must still target the original turns. */
-	private readonly _pendingReplacements = new WeakMap<IChatModel, { requestId: string; turnIds: readonly string[] }>();
+	private readonly _pendingReplacements = new WeakMap<IChatModel, Map<string, readonly string[]>>();
 	/**
 	 * Requests a turn observer is currently rendering, keyed by
 	 * {@link _toolCallKey} for tool calls and {@link _inputRequestKey} for chat
@@ -4112,21 +4112,22 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (!model) {
 			return;
 		}
-		const replaced = new Set(request.replacedRequestIds);
-		const pending = this._pendingReplacements.get(model);
-		if (pending && replaced.delete(pending.requestId)) {
-			for (const id of pending.turnIds) {
-				replaced.add(id);
-			}
+		let pending = this._pendingReplacements.get(model);
+		if (!pending) {
+			pending = new Map();
+			this._pendingReplacements.set(model, pending);
 		}
-		this._pendingReplacements.set(model, { requestId: request.requestId, turnIds: [...replaced] });
+		const targets = request.replacedRequestIds.flatMap(id => pending.get(id) ?? id);
+		for (const id of request.replacedRequestIds) {
+			pending.delete(id);
+		}
+		pending.set(request.requestId, targets);
 	}
 
 	private async _commitHistoryReplacement(
 		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
 	): Promise<void> {
-		const pending = this._pendingReplacements.get(model);
-		const replaced = new Set(pending?.requestId === request.requestId ? pending.turnIds : request.replacedRequestIds);
+		const replaced = new Set(this._pendingReplacements.get(model)?.get(request.requestId) ?? request.replacedRequestIds);
 		// Checkpoints can be redone between attempts, so read their current state separately on every retry.
 		const controller = model.editingSession;
 		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
@@ -4282,8 +4283,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 		}
-		if (chatModel && this._pendingReplacements.get(chatModel)?.requestId === turnId) {
-			this._pendingReplacements.delete(chatModel);
+		if (chatModel) {
+			this._pendingReplacements.get(chatModel)?.delete(turnId);
 		}
 		this._clientDispatchedTurnIds.add(turnId);
 

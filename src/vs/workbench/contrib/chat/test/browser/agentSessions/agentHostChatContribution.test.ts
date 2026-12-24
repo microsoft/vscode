@@ -2394,20 +2394,27 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
 			});
 
-			test('an unrelated follow-up cannot turn a refused edit into an append on retry', async () => {
-				const context = await openCheckpointSession();
-				context.requests.splice(2, 2, upcastPartial<ChatRequestModel>({ id: 'edit' }));
-				const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
-				const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-3']), /Chat history could not be restored/);
-				context.echo(await truncating, 'Retry the history operation');
-				await rejected;
+			for (const retryFollowUp of [false, true]) {
+				test(`an unrelated follow-up cannot turn a refused edit into an append on retry (retry follow-up: ${retryFollowUp})`, async () => {
+					const context = await openCheckpointSession();
+					context.requests.splice(2, 2, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+					const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
+					const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-3']), /Chat history could not be restored/);
+					context.echo(await truncating, 'Retry the history operation');
+					await rejected;
 
-				const followUp = await context.startRequest({ requestId: 'follow-up' });
-				await followUp.finish();
-				context.requests.splice(2, 1, upcastPartial<ChatRequestModel>({ id: 'follow-up' }), upcastPartial<ChatRequestModel>({ id: 'replacement' }));
-				await assert.rejects(sendAndComplete(context, ['edit']), /chat history changed/i);
-				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'turn-3', 'follow-up']);
-			});
+					context.requests.push(upcastPartial<ChatRequestModel>({ id: 'follow-up' }));
+					const starting = context.peer.nextDispatch(ActionType.ChatTurnStarted);
+					const followUp = context.invoke(CancellationToken.None, 'follow-up', retryFollowUp ? ['unsent'] : undefined);
+					context.echo(await starting);
+					context.fire(chatTurnComplete('follow-up', 1));
+					await followUp;
+					context.requests.splice(2, 1);
+					context.requests.push(upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+					await assert.rejects(sendAndComplete(context, ['edit']), /chat history changed/i);
+					assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'turn-3', 'follow-up']);
+				});
+			}
 
 			test('retrying an edit after turn preparation fails still replaces the original turns', async () => {
 				const context = await openCheckpointSession('turn-3');
