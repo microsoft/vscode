@@ -35,6 +35,7 @@ export class HighlightedLabel extends Disposable {
 	private text: string = '';
 	private title: string = '';
 	private highlights: readonly IHighlight[] = [];
+	private supportIcons: boolean | undefined;
 	private didEverRender: boolean = false;
 	private customHover: IManagedHover | undefined;
 
@@ -75,13 +76,14 @@ export class HighlightedLabel extends Disposable {
 			text = HighlightedLabel.escapeNewLines(text, highlights);
 		}
 
-		if (this.didEverRender && this.text === text && this.title === title && objects.equals(this.highlights, highlights)) {
+		if (this.didEverRender && this.text === text && this.title === title && this.supportIcons === supportIcons && objects.equals(this.highlights, highlights)) {
 			return;
 		}
 
 		this.text = text;
 		this.title = title;
 		this.highlights = highlights;
+		this.supportIcons = supportIcons;
 		this.render(supportIcons);
 	}
 
