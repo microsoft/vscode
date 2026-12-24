@@ -390,11 +390,12 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		});
 	});
 
-	test('test description and icon are from the installed extension when it is newer than the gallery extension', async () => {
-		const local1 = aLocalExtension('local1', { version: '1.2.0', description: 'localDescription1', icon: 'localIcon1' }, { location: URI.file('localPath1') });
-		const local2 = aLocalExtension('local2', { version: '1.2.0', description: '', icon: 'localIcon2' }, { location: URI.file('localPath2') });
+	test('test display name, description and icon are from the installed extension when it is newer than the gallery extension', async () => {
+		const local1 = aLocalExtension('local1', { version: '1.2.0', displayName: 'localDisplayName1', description: 'localDescription1', icon: 'localIcon1' }, { location: URI.file('localPath1') });
+		const local2 = aLocalExtension('local2', { version: '1.2.0', displayName: 'localDisplayName2', description: '', icon: 'localIcon2' }, { location: URI.file('localPath2') });
 		const galleryExtensions = [local1, local2].map(local => aGalleryExtension(local.manifest.name, {
 			version: '1.1.0',
+			displayName: 'galleryDisplayName',
 			description: 'galleryDescription',
 		}, {}, {
 			...noAssets,
@@ -407,14 +408,16 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 		await testObject.queryLocal();
 		await Event.toPromise(Event.filter(testObject.onChange, () => testObject.local.every(({ gallery }) => !!gallery)));
 
-		assert.deepStrictEqual(testObject.local.map(({ latestVersion, outdated, description, iconUrl }) => ({ latestVersion, outdated, description, iconUrl })), [{
+		assert.deepStrictEqual(testObject.local.map(({ latestVersion, outdated, displayName, description, iconUrl }) => ({ latestVersion, outdated, displayName, description, iconUrl })), [{
 			latestVersion: '1.1.0',
 			outdated: false,
+			displayName: 'localDisplayName1',
 			description: 'localDescription1',
 			iconUrl: FileAccess.uriToBrowserUri(URI.file('localPath1/localIcon1')).toString(true),
 		}, {
 			latestVersion: '1.1.0',
 			outdated: false,
+			displayName: 'localDisplayName2',
 			description: '',
 			iconUrl: FileAccess.uriToBrowserUri(URI.file('localPath2/localIcon2')).toString(true),
 		}]);

@@ -216,6 +216,11 @@ export class Extension implements IExtension {
 	}
 
 	get displayName(): string {
+		const local = this.getLocal();
+		if (local?.manifest.displayName) {
+			return local.manifest.displayName;
+		}
+
 		if (this.gallery) {
 			return this.gallery.displayName || this.gallery.name;
 		}
