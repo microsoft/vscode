@@ -100,7 +100,7 @@ export class AgentSessionsFilterService extends Disposable implements IAgentSess
 				const legacyBadgeFilter = (['unread', 'inProgress', 'needsInput'] as const).find(filter => {
 					const badgeExcludes = BADGE_FILTER_EXCLUDES[filter];
 					return excludes.archived === badgeExcludes.archived && excludes.read === badgeExcludes.read
-						&& excludes.worktree === undefined && equals(excludes.states, badgeExcludes.states);
+						&& equals(excludes.states, badgeExcludes.states);
 				});
 				return {
 					excludes,

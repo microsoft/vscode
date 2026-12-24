@@ -124,6 +124,22 @@ suite('AgentSessionsFilterService', () => {
 		});
 	}
 
+	test('restores the saved filter when a worktree was selected during a legacy badge filter', () => {
+		const storage = store.add(new InMemoryStorageService());
+		const previous = { ...DEFAULT_AGENT_SESSIONS_FILTER_EXCLUDES, providers: ['test'], worktree: 'original' };
+		const badge = { ...previous, states: [ChatSessionStatus.Completed, ChatSessionStatus.Failed, ChatSessionStatus.NeedsInput], worktree: 'selected-with-badge' };
+		storage.store(storageKey, JSON.stringify(badge), StorageScope.PROFILE, StorageTarget.USER);
+		storage.store(previousKey, JSON.stringify(previous), StorageScope.PROFILE, StorageTarget.USER);
+
+		const service = store.add(new AgentSessionsFilterService(storage));
+
+		assert.deepStrictEqual({ filter: service.getExcludes(), saved: storage.getObject(storageKey, StorageScope.PROFILE), backup: storage.get(previousKey, StorageScope.PROFILE) }, {
+			filter: previous,
+			saved: { ...previous, userFilter: true },
+			backup: undefined,
+		});
+	});
+
 	test('preserves legacy user filters with non-default preferences and no backup', () => {
 		const storage = store.add(new InMemoryStorageService());
 		const previous = { ...DEFAULT_AGENT_SESSIONS_FILTER_EXCLUDES, providers: ['test'], worktree: 'folder', read: true };
