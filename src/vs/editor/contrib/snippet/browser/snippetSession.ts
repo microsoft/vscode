@@ -16,7 +16,7 @@ import { Range } from '../../../common/core/range.js';
 import { Selection, SelectionDirection } from '../../../common/core/selection.js';
 import { TextChange } from '../../../common/core/textChange.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
-import { IIdentifiedSingleEditOperation, ITextModel, TrackedRangeStickiness } from '../../../common/model.js';
+import { IIdentifiedSingleEditOperation, IModelDecorationsChangeAccessor, ITextModel, TrackedRangeStickiness } from '../../../common/model.js';
 import { ModelDecorationOptions } from '../../../common/model/textModel.js';
 import { OvertypingCapturer } from '../../suggest/browser/suggestOvertypingCapturer.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
@@ -246,7 +246,8 @@ export class OneSnippet {
 	/**
 	 * Undo what `_applyMergedTransforms` did when moving back to a tabstop inside of a
 	 * transformed placeholder, so that all occurrences of the tabstop can be edited again.
-	 * Text that has been changed since, e.g by a formatter or undo, is left alone.
+	 * Text that has been changed since is dropped from the snippet before getting here, see
+	 * `getEditedMergedTransforms`.
 	 */
 	private _revertMergedTransforms(): void {
 		if (this._mergedTransformPlaceholders.size === 0 || this.isAtFirstPlaceholder) {
@@ -265,11 +266,6 @@ export class OneSnippet {
 			if (!range) {
 				continue;
 			}
-			if (model.getValueInRange(range) !== untransformed.transformedText) {
-				this._dropMergedPlaceholder(placeholder);
-				// the previous tabstop might be a different one now
-				return this._revertMergedTransforms();
-			}
 			const offset = model.getOffsetAt(range.getStartPosition());
 			this._replaceMergedPlaceholder(placeholder, EditOperation.replace(range, untransformed.text));
 			this._editor.changeDecorations(accessor => {
@@ -285,25 +281,49 @@ export class OneSnippet {
 	}
 
 	/**
-	 * Keep the current text of the placeholder but remove it, and all tabstops inside of it,
-	 * from the snippet.
+	 * Transformed placeholders whose text has been changed since, e.g. by a formatter or undo.
+	 * They are identified by their position because that is the same for all cursors.
 	 */
-	private _dropMergedPlaceholder(placeholder: Placeholder): void {
-		const [activePlaceholder] = this._placeholderGroups[this._placeholderGroupsIdx];
-		this._snippet.replace(placeholder, [new Text(this._getPlaceholderText(placeholder))]);
-
-		const remaining = new Set(this._snippet.placeholders);
-		this._editor.changeDecorations(accessor => {
-			for (const [candidate, id] of this._placeholderDecorations!) {
-				if (!remaining.has(candidate)) {
-					accessor.removeDecoration(id);
-					this._placeholderDecorations!.delete(candidate);
-					this._mergedTransformPlaceholders.delete(candidate);
-				}
+	getEditedMergedTransforms(): number[] {
+		const result: number[] = [];
+		const entries = [...this._mergedTransformPlaceholders];
+		for (let i = 0; i < entries.length; i++) {
+			const [placeholder, untransformed] = entries[i];
+			// the transformation of an enclosing placeholder has replaced the text of this one
+			const isReplaced = this._snippet.enclosingPlaceholders(placeholder).some(enclosing => this._mergedTransformPlaceholders.get(enclosing));
+			if (untransformed && !isReplaced && this._getPlaceholderText(placeholder) !== untransformed.transformedText) {
+				result.push(i);
 			}
-		});
+		}
+		return result;
+	}
+
+	/**
+	 * Keep the current text of the placeholders but remove them, and all tabstops inside of
+	 * them, from the snippet.
+	 */
+	dropMergedTransforms(indices: Set<number>): void {
+		for (const placeholder of [...this._mergedTransformPlaceholders.keys()].filter((_, i) => indices.has(i))) {
+			this._snippet.replace(placeholder, [new Text(this._getPlaceholderText(placeholder))]);
+		}
+		this._editor.changeDecorations(accessor => this._forgetDetachedPlaceholders(accessor));
+
+		// stay at the current tabstop, or at the one before when it is gone
+		const remaining = new Set(this._snippet.placeholders);
+		const remainingGroups = this._placeholderGroups.slice(0, this._placeholderGroupsIdx + 1).filter(group => group.some(placeholder => remaining.has(placeholder)));
+		this._placeholderGroupsIdx = Math.max(0, remainingGroups.length - 1);
 		this._placeholderGroups = this._computePlaceholderGroups();
-		this._placeholderGroupsIdx = this._placeholderGroups.findIndex(group => group.includes(activePlaceholder));
+	}
+
+	private _forgetDetachedPlaceholders(accessor: IModelDecorationsChangeAccessor): void {
+		const attached = new Set(this._snippet.placeholders);
+		for (const [placeholder, id] of this._placeholderDecorations!) {
+			if (!attached.has(placeholder)) {
+				accessor.removeDecoration(id);
+				this._placeholderDecorations!.delete(placeholder);
+				this._mergedTransformPlaceholders.delete(placeholder);
+			}
+		}
 	}
 
 	private _getPlaceholderText(placeholder: Placeholder): string {
@@ -518,6 +538,9 @@ export class OneSnippet {
 					this._placeholderDecorations!.set(placeholder, handle);
 				}
 			}
+
+			// Placeholders inside of those that have been replaced are gone, too
+			this._forgetDetachedPlaceholders(accessor);
 
 			// Renormalize fractional placeholder indicies back to small integers.
 			// Without this, deeply nested merges (~16+ levels) lose floating-point
@@ -947,6 +970,15 @@ export class SnippetSession {
 	}
 
 	private _move(fwd: boolean | undefined): Selection[] {
+		if (fwd !== undefined) {
+			// Drop for all cursors, even when only one was edited, so that all of them
+			// continue to have the same tabstops
+			const edited = new Set(this._snippets.flatMap(snippet => snippet.getEditedMergedTransforms()));
+			if (edited.size > 0) {
+				this._snippets.forEach(snippet => snippet.dropMergedTransforms(edited));
+			}
+		}
+
 		const selections: Selection[] = [];
 		for (const snippet of this._snippets) {
 			const oneSelection = snippet.move(fwd);
@@ -1018,7 +1050,13 @@ export class SnippetSession {
 			// add selections from 'this' snippet so that we know all
 			// selections for this placeholder
 			allPossibleSelections.forEach((array, index) => {
-				array.push(...possibleSelections.get(index)!);
+				const ranges = possibleSelections.get(index);
+				if (ranges) {
+					array.push(...ranges);
+				} else {
+					// this snippet doesn't have that placeholder anymore
+					allPossibleSelections.delete(index);
+				}
 			});
 		}
 

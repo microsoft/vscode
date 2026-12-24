@@ -756,6 +756,79 @@ suite('SnippetController2', function () {
 			assert.strictEqual(model.getValue(), 'f(a)-g(x)-|f(a)-f(y)-||');
 		});
 
+		test('transformation is dropped when an enclosing placeholder is replaced', function () {
+			start('\${1:\${2/.*/BAD/}}|$0');
+			ctrl.next();
+			ctrl.insert('foo(${1:x})');
+			ctrl.prev();
+			ctrl.insert('bar(${1:y})');
+			assert.strictEqual(model.getValue(), 'bar(y)|');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'bar(y)|');
+			ctrl.finish();
+			assert.strictEqual(model.getValue(), 'bar(y)|');
+		});
+
+		test('transformation is dropped when an enclosing placeholder is replaced (applied)', function () {
+			start('\${1:a\${2/.+/BAD/}}|$3|$0');
+			ctrl.next();
+			ctrl.insert('foo(${1:x})');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'aBAD||');
+			ctrl.prev();
+			ctrl.prev();
+			ctrl.prev();
+			assertSelections(editor, new Selection(1, 1, 1, 8));
+			ctrl.insert('bar(${1:y})');
+			ctrl.finish();
+			assert.strictEqual(model.getValue(), 'bar(y)||');
+		});
+
+		for (const line of [1, 2]) {
+			test(`external edit with multiple cursors, cursor ${line}`, function () {
+				ctrl = instaService.createInstance(SnippetController2, editor);
+				model.setValue('\n');
+				editor.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)]);
+				ctrl.insert('$1|${2/(.*)/${1:/upcase}/}|$3|$0');
+				ctrl.next();
+				ctrl.insert('foo(${1:x})');
+				ctrl.next();
+				ctrl.next();
+				assert.strictEqual(model.getValue(), '|FOO(X)||\n|FOO(X)||');
+				model.applyEdits([{ range: new Range(line, 2, line, 5), text: 'BAZ' }]);
+
+				const expected = line === 1 ? '|BAZ(X)||\n|FOO(X)||' : '|FOO(X)||\n|BAZ(X)||';
+				ctrl.prev();
+				assert.strictEqual(model.getValue(), expected);
+				assertSelections(editor, new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1));
+				assertContextKeys(contextKeys, true, false, true);
+				ctrl.next();
+				assert.strictEqual(model.getValue(), expected);
+				assertSelections(editor, new Selection(1, 9, 1, 9), new Selection(2, 9, 2, 9));
+				assertContextKeys(contextKeys, true, true, true);
+			});
+
+			test(`external edit with multiple cursors and mirrors, cursor ${line}`, function () {
+				ctrl = instaService.createInstance(SnippetController2, editor);
+				model.setValue('\n');
+				editor.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)]);
+				ctrl.insert(`$1|${upcase}|$2|$0`);
+				ctrl.insert('foo(${1:x})');
+				ctrl.next();
+				ctrl.next();
+				model.applyEdits([{ range: new Range(line, 8, line, 11), text: 'BAZ' }]);
+				ctrl.prev();
+				ctrl.prev();
+				assertSelections(editor, new Selection(1, 5, 1, 6), new Selection(2, 5, 2, 6));
+				type('r');
+				ctrl.next();
+				ctrl.next();
+				assert.strictEqual(model.getValue(), line === 1 ? 'foo(r)|BAZ(X)||\nfoo(r)|FOO(X)||' : 'foo(r)|FOO(X)||\nfoo(r)|BAZ(X)||');
+				assertContextKeys(contextKeys, true, true, true);
+			});
+		}
+
 		test('nested more than once', function () {
 			start(`$1|${upcase}|$0`);
 			ctrl.insert('foo($1)');
