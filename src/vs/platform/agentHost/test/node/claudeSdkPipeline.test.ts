@@ -1042,6 +1042,73 @@ suite('ClaudeSdkPipeline', () => {
 			}, { started: 1, heldAborted: true, heldDisposals: 1, heldBinds: 0 });
 		});
 
+		test('a send made after an abort is cancelled by another abort while it waits behind the rebuild', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const recovered = new FakeWarmQuery();
+			const reasons: Array<'restart' | 'recover'> = [];
+			const enteredRestart = new DeferredPromise<void>();
+			const releaseRestart = new DeferredPromise<void>();
+			pipeline.attachRematerializer({
+				async rematerialize(reason) {
+					reasons.push(reason);
+					if (reasons.length > 1) {
+						return { warm: recovered, abortController: new AbortController(), launch: testLaunch };
+					}
+					enteredRestart.complete();
+					await releaseRestart.p;
+					return { warm: new FakeWarmQuery(), abortController: new AbortController(), launch: testLaunch };
+				},
+				acceptLaunch() { },
+			});
+			const restart = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await enteredRestart.p;
+			await pipeline.abort();
+			const send = pipeline.send(makePrompt('cancelled'), 'turn-cancelled').then(() => 'completed', (err: Error) => isCancellationError(err) ? 'cancelled' : err.message);
+			await pipeline.abort();
+			releaseRestart.complete();
+			await restart;
+			assert.deepStrictEqual({ send: await send, reasons, recoveredBinds: recovered.queryCallCount }, { send: 'cancelled', reasons: ['restart'], recoveredBinds: 0 });
+		});
+
+		test('successive aborts cancel every send that was waiting when each abort happened', async () => {
+			const { pipeline } = createPipeline(disposables);
+			const rebuilds = [0, 1, 2].map(() => ({ warm: new FakeWarmQuery(), entered: new DeferredPromise<void>(), release: new DeferredPromise<void>() }));
+			const reasons: Array<'restart' | 'recover'> = [];
+			pipeline.attachRematerializer({
+				async rematerialize(reason) {
+					const rebuild = rebuilds[reasons.length];
+					reasons.push(reason);
+					rebuild.entered.complete();
+					await rebuild.release.p;
+					return { warm: rebuild.warm, abortController: new AbortController(), launch: testLaunch };
+				},
+				acceptLaunch() { },
+			});
+			const outcome = (send: Promise<void>) => send.then(() => 'completed', (err: Error) => isCancellationError(err) ? 'cancelled' : err.message);
+			const restart = assert.rejects(pipeline.rebindForRestart(), isCancellationError);
+			await rebuilds[0].entered.p;
+			await pipeline.abort();
+			const first = outcome(pipeline.send(makePrompt('first'), 'turn-first'));
+			const second = outcome(pipeline.send(makePrompt('second'), 'turn-second'));
+			rebuilds[0].release.complete();
+			await restart;
+			await rebuilds[1].entered.p;
+			await pipeline.abort();
+			rebuilds[1].release.complete();
+			rebuilds[2].release.complete();
+			assert.deepStrictEqual({
+				first: await first,
+				second: await second,
+				reasons,
+				binds: rebuilds.map(rebuild => rebuild.warm.queryCallCount),
+			}, {
+				first: 'cancelled',
+				second: 'cancelled',
+				reasons: ['restart', 'recover'],
+				binds: [0, 0, 0],
+			});
+		});
+
 		test('dispose while a restart waits behind a rebuild cancels both without starting another', async () => {
 			const { pipeline } = createPipeline(disposables);
 			const rebuilt = { warm: new FakeWarmQuery(), controller: new AbortController() };

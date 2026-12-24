@@ -5,6 +5,7 @@
 
 import type { AgentInfo, McpServerStatus, PermissionMode, Query, SDKMessage, SDKUserMessage, SlashCommand, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -248,6 +249,9 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	private readonly _rebinds = new Queue<void>();
 
+	/** Rebind requests still waiting in {@link _rebinds}, so an abort can cancel them before they start. */
+	private readonly _waitingRebinds = new Set<CancellationTokenSource>();
+
 	/** Tracks whether the consumer loop is currently draining {@link _query}. */
 	private _consumerLoopRunning = false;
 
@@ -299,6 +303,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		// Dispose chain → abort → SDK cleanup. Reads the *current*
 		// `_abortController` so a swap aborts the live subprocess.
 		this._register(toDisposable(() => this._abortController.abort()));
+		this._register(toDisposable(() => this._cancelWaitingRebinds()));
 		this._register(toDisposable(() => {
 			void Promise.resolve(this._warm[Symbol.asyncDispose]()).catch((err: unknown) =>
 				this._logService.warn(`[ClaudeSdkPipeline] WarmQuery dispose failed: ${err}`));
@@ -345,6 +350,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * still exists, and the dying process would otherwise recreate it).
 	 */
 	async shutdownAndWait(): Promise<void> {
+		this._cancelWaitingRebinds();
 		this._abortController.abort();
 		await this._router.stopEditObservation();
 		try {
@@ -383,26 +389,26 @@ export class ClaudeSdkPipeline extends Disposable {
 	}
 
 	/**
-	 * Queues `task` behind the rebinds in flight. A request that is waiting
-	 * when the pipeline is aborted or disposed is cancelled with it and starts
-	 * nothing; a request made after the abort runs and recovers. Aborts only
-	 * target the current controller, which only earlier queued rebinds replace,
-	 * so a cancelling controller installed since the request was made means it
-	 * was cancelled while it waited.
+	 * Queues `task` behind the rebinds in flight. A request that is still
+	 * waiting when the pipeline is aborted, shut down or disposed is cancelled
+	 * and starts nothing; a request made after that runs and recovers.
 	 */
 	private _queueRebind(task: () => Promise<void>): Promise<void> {
-		const requested = this._abortController.signal;
-		if (this._isCancelling(requested)) {
-			return this._rebinds.queue(task);
-		}
-		return this._rebinds.queue(() => this._isCancelling(requested) || this._isCancelling(this._abortController.signal)
-			? Promise.reject(new CancellationError())
-			: task());
+		const waiting = new CancellationTokenSource();
+		this._waitingRebinds.add(waiting);
+		return this._rebinds.queue(() => {
+			this._waitingRebinds.delete(waiting);
+			const cancelled = waiting.token.isCancellationRequested;
+			waiting.dispose();
+			return cancelled ? Promise.reject(new CancellationError()) : task();
+		});
 	}
 
-	/** Whether `signal` is aborted, or an {@link abort} waiting for its interrupt is about to abort it. */
-	private _isCancelling(signal: AbortSignal): boolean {
-		return signal.aborted || this._abortOperation?.controller.signal === signal;
+	/** Cancels every rebind request still waiting in {@link _rebinds}; the rebind in flight is cancelled by its own placeholder. */
+	private _cancelWaitingRebinds(): void {
+		for (const waiting of this._waitingRebinds) {
+			waiting.cancel();
+		}
 	}
 
 	/** Attach the session's rebuild command for restart / crash recovery. */
@@ -565,6 +571,7 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/** Interrupts the turn before closing its transport, then drains shutdown before recovery. */
 	abort(): Promise<void> {
+		this._cancelWaitingRebinds();
 		const pendingAbort = this._abortOperation;
 		if (pendingAbort) {
 			if (this._abortController !== pendingAbort.controller) {
