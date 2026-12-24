@@ -8,7 +8,7 @@ import type { URI } from '../../../../base/common/uri.js';
 import { LogLevel, type ILogService } from '../../../log/common/log.js';
 import type { AgentSignal } from '../../common/agent.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { createErrorResponsePart, ResponsePartKind, ToolResultContentType, type ToolResultContent, type ToolResultFileEditContent, type ToolResultTerminalContent } from '../../common/state/sessionState.js';
+import { createErrorResponsePart, ResponsePartKind, ToolResultContentType, type ToolResultContent, type ToolResultFileEditContent, type ToolResultTerminalContent, type ITurnTokenTotal, type UsageInfo } from '../../common/state/sessionState.js';
 import { extractForwardedErrorInfo } from '../shared/proxyChatError.js';
 import { buildTopLevelSubagentReadyAction, emitInnerAssistantSignals, mapSubagentSystemMessage, SUBAGENT_SPAWNING_TOOL_NAMES, tagWithParent } from './claudeSubagentSignals.js';
 import type { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -256,7 +256,6 @@ export function mapSDKMessageToAgentSignals(
 	registry: SubagentRegistry,
 	clientTools?: SessionClientToolsModel,
 	turnDuration?: number,
-	turnModel?: string,
 ): AgentSignal[] {
 	if (logService.getLevel() <= LogLevel.Trace) {
 		try {
@@ -275,7 +274,7 @@ export function mapSDKMessageToAgentSignals(
 				registry,
 			);
 		case 'result':
-			return mapResult(message, chat, turnId, turnDuration, turnModel, state, logService, registry);
+			return mapResult(message, chat, turnId, turnDuration, state, logService, registry);
 		case 'assistant':
 			return tagWithParent(
 				mapAssistantCanonical(message, chat, turnId, state, message.parent_tool_use_id, registry, clientTools),
@@ -471,57 +470,49 @@ function isToolResultTextBlock(block: unknown): block is { type: 'text'; text: s
 	return candidate.type === 'text' && typeof candidate.text === 'string';
 }
 
+/**
+ * The protocol {@link UsageInfo} for a successful SDK `result` message,
+ * emitted by `ClaudeSdkPipeline._emitResultUsage` (optionally enriched with
+ * the SDK's context-usage report). `usage` is this turn's main agent loop
+ * only, so it is reported under `turnModel`, the model the turn ran on, and
+ * also as that model's `_meta.turnTokenTotals` / `directTurnTokenTotals` so
+ * clients can sum what the turn consumed. `modelUsage` is the session's running
+ * total for every model it has used, so it does not name the model of the turn.
+ *
+ * Per-turn credits are deliberately NOT derived from `total_cost_usd`: that
+ * is the SDK's Anthropic-list-price USD estimate, not what CAPI bills. Real
+ * Copilot credits come from CAPI's `copilot_usage.total_nano_aiu`, which
+ * `ClaudeAgentSession` attaches as `_meta.copilotUsage.totalNanoAiu`.
+ */
+export function buildClaudeUsageInfo(message: Extract<SDKMessage, { type: 'result'; subtype: 'success' }>, turnModel: string | undefined): UsageInfo {
+	const turnTokenTotal: ITurnTokenTotal | undefined = turnModel ? {
+		model: turnModel,
+		inputTokens: message.usage.input_tokens,
+		cachedTokens: message.usage.cache_read_input_tokens,
+		outputTokens: message.usage.output_tokens,
+	} : undefined;
+	return {
+		inputTokens: message.usage.input_tokens,
+		outputTokens: message.usage.output_tokens,
+		cacheReadTokens: message.usage.cache_read_input_tokens,
+		...(turnModel ? { model: turnModel } : {}),
+		...(turnTokenTotal ? { _meta: { turnTokenTotals: [turnTokenTotal], directTurnTokenTotals: [turnTokenTotal] } } : {}),
+	};
+}
+
 function mapResult(
 	message: Extract<SDKMessage, { type: 'result' }>,
 	session: URI,
 	turnId: string,
 	turnDuration: number | undefined,
-	turnModel: string | undefined,
 	state: ClaudeMapperState,
 	logService: ILogService,
 	registry: SubagentRegistry,
 ): AgentSignal[] {
 	const signals: AgentSignal[] = [];
-	if (message.subtype === 'success') {
-		// `usage` is this turn's main agent loop only, so it belongs to the model the turn ran on. `modelUsage` is
-		// the session's running total for every model it has used, so it does not name the model of the turn.
-		// Per-turn credits are deliberately NOT derived from
-		// `total_cost_usd`: that is the SDK's Anthropic-list-price USD
-		// estimate, not what CAPI actually bills. Real Copilot credits come
-		// from CAPI's `copilot_usage.total_nano_aiu`, which the proxy
-		// captures and `ClaudeAgentSession` attaches to this action as
-		// `_meta.copilotUsage.totalNanoAiu` (the key the workbench reads).
-		signals.push({
-			kind: 'action',
-			resource: session,
-			action: {
-				type: ActionType.ChatUsage,
-				turnId,
-				usage: {
-					inputTokens: message.usage.input_tokens,
-					outputTokens: message.usage.output_tokens,
-					cacheReadTokens: message.usage.cache_read_input_tokens,
-					...(turnModel ? { model: turnModel } : {}),
-					...(turnModel ? {
-						_meta: {
-							turnTokenTotals: [{
-								model: turnModel,
-								inputTokens: message.usage.input_tokens,
-								cachedTokens: message.usage.cache_read_input_tokens,
-								outputTokens: message.usage.output_tokens,
-							}],
-							directTurnTokenTotals: [{
-								model: turnModel,
-								inputTokens: message.usage.input_tokens,
-								cachedTokens: message.usage.cache_read_input_tokens,
-								outputTokens: message.usage.output_tokens,
-							}],
-						},
-					} : {}),
-				},
-			},
-		});
-	}
+	// `ChatUsage` for a successful result is emitted once by
+	// `ClaudeSdkPipeline._emitResultUsage`, not here: the workbench counts a
+	// second usage report with different prompt tokens as another model call.
 
 	// Surface execution errors (e.g. an upstream CAPI failure relayed by the
 	// proxy) as a ChatError so the turn renders an error instead of
