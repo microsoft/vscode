@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { hasKey } from '../../../../base/common/types.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelCallCompletedSignal } from '../../common/agent.js';
@@ -16,28 +17,32 @@ import { ActiveClientToolSet } from '../activeClientState.js';
 import { toAgentMessageDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
-import type { AgentMessageDeltaNotification } from './protocol/generated/v2/AgentMessageDeltaNotification.js';
-import type { CommandExecutionOutputDeltaNotification } from './protocol/generated/v2/CommandExecutionOutputDeltaNotification.js';
-import type { FileChangeOutputDeltaNotification } from './protocol/generated/v2/FileChangeOutputDeltaNotification.js';
-import type { FileChangePatchUpdatedNotification } from './protocol/generated/v2/FileChangePatchUpdatedNotification.js';
-import type { FileUpdateChange } from './protocol/generated/v2/FileUpdateChange.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { McpToolCallProgressNotification } from './protocol/generated/v2/McpToolCallProgressNotification.js';
-import type { McpToolCallResult } from './protocol/generated/v2/McpToolCallResult.js';
-import type { ReasoningSummaryPartAddedNotification } from './protocol/generated/v2/ReasoningSummaryPartAddedNotification.js';
-import type { ReasoningSummaryTextDeltaNotification } from './protocol/generated/v2/ReasoningSummaryTextDeltaNotification.js';
-import type { ReasoningTextDeltaNotification } from './protocol/generated/v2/ReasoningTextDeltaNotification.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnError } from './protocol/generated/v2/TurnError.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { WebSearchAction } from './protocol/generated/v2/WebSearchAction.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
-import type { CollabAgentState } from './protocol/generated/v2/CollabAgentState.js';
+import { codexInlineCommandOutput, codexRetainedCommandOutputContent } from './codexTerminalOutput.js';
+import { CodexItemToolName, codexCollabAgentToolName } from './codexToolNames.js';
+import type {
+	AgentMessageDeltaNotification,
+	CollabAgentState,
+	CollabAgentTool,
+	CommandExecutionOutputDeltaNotification,
+	DynamicToolCallOutputContentItem,
+	FileChangeOutputDeltaNotification,
+	FileChangePatchUpdatedNotification,
+	FileUpdateChange,
+	ItemCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	McpToolCallProgressNotification,
+	McpToolCallResult,
+	ReasoningSummaryPartAddedNotification,
+	ReasoningSummaryTextDeltaNotification,
+	ReasoningTextDeltaNotification,
+	ThreadTokenUsageUpdatedNotification,
+	TurnCompletedNotification,
+	TurnError,
+	TurnStartedNotification,
+	UserInput,
+	V2WebSearchAction as WebSearchAction,
+} from './protocol/generated/codexProtocol.js';
 
 /**
  * Per-session mutable state held by the mapper. Carries the bookkeeping
@@ -90,6 +95,11 @@ export interface ICodexSessionMapState {
 	 */
 	readonly declinedToolCalls: Set<string>;
 	/**
+	 * The {@link declinedToolCalls} a person declined, which a server tool that keeps working without its
+	 * confirmation completes with its skip result. Drained when the call reads it and cleared per turn.
+	 */
+	readonly userDeclinedToolCalls: Set<string>;
+	/**
 	 * Assistant response actions received while a tool call is still open. Codex
 	 * can publish the following response item before the preceding tool item
 	 * completion notification, especially when replay returns the next model
@@ -116,6 +126,20 @@ export interface ICodexSessionMapState {
 	 * per turn by {@link resetCodexTurnMapState}; see {@link mapItemStartedBody}.
 	 */
 	agentMessagePartCount: number;
+	/**
+	 * Thread-cumulative token usage just before the current turn's first model
+	 * call. Codex reports `tokenUsage.total` for the whole thread, so subtracting
+	 * this baseline yields whole-turn totals that stay stable when a notification
+	 * is repeated. Keyed by turn id, so a new turn records a fresh baseline.
+	 */
+	turnTokenUsageBaseline: ICodexTurnTokenUsageBaseline | undefined;
+}
+
+interface ICodexTurnTokenUsageBaseline {
+	readonly turnId: string;
+	readonly inputTokens: number;
+	readonly cachedTokens: number;
+	readonly outputTokens: number;
 }
 
 /**
@@ -137,6 +161,8 @@ export interface ICodexToolCallEntry {
 	readonly turnId: string;
 	readonly toolName: string;
 	output: string;
+	/** The newest streamed {@link output}, bounded because every delta republishes it. Cleared when {@link output} is replaced. */
+	liveOutput?: string;
 	/** Latest `mcpToolCall/progress` message, kept out of {@link output} so it never becomes the result. */
 	progressMessage?: string;
 	/** The `_meta` emitted at start, re-spread by later actions since the reducer replaces the whole bag. */
@@ -153,9 +179,11 @@ export function createCodexSessionMapState(serverToolNames: ReadonlySet<string> 
 		serverToolNames,
 		mcpCustomizationIds: new Map(),
 		declinedToolCalls: new Set(),
+		userDeclinedToolCalls: new Set(),
 		deferredResponseActions: [],
 		pendingPreflight: undefined,
 		agentMessagePartCount: 0,
+		turnTokenUsageBaseline: undefined,
 	};
 }
 
@@ -171,6 +199,7 @@ export function resetCodexTurnMapState(state: ICodexSessionMapState): void {
 	state.itemToToolCall.clear();
 	state.itemToReasoningPartId.clear();
 	state.declinedToolCalls.clear();
+	state.userDeclinedToolCalls.clear();
 	state.deferredResponseActions.length = 0;
 	state.pendingPreflight = undefined;
 	state.agentMessagePartCount = 0;
@@ -214,7 +243,7 @@ function flushDeferredResponseActions(state: ICodexSessionMapState): (SessionAct
 }
 
 function hasOpenCommandExecution(state: ICodexSessionMapState): boolean {
-	return [...state.itemToToolCall.values()].some(entry => entry.toolName === 'shell');
+	return [...state.itemToToolCall.values()].some(entry => entry.toolName === CodexItemToolName.Shell);
 }
 
 function completeOrphanedToolCalls(state: ICodexSessionMapState, errorMessage: string): (SessionAction | ChatAction)[] {
@@ -320,6 +349,10 @@ export function codexImageGenerationLabels(status?: string): { readonly displayN
 		failedMessage: localize('codex.imageGeneration.failed', "Failed to generate image"),
 		errorMessage: localize('codex.imageGeneration.error', "Image generation {0}", status ?? ''),
 	};
+}
+
+export function codexImageGenerationToolInput(revisedPrompt: string | null): string | undefined {
+	return revisedPrompt ? JSON.stringify({ prompt: revisedPrompt }) : undefined;
 }
 
 function jsonValueToText(value: JsonValue): string {
@@ -491,8 +524,9 @@ export function clearReasoningForItem(state: ICodexSessionMapState, itemId: stri
 	}
 }
 
-export function mapTokenUsageUpdated(params: ThreadTokenUsageUpdatedNotification, modelId?: string): (SessionAction | ChatAction)[] {
+export function mapTokenUsageUpdated(state: ICodexSessionMapState, params: ThreadTokenUsageUpdatedNotification, modelId?: string): (SessionAction | ChatAction)[] {
 	const last = params.tokenUsage.last;
+	const turnTotal = getTurnTokenUsage(state, params);
 	return [{
 		type: ActionType.ChatUsage,
 		turnId: params.turnId,
@@ -504,9 +538,37 @@ export function mapTokenUsageUpdated(params: ThreadTokenUsageUpdatedNotification
 			_meta: {
 				reasoningOutputTokens: last.reasoningOutputTokens,
 				modelContextWindow: params.tokenUsage.modelContextWindow,
+				...(modelId ? {
+					turnTokenTotals: [{ model: modelId, ...turnTotal }],
+					directTurnTokenTotals: [{ model: modelId, ...turnTotal }],
+				} : {}),
 			},
 		},
 	}];
+}
+
+/**
+ * Whole-turn token totals derived from Codex's thread-cumulative usage. The
+ * first notification seen for a turn records the thread total before that
+ * call, so repeated notifications for the same call are not counted twice.
+ */
+function getTurnTokenUsage(state: ICodexSessionMapState, params: ThreadTokenUsageUpdatedNotification): Omit<ICodexTurnTokenUsageBaseline, 'turnId'> {
+	const { total, last } = params.tokenUsage;
+	let baseline = state.turnTokenUsageBaseline;
+	if (baseline?.turnId !== params.turnId) {
+		baseline = {
+			turnId: params.turnId,
+			inputTokens: total.inputTokens - last.inputTokens,
+			cachedTokens: total.cachedInputTokens - last.cachedInputTokens,
+			outputTokens: total.outputTokens - last.outputTokens,
+		};
+		state.turnTokenUsageBaseline = baseline;
+	}
+	return {
+		inputTokens: Math.max(0, total.inputTokens - baseline.inputTokens),
+		cachedTokens: Math.max(0, total.cachedInputTokens - baseline.cachedTokens),
+		outputTokens: Math.max(0, total.outputTokens - baseline.outputTokens),
+	};
 }
 
 /**
@@ -550,12 +612,12 @@ export function mapItemStarted(
 	// state, so nothing new is emitted here.
 	if (params.item.type === 'commandExecution') {
 		const pending = state.pendingPreflight;
-		if (pending && pending.turnId === params.turnId && pending.command === unwrapShellInvocation(params.item.command ?? '')) {
+		if (pending && pending.turnId === params.turnId && pending.command === (params.item.command ?? '')) {
 			state.pendingPreflight = undefined;
 			state.itemToToolCall.set(params.item.id, {
 				toolCallId: pending.toolCallId,
 				turnId: params.turnId,
-				toolName: 'shell',
+				toolName: CodexItemToolName.Shell,
 				output: '',
 			});
 			return [];
@@ -596,15 +658,15 @@ function mapItemStartedBody(
 		];
 	}
 	if (params.item.type === 'commandExecution') {
-		// Phase 4: surface shell commands as tool calls. We allocate a
-		// fresh toolCallId; the `commandExecution` item id only
-		// disambiguates the codex side.
-		const toolCallId = generateUuid();
+		// Phase 4: surface shell commands as tool calls. The codex item id is
+		// stable across live delivery and thread replay, so it also identifies
+		// the command's retained output after a reload.
+		const toolCallId = params.item.id;
 		const meta = toToolCallMeta({ toolKind: 'terminal' });
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'shell',
+			toolName: CodexItemToolName.Shell,
 			output: '',
 			meta,
 		});
@@ -614,7 +676,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'shell',
+				toolName: CodexItemToolName.Shell,
 				displayName: 'Run shell command',
 				_meta: meta,
 			},
@@ -641,7 +703,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'web_search',
+			toolName: CodexItemToolName.WebSearch,
 			output: '',
 			meta,
 		});
@@ -651,7 +713,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'web_search',
+				toolName: CodexItemToolName.WebSearch,
 				displayName: 'Web search',
 				_meta: meta,
 			},
@@ -678,7 +740,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'image_gen.imagegen',
+			toolName: CodexItemToolName.ImageGeneration,
 			output: '',
 		});
 		return [
@@ -686,7 +748,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'image_gen.imagegen',
+				toolName: CodexItemToolName.ImageGeneration,
 				displayName: labels.displayName,
 			},
 			{
@@ -694,7 +756,7 @@ function mapItemStartedBody(
 				turnId: params.turnId,
 				toolCallId,
 				invocationMessage: labels.invocationMessage,
-				toolInput: JSON.stringify({ prompt: params.item.revisedPrompt ?? labels.displayName }),
+				toolInput: codexImageGenerationToolInput(params.item.revisedPrompt),
 				confirmed: ToolCallConfirmationReason.NotNeeded,
 			},
 		];
@@ -705,7 +767,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'file_edit',
+			toolName: CodexItemToolName.FileEdit,
 			output,
 		});
 		const summary = describeFileChange(params.item.changes) || 'Apply file changes';
@@ -714,7 +776,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'file_edit',
+				toolName: CodexItemToolName.FileEdit,
 				displayName: 'Apply file changes',
 			},
 			{
@@ -826,7 +888,7 @@ function mapItemStartedBody(
 	if (params.item.type === 'collabAgentToolCall') {
 		const toolCallId = generateUuid();
 		const labels = collabAgentToolLabels(params.item.tool);
-		const toolName = `codex.${params.item.tool}`;
+		const toolName = codexCollabAgentToolName(params.item.tool);
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
@@ -896,7 +958,7 @@ function mapItemStartedBody(
 		state.itemToToolCall.set(params.item.id, {
 			toolCallId,
 			turnId: params.turnId,
-			toolName: 'compact',
+			toolName: CodexItemToolName.Compact,
 			output: '',
 		});
 		return [
@@ -904,7 +966,7 @@ function mapItemStartedBody(
 				type: ActionType.ChatToolCallStart,
 				turnId: params.turnId,
 				toolCallId,
-				toolName: 'compact',
+				toolName: CodexItemToolName.Compact,
 				displayName: labels.displayName,
 			},
 			{
@@ -927,12 +989,11 @@ export function mapCommandExecutionOutputDelta(
 	if (!entry) {
 		return [];
 	}
-	entry.output += params.delta;
 	return [{
 		type: ActionType.ChatToolCallContentChanged,
 		turnId: entry.turnId,
 		toolCallId: entry.toolCallId,
-		content: [{ type: ToolResultContentType.Text, text: entry.output }],
+		content: [{ type: ToolResultContentType.Text, text: appendStreamedOutput(entry, params.delta) }],
 	}];
 }
 
@@ -945,6 +1006,7 @@ export function mapFileChangePatchUpdated(
 		return [];
 	}
 	entry.output = fileChangeOutput(params.changes);
+	entry.liveOutput = undefined;
 	return [{
 		type: ActionType.ChatToolCallContentChanged,
 		turnId: entry.turnId,
@@ -961,13 +1023,23 @@ export function mapFileChangeOutputDelta(
 	if (!entry) {
 		return [];
 	}
-	entry.output += params.delta;
 	return [{
 		type: ActionType.ChatToolCallContentChanged,
 		turnId: entry.turnId,
 		toolCallId: entry.toolCallId,
-		content: [{ type: ToolResultContentType.Text, text: entry.output }],
+		content: [{ type: ToolResultContentType.Text, text: appendStreamedOutput(entry, params.delta) }],
 	}];
+}
+
+/**
+ * Each delta republishes the live output, so only its newest characters are shown: otherwise a command's traffic
+ * to every client grows with the square of its output. The live text is built from the bounded previous text, since
+ * slicing the growing full output would copy all of it on every delta. The full output is kept for completion.
+ */
+function appendStreamedOutput(entry: ICodexToolCallEntry, delta: string): string {
+	entry.liveOutput = codexInlineCommandOutput((entry.liveOutput ?? codexInlineCommandOutput(entry.output)) + delta);
+	entry.output += delta;
+	return entry.liveOutput;
 }
 
 /**
@@ -1014,6 +1086,30 @@ export function mapAgentMessageDelta(
 }
 
 /**
+ * A completed `plan` item (the proposed plan of Plan mode, which codex strips
+ * out of the agent message) becomes a markdown part with the item's final
+ * text. `item/plan/delta` is not streamed: codex documents that concatenated
+ * plan deltas may differ from the completed item, and a markdown part can't be
+ * replaced once emitted.
+ */
+function mapPlanItemCompleted(state: ICodexSessionMapState, turnId: string, text: string): (SessionAction | ChatAction)[] {
+	if (text.trim().length === 0) {
+		return [];
+	}
+	const separator = state.agentMessagePartCount > 0 ? '\n\n' : '';
+	state.agentMessagePartCount++;
+	return deferResponseWhileToolCallIsOpen(state, [{
+		type: ActionType.ChatResponsePart,
+		turnId,
+		part: {
+			kind: ResponsePartKind.Markdown,
+			id: generateUuid(),
+			content: separator + text,
+		},
+	}]);
+}
+
+/**
  * `item/completed` for an `agentMessage` — the part is finalized server
  * side. For Phase 2 we don't need to emit an extra action: the deltas
  * already updated the part's content. We just drop the mapping so the
@@ -1023,15 +1119,21 @@ export function mapAgentMessageDelta(
  * (auto-confirmed; the codex server already decided to run the command
  * — any host-side approval was settled via the `requestApproval`
  * server-request handler before we got here) followed by a
- * `ChatToolCallComplete` carrying the aggregated output.
+ * `ChatToolCallComplete` carrying the aggregated output. When
+ * `retainedOutputResource` is set, the completion carries a preview and
+ * that terminal resource instead of the complete output.
  */
 export function mapItemCompleted(
 	state: ICodexSessionMapState,
 	params: ItemCompletedNotification,
+	retainedOutputResource?: string,
 ): (SessionAction | ChatAction)[] {
 	if (params.item.type === 'agentMessage') {
 		state.itemToPartId.delete(params.item.id);
 		return [];
+	}
+	if (params.item.type === 'plan') {
+		return mapPlanItemCompleted(state, params.turnId, params.item.text);
 	}
 	if (params.item.type === 'reasoning') {
 		clearReasoningForItem(state, params.item.id);
@@ -1076,9 +1178,11 @@ export function mapItemCompleted(
 				result: {
 					success,
 					pastTenseMessage: pastTense,
-					content: output
-						? [{ type: ToolResultContentType.Text, text: output }]
-						: undefined,
+					content: retainedOutputResource
+						? codexRetainedCommandOutputContent(retainedOutputResource, output, exit)
+						: output
+							? [{ type: ToolResultContentType.Text, text: output }]
+							: undefined,
 					error: success ? undefined : {
 						message: exit !== null ? `Exit code ${exit}` : 'Command failed',
 						...(declined ? { code: 'denied' } : {}),
@@ -1093,7 +1197,7 @@ export function mapItemCompleted(
 		// turn end (see mapItemStarted / mapTurnCompleted).
 		if (success && !output && !declined) {
 			const flushed = flushPendingPreflight(state);
-			state.pendingPreflight = { toolCallId: entry.toolCallId, turnId: entry.turnId, command, completion };
+			state.pendingPreflight = { toolCallId: entry.toolCallId, turnId: entry.turnId, command: params.item.command ?? '', completion };
 			return [...flushed, ...flushDeferredResponseActions(state)];
 		}
 		return [...flushPendingPreflight(state), ...completion, ...flushDeferredResponseActions(state)];
@@ -1111,23 +1215,37 @@ export function mapItemCompleted(
 		}];
 	}
 	if (params.item.type === 'imageGeneration') {
-		const success = params.item.status === 'completed' && params.item.result.length > 0;
+		const imageData = hasKey(params.item, { result: true }) ? params.item.result : undefined;
+		const success = params.item.status === 'completed' && !!(hasKey(params.item, { result: true }) ? params.item.result : params.item.fileId);
 		const labels = codexImageGenerationLabels(params.item.status);
-		return [{
+		const actions: ChatAction[] = [];
+		const toolInput = codexImageGenerationToolInput(params.item.revisedPrompt);
+		if (toolInput !== undefined) {
+			actions.push({
+				type: ActionType.ChatToolCallReady,
+				turnId: entry.turnId,
+				toolCallId: entry.toolCallId,
+				invocationMessage: labels.invocationMessage,
+				toolInput,
+				confirmed: ToolCallConfirmationReason.NotNeeded,
+			});
+		}
+		actions.push({
 			type: ActionType.ChatToolCallComplete,
 			turnId: entry.turnId,
 			toolCallId: entry.toolCallId,
 			result: {
 				success,
 				pastTenseMessage: success ? labels.pastTenseMessage : labels.failedMessage,
-				content: success ? [{
+				content: success && imageData ? [{
 					type: ToolResultContentType.EmbeddedResource,
-					data: params.item.result,
+					data: imageData,
 					contentType: 'image/png',
 				}] : undefined,
 				...(success ? {} : { error: { message: labels.errorMessage } }),
 			},
-		}];
+		});
+		return actions;
 	}
 	if (params.item.type === 'fileChange') {
 		const output = fileChangeOutput(params.item.changes) || entry.output;
@@ -1200,6 +1318,10 @@ export function mapItemCompleted(
 	return [];
 }
 
+export function shouldRecoverCommandCompletion(state: ICodexSessionMapState, item: ItemCompletedNotification['item']): boolean {
+	return item.type === 'commandExecution' && (item.exitCode !== null || item.status !== 'completed') && state.itemToToolCall.has(item.id);
+}
+
 /**
  * `turn/completed` translates to either a normal complete signal or, when
  * the turn ended with `status: 'failed'`, an error followed by the
@@ -1209,6 +1331,7 @@ export function mapTurnCompleted(
 	state: ICodexSessionMapState,
 	params: TurnCompletedNotification,
 	fallbackDuration?: number,
+	retainedOutputResources?: ReadonlyMap<string, string>,
 ): (SessionAction | ChatAction)[] {
 	state.currentTurnId = undefined;
 	state.itemToPartId.clear();
@@ -1218,13 +1341,13 @@ export function mapTurnCompleted(
 	// Live notifications normally use `itemsView: 'notLoaded'` and empty items.
 	const recoveredToolCallActions: (SessionAction | ChatAction)[] = [];
 	for (const item of params.turn.items) {
-		if (item.type === 'commandExecution' && (item.exitCode !== null || item.status !== 'completed') && state.itemToToolCall.has(item.id)) {
+		if (shouldRecoverCommandCompletion(state, item)) {
 			recoveredToolCallActions.push(...mapItemCompleted(state, {
 				threadId: params.threadId,
 				turnId: params.turn.id,
 				item,
 				completedAtMs: typeof params.turn.completedAt === 'number' ? params.turn.completedAt * 1000 : 0,
-			}));
+			}, retainedOutputResources?.get(item.id)));
 		}
 	}
 	// Finalize any command whose completion was deferred to coalesce a possible

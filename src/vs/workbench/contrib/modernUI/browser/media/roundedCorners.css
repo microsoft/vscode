@@ -140,9 +140,11 @@
  * off there is no `.diffViewport`, so the real slider is the sole scrollbar and
  * should stay rounded on all corners like every other scrollbar. The
  * `modified-in-monaco-diff-editor` class lives on the `.monaco-editor` root, so
- * target the slider as a descendant.
+ * target the slider of the editor's own scrollable element through its
+ * overflow guard, rather than those of the widgets that the editor shows, such
+ * as floating comments.
  */
-.modern-ui .monaco-diff-editor.has-diff-overview .modified-in-monaco-diff-editor .monaco-scrollable-element > .scrollbar.vertical > .slider {
+.modern-ui .monaco-diff-editor.has-diff-overview .modified-in-monaco-diff-editor > .overflow-guard > .editor-scrollable > .scrollbar.vertical > .slider {
 	border-radius: var(--vscode-cornerRadius-small) 0 0 var(--vscode-cornerRadius-small);
 }
 
@@ -194,20 +196,11 @@
 	overflow: hidden;
 }
 
-/* Editor / workbench hover, suggest and parameter hint widgets */
+/* Editor / workbench hover and parameter hints. Suggestion widgets use suggestWidget.css. */
 .modern-ui .monaco-hover,
-.modern-ui .editor-widget.suggest-widget,
 .modern-ui .monaco-editor .parameter-hints-widget {
 	border-radius: var(--vscode-cornerRadius-large);
 	overflow: hidden;
-}
-
-/* Only boundary rows adopt the overlay's outer corners; interior rows keep the Control radius. */
-.modern-ui .editor-widget.suggest-widget .monaco-list .monaco-list-row:not(.separator):first-child {
-	border-radius: var(--vscode-cornerRadius-large) var(--vscode-cornerRadius-large) 0 0;
-}
-.modern-ui .editor-widget.suggest-widget .monaco-list .monaco-list-row:not(.separator):last-child {
-	border-radius: 0 0 var(--vscode-cornerRadius-large) var(--vscode-cornerRadius-large);
 }
 
 /* Context menus and general menu surfaces */
@@ -216,8 +209,12 @@
 }
 
 /* Modal dialogs */
+.modern-ui .monaco-dialog-modal-block .dialog-shadow,
 .modern-ui .monaco-dialog-box {
 	border-radius: var(--vscode-cornerRadius-large);
+}
+
+.modern-ui .monaco-dialog-box {
 	overflow: hidden;
 }
 

@@ -4,7 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { isElectron } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
@@ -12,21 +15,28 @@ import { agentHostAuthority } from '../../../../../platform/agentHost/common/age
 import { IRemoteAgentHostService } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { resolveGitRepositoryRemotes } from '../../../../../platform/git/common/gitRepositoryRemotes.js';
+import { ILocalGitRemote, ILocalGitService } from '../../../../../platform/git/common/localGitService.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
-import { IPathService } from '../../../../services/path/common/pathService.js';
+import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { UntitledTextEditorInput } from '../../../../services/untitled/common/untitledTextEditorInput.js';
 import { FileEditorInput } from '../../../files/browser/editors/fileEditorInput.js';
 import { NotebookEditorInput } from '../../../notebook/common/notebookEditorInput.js';
 import { IChatContextPickService, IChatContextValueItem, IChatContextPickerItem, IChatContextPickerPickItem, IChatContextPicker } from '../attachments/chatContextPickService.js';
+import { IChatAttachmentResolveService } from '../attachments/chatAttachmentResolveService.js';
 import { IChatRequestToolEntry, IChatRequestToolSetEntry, IChatRequestVariableEntry, IImageVariableEntry, toToolSetVariableEntry, toToolVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { isToolSet, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
+import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES } from '../../common/model/chatModel.js';
 import { ChatAgentLocation } from '../../common/constants.js';
 import { IChatWidget } from '../chat.js';
 import { imageToHash, isImage } from '../widget/input/editor/chatPasteProviders.js';
@@ -39,10 +49,11 @@ import { URI } from '../../../../../base/common/uri.js';
 import { ITerminalCommand, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
 import { buildHostLocalEventsPath } from '../copilotCliEventsUri.js';
-import { IGitService } from '../../../git/common/gitService.js';
-import { getGitHubRemoteInfo } from '../../../git/common/utils.js';
+import { getGitHubRepositoryFromRemoteUrl, IGitHubRemoteInfo } from '../../../git/common/utils.js';
+import { ISCMService } from '../../../scm/common/scm.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { isEqual } from '../../../../../base/common/resources.js';
+import { basename } from '../../../../../base/common/resources.js';
 
 const OPEN_GITHUB_ISSUE_COMMAND = 'github.copilot.chat.cloudSessions.openIssue';
 const OPEN_GITHUB_PULL_REQUEST_COMMAND = 'github.copilot.chat.cloudSessions.openPullRequest';
@@ -57,13 +68,6 @@ interface IGitHubRepositoryPick extends IQuickPickItem {
 	readonly repoId?: string;
 	readonly folderUri?: URI;
 }
-
-/**
- * Command ID that extensions can call to enable debug tools for the current
- * chat session. Sets the context key and immediately flushes tool updates so
- * that newly-enabled tools are visible on the next `vscode.lm.tools` read.
- */
-export const EnableChatDebugToolsCommandId = 'chat.enableDebugTools';
 
 export function shouldShowOpenEditorsContext(widget: Pick<IChatWidget, 'viewModel' | 'lockedAgentId'>, hasEligibleOpenEditors: boolean): boolean {
 	if (!hasEligibleOpenEditors) {
@@ -101,14 +105,129 @@ export class ChatContextContributions extends Disposable implements IWorkbenchCo
 		// ###############################################################################################
 
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ToolsContextPickerPick)));
+		this._store.add(contextPickService.registerChatContextItem(new AgentContextValuePick()));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ChatInstructionsPickerPick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(OpenEditorContextValuePick)));
-		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ClipboardImageContextValuePick)));
-		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(ScreenshotContextValuePick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(SessionReferenceContextPickerPick)));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(GitHubContextValuePick, 'issue')));
 		this._store.add(contextPickService.registerChatContextItem(instantiationService.createInstance(GitHubContextValuePick, 'pullRequest')));
 	}
+}
+
+export class AgentContextValuePick implements IChatContextValueItem {
+	readonly type = 'valuePick';
+	readonly label = localize('chatContext.agent', "Agent...");
+	readonly icon = Codicon.agent;
+	readonly ordinal = 1000;
+
+	isEnabled(widget: IChatWidget): boolean {
+		return widget.inputPart.isAgentPickerInAttachContextMenu;
+	}
+
+	async asAttachment(widget: IChatWidget): Promise<undefined> {
+		widget.inputPart.openModePicker(widget.inputPart.attachContextButtonElement ?? widget.inputPart.inputToolbarElement);
+		return undefined;
+	}
+}
+
+export class FileContextValuePick implements IChatContextValueItem {
+	readonly type = 'valuePick';
+	readonly label = localize('chatContext.files', "Files...");
+	readonly icon = Codicon.file;
+	readonly ordinal = 900;
+
+	constructor(
+		@IFileDialogService private readonly fileDialogService: IFileDialogService,
+		@IChatAttachmentResolveService private readonly attachmentResolveService: IChatAttachmentResolveService,
+		@INotificationService private readonly notificationService: INotificationService,
+	) { }
+
+	isEnabled(widget: IChatWidget): boolean {
+		return !!(widget.attachmentCapabilities.supportsFileAttachments || widget.attachmentCapabilities.supportsImageAttachments);
+	}
+
+	async asAttachment(widget: IChatWidget): Promise<IChatRequestVariableEntry[] | undefined> {
+		try {
+			const resources = await this.fileDialogService.showOpenDialog({
+				title: localize('chatContext.attachFiles.title', "Attach Files"),
+				openLabel: localize('chatContext.attachFiles.openLabel', "Attach"),
+				canSelectFiles: true,
+				canSelectFolders: false,
+				canSelectMany: true,
+				...(!widget.attachmentCapabilities.supportsFileAttachments ? {
+					filters: [{ name: localize('chatContext.attachFiles.images', "Images"), extensions: Object.keys(CHAT_ATTACHABLE_IMAGE_MIME_TYPES) }],
+				} : {}),
+			});
+			if (!resources?.length) {
+				return undefined;
+			}
+			if (!this.isEnabled(widget)) {
+				this.notificationService.warn(localize('chatContext.attachFiles.unsupported', "File and image attachments are not supported in this chat."));
+				return undefined;
+			}
+
+			const attachments: IChatRequestVariableEntry[] = [];
+			for (const resource of resources) {
+				try {
+					const attachment = await this.attachmentResolveService.resolveEditorAttachContext({ resource });
+					if (!attachment) {
+						this.notificationService.warn(localize('chatContext.attachFiles.unresolved', "Could not attach {0}.", basename(resource)));
+						continue;
+					}
+					if (attachment.kind === 'image' && !widget.attachmentCapabilities.supportsImageAttachments) {
+						this.notificationService.warn(localize('chatContext.attachFiles.imageUnsupported', "Could not attach {0}. Image attachments are not supported in this chat.", basename(resource)));
+						continue;
+					}
+					if (attachment.kind !== 'image' && !widget.attachmentCapabilities.supportsFileAttachments) {
+						this.notificationService.warn(localize('chatContext.attachFiles.fileUnsupported', "Could not attach {0}. File attachments are not supported in this chat.", basename(resource)));
+						continue;
+					}
+					attachments.push(attachment);
+				} catch (error) {
+					this.notificationService.error(localize('chatContext.attachFiles.failed', "Could not attach {0}: {1}", basename(resource), toErrorMessage(error)));
+				}
+			}
+			return attachments;
+		} catch (error) {
+			this.notificationService.error(localize('chatContext.attachFiles.dialogFailed', "Could not open the file dialog: {0}", toErrorMessage(error)));
+			return undefined;
+		} finally {
+			widget.focusInput();
+		}
+	}
+}
+
+function getPrimaryGitHubRemoteInfo(remotes: readonly ILocalGitRemote[], upstreamRemote?: string): IGitHubRemoteInfo | undefined {
+	const ordered: ILocalGitRemote[] = [];
+	const seen = new Set<string>();
+	const addByName = (name: string | undefined) => {
+		if (!name || seen.has(name)) {
+			return;
+		}
+		const match = remotes.find(remote => remote.name === name);
+		if (match) {
+			seen.add(match.name);
+			ordered.push(match);
+		}
+	};
+
+	addByName(upstreamRemote);
+	addByName('origin');
+	for (const remote of remotes) {
+		if (!seen.has(remote.name)) {
+			seen.add(remote.name);
+			ordered.push(remote);
+		}
+	}
+
+	for (const remote of ordered) {
+		const info = getGitHubRepositoryFromRemoteUrl(remote.fetchUrl);
+		if (info) {
+			return info;
+		}
+	}
+
+	return undefined;
 }
 
 export class GitHubContextValuePick implements IChatContextValueItem {
@@ -122,10 +241,13 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 
 	constructor(
 		kind: 'issue' | 'pullRequest',
-		@IGitService private readonly gitService: IGitService,
+		@ISCMService private readonly scmService: ISCMService,
+		@ILocalGitService private readonly localGitService: ILocalGitService,
+		@IFileService private readonly fileService: IFileService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@ICommandService private readonly commandService: ICommandService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 	) {
 		if (kind === 'issue') {
 			this.label = localize('chatContext.githubIssue', "Issue...");
@@ -156,7 +278,7 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 			return undefined;
 		}
 
-		const repositoryArgument = repository?.repoId ?? this.getRepositoryId(repository?.folderUri) ?? repository?.folderUri;
+		const repositoryArgument = repository?.repoId ?? repository?.folderUri;
 		const selection = await this.commandService.executeCommand<IGitHubContextSelection | undefined>(this._commandId, repositoryArgument);
 		if (!selection) {
 			return undefined;
@@ -184,51 +306,79 @@ export class GitHubContextValuePick implements IChatContextValueItem {
 		);
 	}
 
+	private getGitScmRepositoryRoots(): URI[] {
+		const roots: URI[] = [];
+		for (const repository of this.scmService.repositories) {
+			if (repository.provider.providerId === 'git' && repository.provider.rootUri) {
+				roots.push(repository.provider.rootUri);
+			}
+		}
+		return roots;
+	}
+
+	private async resolveGitHubRepoId(uri: URI): Promise<string | undefined> {
+		try {
+			const resolved = await resolveGitRepositoryRemotes(uri, this.localGitService, this.fileService);
+			if (!resolved) {
+				return undefined;
+			}
+			const info = getPrimaryGitHubRemoteInfo(resolved.remotes, resolved.upstreamRemote);
+			return info ? `${info.owner}/${info.repo}` : undefined;
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			return undefined;
+		}
+	}
+
 	private async getRepositoryPicks(): Promise<readonly IGitHubRepositoryPick[]> {
-		const knownRepositories = Array.from(this.gitService.repositories);
+		const extUri = this.uriIdentityService.extUri;
+		const gitRepositoryRoots = this.getGitScmRepositoryRoots();
 		const workspaceFolders = this.workspaceContextService.getWorkspace().folders;
 		if (workspaceFolders.length > 1) {
-			return workspaceFolders.map((folder): IGitHubRepositoryPick => {
-				const repository = knownRepositories.find(repository =>
-					isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folder.uri)
+			return Promise.all(workspaceFolders.map(async (folder): Promise<IGitHubRepositoryPick> => {
+				const matchingRoot = gitRepositoryRoots.find(rootUri =>
+					extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
 				);
-				const info = repository && getGitHubRemoteInfo(repository.state.get());
-				return info ? {
+				const repoId = await this.resolveGitHubRepoId(matchingRoot ?? folder.uri);
+				return repoId ? {
 					label: folder.name,
-					description: `${info.owner}/${info.repo}`,
-					repoId: `${info.owner}/${info.repo}`,
+					description: repoId,
+					repoId,
 					folderUri: folder.uri,
 				} : {
 					label: folder.name,
 					folderUri: folder.uri,
 				};
-			});
+			}));
 		}
 
-		const repositoryIds = new Set<string>();
-		for (const repository of knownRepositories) {
-			if (!repository) {
-				continue;
+		const candidateRoots = new ResourceSet(uri => extUri.getComparisonKey(uri));
+		for (const rootUri of gitRepositoryRoots) {
+			candidateRoots.add(rootUri);
+		}
+		for (const folder of workspaceFolders) {
+			const coveredByScm = gitRepositoryRoots.some(rootUri =>
+				extUri.isEqualOrParent(folder.uri, rootUri) || extUri.isEqual(this.workspaceContextService.getWorkspaceFolder(rootUri)?.uri, folder.uri)
+			);
+			if (!coveredByScm) {
+				candidateRoots.add(folder.uri);
 			}
-			const info = getGitHubRemoteInfo(repository.state.get());
-			if (info) {
-				repositoryIds.add(`${info.owner}/${info.repo}`);
+		}
+
+		const resolvedRepoIds = await Promise.all(
+			Array.from(candidateRoots, rootUri => this.resolveGitHubRepoId(rootUri))
+		);
+		const repositoryIds = new Set<string>();
+		for (const repoId of resolvedRepoIds) {
+			if (repoId) {
+				repositoryIds.add(repoId);
 			}
 		}
 		return Array.from(repositoryIds)
 			.sort()
 			.map(repoId => ({ label: repoId, repoId }));
-	}
-
-	private getRepositoryId(folderUri: URI | undefined): string | undefined {
-		if (!folderUri) {
-			return undefined;
-		}
-		const repository = Array.from(this.gitService.repositories).find(repository =>
-			isEqual(this.workspaceContextService.getWorkspaceFolder(repository.rootUri)?.uri, folderUri)
-		);
-		const info = repository && getGitHubRemoteInfo(repository.state.get());
-		return info ? `${info.owner}/${info.repo}` : undefined;
 	}
 }
 
@@ -341,13 +491,15 @@ class OpenEditorContextValuePick implements IChatContextValueItem {
 }
 
 
-class ClipboardImageContextValuePick implements IChatContextValueItem {
+export class ClipboardImageContextValuePick implements IChatContextValueItem {
 	readonly type = 'valuePick';
 	readonly label = localize('imageFromClipboard', 'Image from Clipboard');
 	readonly icon = Codicon.fileMedia;
 
 	constructor(
+		private readonly readImageOnEnable: boolean,
 		@IClipboardService private readonly _clipboardService: IClipboardService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) { }
 
 	async isEnabled(widget: IChatWidget) {
@@ -357,12 +509,19 @@ class ClipboardImageContextValuePick implements IChatContextValueItem {
 		if (!widget.input.selectedLanguageModel.get()?.metadata.capabilities?.vision) {
 			return false;
 		}
+		if (!this.readImageOnEnable) {
+			return true;
+		}
 		const imageData = await this._clipboardService.readImage();
 		return isImage(imageData);
 	}
 
-	async asAttachment(): Promise<IImageVariableEntry> {
+	async asAttachment(): Promise<IImageVariableEntry | undefined> {
 		const fileBuffer = await this._clipboardService.readImage();
+		if (!isImage(fileBuffer)) {
+			this._notificationService.warn(localize('clipboardHasNoImage', "The clipboard does not contain an image."));
+			return undefined;
+		}
 		return {
 			id: await imageToHash(fileBuffer),
 			name: localize('pastedImage', 'Pasted Image'),
@@ -440,7 +599,7 @@ export class TerminalContext implements IChatContextValueItem {
 	}
 }
 
-class ScreenshotContextValuePick implements IChatContextValueItem {
+export class ScreenshotContextValuePick implements IChatContextValueItem {
 
 	readonly type = 'valuePick';
 	readonly icon = Codicon.deviceCamera;
@@ -456,9 +615,19 @@ class ScreenshotContextValuePick implements IChatContextValueItem {
 		return !!widget.attachmentCapabilities.supportsImageAttachments && !!widget.input.selectedLanguageModel.get()?.metadata.capabilities?.vision;
 	}
 
-	async asAttachment(): Promise<IChatRequestVariableEntry | undefined> {
+	async asAttachment(_widget: IChatWidget): Promise<IChatRequestVariableEntry | undefined> {
 		const blob = await this._hostService.getScreenshot();
 		return blob && convertBufferToScreenshotVariable(blob);
+	}
+}
+
+export class BrowserScreenshotContextContribution extends Disposable {
+	constructor(
+		@IInstantiationService instantiationService: IInstantiationService,
+		@IChatContextPickService contextPickService: IChatContextPickService,
+	) {
+		super();
+		this._register(contextPickService.registerChatContextItem(instantiationService.createInstance(ScreenshotContextValuePick)));
 	}
 }
 
@@ -471,7 +640,7 @@ class SessionReferenceContextPickerPick implements IChatContextPickerItem {
 
 	constructor(
 		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
-		@IPathService private readonly _pathService: IPathService,
+		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 	) { }
 
@@ -525,7 +694,7 @@ class SessionReferenceContextPickerPick implements IChatContextPickerItem {
 		// For now, attachments while in an Agent Host Copilot harness are attachable when backed by Copilot CLI events.jsonl.
 		return !!buildHostLocalEventsPath(
 			sessionResource,
-			this._pathService.userHome({ preferLocal: true }),
+			this._copilotHomeService.home,
 			authority => this._remoteAgentHostService.connections.find(connection => agentHostAuthority(connection.address) === authority),
 		);
 	}

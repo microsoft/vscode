@@ -24,8 +24,9 @@ export function deepFreeze<T>(obj: T): T {
 		return obj;
 	}
 	const stack: any[] = [obj];
-	while (stack.length > 0) {
-		const obj = stack.shift();
+	for (let index = 0; index < stack.length; index++) {
+		const obj = stack[index];
+		stack[index] = undefined;
 		Object.freeze(obj);
 		for (const key in obj) {
 			if (_hasOwnProperty.call(obj, key)) {
@@ -126,35 +127,38 @@ export function equals(one: any, other: any): boolean {
 		return false;
 	}
 
-	let i: number;
-	let key: string;
-
 	if (Array.isArray(one)) {
 		if (one.length !== other.length) {
 			return false;
 		}
-		for (i = 0; i < one.length; i++) {
+		for (let i = 0; i < one.length; i++) {
 			if (!equals(one[i], other[i])) {
 				return false;
 			}
 		}
 	} else {
 		const oneKeys: string[] = [];
-
-		for (key in one) {
+		for (const key in one) {
 			oneKeys.push(key);
 		}
-		oneKeys.sort();
-		const otherKeys: string[] = [];
-		for (key in other) {
-			otherKeys.push(key);
+
+		// Most objects enumerate keys in the same order. Only build a lookup for out-of-order keys.
+		let oneKeySet: Set<string> | undefined;
+		let otherKeyCount = 0;
+		for (const key in other) {
+			if (key !== oneKeys[otherKeyCount]) {
+				oneKeySet ??= new Set(oneKeys);
+				if (!oneKeySet.has(key)) {
+					return false;
+				}
+			}
+			otherKeyCount++;
 		}
-		otherKeys.sort();
-		if (!equals(oneKeys, otherKeys)) {
+		if (oneKeys.length !== otherKeyCount) {
 			return false;
 		}
-		for (i = 0; i < oneKeys.length; i++) {
-			if (!equals(one[oneKeys[i]], other[oneKeys[i]])) {
+		for (const key of oneKeys) {
+			if (!equals(one[key], other[key])) {
 				return false;
 			}
 		}
@@ -168,14 +172,18 @@ export function equals(one: any, other: any): boolean {
  *  "Uncaught TypeError: Converting circular structure to JSON"
  */
 export function safeStringify(obj: any): string {
-	const seen = new Set<any>();
-	return JSON.stringify(obj, (key, value) => {
-		if (isObject(value) || Array.isArray(value)) {
-			if (seen.has(value)) {
-				return '[Circular]';
-			} else {
-				seen.add(value);
+	// Track only current ancestors so shared sibling references are serialized in full.
+	const ancestors: unknown[] = [];
+	return JSON.stringify(obj, function (this: unknown, key: string, value: unknown) {
+		if (typeof value === 'object' && value !== null) {
+			// `this` is the object holding `key`, pop the subtrees that are already done
+			while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+				ancestors.pop();
 			}
+			if (ancestors.includes(value)) {
+				return '[Circular]';
+			}
+			ancestors.push(value);
 		}
 		if (typeof value === 'bigint') {
 			return `[BigInt ${value.toString()}]`;
@@ -201,13 +209,13 @@ export function stableStringify(value: unknown): string {
 		return 'undefined';
 	}
 	try {
-		return _stableStringify(value, new WeakSet());
+		return _stableStringify(value, new Set());
 	} catch {
 		return '';
 	}
 }
 
-function _stableStringify(value: unknown, seen: WeakSet<object>): string {
+function _stableStringify(value: unknown, seen: Set<object>): string {
 	if (value === null || typeof value !== 'object') {
 		return JSON.stringify(value) ?? 'null';
 	}

@@ -13,10 +13,16 @@ import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, type IConfigurationOverrides, type IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import product from '../../../../../platform/product/common/product.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -245,6 +251,11 @@ suite('ChatStatusDashboard', () => {
 		dashboardOptions?: IChatStatusDashboardOptions;
 		configurationService?: TestConfigurationService;
 		activeTextEditorLanguageId?: string;
+		defaultAccountService?: IDefaultAccountService;
+		openerService?: IOpenerService;
+		notificationService?: INotificationService;
+		commandService?: ICommandService;
+		telemetryService?: ITelemetryService;
 	} = {}): ChatStatusDashboard {
 		const configurationService = options.configurationService;
 		const instantiationService = workbenchInstantiationService(configurationService ? { configurationService: () => configurationService } : undefined, store);
@@ -267,6 +278,21 @@ suite('ChatStatusDashboard', () => {
 		instantiationService.stub(IMarkdownRendererService, {
 			_serviceBrand: undefined,
 		});
+		if (options.defaultAccountService) {
+			instantiationService.stub(IDefaultAccountService, options.defaultAccountService);
+		}
+		if (options.openerService) {
+			instantiationService.stub(IOpenerService, options.openerService);
+		}
+		if (options.notificationService) {
+			instantiationService.stub(INotificationService, options.notificationService);
+		}
+		if (options.commandService) {
+			instantiationService.stub(ICommandService, options.commandService);
+		}
+		if (options.telemetryService) {
+			instantiationService.stub(ITelemetryService, options.telemetryService);
+		}
 		if (options.activeTextEditorLanguageId) {
 			const activeTextEditorLanguageId = options.activeTextEditorLanguageId;
 			instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
@@ -280,6 +306,45 @@ suite('ChatStatusDashboard', () => {
 		store.add({ dispose: () => dashboard.element.remove() });
 
 		return dashboard;
+	}
+
+	for (const available of [true, false]) {
+		test(`GitHub actions ${available ? 'open the session URL' : 'report an unavailable enterprise URL'}`, () => {
+			const opened: string[] = [];
+			const errors: string[] = [];
+			const dashboard = createDashboard(createEntitlementService({
+				entitlement: ChatEntitlement.Pro,
+				premiumChat: { percentRemaining: 50, unlimited: false },
+			}), {
+				defaultAccountService: new class extends mock<IDefaultAccountService>() {
+					override resolveGitHubUrl(path: string): string | undefined {
+						return available ? `https://tenant.ghe.com/${path}` : undefined;
+					}
+				}(),
+				openerService: new class extends mock<IOpenerService>() {
+					override async open(resource: Parameters<IOpenerService['open']>[0]): Promise<boolean> {
+						opened.push(typeof resource === 'string' ? resource : resource.toString(true));
+						return true;
+					}
+				}(),
+				notificationService: new class extends mock<INotificationService>() {
+					override error(message: Parameters<INotificationService['error']>[0]): void {
+						errors.push(String(message));
+					}
+				}(),
+			});
+
+			dashboard.element.querySelector<HTMLElement>('[aria-label="Manage Copilot Settings"]')?.click();
+			dashboard.element.querySelector<HTMLElement>('.header-cta-button')?.click();
+
+			assert.deepStrictEqual({ opened, errors }, available ? {
+				opened: ['https://tenant.ghe.com/settings/copilot/features', 'https://tenant.ghe.com/settings/copilot/features?utm_source=vscode'],
+				errors: [],
+			} : {
+				opened: [],
+				errors: Array(2).fill('The GitHub Enterprise URL is unavailable. Sign in and try again.'),
+			});
+		});
 	}
 
 	test('preserves inline suggestion language setting state across writes', async () => {
@@ -1158,6 +1223,31 @@ suite('ChatStatusDashboard', () => {
 		svc.fireQuotaRemaining();
 
 		assert.notStrictEqual(headerButton.style.display, 'none');
+	});
+
+	test('Level Up entry shows where the host asks for it when Level Up is enabled, after the experiment trigger in every arm', () => {
+		const quotas = { chat: { percentRemaining: 80, unlimited: false }, entitlement: ChatEntitlement.Free };
+		const render = (enabled: boolean, showLevelUp: boolean) => {
+			const executed: unknown[][] = [];
+			const commandService = new class extends mock<ICommandService>() {
+				override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
+					executed.push([id, ...args]);
+					return undefined;
+				}
+			};
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const configurationService = new TestConfigurationService({ chat: { levelUp: { enabled } } });
+			const dashboard = createDashboard(createEntitlementService(quotas), { dashboardOptions: { ...dashboardOptions, showLevelUp }, commandService, configurationService, telemetryService });
+			const entry = dashboard.element.querySelector<HTMLButtonElement>('.level-up-entry');
+			entry?.click();
+			return { entry: entry?.textContent ?? null, triggers: telemetryService.triggers, executed };
+		};
+
+		assert.deepStrictEqual({ treatment: render(true, true), control: render(false, true), notAsked: render(true, false) }, {
+			treatment: { entry: 'Work Like a Power User', triggers: ['config.chat.levelUp.enabled'], executed: [['workbench.action.chat.openLevelUp', { source: 'statusDashboard' }]] },
+			control: { entry: null, triggers: ['config.chat.levelUp.enabled'], executed: [] },
+			notAsked: { entry: null, triggers: [], executed: [] },
+		});
 	});
 
 });

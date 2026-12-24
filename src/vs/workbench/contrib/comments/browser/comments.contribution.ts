@@ -12,11 +12,10 @@ import { IConfigurationRegistry, Extensions as ConfigurationExtensions } from '.
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
-import { Extensions, IWorkbenchContribution, IWorkbenchContributionsRegistry } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { IActivityService, NumberBadge } from '../../../services/activity/common/activity.js';
 import { COMMENTS_VIEW_ID } from './commentsTreeViewer.js';
 import { CommentThreadState } from '../../../../editor/common/languages.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { CONTEXT_KEY_HAS_COMMENTS, CONTEXT_KEY_SOME_COMMENTS_EXPANDED, CommentsPanel } from './commentsView.js';
 import { ViewAction } from '../../../browser/parts/views/viewPane.js';
@@ -30,6 +29,7 @@ import { AccessibleViewProviderId } from '../../../../platform/accessibility/bro
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { CommentsAccessibleView, CommentThreadAccessibleView } from './commentsAccessibleView.js';
 import { CommentsAccessibilityHelp } from './commentsAccessibility.js';
+import { COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING, CommentThreadStyle } from '../common/commentsConfiguration.js';
 
 registerAction2(class Collapse extends ViewAction<CommentsPanel> {
 	constructor() {
@@ -145,6 +145,18 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			enumDescriptions: [nls.localize('confirmOnCollapse.whenHasUnsubmittedComments', "Show a confirmation dialog when collapsing a comment thread with unsubmitted comments."), nls.localize('confirmOnCollapse.never', "Never show a confirmation dialog when collapsing a comment thread.")],
 			default: 'whenHasUnsubmittedComments',
 			description: nls.localize('confirmOnCollapse', "Controls whether a confirmation dialog is shown when collapsing a comment thread.")
+		},
+		[COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: {
+			type: 'string',
+			enum: ['inline', 'floating'] satisfies CommentThreadStyle[],
+			enumDescriptions: [
+				nls.localize('comments.thread.experimental.style.inline', "Show comment threads between the lines of code they are about."),
+				nls.localize('comments.thread.experimental.style.floating', "Show comment threads in floating windows above the code they are about. The windows can be moved by dragging their title and resized by dragging their edges.")
+			],
+			default: 'inline',
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			description: nls.localize('comments.thread.experimental.style', "Controls how comment threads are shown in the editor.")
 		}
 	}
 });
@@ -152,6 +164,9 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 registerSingleton(ICommentService, CommentService, InstantiationType.Delayed);
 
 export class UnresolvedCommentsBadge extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.unresolvedCommentsBadge';
+
 	private readonly activity = this._register(new MutableDisposable<IDisposable>());
 	private totalUnresolved = 0;
 
@@ -197,7 +212,7 @@ export class UnresolvedCommentsBadge extends Disposable implements IWorkbenchCon
 	}
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(Extensions.Workbench).registerWorkbenchContribution(UnresolvedCommentsBadge, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(UnresolvedCommentsBadge.ID, UnresolvedCommentsBadge, WorkbenchPhase.Eventually);
 
 AccessibleViewRegistry.register(new CommentsAccessibleView());
 AccessibleViewRegistry.register(new CommentThreadAccessibleView());

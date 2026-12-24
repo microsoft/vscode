@@ -55,6 +55,11 @@ export interface IManagedSettingsResponse {
 	 * location in the current schema; supersedes the legacy nested `permissions.model`.
 	 */
 	readonly model?: string;
+	/**
+	 * How {@link IManagedSettingsResponse.model} ranks against the user's own preferences when a new
+	 * chat starts. Absent means `enforced`.
+	 */
+	readonly modelDefaultMode?: 'enforced' | 'soft' | 'last-used';
 	readonly enabledPlugins?: Record<string, boolean>;
 	readonly extraKnownMarketplaces?: Record<string, {
 		readonly source:
@@ -68,15 +73,32 @@ export interface IManagedSettingsResponse {
 	readonly allowManagedMcpServersOnly?: boolean;
 	readonly allowManagedHooksOnly?: boolean;
 	readonly forceRemoteSettingsRefresh?: boolean;
+	readonly remoteControl?: {
+		readonly mode: 'enabled' | 'disabled' | 'requireSSO';
+		readonly githubDotComOrganizations?: readonly string[];
+		readonly githubEnterpriseCloudDomains?: readonly string[];
+	};
+	/** VS Code-specific managed preferences, which the Copilot runtime preserves without interpreting. */
+	readonly vscode?: {
+		/**
+		 * Third-party harnesses (`claude`, `codex`) permitted while managed settings are present. A
+		 * present list denies the harnesses it does not name, so `[]` denies both. Other entries
+		 * are ignored.
+		 */
+		readonly allowedHarnesses?: readonly string[];
+		readonly [key: string]: unknown;
+	};
 	readonly telemetry?: {
 		readonly enabled?: boolean;
 		readonly endpoint?: string;
 		readonly protocol?: 'grpc' | 'http/protobuf' | 'http/json';
 		readonly captureContent?: boolean;
+		readonly capture?: { readonly identity?: boolean };
 		readonly lockCaptureContent?: boolean;
 		readonly serviceName?: string;
 		readonly resourceAttributes?: Record<string, string>;
 		readonly headers?: Record<string, string>;
+		readonly filePath?: string;
 	};
 	/** Any unknown keys in the response are accepted for forward compatibility. */
 	readonly [key: string]: unknown;
@@ -148,8 +170,9 @@ export function parseManagedSettingsCompatibilityError(response: unknown): IMana
  */
 export function adaptManagedSettings(response: IManagedSettingsResponse, onWarn?: (msg: string) => void): Partial<IPolicyData> {
 	const managedSettings = normalizeManagedSettings(response as Record<string, unknown>, onWarn);
+	const unrepresentedGovernance = !hasRawManagedSettings(managedSettings) && hasRawManagedSettings(response);
 	return {
 		managedSettings,
-		...(Object.keys(managedSettings).length === 0 && hasRawManagedSettings(response) ? { managedSettingsActive: true } : {}),
+		...(unrepresentedGovernance ? { managedSettingsActive: true } : !hasRawManagedSettings(response) ? { managedSettingsActive: false } : {}),
 	};
 }

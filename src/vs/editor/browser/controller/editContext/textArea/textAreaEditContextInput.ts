@@ -16,7 +16,6 @@ import { OperatingSystem } from '../../../../../base/common/platform.js';
 import * as strings from '../../../../../base/common/strings.js';
 import { Position } from '../../../../common/core/position.js';
 import { Selection } from '../../../../common/core/selection.js';
-import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ClipboardStoredMetadata, CopyOptions, createClipboardCopyEvent, createClipboardPasteEvent, IClipboardCopyEvent, IClipboardPasteEvent, InMemoryClipboardMetadataManager } from '../clipboardUtils.js';
 import { _debugComposition, ITextAreaWrapper, ITypeData, TextAreaState } from './textAreaEditContextState.js';
@@ -38,6 +37,7 @@ export interface IPasteData {
 
 export interface ITextAreaInputHost {
 	readonly context: ViewContext;
+	isScreenReaderOptimized(): boolean;
 	getScreenReaderContent(): TextAreaState;
 	deduceModelPosition(viewAnchorPosition: Position, deltaOffset: number, lineFeedCnt: number): Position;
 }
@@ -173,24 +173,16 @@ export class TextAreaInput extends Disposable {
 		private readonly _textArea: ICompleteTextAreaWrapper,
 		private readonly _OS: OperatingSystem,
 		private readonly _browser: IBrowser,
-		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
 		@ILogService private readonly _logService: ILogService
 	) {
 		super();
 		this._asyncTriggerCut = this._register(new RunOnceScheduler(() => this._onCut.fire(), 0));
 		this._textAreaState = TextAreaState.EMPTY;
 		this._selectionChangeListener = null;
-		if (this._accessibilityService.isScreenReaderOptimized()) {
+		if (this._host.isScreenReaderOptimized()) {
 			this.writeNativeTextAreaContent('ctor');
 		}
-		this._register(Event.runAndSubscribe(this._accessibilityService.onDidChangeScreenReaderOptimized, () => {
-			if (this._accessibilityService.isScreenReaderOptimized() && !this._asyncFocusGainWriteScreenReaderContent.value) {
-				// Don't use this._register() here - the MutableDisposable already handles cleanup
-				this._asyncFocusGainWriteScreenReaderContent.value = new RunOnceScheduler(() => this.writeNativeTextAreaContent('asyncFocusGain'), 0);
-			} else {
-				this._asyncFocusGainWriteScreenReaderContent.clear();
-			}
-		}));
+		this.onAccessibilitySupportChanged();
 		this._hasFocus = false;
 		this._currentComposition = null;
 
@@ -441,7 +433,7 @@ export class TextAreaInput extends Disposable {
 
 			this._setHasFocus(true);
 
-			if (this._accessibilityService.isScreenReaderOptimized() && this._browser.isSafari && !hadFocus && this._hasFocus) {
+			if (this._host.isScreenReaderOptimized() && this._browser.isSafari && !hadFocus && this._hasFocus) {
 				// When "tabbing into" the textarea, immediately after dispatching the 'focus' event,
 				// Safari will always move the selection at offset 0 in the textarea
 				if (!this._asyncFocusGainWriteScreenReaderContent.value) {
@@ -636,8 +628,20 @@ export class TextAreaInput extends Disposable {
 		this._textAreaState = textAreaState;
 	}
 
+	/**
+	 * Must be called whenever the host's {@link ITextAreaInputHost.isScreenReaderOptimized} changes.
+	 */
+	public onAccessibilitySupportChanged(): void {
+		if (this._host.isScreenReaderOptimized() && !this._asyncFocusGainWriteScreenReaderContent.value) {
+			// Don't use this._register() here - the MutableDisposable already handles cleanup
+			this._asyncFocusGainWriteScreenReaderContent.value = new RunOnceScheduler(() => this.writeNativeTextAreaContent('asyncFocusGain'), 0);
+		} else {
+			this._asyncFocusGainWriteScreenReaderContent.clear();
+		}
+	}
+
 	public writeNativeTextAreaContent(reason: string): void {
-		if ((!this._accessibilityService.isScreenReaderOptimized() && reason === 'render') || this._currentComposition) {
+		if ((!this._host.isScreenReaderOptimized() && reason === 'render') || this._currentComposition) {
 			// Do not write to the text on render unless a screen reader is being used #192278
 			// Do not write to the text area when doing composition
 			return;

@@ -8,7 +8,7 @@ import * as uri from 'vscode-uri';
 import { ILogger } from '../logging';
 import { MarkdownItEngine } from '../markdownEngine';
 import { MarkdownContributionProvider } from '../markdownExtensions';
-import { escapeAttribute } from '../util/dom';
+import { escapeAttribute, escapeHtml } from '../util/dom';
 import { WebviewResourceProvider } from '../util/resources';
 import { generateUuid } from '../util/uuid';
 import { MarkdownPreviewConfiguration, MarkdownPreviewConfigurationManager } from './previewConfig';
@@ -147,7 +147,9 @@ export class MdDocumentRenderer {
 			: markdownDocument;
 
 		const rendered = await this.#engine.render(input, resourceProvider);
-		const html = `<div class="markdown-body" dir="auto">${rendered.html}<div class="code-line" data-line="${markdownDocument.lineCount}"></div></div>`;
+		// The webview sets `dir="auto"` on the root after parsing: parsing content under a `dir="auto"`
+		// ancestor is quadratic in Chromium and takes many seconds for large documents.
+		const html = `<div class="markdown-body">${rendered.html}<div class="code-line" data-line="${markdownDocument.lineCount}"></div></div>`;
 		return {
 			html,
 			containingImages: rendered.containingImages
@@ -160,7 +162,7 @@ export class MdDocumentRenderer {
 		return `<!DOCTYPE html>
 			<html>
 			<body class="vscode-body">
-				${body}
+				${escapeHtml(body)}
 			</body>
 			</html>`;
 	}

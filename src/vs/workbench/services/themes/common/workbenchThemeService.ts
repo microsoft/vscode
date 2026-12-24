@@ -11,6 +11,7 @@ import { ConfigurationTarget } from '../../../../platform/configuration/common/c
 import { isBoolean, isString } from '../../../../base/common/types.js';
 import { IconContribution, IconDefinition } from '../../../../platform/theme/common/iconRegistry.js';
 import { ColorScheme, ThemeTypeSelector } from '../../../../platform/theme/common/theme.js';
+import { IDisposable } from '../../../../base/common/lifecycle.js';
 
 export const IWorkbenchThemeService = refineServiceDecorator<IThemeService, IWorkbenchThemeService>(IThemeService);
 
@@ -46,6 +47,21 @@ export namespace ThemeSettingDefaults {
 
 	export const FILE_ICON_THEME = 'vs-seti';
 	export const PRODUCT_ICON_THEME = 'Default';
+}
+
+/**
+ * Returns inactive light and dark theme preferences to reset without overwriting the active scheme's selection.
+ */
+export function getPreferredColorThemeSettingsToReset(
+	colorScheme: ColorScheme | undefined
+): (ThemeSettings.PREFERRED_LIGHT_THEME | ThemeSettings.PREFERRED_DARK_THEME)[] {
+	if (colorScheme === ColorScheme.LIGHT) {
+		return [ThemeSettings.PREFERRED_DARK_THEME];
+	}
+	if (colorScheme === ColorScheme.DARK) {
+		return [ThemeSettings.PREFERRED_LIGHT_THEME];
+	}
+	return [ThemeSettings.PREFERRED_LIGHT_THEME, ThemeSettings.PREFERRED_DARK_THEME];
 }
 
 /**
@@ -396,9 +412,14 @@ export interface IWorkbenchThemeService extends IThemeService {
 	readonly _serviceBrand: undefined;
 	setColorTheme(themeId: string | undefined | IWorkbenchColorTheme, settingsTarget: ThemeSettingTarget): Promise<IWorkbenchColorTheme | null>;
 	getColorTheme(): IWorkbenchColorTheme;
+	/** Returns the selected theme and user customizations without window-local overlays. */
+	getBaseColorTheme(): IWorkbenchColorTheme;
 	getColorThemes(): Promise<IWorkbenchColorTheme[]>;
 	getMarketplaceColorThemes(publisher: string, name: string, version: string): Promise<IWorkbenchColorTheme[]>;
 	readonly onDidColorThemeChange: Event<IWorkbenchColorTheme>;
+
+	/** Applies window-local colors computed from the base theme, without persisting them or changing the selected theme. */
+	registerColorThemeOverlay(getColors: (theme: IWorkbenchColorTheme) => IColorMap): IDisposable;
 
 	getPreferredColorScheme(): ColorScheme | undefined;
 

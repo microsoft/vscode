@@ -17,11 +17,11 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { createDecorationsForStackFrame } from '../../browser/callStackEditorContribution.js';
-import { getContext, getContextForContributedActions, getSpecificSourceName } from '../../browser/callStackView.js';
+import { getContext, getContextForContributedActions, getSessionContextOverlay, getSpecificSourceName, getThreadContextOverlay } from '../../browser/callStackView.js';
 import { debugStackframe, debugStackframeFocused } from '../../browser/debugIcons.js';
 import { getStackFrameThreadAndSessionToFocus } from '../../browser/debugService.js';
 import { DebugSession } from '../../browser/debugSession.js';
-import { IDebugService, IDebugSessionOptions, State } from '../../common/debug.js';
+import { CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSession, IDebugSessionOptions, State } from '../../common/debug.js';
 import { DebugModel, StackFrame, Thread } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
 import { MockRawSession } from '../common/mockDebug.js';
@@ -36,16 +36,77 @@ const mockWorkspaceContextService = upcastDeepPartial<IWorkspaceContextService>(
 	}
 });
 
-export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions): DebugSession {
-	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, {
+export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat, debugServiceOverride?: IDebugService): DebugSession {
+	const debugService = debugServiceOverride ?? {
 		getViewModel(): any {
 			return {
+				valueFormat,
 				updateViews(): void {
 					// noop
 				}
 			};
 		}
-	} as IDebugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
+	} as IDebugService;
+	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, debugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
+}
+
+function createSingleStackFrame(session: DebugSession): StackFrame {
+	const stackFrames: StackFrame[] = [];
+	const thread = new class extends Thread {
+		public override getCallStack(): StackFrame[] {
+			return stackFrames;
+		}
+	}(session, 'mockthread', 1);
+
+	const source = new Source({
+		name: 'internalModule.js',
+		path: 'a/b/c/d/internalModule.js',
+		sourceReference: 10,
+	}, 'aDebugSessionId', mockUriIdentityService, new NullLogService());
+	const stackFrame = new StackFrame(thread, 0, source, 'app.js', 'normal', { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 10 }, 0, true);
+	stackFrames.push(stackFrame);
+	// The adapter confirms this is the only frame in the stack.
+	thread.stoppedDetails = { totalFrames: 1 };
+	return stackFrame;
+}
+
+function createPartiallyLoadedMultipleFrameStack(session: DebugSession): Thread {
+	const stackFrames: StackFrame[] = [];
+	const thread = new class extends Thread {
+		public override getCallStack(): StackFrame[] {
+			return stackFrames;
+		}
+	}(session, 'mockthread', 1);
+
+	const source = new Source({
+		name: 'internalModule.js',
+		path: 'z/x/c/d/internalModule.js',
+		sourceReference: 11,
+	}, 'aDebugSessionId', mockUriIdentityService, new NullLogService());
+	const loadedFrame = new StackFrame(thread, 0, source, 'app2.js', 'normal', { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 10 }, 0, true);
+	stackFrames.push(loadedFrame);
+	// The adapter reports two frames, but only the top frame has been loaded so far.
+	thread.stoppedDetails = { totalFrames: 2 };
+	return thread;
+}
+
+function createPartiallyLoadedStackWithUnknownDepth(session: DebugSession): Thread {
+	const stackFrames: StackFrame[] = [];
+	const thread = new class extends Thread {
+		public override getCallStack(): StackFrame[] {
+			return stackFrames;
+		}
+	}(session, 'mockthread', 1);
+
+	const source = new Source({
+		name: 'internalModule.js',
+		path: 'z/x/c/d/internalModule.js',
+		sourceReference: 11,
+	}, 'aDebugSessionId', mockUriIdentityService, new NullLogService());
+	const loadedFrame = new StackFrame(thread, 0, source, 'app2.js', 'normal', { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 10 }, 0, true);
+	stackFrames.push(loadedFrame);
+	// The adapter does not provide totalFrames, so the stack depth is still unknown.
+	return thread;
 }
 
 function createTwoStackFrames(session: DebugSession): { firstStackFrame: StackFrame; secondStackFrame: StackFrame } {
@@ -462,6 +523,103 @@ suite('Debug - CallStack', () => {
 		assert.strictEqual(contributedContext, firstStackFrame.thread.threadId);
 		contributedContext = getContextForContributedActions(session);
 		assert.strictEqual(contributedContext, session.getId());
+	});
+
+	test('item-level stack depth contexts', () => {
+		const session = createTestSession(model);
+		disposables.add(session);
+		model.addSession(session);
+
+		const singleFrame = createSingleStackFrame(session);
+		const partiallyLoadedMultipleFrameStack = createPartiallyLoadedMultipleFrameStack(session);
+
+		const key = CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES.key;
+		const stackDepth = (overlay: ReturnType<typeof getThreadContextOverlay>) => overlay.find(([contextKey]) => contextKey === key)?.[1];
+
+		assert.strictEqual(stackDepth(getThreadContextOverlay(singleFrame.thread)), false);
+		assert.strictEqual(stackDepth(getThreadContextOverlay(partiallyLoadedMultipleFrameStack)), true);
+
+		const partiallyLoadedUnknownDepthStack = createPartiallyLoadedStackWithUnknownDepth(session);
+		assert.strictEqual(stackDepth(getThreadContextOverlay(partiallyLoadedUnknownDepthStack)), true);
+
+		partiallyLoadedUnknownDepthStack.reachedEndOfCallStack = true;
+		assert.strictEqual(stackDepth(getThreadContextOverlay(partiallyLoadedUnknownDepthStack)), false);
+
+		model.rawUpdate({
+			sessionId: session.getId(),
+			threads: [{
+				id: 1,
+				name: 'partiallyLoadedThread'
+			}],
+			stoppedDetails: {
+				reason: 'breakpoint',
+				threadId: 1,
+				totalFrames: 2,
+				allThreadsStopped: true
+			}
+		});
+		assert.strictEqual(stackDepth(getSessionContextOverlay(session)), true);
+	});
+
+	test('item-level disconnect contexts', () => {
+		const attachSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'attach' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const launchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: { supportTerminateDebuggee: true },
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const unsupportedLaunchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const contextValue = (session: IDebugSession, key: string) => getSessionContextOverlay(session).find(([contextKey]) => contextKey === key)?.[1];
+
+		assert.deepStrictEqual([
+			[contextValue(attachSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(attachSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(launchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(launchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(unsupportedLaunchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(unsupportedLaunchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)]
+		], [[true, true], [false, true], [false, false]]);
+	});
+
+	test('focuses a source-less frame when disassembly is available', () => {
+		const session = disposables.add(createTestSession(model));
+		session.raw = upcastPartial<RawDebugSession>(mockRawSession);
+		mockRawSession.capabilities.supportsDisassembleRequest = true;
+
+		const thread = new Thread(session, 'stopped thread', 1);
+		thread.stoppedDetails = { reason: 'pause' };
+		const address = new Source(undefined, session.getId(), mockUriIdentityService, new NullLogService());
+		const file = new Source({ path: '/workspace/main.c' }, session.getId(), mockUriIdentityService, new NullLogService());
+		const range = new Range(1, 1, 1, 1);
+		const addressFrame = new StackFrame(thread, 1, address, 'entry point', undefined, range, 0, false, '0x1000');
+		const sourceFrame = new StackFrame(thread, 2, file, 'main', undefined, range, 1, false);
+		const callStack = sinon.stub(thread, 'getCallStack').returns([sourceFrame, addressFrame]);
+		const focusedFrame = () => getStackFrameThreadAndSessionToFocus(model, undefined, thread, session).stackFrame;
+
+		const withDisassembly = focusedFrame();
+		const withSource = focusedFrame();
+		const withDisassemblyOpen = getStackFrameThreadAndSessionToFocus(model, undefined, thread, session, undefined, true).stackFrame;
+		callStack.returns([addressFrame]);
+		mockRawSession.capabilities.supportsDisassembleRequest = false;
+		const withoutDisassembly = focusedFrame();
+
+		assert.deepStrictEqual({ withDisassembly, withSource, withDisassemblyOpen, withoutDisassembly }, {
+			withDisassembly: sourceFrame,
+			withSource: sourceFrame,
+			withDisassemblyOpen: addressFrame,
+			withoutDisassembly: undefined,
+		});
 	});
 
 	test('focusStackFrameThreadAndSession', () => {

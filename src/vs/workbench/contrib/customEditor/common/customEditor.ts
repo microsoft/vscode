@@ -8,10 +8,12 @@ import { Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { SymbolKind } from '../../../../editor/common/languages.js';
 import * as nls from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IRevertOptions, ISaveOptions } from '../../../common/editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
 import { globMatchesResource, priorityToRank, RegisteredEditorPriority, RegisteredEditorPriorityInfo } from '../../../services/editor/common/editorResolverService.js';
 
 export const ICustomEditorService = createDecorator<ICustomEditorService>('customEditorService');
@@ -22,6 +24,24 @@ export const CONTEXT_ACTIVE_CUSTOM_EDITOR_ID = new RawContextKey<string>('active
 });
 
 export const CONTEXT_FOCUSED_CUSTOM_EDITOR_IS_EDITABLE = new RawContextKey<boolean>('focusedCustomEditorIsEditable', false);
+
+/**
+ * A built-in editor input that replaced a custom editor contributed by an extension. Extensions
+ * keep seeing it as that custom editor, for example in the tab API and the `activeCustomEditorId`
+ * context key.
+ */
+export interface ICustomEditorCompatibleInput {
+	/**
+	 * View type of the custom editor that the input replaced.
+	 */
+	readonly customEditorViewType: string;
+	readonly resource: URI;
+}
+
+export function isCustomEditorCompatibleInput(input: EditorInput | undefined): input is EditorInput & ICustomEditorCompatibleInput {
+	const candidate = input as (EditorInput & Partial<ICustomEditorCompatibleInput>) | undefined;
+	return typeof candidate?.customEditorViewType === 'string' && URI.isUri(candidate.resource);
+}
 
 export interface CustomEditorCapabilities {
 	readonly supportsMultipleEditorsPerDocument?: boolean;
@@ -34,11 +54,6 @@ export interface ICustomEditorService {
 	_serviceBrand: any;
 
 	readonly models: ICustomEditorModelManager;
-
-	getCustomEditor(viewType: string): CustomEditorInfo | undefined;
-	getAllCustomEditors(resource: URI): CustomEditorInfoCollection;
-	getContributedCustomEditors(resource: URI): CustomEditorInfoCollection;
-	getUserConfiguredCustomEditors(resource: URI): CustomEditorInfoCollection;
 
 	registerCustomEditorCapabilities(viewType: string, options: CustomEditorCapabilities): IDisposable;
 	getCustomEditorCapabilities(viewType: string): CustomEditorCapabilities | undefined;
@@ -79,6 +94,16 @@ export interface ICustomEditorModel extends IDisposable {
 	saveCustomEditorAs(resource: URI, targetResource: URI, currentOptions?: ISaveOptions): Promise<boolean>;
 }
 
+/** A symbol in the outline that an extension provides for a custom editor. */
+export interface ICustomEditorOutlineSymbol {
+	/** The position of the symbol in document order, in its version of the outline. */
+	readonly id: number;
+	readonly name: string;
+	readonly detail?: string;
+	readonly kind: SymbolKind;
+	readonly children?: readonly ICustomEditorOutlineSymbol[];
+}
+
 export const enum CustomEditorPriority {
 	default = 'default',
 	builtin = 'builtin',
@@ -103,6 +128,14 @@ export interface CustomEditorDescriptor {
 	readonly providerDisplayName: string;
 	readonly priority: CustomEditorPriorityInfo;
 	readonly selector: readonly CustomEditorSelector[];
+	/** Serialized context key expression under which the editor is available. */
+	readonly when?: string;
+	/** Maximum size in bytes of resources the editor is used for automatically. */
+	readonly maxFileSize?: number;
+	/**
+	 * Markdown of the accessibility help of the custom editor.
+	 */
+	readonly accessibilityHelpContent?: string;
 }
 
 export class CustomEditorInfo implements CustomEditorDescriptor {
@@ -112,6 +145,9 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 	public readonly providerDisplayName: string;
 	public readonly priority: CustomEditorPriorityInfo;
 	public readonly selector: readonly CustomEditorSelector[];
+	public readonly when: string | undefined;
+	public readonly maxFileSize: number | undefined;
+	public readonly accessibilityHelpContent: string | undefined;
 
 	constructor(descriptor: CustomEditorDescriptor) {
 		this.id = descriptor.id;
@@ -119,6 +155,9 @@ export class CustomEditorInfo implements CustomEditorDescriptor {
 		this.providerDisplayName = descriptor.providerDisplayName;
 		this.priority = descriptor.priority;
 		this.selector = descriptor.selector;
+		this.when = descriptor.when;
+		this.maxFileSize = descriptor.maxFileSize;
+		this.accessibilityHelpContent = descriptor.accessibilityHelpContent;
 	}
 
 	matches(resource: URI): boolean {

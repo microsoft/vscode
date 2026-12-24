@@ -250,7 +250,7 @@ export interface IWithAsyncTestCodeEditorAndInlineCompletionsModel {
 }
 
 export async function withAsyncTestCodeEditorAndInlineCompletionsModel<T>(
-	text: string,
+	text: string | ITextModel,
 	options: TestCodeEditorInstantiationOptions & { provider?: InlineCompletionsProvider; fakeClock?: boolean; logTimeTrace?: boolean },
 	callback: (args: IWithAsyncTestCodeEditorAndInlineCompletionsModel) => Promise<T>): Promise<T> {
 	const logs: ITraceLogEntry[] = [];
@@ -309,6 +309,8 @@ export async function withAsyncTestCodeEditorAndInlineCompletionsModel<T>(
 					refresh: async () => { return null; },
 					signIn: async () => { return null; },
 					signOut: async () => { },
+					rememberMicrosoftAccount: async () => { },
+					forgetMicrosoftAccount: async () => { },
 				});
 				options.serviceCollection.set(IRenameSymbolTrackerService, new NullRenameSymbolTrackerService());
 
@@ -431,6 +433,10 @@ class MockTextModelService implements ITextModelService {
 
 	registerTextModelContentProvider(): never {
 		throw new Error('MockTextModelService.registerTextModelContentProvider not implemented');
+	}
+
+	createSyntheticDocument(): never {
+		throw new Error('MockTextModelService.createSyntheticDocument not implemented');
 	}
 
 	canHandleResource(): boolean {

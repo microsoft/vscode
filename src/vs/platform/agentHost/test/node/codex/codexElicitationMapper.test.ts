@@ -8,14 +8,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ChatInputRequestPurpose } from '../../../common/meta/agentChatInputRequestMeta.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { buildElicitationRequest, elicitationResponseFromAnswers } from '../../../node/codex/codexElicitationMapper.js';
-import type { McpServerElicitationRequestParams } from '../../../node/codex/protocol/generated/v2/McpServerElicitationRequestParams.js';
+import type { McpServerElicitationRequestParams } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('codexElicitationMapper', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const formParams: McpServerElicitationRequestParams = {
-		threadId: 't1', turnId: null, serverName: 'srv', mode: 'form', _meta: null,
+		threadId: 't1', turnId: null, serverName: 'srv', environmentId: null, mode: 'form', _meta: null,
 		message: 'Please configure',
 		requestedSchema: {
 			type: 'object',
@@ -32,7 +32,7 @@ suite('codexElicitationMapper', () => {
 	};
 
 	const urlParams: McpServerElicitationRequestParams = {
-		threadId: 't1', turnId: null, serverName: 'srv', mode: 'url', _meta: null,
+		threadId: 't1', turnId: null, serverName: 'srv', environmentId: null, mode: 'url', _meta: null,
 		message: 'Authorize', url: 'https://example.com/auth', elicitationId: 'e1',
 	};
 
@@ -55,6 +55,20 @@ suite('codexElicitationMapper', () => {
 	test('buildElicitationRequest (url) surfaces the url with no questions', () => {
 		assert.deepStrictEqual(buildElicitationRequest('req-2', urlParams), {
 			id: 'req-2', _meta: { purpose: ChatInputRequestPurpose.Elicitation }, message: 'Authorize', url: 'https://example.com/auth',
+		});
+	});
+
+	test('user verification cannot be fulfilled by accepting an ordinary input request', () => {
+		const params: McpServerElicitationRequestParams = {
+			threadId: 't1', turnId: 'turn-1', serverName: 'srv', environmentId: null, mode: 'openai/userVerification', _meta: null,
+			title: 'Verify', description: 'Verify your identity', challenge: 'verification-challenge',
+		};
+		assert.deepStrictEqual({
+			request: buildElicitationRequest('req-3', params),
+			response: elicitationResponseFromAnswers(params, ChatInputResponseKind.Accept, undefined),
+		}, {
+			request: undefined,
+			response: { action: 'decline', content: null, _meta: null },
 		});
 	});
 

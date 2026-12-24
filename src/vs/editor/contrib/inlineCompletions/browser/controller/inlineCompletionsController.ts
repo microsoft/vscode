@@ -243,15 +243,21 @@ export class InlineCompletionsController extends Disposable {
 			}
 		}));
 
-		this._register(runOnChange(this._editorObs.selections, (_value, _, changes) => {
+		this._register(runOnChange(this._editorObs.selections, (selections, previousSelections, changes) => {
 			if (changes.some(e => e.reason === CursorChangeReason.Explicit || e.source === 'api')) {
 				if (!this._hideInlineEditOnSelectionChange.get() && this.model.get()?.state.get()?.kind === 'inlineEdit') {
 					return;
 				}
 				const m = this.model.get();
 				if (!m) { return; }
-				if (m.state.get()?.kind === 'ghostText') {
-					this.model.get()?.stop();
+				const state = m.state.get();
+				if (state?.kind === 'ghostText') {
+					if (state.inlineSuggestion?.source.inlineSuggestions.keepOnSelectionChange
+						&& selections?.length === 1 && previousSelections?.length === 1
+						&& selections[0].getEndPosition().equals(previousSelections[0].getEndPosition())) {
+						return;
+					}
+					m.stop();
 				}
 			}
 		}));

@@ -11,16 +11,16 @@
  * at packaging time.
  *
  * This mirrors `build/agent-sdk/` but for the Foundry Local native runtime used
- * by on-device dictation: a prebuilt N-API addon (`foundry_local_napi.node`)
- * plus the Foundry Local Core / onnxruntime / onnxruntime-genai shared
- * libraries. Rather than downloading those from npm + NuGet at runtime, each
+ * by on-device dictation: two prebuilt N-API addons plus the Foundry Local /
+ * onnxruntime / onnxruntime-genai shared libraries. Rather than downloading
+ * those from npm + NuGet at runtime, each
  * platform build job produces its own tarball and uploads it to
  * `main.vscode-cdn.net`; the runtime downloads the single content-addressed
  * tarball for its target (see `foundryLocalRuntime.ts`).
  *
  * There is exactly ONE runtime (unlike the multi-SDK agent-sdk pipeline), so
- * `product.dictationRuntime` is a single `{version, urlTemplate}` object rather
- * than a map keyed by id. The version is the pinned `foundry-local-sdk`
+ * `product.dictationRuntime` is one object with a version, URL template and
+ * per-target archive hashes. The version is the pinned `foundry-local-sdk`
  * dependency in the repo-root `package.json` — the same package the runtime
  * loads — so the shipped types and the CDN payload stay in lockstep.
  */
@@ -37,6 +37,11 @@ const ROOT_PACKAGE_JSON = path.join(THIS_DIR, '..', '..', 'package.json');
 
 /** The npm package whose native payload we republish to the CDN. */
 export const SDK_PACKAGE_NAME = 'foundry-local-sdk';
+
+/** Resolve the SDK root through its ESM-only exported entry point. */
+export function resolveSdkPackageRoot(): string {
+	return path.resolve(path.dirname(fileURLToPath(import.meta.resolve(SDK_PACKAGE_NAME))), '..');
+}
 
 /**
  * Path segment under the CDN URL and the conceptual id of the runtime. Kept as a
@@ -95,6 +100,24 @@ export const SUPPORTED_TARGETS: ReadonlySet<string> = new Set([
 	'win32-arm64',
 ]);
 
+export function getPinnedRuntimeIntegrityByTarget(): Readonly<Record<string, string>> {
+	const checksumFile = path.join(THIS_DIR, '..', 'checksums', 'dictation-runtime.txt');
+	const entries: Record<string, string> = {};
+	for (const line of fs.readFileSync(checksumFile, 'utf8').trim().split(/\r?\n/)) {
+		const [artifact, archiveSha256, extra] = line.trim().split(/\s+/);
+		const match = /^([^/]+)\/([a-z0-9-]+)\.tgz$/.exec(artifact);
+		if (!match || match[1] !== getRuntimeVersion() || !SUPPORTED_TARGETS.has(match[2]) || entries[match[2]] || extra
+			|| !/^[a-f0-9]{64}$/.test(archiveSha256)) {
+			throw new Error(`Invalid or outdated dictation runtime checksum: ${line}`);
+		}
+		entries[match[2]] = archiveSha256;
+	}
+	if (Object.keys(entries).length !== SUPPORTED_TARGETS.size) {
+		throw new Error(`Missing dictation runtime checksums in ${checksumFile}.`);
+	}
+	return entries;
+}
+
 /**
  * Resolves the runtime target for a particular VS Code build, or `undefined`
  * when that `(platform, arch)` has no Foundry Local runtime (e.g. `darwin-x64`,
@@ -103,7 +126,7 @@ export const SUPPORTED_TARGETS: ReadonlySet<string> = new Set([
  * reports on-device dictation unsupported there and never downloads.
  *
  * The legacy Alpine x64 encoding (`{platform: 'linux', arch: 'alpine'}`) and any
- * real `alpine` platform return `undefined`: the core libraries are glibc-linked.
+ * real `alpine` platform return `undefined`: the native libraries are glibc-linked.
  */
 export function getRuntimeTargetForBuild(vscodePlatform: string, arch: string): string | undefined {
 	if (vscodePlatform === 'alpine' || arch === 'alpine' || arch === 'musl') {
@@ -117,7 +140,7 @@ export function getRuntimeTargetForBuild(vscodePlatform: string, arch: string): 
  * Whether a given VS Code build should stamp `product.dictationRuntime`, EVEN IF
  * this build's own `(platform, arch)` has no CDN payload of its own.
  *
- * The stamp — `{version, urlTemplate}` — is target-agnostic (the `{target}`
+ * The stamp — `{version, urlTemplate, integrityByTarget}` — is target-agnostic (the `{target}`
  * placeholder is resolved by the runtime per launch), so it must be present on
  * every product whose app can host on-device dictation, whether or not this
  * particular job produced/uploaded the payload:
@@ -127,13 +150,13 @@ export function getRuntimeTargetForBuild(vscodePlatform: string, arch: string): 
  *     config so dictation works when the Universal app runs natively on Apple
  *     Silicon — even though only the `darwin-arm64` job builds/uploads the
  *     payload. So `darwin-x64` stamps but does not produce.
- *   - non-publish product builds: packaging always strips the SDK's native
- *     payload (`getFoundryLocalExcludeFilter` in `gulpfile.vscode.ts`), so a
- *     packaged build with no stamp would have NEITHER a CDN location NOR a
- *     `node_modules` fallback. Stamping regardless of `VSCODE_PUBLISH` gives the
- *     packaged app a usable CDN source; the payload for that version is uploaded
- *     (idempotently) by publish runs. Only local dev-from-source (which never
- *     runs `produce.ts`) keeps the `node_modules` payload.
+ *   - non-publish product builds: packaging strips the SDK's native payload
+ *     (`getFoundryLocalExcludeFilter` in `gulpfile.vscode.ts`), so a packaged
+ *     build with no stamp would have no loadable runtime. Stamping regardless
+ *     of `VSCODE_PUBLISH` gives the packaged app a usable CDN source; the payload
+ *     for that version is uploaded (idempotently) by publish runs. Local
+ *     dev-from-source (which never runs `produce.ts`) uses the complete
+ *     `node_modules` payload.
  *
  * Returns `false` for platforms/arches that can never host dictation (armhf,
  * Alpine/musl, web) so their `product.json` stays clean.
@@ -197,6 +220,7 @@ export function parseFlags(argv: readonly string[]): Map<string, string> {
 export interface IDictationRuntimeResult {
 	readonly version: string;
 	readonly urlTemplate: string;
+	readonly integrityByTarget: Readonly<Record<string, string>>;
 }
 
 /**
@@ -218,8 +242,9 @@ export function readDictationRuntimeResults(): IDictationRuntimeResult | undefin
 		throw new Error(`DICTATION_RUNTIME_RESULTS_FILE at ${filePath} is not a JSON object`);
 	}
 	const result = parsed as Partial<IDictationRuntimeResult>;
-	if (typeof result.version !== 'string' || typeof result.urlTemplate !== 'string') {
-		return undefined;
+	if (typeof result.version !== 'string' || typeof result.urlTemplate !== 'string'
+		|| typeof result.integrityByTarget !== 'object' || result.integrityByTarget === null) {
+		throw new Error(`DICTATION_RUNTIME_RESULTS_FILE at ${filePath} has no runtime integrity data.`);
 	}
-	return { version: result.version, urlTemplate: result.urlTemplate };
+	return result as IDictationRuntimeResult;
 }

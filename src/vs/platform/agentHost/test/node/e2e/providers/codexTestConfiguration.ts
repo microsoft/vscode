@@ -41,6 +41,7 @@ export const CODEX_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsSubagents: false,
 	planModeStyle: 'input-request',
 	supportsMultipleChats: true,
+	supportsInitialTitle: true,
 	supportsMultipleChatsE2E: true,
 	supportsWorkspacelessE2E: true,
 	supportsRuntimeSlashCommandsE2E: true,
@@ -51,8 +52,12 @@ export const CODEX_CONFIG: IAgentHostE2EProviderConfig = {
 	supportsPluginCustomizationDiscoveryE2E: false,
 	supportsChatFork: true,
 	supportsChatForkE2E: true,
+	// Known issue: "Forked peer chats do not retain their source folder in host state" (see KNOWN_ISSUES.md).
+	supportsChatForkSourceWorkingDirectoriesE2E: false,
 	supportsSideChats: true,
 	supportsSideChatsE2E: true,
-	shellToolReplayUnstableOnLinux: true,
 	shellToolResultTextUnreliable: true,
+	// The recorded file-creation `exec_command` turn completes on Windows without
+	// the created file being present (see KNOWN_ISSUES.md).
+	fileCreateReplayUnstableOnWindows: true,
 };

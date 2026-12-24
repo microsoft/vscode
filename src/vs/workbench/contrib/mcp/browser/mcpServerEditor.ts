@@ -270,7 +270,8 @@ export class McpServerEditor extends EditorPane {
 							icon: true,
 							label: true,
 							menuActionsOrProvider: { getActions: () => action.menuActions },
-							menuActionClassNames: action.menuActionClassNames
+							menuActionClassNames: action.menuActionClassNames,
+							filledSplitButton: true,
 						},
 						this.contextMenuService);
 				}
@@ -738,6 +739,15 @@ export class McpServerEditor extends EditorPane {
 				argsValue.textContent = config.args.join(' ');
 			}
 
+			// Working directory (if present)
+			if (config.cwd) {
+				const cwdSection = append(container, $('.config-section'));
+				const cwdLabel = append(cwdSection, $('.config-label'));
+				cwdLabel.textContent = localize('workingDirectory', "Working Directory:");
+				const cwdValue = append(cwdSection, $('code.config-value'));
+				cwdValue.textContent = config.cwd;
+			}
+
 			// Environment variables (if present)
 			if (config.env && Object.keys(config.env).length > 0) {
 				const envSection = append(container, $('.config-section'));
@@ -774,6 +784,17 @@ export class McpServerEditor extends EditorPane {
 				for (const [key, value] of Object.entries(config.headers)) {
 					append(headersValue, $('code.env-entry', undefined, `${key}: ${value ?? ''}`));
 				}
+			}
+		}
+
+		const inputs = mcpServer.installable?.inputs;
+		if (inputs?.length) {
+			const inputsSection = append(container, $('.config-section'));
+			const inputsLabel = append(inputsSection, $('.config-label'));
+			inputsLabel.textContent = localize('inputs', "Inputs:");
+			const inputsValue = append(inputsSection, $('.config-value'));
+			for (const input of inputs) {
+				append(inputsValue, $('code.env-entry', undefined, JSON.stringify(input)));
 			}
 		}
 	}

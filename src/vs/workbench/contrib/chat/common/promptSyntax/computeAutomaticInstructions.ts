@@ -24,7 +24,7 @@ import { ILanguageModelToolsService, IToolData, VSCodeToolReference } from '../t
 import { PromptsConfig } from './config/config.js';
 import { isInClaudeAgentsFolder, isInClaudeRulesFolder, isPromptOrInstructionsFile } from './config/promptFileLocations.js';
 import { isPromptFileTildePath, ParsedPromptFile } from './promptFileParser.js';
-import { AgentInstructionFileType, IAgentSkill, ICustomAgent, IInstructionFile, IPromptsService, matchesSessionType, newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo, type InstructionsCollectionEvent, type InstructionsCollectionDebugInfo } from './service/promptsService.js';
+import { AgentInstructionFileType, IAgentSkill, IInstructionFile, IPromptsService, isAgentAllowedAsSubagent, matchesSessionType, newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo, type InstructionsCollectionEvent, type InstructionsCollectionDebugInfo } from './service/promptsService.js';
 export type { InstructionsCollectionEvent, InstructionsCollectionDebugInfo } from './service/promptsService.js';
 export { newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo } from './service/promptsService.js';
 import { AGENT_DEBUG_LOG_FILE_LOGGING_ENABLED_SETTING, TROUBLESHOOT_SKILL_PATH } from './promptTypes.js';
@@ -34,6 +34,7 @@ import { UserSelectedTools } from '../participants/chatAgents.js';
 import { hash } from '../../../../../base/common/hash.js';
 import { IAgentPlugin, IAgentPluginService } from '../plugins/agentPluginService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
+import { getAgentHostProviderForTelemetry, IChatSessionsService } from '../chatSessionsService.js';
 
 export interface InstructionsCollectionResult {
 	readonly telemetryEvent: InstructionsCollectionEvent;
@@ -47,6 +48,7 @@ export interface InstructionsCollectionResult {
 export let lastInstructionsCollectionResult: InstructionsCollectionResult | undefined;
 
 type InstructionsCollectionClassification = {
+	provider?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Identifies the agent implementation handling the associated chat session, such as copilotcli, claude, or codex.' };
 	applyingInstructionsCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of instructions added via pattern matching.' };
 	referencedInstructionsCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of instructions added via references from other instruction files.' };
 	agentInstructionsCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of agent instructions added (copilot-instructions.md and agents.md).' };
@@ -79,6 +81,7 @@ export class ComputeAutomaticInstructions {
 		@ILanguageModelToolsService private readonly _languageModelToolsService: ILanguageModelToolsService,
 		@IAgentPluginService private readonly _agentPluginService: IAgentPluginService,
 		@IPathService private readonly _pathService: IPathService,
+		@IChatSessionsService private readonly _chatSessionsService: IChatSessionsService,
 	) {
 	}
 
@@ -131,7 +134,10 @@ export class ComputeAutomaticInstructions {
 	private sendTelemetry(telemetryEvent: InstructionsCollectionEvent): void {
 		// Emit telemetry
 		telemetryEvent.totalInstructionsCount = telemetryEvent.agentInstructionsCount + telemetryEvent.referencedInstructionsCount + telemetryEvent.applyingInstructionsCount + telemetryEvent.listedInstructionsCount;
-		this._telemetryService.publicLog2<InstructionsCollectionEvent, InstructionsCollectionClassification>('instructionsCollected', telemetryEvent);
+		this._telemetryService.publicLog2<InstructionsCollectionEvent, InstructionsCollectionClassification>('instructionsCollected', {
+			...telemetryEvent,
+			provider: getAgentHostProviderForTelemetry(this._currentSessionType, this._chatSessionsService),
+		});
 	}
 
 	private async _logSkillLoadedTelemetry(skills: readonly IAgentSkill[]): Promise<void> {
@@ -513,14 +519,6 @@ export class ComputeAutomaticInstructions {
 			}
 		}
 		if (runSubagentTool) {
-			const canUseAgent = (() => {
-				if (!this._enabledSubagents || this._enabledSubagents.includes('*')) {
-					return (agent: ICustomAgent) => agent.visibility.agentInvocable && matchesSessionType(agent.sessionTypes, currentSessionType);
-				} else {
-					const subagents = this._enabledSubagents;
-					return (agent: ICustomAgent) => subagents.includes(agent.name) && matchesSessionType(agent.sessionTypes, currentSessionType);
-				}
-			})();
 			const agents = (await this._promptsService.getCustomAgents(token)).filter(a => a.enabled);
 
 			if (agents.length > 0) {
@@ -530,7 +528,7 @@ export class ComputeAutomaticInstructions {
 				entries.push(`Use the ${runSubagentTool.variable} tool with the agent name to run the subagent.`);
 
 				for (const agent of agents) {
-					if (canUseAgent(agent)) {
+					if (isAgentAllowedAsSubagent(agent, this._enabledSubagents) && matchesSessionType(agent.sessionTypes, currentSessionType)) {
 						entries.push('<agent>');
 						entries.push(`<name>${escapeXml(agent.name)}</name>`);
 						if (agent.description) {

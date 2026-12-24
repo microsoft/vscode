@@ -159,6 +159,25 @@ export interface IReader {
 	readObservable<T>(observable: IObservableWithChange<T, any>): T;
 }
 
+/** Subscribe before reading for caching, but let the reader track the dependency only after get() reports changes. */
+export function subscribeAndGet<T>(
+	observable: IObservable<T>,
+	observer: IObserver,
+	dependencies: ReadonlySet<IObservable<unknown>>,
+	dependenciesToBeRemoved: ReadonlySet<IObservable<unknown>>,
+): T {
+	observable.addObserver(observer);
+	try {
+		return observable.get();
+	} catch (error) {
+		// A successful read in this run or the previous one already owns the subscription.
+		if (!dependencies.has(observable) && !dependenciesToBeRemoved.has(observable)) {
+			observable.removeObserver(observer);
+		}
+		throw error;
+	}
+}
+
 export interface ISettable<T, TChange = void> {
 	/**
 	 * Sets the value of the observable.

@@ -90,7 +90,8 @@ class ReplAccessibilityHelpProvider extends Disposable implements IAccessibleVie
 		// Keyboard Navigation Summary
 		content.push(localize('repl.keyboardHeader', "Keyboard Navigation Summary:"));
 		content.push(localize('repl.keyDown', "- Down Arrow: Move focus from filter into the console output."));
-		content.push(localize('repl.keyTab', "- Tab: Move to other console controls if available."));
+		content.push(localize('repl.keyTab', "- Tab: Move to the configured filter menu or other console controls."));
+		content.push(localize('repl.keyFilterPreset', "- Select a named filter preset to apply its filter to the console output."));
 		content.push(localize('repl.keyEscape', "- Escape: Clear the filter or close the filter."));
 		content.push(localize('repl.keyFocus', "- {0}: Focus the console input to evaluate expressions.", '<keybinding:workbench.panel.repl.view.focus>'));
 		content.push('');
@@ -106,6 +107,7 @@ class ReplAccessibilityHelpProvider extends Disposable implements IAccessibleVie
 		content.push(localize('repl.settingHistory', "- `debug.console.historySuggestions`: Suggest previously typed input."));
 		content.push(localize('repl.settingCollapse', "- `debug.console.collapseIdenticalLines`: Collapse repeated messages with a count."));
 		content.push(localize('repl.settingMaxLines', "- `debug.console.maximumLines`: Maximum number of messages to keep in the console."));
+		content.push(localize('repl.settingFilters', "- `debug.console.filters`: Named filter presets available from the filter menu."));
 		content.push('');
 
 		// Closing

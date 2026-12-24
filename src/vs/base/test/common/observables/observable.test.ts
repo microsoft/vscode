@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../common/cancellation.js';
 import { setUnexpectedErrorHandler } from '../../../common/errors.js';
 import { Emitter, Event } from '../../../common/event.js';
 import { DisposableStore, toDisposable } from '../../../common/lifecycle.js';
-import { IDerivedReader, IObservableWithChange, autorun, autorunHandleChanges, autorunPerKeyedItem, autorunWithStoreHandleChanges, derived, derivedDisposable, IObservable, IObserver, ISettableObservable, ITransaction, keepObserved, observableFromEvent, observableSignal, observableValue, recordChanges, transaction, waitForState, derivedHandleChanges, runOnChange, DebugLocation } from '../../../common/observable.js';
+import { IDerivedReader, IObservableWithChange, autorun, autorunHandleChanges, autorunPerKeyedItem, autorunWithStoreHandleChanges, derived, derivedDisposable, IObservable, IObserver, ISettableObservable, ITransaction, keepObserved, mapObservableArrayCached, observableFromEvent, observableSignal, observableValue, recordChanges, transaction, waitForState, derivedHandleChanges, runOnChange, DebugLocation } from '../../../common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../utils.js';
 // eslint-disable-next-line local/code-no-deep-import-of-internal
 import { observableReducer } from '../../../common/observableInternal/experimental/reducer.js';
@@ -428,6 +429,82 @@ suite('observables', () => {
 			'myComputed3.recompute(myComputed2: 6 + myObservable1: 3 + myObservable2: 0 = 9)',
 			'myAutorun.run(myComputed3: 9)',
 		]);
+	});
+
+	suite('dependency reads', () => {
+		function assertReadThrows(read: () => void, expected: Error): void {
+			try {
+				read();
+			} catch (error) {
+				assert.strictEqual(error, expected);
+				return;
+			}
+			assert.fail('Expected the read to throw');
+		}
+
+		test('a throwing getter releases the derived subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const error = new Error('Failed to read');
+			const source = observableFromEvent(emitter.event, () => { throw error; });
+			const computed = derived(reader => source.read(reader));
+
+			assertReadThrows(() => computed.get(), error);
+			assert.strictEqual(emitter.hasListeners(), false);
+		});
+
+		test('a throwing getter releases the autorun subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const error = new Error('Failed to read');
+			const source = observableFromEvent(emitter.event, () => { throw error; });
+
+			ds.add(autorun(reader => {
+				assertReadThrows(() => source.read(reader), error);
+			}));
+			assert.strictEqual(emitter.hasListeners(), false);
+		});
+
+		test('a getter that disposes its autorun releases the subscription', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const active = observableValue('active', false);
+			const source = observableFromEvent(emitter.event, () => {
+				const subscribed = emitter.hasListeners();
+				run.dispose();
+				return subscribed;
+			});
+			const values: boolean[] = [];
+			const run = ds.add(autorun(reader => {
+				if (active.read(reader)) {
+					values.push(source.read(reader));
+				}
+			}));
+
+			active.set(true, undefined);
+			assert.deepStrictEqual({ values, subscribed: emitter.hasListeners() }, { values: [true], subscribed: false });
+		});
+
+		test('a failed repeat read preserves an earlier successful dependency', () => {
+			const error = new Error('Failed to read');
+			const source = new class extends LoggingObservableValue<number> {
+				private reads = 0;
+
+				override get(): number {
+					if (++this.reads === 2) {
+						throw error;
+					}
+					return super.get();
+				}
+			}('source', 0, new Log());
+			const values: number[] = [];
+			ds.add(autorun(reader => {
+				values.push(source.read(reader));
+				if (values.length === 1) {
+					assertReadThrows(() => source.read(reader), error);
+				}
+			}));
+
+			source.set(1, undefined);
+			assert.deepStrictEqual(values, [0, 1]);
+		});
 	});
 
 	suite('from event', () => {
@@ -1313,6 +1390,18 @@ suite('observables', () => {
 			]);
 		});
 
+		test('removes its cancellation listener once settled', async () => {
+			const onCancellationRequested = ds.add(new Emitter<void>());
+			const token: CancellationToken = { isCancellationRequested: false, onCancellationRequested: onCancellationRequested.event };
+			const myObservable = observableValue('myObservable', 'initializing');
+
+			const settledLater = waitForState(myObservable, state => state === 'ready', undefined, token);
+			myObservable.set('ready', undefined);
+			const settledImmediately = waitForState(myObservable, state => state === 'ready', undefined, token);
+
+			assert.deepStrictEqual([await settledLater, await settledImmediately, onCancellationRequested.hasListeners()], ['ready', 'ready', false]);
+		});
+
 		test('derived as lazy', () => {
 			const store = new DisposableStore();
 			const log = new Log();
@@ -1659,6 +1748,29 @@ suite('observables', () => {
 	});
 
 	suite('disposableStores', () => {
+		test('unobserved derived releases dependencies and both stores when computation throws', () => {
+			const emitter = ds.add(new Emitter<void>());
+			const source = observableFromEvent(emitter.event, () => 1);
+			const error = new Error('Computation failed');
+			const disposed = { store: 0, delayedStore: 0 };
+			const computed = derived(reader => {
+				source.read(reader);
+				reader.store.add(toDisposable(() => disposed.store++));
+				reader.delayedStore.add(toDisposable(() => disposed.delayedStore++));
+				throw error;
+			});
+
+			let caughtError: unknown;
+			try {
+				computed.get();
+			} catch (e) {
+				caughtError = e;
+			}
+
+			assert.strictEqual(caughtError, error);
+			assert.deepStrictEqual({ hasListeners: emitter.hasListeners(), ...disposed }, { hasListeners: false, store: 1, delayedStore: 1 });
+		});
+
 		test('derived with store', () => {
 			const log = new Log();
 			const observable1 = observableValue('myObservableValue1', 0);
@@ -1930,6 +2042,164 @@ suite('observables', () => {
 			fire({ active: { id: 't1', parts: [{ id: 'p1', content: 'hello world' }, { id: 'p2', content: 'reasoning' }] } });
 			assert.deepStrictEqual(log.getAndClearEntries(), ['p1=11', 'setup(p2)', 'p2=9']);
 			void current;
+		});
+	});
+
+	suite('mapObservableArrayCached', () => {
+		test('preserves keySelector after dropping to zero observers', () => {
+			const log = new Log();
+			const input = observableValue<{ id: string; rev: number }[]>('input', [
+				{ id: 'a', rev: 1 },
+				{ id: 'b', rev: 1 },
+			]);
+
+			const mapped = mapObservableArrayCached(
+				undefined,
+				input,
+				(item, store) => {
+					log.log(`map ${item.id}@${item.rev}`);
+					store.add(toDisposable(() => log.log(`dispose ${item.id}@${item.rev}`)));
+					return { id: item.id, rev: item.rev };
+				},
+				item => item.id,
+			);
+
+			const firstObserver = keepObserved(mapped);
+			assert.deepStrictEqual(mapped.get(), [{ id: 'a', rev: 1 }, { id: 'b', rev: 1 }]);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map a@1', 'map b@1']);
+
+			// Drop to zero observers, triggering onLastObserverRemoved
+			firstObserver.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a@1', 'dispose b@1']);
+
+			// Re-observe and emit new object instances with the same keys
+			const secondObserver = ds.add(keepObserved(mapped));
+			const afterReobserve = mapped.get();
+			assert.deepStrictEqual(afterReobserve, [{ id: 'a', rev: 1 }, { id: 'b', rev: 1 }]);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map a@1', 'map b@1']);
+
+			input.set([{ id: 'a', rev: 2 }, { id: 'b', rev: 2 }], undefined);
+			assert.strictEqual(mapped.get(), afterReobserve);
+			assert.deepStrictEqual(log.getAndClearEntries(), []);
+
+			// Removing one key disposes only that key
+			input.set([{ id: 'a', rev: 3 }], undefined);
+			assert.deepStrictEqual(mapped.get(), [{ id: 'a', rev: 1 }]);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose b@1']);
+
+			secondObserver.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a@1']);
+		});
+
+		test('preserves array reference and suppresses notifications when mapped items are unchanged', () => {
+			const log = new Log();
+			const input = observableValue<{ id: string }[]>('input', [{ id: 'a' }, { id: 'b' }]);
+
+			const mapped = mapObservableArrayCached(
+				undefined,
+				input,
+				(item, store) => {
+					log.log(`map ${item.id}`);
+					store.add(toDisposable(() => log.log(`dispose ${item.id}`)));
+					return { mappedId: item.id };
+				},
+				item => item.id,
+			);
+
+			let lastObserved: readonly { mappedId: string }[] | undefined;
+			const disp = ds.add(autorun(reader => {
+				lastObserved = mapped.read(reader);
+				log.log(`autorun ${lastObserved.map(x => x.mappedId).join(',')}`);
+			}));
+
+			const initialRef = lastObserved;
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map a', 'map b', 'autorun a,b']);
+
+			// New input array with new object instances for the same keys in the same order
+			input.set([{ id: 'a' }, { id: 'b' }], undefined);
+			assert.strictEqual(mapped.get(), initialRef);
+			assert.deepStrictEqual(log.getAndClearEntries(), []);
+
+			// Reordering changes the output array and notifies observers
+			input.set([{ id: 'b' }, { id: 'a' }], undefined);
+			const reorderedRef = lastObserved;
+			assert.notStrictEqual(reorderedRef, initialRef);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['autorun b,a']);
+
+			// Adding an item changes the output array and notifies observers
+			input.set([{ id: 'b' }, { id: 'a' }, { id: 'c' }], undefined);
+			assert.notStrictEqual(lastObserved, reorderedRef);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map c', 'autorun b,a,c']);
+
+			disp.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a', 'dispose b', 'dispose c']);
+		});
+
+		test('duplicate keys share a store until their last occurrence is removed', () => {
+			const log = new Log();
+			const input = observableValue('input', ['a1', 'b1', 'c1']);
+			const mapped = mapObservableArrayCached(undefined, input, (item, store) => {
+				store.add(toDisposable(() => log.log(`dispose ${item}`)));
+				return item;
+			}, item => item[0]);
+			const observer = ds.add(keepObserved(mapped));
+			const first = mapped.get();
+
+			input.set(['a2', 'b2', 'b3'], undefined);
+			assert.deepStrictEqual(mapped.get(), ['a1', 'b1', 'b1']);
+			assert.deepStrictEqual(first, ['a1', 'b1', 'c1']);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose c1']);
+
+			input.set(['b4', 'c2'], undefined);
+			assert.deepStrictEqual(mapped.get(), ['b1', 'c2']);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose a1']);
+			observer.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose b1', 'dispose c2']);
+		});
+
+		test('a changed array includes current mapped values even in a strictly equal prefix', () => {
+			const input = observableValue('input', ['0', '1']);
+			const mapped = mapObservableArrayCached(undefined, input, item => Number(item));
+			ds.add(keepObserved(mapped));
+			const initial = mapped.get();
+
+			input.set(['-0', '1'], undefined);
+			assert.strictEqual(mapped.get(), initial);
+			input.set(['-0', '2'], undefined);
+			assert.deepStrictEqual(mapped.get(), [-0, 2]);
+		});
+
+		test('still disposes replaced items when mapped output values are equal', () => {
+			const log = new Log();
+			const input = observableValue<string[]>('input', ['a']);
+
+			const mapped = mapObservableArrayCached(
+				undefined,
+				input,
+				(item, store) => {
+					log.log(`map ${item}`);
+					store.add(toDisposable(() => log.log(`dispose ${item}`)));
+					return undefined;
+				},
+			);
+
+			let runs = 0;
+			const disp = ds.add(autorun(reader => {
+				mapped.read(reader);
+				runs++;
+			}));
+
+			const initialRef = mapped.get();
+			assert.strictEqual(runs, 1);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map a']);
+
+			input.set(['b'], undefined);
+			assert.strictEqual(runs, 1);
+			assert.strictEqual(mapped.get(), initialRef);
+			assert.deepStrictEqual(log.getAndClearEntries(), ['map b', 'dispose a']);
+
+			disp.dispose();
+			assert.deepStrictEqual(log.getAndClearEntries(), ['dispose b']);
 		});
 	});
 });

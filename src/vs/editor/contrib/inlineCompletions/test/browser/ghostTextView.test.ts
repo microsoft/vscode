@@ -8,7 +8,12 @@ import { getWindow } from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { editorHoverForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { observableCodeEditor } from '../../../../browser/observableCodeEditor.js';
 import { CodeEditorWidget } from '../../../../browser/widget/codeEditor/codeEditorWidget.js';
+import { EDITOR_FONT_DEFAULTS } from '../../../../common/config/fontInfo.js';
 import { TextEdit, TextReplacement } from '../../../../common/core/edits/textEdit.js';
 import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
@@ -18,6 +23,106 @@ import { createTextModel } from '../../../../test/common/testTextModel.js';
 import { InlineCompletionEditorType } from '../../browser/model/provideInlineCompletions.js';
 import { InlineEditTabAction } from '../../browser/view/inlineEdits/inlineEditsViewInterface.js';
 import { InlineEditsInsertionView } from '../../browser/view/inlineEdits/inlineEditsViews/inlineEditsInsertionView.js';
+import { InlineEditsWordReplacementView, WordReplacementsViewData } from '../../browser/view/inlineEdits/inlineEditsViews/inlineEditsWordReplacementView.js';
+import { InlineSuggestionsView } from '../../browser/view/inlineSuggestionsView.js';
+
+suite('InlineSuggestionsView font family', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createView(fontFamily: string) {
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+		const instantiationService = createCodeEditorServices(store);
+		const editor = store.add(instantiationService.createInstance(
+			CodeEditorWidget,
+			container,
+			{ inlineSuggest: { fontFamily } },
+			{ contributions: [] },
+		));
+		editor.setModel(store.add(createTextModel('')));
+
+		const existingStyles = new Set(document.head.querySelectorAll('style'));
+		store.add(instantiationService.createInstance(
+			InlineSuggestionsView,
+			editor,
+			constObservable(undefined),
+			observableValue('focusIsInMenu', false),
+		));
+		const style = Array.from(document.head.querySelectorAll('style')).find(style =>
+			!existingStyles.has(style) && style.textContent?.includes('.ghost-text-decoration-preview'));
+		assert.ok(style);
+		return { editor, style };
+	}
+
+	function expectedStyles(fontFamily: string): string {
+		return `.monaco-editor .ghost-text-decoration,
+.monaco-editor .ghost-text-decoration-preview,
+.monaco-editor .ghost-text {
+	font-family: ${fontFamily};
+}`;
+	}
+
+	test('sanitizes the initial configured font family', () => {
+		const { style } = createView('monospace; } .inline-font-injection { color: red; } /*');
+		assert.strictEqual(style.textContent?.trim(), expectedStyles(EDITOR_FONT_DEFAULTS.fontFamily));
+	});
+
+	test('preserves valid font lists and sanitizes configuration updates', () => {
+		const fontFamily = '"Fira Code", monospace';
+		const { editor, style } = createView(fontFamily);
+		const styles = [style.textContent?.trim()];
+		editor.updateOptions({ inlineSuggest: { fontFamily: 'monospace; color: red' } });
+		styles.push(style.textContent?.trim());
+		const unicodeFontFamily = '"\u6e90\u30ce\u89d2\u30b4\u30b7\u30c3\u30af", monospace';
+		editor.updateOptions({ inlineSuggest: { fontFamily: unicodeFontFamily } });
+		styles.push(style.textContent?.trim());
+		assert.deepStrictEqual(styles, [
+			expectedStyles(fontFamily),
+			expectedStyles(EDITOR_FONT_DEFAULTS.fontFamily),
+			expectedStyles(unicodeFontFamily),
+		]);
+	});
+});
+
+suite('InlineEditsWordReplacementView', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const text of ['漢字', 'Script']) {
+		test(`keeps ${text} inside the replacement box when the font changes`, () => {
+			const container = document.body.appendChild(document.createElement('div'));
+			store.add(toDisposable(() => container.remove()));
+			const instantiationService = createCodeEditorServices(store);
+			instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ [editorHoverForeground]: '#ffffff' })));
+			const editor = store.add(instantiationService.createInstance(CodeEditorWidget, container,
+				{ dimension: { width: 800, height: 300 }, fontSize: 16, lineHeight: 36 }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel('Kanji')));
+			const edit = new TextReplacement(new Range(1, 1, 1, 6), text);
+			store.add(instantiationService.createInstance(InlineEditsWordReplacementView, observableCodeEditor(editor),
+				new WordReplacementsViewData(edit, InlineCompletionEditorType.TextEditor, undefined), constObservable(InlineEditTabAction.Accept)));
+
+			const measurements = [16, 24].map(fontSize => {
+				editor.updateOptions({ fontSize });
+				editor.render(true);
+				const replacement = container.querySelector('#word-replacement-view-replacement')!;
+				const line = replacement.querySelector('.view-line')!;
+				const range = document.createRange();
+				range.selectNodeContents(line);
+				const bounds = range.getBoundingClientRect();
+				const box = replacement.getBoundingClientRect();
+				return {
+					text: line.textContent,
+					fontSize: getWindow(line).getComputedStyle(line).fontSize,
+					fits: bounds.width > 0 && bounds.left >= box.left && bounds.right <= box.right && bounds.top >= box.top && bounds.bottom <= box.bottom,
+				};
+			});
+			assert.deepStrictEqual(measurements, [
+				{ text, fontSize: '16px', fits: true },
+				{ text, fontSize: '24px', fits: true },
+			]);
+		});
+	}
+});
 
 suite('GhostTextView', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

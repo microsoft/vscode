@@ -4,12 +4,14 @@ function get_total_cpu_time() {
   # Read the first line of /proc/stat and remove the cpu prefix
   CPU=(`sed -n 's/^cpu\s//p' /proc/stat`)
 
-  # Sum all of the values in CPU to get total time
-  for VALUE in "${CPU[@]}"; do
+  # guest and guest_nice are already included in user and nice.
+  for VALUE in "${CPU[@]:0:8}"; do
     let $1=$1+$VALUE
   done
 }
 
+# Count the CPUs in the aggregate, not just those in this process's affinity mask.
+CPU_COUNT=$(grep -c '^cpu[0-9]' /proc/stat) || exit 1
 TOTAL_TIME_BEFORE=0
 get_total_cpu_time TOTAL_TIME_BEFORE
 
@@ -56,7 +58,8 @@ for PID in "$@"; do
   PROCESS_TIME_BEFORE=${PROCESS_BEFORE_TIMES[$ITER]}
   let PROCESS_DELTA=$PROCESS_TIME_AFTER-$PROCESS_TIME_BEFORE
   let TOTAL_DELTA=$TOTAL_TIME_AFTER-$TOTAL_TIME_BEFORE
-  CPU_USAGE=`echo "$((100*$PROCESS_DELTA/$TOTAL_DELTA))"`
+  # Like top, report 100% for one fully used logical CPU.
+  CPU_USAGE=$((100 * PROCESS_DELTA * CPU_COUNT / TOTAL_DELTA))
 
   # Parent script reads from stdout, so echo result to be read
   echo $CPU_USAGE

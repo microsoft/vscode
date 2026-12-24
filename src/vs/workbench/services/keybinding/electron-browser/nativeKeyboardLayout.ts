@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { IKeyboardLayoutInfo, IKeyboardLayoutService, IKeyboardMapping, ILinuxKeyboardLayoutInfo, IMacKeyboardLayoutInfo, IMacLinuxKeyboardMapping, IWindowsKeyboardLayoutInfo, IWindowsKeyboardMapping } from '../../../../platform/keyboardLayout/common/keyboardLayout.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { OperatingSystem, OS } from '../../../../base/common/platform.js';
@@ -15,6 +16,7 @@ import { DispatchConfig, readKeyboardConfig } from '../../../../platform/keyboar
 import { IKeyboardEvent } from '../../../../platform/keybinding/common/keybinding.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { INativeKeyboardLayoutService } from './nativeKeyboardLayoutService.js';
+import { WAYLAND_KEYMAP_SETTING_ID } from '../../../../platform/keyboardLayout/common/keyboardLayoutService.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 
 export class KeyboardLayoutService extends Disposable implements IKeyboardLayoutService {
@@ -43,7 +45,18 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 				this._keyboardMapper = null;
 				this._onDidChangeKeyboardLayout.fire();
 			}
+			if (e.affectsConfiguration(WAYLAND_KEYMAP_SETTING_ID)) {
+				this._reportWaylandKeymapDefault();
+			}
 		}));
+		this._reportWaylandKeymapDefault();
+	}
+
+	private _reportWaylandKeymapDefault(): void {
+		if (OS === OperatingSystem.Linux) {
+			// Main reads a value in the user's settings itself, but only windows know the default an experiment assigns
+			this._nativeKeyboardLayoutService.setWaylandKeymapDefault(this._configurationService.inspect<boolean>(WAYLAND_KEYMAP_SETTING_ID).defaultValue !== false);
+		}
 	}
 
 	public getRawKeyboardMapping(): IKeyboardMapping | null {
@@ -70,8 +83,12 @@ export class KeyboardLayoutService extends Disposable implements IKeyboardLayout
 		return this._keyboardMapper;
 	}
 
-	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void {
-		return;
+	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean {
+		if (!(keyboardEvent instanceof StandardKeyboardEvent)) {
+			return false;
+		}
+		const { code, key, isComposing } = keyboardEvent.browserEvent;
+		return this._nativeKeyboardLayoutService.validateKeyPress({ code, key, altGraphKey: keyboardEvent.altGraphKey, isComposing });
 	}
 }
 

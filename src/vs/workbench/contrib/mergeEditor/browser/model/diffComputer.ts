@@ -29,8 +29,8 @@ export class MergeDiffComputer implements IMergeDiffComputer {
 		@IEditorWorkerService private readonly editorWorkerService: IEditorWorkerService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
-		this.mergeAlgorithm = observableConfigValue<'smart' | 'experimental' | 'legacy' | 'advanced'>(
-			'mergeEditor.diffAlgorithm', 'advanced', this.configurationService)
+		this.mergeAlgorithm = observableConfigValue<'smart' | 'experimental' | 'legacy' | 'advanced' | 'advanced-external' | 'advanced-wasm'>(
+			'mergeEditor.diffAlgorithm', 'advanced-wasm', this.configurationService)
 			.map(v => v === 'smart' ? 'legacy' : v === 'experimental' ? 'advanced' : v);
 	}
 

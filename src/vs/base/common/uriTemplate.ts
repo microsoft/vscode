@@ -196,6 +196,10 @@ export class UriTemplate {
 						vals.push(joined);
 					} else if (isParam || isForm || isFormCont) {
 						vals.push(v.name + '=' + joined);
+					} else if (isPath) {
+						if (joined.length > 0) {
+							vals.push('/' + joined);
+						}
 					} else {
 						vals.push(joined);
 					}
@@ -222,6 +226,8 @@ export class UriTemplate {
 						vals.push(v.name + '=' + value.join(','));
 					} else if (isForm || isFormCont) {
 						vals.push(v.name + '=' + value.join(','));
+					} else if (isPath) {
+						vals.push('/' + value.map(x => UriTemplate._encode(x, isReserved)).join(','));
 					} else {
 						vals.push(value.map(x => UriTemplate._encode(x, isReserved)).join(','));
 					}
@@ -230,7 +236,7 @@ export class UriTemplate {
 			}
 			let str = String(value);
 			if (v.prefixLength !== undefined) {
-				str = str.substring(0, v.prefixLength);
+				str = Array.from(str).slice(0, v.prefixLength).join('');
 			}
 			// For simple expansion, encode ! as well (not reserved)
 			// Only + and # are reserved
@@ -268,7 +274,7 @@ export class UriTemplate {
 		} else if (isFormCont) {
 			joined = vals.length ? prefix + vals.join('&') : '';
 		} else if (isFragment) {
-			joined = prefix + vals.join(',');
+			joined = vals.length ? prefix + vals.join(',') : '';
 		} else if (isReserved) {
 			joined = vals.join(',');
 		} else {
@@ -287,19 +293,5 @@ export class UriTemplate {
 }
 
 function pctEncode(str: string): string {
-	let out = '';
-	for (let i = 0; i < str.length; i++) {
-		const chr = str.charCodeAt(i);
-		if (
-			// alphanum ranges:
-			(chr >= 0x30 && chr <= 0x39 || chr >= 0x41 && chr <= 0x5a || chr >= 0x61 && chr <= 0x7a) ||
-			// unreserved characters:
-			(chr === 0x2d || chr === 0x2e || chr === 0x5f || chr === 0x7e)
-		) {
-			out += str[i];
-		} else {
-			out += '%' + chr.toString(16).toUpperCase().padStart(2, '0');
-		}
-	}
-	return out;
+	return encodeURIComponent(str).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
 }

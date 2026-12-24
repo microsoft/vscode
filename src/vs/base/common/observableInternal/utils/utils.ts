@@ -66,6 +66,10 @@ export function debouncedObservable<T>(observable: IObservable<T>, debounceMs: n
 		return {
 			dispose() {
 				d.dispose();
+				if (timeout !== undefined) {
+					clearTimeout(timeout);
+					timeout = undefined;
+				}
 				hasValue = false;
 				lastValue = undefined;
 			},
@@ -281,7 +285,7 @@ export function derivedObservableWithWritableCache<T>(owner: object, computeFn: 
 }
 
 /**
- * When the items array changes, referential equal items are not mapped again.
+ * Reuses mapped values and stores by key, and preserves the output array when all mapped values are unchanged.
  */
 export function mapObservableArrayCached<TIn, TOut, TKey = TIn>(owner: DebugOwner, items: IObservable<readonly TIn[]>, map: (input: TIn, store: DisposableStore) => TOut, keySelector?: (input: TIn) => TKey): IObservable<readonly TOut[]> {
 	let m = new ArrayMap(map, keySelector);
@@ -290,7 +294,7 @@ export function mapObservableArrayCached<TIn, TOut, TKey = TIn>(owner: DebugOwne
 		owner,
 		onLastObserverRemoved: () => {
 			m.dispose();
-			m = new ArrayMap(map);
+			m = new ArrayMap(map, keySelector);
 		}
 	}, (reader) => {
 		const i = items.read(reader);
@@ -301,7 +305,8 @@ export function mapObservableArrayCached<TIn, TOut, TKey = TIn>(owner: DebugOwne
 }
 
 class ArrayMap<TIn, TOut, TKey> implements IDisposable {
-	private readonly _cache = new Map<TKey, { out: TOut; store: DisposableStore }>();
+	private readonly _cache = new Map<TKey, { out: TOut; store: DisposableStore; generation: number }>();
+	private _generation = 0;
 	private _items: TOut[] = [];
 	constructor(
 		private readonly _map: (input: TIn, store: DisposableStore) => TOut,
@@ -315,31 +320,47 @@ class ArrayMap<TIn, TOut, TKey> implements IDisposable {
 	}
 
 	public setItems(items: readonly TIn[]): void {
-		const newItems: TOut[] = [];
-		const itemsToRemove = new Set(this._cache.keys());
+		const generation = ++this._generation;
+		let unseen = this._cache.size;
+		let changed = items.length !== this._items.length;
+		let newItems: TOut[] | undefined = changed ? [] : undefined;
 
-		for (const item of items) {
+		for (let i = 0; i < items.length; i++) {
+			const item = items[i];
 			const key = this._keySelector ? this._keySelector(item) : item as unknown as TKey;
 
 			let entry = this._cache.get(key);
 			if (!entry) {
 				const store = new DisposableStore();
 				const out = this._map(item, store);
-				entry = { out, store };
+				entry = { out, store, generation };
 				this._cache.set(key, entry);
-			} else {
-				itemsToRemove.delete(key);
+			} else if (entry.generation !== generation) {
+				entry.generation = generation;
+				unseen--;
 			}
-			newItems.push(entry.out);
+			if (!changed && entry.out !== this._items[i]) {
+				changed = true;
+			}
+			// Strict equality ignores the sign of zero, but a later change must publish the current sign.
+			if (!newItems && (changed || !Object.is(entry.out, this._items[i]))) {
+				newItems = this._items.slice(0, i);
+			}
+			newItems?.push(entry.out);
 		}
 
-		for (const item of itemsToRemove) {
-			const entry = this._cache.get(item)!;
-			entry.store.dispose();
-			this._cache.delete(item);
+		if (unseen > 0) {
+			this._cache.forEach((entry, key) => {
+				if (entry.generation !== generation) {
+					entry.store.dispose();
+					this._cache.delete(key);
+				}
+			});
 		}
 
-		this._items = newItems;
+		if (changed && newItems) {
+			this._items = newItems;
+		}
 	}
 
 	public getItems(): TOut[] {

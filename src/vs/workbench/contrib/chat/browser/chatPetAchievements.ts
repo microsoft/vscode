@@ -26,6 +26,7 @@ export const ChatPetAchievementIds = {
 	McpServerPresent: 'mcpServerPresent',
 	InstructionPresent: 'instructionPresent',
 	ImageRequest: 'imageRequest',
+	Blobby: 'blobby',
 } as const;
 
 export type ChatPetAchievementId = typeof ChatPetAchievementIds[keyof typeof ChatPetAchievementIds];
@@ -59,6 +60,7 @@ export interface IChatPetAccessory {
 	readonly atlasCellSize?: 64 | 96;
 	readonly eyeAccessoryMirrorsWithFacing?: boolean;
 	readonly coversAntennae?: boolean;
+	readonly hasAnimatedPropeller?: boolean;
 }
 
 export interface IChatPetAchievement {
@@ -66,13 +68,14 @@ export interface IChatPetAchievement {
 	readonly title: string;
 	readonly description: string;
 	readonly hint: string;
-	readonly accessories: readonly [IChatPetAccessory];
+	readonly accessories: readonly [] | readonly [IChatPetAccessory];
+	readonly colorCustomization?: boolean;
 	readonly enabled: boolean;
 }
 
 export type ChatPetAchievementPresentation =
 	| { readonly locked: true; readonly id: ChatPetAchievementId; readonly hint: string; readonly rewardLabels: readonly string[] }
-	| { readonly locked: false; readonly id: ChatPetAchievementId; readonly title: string; readonly description: string; readonly accessories: readonly IChatPetAccessory[] };
+	| { readonly locked: false; readonly id: ChatPetAchievementId; readonly title: string; readonly description: string; readonly accessories: readonly IChatPetAccessory[]; readonly rewardLabels: readonly string[] };
 
 const enabledChatPetAchievements: readonly IChatPetAchievement[] = [
 	{
@@ -184,6 +187,7 @@ const enabledChatPetAchievements: readonly IChatPetAchievement[] = [
 			atlasName: 'propeller-hat',
 			atlasCellSize: 96,
 			coversAntennae: true,
+			hasAnimatedPropeller: true,
 		}],
 	},
 	{
@@ -269,6 +273,15 @@ const enabledChatPetAchievements: readonly IChatPetAchievement[] = [
 			atlasCellSize: 96,
 			coversAntennae: true,
 		}],
+	},
+	{
+		id: ChatPetAchievementIds.Blobby,
+		title: localize('chatPet.achievement.blobby.title', "True Name"),
+		description: localize('chatPet.achievement.blobby.description', "Blob the Builder? Blobby McBlobface? Nope, my name is Blobby."),
+		hint: localize('chatPet.achievement.blobby.hint', "This little blob has a name. Try calling it in Chat."),
+		enabled: true,
+		accessories: [],
+		colorCustomization: true,
 	},
 ];
 
@@ -397,25 +410,8 @@ export function isUserAuthoredChatPetCustomization(source: AICustomizationSource
 	return !isBuiltin && (source === 'local' || source === 'user');
 }
 
-export function getChatPetCustomizationAchievementIds(
-	skills: readonly { readonly source: AICustomizationSource; readonly isBuiltin?: boolean }[],
-	instructions: readonly { readonly source: AICustomizationSource; readonly isBuiltin?: boolean }[],
-	mcpServerCount: number,
-): readonly ChatPetAchievementId[] {
-	const achievements: ChatPetAchievementId[] = [];
-	if (skills.some(item => isUserAuthoredChatPetCustomization(item.source, item.isBuiltin))) {
-		achievements.push(ChatPetAchievementIds.CustomSkillPresent);
-	}
-	if (instructions.some(item => isUserAuthoredChatPetCustomization(item.source, item.isBuiltin))) {
-		achievements.push(ChatPetAchievementIds.InstructionPresent);
-	}
-	if (mcpServerCount > 0) {
-		achievements.push(ChatPetAchievementIds.McpServerPresent);
-	}
-	return achievements;
-}
-
 export function getChatPetAchievementPresentation(achievement: IChatPetAchievement, unlocked: boolean): ChatPetAchievementPresentation {
+	const rewardLabels = getChatPetAchievementRewardLabels(achievement);
 	return unlocked
 		? {
 			locked: false,
@@ -423,18 +419,18 @@ export function getChatPetAchievementPresentation(achievement: IChatPetAchieveme
 			title: achievement.title,
 			description: achievement.description,
 			accessories: achievement.accessories,
+			rewardLabels,
 		}
 		: {
 			locked: true,
 			id: achievement.id,
 			hint: achievement.hint,
-			rewardLabels: achievement.accessories.map(accessory => accessory.label),
+			rewardLabels,
 		};
 }
 
-export function getUnlockedChatPetAccessories(unlockedAchievements: readonly ChatPetAchievementId[]): readonly IChatPetAccessory[] {
-	const unlocked = new Set(unlockedAchievements);
-	return chatPetAchievements
-		.filter(achievement => unlocked.has(achievement.id))
-		.flatMap(achievement => achievement.accessories);
+export function getChatPetAchievementRewardLabels(achievement: IChatPetAchievement): readonly string[] {
+	return achievement.colorCustomization
+		? [localize('chatPet.achievement.colorCustomization', "Color Customization")]
+		: achievement.accessories.map(accessory => accessory.label);
 }

@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { normalizeDomain, extractDomainPattern, matchesDomainPattern, extractDomainFromUri, isDomainAllowed } from '../../common/domainMatcher.js';
+import { normalizeDomain, normalizeDomainPattern, extractDomainPattern, matchesDomainPattern, extractDomainFromUri, isDomainAllowed } from '../../common/domainMatcher.js';
 
 suite('domainMatcher', () => {
 
@@ -101,6 +101,25 @@ suite('domainMatcher', () => {
 		});
 	});
 
+	suite('normalizeDomainPattern', () => {
+
+		test('canonicalizes Unicode wildcard suffixes', () => {
+			const patterns = [
+				'*.b\u00fccher.de',
+				'*.B\u00dcCHER.DE',
+				'  *.b\u00fccher.de.  ',
+				'*.b\u00fccher.de:443',
+				'https://*.b\u00fccher.de:443/private',
+				'*.xn--bcher-kva.de',
+			];
+
+			assert.deepStrictEqual(
+				patterns.map(pattern => normalizeDomainPattern(pattern)),
+				patterns.map(() => '*.xn--bcher-kva.de'),
+			);
+		});
+	});
+
 	suite('matchesDomainPattern', () => {
 
 		test('exact match', () => {
@@ -125,6 +144,32 @@ suite('domainMatcher', () => {
 
 		test('wildcard prefix does not match unrelated domains', () => {
 			assert.strictEqual(matchesDomainPattern('notexample.com', '*.example.com'), false);
+		});
+
+		test('matches Unicode wildcard patterns against canonical IDN hosts', () => {
+			assert.deepStrictEqual([
+				matchesDomainPattern('xn--bcher-kva.de', '*.b\u00fccher.de'),
+				matchesDomainPattern('sub.xn--bcher-kva.de', '*.b\u00fccher.de'),
+				matchesDomainPattern('deep.sub.xn--bcher-kva.de', '*.b\u00fccher.de'),
+				matchesDomainPattern('notxn--bcher-kva.de', '*.b\u00fccher.de'),
+				matchesDomainPattern('xn--bcher-kva.de.example.com', '*.b\u00fccher.de'),
+				matchesDomainPattern('example.com', '*.b\u00fccher.de'),
+				matchesDomainPattern('xn--bcher-kva.de', 'b\u00fccher.de'),
+				matchesDomainPattern('sub.xn--bcher-kva.de', 'b\u00fccher.de'),
+				matchesDomainPattern('xn--bcher-kva.de', '*.xn--bcher-kva.de'),
+				matchesDomainPattern('sub.xn--bcher-kva.de', '*.xn--bcher-kva.de'),
+			], [
+				true,
+				true,
+				true,
+				false,
+				false,
+				false,
+				true,
+				false,
+				true,
+				true,
+			]);
 		});
 
 		test('matches domain from URL pattern', () => {
@@ -406,6 +451,61 @@ suite('domainMatcher', () => {
 		test('deny-only config allows non-denied domains', () => {
 			assert.strictEqual(isDomainAllowed('good.com', [], ['evil.com']), true);
 			assert.strictEqual(isDomainAllowed('evil.com', [], ['evil.com']), false);
+		});
+
+		test('localhost denies cover reserved subdomains without widening allows', () => {
+			assert.deepStrictEqual({
+				denied: ['localhost', 'LOCALHOST.', 'http://localhost:3000/path'].map(pattern =>
+					isDomainAllowed('sub.localhost', ['*.localhost'], [pattern])),
+				allowed: [
+					isDomainAllowed('sub.localhost', ['localhost'], []),
+					isDomainAllowed('sub.localhost', ['*.localhost'], []),
+					isDomainAllowed('sub.localhost', ['sub.localhost'], []),
+				],
+				unrelated: [
+					isDomainAllowed('localhost.example.com', [], ['localhost']),
+					isDomainAllowed('notlocalhost', [], ['localhost']),
+				],
+				specificDeny: [
+					isDomainAllowed('sub.localhost', [], ['sub.localhost']),
+					isDomainAllowed('other.localhost', [], ['sub.localhost']),
+					isDomainAllowed('localhost', [], ['sub.localhost']),
+				],
+			}, {
+				denied: [false, false, false],
+				allowed: [false, true, true],
+				unrelated: [true, true],
+				specificDeny: [false, true, true],
+			});
+		});
+
+		test('denying a local address covers alternate loopback addresses without widening allows', () => {
+			const domains = [
+				'localhost',
+				'127.0.0.1',
+				'0.0.0.0',
+				'0.1.2.3',
+				'127.0.0.2',
+				'127.1.2.3',
+				'[::1]',
+				'[::ffff:7f00:1]',
+				'[::ffff:7f00:2]',
+				'[::]',
+			];
+			const deniedPatterns = ['localhost', '127.0.0.1', '0', '::1'];
+
+			assert.deepStrictEqual({
+				denied: deniedPatterns.map(pattern => domains.map(domain => isDomainAllowed(domain, [], [pattern]))),
+				allowedControls: [
+					isDomainAllowed('safe.example.invalid', [], ['127.0.0.1']),
+					isDomainAllowed('127.0.0.2', ['127.0.0.2'], []),
+					isDomainAllowed('[::1]', ['[::1]'], []),
+					isDomainAllowed('127.0.0.1', [], ['sub.localhost']),
+				],
+			}, {
+				denied: deniedPatterns.map(() => domains.map(() => false)),
+				allowedControls: [true, true, true, true],
+			});
 		});
 
 		test('wildcard allowed with specific deny', () => {

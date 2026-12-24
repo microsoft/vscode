@@ -19,7 +19,7 @@ export const diffEditorDefaultOptions = {
 	diffCodeLens: false,
 	renderOverviewRuler: true,
 	diffWordWrap: 'inherit',
-	diffAlgorithm: 'advanced',
+	diffAlgorithm: 'advanced-wasm',
 	accessibilityVerbose: false,
 	experimental: {
 		showMoves: false,

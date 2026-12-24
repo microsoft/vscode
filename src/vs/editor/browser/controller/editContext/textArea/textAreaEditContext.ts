@@ -206,6 +206,7 @@ export class TextAreaEditContext extends AbstractEditContext {
 		const simplePagedScreenReaderStrategy = new SimplePagedScreenReaderStrategy();
 		const textAreaInputHost: ITextAreaInputHost = {
 			context: this._context,
+			isScreenReaderOptimized: (): boolean => this._accessibilitySupport === AccessibilitySupport.Enabled,
 			getScreenReaderContent: (): TextAreaState => {
 				if (this._accessibilitySupport === AccessibilitySupport.Disabled) {
 					// We know for a fact that a screen reader is not attached
@@ -292,15 +293,17 @@ export class TextAreaEditContext extends AbstractEditContext {
 		}));
 
 		this._register(this._textAreaInput.onPaste((e: IPasteData) => {
+			let isBlock = false;
 			let pasteOnNewLine = false;
 			let multicursorText: string[] | null = null;
 			let mode: string | null = null;
 			if (e.metadata) {
+				isBlock = !!e.metadata.isBlock;
 				pasteOnNewLine = (this._emptySelectionClipboard && !!e.metadata.isFromEmptySelection);
 				multicursorText = (typeof e.metadata.multicursorText !== 'undefined' ? e.metadata.multicursorText : null);
 				mode = e.metadata.mode;
 			}
-			this._viewController.paste(e.text, pasteOnNewLine, multicursorText, mode);
+			this._viewController.paste(e.text, pasteOnNewLine, multicursorText, mode, isBlock);
 		}));
 
 		this._register(this._textAreaInput.onCut(() => {
@@ -599,6 +602,7 @@ export class TextAreaEditContext extends AbstractEditContext {
 		}
 
 		if (e.hasChanged(EditorOption.accessibilitySupport)) {
+			this._textAreaInput.onAccessibilitySupportChanged();
 			this._textAreaInput.writeNativeTextAreaContent('strategy changed');
 		}
 

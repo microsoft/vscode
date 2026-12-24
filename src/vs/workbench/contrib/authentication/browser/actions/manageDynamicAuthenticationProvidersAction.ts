@@ -47,12 +47,15 @@ export class RemoveDynamicAuthenticationProvidersAction extends Action2 {
 		const items: IDynamicProviderQuickPickItem[] = interactedProviders.map(provider => ({
 			label: provider.label,
 			description: localize('clientId', 'Client ID: {0}', provider.clientId),
+			detail: provider.providerId,
 			provider
 		}));
 
 		const selected = await quickInputService.pick(items, {
 			placeHolder: localize('selectProviderToRemove', 'Select a dynamic authentication provider to remove'),
-			canPickMany: true
+			canPickMany: true,
+			matchOnDescription: true,
+			matchOnDetail: true
 		});
 
 		if (!selected || selected.length === 0) {
@@ -60,7 +63,7 @@ export class RemoveDynamicAuthenticationProvidersAction extends Action2 {
 		}
 
 		// Confirm deletion
-		const providerNames = selected.map(item => item.provider.label).join(', ');
+		const providerNames = selected.map(item => `${item.provider.label} (${item.provider.providerId})`).join(', ');
 		const message = selected.length === 1
 			? localize('confirmDeleteSingleProvider', 'Are you sure you want to remove the dynamic authentication provider "{0}"?', providerNames)
 			: localize('confirmDeleteMultipleProviders', 'Are you sure you want to remove {0} dynamic authentication providers: {1}?', selected.length, providerNames);

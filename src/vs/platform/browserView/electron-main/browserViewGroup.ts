@@ -8,8 +8,8 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { BrowserView } from './browserView.js';
 import { ICDPTarget, CDPBrowserVersion, CDPWindowBounds, CDPTargetInfo, ICDPConnection, ICDPBrowserTarget, CDPRequest, CDPResponse, CDPEvent } from '../common/cdp/types.js';
 import { CDPBrowserProxy } from '../common/cdp/proxy.js';
-import { IBrowserViewGroup, IBrowserViewGroupFilter, matchesBrowserViewGroupFilter } from '../common/browserViewGroup.js';
-import { BrowserViewStorageScope, IBrowserViewCreationContext } from '../common/browserView.js';
+import { IBrowserViewGroup, IBrowserViewGroupFilter, matchesBrowserViewGroupFilter, matchesBrowserViewSandboxSession } from '../common/browserViewGroup.js';
+import { BrowserViewStorageScope, getBrowserViewSessionNetwork, IBrowserViewCreationContext } from '../common/browserView.js';
 import { IBrowserViewMainService } from './browserViewMainService.js';
 import { IProductService } from '../../product/common/productService.js';
 import { BrowserSession } from './browserSession.js';
@@ -108,19 +108,23 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		}
 
 		const store = new DisposableStore();
-		store.add(view.onDidChangeAudiences(() => {
+		const reconcile = () => {
 			if (this._isActive) {
 				void this._reconcileView(view).catch(error => {
 					this.logService.error(`[BrowserViewGroup] Failed to reconcile view ${view.id}`, error);
 				});
 			}
-		}));
+		};
+		store.add(view.onDidChangeAudiences(reconcile));
+		store.add(view.onDidChangeOwner(reconcile));
 		store.add(Event.once(view.onDidClose)(() => this.viewAudienceListeners.deleteAndDispose(view.id)));
 		this.viewAudienceListeners.set(view.id, store);
 	}
 
 	private async _reconcileView(view: BrowserView): Promise<void> {
-		const matches = matchesBrowserViewGroupFilter(view.id, view.audiences, this.filter);
+		const isolatedSessionId = this.filter.sandboxSessionId;
+		const isolated = matchesBrowserViewSandboxSession(view.owner, view.session.sandboxSessionId, isolatedSessionId);
+		const matches = isolated && matchesBrowserViewGroupFilter(view.id, view.audiences, this.filter);
 		if (matches) {
 			await this.addView(view.id);
 		} else {
@@ -159,6 +163,10 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		if (!view) {
 			throw new Error(`Browser view ${viewId} not found`);
 		}
+		const isolatedSessionId = this.filter.sandboxSessionId;
+		if (!matchesBrowserViewSandboxSession(view.owner, view.session.sandboxSessionId, isolatedSessionId)) {
+			throw new Error(`Browser view ${viewId} is not isolated for agent session ${isolatedSessionId}`);
+		}
 		if (this.filter.audience?.type === 'agent') {
 			this.browserViewMainService.validateAgentAccess(view);
 		}
@@ -190,11 +198,11 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		this.debugger.registerTarget(target);
 
 		// Register sub-targets of the view
-		for (const targetInfo of view.debugger.knownTargets.values()) {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		for (const subTarget of target.subTargets) {
+			this.debugger.registerTarget(subTarget);
 		}
-		store.add(view.debugger.onTargetDiscovered(targetInfo => {
-			this.debugger.registerTarget(new BrowserViewCDPTarget(view, targetInfo));
+		store.add(target.onDidAddSubTarget(subTarget => {
+			this.debugger.registerTarget(subTarget);
 		}));
 
 		// Some sessions won't go through the proxy -- e.g. when auto-attaching to workers.
@@ -206,8 +214,8 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 
 	/**
 	 * Remove a {@link BrowserView} from this group.
-	 * Disposes the associated {@link BrowserViewCDPTarget}, which cascades
-	 * destruction to sub-targets and sessions via {@link ICDPTarget.onClose}.
+	 * Disposes the associated {@link BrowserViewCDPTarget}, which first disposes
+	 * the sub-targets it owns (each with its sessions), then its own sessions.
 	 */
 	async removeView(viewId: string): Promise<void> {
 		const view = this.views.get(viewId);
@@ -238,8 +246,8 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 	}
 
 	getWindowForTarget(target: ICDPTarget): { windowId: number; bounds: CDPWindowBounds } {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only get window for BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only get window for BrowserView page targets');
 		}
 
 		const view = target.view.getWebContentsView();
@@ -302,20 +310,25 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 	}
 
 	async activateTarget(target: ICDPTarget): Promise<void> {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only activate BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only activate BrowserView page targets');
 		}
 		// TODO@kycutler
 	}
 
 	async closeTarget(target: ICDPTarget): Promise<boolean> {
-		if (!(target instanceof BrowserViewCDPTarget)) {
-			throw new Error('Can only close BrowserView targets');
+		if (!this._isPageTarget(target)) {
+			throw new Error('Can only close BrowserView page targets');
 		}
 
 		await this.removeView(target.view.id);
 		await this.browserViewMainService.destroyBrowserView(target.view.id);
 		return true;
+	}
+
+	private _isPageTarget(target: ICDPTarget): target is BrowserViewCDPTarget {
+		return target instanceof BrowserViewCDPTarget
+			&& this.viewTargets.get(target.view.id) === target;
 	}
 
 	// Browser context management
@@ -332,12 +345,15 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		this._validateAgentGroupStorageScope();
 		const contextId = generateUuid();
 		const sessionSelector = this.targetContext.session;
+		const parentSession = typeof sessionSelector === 'string' ? BrowserSession.get(sessionSelector) : undefined;
 		const usesAgentStorage = typeof sessionSelector === 'string'
-			? BrowserSession.get(sessionSelector)?.storageScope === BrowserViewStorageScope.Agent
+			? parentSession?.storageScope === BrowserViewStorageScope.Agent
 			: sessionSelector.scope === BrowserViewStorageScope.Agent;
+		// New contexts keep the group's network; they never fall back to the local network.
+		const network = typeof sessionSelector === 'string' ? parentSession?.network : getBrowserViewSessionNetwork(sessionSelector);
 		const browserSession = usesAgentStorage
-			? BrowserSession.getOrCreateAgent(this.instantiationService, undefined, contextId)
-			: BrowserSession.getOrCreateEphemeral(this.instantiationService, contextId, 'cdp-created');
+			? BrowserSession.getOrCreateAgent(this.instantiationService, undefined, contextId, undefined, network)
+			: BrowserSession.getOrCreateEphemeral(this.instantiationService, contextId, 'cdp-created', network);
 		this.knownContextIds.add(browserSession.id);
 		this.ownedContextIds.add(browserSession.id);
 		return browserSession.id;

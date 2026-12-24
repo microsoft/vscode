@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import * as async from '../../common/async.js';
 import * as MicrotaskDelay from '../../common/symbols.js';
 import { CancellationToken, CancellationTokenSource } from '../../common/cancellation.js';
@@ -12,7 +13,7 @@ import { Event } from '../../common/event.js';
 import { URI } from '../../common/uri.js';
 import { runWithFakedTimers } from './timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
-import { DisposableStore } from '../../common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../common/lifecycle.js';
 import { Iterable } from '../../common/iterator.js';
 import { isWeb } from '../../common/platform.js';
 
@@ -290,6 +291,43 @@ suite('Async', () => {
 			return Promise.all(promises);
 		});
 
+		for (const activeRejects of [false, true]) {
+			test(`propagates queued errors after the active task ${activeRejects ? 'fails' : 'succeeds'}`, async () => {
+				const throttler = store.add(new async.Throttler());
+				const activeTask = new async.DeferredPromise<number>();
+				const activeError = new Error('Active task failed');
+				const queuedError = new Error('Queued task failed');
+				let queuedCalls = 0;
+				const factory = async () => {
+					queuedCalls++;
+					throw queuedError;
+				};
+				const results = Promise.allSettled([
+					throttler.queue(() => activeTask.p),
+					throttler.queue(factory),
+					throttler.queue(factory),
+				]);
+
+				if (activeRejects) {
+					activeTask.error(activeError);
+				} else {
+					activeTask.complete(1);
+				}
+
+				const settled = await results;
+				const recovered = await throttler.queue(async () => 2);
+				assert.deepStrictEqual({ settled, queuedCalls, recovered }, {
+					settled: [
+						activeRejects ? { status: 'rejected', reason: activeError } : { status: 'fulfilled', value: 1 },
+						{ status: 'rejected', reason: queuedError },
+						{ status: 'rejected', reason: queuedError },
+					],
+					queuedCalls: 1,
+					recovered: 2,
+				});
+			});
+		}
+
 		test('disposal after queueing', async () => {
 			let factoryCalls = 0;
 			const factory = async () => {
@@ -328,9 +366,28 @@ suite('Async', () => {
 				assert.strictEqual(factoryCalls, 0);
 			}
 		});
+
+		test('disposal releases the queued factory', async () => {
+			const throttler = new async.Throttler();
+			const activeTask = new async.DeferredPromise<void>();
+			let queuedCalls = 0;
+
+			const active = throttler.queue(() => activeTask.p);
+			const queued = throttler.queue(async () => { queuedCalls++; });
+			throttler.dispose();
+			const retainedAfterDispose = (throttler as unknown as { queuedPromiseFactory: unknown }).queuedPromiseFactory;
+
+			activeTask.complete();
+			await Promise.all([active, queued]);
+			assert.deepStrictEqual({ retainedAfterDispose, queuedCalls }, { retainedAfterDispose: null, queuedCalls: 0 });
+		});
 	});
 
 	suite('Delayer', function () {
+		function getDelayerTask(delayer: async.Delayer<unknown>): unknown {
+			return (delayer as unknown as { task: unknown }).task;
+		}
+
 		test('simple', () => {
 			let count = 0;
 			const factory = () => {
@@ -399,6 +456,19 @@ suite('Async', () => {
 				const throttledDelayer = new async.ThrottledDelayer<void>(100);
 				throttledDelayer.dispose();
 				await assert.rejects(() => throttledDelayer.trigger(async () => { }, 0));
+			});
+
+			test('cancel releases the pending task', async () => {
+				const throttledDelayer = store.add(new async.ThrottledDelayer<number>(0));
+				let taskCalls = 0;
+
+				const canceled = throttledDelayer.trigger(async () => ++taskCalls);
+				throttledDelayer.cancel();
+				const retainedAfterCancel = getDelayerTask((throttledDelayer as unknown as { delayer: async.Delayer<unknown> }).delayer);
+
+				const canceledWithCancellationError = await canceled.then(() => false, isCancellationError);
+				const result = await throttledDelayer.trigger(async () => 42);
+				assert.deepStrictEqual({ retainedAfterCancel, canceledWithCancellationError, taskCalls, result }, { retainedAfterCancel: null, canceledWithCancellationError: true, taskCalls: 0, result: 42 });
 			});
 		});
 
@@ -548,6 +618,52 @@ suite('Async', () => {
 
 			return p;
 		});
+
+		for (const release of ['cancel', 'dispose'] as const) {
+			test(`${release} releases the pending task`, async () => {
+				const delayer = store.add(new async.Delayer<number>(0));
+				let taskCalls = 0;
+
+				const canceled = delayer.trigger(() => ++taskCalls);
+				delayer[release]();
+				const retainedAfterRelease = getDelayerTask(delayer);
+
+				const canceledWithCancellationError = await canceled.then(() => false, isCancellationError);
+				const result = await delayer.trigger(() => 42);
+				assert.deepStrictEqual({ retainedAfterRelease, canceledWithCancellationError, taskCalls, result }, { retainedAfterRelease: null, canceledWithCancellationError: true, taskCalls: 0, result: 42 });
+			});
+		}
+
+		test('cancel after the delay elapsed does not run the task', async () => {
+			const delayer = store.add(new async.Delayer<number>(MicrotaskDelay.MicrotaskDelay));
+			let taskCalls = 0;
+
+			const canceled = delayer.trigger(() => ++taskCalls);
+			// runs after the delay elapsed but before the task is invoked
+			queueMicrotask(() => delayer.cancel());
+
+			const canceledWithCancellationError = await canceled.then(() => false, isCancellationError);
+			assert.deepStrictEqual({ canceledWithCancellationError, taskCalls }, { canceledWithCancellationError: true, taskCalls: 0 });
+		});
+
+		test('cancel and trigger after the delay elapsed settles both triggers', async () => {
+			const delayer = store.add(new async.Delayer<number>(MicrotaskDelay.MicrotaskDelay));
+			const calls: string[] = [];
+
+			const canceled = delayer.trigger(() => { calls.push('canceled'); return 1; });
+			let retriggered!: Promise<number | string>;
+			// runs after the delay elapsed but before the canceled task is invoked
+			queueMicrotask(() => {
+				delayer.cancel();
+				retriggered = delayer.trigger(() => { calls.push('retriggered'); return 2; });
+			});
+
+			const canceledResult = await canceled.then(value => value, error => isCancellationError(error) ? 'canceled' : error);
+			const stillPending = async.timeout(10);
+			const retriggeredResult = await Promise.race([retriggered, stillPending.then(() => 'pending')]);
+			stillPending.cancel();
+			assert.deepStrictEqual({ canceledResult, retriggeredResult, calls }, { canceledResult: 'canceled', retriggeredResult: 2, calls: ['retriggered'] });
+		});
 	});
 
 	suite('sequence', () => {
@@ -569,6 +685,54 @@ suite('Async', () => {
 				assert.strictEqual(3, result[2]);
 				assert.strictEqual(4, result[3]);
 				assert.strictEqual(5, result[4]);
+			});
+		});
+	});
+
+	suite('SharedExclusiveSequencer', () => {
+		test('runs shared tasks together and exclusive tasks alone, in queue order', async () => {
+			const sequencer = new async.SharedExclusiveSequencer();
+			const events: string[] = [];
+			const gates = new Map<string, async.DeferredPromise<void>>();
+			const queue = (name: string, exclusive: boolean, fail = false) => {
+				const gate = new async.DeferredPromise<void>();
+				gates.set(name, gate);
+				const task = async () => {
+					events.push(`start ${name}`);
+					await gate.p;
+					events.push(`end ${name}`);
+					if (fail) {
+						throw new Error(name);
+					}
+				};
+				return (exclusive ? sequencer.queueExclusive(task) : sequencer.queueShared(task)).catch(() => events.push(`failed ${name}`));
+			};
+			const settle = () => async.timeout(0);
+
+			const all = [
+				queue('shared1', false),
+				queue('shared2', false),
+				queue('exclusive1', true, true),
+				queue('shared3', false),
+				queue('exclusive2', true),
+			];
+			await settle();
+			const whileSharedRun = [...events];
+			for (const name of ['shared2', 'shared1', 'exclusive1', 'shared3', 'exclusive2']) {
+				gates.get(name)!.complete();
+				await settle();
+			}
+			await Promise.all(all);
+
+			assert.deepStrictEqual({ whileSharedRun, events }, {
+				whileSharedRun: ['start shared1', 'start shared2'],
+				events: [
+					'start shared1', 'start shared2',
+					'end shared2', 'end shared1',
+					'start exclusive1', 'end exclusive1', 'failed exclusive1',
+					'start shared3', 'end shared3',
+					'start exclusive2', 'end exclusive2',
+				],
 			});
 		});
 	});
@@ -1185,6 +1349,24 @@ suite('Async', () => {
 
 				assert.strictEqual(cb, false);
 			});
+		});
+	});
+
+	suite('ProcessTimeRunOnceScheduler', () => {
+		test('does not count wall-clock jumps', () => {
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+			const calls: boolean[] = [];
+			const scheduler = store.add(new async.ProcessTimeRunOnceScheduler(() => calls.push(true), 3000));
+
+			store.add(toDisposable(() => clock.restore()));
+			scheduler.schedule();
+			clock.tick(1000);
+			clock.setSystemTime(Date.now() + 8 * 60 * 60 * 1000);
+			clock.tick(1000);
+			assert.deepStrictEqual(calls, []);
+
+			clock.tick(1000);
+			assert.deepStrictEqual(calls, [true]);
 		});
 	});
 

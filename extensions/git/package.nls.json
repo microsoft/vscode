@@ -11,9 +11,7 @@
 	"command.close": "Close Repository",
 	"command.closeOtherRepositories": "Close Other Repositories",
 	"command.openWorktree": "Open Worktree in Current Window",
-	"command.openWorktree2": "Open",
 	"command.openWorktreeInNewWindow": "Open Worktree in New Window",
-	"command.openWorktreeInNewWindow2": "Open in New Window",
 	"command.refresh": "Refresh",
 	"command.compareWithWorkspace": "Compare with Workspace",
 	"command.openChange": "Open Changes",
@@ -202,7 +200,7 @@
 	"config.ignoreWindowsGit27Warning": "Ignores the warning when Git 2.25 - 2.26 is installed on Windows.",
 	"config.ignoreLimitWarning": "Ignores the warning when there are too many changes in a repository.",
 	"config.ignoreRebaseWarning": "Ignores the warning when it looks like the branch might have been rebased when pulling.",
-	"config.defaultCloneDirectory": "The default location to clone a Git repository.",
+	"config.defaultCloneDirectory": "The default location to clone a Git repository. Also used as the root folder for repositories cloned by remote clients when this machine is shared as a GitHub environment, unless chat.agentHost.defaultCloneDirectory is set. Remote clones are placed in <root>/<owner>/<repository>.",
 	"config.useEditorAsCommitInput": "Controls whether a full text editor will be used to author commit messages, whenever no message is provided in the commit input box.",
 	"config.verboseCommit": "Enable verbose output when `#git.useEditorAsCommitInput#` is enabled.",
 	"config.enableSmartCommit": "Commit all changes when there are no staged changes.",
@@ -243,7 +241,8 @@
 	"config.detectSubmodulesLimit": "Controls the limit of Git submodules detected.",
 	"config.detectWorktrees": "Controls whether to automatically detect Git worktrees.",
 	"config.detectWorktreesLimit": "Controls the limit of Git worktrees detected.",
-	"config.worktreeIncludeFiles": "Configure [glob patterns](https://aka.ms/vscode-glob-patterns) for files and folders that are included when creating a new worktree. Only files and folders that match the patterns and are listed in `.gitignore` will be copied to the newly created worktree.",
+	"config.worktreeIncludeFiles": "Configure patterns, using `.gitignore` syntax, for files and folders that are included when creating a new worktree. Only files and folders that match the patterns and are ignored by git (for example, listed in `.gitignore`) will be copied to the newly created worktree.",
+	"config.worktreeSymlinkFolders": "Configure patterns, using `.gitignore` syntax, for folders to symlink from the current checkout into newly created worktrees. Only folders that match the patterns and are ignored by git (for example, listed in `.gitignore`) will be symlinked. Changes made through a symlink affect the folder in the current checkout.",
 	"config.alwaysShowStagedChangesResourceGroup": "Always show the Staged Changes resource group.",
 	"config.alwaysSignOff": "Controls the signoff flag for all commits.",
 	"config.addAICoAuthor": "Controls whether a 'Co-authored-by' trailer is automatically added to the commit message when AI-generated code is included in the commit.",
@@ -321,7 +320,7 @@
 	"config.blameIgnoreWhitespace": "Controls whether to ignore whitespace changes when computing blame information.",
 	"config.commitShortHashLength": "Controls the length of the commit short hash.",
 	"config.diagnosticsCommitHook.enabled": "Controls whether to check for unresolved diagnostics before committing.",
-	"config.diagnosticsCommitHook.sources": "Controls the list of sources (**Item**) and the minimum severity (**Value**) to be considered before committing. **Note:** To ignore diagnostics from a particular source, add the source to the list and set the minimum severity to `none`.",
+	"config.diagnosticsCommitHook.sources": "Controls which diagnostics to check before committing. For **Item**, use the exact source name shown in the Problems view, not a file extension or glob pattern. Use `*` for all sources. For **Value**, select the minimum severity or `none` to ignore the source. For example, `{\"ts\": \"warning\"}` checks TypeScript warnings and errors.",
 	"config.discardUntrackedChangesToTrash": "Controls whether discarding untracked changes moves the file(s) to the Recycle Bin (Windows), Trash (macOS, Linux) instead of deleting them permanently. **Note:** This setting has no effect when connected to a remote or when running in Linux as a snap package.",
 	"config.showReferenceDetails": "Controls whether to show the details of the last commit for Git refs in the checkout, branch, and tag pickers.",
 	"submenu.explorer": "Git",
@@ -427,6 +426,7 @@
 			"Please make sure there is no space between the right bracket and left parenthesis:  ]( this is an internal syntax for links"
 		]
 	},
+	"view.workbench.scm.openingLocation": "Opening the Git repository...",
 	"view.workbench.scm.scanFolderForRepositories": {
 		"message": "Scanning folder for Git repositories..."
 	},

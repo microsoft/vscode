@@ -4,9 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { Emitter } from '../../../../../../base/common/event.js';
-import { Disposable } from '../../../../../../base/common/lifecycle.js';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -15,27 +14,13 @@ import { IMeteredConnectionService } from '../../../../../../platform/meteredCon
 import { PluginAutoUpdate } from '../../../browser/pluginAutoUpdate.js';
 import { IPluginInstallService, IUpdateAllPluginsOptions, IUpdateAllPluginsResult } from '../../../common/plugins/pluginInstallService.js';
 import { IPluginMarketplaceService } from '../../../common/plugins/pluginMarketplaceService.js';
-
-class TestMeteredConnectionService extends Disposable implements IMeteredConnectionService {
-	declare readonly _serviceBrand: undefined;
-
-	private readonly _onDidChangeIsConnectionMetered = this._register(new Emitter<boolean>());
-	readonly onDidChangeIsConnectionMetered = this._onDidChangeIsConnectionMetered.event;
-
-	constructor(public isConnectionMetered: boolean) {
-		super();
-	}
-
-	setIsConnectionMetered(isConnectionMetered: boolean): void {
-		this.isConnectionMetered = isConnectionMetered;
-		this._onDidChangeIsConnectionMetered.fire(isConnectionMetered);
-	}
-}
+import { TestMeteredConnectionService } from '../../../../../../platform/meteredConnection/test/common/testMeteredConnectionService.js';
 
 suite('PluginAutoUpdate', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	interface MockState {
+		autoUpdateToken: CancellationToken | undefined;
 		marketplacesWithUpdates: ReturnType<typeof observableValue<ReadonlySet<string>>>;
 		updateAllCalls: IUpdateAllPluginsOptions[];
 		updateAllImpl: (token: CancellationToken) => Promise<IUpdateAllPluginsResult>;
@@ -47,6 +32,7 @@ suite('PluginAutoUpdate', () => {
 		const meteredConnectionService = store.add(new TestMeteredConnectionService(isConnectionMetered));
 
 		const state: MockState = {
+			autoUpdateToken: CancellationToken.None,
 			marketplacesWithUpdates: observableValue<ReadonlySet<string>>('test.marketplacesWithUpdates', new Set()),
 			updateAllCalls: [],
 			updateAllImpl: async () => ({ updatedNames: [], failedNames: [] }),
@@ -55,6 +41,7 @@ suite('PluginAutoUpdate', () => {
 		};
 
 		instantiationService.stub(IPluginMarketplaceService, {
+			get autoUpdateToken() { return state.autoUpdateToken; },
 			marketplacesWithUpdates: state.marketplacesWithUpdates,
 			clearUpdatesAvailable: marketplaceIds => {
 				state.clearUpdatesAvailableCalls.push(marketplaceIds ?? new Set());
@@ -99,6 +86,29 @@ suite('PluginAutoUpdate', () => {
 			automatic: call.automatic,
 			marketplaceIds: [...call.marketplaceIds ?? []],
 		})), [{ silent: true, automatic: true, marketplaceIds: ['github:microsoft/plugins'] }]);
+	});
+
+	test('disabling AI cancels the active update without acknowledging a new batch on re-enable', async () => {
+		const source = store.add(new CancellationTokenSource());
+		const pending = new DeferredPromise<IUpdateAllPluginsResult>();
+		const tokens: CancellationToken[] = [];
+		const { state } = createContribution({
+			autoUpdateToken: source.token,
+			updateAllImpl: async token => {
+				tokens.push(token);
+				return pending.p;
+			},
+		});
+		state.marketplacesWithUpdates.set(new Set(['a']), undefined);
+		source.cancel();
+		state.autoUpdateToken = undefined;
+		state.marketplacesWithUpdates.set(new Set(), undefined);
+		state.autoUpdateToken = CancellationToken.None;
+		state.marketplacesWithUpdates.set(new Set(['a']), undefined);
+		await pending.complete({ updatedNames: [], failedNames: [] });
+		await flushMicrotasks();
+		await flushMicrotasks();
+		assert.deepStrictEqual(tokens.map(token => token.isCancellationRequested), [true, false]);
 	});
 
 	test('retains queued updates while metered and runs them when unmetered', async () => {

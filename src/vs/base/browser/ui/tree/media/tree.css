@@ -144,7 +144,8 @@
 }
 
 .monaco-list .monaco-scrollable-element .monaco-tree-sticky-container .monaco-tree-sticky-row:hover{
-	background-color: var(--vscode-list-hoverBackground) !important;
+	/* Layer the hover color over the opaque row background so a translucent hover color does not reveal the rows underneath */
+	background-image: linear-gradient(var(--vscode-list-hoverBackground), var(--vscode-list-hoverBackground));
 	cursor: pointer;
 }
 

@@ -74,10 +74,6 @@ class FakeCopilotApiService implements ICopilotApiService {
 		}, { highWaterMark: 0 });
 		return new Response(stream, { status: 200, headers: { 'content-type': this.responseContentType } });
 	}
-
-	async utilityChatCompletion(): Promise<never> {
-		throw new Error('utilityChatCompletion not used by Codex proxy tests');
-	}
 }
 
 // #endregion
