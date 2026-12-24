@@ -12007,6 +12007,42 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('reads isolated history without a sponsor while a canvas handoff is retained', async () => {
+			const data = disposables.add(new TestSessionDataService());
+			const original = setup(data);
+			const session = AgentSession.uri('copilotcli', 'scoped-cold-handoff');
+			const chat = defaultChatUri(session);
+			const directory = URI.file(process.cwd());
+			const first = { getCredential: () => ({ resource: 'https://api.github.com', token: 'first', expiresAt: undefined, revision: 1 }) };
+			const reserved = await provisionSession(original.agent, { session, credentials: first, workingDirectories: [directory] });
+			await original.agent.chats.prepareTurn!(chat, 'first-turn', [directory], { ...exactChatContext(session, chat, session), credentials: first });
+			const sdkId = original.launches[0].sessionId;
+			await disposeAgent(original.agent);
+			const history: SessionEvent[] = [{
+				id: 'saved-question', timestamp: '2026-01-01T00:00:00Z', parentId: null,
+				type: 'user.message', data: { content: 'Remember the handed-off conversation' },
+			}, {
+				id: 'saved-idle', timestamp: '2026-01-01T00:00:01Z', parentId: 'saved-question',
+				type: 'session.idle', ephemeral: true, data: {},
+			}];
+			const restored = setup(data, [sdkSession(sdkId, directory.fsPath)], history, { [AgentHostCanvasesEnabledConfigKey]: true });
+			afterTest(() => disposeAgent(restored.agent));
+			const missing = { getCredential: () => { throw new ProtocolError(AhpErrorCodes.AuthRequired, 'Fresh authentication required'); } };
+			const observing = { ...exactChatContext(session, chat, session), credentials: missing };
+			await restored.agent.materializeChat(chat, observing, reserved.providerData);
+			// Tearing down an idle scoped runtime retains its open canvases for the next runtime.
+			(restored.agent as unknown as { _canvasHandoffs: { set(chat: URI, handoff: ICopilotCanvasHandoff): void } })._canvasHandoffs.set(chat, {
+				projections: [{ resource: URI.parse('ahp-canvas:/scoped-cold-handoff/preview'), canvas: { instanceId: 'preview', extensionId: 'project:preview', canvasId: 'preview' } }],
+			});
+
+			const turns = await restored.agent.chats.getMessages(chat, observing);
+
+			assert.deepStrictEqual({ turns: turns.map(turn => turn.message.text), launches: restored.launches.length }, {
+				turns: ['Remember the handed-off conversation'],
+				launches: 0,
+			});
+		});
+
 		test('relaunches a runtime that started before canvases were enabled, before a canvas opens while it is idle, without stopping its work, and before its next turn', async () => {
 			const { agent, launches, configurationService } = setup(undefined, [], [], { [AgentHostCanvasesEnabledConfigKey]: false });
 			afterTest(() => disposeAgent(agent));

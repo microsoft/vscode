@@ -10890,17 +10890,19 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 * runtime, and so does an ordinary chat whose journal can't be read.
 	 */
 	private async _readPersistedHistoryInsteadOfResuming(context: IResolvedCopilotChatContext): Promise<Awaited<ReturnType<typeof mapSessionEvents>> | undefined> {
-		if (context.target || !context.sdkSessionId
-			|| this._provisionalSessions.has(context.provisionalKey)
-			|| this._canvasHandoffs.has(context.chat)) {
+		if (context.target || !context.sdkSessionId) {
 			return undefined;
 		}
 		// Session hydration can request history before the returning client republishes its customizations.
 		// Released canvas continuity stays cold until that publication can resume the runtime with its providers.
+		// An isolated read needs no execution credentials, so it applies even while a canvas handoff is retained.
 		const isolated = !!context.credentials || !!this._releasedCanvasContinuity(context)
 			|| this._readOnlyChatInputErrors.get(context.chatKey)?.errorType === 'sessionAdoptionPending';
 		if (isolated) {
 			return this._readPersistedChatHistory(context, context.sdkSessionId, true);
+		}
+		if (this._provisionalSessions.has(context.provisionalKey) || this._canvasHandoffs.has(context.chat)) {
+			return undefined;
 		}
 		// An adopted legacy chat is likelier to fail resuming (stale workspace metadata, missing extensions), and
 		// opening it resumes so such a failure blocks its input before the user types into it.
