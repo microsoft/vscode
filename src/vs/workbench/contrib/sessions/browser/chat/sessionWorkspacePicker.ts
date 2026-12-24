@@ -2838,6 +2838,7 @@ export class WorkspacePicker extends Disposable {
 				description: itemDescription,
 				group: { title: '', icon: actionIcon },
 				disabled: isUnavailable,
+				showAlways: isEnvironmentFolder || action === this._localBrowseAction,
 				item: { browseActionIndex: index },
 			});
 			// Under Open Folder..., where the picker lists workspaces
