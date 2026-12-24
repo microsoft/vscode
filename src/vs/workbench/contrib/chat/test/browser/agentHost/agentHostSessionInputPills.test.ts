@@ -3878,6 +3878,22 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	test('includes browsers owned by a tool-origin chat\'s originating chat resource', () => {
+		const backendSession = URI.parse('ahp-session://host/session');
+		const rootChat = buildDefaultChatUri(backendSession);
+		const childChat = buildSubagentChatUri(backendSession, 'tool-1');
+		const state = upcastPartial<SessionState>({
+			defaultChat: rootChat,
+			chats: [upcastPartial<ChatSummary>({ resource: childChat, origin: { kind: ChatOriginKind.Tool, chat: rootChat, toolCallId: 'tool-1' } })],
+		});
+		// The agent host stamps a subagent's owner with the session's own query fields kept.
+		const sessionResource = URI.parse('vscode-chat-session://agent-host/session?view=main');
+
+		const ownerIds = getAgentHostSessionBrowserOwnerIds(sessionResource, state, state.defaultChat);
+
+		assert.strictEqual(ownerIds.has(sessionResource.with({ fragment: 'subagent/tool-1' }).toString()), true);
+	});
+
 	test('includes browsers owned by opaque tool-origin chat URIs', () => {
 		const sessionResource = URI.parse('remote-server-agent:/session');
 		const parentChat = 'vendor-chat:/conversations/main';

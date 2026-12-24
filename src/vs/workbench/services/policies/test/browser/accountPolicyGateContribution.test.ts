@@ -11,7 +11,10 @@ import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -119,6 +122,7 @@ suite('AccountPolicyGateContribution', () => {
 			storageService,
 			NullTelemetryService,
 			new NullManagedSettingsService(),
+			new TestConfigurationService(),
 		));
 
 		const states: { context: boolean | undefined; hidden: boolean | undefined }[] = [];
@@ -200,6 +204,7 @@ suite('AccountPolicyGateContribution', () => {
 				store.add(new InMemoryStorageService()),
 				NullTelemetryService,
 				new NullManagedSettingsService(),
+				new TestConfigurationService(),
 			));
 
 			assert.strictEqual(notificationPromptSpy.callCount, 0);
@@ -259,6 +264,7 @@ suite('AccountPolicyGateContribution', () => {
 			disposables.add(new InMemoryStorageService()),
 			NullTelemetryService,
 			new NullManagedSettingsService(),
+			new TestConfigurationService(),
 		));
 
 		const blockedStates = [
@@ -375,6 +381,7 @@ suite('AccountPolicyGateContribution', () => {
 				new class extends NullManagedSettingsService {
 					override getManagedSettingValue(key: string) { return key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? supportUrl : undefined; }
 				}(),
+				new TestConfigurationService(),
 			));
 			gateService.setGateInfo(restricted);
 			const actions = notificationPromptSpy.firstCall.args[2];
@@ -422,6 +429,7 @@ suite('AccountPolicyGateContribution', () => {
 			disposables.add(new InMemoryStorageService()),
 			NullTelemetryService,
 			new NullManagedSettingsService(),
+			new TestConfigurationService(),
 		));
 		gateService.setGateInfo(restricted);
 		dismissals[0]();
@@ -434,11 +442,8 @@ suite('AccountPolicyGateContribution', () => {
 		]);
 	});
 
-	test('refreshes the open notification when the support URL changes, without undoing a dismissal', () => {
-		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
+	function createRestrictedNotificationFixture(configurationService = new TestConfigurationService(), managedSettingsService = new NullManagedSettingsService()) {
 		const gateService = disposables.add(new TestAccountPolicyGateService());
-		let supportUrl: string | undefined;
-		const managedSettingsChange = disposables.add(new Emitter<void>());
 		const notificationService = new TestNotificationService();
 		const handles: { closed: boolean; dismiss: () => void }[] = [];
 		const prompt = sinon.stub(notificationService, 'prompt').callsFake(() => {
@@ -463,11 +468,29 @@ suite('AccountPolicyGateContribution', () => {
 			new class extends mock<IProductService>() { override readonly nameShort = 'Code'; }(),
 			disposables.add(new InMemoryStorageService()),
 			NullTelemetryService,
-			new class extends NullManagedSettingsService {
-				override readonly onDidChangeManagedSettings = managedSettingsChange.event;
-				override getManagedSettingValue(key: string) { return key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? supportUrl : undefined; }
-			}(),
+			managedSettingsService,
+			configurationService,
 		));
+		const setAIDisabled = async (value: boolean) => {
+			await configurationService.setUserConfiguration(ChatAIDisabledSettingId, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([ChatAIDisabledSettingId]),
+				change: { keys: [ChatAIDisabledSettingId], overrides: [] },
+				affectsConfiguration: key => key === ChatAIDisabledSettingId,
+			});
+		};
+		return { gateService, handles, prompt, setAIDisabled };
+	}
+
+	test('refreshes the open notification when the support URL changes, without undoing a dismissal', () => {
+		const restricted: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved, approvedOrganizations: ['example-org'] };
+		let supportUrl: string | undefined;
+		const managedSettingsChange = disposables.add(new Emitter<void>());
+		const { gateService, handles, prompt } = createRestrictedNotificationFixture(new TestConfigurationService(), new class extends NullManagedSettingsService {
+			override readonly onDidChangeManagedSettings = managedSettingsChange.event;
+			override getManagedSettingValue(key: string) { return key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? supportUrl : undefined; }
+		}());
 		gateService.setGateInfo(restricted);
 		supportUrl = 'https://example.com/copilot-help';
 		managedSettingsChange.fire();
@@ -481,6 +504,56 @@ suite('AccountPolicyGateContribution', () => {
 		}, {
 			labels: [['Sign In', 'Learn More'], ['Sign In', 'Contact Admin', 'Learn More']],
 			closed: [true, true],
+		});
+	});
+
+	test('hides the restriction notification without dismissing it while AI features are disabled', async () => {
+		const { gateService, handles, setAIDisabled } = createRestrictedNotificationFixture(new TestConfigurationService({ [ChatAIDisabledSettingId]: true }));
+		gateService.setGateInfo({ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved });
+		const whileDisabled = handles.length;
+		await setAIDisabled(false);
+		const afterEnabling = handles.length;
+		await setAIDisabled(true);
+		const closedAfterDisabling = handles[0]?.closed;
+		await setAIDisabled(false);
+
+		assert.deepStrictEqual({ whileDisabled, afterEnabling, closedAfterDisabling, afterReenabling: handles.length }, {
+			whileDisabled: 0,
+			afterEnabling: 1,
+			closedAfterDisabling: true,
+			afterReenabling: 2,
+		});
+	});
+
+	test('closes the open warning when AI is disabled during policy resolution', async () => {
+		const { gateService, handles, setAIDisabled } = createRestrictedNotificationFixture();
+		gateService.setGateInfo({ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.NoAccount });
+		gateService.setGateInfo({ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.PolicyNotResolved });
+		await setAIDisabled(true);
+		await setAIDisabled(false);
+
+		assert.deepStrictEqual(handles.map(handle => handle.closed), [true]);
+	});
+
+	test('keeps a dismissal only until the restriction changes while AI features are disabled', async () => {
+		const { gateService, handles, setAIDisabled } = createRestrictedNotificationFixture();
+		const signedOut: IAccountPolicyGateInfo = { state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.NoAccount };
+		gateService.setGateInfo(signedOut);
+		handles[0].dismiss();
+		await setAIDisabled(true);
+		await setAIDisabled(false);
+		const unchanged = handles.length;
+
+		await setAIDisabled(true);
+		gateService.setGateInfo({ state: AccountPolicyGateState.Restricted, reason: AccountPolicyGateUnsatisfiedReason.OrgNotApproved });
+		gateService.setGateInfo(signedOut);
+		const whileDisabled = handles.length;
+		await setAIDisabled(false);
+
+		assert.deepStrictEqual({ unchanged, whileDisabled, afterReenabling: handles.length }, {
+			unchanged: 1,
+			whileDisabled: 1,
+			afterReenabling: 2,
 		});
 	});
 
@@ -504,6 +577,7 @@ suite('AccountPolicyGateContribution', () => {
 			disposables.add(new InMemoryStorageService()),
 			NullTelemetryService,
 			new NullManagedSettingsService(),
+			new TestConfigurationService(),
 		));
 
 		const updateRequiredInfo: IAccountPolicyGateInfo = {

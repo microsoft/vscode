@@ -55,6 +55,7 @@ class FakeCopilotApiService implements ICopilotApiService {
 		return this.modelsResult;
 	}
 
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(githubToken: string, body: string, options?: ICopilotApiServiceRequestOptions): Promise<Response> {
 		this.responsesCalls.push({ githubToken, body, options });
 		if (this.responsesError) {

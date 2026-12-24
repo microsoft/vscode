@@ -1090,6 +1090,16 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		disposables.add(inputBox.onDidChange(value => {
 			label.setFile(joinPath(parent, value || ' '), labelOptions); // update label icon while typing!
 		}));
+
+		// Let the browser insert dropped text before the tree and workbench cancel the native drop.
+		for (const type of [DOM.EventType.DRAG_ENTER, DOM.EventType.DRAG_OVER, DOM.EventType.DRAG_LEAVE, DOM.EventType.DROP]) {
+			disposables.add(DOM.addDisposableListener(inputBox.inputElement, type, (e: DragEvent) => {
+				if (containsDragType(e, DataTransfers.TEXT) && !containsDragType(e, DataTransfers.FILES, CodeDataTransfers.FILES, DataTransfers.RESOURCES, DataTransfers.INTERNAL_URI_LIST, CodeDataTransfers.EDITORS)) {
+					e.stopPropagation();
+				}
+			}));
+		}
+
 		disposables.add(DOM.addStandardDisposableListener(inputBox.inputElement, DOM.EventType.KEY_DOWN, (e: IKeyboardEvent) => {
 			if (e.equals(KeyCode.F2)) {
 				const dotIndex = inputBox.value.lastIndexOf('.');
