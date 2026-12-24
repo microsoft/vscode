@@ -470,6 +470,7 @@ class TestCopilotApiService implements ICopilotApiService, ICopilotUtilityModelS
 	}
 	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
 	async models(): Promise<CCAModel[]> { return []; }
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(): Promise<Response> { throw new Error('not used'); }
 	async resolveRestrictedTelemetryContext() { return { restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }; }
 	async resolveApiEndpoint() { return undefined; }

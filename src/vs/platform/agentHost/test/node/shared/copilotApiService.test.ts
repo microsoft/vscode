@@ -10,7 +10,7 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { COPILOT_API_ERROR_STATUS_STREAMING, CopilotApiError, CopilotApiService, type FetchFunction } from '../../../node/shared/copilotApiService.js';
+import { COPILOT_API_ERROR_STATUS_STREAMING, COPILOT_EMBEDDINGS_MODEL, CopilotApiError, CopilotApiService, type FetchFunction } from '../../../node/shared/copilotApiService.js';
 import { createTestGitHubEndpointService } from '../testGitHubEndpointService.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { IProductService } from '../../../../product/common/productService.js';
@@ -1204,6 +1204,17 @@ suite('CopilotApiService', () => {
 				}
 			});
 
+			test('embeddings are refused with an override instead of sending the token to GitHub', async () => {
+				process.env[ENV] = 'http://127.0.0.1:12345';
+				const urls: string[] = [];
+				const service = createService(async input => {
+					urls.push(getUrl(input));
+					return userResponse();
+				});
+				await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /not available with a CAPI URL override/);
+				assert.deepStrictEqual(urls, []);
+			});
+
 			test('a loopback override skips discovery and routes CAPI at the override', async () => {
 				process.env[ENV] = 'http://127.0.0.1:12345';
 				let discoveryHit = false;
@@ -2317,6 +2328,41 @@ suite('CopilotApiService', () => {
 	// #endregion
 
 	// #region Models
+
+	suite('Embeddings', () => {
+
+		test('sends inputs to GitHub and returns vectors in input order', async () => {
+			const requests: { url: string; authorization: string | undefined; inputType: string; model: string; count: number }[] = [];
+			const service = createService(async (input, init) => {
+				const url = getUrl(input);
+				if (url.includes('/copilot_internal')) {
+					return userResponse();
+				}
+				const body = JSON.parse(String(init?.body)) as { inputs: string[]; input_type: string; embedding_model: string };
+				requests.push({ url, authorization: (init?.headers as Record<string, string>)['Authorization'], inputType: body.input_type, model: body.embedding_model, count: body.inputs.length });
+				return new Response(JSON.stringify({ embedding_model: body.embedding_model, embeddings: body.inputs.map(value => ({ embedding: [Number(value)] })) }));
+			});
+
+			const vectors = await service.embeddings('gh-tok', ['2', '1'], 'document');
+			const request = { url: 'https://api.github.com/embeddings', authorization: 'Bearer gh-tok', inputType: 'document', model: COPILOT_EMBEDDINGS_MODEL };
+			assert.deepStrictEqual({ requests, order: vectors.map(([value]) => value) }, {
+				requests: [{ ...request, count: 2 }],
+				order: [2, 1],
+			});
+		});
+
+		test('rejects failed responses and vectors that do not match the request', async () => {
+			const responses = [
+				new Response('forbidden', { status: 403, statusText: 'Forbidden' }),
+				new Response(JSON.stringify({ embedding_model: COPILOT_EMBEDDINGS_MODEL, embeddings: [] })),
+				new Response(JSON.stringify({ embedding_model: 'other', embeddings: [{ embedding: [1] }] })),
+			];
+			const service = createService(async input => getUrl(input).includes('/copilot_internal') ? userResponse() : responses.shift()!);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), (error: CopilotApiError) => error.status === 403);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /Unexpected embeddings response/);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /Unexpected embeddings response/);
+		});
+	});
 
 	suite('Models', () => {
 

@@ -124,6 +124,8 @@ suite('Agent Host Provider Integration — Copilot managed semantic search', fun
 				COPILOT_API_URL: endpoint, COPILOT_DEBUG_GITHUB_API_URL: endpoint,
 				VSCODE_AGENT_HOST_CAPI_URL_OVERRIDE: endpoint,
 				COPILOT_MANAGED_SETTINGS_CACHE: '0', COPILOT_TELEMETRY_ENABLED: 'false',
+				// Tool search leaves deferred tools out of the request, which would hide whether this one is offered.
+				TOOL_SEARCH_DISABLED: 'true',
 			},
 		});
 		const connection = client = new TestProtocolClient(host.port);
