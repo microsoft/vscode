@@ -125,7 +125,7 @@ import { hasImmutablePrimaryWorkingDirectory, resolveFolderPickerDecisionUpdate,
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatTipService } from '../chatTipService.js';
 import { ChatInputTipPresenter } from './input/chatInputTipPresenter.js';
-import { isModelRouter } from './input/modelPicker/modelPickerPresentation.js';
+import { isModelRouter } from '../languageModels/modelPickerPresentation.js';
 import { ChatProgressSubPart } from './chatContentParts/chatProgressContentPart.js';
 import { animateChatProgress } from './chatProgressAnimation.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';

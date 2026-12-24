@@ -56,6 +56,7 @@ import { IUtilityProcessWorkerWorkbenchService, UtilityProcessWorkerWorkbenchSer
 import { isCI, isMacintosh, isTahoeOrNewer } from '../../base/common/platform.js';
 import { Schemas } from '../../base/common/network.js';
 import { DiskFileSystemProvider } from '../services/files/electron-browser/diskFileSystemProvider.js';
+import { NativeWorkingCopyBackupService } from '../services/workingCopy/electron-browser/workingCopyBackupService.js';
 import { FileUserDataProvider } from '../../platform/userData/common/fileUserDataProvider.js';
 import { IUserDataProfilesService, reviveProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { UserDataProfilesService } from '../../platform/userDataProfile/common/userDataProfileIpc.js';
@@ -290,6 +291,9 @@ export class DesktopMain extends Disposable {
 		// Use FileUserDataProvider for user data to
 		// enable atomic read / write operations.
 		fileService.registerProvider(Schemas.vscodeUserData, this._register(new FileUserDataProvider(Schemas.file, diskFileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, logService)));
+
+		// Start backup discovery alongside configuration and storage, before editors need it.
+		NativeWorkingCopyBackupService.preload(environmentService, fileService);
 
 		// Remote Agent
 		const remoteSocketFactoryService = new RemoteSocketFactoryService();

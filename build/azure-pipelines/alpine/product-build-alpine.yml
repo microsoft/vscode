@@ -9,6 +9,8 @@ parameters:
   # pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
 
 jobs:
   - job: Alpine_${{ parameters.VSCODE_ARCH }}
@@ -217,6 +219,7 @@ jobs:
         parameters:
           vscodePlatform: alpine
           VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+          VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - template: ../common/mixin-vscode-capi.yml@self
 

@@ -130,10 +130,10 @@ suite('AgentHostIpcChannelTransport', () => {
 			channel.closeEmitter.fire();
 			transport.dispose();
 
-			assert.deepStrictEqual({ closed, isOpen: transport.isOpen, calls: channel.calls }, {
+			assert.deepStrictEqual({ closed, isOpen: transport.isOpen, calls: channel.calls.map(call => call.command) }, {
 				closed: 1,
 				isOpen: false,
-				calls: [{ command: 'connect', arg: undefined }],
+				calls: close === 'dispose' ? ['connect', 'close'] : ['connect'],
 			});
 		});
 

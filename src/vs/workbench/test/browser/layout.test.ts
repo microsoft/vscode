@@ -638,6 +638,80 @@ suite('Workbench layout chat part', () => {
 		assert.deepStrictEqual(steps, { initial: false, claimed: true, oneLeft: true, released: false, events: [true, false] });
 	});
 
+	function createPanelFocusLayout(position = Position.BOTTOM) {
+		const { layout, grid, views } = createGridLayout({ sideBar: Position.LEFT, panel: position, alignment: 'center' });
+		mainWindow.document.body.appendChild(layout.mainContainer);
+		store.add(toDisposable(() => layout.mainContainer.remove()));
+		const editor = views.get(Parts.EDITOR_PART)!;
+		const overlay = append(layout.mainContainer, $('input'));
+		setParentFlowTo(overlay, append(editor.element, $('div#layout-test-webview')));
+		const panel = views.get(Parts.PANEL_PART)!.element;
+		const panelInput = append(panel, $('input#filter'));
+		const sideBarInput = append(views.get(Parts.SIDEBAR_PART)!.element, $('input#sidebar'));
+		return { layout, grid, editor, overlay, panel, panelInput, sideBarInput };
+	}
+
+	test('maximizing the panel moves focus from editor overlays but leaves focus in visible parts alone', () => {
+		const { layout, overlay, panel, panelInput, sideBarInput } = createPanelFocusLayout();
+		const panelButton = append(panel, $('button#action'));
+		Object.assign(layout, {
+			focusPart: (part: Parts) => {
+				if (part === Parts.PANEL_PART) {
+					panelInput.focus();
+				}
+			}
+		});
+
+		const maximize = (input: HTMLElement) => {
+			input.focus();
+			layout.toggleMaximizedPanel();
+			const focused = mainWindow.document.activeElement?.id;
+			layout.toggleMaximizedPanel();
+			return focused;
+		};
+
+		assert.deepStrictEqual([maximize(overlay), maximize(panelButton), maximize(sideBarInput)], ['filter', 'action', 'sidebar']);
+	});
+
+	test('snapping the editor closed moves focus off a retained overlay even if the panel view does not take focus', () => {
+		const { grid, editor, overlay, panel } = createPanelFocusLayout(Position.RIGHT);
+		overlay.focus();
+
+		grid.setViewVisible(editor, false);
+
+		assert.strictEqual(mainWindow.document.activeElement, panel);
+	});
+
+	for (const moveFocus of [false, true]) {
+		test(`a panel opening maximized passes focus to its view only if focus stayed in the panel, moveFocus=${moveFocus}`, async () => {
+			const { layout, overlay, panel, panelInput, sideBarInput } = createPanelFocusLayout();
+			layout.setPartHidden(true, Parts.PANEL_PART);
+			const opened = new DeferredPromise<{ focus(): void }>();
+			Object.assign(layout, {
+				configurationService: { getValue: (key: string) => key === 'workbench.panel.opensMaximized' ? 'always' : undefined },
+				paneCompositeService: {
+					getActivePaneComposite: () => undefined,
+					getLastActivePaneCompositeId: () => 'terminal',
+					openPaneComposite: () => opened.p,
+				},
+				viewDescriptorService: {
+					getViewContainerById: () => ({ id: 'terminal' }),
+					getViewContainerModel: () => ({ activeViewDescriptors: [{}] }),
+				},
+			});
+			overlay.focus();
+
+			layout.setPartHidden(false, Parts.PANEL_PART);
+			const panelFocused = mainWindow.document.activeElement === panel;
+			if (moveFocus) {
+				sideBarInput.focus();
+			}
+			await opened.complete({ focus: () => panelInput.focus() });
+
+			assert.deepStrictEqual([panelFocused, mainWindow.document.activeElement?.id], [true, moveFocus ? 'sidebar' : 'filter']);
+		});
+	}
+
 	test('hides the chat part with the editor for a maximized panel and shows it again with the editor, as showing the chat part does', () => {
 		const { layout } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center', chat: { visible: true, size: 400 } });
 		const visible = () => ({ chat: layout.isVisible(Parts.CHAT_PART), editor: layout.isVisible(Parts.EDITOR_PART, mainWindow), panel: layout.isVisible(Parts.PANEL_PART) });

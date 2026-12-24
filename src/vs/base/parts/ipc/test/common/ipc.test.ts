@@ -463,6 +463,22 @@ suite('Base IPC', function () {
 			assert.deepStrictEqual(deserialize(new BufferReader(writer.buffer)), input);
 		});
 
+		test('decodes tags and variable-length integers without slicing the buffer', () => {
+			const input = [undefined, [0, 127, 128, 16384, -1], VSBuffer.fromByteArray([42]), 255];
+			const writer = store.add(new BufferWriter());
+			serialize(writer, input);
+
+			let slices = 0;
+			const reader = new class extends BufferReader {
+				override read(bytes: number): VSBuffer {
+					slices++;
+					return super.read(bytes);
+				}
+			}(writer.buffer);
+
+			assert.deepStrictEqual({ value: deserialize(reader), slices }, { value: input, slices: 1 });
+		});
+
 		test('BufferWriter releases its buffers on dispose', () => {
 			const writer = new BufferWriter();
 			serialize(writer, ['a', 'b', 'c']);

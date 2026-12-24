@@ -20,7 +20,7 @@ import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
-import { getGitErrorHint, getSafeNotificationMessage } from './notification';
+import { getGitErrorHint, getSafeNotificationMessage, isGitHubFileSizeLimitError } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -5662,7 +5662,9 @@ export class CommandCenter {
 						message = l10n.t('Please clean your repository working tree before checkout.');
 						break;
 					case GitErrorCodes.PushRejected:
-						message = l10n.t('Can\'t push refs to remote. Try running "Pull" first to integrate your changes.');
+						message = isGitHubFileSizeLimitError(err.stderr)
+							? l10n.t('GitHub rejected the push because one or more files exceed the file size limit. Remove them from the commits you\'re pushing or migrate them to Git LFS.')
+							: l10n.t('Can\'t push refs to remote. Try running "Pull" first to integrate your changes.');
 						break;
 					case GitErrorCodes.ForcePushWithLeaseRejected:
 					case GitErrorCodes.ForcePushWithLeaseIfIncludesRejected:

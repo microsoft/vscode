@@ -311,6 +311,7 @@ suite('Sessions - Workbench', () => {
 
 	interface IPanelMaximizationTestHarness {
 		_panelMaximizedEditorState?: { width: number | undefined };
+		focusPart(part: Parts): void;
 		panelPartView: object;
 		editorPartView: object;
 		titleBarPartView: object;
@@ -5685,9 +5686,13 @@ suite('Sessions - Workbench', () => {
 		});
 	});
 
-	test('panel maximization preserves whether the editor node had a restorable width', () => {
-		const panelPartView = {};
-		const editorPartView = {};
+	test('panel maximization moves focus from the editor and preserves its restorable width', () => {
+		const root = append(mainWindow.document.body, $('.agent-sessions-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const panelPartView = { element: append(root, $('.part.panel')) };
+		const editorPartView = { element: append(root, $('.part.editor')) };
+		const input = append(editorPartView.element, $('input'));
+		const terminal = append(panelPartView.element, $('textarea'));
 		const titleBarPartView = {};
 		const sideBarPartView = {};
 		const calls: string[] = [];
@@ -5696,6 +5701,11 @@ suite('Sessions - Workbench', () => {
 		let editorResizeSyncSuspended = false;
 		let maximized = false;
 		const host: IPanelMaximizationTestHarness = {
+			focusPart: part => {
+				if (part === Parts.PANEL_PART) {
+					terminal.focus();
+				}
+			},
 			panelPartView,
 			editorPartView,
 			titleBarPartView,
@@ -5728,7 +5738,9 @@ suite('Sessions - Workbench', () => {
 			isPanelMaximized: () => maximized,
 		};
 
+		input.focus();
 		toggleMaximizedPanel.call(host);
+		assert.strictEqual(mainWindow.document.activeElement, terminal);
 		const visibleEditorState = host._panelMaximizedEditorState;
 		toggleMaximizedPanel.call(host);
 		const restoredEditorState = host._panelMaximizedEditorState;

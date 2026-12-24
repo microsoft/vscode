@@ -41,7 +41,8 @@ import { IWorkbenchEnvironmentService } from '../../../../services/environment/c
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.js';
 import { IChatWidgetService } from '../chat.js';
-import { getRouteSettingsLabel } from '../widget/input/modelPicker/modelPickerRouterDetails.js';
+import { getRouteSettingsLabel } from '../languageModels/modelPickerRouterDetails.js';
+import { getModelRouterIcon } from '../languageModels/modelProviderIcons.js';
 import { ModelRouterForm } from './modelRouterForm.js';
 import type { ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';
@@ -193,6 +194,7 @@ class ModelRouterRouteRenderer implements ITreeRenderer<ModelRouterTreeEntry, vo
 /** A router's row: its name and how many routes it has over what it is for, then what can be done with it. */
 interface IModelRouterTemplate {
 	readonly container: HTMLElement;
+	readonly icon: HTMLElement;
 	readonly label: HTMLElement;
 	readonly count: HTMLElement;
 	readonly detail: HTMLElement;
@@ -248,6 +250,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 		container.classList.add('model-router-row', 'model-router-router-row');
 		const text = DOM.append(container, $('.model-router-row-text'));
 		const title = DOM.append(text, $('.model-router-row-title'));
+		const icon = DOM.append(title, $('.model-router-row-icon', { 'aria-hidden': 'true' }));
 		const label = DOM.append(title, $('.model-router-row-label'));
 		const count = DOM.append(title, $('.model-router-row-count'));
 		const detail = DOM.append(text, $('.model-router-row-detail'));
@@ -263,7 +266,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 				event.stopPropagation();
 			}
 		}));
-		const template: IModelRouterTemplate = { container, label, count, detail, edit, moreActions, elementDisposables: new DisposableStore(), templateDisposables, routerId: undefined, editButtons: [] };
+		const template: IModelRouterTemplate = { container, icon, label, count, detail, edit, moreActions, elementDisposables: new DisposableStore(), templateDisposables, routerId: undefined, editButtons: [] };
 		this.templates.add(template);
 		return template;
 	}
@@ -271,6 +274,7 @@ class ModelRouterRenderer implements ITreeRenderer<ModelRouterTreeEntry, void, I
 	renderElement(node: ITreeNode<ModelRouterTreeEntry>, _index: number, template: IModelRouterTemplate): void {
 		const item = node.element.item;
 		template.elementDisposables.clear();
+		template.icon.className = `model-router-row-icon ${ThemeIcon.asClassName(getModelRouterIcon(item.icon))}`;
 		setText(template.label, item.name, template.elementDisposables, this.hoverService);
 		const count = item.routes.length === 1
 			? localize('modelRouters.routeCountOne', "1 route")

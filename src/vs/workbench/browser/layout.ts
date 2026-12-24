@@ -28,7 +28,7 @@ import { IBrowserWorkbenchEnvironmentService } from '../services/environment/bro
 import { IEditorService } from '../services/editor/common/editorService.js';
 import { EditorGroupLayout, GroupActivationReason, GroupOrientation, GroupsOrder, IEditorGroupsService } from '../services/editor/common/editorGroupsService.js';
 import { SerializableGrid, ISerializableView, ISerializedGrid, Orientation, ISerializedNode, ISerializedLeafNode, Direction, IViewSize, Sizing, GridBranchNode, GridNode, isGridBranchNode } from '../../base/browser/ui/grid/grid.js';
-import { Part, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
+import { Part, moveEditorFocusToPanel, relayoutWorkbenchParts, updateSashEndpoints } from './part.js';
 import { IStatusbarService } from '../services/statusbar/browser/statusbar.js';
 import { ZenModeLineNumbers } from './zenModeLineNumbers.js';
 import { IFileService } from '../../platform/files/common/files.js';
@@ -1376,18 +1376,19 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 	private async openViewContainer(location: ViewContainerLocation, id: string, focus?: boolean): Promise<void> {
 		let viewContainer = await this.paneCompositeService.openPaneComposite(id, location, focus);
-		if (viewContainer) {
-			return;
+		if (!viewContainer) {
+			// fallback to default view container
+			viewContainer = await this.paneCompositeService.openPaneComposite(this.viewDescriptorService.getDefaultViewContainer(location)?.id, location, focus);
+		}
+		if (!viewContainer) {
+			// finally try to just open the first visible view container
+			viewContainer = await this.paneCompositeService.openPaneComposite(this.paneCompositeService.getVisiblePaneCompositeIds(location).at(0), location, focus);
 		}
 
-		// fallback to default view container
-		viewContainer = await this.paneCompositeService.openPaneComposite(this.viewDescriptorService.getDefaultViewContainer(location)?.id, location, focus);
-		if (viewContainer) {
-			return;
+		// Maximizing may have moved focus to the panel before its view was available.
+		if (location === ViewContainerLocation.Panel && this.isPanelMaximized() && getActiveElement() === this.panelPartView.element) {
+			viewContainer?.focus();
 		}
-
-		// finally try to just open the first visible view container
-		await this.paneCompositeService.openPaneComposite(this.paneCompositeService.getVisiblePaneCompositeIds(location).at(0), location, focus);
 	}
 
 	registerPart(part: Part): IDisposable {
@@ -2421,6 +2422,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		// unless we have a maximized auxiliary bar or a chat part shows
 		if (hidden && !this.isVisible(Parts.PANEL_PART) && !this.isAuxiliaryBarMaximized() && !this.isVisible(Parts.CHAT_PART)) {
 			this.setPanelHidden(false, true);
+		}
+
+		if (hidden && this.isVisible(Parts.PANEL_PART) && this.isPanelMaximized()) {
+			moveEditorFocusToPanel(this, this.editorPartView, this.panelPartView);
 		}
 	}
 

@@ -16,6 +16,7 @@ import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels
 import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 import { firstModelRouterError } from './copilotModelRouterCatalog.js';
+import { AutoTierConfigKey } from './copilotSessionLauncher.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
 
 // ---- The decision picker -------------------------------------------------------
@@ -311,7 +312,7 @@ export class CopilotModelRouter {
 
 	/** Whether the router asks for effort at all: only when it picks effort and some route leaves it open. */
 	private _asksEffort({ router, routes }: IRouteContext): boolean {
-		return router.effort === 'auto' && routes.some(route => !route.effort);
+		return router.effort === 'auto' && routes.some(route => !route.effort && !route.isFusion);
 	}
 
 	/** The effort for a route: its checked fixed level, or the picker's score. Undefined leaves the model's default. */
@@ -462,7 +463,7 @@ function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteCo
 	}
 	const carriesOn = asked.pick?.carriesOn;
 	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.isFusion ? undefined : route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
 }
 
 /** The largest of a model's context windows, when it offers more than one. */
@@ -526,6 +527,8 @@ function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Pa
 	const config = {
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),
+		// Copilot Fusion runs at the level the router names, where the account has it. Without it the runtime picks the level.
+		...(route.fusionTier ? { [AutoTierConfigKey]: route.fusionTier } : {}),
 	};
 	const selection: ModelSelection = Object.keys(config).length ? { id: route.model.id, config } : { id: route.model.id };
 	const routedInfo: IModelRoutedInfo = {
@@ -581,6 +584,10 @@ function keptEffort(route: IResolvedModelRoute, effort: string | undefined): str
 }
 
 function preferenceOf(route: IResolvedModelRoute): Partial<IModelRoutedInfo> {
+	// Copilot Fusion's `when` is the decision model's, which is no preference of the user's.
+	if (route.isFusion) {
+		return {};
+	}
 	const line = route.route.when.trim().replace(/\s+/g, ' ');
 	return { preference: line.length > PREFERENCE_CHARS ? `${line.slice(0, PREFERENCE_CHARS).trimEnd()}\u2026` : line };
 }

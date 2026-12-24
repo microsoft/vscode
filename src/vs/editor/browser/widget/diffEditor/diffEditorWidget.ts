@@ -279,6 +279,9 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 		this._register(bindContextKey(EditorContextKeys.diffEditorInlineMode, this._contextKeyService,
 			reader => !this._options.renderSideBySide.read(reader)
 		));
+		this._register(bindContextKey(EditorContextKeys.diffEditorShowWhitespaceDifferences, this._contextKeyService,
+			reader => !this._options.ignoreTrimWhitespace.read(reader)
+		));
 		this._register(bindContextKey(EditorContextKeys.diffEditorTemporaryInlineMode, this._contextKeyService,
 			reader => this._options.temporaryInlineMode.read(reader)
 		));
