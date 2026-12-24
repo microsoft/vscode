@@ -161,6 +161,12 @@ export class ViewCursor {
 	}
 
 	private _prepareRender(ctx: RenderingContext): ViewCursorRenderData | null {
+		const { startLineNumber, endLineNumber } = ctx.viewportData;
+		if (this._position.lineNumber < startLineNumber || this._position.lineNumber > endLineNumber) {
+			// Outside viewport. Checked before reading the line, as there can be thousands of cursors
+			return null;
+		}
+
 		let textContent = '';
 		let textContentClassName = '';
 		const [position, nextGrapheme] = this._getGraphemeAwarePosition();
