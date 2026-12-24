@@ -683,6 +683,44 @@ suite('YAML Parser', () => {
 			assertScalar(input, map.properties[0].value, { value: 'b c' });
 			assertScalar(input, map.properties[1].value, { value: 'e f' });
 		});
+
+		test('multiline scalar continues on lines that start with an indicator character', () => {
+			const lines = ['"quoted" word', `'tis fine`, '[link](url)', '[unclosed', '{name} here', '%percent', '|', '> more'];
+			const parsed = lines.map(line => {
+				const input = [
+					'a: b',
+					`  ${line}`,
+					'  c',
+					'd: e',
+				].join('\n');
+				const map = assertMap(parseOk(input), 2);
+				assertScalar(input, map.properties[1].value, { value: 'e' });
+				return (map.properties[0].value as YamlScalarNode).value;
+			});
+			assert.deepStrictEqual(parsed, lines.map(line => `b ${line} c`));
+		});
+
+		test('multiline scalar in a sequence continues on a line that starts with a quote', () => {
+			const input = [
+				'- a',
+				'  "b" c',
+				'- d',
+			].join('\n');
+			const seq = assertSequence(parseOk(input), 2);
+			assertScalar(input, seq.items[0], { value: 'a "b" c' });
+			assertScalar(input, seq.items[1], { value: 'd' });
+		});
+
+		test('quoted key after a scalar at the same indent is not a continuation', () => {
+			const input = [
+				'- a: b',
+				'  "c": d',
+			].join('\n');
+			const seq = assertSequence(parseOk(input), 1);
+			const map = assertMap(seq.items[0], 2);
+			assertScalar(input, map.properties[0].value, { value: 'b' });
+			assertScalar(input, map.properties[1].key, { value: 'c' });
+		});
 	});
 
 	suite('Edge cases', () => {

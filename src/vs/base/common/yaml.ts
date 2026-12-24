@@ -305,6 +305,11 @@ class YamlScanner {
 			return;
 		}
 
+		// A line that continues a plain scalar is text, even if it starts with a character that is special elsewhere
+		if ('"\'[{|>%'.includes(this.peekChar()) && this.isPlainScalarContinuation(indent)) {
+			this.scanUnquotedScalar();
+		}
+
 		// Skip directive lines (e.g., %YAML 1.2, %TAG) - consume rest of line
 		if (this.peekChar() === '%') {
 			while (this.pos < this.input.length && this.input[this.pos] !== '\n' && this.input[this.pos] !== '\r') {
@@ -374,6 +379,23 @@ class YamlScanner {
 				this.scanUnquotedScalar();
 			}
 		}
+	}
+
+	/** Check if a line with the given indentation continues the plain scalar that ends the previous content line */
+	private isPlainScalarContinuation(indent: number): boolean {
+		if (this.flowDepth > 0) { return false; }
+		let hasScalar = false;
+		let i = this.tokens.length - 1;
+		for (; i >= 0; i--) {
+			const t = this.tokens[i];
+			if (t.type === TokenType.Scalar && t.format === 'none') {
+				hasScalar = true;
+			} else if (t.type !== TokenType.Newline && t.type !== TokenType.Indent) {
+				break;
+			}
+		}
+		// Without a preceding token, the scalar is at the document root and can continue at any indentation
+		return hasScalar && (i < 0 || indent > this.getParentBlockIndent(i));
 	}
 
 	/** Check if '-' is a block sequence dash (followed by space, newline, or EOF) */
@@ -668,7 +690,7 @@ class YamlScanner {
 		// Per YAML spec 8.1.1.1, content indentation = parent_block_indent + N
 		// where N is the explicit indent indicator (or auto-detected).
 		// Also used to establish a minimum content indent for auto-detection.
-		const parentBlockIndent = this.getParentBlockIndent(start);
+		const parentBlockIndent = this.getParentBlockIndent(this.tokens.length - 1);
 
 		// Compute the content indentation level
 		let contentIndent = explicitIndent > 0 ? parentBlockIndent + explicitIndent : 0;
@@ -850,14 +872,14 @@ class YamlScanner {
 	}
 
 	/**
-	 * Determine the parent block's indentation level for a block scalar.
-	 * Looks at preceding tokens to find the context:
+	 * Determine the parent block's indentation level for a scalar.
+	 * Looks at the tokens up to `lastTokenIndex`, which precede the scalar, to find the context:
 	 * - After Colon: the indentation of the line containing the mapping key
 	 * - After Dash: the column of the dash
 	 * - At document level: -1 (allows content at indent 0)
 	 */
-	private getParentBlockIndent(blockScalarPos: number): number {
-		for (let i = this.tokens.length - 1; i >= 0; i--) {
+	private getParentBlockIndent(lastTokenIndex: number): number {
+		for (let i = lastTokenIndex; i >= 0; i--) {
 			const t = this.tokens[i];
 			if (t.type === TokenType.Newline || t.type === TokenType.Comment || t.type === TokenType.Indent) { continue; }
 			if (t.type === TokenType.Colon) {
