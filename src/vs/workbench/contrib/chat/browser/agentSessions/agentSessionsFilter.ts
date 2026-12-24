@@ -6,6 +6,7 @@
 import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { getOrSet } from '../../../../../base/common/map.js';
+import { IExtUri } from '../../../../../base/common/resources.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { localize } from '../../../../../nls.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -76,6 +77,20 @@ export function getAgentSessionWorktreeFolder(session: IAgentSession): ISessionW
 	return getSessionWorktreeFolder(path(metadata?.worktreePath) ?? path(metadata?.workingDirectoryPath), path(metadata?.repositoryPath));
 }
 
+/** Worktree options for sessions that are not archived. */
+export function getAgentSessionsWorktreeOptions(sessions: readonly IAgentSession[], extUri: IExtUri): IWorktreeFilterOption[] {
+	return getWorktreeFilterOptions(sessions.filter(session => !session.isArchived()).map(getAgentSessionWorktreeFolder), extUri);
+}
+
+/** Sessions without worktree metadata are shown for any selected worktree. */
+export function matchesAgentSessionWorktree(session: IAgentSession, selectedWorktree: string | undefined, extUri: IExtUri): boolean {
+	if (selectedWorktree === undefined) {
+		return true;
+	}
+	const worktree = getAgentSessionWorktreeFolder(session);
+	return worktree === undefined || getWorktreeFilterKey(worktree.folder, extUri) === selectedWorktree;
+}
+
 export class AgentSessionsFilter extends Disposable implements Required<IAgentSessionsFilter> {
 
 	private readonly SORTING_STORAGE_KEY = `agentSessions.sorting`;
@@ -140,7 +155,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 	 * archived is not offered, and while it is selected all folders show, until one of its sessions is unarchived.
 	 */
 	private getWorktreeOptions(): IWorktreeFilterOption[] {
-		return getWorktreeFilterOptions(this.agentSessionsService.model.sessions.filter(session => !session.isArchived()).map(getAgentSessionWorktreeFolder), this.uriIdentityService.extUri);
+		return getAgentSessionsWorktreeOptions(this.agentSessionsService.model.sessions, this.uriIdentityService.extUri);
 	}
 
 	private updateExcludes(fromEvent: boolean): void {
@@ -500,12 +515,8 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 			return true;
 		}
 
-		const selectedWorktree = this.getSelectedWorktree();
-		if (selectedWorktree !== undefined) {
-			const worktree = getAgentSessionWorktreeFolder(session);
-			if (worktree && getWorktreeFilterKey(worktree.folder, this.uriIdentityService.extUri) !== selectedWorktree) {
-				return true;
-			}
+		if (!matchesAgentSessionWorktree(session, this.getSelectedWorktree(), this.uriIdentityService.extUri)) {
+			return true;
 		}
 
 		if (this.excludes.archived && this.groupResults?.() === AgentSessionsGrouping.Capped && session.isArchived()) {

@@ -12,6 +12,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IAction } from '../../../../../../base/common/actions.js';
 import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { getWorktreeFilterKey } from '../../../common/sessionWorktreeFolders.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
@@ -78,6 +81,7 @@ suite('AgentTitleBarStatusWidget', () => {
 		instantiationService.stub(IContextKeyService, inert<IContextKeyService>());
 		const filterService = options.filterService ?? store.add(new AgentSessionsFilterService(store.add(new InMemoryStorageService())));
 		instantiationService.stub(IAgentSessionsFilterService, filterService);
+		instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
 		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: () => undefined }));
 		instantiationService.stub(IChatEntitlementService, inert<IChatEntitlementService>());
 		instantiationService.stub(IChatWidgetService, inert<IChatWidgetService>());
@@ -117,6 +121,52 @@ suite('AgentTitleBarStatusWidget', () => {
 			unread: ['unread', undefined],
 			both: ['unread', 'inProgress'],
 			cleared: [undefined, 'inProgress'],
+		});
+	});
+
+	test('a badge clears when its selected worktree has no matching sessions', () => {
+		const store = disposables.add(new DisposableStore());
+		const filter = store.add(new AgentSessionsFilterService(store.add(new InMemoryStorageService())));
+		const sessionsChanged = store.add(new Emitter<void>());
+		const firstWorktree = getWorktreeFilterKey(URI.file('/work/repo.worktrees/first'), extUriBiasedIgnorePathCase);
+		filter.updateExcludes({ worktree: firstWorktree });
+
+		let firstIsRead = false;
+		let firstIsArchived = false;
+		const first = inert<IAgentSession>({
+			providerType: 'test',
+			status: AgentSessionStatus.Completed,
+			isArchived: () => firstIsArchived,
+			isRead: () => firstIsRead,
+			metadata: { worktreePath: '/work/repo.worktrees/first', repositoryPath: '/work/repo' },
+		});
+		const second = inert<IAgentSession>({
+			providerType: 'test',
+			status: AgentSessionStatus.Completed,
+			isArchived: () => false,
+			isRead: () => false,
+			metadata: { worktreePath: '/work/repo.worktrees/second', repositoryPath: '/work/repo' },
+		});
+		const { container } = renderWidget({ current: undefined }, store, undefined, { filterService: filter, sessions: [first, second], onDidChangeSessions: sessionsChanged.event });
+		const unreadBadge = () => container.querySelector<HTMLElement>('.agent-status-badge-section.unread');
+
+		const initialCount = unreadBadge()?.textContent;
+		unreadBadge()!.click();
+		const selectedBadge = filter.badgeFilter;
+
+		firstIsRead = true;
+		sessionsChanged.fire();
+		const cleared = { badge: filter.badgeFilter, unreadBadge: unreadBadge()?.textContent, worktree: filter.getExcludes().worktree };
+
+		// Once the selected worktree is no longer offered, both the view and badge use all worktrees.
+		firstIsArchived = true;
+		sessionsChanged.fire();
+
+		assert.deepStrictEqual({ initialCount, selectedBadge, cleared, fallbackCount: unreadBadge()?.textContent }, {
+			initialCount: '1',
+			selectedBadge: 'unread',
+			cleared: { badge: undefined, unreadBadge: undefined, worktree: firstWorktree },
+			fallbackCount: '1',
 		});
 	});
 

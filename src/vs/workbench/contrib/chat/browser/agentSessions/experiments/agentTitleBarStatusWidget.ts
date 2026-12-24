@@ -33,6 +33,8 @@ import { HiddenItemStrategy, WorkbenchToolBar } from '../../../../../../platform
 import { DropdownWithPrimaryActionViewItem } from '../../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { createActionViewItem } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { AgentSessionsBadgeFilter, IAgentSessionsFilterService } from '../agentSessionsFilterService.js';
+import { getAgentSessionsWorktreeOptions, matchesAgentSessionWorktree } from '../agentSessionsFilter.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { FocusAgentSessionsAction } from '../agentSessionsActions.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { WORKBENCH_MENU_MOTION_CLASS, workbenchMenuCloseAnimation } from '../../../../../browser/actions/menuMotion.js';
@@ -164,6 +166,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IAgentSessionsFilterService private readonly filterService: IAgentSessionsFilterService,
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
@@ -450,7 +453,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 	/**
 	 * Get computed session statistics for rendering.
-	 * Respects the current provider (session type) filter when calculating counts.
+	 * Respects the current provider and worktree filters when calculating counts.
 	 */
 	private _getSessionStats(): {
 		activeSessions: IAgentSession[];
@@ -462,13 +465,14 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	} {
 		const sessions = this.agentSessionsService.model.sessions;
 
-		// Get excluded providers from current filter to respect session type filters
-		const excludedProviders = this.filterService.getExcludes().providers;
-
-		// Filter sessions by provider type first (respects session type filters)
-		const filteredSessions = excludedProviders.length > 0
-			? sessions.filter(s => !excludedProviders.includes(s.providerType))
-			: sessions;
+		const { providers, worktree } = this.filterService.getExcludes();
+		const extUri = this.uriIdentityService.extUri;
+		// Like the sessions view, ignore a saved worktree selection if it is no longer offered.
+		const selectedWorktree = worktree !== undefined && getAgentSessionsWorktreeOptions(sessions, extUri).some(option => option.key === worktree)
+			? worktree
+			: undefined;
+		const filteredSessions = sessions.filter(session => !providers.includes(session.providerType)
+			&& matchesAgentSessionWorktree(session, selectedWorktree, extUri));
 
 		// Active sessions include both InProgress and NeedsInput
 		const activeSessions = filteredSessions.filter(s => isSessionInProgressStatus(s.status) && !s.isArchived());
@@ -1085,7 +1089,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		if ((filter === 'unread' && !hasUnreadSessions)
 			|| (filter === 'inProgress' && !hasInProgressSessions)
 			|| (filter === 'needsInput' && !hasAttentionNeeded)) {
-			this.filterService.setBadgeFilter(undefined);
+			this.filterService.clearBadgeFilter();
 		}
 	}
 
