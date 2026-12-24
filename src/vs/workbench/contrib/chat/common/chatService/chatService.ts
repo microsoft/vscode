@@ -2186,6 +2186,8 @@ export interface IChatSendRequestOptions {
 	locationData?: IChatLocationData;
 	parserContext?: IChatParserContext;
 	attempt?: number;
+	/** Requests explicitly removed for this edit or retry, not inferred from the visible history. */
+	replacedRequestIds?: readonly string[];
 	noCommandDetection?: boolean;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	acceptedConfirmationData?: any[];

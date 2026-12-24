@@ -4756,11 +4756,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 		this.input.validateAgentMode();
 
+		let replacedRequestIds: string[] | undefined;
 		if (this.viewModel.model.checkpoint) {
+			replacedRequestIds = [];
 			const requests = this.viewModel.model.getRequests();
 			for (let i = requests.length - 1; i >= 0; i -= 1) {
 				const request = requests[i];
 				if (request.shouldBeBlocked.get() || request === this.viewModel.model.checkpoint) {
+					replacedRequestIds.push(request.id);
 					this.chatService.removeRequest(this.viewModel.sessionResource, request.id);
 				}
 			}
@@ -4814,6 +4817,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			}
 			result = await this.chatService.sendRequest(this.viewModel.sessionResource, requestInputs.input, {
 				...(draft ? { metadata: draft.requestMetadata } : {}),
+				replacedRequestIds: this.viewModel === editingViewModel ? replacedRequestIds : undefined,
 				onDidCreateResponse,
 				onDidExecuteSlashCommand: optimisticInput?.complete,
 				...selectedModelRequestOptions,

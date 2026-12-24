@@ -1572,6 +1572,7 @@ export class ChatService extends Disposable implements IChatService {
 
 		const resendOptions: IChatSendRequestOptions = {
 			...options,
+			replacedRequestIds: [request.id],
 			metadata: options?.metadata ?? request.agentHostMetadata,
 			locationData: request.locationData,
 			attachedContext: request.attachedContext,
@@ -2198,6 +2199,7 @@ export class ChatService extends Disposable implements IChatService {
 						const agentRequest: IChatAgentRequest = {
 							sessionResource: model.sessionResource,
 							requestId: thisRequest.id,
+							replacedRequestIds: options?.replacedRequestIds,
 							agentId: agent.id,
 							message,
 							command: command?.name,
