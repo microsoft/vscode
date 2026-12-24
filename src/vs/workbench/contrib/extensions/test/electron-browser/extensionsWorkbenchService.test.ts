@@ -45,7 +45,7 @@ import { TestContextService, TestProductService } from '../../../../test/common/
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 import { TestLifecycleService } from '../../../../test/browser/workbenchTestServices.js';
-import { Schemas } from '../../../../../base/common/network.js';
+import { FileAccess, Schemas } from '../../../../../base/common/network.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { platform } from '../../../../../base/common/platform.js';
@@ -387,6 +387,42 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 			assert.strictEqual(undefined, actual.ratingCount);
 			assert.strictEqual(false, actual.outdated);
 			assert.deepStrictEqual([], actual.dependencies);
+		});
+	});
+
+	test('test description and icon are from the installed extension when it is newer than the gallery extension', async () => {
+		const local = aLocalExtension('local1', {
+			publisher: 'localPublisher1',
+			version: '1.2.0',
+			description: 'localDescription1',
+			icon: 'localIcon1',
+		}, {
+			location: URI.file('localPath1')
+		});
+		const gallery = aGalleryExtension(local.manifest.name, {
+			identifier: local.identifier,
+			version: '1.1.0',
+			publisher: local.manifest.publisher,
+			description: 'galleryDescription1',
+		}, {}, {
+			...noAssets,
+			icon: { uri: 'uri:icon', fallbackUri: 'fallback:icon' },
+		});
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
+		instantiationService.stubPromise(IExtensionGalleryService, 'getCompatibleExtension', gallery);
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		testObject = await aWorkbenchService();
+		await testObject.queryLocal();
+		await Event.toPromise(testObject.onChange);
+
+		const { version, latestVersion, outdated, description, iconUrl } = testObject.local[0];
+		assert.deepStrictEqual({ version, latestVersion, outdated, description, iconUrl }, {
+			version: '1.2.0',
+			latestVersion: '1.1.0',
+			outdated: false,
+			description: 'localDescription1',
+			iconUrl: FileAccess.uriToBrowserUri(URI.file('localPath1/localIcon1')).toString(true),
 		});
 	});
 
