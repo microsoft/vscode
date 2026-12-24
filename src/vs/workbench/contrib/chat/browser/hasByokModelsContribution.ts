@@ -12,8 +12,9 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { ChatEntitlementContextKeys } from '../../../services/chat/common/chatEntitlementService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
-import { ChatConfiguration } from '../common/constants.js';
-import { COPILOT_VENDOR_ID } from '../common/languageModels.js';
+import { ChatAIDisabledSettingId } from '../common/constants.js';
+import { COPILOT_VENDOR_ID, ILanguageModelsService } from '../common/languageModels.js';
+import { MODEL_GATEWAY_VENDOR } from '../common/modelGateway.js';
 import { ILanguageModelsConfigurationService } from '../common/languageModelsConfiguration.js';
 
 /**
@@ -21,7 +22,7 @@ import { ILanguageModelsConfigurationService } from '../common/languageModelsCon
  *  - `github.copilot.clientByokEnabled` is true (set by `ChatEntitlementService` + Copilot extension),
  *  - `chat.aiDisabled` is off, and
  *  - the language-models configuration has at least one non-Copilot vendor group (at any time),
- *    or — pre extension scan — the `chatNonCopilotModelsAreUserSelectable` signal is on.
+ *    a visible gateway model is available in this window, or — pre extension scan — the `chatNonCopilotModelsAreUserSelectable` signal is on.
  *
  * Strategy (avoids activating BYOK extensions just to gate UI):
  *  1. Restore the last persisted answer for correct warm-reload UI.
@@ -50,6 +51,7 @@ export class HasByokModelsContribution extends Disposable implements IWorkbenchC
 
 	constructor(
 		@ILanguageModelsConfigurationService private readonly _languageModelsConfigurationService: ILanguageModelsConfigurationService,
+		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IStorageService private readonly _storageService: IStorageService,
@@ -77,14 +79,16 @@ export class HasByokModelsContribution extends Disposable implements IWorkbenchC
 		});
 
 		this._register(Event.any(
-			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatConfiguration.AIDisabled)),
+			Event.filter(this._configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatAIDisabledSettingId)),
 			Event.filter(this._contextKeyService.onDidChangeContext, e => e.affectsSome(HasByokModelsContribution.TRACKED_KEYS)),
 			this._languageModelsConfigurationService.onDidChangeLanguageModelGroups,
+			this._languageModelsService.onDidChangeLanguageModels,
+			this._languageModelsService.onDidChangeModelVisibility,
 		)(() => this._update()));
 	}
 
 	private _isFeatureEnabled(): boolean {
-		return !this._configurationService.getValue<boolean>(ChatConfiguration.AIDisabled)
+		return !this._configurationService.getValue<boolean>(ChatAIDisabledSettingId)
 			&& !!this._contextKeyService.getContextKeyValue<boolean>(ChatEntitlementContextKeys.clientByokEnabled.key);
 	}
 
@@ -110,6 +114,14 @@ export class HasByokModelsContribution extends Disposable implements IWorkbenchC
 		const hasByokVendor = this._languageModelsConfigurationService.getLanguageModelsProviderGroups().some(g => g.vendor !== COPILOT_VENDOR_ID);
 		if (hasByokVendor) {
 			this._setResult(true);
+			return;
+		}
+		// A gateway approval belongs to this window, not to the next window restoring the persisted setting.
+		if (this._languageModelsService.getLanguageModelIds().some(id => {
+			const model = this._languageModelsService.lookupLanguageModel(id);
+			return model?.isBYOK && model.modelGroup?.id === MODEL_GATEWAY_VENDOR && this._languageModelsService.hasResolvedVendor(model.vendor) && !this._languageModelsService.isModelHidden(id);
+		})) {
+			this._hasByokModels.set(true);
 			return;
 		}
 

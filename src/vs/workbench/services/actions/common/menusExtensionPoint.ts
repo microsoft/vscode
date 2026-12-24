@@ -10,12 +10,11 @@ import { IJSONSchema } from '../../../../base/common/jsonSchema.js';
 import { IExtensionPointUser, ExtensionMessageCollector, ExtensionsRegistry } from '../../extensions/common/extensionsRegistry.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { MenuId, MenuRegistry, IMenuItem, ISubmenuItem } from '../../../../platform/actions/common/actions.js';
-import { URI } from '../../../../base/common/uri.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { index } from '../../../../base/common/arrays.js';
 import { isProposedApiEnabled } from '../../extensions/common/extensions.js';
-import { ILocalizedString } from '../../../../platform/action/common/action.js';
+import { Icon, ILocalizedString } from '../../../../platform/action/common/action.js';
 import { IExtensionFeatureTableRenderer, IExtensionFeaturesRegistry, IRenderedData, IRowData, ITableData, Extensions as ExtensionFeaturesExtensions } from '../../extensionManagement/common/extensionFeatures.js';
 import { IExtensionManifest, IKeyBinding } from '../../../../platform/extensions/common/extensions.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -116,6 +115,11 @@ const apiMenus: IAPIMenu[] = [
 		description: localize('menus.debugWatchContext', "The debug watch view context menu")
 	},
 	{
+		key: 'debug/hover/context',
+		id: MenuId.DebugHoverContext,
+		description: localize('menus.debugHoverContext', "The debug hover view context menu")
+	},
+	{
 		key: 'debug/toolBar',
 		id: MenuId.DebugToolBar,
 		description: localize('menus.debugToolBar', "The debug toolbar menu")
@@ -142,6 +146,12 @@ const apiMenus: IAPIMenu[] = [
 		key: 'menuBar/edit/copy',
 		id: MenuId.MenubarCopy,
 		description: localize('menus.opy', "'Copy as' submenu in the top level Edit menu")
+	},
+	{
+		key: 'chat/input/status',
+		id: MenuId.ChatInputStatus,
+		description: localize('menus.chatInputStatus', "The status indicator area at the rightmost end of the toolbar shown beneath the chat input"),
+		supportsSubmenus: false
 	},
 	{
 		key: 'scm/title',
@@ -570,6 +580,18 @@ const apiMenus: IAPIMenu[] = [
 		description: localize('menus.agentsChangeInline', "The Changes view inline menu in the agents window."),
 		proposed: 'chatSessionsProvider'
 	},
+	{
+		key: 'titleBar',
+		id: MenuId.TitleBar,
+		description: localize('menus.titleBar', "The title bar of the editor window."),
+		proposed: 'contribTitleBar'
+	},
+	{
+		key: 'agents/titleBar',
+		id: MenuId.AgentsTitleBar,
+		description: localize('menus.agentsTitleBar', "The title bar of the agents window."),
+		proposed: 'contribTitleBar'
+	},
 ];
 
 namespace schema {
@@ -673,8 +695,13 @@ namespace schema {
 			return false;
 		}
 
-		return true;
+		return !submenu.icon || isValidIcon(submenu.icon, collector);
 	}
+
+	const iconTint: IJSONSchema = {
+		type: 'boolean',
+		description: localize('vscode.extension.contributes.icon.tint', "Render SVG toolbar icons in the theme's icon foreground color. Enable only for monochrome artwork with a transparent background. Other image formats, cross-origin web images, and images from managed remote connections retain their original colors."),
+	};
 
 	const menuItem: IJSONSchema = {
 		type: 'object',
@@ -737,6 +764,7 @@ namespace schema {
 				},
 				{
 					type: 'object',
+					required: ['light', 'dark'],
 					properties: {
 						light: {
 							description: localize('vscode.extension.contributes.submenu.icon.light', 'Icon path when a light theme is used'),
@@ -745,7 +773,8 @@ namespace schema {
 						dark: {
 							description: localize('vscode.extension.contributes.submenu.icon.dark', 'Icon path when a dark theme is used'),
 							type: 'string'
-						}
+						},
+						tint: iconTint
 					}
 				}]
 			}
@@ -784,7 +813,7 @@ namespace schema {
 		icon?: IUserFriendlyIcon;
 	}
 
-	export type IUserFriendlyIcon = string | { light: string; dark: string };
+	export type IUserFriendlyIcon = string | { light: string; dark: string; tint?: boolean };
 
 	export function isValidCommand(command: IUserFriendlyCommand, collector: ExtensionMessageCollector): boolean {
 		if (!command) {
@@ -820,7 +849,10 @@ namespace schema {
 		}
 		if (typeof icon === 'string') {
 			return true;
-		} else if (typeof icon.dark === 'string' && typeof icon.light === 'string') {
+		} else if (icon && typeof icon.dark === 'string' && typeof icon.light === 'string') {
+			if (icon.tint !== undefined && typeof icon.tint !== 'boolean') {
+				collector.warn(localize('optIconTint', "Ignoring `icon.tint` because it is not a boolean."));
+			}
 			return true;
 		}
 		collector.error(localize('opticon', "property `icon` can be omitted or must be either a string or a literal like `{dark, light}`"));
@@ -873,6 +905,7 @@ namespace schema {
 				},
 				{
 					type: 'object',
+					required: ['light', 'dark'],
 					properties: {
 						light: {
 							description: localize('vscode.extension.contributes.commandType.icon.light', 'Icon path when a light theme is used'),
@@ -881,7 +914,8 @@ namespace schema {
 						dark: {
 							description: localize('vscode.extension.contributes.commandType.icon.dark', 'Icon path when a dark theme is used'),
 							type: 'string'
-						}
+						},
+						tint: iconTint
 					}
 				}]
 			}
@@ -924,7 +958,7 @@ commandsExtensionPoint.setHandler(extensions => {
 
 		const { icon, enablement, category, title, shortTitle, command } = userFriendlyCommand;
 
-		let absoluteIcon: { dark: URI; light?: URI } | ThemeIcon | undefined;
+		let absoluteIcon: Icon | undefined;
 		if (icon) {
 			if (typeof icon === 'string') {
 				absoluteIcon = ThemeIcon.fromString(icon) ?? { dark: resources.joinPath(extension.description.extensionLocation, icon), light: resources.joinPath(extension.description.extensionLocation, icon) };
@@ -932,7 +966,8 @@ commandsExtensionPoint.setHandler(extensions => {
 			} else {
 				absoluteIcon = {
 					dark: resources.joinPath(extension.description.extensionLocation, icon.dark),
-					light: resources.joinPath(extension.description.extensionLocation, icon.light)
+					light: resources.joinPath(extension.description.extensionLocation, icon.light),
+					tint: icon.tint === true
 				};
 			}
 		}
@@ -975,7 +1010,7 @@ commandsExtensionPoint.setHandler(extensions => {
 interface IRegisteredSubmenu {
 	readonly id: MenuId;
 	readonly label: string;
-	readonly icon?: { dark: URI; light?: URI } | ThemeIcon;
+	readonly icon?: Icon;
 }
 
 const _submenus = new Map<string, IRegisteredSubmenu>();
@@ -1011,14 +1046,15 @@ submenusExtensionPoint.setHandler(extensions => {
 				continue;
 			}
 
-			let absoluteIcon: { dark: URI; light?: URI } | ThemeIcon | undefined;
+			let absoluteIcon: Icon | undefined;
 			if (submenuInfo.icon) {
 				if (typeof submenuInfo.icon === 'string') {
 					absoluteIcon = ThemeIcon.fromString(submenuInfo.icon) || { dark: resources.joinPath(extension.description.extensionLocation, submenuInfo.icon) };
 				} else {
 					absoluteIcon = {
 						dark: resources.joinPath(extension.description.extensionLocation, submenuInfo.icon.dark),
-						light: resources.joinPath(extension.description.extensionLocation, submenuInfo.icon.light)
+						light: resources.joinPath(extension.description.extensionLocation, submenuInfo.icon.light),
+						tint: submenuInfo.icon.tint === true
 					};
 				}
 			}
@@ -1180,18 +1216,18 @@ class CommandsTableRenderer extends Disposable implements IExtensionFeatureTable
 
 		// Add to commandPalette array any commands not explicitly contributed to it
 		const implicitlyOnCommandPalette = index(commands, c => c.id);
-		if (menus['commandPalette']) {
-			for (const command of menus['commandPalette']) {
+		if (menus.commandPalette) {
+			for (const command of menus.commandPalette) {
 				delete implicitlyOnCommandPalette[command.command];
 			}
 		}
 
 		if (Object.keys(implicitlyOnCommandPalette).length) {
-			if (!menus['commandPalette']) {
-				menus['commandPalette'] = [];
+			if (!menus.commandPalette) {
+				menus.commandPalette = [];
 			}
 			for (const command in implicitlyOnCommandPalette) {
-				menus['commandPalette'].push({ command });
+				menus.commandPalette.push({ command });
 			}
 		}
 

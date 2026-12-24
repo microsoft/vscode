@@ -5,12 +5,33 @@
 
 import assert from 'assert';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { hasKey } from '../../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { Range } from '../../../../../../editor/common/core/range.js';
+import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
+import { TestExtensionService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { IChatService, ResponseModelState } from '../../../common/chatService/chatService.js';
+import { ChatAgentLocation } from '../../../common/constants.js';
+import { ChatModel } from '../../../common/model/chatModel.js';
+import { ChatPlanReviewData } from '../../../common/model/chatProgressTypes/chatPlanReviewData.js';
+import { ChatSessionOperationLog } from '../../../common/model/chatSessionOperationLog.js';
 import * as Adapt from '../../../common/model/objectMutationLog.js';
 import { equals } from '../../../../../../base/common/objects.js';
+import { ChatAgentService, IChatAgentService } from '../../../common/participants/chatAgents.js';
+import { ChatRequestTextPart } from '../../../common/requestParser/chatParserTypes.js';
+import { MockChatService } from '../chatService/mockChatService.js';
 
 suite('ChatSessionOperationLog', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const testDisposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	// Test data types
 	interface TestItem {
@@ -58,6 +79,135 @@ suite('ChatSessionOperationLog', () => {
 		const reader = new Adapt.ObjectMutationLog(createTestSchema());
 		return reader.read(fileContent);
 	}
+
+	function createChatModel(): ChatModel {
+		const store = testDisposables.add(new DisposableStore());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IExtensionService, new TestExtensionService());
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IChatAgentService, store.add(instantiationService.createInstance(ChatAgentService)));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService());
+		instantiationService.stub(IChatService, new MockChatService());
+
+		return store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+	}
+
+	test('persists plan review changes through the operation log', () => {
+		const model = createChatModel();
+		const text = 'Create a plan';
+		const request = model.addRequest({
+			text,
+			parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), text)],
+		}, { variables: [] }, 0);
+		const review = new ChatPlanReviewData('Plan summary', 'Generated summary', [{ label: 'Approve' }], true);
+		model.acceptResponseProgress(request, review);
+
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitial(model);
+		review.isOutdated = true;
+		const update = writer.write(model);
+		writer.confirmWrite();
+
+		const reader = new ChatSessionOperationLog();
+		const restored = reader.read(VSBuffer.concat([initial, update.data]));
+		const restoredReview = restored.requests[0].response?.[0];
+		if (!restoredReview || !hasKey(restoredReview, { kind: true }) || restoredReview.kind !== 'planReview') {
+			assert.fail('Expected a restored plan review');
+		}
+		assert.strictEqual(restoredReview.isOutdated, true);
+	});
+
+	test('persists the latest call\'s output separately from the whole-response total', () => {
+		const model = createChatModel();
+		const request = model.addRequest({ text: 'two calls', parts: [] }, { variables: [] }, 0);
+		model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 100, completionTokens: 230 });
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitial(model);
+		model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 330, completionTokens: 20 });
+		const update = writer.write(model);
+		writer.confirmWrite();
+
+		const restored = new ChatSessionOperationLog().read(VSBuffer.concat([initial, update.data])).requests[0];
+		assert.deepStrictEqual({ lastCall: restored.lastCallCompletionTokens, total: restored.completionTokens }, { lastCall: 20, total: 250 });
+	});
+
+	test('incremental saves skip completed tool results but still persist the next turn and replay history', () => {
+		const model = createChatModel();
+		const first = model.addRequest({ text: 'first', parts: [] }, { variables: [] }, 0);
+		let reads = 0;
+		model.setResponse(first, { metadata: { get output() { reads++; return 'large tool output'; } } });
+		first.response!.complete();
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.write(model).data;
+		writer.confirmWrite();
+		reads = 0;
+		const unchanged = writer.write(model);
+		const next = model.addRequest({ text: 'second', parts: [] }, { variables: [] }, 0);
+		const append = writer.write(model);
+		writer.confirmWrite();
+		model.setResponse(next, { metadata: { output: 'final output' } });
+		next.response!.complete();
+		const completion = writer.write(model);
+		writer.confirmWrite();
+
+		const restored = new ChatSessionOperationLog();
+		const data = restored.read(VSBuffer.concat([initial, append.data, completion.data]));
+		model.setCustomTitle('renamed');
+		const rename = restored.write(model);
+		assert.deepStrictEqual({
+			reads, unchanged: unchanged.data.byteLength, outputs: data.requests.map(r => r.result?.metadata?.output),
+			rename: JSON.parse(rename.data.toString())
+		}, {
+			reads: 0, unchanged: 0, outputs: ['large tool output', 'final output'],
+			rename: { kind: 1, k: ['customTitle'], v: 'renamed' }
+		});
+	});
+
+	test('replacing a request rewrites the full suffix, even when a later sealed key still matches', () => {
+		const model = createChatModel();
+		for (const text of ['first', 'second']) {
+			const request = model.addRequest({ text, parts: [] }, { variables: [] }, 0);
+			model.setResponse(request, { metadata: { output: text } });
+			request.response!.complete();
+		}
+
+		const snapshot = new ChatSessionOperationLog().read(new ChatSessionOperationLog().createInitial(model));
+		snapshot.requests[0].requestId = 'replaced';
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitialFromSerialized(snapshot);
+		const replacement = writer.write(model);
+		const restored = new ChatSessionOperationLog().read(VSBuffer.concat([initial, replacement.data]));
+		assert.deepStrictEqual(restored.requests.map(r => r.result?.metadata?.output), ['first', 'second']);
+	});
+
+	test('a reopened request drops old fields even when the first append fails', () => {
+		const model = createChatModel();
+		model.addRequest({ text: 'retry', parts: [] }, { variables: [] }, 0);
+		const snapshot = new ChatSessionOperationLog().read(new ChatSessionOperationLog().createInitial(model));
+		snapshot.requests[0].modelState = { value: ResponseModelState.Complete, completedAt: 1 };
+		snapshot.requests[0].result = { metadata: { output: 'previous result' } };
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitialFromSerialized(snapshot);
+		writer.write(model); // Not confirmed: the retry must still replace the old result.
+		const retry = writer.write(model);
+		const restored = new ChatSessionOperationLog().read(VSBuffer.concat([initial, retry.data]));
+		assert.deepStrictEqual(restored.requests, new ChatSessionOperationLog().read(new ChatSessionOperationLog().createInitial(model)).requests);
+	});
+
+	test('compaction re-extracts the entire sealed history', () => {
+		const model = createChatModel();
+		const request = model.addRequest({ text: 'remember me', parts: [] }, { variables: [] }, 0);
+		model.setResponse(request, { metadata: { output: 'stored result' } });
+		request.response!.complete();
+		const writer = new ChatSessionOperationLog();
+		const initial = writer.createInitial(model);
+		const entry = JSON.stringify({ kind: 1, k: ['customTitle'], v: 'updated' }) + '\n';
+		writer.read(VSBuffer.concat([initial, VSBuffer.fromString(entry.repeat(1024))]));
+		const compacted = writer.write(model);
+		assert.deepStrictEqual({ op: compacted.op, data: compacted.data.toString() }, { op: 'replace', data: initial.toString() });
+	});
 
 	suite('Transform factories', () => {
 		test('key uses strict equality by default', () => {
@@ -754,6 +904,61 @@ suite('ChatSessionOperationLog', () => {
 			assert.notStrictEqual(parsed.content, big);
 			assert.ok(parsed.content.startsWith('[VS Code:'), `unexpected: ${parsed.content.slice(0, 80)}`);
 			assert.strictEqual(parsed.label, 'ok');
+		});
+
+		test('deepCloneWithFallback returns a structural clone on the common path', () => {
+			const original = { a: 1, nested: { b: 'two', list: [1, 2, 3] } };
+			const clone = Adapt.deepCloneWithFallback(original);
+			assert.deepStrictEqual(clone, original);
+			assert.notStrictEqual(clone, original);
+			assert.notStrictEqual(clone.nested, original.nested);
+		});
+
+		test('deepCloneWithFallback recovers from RangeError during the clone', () => {
+			// The value() transform deep-clones extracted objects on every write,
+			// *before* any entry is serialized. A single oversized field used to
+			// throw RangeError here and lose the whole session (#322364). The clone
+			// must instead truncate and succeed.
+			const big = 'x'.repeat(2 * 1024 * 1024); // 2 MiB, over the 1 MiB per-string cap
+			let calls = 0;
+			const value: { huge: string; label: string; toJSON(): { huge: string; label: string } } = {
+				huge: big,
+				label: 'ok',
+				toJSON() {
+					calls++;
+					if (calls === 1) {
+						throw new RangeError('Invalid string length');
+					}
+					return { huge: big, label: 'ok' };
+				},
+			};
+			const clone = Adapt.deepCloneWithFallback(value);
+			assert.strictEqual(calls, 2, 'should have been called twice (initial + retry)');
+			assert.strictEqual(clone.label, 'ok');
+			assert.notStrictEqual(clone.huge, big);
+			assert.ok(clone.huge.startsWith('[VS Code:'), `unexpected: ${clone.huge.slice(0, 80)}`);
+		});
+
+		test('value().extract recovers when the deep-clone throws RangeError', () => {
+			// End-to-end: an oversized object flowing through a value() transform
+			// (as IChatAgentResult.metadata.toolCallResults does) must not throw.
+			const big = 'x'.repeat(2 * 1024 * 1024);
+			let calls = 0;
+			const huge = {
+				kept: 'meta',
+				toJSON() {
+					calls++;
+					if (calls === 1) {
+						throw new RangeError('Invalid string length');
+					}
+					return { dump: big, kept: 'meta' };
+				},
+			};
+			const transform = Adapt.value<typeof huge, { dump: string; kept: string }>((a, b) => a.dump === b.dump && a.kept === b.kept);
+			const extracted = transform.extract(huge);
+			assert.strictEqual(calls, 2);
+			assert.strictEqual(extracted.kept, 'meta');
+			assert.ok(extracted.dump.startsWith('[VS Code:'));
 		});
 	});
 });

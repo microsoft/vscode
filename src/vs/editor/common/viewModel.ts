@@ -57,6 +57,7 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getTextDirection(lineNumber: number): TextDirection;
 	getViewportViewLineRenderingData(visibleRange: Range, lineNumber: number): ViewLineRenderingData;
 	getViewLineRenderingData(lineNumber: number): ViewLineRenderingData;
+	getViewLineContinuesWithWrappedLine(lineNumber: number): boolean;
 	getViewLineData(lineNumber: number): ViewLineData;
 	getMinimapLinesRenderingData(startLineNumber: number, endLineNumber: number, needed: boolean[]): MinimapLinesRenderingData;
 	getCompletelyVisibleViewRange(): Range;
@@ -147,6 +148,11 @@ export interface IViewLayout {
 	getVerticalOffsetForLineNumber(lineNumber: number, includeViewZones?: boolean): number;
 	getVerticalOffsetAfterLineNumber(lineNumber: number, includeViewZones?: boolean): number;
 	getLineHeightForLineNumber(lineNumber: number): number;
+	/**
+	 * The lines with a custom height (`lineHeight` decorations and font
+	 * tokens), in order. The same array is returned until the heights change.
+	 */
+	getCustomLineHeights(): readonly { readonly lineNumber: number; readonly height: number }[];
 	getWhitespaceAtVerticalOffset(verticalOffset: number): IViewWhitespaceViewportData | null;
 
 	/**

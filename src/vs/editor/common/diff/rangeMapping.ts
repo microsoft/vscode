@@ -414,3 +414,15 @@ export function lineRangeMappingFromChange(change: IChange): LineRangeMapping {
 
 	return new LineRangeMapping(originalRange, modifiedRange);
 }
+
+/**
+ * The inverse of {@link lineRangeMappingFromChange}.
+ */
+export function lineRangeMappingToChange(mapping: LineRangeMapping): IChange {
+	return {
+		originalStartLineNumber: mapping.original.isEmpty ? mapping.original.startLineNumber - 1 : mapping.original.startLineNumber,
+		originalEndLineNumber: mapping.original.isEmpty ? 0 : mapping.original.endLineNumberExclusive - 1,
+		modifiedStartLineNumber: mapping.modified.isEmpty ? mapping.modified.startLineNumber - 1 : mapping.modified.startLineNumber,
+		modifiedEndLineNumber: mapping.modified.isEmpty ? 0 : mapping.modified.endLineNumberExclusive - 1,
+	};
+}

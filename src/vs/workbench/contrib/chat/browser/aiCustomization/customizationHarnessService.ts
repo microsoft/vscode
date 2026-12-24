@@ -11,9 +11,12 @@ import {
 
 } from '../../common/customizationHarnessService.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
-import { AICustomizationSources } from '../../common/aiCustomizationWorkspaceService.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IActiveChatSessionService } from '../../common/activeChatSessionService.js';
+import '../activeChatSessionService.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { LocalCustomizationHarness } from './localCustomizationHarness.js';
 
 /**
  * Core implementation of the customization harness service.
@@ -21,21 +24,33 @@ import { URI } from '../../../../../base/common/uri.js';
  * Only the Local harness is registered statically. All other harnesses
  * (e.g. Copilot CLI) are contributed by extensions via the provider API.
  */
-class CustomizationHarnessService extends CustomizationHarnessServiceBase {
+export class CustomizationHarnessService extends CustomizationHarnessServiceBase {
+
+	private readonly _localHarness: LocalCustomizationHarness;
+
 	constructor(
 		@IPromptsService promptsService: IPromptsService,
+		@IActiveChatSessionService activeChatSessionService: IActiveChatSessionService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
-		const localExtras = [AICustomizationSources.extension, AICustomizationSources.builtin];
+		const localHarness = instantiationService.createInstance(LocalCustomizationHarness);
 		super(
-			[createVSCodeHarnessDescriptor(localExtras)],
+			[{ ...createVSCodeHarnessDescriptor(), operations: localHarness }],
 			SessionType.Local,
 			promptsService,
+			activeChatSessionService.activeContext,
 		);
+		this._localHarness = localHarness;
 	}
 
-	override getSessionResourceForHarness(sessionType: string): URI {
+	override dispose(): void {
+		this._localHarness.dispose();
+		super.dispose();
+	}
+
+	override getSessionResourceForHarness(harnessId: string): URI {
 		// const lastUsedSession = this.agentSessionsService.model.sessions
-		// 	.filter(session => session.providerType === sessionType)
+		// 	.filter(session => session.providerType === harnessId)
 		// 	.sort((a, b) => (b.timing.lastRequestEnded ?? b.timing.created) - (a.timing.lastRequestEnded ?? a.timing.created))
 		// 	.at(0);
 
@@ -43,9 +58,8 @@ class CustomizationHarnessService extends CustomizationHarnessServiceBase {
 		// 	return lastUsedSession.resource;
 		// }
 
-		return super.getSessionResourceForHarness(sessionType);
+		return super.getSessionResourceForHarness(harnessId);
 	}
 }
 
 registerSingleton(ICustomizationHarnessService, CustomizationHarnessService, InstantiationType.Delayed);
-

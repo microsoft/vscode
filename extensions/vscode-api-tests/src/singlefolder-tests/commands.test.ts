@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { join } from 'path';
 import { commands, Position, Range, Uri, ViewColumn, window, workspace } from 'vscode';
 import { assertNoRpc, closeAllEditors } from '../utils';

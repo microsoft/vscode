@@ -5,7 +5,7 @@
 
 import { URI } from '../../../../../base/common/uri.js';
 import { Emitter } from '../../../../../base/common/event.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
 import { combinedDisposable, Disposable, DisposableMap, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IChatRequestFileEntry, IChatRequestVariableEntry, isPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -16,6 +16,7 @@ import { IChatAttachmentResolveService } from './chatAttachmentResolveService.js
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { equals } from '../../../../../base/common/objects.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
+import { onUnexpectedError } from '../../../../../base/common/errors.js';
 
 export interface IChatAttachmentChangeEvent {
 	readonly deleted: readonly string[];
@@ -47,31 +48,27 @@ export class ChatAttachmentModel extends Disposable {
 		return this._attachments.size;
 	}
 
-	get fileAttachments(): URI[] {
-		return this.attachments.filter(file => file.kind === 'file' && URI.isUri(file.value))
-			.map(file => file.value as URI);
-	}
-
 	getAttachmentIDs() {
 		return new Set(this._attachments.keys());
 	}
 
 	async addFile(uri: URI, range?: IRange) {
-		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
-			const context = await this.asImageVariableEntry(uri);
-			if (context) {
-				this.addContext(context);
-			}
-			return;
-		} else if (uri.scheme === Schemas.vscodeBrowser) {
-			const entry = await this.chatAttachmentResolveService.resolveEditorAttachContext({ resource: uri });
-			if (entry) {
-				this.addContext(entry);
-			}
-			return;
-		} else {
-			this.addContext(this.asFileVariableEntry(uri, range));
+		const result = this.resolveFile(uri, range);
+		const entry = result instanceof Promise ? await result : result;
+		if (entry) {
+			this.addContext(entry);
 		}
+	}
+
+	/** Resolve without attaching, keeping regular files synchronous for callers of addFile. */
+	resolveFile(uri: URI, range?: IRange): IChatRequestFileEntry | Promise<IChatRequestVariableEntry | undefined> {
+		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
+			return this.asImageVariableEntry(uri);
+		}
+		if (uri.scheme === Schemas.vscodeBrowser) {
+			return this.chatAttachmentResolveService.resolveEditorAttachContext({ resource: uri });
+		}
+		return this.asFileVariableEntry(uri, range);
 	}
 
 	addFolder(uri: URI) {
@@ -160,12 +157,12 @@ export class ChatAttachmentModel extends Disposable {
 			return;
 		}
 		const uri = attachment.value;
-		this.chatAttachmentResolveService.resolveDirectoryImages(uri).then(images => {
+		this.chatAttachmentResolveService.countDirectoryImages(uri).then(imageCount => {
 			const current = this._attachments.get(attachment.id);
-			if (current && current.kind === 'directory' && current.value?.toString() === uri.toString()) {
-				this.updateContext(Iterable.empty(), [{ ...current, imageCount: images.length }]);
+			if (current && current.kind === 'directory' && typeof current.imageCount !== 'number' && URI.isUri(current.value) && isEqual(current.value, uri)) {
+				this.updateContext(Iterable.empty(), [{ ...current, imageCount }]);
 			}
-		}, () => { /* ignore */ });
+		}, onUnexpectedError);
 	}
 
 	private _watchAttachment(attachment: IChatRequestVariableEntry): void {

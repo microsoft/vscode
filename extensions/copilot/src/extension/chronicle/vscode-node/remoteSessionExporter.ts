@@ -15,7 +15,8 @@ import { IExperimentationService } from '../../../platform/telemetry/common/null
 import { type ICompletedSpanData, IOTelService } from '../../../platform/otel/common/otelService';
 import { getGitHubRepoInfoFromContext, IGitService } from '../../../platform/git/common/gitService';
 import { IGithubRepositoryService } from '../../../platform/github/common/githubService';
-import { Disposable, DisposableStore } from '../../../util/vs/base/common/lifecycle';
+import { CancellationToken, CancellationTokenSource } from '../../../util/vs/base/common/cancellation';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../util/vs/base/common/lifecycle';
 import { Emitter } from '../../../util/vs/base/common/event';
 import { autorun, observableFromEventOpts } from '../../../util/vs/base/common/observableInternal';
 import { IExtensionContribution } from '../../common/contributions';
@@ -99,8 +100,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	/** Per-session cloud IDs — persisted to globalStorage JSON file. */
 	private readonly _cloudSessions: CloudSessionIdStore;
 
-	/** Whether we've reconciled the disk cache with the cloud API this window. */
-	private _cloudReconciled = false;
+	private _cloudReconciliation: Promise<void> | undefined;
 
 	/** Per-session translation state (parentId chaining, session.start tracking). */
 	private readonly _translationStates = new Map<string, SessionTranslationState>();
@@ -127,6 +127,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 
 	/** Buffered events tagged with their chat session ID for correct routing. */
 	private readonly _eventBuffer: Array<{ chatSessionId: string; event: SessionEvent }> = [];
+	private readonly _syncConsent = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly _cloudClient: CloudSessionApiClient;
 	private readonly _circuitBreaker: CircuitBreaker;
 
@@ -156,6 +157,9 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	get syncState(): SessionSyncState { return this._syncState; }
 
 	private _setSyncState(state: SessionSyncState): void {
+		if (!vscode.env.isTelemetryEnabled && (state.kind === 'on' || state.kind === 'syncing' || state.kind === 'up-to-date')) {
+			state = { kind: 'disabled-by-telemetry' };
+		}
 		this._syncState = state;
 		this._onDidChangeSyncState.fire(state);
 	}
@@ -241,11 +245,12 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	 * Called lazily on first delete or reindex — not at startup.
 	 * Idempotent within a window lifetime.
 	 */
-	private async _reconcileWithCloud(): Promise<void> {
-		if (this._cloudReconciled) {
-			return;
-		}
-		this._cloudReconciled = true;
+	private _reconcileWithCloud(): Promise<void> {
+		// Deletion shares this read, so revoking upload consent must not cancel it.
+		return this._cloudReconciliation ??= this._loadCloudSessions();
+	}
+
+	private async _loadCloudSessions(): Promise<void> {
 		await this._cloudSessions.load();
 		try {
 			const cloudSessions = await this._cloudClient.listSessions();
@@ -275,7 +280,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 		super();
 
 		this._cloudSessions = new CloudSessionIdStore(this._extensionContext.globalStorageUri.fsPath);
-		this._indexingPreference = new SessionIndexingPreference(this._configService);
+		this._indexingPreference = new SessionIndexingPreference(this._configService, () => vscode.env.isTelemetryEnabled);
 		this._cloudClient = new CloudSessionApiClient(this._tokenManager, this._authService, this._fetcherService);
 		this._cloudClient.onRateLimited = (callSite, retryAfterSec) => {
 			this._telemetryService.sendMSFTTelemetryEvent('chronicle.cloudSync', {
@@ -317,8 +322,6 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 		// Register known auth tokens as dynamic secrets for filtering
 		this._registerAuthSecrets();
 
-		// Only set up span listener when both local index and cloud sync are enabled.
-		// Uses autorun to react if settings change at runtime.
 		const localEnabled = this._configService.getExperimentBasedConfigObservable(ConfigKey.LocalIndexEnabled, this._expService);
 		const cloudEnabled = observableFromEventOpts(
 			{ debugName: 'chat.sessionSync.enabled' },
@@ -329,13 +332,27 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 			})),
 			() => this._configService.getNonExtensionConfig<boolean>('chat.sessionSync.enabled') ?? false,
 		);
+		const telemetryEnabled = observableFromEventOpts(
+			{ debugName: 'session sync telemetry consent' },
+			handler => vscode.env.onDidChangeTelemetryEnabled(handler),
+			() => vscode.env.isTelemetryEnabled,
+		);
 		const spanListenerStore = this._register(new DisposableStore());
 		this._register(autorun(reader => {
 			spanListenerStore.clear();
 			const isLocalEnabled = localEnabled.read(reader);
 			const isCloudEnabled = cloudEnabled.read(reader);
+			const isTelemetryEnabled = telemetryEnabled.read(reader);
+			const consent = isCloudEnabled && isTelemetryEnabled ? (this._syncConsent.value ??= new CancellationTokenSource()) : undefined;
+			if (!consent) {
+				this._syncConsent.value?.cancel();
+				this._syncConsent.clear();
+				this._stopFlushTimer();
+				this._eventBuffer.length = 0;
+				this._pendingChatSpans.clear();
+			}
 
-			if (!isLocalEnabled || !isCloudEnabled) {
+			if (!isLocalEnabled || !consent) {
 				// Distinguish "disabled by policy" from "not enabled by user"
 				if (isLocalEnabled && !isCloudEnabled) {
 					const inspection = vscode.workspace.getConfiguration().inspect<boolean>('chat.sessionSync.enabled');
@@ -344,10 +361,11 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 						return;
 					}
 				}
-				this._setSyncState({ kind: 'not-enabled' });
+				this._setSyncState({ kind: isTelemetryEnabled ? 'not-enabled' : 'disabled-by-telemetry' });
 				return;
 			}
 
+			const token = consent.token;
 			// Cloud sync is active — set initial state
 			this._setSyncState({ kind: 'on' });
 
@@ -356,7 +374,11 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 
 			// Listen to completed OTel spans — deferred off the callback
 			spanListenerStore.add(this._otelService.onDidCompleteSpan(span => {
-				queueMicrotask(() => this._handleSpan(span));
+				queueMicrotask(() => {
+					if (!token.isCancellationRequested && !spanListenerStore.isDisposed) {
+						this._handleSpan(span, token);
+					}
+				});
 			}));
 
 			// Clean up on session disposal
@@ -388,7 +410,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	// ── Session sync suggestion ──────────────────────────────────────────────────
 
 	private _suggestSessionSync(): void {
-		if (this._syncSuggestionShown) {
+		if (this._syncSuggestionShown || !vscode.env.isTelemetryEnabled) {
 			return;
 		}
 		// Only suggest when local index is on but session sync is off
@@ -704,18 +726,22 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	 */
 	private async _reindexCloud(
 		reportProgress: (msg: string) => void,
-		token: vscode.CancellationToken,
+		commandToken: vscode.CancellationToken,
 	): Promise<CloudReindexResult | undefined> {
-		const cloudEnabled = this._configService.getNonExtensionConfig<boolean>('chat.sessionSync.enabled') ?? false;
-		if (!cloudEnabled) {
+		const consent = this._syncConsent.value;
+		if (!consent || commandToken.isCancellationRequested) {
 			return undefined;
 		}
+		const token = consent.token;
 
 		// Reconcile with cloud to know which sessions already exist (lazy, once per window)
 		await this._reconcileWithCloud();
+		if (token.isCancellationRequested || commandToken.isCancellationRequested) {
+			return undefined;
+		}
 
 		const repo = await this._resolveRepository();
-		if (!repo) {
+		if (!repo || token.isCancellationRequested || commandToken.isCancellationRequested) {
 			return undefined;
 		}
 
@@ -739,9 +765,13 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 			repo.repoIds.repoId,
 			cloudIndexingLevel,
 			reportProgress,
-			token,
+			commandToken,
 			nwo => !this._indexingPreference.hasCloudConsent(nwo),
+			token,
 		);
+		if (token.isCancellationRequested) {
+			return undefined;
+		}
 
 		// Update sync state with new count
 		this._invalidateLocalSyncedCount();
@@ -761,7 +791,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 
 	// ── Span handling ────────────────────────────────────────────────────────────
 
-	private _handleSpan(span: ICompletedSpanData): void {
+	private _handleSpan(span: ICompletedSpanData, token: CancellationToken): void {
 		try {
 			// For sub-agent spans, fold events into the parent session so they
 			// appear as one continuous timeline in the cloud rather than
@@ -814,7 +844,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 					return;
 				}
 				// Trigger lazy initialization — don't await, buffer events in the meantime
-				this._initializeSession(sessionId, span);
+				this._initializeSession(sessionId, span, token);
 			}
 
 			// Translate span to cloud events
@@ -895,7 +925,7 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 
 	// ── Lazy session initialization ──────────────────────────────────────────────
 
-	private async _initializeSession(sessionId: string, triggerSpan: ICompletedSpanData): Promise<void> {
+	private async _initializeSession(sessionId: string, triggerSpan: ICompletedSpanData, token: CancellationToken): Promise<void> {
 		this._initializingSessions.add(sessionId);
 
 		try {
@@ -906,6 +936,9 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 				this._firstCloudWriteSessionSource = sessionSource;
 			}
 			const repo = await this._resolveRepository();
+			if (token.isCancellationRequested) {
+				return;
+			}
 			if (!repo) {
 				this._disabledSessions.add(sessionId);
 				/* __GDPR__
@@ -958,7 +991,10 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 				});
 				return;
 			}
-			await this._createCloudSession(sessionId, repo, this._indexingPreference.getStorageLevel(repoNwo));
+			await this._createCloudSession(sessionId, repo, this._indexingPreference.getStorageLevel(repoNwo), token);
+			if (token.isCancellationRequested) {
+				return;
+			}
 			this._telemetryService.sendMSFTTelemetryEvent('chronicle.cloudSync', {
 				operation: 'sessionInit',
 				success: 'true',
@@ -977,49 +1013,24 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 		}
 	}
 
-	/**
-	 * Called when the storage level setting changes.
-	 * Creates cloud sessions for any pending sessions if cloud sync is now enabled.
-	 */
-	async notifyConsent(level: SessionIndexingLevel): Promise<void> {
-		if (level === 'local') {
-			for (const sessionId of this._translationStates.keys()) {
-				if (!this._cloudSessions.has(sessionId)) {
-					this._disabledSessions.add(sessionId);
-				}
-			}
-			return;
-		}
-
-		const repo = this._repository;
-		if (!repo) {
-			return;
-		}
-
-		for (const sessionId of this._translationStates.keys()) {
-			if (!this._cloudSessions.has(sessionId) && !this._disabledSessions.has(sessionId)) {
-				if (this._isOwnerPolicyBlocked(repo.repoIds.ownerId)) {
-					this._disabledSessions.add(sessionId);
-					continue;
-				}
-				await this._createCloudSession(sessionId, repo, level);
-			}
-		}
-	}
-
 	private async _createCloudSession(
 		sessionId: string,
 		repo: GitHubRepository,
 		indexingLevel: SessionIndexingLevel,
+		token: CancellationToken,
 	): Promise<void> {
 		const result = await this._cloudClient.createSession(
 			repo.repoIds.ownerId,
 			repo.repoIds.repoId,
 			sessionId,
 			indexingLevel === 'repo_and_user' ? 'repo_and_user' : 'user',
+			token,
 		);
 
 		if (!result.ok) {
+			if (token.isCancellationRequested) {
+				return;
+			}
 
 			if (result.reason === 'policy_blocked') {
 				this._telemetryService.sendMSFTTelemetryEvent('chronicle.cloudSync', {
@@ -1255,7 +1266,8 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 	// ── Batch flush ──────────────────────────────────────────────────────────────
 
 	private async _flushBatch(): Promise<void> {
-		if (this._isFlushing) {
+		const token = this._syncConsent.value?.token;
+		if (!token || token.isCancellationRequested || this._isFlushing) {
 			return;
 		}
 
@@ -1331,7 +1343,10 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 					pending.has(id) && !this._initializingSessions.has(id)
 				);
 				for (const sessionId of toRetry) {
-					await this._createCloudSession(sessionId, repo, level);
+					await this._createCloudSession(sessionId, repo, level, token);
+					if (token.isCancellationRequested) {
+						return;
+					}
 				}
 			}
 
@@ -1358,7 +1373,10 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 			for (const [cloudSessionId, slot] of eventsBySession) {
 				submittedCount += slot.events.length;
 				const filteredEvents = slot.events.map(e => filterSecretsFromObj(e));
-				const result = await this._cloudClient.submitSessionEvents(cloudSessionId, filteredEvents);
+				const result = await this._cloudClient.submitSessionEvents(cloudSessionId, filteredEvents, token);
+				if (token.isCancellationRequested) {
+					return;
+				}
 				if (result.ok) {
 					continue;
 				}
@@ -1451,6 +1469,9 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 				this._setSyncState({ kind: 'up-to-date', syncedCount: this._getLocalSyncedCount() });
 			}
 		} catch (err) {
+			if (token.isCancellationRequested) {
+				return;
+			}
 			// Re-queue on unexpected error
 			this._eventBuffer.unshift(...batch);
 			this._circuitBreaker.recordFailure();
@@ -1464,6 +1485,12 @@ export class RemoteSessionExporter extends Disposable implements IExtensionContr
 			this._setSyncState({ kind: 'error' });
 		} finally {
 			this._isFlushing = false;
+			if (token.isCancellationRequested) {
+				this._circuitBreaker.cancelProbe();
+				if (this._syncConsent.value && this._eventBuffer.length > 0) {
+					this._scheduleFlush(BATCH_INTERVAL_MS, 'fast');
+				}
+			}
 		}
 
 		// Re-arm after a flush:

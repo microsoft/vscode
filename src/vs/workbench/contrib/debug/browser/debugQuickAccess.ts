@@ -56,7 +56,7 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 						tooltip: localize('customizeLaunchConfig', "Configure Launch Configuration")
 					}],
 					trigger: () => {
-						config.launch.openConfigFile({ preserveFocus: false });
+						config.launch.openConfigFile({ preserveFocus: false, name: config.name });
 
 						return TriggerAction.CLOSE_PICKER;
 					},
@@ -100,22 +100,23 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 			});
 		}
 
-		configManager.getRecentDynamicConfigurations().forEach(({ name, type }) => {
+		configManager.getRecentDynamicConfigurations().forEach(({ name, type, extensionId, extensionDisplayName }) => {
 			const highlights = matchesFuzzy(filter, name, true);
 			if (highlights) {
 				picks.push({
 					label: name,
+					description: extensionDisplayName,
 					highlights: { label: highlights },
 					buttons: [{
 						iconClass: ThemeIcon.asClassName(debugRemoveConfig),
 						tooltip: localize('removeLaunchConfig', "Remove Launch Configuration")
 					}],
 					trigger: () => {
-						configManager.removeRecentDynamicConfigurations(name, type);
+						configManager.removeRecentDynamicConfigurations(name, type, extensionId);
 						return TriggerAction.CLOSE_PICKER;
 					},
 					accept: async () => {
-						await configManager.selectConfiguration(undefined, name, undefined, { type });
+						await configManager.selectConfiguration(undefined, name, undefined, { type, extensionId });
 						try {
 							const { launch, getConfig } = configManager.selectedConfiguration;
 							const config = await getConfig();
@@ -131,12 +132,15 @@ export class StartDebugQuickAccessProvider extends PickerQuickAccessProvider<IPi
 		dynamicProviders.forEach(provider => {
 			picks.push({
 				label: `$(folder) ${provider.label}...`,
-				ariaLabel: localize({ key: 'providerAriaLabel', comment: ['Placeholder stands for the provider label. For example "NodeJS".'] }, "{0} contributed configurations", provider.label),
+				description: provider.extensionDisplayName,
+				ariaLabel: provider.extensionDisplayName
+					? localize({ key: 'providerAriaLabelWithExtension', comment: ['Placeholders are the debug configuration provider label and contributing extension display name.'] }, "{0} contributed configurations from {1}", provider.label, provider.extensionDisplayName)
+					: localize({ key: 'providerAriaLabel', comment: ['Placeholder stands for the provider label. For example "NodeJS".'] }, "{0} contributed configurations", provider.label),
 				accept: async () => {
 					const pick = await provider.pick();
 					if (pick) {
 						// Use the type of the provider, not of the config since config sometimes have subtypes (for example "node-terminal")
-						await configManager.selectConfiguration(pick.launch, pick.config.name, pick.config, { type: provider.type });
+						await configManager.selectConfiguration(pick.launch, pick.config.name, pick.config, { type: provider.type, extensionId: provider.extensionId });
 						this.debugService.startDebugging(pick.launch, pick.config, { startedByUser: true });
 					}
 				}

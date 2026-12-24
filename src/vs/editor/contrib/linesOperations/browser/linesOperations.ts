@@ -408,7 +408,7 @@ export class ReverseLinesAction extends EditorAction {
 			let range: Range = new Range(selection.startLineNumber, 1, endLineNumber, model.getLineMaxColumn(endLineNumber));
 
 			// Exclude last line if empty and we're at the end of the document
-			if (endLineNumber === model.getLineCount() && model.getLineContent(range.endLineNumber) === '') {
+			if (endLineNumber === model.getLineCount() && range.startLineNumber < range.endLineNumber && model.getLineContent(range.endLineNumber) === '') {
 				range = range.setEndPosition(range.endLineNumber - 1, model.getLineMaxColumn(range.endLineNumber - 1));
 			}
 

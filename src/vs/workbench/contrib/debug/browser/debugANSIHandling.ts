@@ -4,20 +4,36 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IHighlight } from '../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
+import { CharCode } from '../../../../base/common/charCode.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
+import { Ellipsis, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
 import { isDefined } from '../../../../base/common/types.js';
 import { editorHoverBackground, listActiveSelectionBackground, listFocusBackground, listInactiveFocusBackground, listInactiveSelectionBackground } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
-import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
+import { getModernSideBarBackground, PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js';
 import { ansiColorIdentifiers } from '../../terminal/common/terminalColorRegistry.js';
-import { DebugLinkHoverBehaviorTypeData, ILinkDetector } from './linkDetector.js';
+import { DebugLinkHoverBehaviorTypeData, detectLinks, ILinkDetector, LinkPart } from './linkDetector.js';
+
+/**
+ * A run of text that has the same styles.
+ */
+interface IStyledSegment {
+	readonly text: string;
+	readonly cssClasses: string[];
+	readonly customTextColor: RGBA | string | undefined;
+	readonly customBackgroundColor: RGBA | string | undefined;
+	readonly customUnderlineColor: RGBA | string | undefined;
+	/** The starting index of the text in the original text, used for highlights. */
+	readonly offset: number;
+}
 
 /**
  * @param text The content to stylize.
+ * @param maxLineLength If set, each line shows at most this many characters, followed by an ellipsis. Escape sequences in the text that is cut off still apply.
  * @returns An {@link HTMLSpanElement} that contains the potentially stylized text.
  */
-export function handleANSIOutput(text: string, linkDetector: ILinkDetector, workspaceFolder: IWorkspaceFolder | undefined, highlights: IHighlight[] | undefined, hoverBehavior: DebugLinkHoverBehaviorTypeData): HTMLSpanElement {
+export function handleANSIOutput(text: string, linkDetector: ILinkDetector, workspaceFolder: IWorkspaceFolder | undefined, highlights: IHighlight[] | undefined, hoverBehavior: DebugLinkHoverBehaviorTypeData, maxLineLength?: number): HTMLSpanElement {
 
 	const root: HTMLSpanElement = document.createElement('span');
 	const textLength: number = text.length;
@@ -30,6 +46,11 @@ export function handleANSIOutput(text: string, linkDetector: ILinkDetector, work
 	let currentPos: number = 0;
 	let unprintedChars = 0;
 	let buffer: string = '';
+	let lineLength = 0;
+	let lineTruncated = false;
+	let nextEscape = -1;
+	let nextLineBreak = -1;
+	const segments: IStyledSegment[] = [];
 
 	while (currentPos < textLength) {
 
@@ -63,7 +84,7 @@ export function handleANSIOutput(text: string, linkDetector: ILinkDetector, work
 				unprintedChars += 2 + ansiSequence.length;
 
 				// Flush buffer with previous styles.
-				appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - buffer.length - unprintedChars, hoverBehavior);
+				addSegment(buffer, currentPos - buffer.length - unprintedChars);
 				buffer = '';
 
 				/*
@@ -101,17 +122,90 @@ export function handleANSIOutput(text: string, linkDetector: ILinkDetector, work
 		}
 
 		if (sequenceFound === false) {
-			buffer += text.charAt(currentPos);
-			currentPos++;
+			if (maxLineLength === undefined || keepCharacter(maxLineLength)) {
+				buffer += text.charAt(currentPos);
+				currentPos++;
+			} else {
+				currentPos = endOfDroppedText();
+			}
 		}
 	}
 
 	// Flush remaining text buffer if not empty.
 	if (buffer) {
-		appendStylizedStringToContainer(root, buffer, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - buffer.length, hoverBehavior);
+		addSegment(buffer, currentPos - buffer.length);
 	}
 
+	appendStyledSegmentsToContainer(root, segments, linkDetector, workspaceFolder, highlights, hoverBehavior);
+
 	return root;
+
+	function addSegment(text: string, offset: number): void {
+		if (text) {
+			segments.push({ text, cssClasses: [...styleNames], customTextColor: customFgColor, customBackgroundColor: customBgColor, customUnderlineColor, offset });
+		}
+	}
+
+	/**
+	 * Counts the character at the current position against the length of its line.
+	 * When the line reaches the limit, flushes the buffer and appends an ellipsis with the current styles.
+	 * @param limit The number of characters a line may show.
+	 * @returns Whether to show the character.
+	 */
+	function keepCharacter(limit: number): boolean {
+		const charCode = text.charCodeAt(currentPos);
+		if (charCode === CharCode.LineFeed) {
+			lineLength = 0;
+			lineTruncated = false;
+			return true;
+		}
+		if (charCode === CharCode.CarriageReturn && text.charCodeAt(currentPos + 1) === CharCode.LineFeed) {
+			return true;
+		}
+		if (lineTruncated) {
+			return false;
+		}
+		if (isLowSurrogate(charCode) && currentPos > 0 && isHighSurrogate(text.charCodeAt(currentPos - 1))) {
+			// The high surrogate before it counted the whole pair.
+			return true;
+		}
+		const length = isHighSurrogate(charCode) && isLowSurrogate(text.charCodeAt(currentPos + 1)) ? 2 : 1;
+		if (lineLength + length <= limit) {
+			lineLength += length;
+			return true;
+		}
+
+		lineTruncated = true;
+		addSegment(buffer, currentPos - buffer.length - unprintedChars);
+		buffer = '';
+		appendStyledSegmentsToContainer(root, segments.splice(0), linkDetector, workspaceFolder, highlights, hoverBehavior);
+		// Appended on its own, so that it never becomes part of a link.
+		appendStylizedStringToContainer(root, Ellipsis, styleNames, linkDetector, workspaceFolder, customFgColor, customBgColor, customUnderlineColor, highlights, currentPos - unprintedChars, hoverBehavior);
+		return false;
+	}
+
+	/**
+	 * The text that a truncated line drops ends at the next escape character, since escape sequences
+	 * still apply, or at the line break. Both positions are cached, so that the whole pass stays linear.
+	 * @returns The position to continue at, after the current one.
+	 */
+	function endOfDroppedText(): number {
+		if (nextEscape <= currentPos) {
+			nextEscape = text.indexOf('\x1b', currentPos + 1);
+			if (nextEscape === -1) {
+				nextEscape = textLength;
+			}
+		}
+		if (nextLineBreak <= currentPos) {
+			nextLineBreak = text.indexOf('\n', currentPos + 1);
+			if (nextLineBreak === -1) {
+				nextLineBreak = textLength;
+			} else if (nextLineBreak > currentPos + 1 && text.charCodeAt(nextLineBreak - 1) === CharCode.CarriageReturn) {
+				nextLineBreak--;
+			}
+		}
+		return Math.min(nextEscape, nextLineBreak);
+	}
 
 	/**
 	 * Change the foreground or background color by clearing the current color
@@ -428,6 +522,187 @@ export function appendStylizedStringToContainer(
 		highlights?.map(h => ({ start: h.start - offset, end: h.end - offset, extraClasses: h.extraClasses })),
 	);
 
+	applyStyles(container, cssClasses, customTextColor, customBackgroundColor, customUnderlineColor);
+	root.appendChild(container);
+}
+
+/**
+ * Appends the styled segments to the container. Links are detected across
+ * segments, so a link whose parts have different styles, such as a URL with a
+ * bold port, is still a single link.
+ */
+function appendStyledSegmentsToContainer(
+	root: HTMLElement,
+	segments: IStyledSegment[],
+	linkDetector: ILinkDetector,
+	workspaceFolder: IWorkspaceFolder | undefined,
+	highlights: IHighlight[] | undefined,
+	hoverBehavior: DebugLinkHoverBehaviorTypeData,
+): void {
+	const starts: number[] = [];
+	let length = 0;
+	for (const segment of segments) {
+		starts.push(length);
+		length += segment.text.length;
+	}
+
+	let segmentIndex = 0;
+	const forEachPart = (start: number, end: number, callback: (segment: IStyledSegment, text: string, offset: number) => void) => {
+		while (segmentIndex < segments.length && starts[segmentIndex] + segments[segmentIndex].text.length <= start) {
+			segmentIndex++;
+		}
+		for (let i = segmentIndex; i < segments.length && starts[i] < end; i++) {
+			const segment = segments[i];
+			const partStart = Math.max(start, starts[i]) - starts[i];
+			const partEnd = Math.min(end, starts[i] + segment.text.length) - starts[i];
+			if (partStart < partEnd) {
+				callback(segment, segment.text.substring(partStart, partEnd), segment.offset + partStart);
+			}
+			if (starts[i] + segment.text.length <= end) {
+				segmentIndex = i + 1;
+			} else {
+				break;
+			}
+		}
+	};
+
+	const appendRange = (start: number, end: number) => {
+		forEachPart(start, end, (segment, text, offset) => {
+			appendStylizedStringToContainer(root, text, segment.cssClasses, linkDetector, workspaceFolder, segment.customTextColor, segment.customBackgroundColor, segment.customUnderlineColor, highlights, offset, hoverBehavior);
+		});
+	};
+
+	const text = segments.map(segment => segment.text).join('');
+	// Paths may contain spaces, so a link only continues across a style change that is not next to whitespace,
+	// otherwise `\x1b[1m/foo/bar.js\x1b[0m (5 s)` would link `/foo/bar.js (5 s)`.
+	let boundaryIndex = 0;
+	const crossesSegments = (start: number, end: number) => {
+		while (boundaryIndex < starts.length && starts[boundaryIndex] <= start) {
+			boundaryIndex++;
+		}
+		let crossed = false;
+		while (boundaryIndex < starts.length && starts[boundaryIndex] < end) {
+			crossed = true;
+			const segmentStart = starts[boundaryIndex++];
+			if (/\s/.test(text.substring(segmentStart - 1, segmentStart + 1))) {
+				return false;
+			}
+		}
+		return crossed;
+	};
+	const trimPathPunctuation = (value: string) => {
+		const balance = { parentheses: 0, brackets: 0, braces: 0 };
+		for (const character of value) {
+			switch (character) {
+				case '(':
+					balance.parentheses++;
+					break;
+				case ')':
+					balance.parentheses--;
+					break;
+				case '[':
+					balance.brackets++;
+					break;
+				case ']':
+					balance.brackets--;
+					break;
+				case '{':
+					balance.braces++;
+					break;
+				case '}':
+					balance.braces--;
+					break;
+			}
+		}
+
+		let end = value.length;
+		while (end > 0 && (
+			(value[end - 1] === ')' && balance.parentheses < 0) ||
+			(value[end - 1] === ']' && balance.brackets < 0) ||
+			(value[end - 1] === '}' && balance.braces < 0)
+		)) {
+			switch (value[--end]) {
+				case ')': balance.parentheses++; break;
+				case ']': balance.brackets++; break;
+				case '}': balance.braces++; break;
+			}
+		}
+		return value.substring(0, end);
+	};
+	const links: LinkPart[] = [];
+	if (segments.length > 1) {
+		// Detect links one line at a time, so that a path is never joined with
+		// the text on the next line.
+		for (const line of text.matchAll(/[^\r\n]+/g)) {
+			for (const part of detectLinks(line[0])) {
+				const index = line.index + part.index;
+				const value = part.kind === 'path' ? trimPathPunctuation(part.value) : part.value;
+				if (part.kind !== 'text' && crossesSegments(index, index + value.length)) {
+					links.push({ ...part, value, index });
+				}
+			}
+		}
+	}
+
+	let rendered = 0;
+	for (const link of links) {
+		const linkEnd = link.index + link.value.length;
+		appendRange(rendered, link.index);
+		rendered = linkEnd;
+
+		const container = linkDetector.linkify(link.value, hoverBehavior, false, workspaceFolder);
+		const anchor = container.firstElementChild;
+		if (container.childNodes.length !== 1 || !anchor || anchor.tagName !== 'A' || anchor.textContent !== link.value) {
+			// Not linkified on its own, render the parts as before.
+			appendRange(link.index, linkEnd);
+			continue;
+		}
+
+		// Keep the styles of the parts inside the link.
+		anchor.textContent = '';
+		forEachPart(link.index, linkEnd, (segment, text, offset) => {
+			const span = document.createElement('span');
+			applyStyles(span, segment.cssClasses, segment.customTextColor, segment.customBackgroundColor, segment.customUnderlineColor);
+			appendHighlightedText(span, text, offset, highlights);
+			anchor.appendChild(span);
+		});
+		root.appendChild(container);
+	}
+	appendRange(rendered, length);
+}
+
+function appendHighlightedText(container: HTMLElement, text: string, offset: number, highlights: IHighlight[] | undefined): void {
+	let position = 0;
+	for (const highlight of highlights || []) {
+		const start = Math.max(highlight.start - offset, position);
+		const end = Math.min(highlight.end - offset, text.length);
+		if (start >= end) {
+			continue;
+		}
+		if (start > position) {
+			container.append(text.substring(position, start));
+		}
+		const highlightSpan = document.createElement('span');
+		highlightSpan.classList.add('highlight');
+		if (highlight.extraClasses) {
+			highlightSpan.classList.add(...highlight.extraClasses);
+		}
+		highlightSpan.textContent = text.substring(start, end);
+		container.appendChild(highlightSpan);
+		position = end;
+	}
+	if (position < text.length) {
+		container.append(text.substring(position));
+	}
+}
+
+function applyStyles(
+	container: HTMLElement,
+	cssClasses: string[],
+	customTextColor: RGBA | string | undefined,
+	customBackgroundColor: RGBA | string | undefined,
+	customUnderlineColor: RGBA | string | undefined,
+): void {
 	container.className = cssClasses.join(' ');
 	if (customTextColor) {
 		container.style.color =
@@ -441,8 +716,6 @@ export function appendStylizedStringToContainer(
 		container.style.textDecorationColor =
 			typeof customUnderlineColor === 'string' ? `var(${customUnderlineColor})` : Color.Format.CSS.formatRGB(new Color(customUnderlineColor));
 	}
-
-	root.appendChild(container);
 }
 
 /**
@@ -494,6 +767,10 @@ registerThemingParticipant((theme, collector) => {
 		{ selector: '.monaco-workbench .monaco-list:focus .monaco-list-row.selected', bg: theme.getColor(listActiveSelectionBackground) },
 		{ selector: '.debug-hover-widget', bg: theme.getColor(editorHoverBackground) },
 	];
+	const modernSideBarBackground = getModernSideBarBackground(theme);
+	if (modernSideBarBackground) {
+		areas.splice(1, 0, { selector: '.monaco-workbench.modern-ui :is(.sidebar, .auxiliarybar)', bg: modernSideBarBackground });
+	}
 
 	for (const { selector, bg } of areas) {
 		const content = ansiColorIdentifiers

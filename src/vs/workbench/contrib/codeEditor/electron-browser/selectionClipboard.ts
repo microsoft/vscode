@@ -25,6 +25,8 @@ import { addDisposableListener, onDidRegisterWindow } from '../../../../base/bro
 
 export class SelectionClipboard extends Disposable implements IEditorContribution {
 	private static readonly SELECTION_LENGTH_LIMIT = 65536;
+	private static selectionSequence = 0;
+	private static readonly lastPublishedSelection = new WeakMap<IClipboardService, number>();
 
 	constructor(editor: ICodeEditor, @IClipboardService clipboardService: IClipboardService) {
 		super();
@@ -38,8 +40,10 @@ export class SelectionClipboard extends Disposable implements IEditorContributio
 				}
 			}));
 
+			let pendingSelection = 0;
 			const setSelectionToClipboard = this._register(new RunOnceScheduler(() => {
-				if (!editor.hasModel()) {
+				// Another editor may have published a newer selection while this write was pending.
+				if (pendingSelection < (SelectionClipboard.lastPublishedSelection.get(clipboardService) ?? 0) || !editor.hasModel()) {
 					return;
 				}
 				const model = editor.getModel();
@@ -68,6 +72,7 @@ export class SelectionClipboard extends Disposable implements IEditorContributio
 				}
 
 				const textToCopy = result.join(model.getEOL());
+				SelectionClipboard.lastPublishedSelection.set(clipboardService, pendingSelection);
 				clipboardService.writeText(textToCopy, 'selection');
 			}, 100));
 
@@ -80,7 +85,15 @@ export class SelectionClipboard extends Disposable implements IEditorContributio
 					// was caused by restoring editors...
 					return;
 				}
+				pendingSelection = ++SelectionClipboard.selectionSequence;
 				setSelectionToClipboard.schedule();
+			}));
+
+			this._register(editor.onDidEndMouseSelection(() => {
+				if (isEnabled) {
+					// Publish the finished selection before a middle-click can paste the previous one.
+					setSelectionToClipboard.flush();
+				}
 			}));
 		}
 	}

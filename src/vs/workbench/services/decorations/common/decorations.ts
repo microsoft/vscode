@@ -13,25 +13,54 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 
 export const IDecorationsService = createDecorator<IDecorationsService>('IFileDecorationsService');
 
+/**
+ * Stable marker class set on a label alongside the generated, per-color
+ * {@link IDecoration.labelClassName}. Because that class carries a hashed
+ * suffix, styling "labels that carry a decoration color" would otherwise need a
+ * `[class*="..."]` substring match. Substring matches on `class` make every
+ * class mutation in the workbench pay style invalidation, so use this marker
+ * instead.
+ */
+export const DECORATION_LABEL_COLOR_CLASS = 'monaco-decoration-itemColor';
+
+/**
+ * Stable marker class set on a label with generated badge classes.
+ */
+export const DECORATION_BADGE_CLASS = 'monaco-decoration-badge';
+
+/**
+ * Stable marker class set on a label with a text decoration badge.
+ */
+export const DECORATION_TEXT_BADGE_CLASS = 'monaco-decoration-text-badge';
+
 export interface IDecorationData {
 	readonly weight?: number;
 	readonly color?: ColorIdentifier;
 	readonly letter?: string | ThemeIcon;
 	readonly tooltip?: string;
+	readonly ariaLabel?: string;
+	/** Description for ancestor folders when this decoration bubbles. */
+	readonly bubbleAriaLabel?: string;
 	readonly strikethrough?: boolean;
 	readonly bubble?: boolean;
 }
 
 export interface IDecoration extends IDisposable {
 	readonly tooltip: string;
+	/** The highest-priority description available for this resource or its bubbled badge. */
+	readonly ariaLabel?: string;
 	readonly strikethrough: boolean;
 	readonly labelClassName: string;
 	readonly badgeClassName: string;
 	readonly iconClassName: string;
+	readonly isTextBadge: boolean;
+	readonly badgeText?: string;
 }
 
 export interface IDecorationsProvider {
 	readonly label: string;
+	/** Resources whose decorations must bubble before they are requested individually. */
+	readonly initialResources?: readonly URI[];
 	readonly onDidChange: Event<readonly URI[]>;
 	provideDecorations(uri: URI, token: CancellationToken): IDecorationData | Promise<IDecorationData | undefined> | undefined;
 }

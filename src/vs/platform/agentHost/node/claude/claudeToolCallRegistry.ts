@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ILogService } from '../../../log/common/log.js';
+import { parsePartialToolInput } from '../../common/partialToolInput.js';
+import { formatGenericToolInput, STREAMING_TOOL_DISPLAY_INTERVAL_MS, streamingToolDisplayText } from '../../common/streamingToolCallDisplay.js';
 import type { StringOrMarkdown } from '../../common/state/protocol/state.js';
-import { getClaudeInvocationMessage, getClaudeToolDisplayName, getClaudeToolInputString } from './claudeToolDisplay.js';
+import { getClaudeInvocationMessage, getClaudeStreamingInvocationMessage, getClaudeToolDisplayName, getClaudeToolInputString } from './claudeToolDisplay.js';
 
 /**
  * Phase 8.5 — per-tool-call info computed at `content_block_stop` and
@@ -21,13 +23,23 @@ export interface IClaudeToolStartInfo {
 	readonly parsedInput: Record<string, unknown> | undefined;
 	readonly invocationMessage: StringOrMarkdown;
 	readonly toolInput: string | undefined;
+	readonly isClientTool: boolean;
 }
 
 interface IRegistryEntry {
 	readonly toolName: string;
 	readonly turnId: string;
+	readonly isClientTool: boolean;
+	clientResultAccepted: boolean;
 	inputBuffer: string;
+	displayedInputLength: number;
+	displayedAt: number | undefined;
+	displayedMessage: string | undefined;
 	info: IClaudeToolStartInfo | undefined;
+}
+
+export interface IClaudeStreamingToolInputUpdate {
+	readonly invocationMessage: StringOrMarkdown;
 }
 
 /**
@@ -68,11 +80,16 @@ export class ClaudeToolCallRegistry {
 	 * for a `tool_use` block. Allocates the delta buffer; the
 	 * computed info bag is filled in by {@link finalize}.
 	 */
-	begin(toolUseId: string, toolName: string, turnId: string): void {
+	begin(toolUseId: string, toolName: string, turnId: string, isClientTool = false): void {
 		this._entries.set(toolUseId, {
 			toolName,
 			turnId,
+			isClientTool,
+			clientResultAccepted: false,
 			inputBuffer: '',
+			displayedInputLength: 0,
+			displayedAt: undefined,
+			displayedMessage: undefined,
 			info: undefined,
 		});
 	}
@@ -88,6 +105,37 @@ export class ClaudeToolCallRegistry {
 			return;
 		}
 		entry.inputBuffer += partialJson;
+	}
+
+	/**
+	 * Renders the next streaming display message for a file-edit tool, or
+	 * `undefined` when nothing new should be shown. Throttled on elapsed time
+	 * only: the SDK streams argument text token by token, so a size-based rule
+	 * would make updates rarer as the edit grows. `force` bypasses the interval
+	 * for the final flush at `content_block_stop`. Identical messages are
+	 * suppressed so a steady tick does not re-send an unchanged row.
+	 */
+	streamingInputUpdate(toolUseId: string, force = false): IClaudeStreamingToolInputUpdate | undefined {
+		const entry = this._entries.get(toolUseId);
+		if (!entry || entry.displayedInputLength === entry.inputBuffer.length) {
+			return undefined;
+		}
+		const now = performance.now();
+		if (!force && entry.displayedAt !== undefined && now - entry.displayedAt < STREAMING_TOOL_DISPLAY_INTERVAL_MS) {
+			return undefined;
+		}
+		const invocationMessage = getClaudeStreamingInvocationMessage(entry.toolName, parsePartialToolInput(entry.inputBuffer));
+		if (!invocationMessage) {
+			return undefined;
+		}
+		entry.displayedInputLength = entry.inputBuffer.length;
+		entry.displayedAt = now;
+		const message = streamingToolDisplayText(invocationMessage);
+		if (message === entry.displayedMessage) {
+			return undefined;
+		}
+		entry.displayedMessage = message;
+		return { invocationMessage };
 	}
 
 	/**
@@ -143,13 +191,14 @@ export class ClaudeToolCallRegistry {
 	}
 
 	private _writeInfo(entry: IRegistryEntry, parsedInput: Record<string, unknown> | undefined, rawFallback?: string): void {
-		const displayName = getClaudeToolDisplayName(entry.toolName);
+		const displayName = entry.isClientTool ? entry.toolName : getClaudeToolDisplayName(entry.toolName);
 		entry.info = {
 			toolName: entry.toolName,
 			displayName,
 			parsedInput,
-			invocationMessage: getClaudeInvocationMessage(entry.toolName, displayName, parsedInput),
-			toolInput: getClaudeToolInputString(entry.toolName, parsedInput) ?? rawFallback,
+			invocationMessage: entry.isClientTool ? displayName : getClaudeInvocationMessage(entry.toolName, displayName, parsedInput),
+			toolInput: entry.isClientTool ? formatGenericToolInput(parsedInput, rawFallback) : getClaudeToolInputString(entry.toolName, parsedInput) ?? rawFallback,
+			isClientTool: entry.isClientTool,
 		};
 	}
 
@@ -159,12 +208,26 @@ export class ClaudeToolCallRegistry {
 	 * drift / replay). The `info` field may be `undefined` if the
 	 * tool block never reached `content_block_stop`.
 	 */
-	lookup(toolUseId: string): { readonly turnId: string; readonly toolName: string; readonly info: IClaudeToolStartInfo | undefined } | undefined {
+	lookup(toolUseId: string): { readonly turnId: string; readonly toolName: string; readonly isClientTool: boolean; readonly info: IClaudeToolStartInfo | undefined } | undefined {
 		const entry = this._entries.get(toolUseId);
 		if (!entry) {
 			return undefined;
 		}
-		return { turnId: entry.turnId, toolName: entry.toolName, info: entry.info };
+		return { turnId: entry.turnId, toolName: entry.toolName, isClientTool: entry.isClientTool, info: entry.info };
+	}
+
+	/**
+	 * Record that the workbench supplied the result for a client tool call.
+	 * Returns `false` for unknown or non-client tool calls, and for a call
+	 * whose result was already accepted, so a duplicate delivery is ignored.
+	 */
+	acceptClientResult(toolUseId: string): boolean {
+		const entry = this._entries.get(toolUseId);
+		if (!entry?.isClientTool || entry.clientResultAccepted) {
+			return false;
+		}
+		entry.clientResultAccepted = true;
+		return true;
 	}
 
 	/**

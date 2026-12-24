@@ -1,187 +1,116 @@
-# Sessions List
+# Sessions list
 
-The sessions list is the primary navigation surface in the Agents Window. It occupies the **Sidebar** and presents all sessions from all registered providers as a grouped, filterable, sortable list.
+The Agents window and editor windows share the Sessions list. Providers own sessions and chats. The list decides which sessions to show, where to place them, and which user choices to remember. A missing row does not imply a missing session.
 
----
+> **Change policy:** Update this specification only when ownership, placement precedence, persistence, or a contract between components changes. Keep rendering details, picker flows, settings defaults, and regressions in code and focused tests.
 
-## Overview
+## Ownership
 
-The sessions list (`SessionsView` + `SessionsList`) displays every session known to `ISessionsManagementService`. Sessions are aggregated from all registered providers and shown in collapsible **sections**. The user can group, sort, filter, pin, and archive sessions. Selecting a session navigates to it.
+| Question | Owner |
+| --- | --- |
+| Does the session exist? | `ISessionsManagementService` owns the [catalog and lifecycle](SESSIONS.md). Providers own chat membership, movability, and order within a session. |
+| Is it listed, pinned, manually ordered, or triaged? | [ISessionsListModelService](../workbench/contrib/sessions/browser/sessionsListModelService.ts) owns those choices, including provisional exclusions. |
+| Which group contains it? | [ISessionGroupsService](../workbench/contrib/sessions/browser/sessionGroupsService.ts) owns membership, nesting, child order, and group and section appearance. |
+| Where does a top-level group or section belong? | [ISessionSectionOrderService](../workbench/services/sessions/browser/sessionSectionOrderService.ts) owns top-level order. |
+| Which rows should appear? | [SessionsView](../workbench/contrib/sessions/browser/views/sessionsView.ts) configures the view. [SessionsList](../workbench/contrib/sessions/browser/views/sessionsList.ts) supplies state to [buildSessionsListModel](../workbench/contrib/sessions/browser/views/sessionsListModel.ts), which returns tree elements and a snapshot without touching the DOM. |
+| When does a provisional change become final? | [ISessionsListUndoService](../workbench/contrib/sessions/browser/sessionsListUndoService.ts) owns [Undo](#undo) and pending commits. |
 
-### Key Files
+List changes go through the owning service. Never write another component's storage keys or change provider timestamps to reorder rows.
 
-| File | Purpose |
-|------|---------|
-| `contrib/sessions/browser/views/sessionsView.ts` | `SessionsView` — ViewPane with header, new-session button, sort/group/filter persistence |
-| `contrib/sessions/browser/views/sessionsList.ts` | `SessionsList` — tree control, grouping/filtering logic, menu IDs, context keys |
-| `services/sessions/browser/sessionsListModelService.ts` | `ISessionsListModelService` — pin/read state + shared status icon (UI-only, not synced to providers) |
-| `contrib/sessions/browser/views/sessionsViewActions.ts` | All registered actions (sort, group, filter, pin, archive, rename, navigate) |
+## Inputs
 
----
+Listing comes before grouping. A pin or group membership does not by itself make an excluded session eligible.
 
-## Features
+- **Automation runs.** An explicit show or hide overrides the automatic listing policy for that session. Changing the policy preserves both choices. Resetting filters does not reset the policy. Shown runs remain in [Automations](AUTOMATIONS.md).
+- **Drafts and scheduled requests.** A scheduled new session appears in Drafts until the host dispatches it, even if saved drafts are disabled. It retains its automation identity. Dispatch replaces the pending item with a normally listed session, without waiting for run history or a reply. A scheduled follow-up belongs to its target chat and creates no sidebar row.
+- **Pinned canvases.** [IPinnedCanvasService](../workbench/contrib/sessions/browser/pinnedCanvases.ts) owns workspace pins. A session started through **New Canvas** stays out of the list while reachable through its pin. Sending a message clears this default exclusion, but not an explicit hide. If pinning fails or the last pin goes away, an unarchived session remains reachable through the list. Disabling canvases suspends the exclusion without erasing it.
 
-### Session Row
+## Scope and filtering
 
-Each session row displays:
+**Scope is strict.** An active session or temporary onboarding reveal can bypass ordinary filters and section limits, but cannot widen window scope or an applied workspace or environment selection. Hiding an out-of-scope session does not close its conversation. Releasing a reveal restores normal visibility without changing saved filters.
 
-- **Status icon** — animated indicator for InProgress / NeedsInput / Error / Completed / Unread
-- **Title** — the session's display title (observable)
-- **Workspace badge** — folder/worktree/cloud icon + label (hidden when redundant with section header)
-- **Diff stats** — `+insertions −deletions` when the session has pending changes
-- **Status description or timestamp** — InProgress/NeedsInput/Error show a status message; otherwise a relative timestamp
-- **Approval row** (optional) — pending agent approvals with an "Allow" button
+The shared editor list filters the available catalog locally. Changing scope must not discard provider inventory or saved order outside the scope. Legacy Chat and remote windows can still use provider-side listing scope. The list cannot recover sessions a provider never publishes.
 
-### Grouping
+Match workspace selections by URI and execution environment, not display name or filesystem path alone. A workspace file is distinct from its folders. **No Workspace** means an explicit quick chat, not missing metadata. Preserve selections across disconnects and reevaluate them when metadata arrives.
 
-Sessions are organized into sections with fixed priority:
+The optional Inbox bar filters the list. A hidden bar's saved selection does not narrow Inbox. In a folder or multi-root editor window in Agents mode, [SessionsWindowScopeController](../workbench/contrib/sessions/browser/views/sessionsWindowScopeController.ts) fixes the selection to the window's own workspace file or folder and applies it to workbench scope. Reset and reload cannot widen it. The controller releases only the scope it still owns.
 
-```
-1. Pinned        ← always first
-2. Regular       ← grouped by workspace or date
-3. Done/Archived ← always last
-```
+The window's identity is independent of the [folders it shows](../workbench/contrib/sessions/browser/workspaceFolderManagement.ts). With no chat open, an editor window in Agents mode prefers the main composer's draft workspace, then the filter folder, then the last eligible workspace. A chat without a workspace skips the draft. The Agents window uses none of these fallbacks. Selecting a filter folder never grants trust. See [workspace mounting tests](../workbench/contrib/sessions/test/browser/workspaceFolderManagement.test.ts).
 
-Two grouping modes (user-switchable):
+Search bypasses presentation limits and temporarily expands matches. It preserves saved collapse state. Filter options come from the catalog before ordinary exclusions. Environment and application preferences use stable IDs and survive temporary absence.
 
-- **By Workspace** (default) — one section per workspace label, sorted alphabetically. "Unknown" workspace sorts last.
-- **By Date** — sections: Today, Yesterday, Last 7 Days, Older.
+See [scope tests](../workbench/contrib/sessions/test/browser/views/sessionsWindowScopeController.test.ts), [filter tests](../workbench/contrib/sessions/test/browser/views/sessionsListFilters.test.ts), and [search tests](../workbench/contrib/sessions/test/browser/views/sessionsListSearch.test.ts).
 
-Archived sessions always go to the "Done" section regardless of grouping mode. Archive wins over pin — an archived session is never shown in Pinned.
+## Placement precedence
 
-### Sorting
+Outside [Inbox](#inbox), each visible session has one primary placement. The first matching rule wins. This is precedence, not visual order.
 
-- **By Created** (default) — `createdAt` descending
-- **By Updated** — `updatedAt` descending
+1. **Archived.** Archived sessions appear only in the final section.
+2. **Pinned.** Pinning a session overrides its group without removing membership.
+3. **Custom group.** A session belongs to at most one group, at any depth. This includes quick chats and external sessions.
+4. **External.** A dedicated External section takes remaining external sessions when enabled.
+5. **Chats.** Use `ISession.isQuickChat`. Workspace and repository grouping can provide a Chats section. Editor lists can also request one for date grouping. Without that section, quick chats follow the selected grouping.
+6. **Automatic section.** Group by workspace, repository, environment, or date. Repository grouping combines the same GitHub repository across environments and falls back to workspace grouping. Environment grouping uses stable environment identity.
 
-### Workspace Group Capping
+[Model tests](../workbench/contrib/sessions/test/browser/views/sessionsListModel.test.ts) cover placement, capping, and snapshot contents. [List tests](contrib/sessions/test/browser/sessionsList.test.ts) cover the resulting rows and interactions.
 
-When grouping by workspace, the list shows only **primary** workspace sections by default:
+### Groups and comparisons
 
-- A workspace qualifies as primary if it has recent activity (last 4 days), matches the open window's folder, or contains the most recently updated session
-- Remaining workspaces collapse behind a "+N more workspaces" toggle
-- Within each workspace, sessions beyond 5 also show a "Show more" toggle
-- The find widget bypasses all capping
+Custom groups form a tree. Each group orders its subgroups and nested automatic sections together above its own sessions. Nesting a workspace, repository, or environment section moves the section, not its members. Future matching sessions follow it. Section parents and pins are specific to the grouping mode. Empty sections retain their placement.
 
-### Filtering
+Pinning a header moves the whole subtree to Pinned without pinning individual sessions. Unpinning restores its parent and position. Moving it elsewhere unpins it. Deleting a group deletes its subgroups, ungroups explicit members, and returns automatic sections to the top level. Undo must not reclaim sections moved elsewhere since deletion.
 
-Multiple filter dimensions combine:
+A [comparison](SESSION_COMPARISONS.md) is one sortable entry. Moving it never changes participant membership or order. Outside Inbox, an agent-created comparison without an explicit placement can appear under its initiating session. If that row is unavailable, the comparison keeps its ordinary placement. Scope can hide participants without changing membership.
 
-| Filter | Default | Effect |
-|--------|---------|--------|
-| Session type | All shown | Hides sessions of specific types (per available session types) |
-| Status | All shown | Hides sessions by `SessionStatus` (InProgress, NeedsInput, Error, Completed, Untitled) |
-| Archived | Hidden | Shows/hides the Done section |
-| Read | All shown | Optionally shows only unread sessions |
-| Agent host | All | Scopes to a specific agent host provider |
+### Inbox
 
-The **active session is always visible** even if it would be excluded by filters.
+Inbox preserves session pins and archived placement. It ignores ordinary groups, header pins, and manual order without deleting them. Leaving Inbox restores the previous grouping. Inbox remembers its sort separately. Comparisons stay together and follow their highest-attention participant.
 
-### Find
+[ISessionAttentionService](../workbench/contrib/sessions/browser/sessionAttentionService.ts) tracks activity and notifications independently of the visible list. A persisted cutoff distinguishes historical completions from new activity. The list model owns explicit triage. [Inbox placement](../workbench/contrib/sessions/common/sessionInbox.ts) combines both:
 
-A built-in find widget filters the list by session title and section label. When a search pattern is entered, it bypasses workspace group capping so all matching sessions are visible. Simply opening the find widget (without typing) does not reorder the list.
+- Reading or opening a session does not acknowledge it. New activity or notifications can return an acknowledged session to Inbox.
+- An explicit hold survives new activity until resumed. A snooze ends at its deadline or on activity, according to its kind. Neither pauses execution.
+- Without explicit triage, a working session or eligible working chat keeps the session in Working. Priority affects order within a category, not the category itself.
 
-### Pinning
+See [attention tests](../workbench/contrib/sessions/test/browser/sessionAttentionService.test.ts) and [triage and listing tests](../workbench/contrib/sessions/test/browser/sessionsListModelService.test.ts).
 
-Pinned sessions appear in a dedicated "Pinned" section at the top. Pin state is managed by `ISessionsListModelService` and persisted locally (not synced to providers).
+## Moving sessions and chats
 
-### Read / Unread
+Drag and drop changes only the state needed for the destination to win placement precedence. An ungrouped destination is valid only if the session will actually render there. Multi-selection preserves relative order. Created and updated sorting have independent manual sort keys.
 
-- Sessions start as **unread**
-- A session becomes **read** when the user opens it or explicitly marks it
-- A session becomes **unread** when it completes in the background (transitions from InProgress to a terminal status while not active)
-- Pin and read state are cleaned up when a provider reports a real session removal; remote agent host disconnects hide cached sessions without reporting them as removed
+Providers own nested chat moves, including moves involving quick chats. Created sorting exposes provider order and allows reordering when supported. Updated sorting derives order from timestamps and does not allow manual reordering. A pending move replaces the source session row with a nested row. Failure restores the source. A chat moved to a new session takes the destination group, otherwise the source group unless the new session already has a placement.
 
-### Navigation
+The Agents window's [list tools](contrib/sessions/browser/sessionsListTools.ts) use the same view operations, validation, and Undo as the UI. `readSessionsList` respects filters but reports capped rows as hidden. `organizeSessionsList` uses the reported header and session IDs. A batch stops at the first failure without rolling back earlier operations.
 
-- **Clicking a session** marks it read and calls `SessionsManagementService.openSession()`
-- **Active session tracking** — the list auto-scrolls to and selects the active session via an `autorun` on `activeSession`
-- **Keyboard shortcuts** — `Ctrl/Cmd+1..9` opens sessions by index; `Ctrl+Alt+-` / `Ctrl+Alt+Shift+-` for back/forward navigation
-- **Mobile** — opening a session also closes the sidebar drawer
+See [chat move tests](contrib/sessions/test/browser/sessionsListChatMoveDnd.test.ts) and [tool tests](contrib/sessions/test/browser/sessionsListTools.test.ts).
 
-### Mobile
+## Undo
 
-On phone layout (`IsPhoneLayoutContext`):
+Provider deletion is irreversible. While Undo is available, the list hides the session provisionally and the window excludes it from reopening. Undo releases the exclusion without calling the provider. Expiry, dismissal, replacement, view disposal, or window shutdown commits the deletion. Desktop shutdown waits for pending commits. Without a visible presenter or on the web, deletion proceeds immediately. Confirmations use `canOfferUndo` with `commits: true`.
 
-- Session rows are taller for touch targets; inline toolbars are always visible (no hover)
-- A **filter chips** row appears below the header with status toggles (Completed, In Progress, Failed) and a Sort chip
-- Sort/Group options open as a **bottom sheet** instead of a menu
+Changes of the same kind in one notice undo in reverse order. A different kind ends the previous offer. Archiving removes group membership. Ordinary restore does not recover it. Undo of the archive can restore captured membership, but must not recreate deleted groups or move sessions already restored independently.
 
----
+See [Undo tests](../workbench/contrib/sessions/test/browser/sessionsListUndoService.test.ts) and [archive and deletion tests](contrib/sessions/test/browser/sessionsArchiveActions.test.ts).
 
-## Menu Entry Points
+## Persistence
 
-The sessions list defines menu IDs that contributions can target to add actions. All are exported from `sessionsList.ts` and `sessionsView.ts`.
+**Eviction is not deletion.** Providers can publish incomplete catalogs during reconnect or hydration. `onDidChangeSessions.removed` must not erase pins, ordering, listing choices, triage, or group membership. Use `onDidDeleteSession` for definitive deletion. Carry user choices across session identity replacement.
 
-### Session Item Menus
+| Scope | State |
+| --- | --- |
+| Profile, synced as UI state | Grouping, sorting, ordinary filters, collapse and show-more choices, pins, automation listing, manual ordering, and Inbox triage |
+| Profile, device only | Exclusions for sessions reached through pinned canvases |
+| Application, device only | Custom groups, appearance, membership, nesting, top-level section order, and comparisons shared across windows |
+| Workspace | Workspace and environment selection shared by lists in the window, and workspace canvas pins |
 
-| Menu | Constant | Where it appears | Use for |
-|------|----------|------------------|---------|
-| `SessionItemToolbar` | `SessionItemToolbarMenuId` | Inline toolbar on each session row (hover on desktop, always on mobile) | Primary actions like pin, archive. Group `navigation` for icons, other groups for overflow. |
-| `SessionItemContextMenu` | `SessionItemContextMenuId` | Right-click context menu on session rows | Secondary actions like rename, mark read/unread. Groups: `0_pin`, `0_read`, `1_edit`. |
+Only the Agents window adopts legacy profile state into shared storage. Once the device owns its [groups and order](../workbench/services/sessions/common/sessionsListStorage.ts), clearing them must not resurrect older synced values.
 
-### Section Header Menu
+A session created by another session starts beside its creator. It can inherit the creator's group later, unless it has its own membership or an explicit ungrouped preference.
 
-| Menu | Constant | Where it appears | Use for |
-|------|----------|------------------|---------|
-| `SessionSectionToolbar` | `SessionSectionToolbarMenuId` | Toolbar on section headers (Pinned, workspace groups, Done) | Section-scoped actions like "New Session for Workspace", "Archive All", "Restore All". Section headers also show a collapsible chevron on hover/focus; the chevron uses the same ghost icon hover background token as toolbar icon buttons. |
+The main composer holds one pending group choice. An independent draft slot never consumes that choice. Its `setDraftSlotGroup` registration applies to every send until disposal. Each accepted request copies the slot's choice so cancellation cannot affect later sends. See [group tests](../workbench/contrib/sessions/test/browser/sessionGroupsService.test.ts).
 
-### View Title Menus
+## View lifecycle
 
-| Menu | Constant | Where it appears | Use for |
-|------|----------|------------------|---------|
-| `SessionsViewPaneFilterSubMenu` | `SessionsViewFilterSubMenu` | Filter/sort dropdown in the view title bar | Sort, group, and workspace capping toggles. |
-| `SessionsViewPaneFilterOptionsSubMenu` | `SessionsViewFilterOptionsSubMenu` | Nested under the filter sub-menu | Session type and status filter checkboxes. |
-
-### Contributing an Action
-
-Register an `Action2` and target one of the menu IDs above. Use the context keys (below) in `when` clauses to scope the action to the right sessions or sections.
-
-```typescript
-registerAction2(class MySessionAction extends Action2 {
-    constructor() {
-        super({
-            id: 'myExtension.mySessionAction',
-            title: localize2('myAction', "My Action"),
-            menu: {
-                id: SessionItemContextMenuId,
-                group: '1_edit',
-                when: ContextKeyExpr.equals('chatSessionType', 'my-session-type'),
-            },
-        });
-    }
-    run(accessor: ServicesAccessor, ...args: unknown[]): void {
-        // action logic
-    }
-});
-```
-
----
-
-## Context Keys
-
-Context keys available for `when` clauses when contributing to session list menus.
-
-### Per-Session Item
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `sessionItem.isPinned` | boolean | Whether the session is pinned |
-| `sessionItem.isArchived` | boolean | Whether the session is archived |
-| `sessionItem.isRead` | boolean | Whether the session has been read |
-| `sessionItem.hasBranchName` | boolean | Whether the session has a git branch name |
-| `chatSessionType` | string | Session type ID (use to scope actions to specific providers) |
-| `ChatSessionProviderIdContext` | string | Provider ID |
-
-### Per-Section
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `sessionSection.type` | string | `'pinned'`, `'archived'`, `'workspace:<label>'`, `'today'`, etc. |
-
-### View-Level
-
-| Key | Type | Description |
-|-----|------|-------------|
-| `sessionsViewPane.grouping` | string | Current grouping mode (`'workspace'` or `'date'`) |
-| `sessionsViewPane.sorting` | string | Current sorting mode (`'created'` or `'updated'`) |
+- **Navigation.** On desktop in the Agents window, while AI features are enabled and visible, New Session, Automations, Customizations and pinned canvases appear as rows above the Sessions header and never also in the tree. On phones, while AI features are disabled or hidden, and in editor windows, there are no navigation rows: Automations and pinned canvases appear in the tree, and the Agents window's Sessions header offers the New menu. When present, the Canvases header toggles its pins and shares collapse state across both placements. The add action starts **New Canvas**. Test both placements.
+- **Archived inventory.** Only a visible, expanded archive section requests deferred discovery. Collapsing or hiding it releases demand without discarding cached rows. Local refreshes do not refresh provider inventory. Archived sessions and standalone archived chats sort together by latest update, ignoring manual order.
+- **Virtualized rows.** Derive row state from observables. Reusing a template must release the previous row's subscriptions, hovers, and animations. Request chat details through session management when a peer-chat row renders. Do not eagerly load collapsed or offscreen chats. Side chats shown in the side pane must not also appear or count toward summaries in the tree.

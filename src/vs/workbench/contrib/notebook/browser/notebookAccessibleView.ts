@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import { localize } from '../../../../nls.js';
 import { AccessibleViewProviderId, AccessibleViewType, AccessibleContentProvider } from '../../../../platform/accessibility/browser/accessibleView.js';
 import { IAccessibleViewImplementation } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
@@ -31,26 +32,106 @@ export function getAccessibleOutputProvider(editorService: IEditorService) {
 	const selections = notebookViewModel?.getSelections();
 	const notebookDocument = notebookViewModel?.notebookDocument;
 
-	if (!selections || !notebookDocument || !notebookEditor?.textModel) {
+	if (!selections?.length || !notebookDocument || !notebookEditor?.textModel) {
 		return;
 	}
 
-	const viewCell = notebookViewModel.viewCells[selections[0].start];
-	const outputContent = getAllOutputsText(notebookDocument, viewCell);
-
-	if (!outputContent) {
+	const initialCellIndex = selections[0].start;
+	const initialCell = notebookViewModel.viewCells[initialCellIndex];
+	if (!initialCell) {
 		return;
 	}
+
+	let currentCell = initialCell;
+	let lastKnownCellIndex = initialCellIndex;
+	let didNavigate = false;
+
+	const getCurrentCellIndex = (): number => {
+		const index = notebookViewModel.getCellIndex(currentCell);
+		if (index >= 0) {
+			lastKnownCellIndex = index;
+		}
+		return index;
+	};
+
+	const formatCellOutput = (cellIndex: number): string | undefined => {
+		const viewCell = notebookViewModel.viewCells[cellIndex];
+		if (!viewCell) {
+			return undefined;
+		}
+		const outputContent = getAllOutputsText(notebookDocument, viewCell);
+		if (!outputContent) {
+			return undefined;
+		}
+		const cellHeader = localize('notebook.accessibleView.cellOutputHeader', "Cell {0} of {1}", cellIndex + 1, notebookViewModel.viewCells.length);
+		return `${cellHeader}\n${outputContent}`;
+	};
+
+	const initialContent = formatCellOutput(initialCellIndex);
+	if (!initialContent) {
+		return;
+	}
+
+	let lastContent = initialContent;
+
+	const navigate = (step: 1 | -1): string | undefined => {
+		const currentIndex = getCurrentCellIndex();
+		const startIndex = currentIndex >= 0
+			? currentIndex + step
+			: step > 0
+				? Math.max(0, lastKnownCellIndex)
+				: Math.min(lastKnownCellIndex - 1, notebookViewModel.viewCells.length - 1);
+
+		for (let i = startIndex; i >= 0 && i < notebookViewModel.viewCells.length; i += step) {
+			const content = formatCellOutput(i);
+			if (content) {
+				currentCell = notebookViewModel.viewCells[i];
+				lastKnownCellIndex = i;
+				lastContent = content;
+				didNavigate = true;
+				return content;
+			}
+		}
+		return undefined;
+	};
 
 	return new AccessibleContentProvider(
 		AccessibleViewProviderId.Notebook,
 		{ type: AccessibleViewType.View },
-		() => { return outputContent; },
 		() => {
-			notebookEditor?.setFocus(selections[0]);
+			const cellIndex = getCurrentCellIndex();
+			if (cellIndex >= 0) {
+				const content = formatCellOutput(cellIndex);
+				if (content) {
+					lastContent = content;
+					return content;
+				}
+			}
+			return lastContent;
+		},
+		() => {
+			if (notebookEditor.hasModel() && notebookEditor.getViewModel() === notebookViewModel) {
+				const cellIndex = getCurrentCellIndex();
+				if (didNavigate) {
+					if (cellIndex >= 0) {
+						const range = { start: cellIndex, end: cellIndex + 1 };
+						notebookEditor.setFocus(range);
+						notebookEditor.setSelections([range]);
+						void notebookEditor.revealInView(currentCell);
+					}
+				} else if (cellIndex === initialCellIndex) {
+					notebookEditor.setFocus(selections[0]);
+				} else if (cellIndex >= 0) {
+					notebookEditor.setFocus({ start: cellIndex, end: cellIndex + 1 });
+				}
+			}
 			notebookEditor.focus();
 		},
 		AccessibilityVerbositySettingId.Notebook,
+		undefined,
+		undefined,
+		() => navigate(1),
+		() => navigate(-1),
 	);
 }
 

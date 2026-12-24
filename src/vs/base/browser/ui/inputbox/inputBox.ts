@@ -21,7 +21,7 @@ import { equals } from '../../../common/objects.js';
 import { ScrollbarVisibility } from '../../../common/scrollable.js';
 import './inputBox.css';
 import * as nls from '../../../../nls.js';
-import { MutableDisposable, type IDisposable } from '../../../common/lifecycle.js';
+import { DisposableStore, MutableDisposable, type IDisposable } from '../../../common/lifecycle.js';
 
 
 const $ = dom.$;
@@ -117,6 +117,7 @@ export class InputBox extends Widget {
 	private maxHeight: number = Number.POSITIVE_INFINITY;
 	private scrollableElement: ScrollableElement | undefined;
 	private readonly hover: MutableDisposable<IDisposable> = this._register(new MutableDisposable());
+	private readonly messageResizeObserver: MutableDisposable<IDisposable> = this._register(new MutableDisposable());
 
 	private _onDidChange = this._register(new Emitter<string>());
 	public get onDidChange(): Event<string> { return this._onDidChange.event; }
@@ -324,13 +325,15 @@ export class InputBox extends Widget {
 	}
 
 	public select(range: IRange | null = null): void {
-		this.input.select();
-
 		if (range) {
+			// A temporary select-all would publish the whole value to X11 PRIMARY.
 			this.input.setSelectionRange(range.start, range.end);
+			this.focus();
 			if (range.end === this.input.value.length) {
 				this.input.scrollLeft = this.input.scrollWidth;
 			}
+		} else {
+			this.input.select();
 		}
 	}
 
@@ -527,9 +530,12 @@ export class InputBox extends Widget {
 			},
 			onHide: () => {
 				this.state = 'closed';
+				this.messageResizeObserver.clear();
 			},
 			layout: layout
 		});
+
+		this.observeElementResize();
 
 		// ARIA Support
 		let alertText: string;
@@ -555,7 +561,26 @@ export class InputBox extends Widget {
 			this.contextViewProvider.hideContextView();
 		}
 
+		this.messageResizeObserver.clear();
 		this.state = 'idle';
+	}
+
+	/**
+	 * Keeps the validation message sized and anchored to the input while the
+	 * message is showing and the input itself is resized, e.g. because the
+	 * containing view was resized.
+	 */
+	private observeElementResize(): void {
+		const disposables = new DisposableStore();
+		const observer = disposables.add(new dom.DisposableResizeObserver('InputBox.validationMessage', () => {
+			// Ignore notifications for a hidden or detached input, laying out
+			// against a degenerate anchor would move the message to the corner.
+			if (this.element.isConnected && dom.getTotalWidth(this.element) > 0) {
+				this.layoutMessage();
+			}
+		}, dom.getWindow(this.element)));
+		disposables.add(observer.observe(this.element));
+		this.messageResizeObserver.value = disposables;
 	}
 
 	private layoutMessage(): void {

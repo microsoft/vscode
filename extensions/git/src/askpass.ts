@@ -106,7 +106,7 @@ export class Askpass implements IIPCHandler, ITerminalEnvironmentProvider {
 
 		const options: InputBoxOptions = {
 			password,
-			placeHolder: request,
+			placeHolder: password ? l10n.t('Password or personal access token') : request,
 			prompt: `Git: ${host}`,
 			ignoreFocusOut: true
 		};
