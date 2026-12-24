@@ -525,7 +525,7 @@ suite('SnippetController2', function () {
 		assert.strictEqual(model.getValue(), '    Hello World\n    New Line\n    more');
 	});
 
-	test.skip('Snippet transformation does not work after inserting variable using intellisense, #112362', function () {
+	test('Snippet transformation does not work after inserting variable using intellisense, #112362', function () {
 
 		{
 			// HAPPY - no nested snippet
@@ -538,6 +538,7 @@ suite('SnippetController2', function () {
 			editor.trigger('test', 'type', { text: 'foo: number;' });
 			ctrl.next();
 			assert.strictEqual(model.getValue(), `foo: number;\n\nfoo: 'number',`);
+			ctrl.dispose();
 		}
 
 		ctrl = instaService.createInstance(SnippetController2, editor);
@@ -550,7 +551,253 @@ suite('SnippetController2', function () {
 		ctrl.insert('number;');
 		ctrl.next();
 		assert.strictEqual(model.getValue(), `foo: number;\n\nfoo: 'number',`);
-		// editor.trigger('test', 'type', { text: ';' });
+	});
+
+	suite('transformation with nested snippet, #112362', function () {
+
+		const upcase = '${1/(.*)/${1:/upcase}/}';
+
+		function start(template: string, value = ''): void {
+			ctrl = instaService.createInstance(SnippetController2, editor);
+			model.setValue(value);
+			ctrl.insert(template);
+		}
+
+		function type(text: string): void {
+			editor.trigger('test', 'type', { text });
+		}
+
+		test('is applied after the last nested tabstop', function () {
+			start(`$1|${upcase}|$0`);
+			type('a');
+			ctrl.insert('foo(${1:x}, ${2:y})');
+			assert.strictEqual(model.getValue(), 'afoo(x, y)|afoo(x, y)|');
+			type('q');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'afoo(q, y)|afoo(q, y)|');
+			ctrl.next();
+			type(';');
+			assert.strictEqual(model.getValue(), 'afoo(q, y);|afoo(q, y);|');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'afoo(q, y);|AFOO(Q, Y);|');
+			assertSelections(editor, new Selection(1, 25, 1, 25));
+			assertContextKeys(contextKeys, false, false, false);
+		});
+
+		test('replaces a default value', function () {
+			start(`\${1:abc}|${upcase}|$0`);
+			ctrl.insert('foo($0)');
+			type('q');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(q)|FOO(Q)|');
+		});
+
+		test('without a mirror', function () {
+			start(`${upcase}|$2|$0`);
+			ctrl.insert('foo($0)');
+			type('q');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'FOO(Q)||');
+			assertSelections(editor, new Selection(1, 8, 1, 8));
+			assertContextKeys(contextKeys, true, true, true);
+
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(q)||');
+			type('r');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'FOO(R)||');
+		});
+
+		test('going back and forth', function () {
+			start(`$1|${upcase}|$2|$0`);
+			ctrl.insert('foo(${1:x}, ${2:y})$0');
+			ctrl.next();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(x, y)|foo(x, y)||');
+			assertSelections(editor, new Selection(1, 5, 1, 6), new Selection(1, 15, 1, 16));
+			ctrl.next();
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(x, y)|FOO(X, Y)||');
+			assertSelections(editor, new Selection(1, 21, 1, 21));
+
+			// back into the nested snippet
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(x, y)|foo(x, y)||');
+			assertSelections(editor, new Selection(1, 10, 1, 10), new Selection(1, 20, 1, 20));
+			assertContextKeys(contextKeys, true, true, true);
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(x, y)|FOO(X, Y)||');
+			assertSelections(editor, new Selection(1, 22, 1, 22));
+		});
+
+		test('is applied again after going back and editing', function () {
+			start(`$1|${upcase}|\${2:next}|$0`);
+			ctrl.insert('foo(${1:x})');
+			type('q');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(q)|FOO(Q)|next|');
+			assertSelections(editor, new Selection(1, 15, 1, 19));
+
+			ctrl.prev();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(q)|foo(q)|next|');
+			assertSelections(editor, new Selection(1, 5, 1, 6), new Selection(1, 12, 1, 13));
+			type('r');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(r)|FOO(R)|next|');
+			assertSelections(editor, new Selection(1, 15, 1, 19));
+		});
+
+		test('going back with touching placeholders and changing length', function () {
+			start('$1|${1/o/00/g}${2:next}|$0');
+			ctrl.insert('foo(${1:x})');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(x)|f0000(x)next|');
+			assertSelections(editor, new Selection(1, 16, 1, 20));
+			ctrl.prev();
+			ctrl.prev();
+			assertSelections(editor, new Selection(1, 5, 1, 6), new Selection(1, 12, 1, 13));
+			type('o');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(o)|f0000(00)next|');
+			assertSelections(editor, new Selection(1, 17, 1, 21));
+		});
+
+		test('going back keeps external edits of the transformed text', function () {
+			start(`$1|${upcase}|\${2:next}|$0`);
+			ctrl.insert('foo(${1:x})');
+			type('q');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(q)|FOO(Q)|next|');
+
+			model.applyEdits([{ range: new Range(1, 8, 1, 11), text: 'BAZ' }]);
+			assertContextKeys(contextKeys, true, true, true);
+
+			ctrl.prev();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(q)|BAZ(Q)|next|');
+			assertSelections(editor, new Selection(1, 5, 1, 6));
+			assertContextKeys(contextKeys, true, false, true);
+
+			// the other occurrence is still part of the snippet
+			type('r');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(r)|BAZ(Q)|next|');
+			assertSelections(editor, new Selection(1, 15, 1, 19));
+			ctrl.next();
+			assertSelections(editor, new Selection(1, 20, 1, 20));
+			assertContextKeys(contextKeys, false, false, false);
+		});
+
+		test('going back keeps external edits, without a mirror', function () {
+			start(`$1|${'${2/(.*)/${1:/upcase}/}'}|$3|$0`);
+			ctrl.next();
+			ctrl.insert('foo(${1:x})');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), '|FOO(X)||');
+			model.applyEdits([{ range: new Range(1, 2, 1, 5), text: 'BAZ' }]);
+
+			// skips the tabstops that are gone
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), '|BAZ(X)||');
+			assertSelections(editor, new Selection(1, 1, 1, 1));
+			assertContextKeys(contextKeys, true, false, true);
+			ctrl.next();
+			assertSelections(editor, new Selection(1, 9, 1, 9));
+		});
+
+		test('going back restores the text when only other text was edited', function () {
+			start(`$1|${upcase}|$2|$0`);
+			ctrl.insert('foo(${1:x})');
+			ctrl.next();
+			ctrl.next();
+			model.applyEdits([{ range: new Range(1, 1, 1, 1), text: '// ' }]);
+			ctrl.prev();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), '// foo(x)|foo(x)||');
+			assertSelections(editor, new Selection(1, 8, 1, 9), new Selection(1, 15, 1, 16));
+		});
+
+		test('going back after undo does not bring back undone text', function () {
+			start(`$1|${upcase}|$2|$0`);
+			ctrl.insert('foo(${1:x})');
+			type('q');
+			ctrl.next();
+			ctrl.next();
+			model.undo();
+			assert.strictEqual(model.getValue(), 'foo(x)|foo(x)||');
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'foo(x)|foo(x)||');
+		});
+
+		test('external edit of an inner transformed text', function () {
+			start('$1|${1/x/y/g}|$2|$0');
+			ctrl.insert('${1:a}-${1/a/x/}-$2');
+			ctrl.insert('f(${1:b})');
+			type('a');
+			ctrl.next();
+			ctrl.next();
+			// inner transformations are applied, the outer one isn't
+			assert.strictEqual(model.getValue(), 'f(a)-f(x)-|f(a)-f(x)-||');
+			model.applyEdits([{ range: new Range(1, 6, 1, 7), text: 'g' }]);
+			ctrl.prev();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'f(a)-g(x)-|f(a)-f(a)-||');
+			ctrl.finish();
+			assert.strictEqual(model.getValue(), 'f(a)-g(x)-|f(a)-f(y)-||');
+		});
+
+		test('nested more than once', function () {
+			start(`$1|${upcase}|$0`);
+			ctrl.insert('foo($1)');
+			ctrl.insert('bar($1)');
+			type('q');
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(bar(q))|foo(bar(q))|');
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'foo(bar(q))|FOO(BAR(Q))|');
+		});
+
+		test('inner transformation is applied before the outer one', function () {
+			start('$1|${1/x/y/g}|$2|$0');
+			ctrl.insert('$1-${1/a/x/g}');
+			ctrl.insert('f(${1:b})');
+			type('a');
+			ctrl.next();
+			ctrl.next();
+			ctrl.next();
+			assert.strictEqual(model.getValue(), 'f(a)-f(x)|f(a)-f(y)||');
+
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'f(a)-f(x)|f(a)-f(x)||');
+			ctrl.prev();
+			ctrl.prev();
+			assert.strictEqual(model.getValue(), 'f(a)-f(a)|f(a)-f(a)||');
+			type('aa');
+			ctrl.finish();
+			assert.strictEqual(model.getValue(), 'f(aa)-f(xx)|f(aa)-f(yy)||');
+		});
+
+		test('multiple cursors', function () {
+			ctrl = instaService.createInstance(SnippetController2, editor);
+			model.setValue('\n');
+			editor.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)]);
+			ctrl.insert(`$1|${upcase}|$0`);
+			ctrl.insert('foo($1)');
+			type('q');
+			ctrl.finish();
+			assert.strictEqual(model.getValue(), 'foo(q)|FOO(Q)|\nfoo(q)|FOO(Q)|');
+		});
 	});
 
 	suite('createEditsAndSnippetsFromEdits', function () {
