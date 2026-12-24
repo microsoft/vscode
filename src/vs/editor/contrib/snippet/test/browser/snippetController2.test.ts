@@ -582,6 +582,38 @@ suite('SnippetController2', function () {
 		}
 	}
 
+	for (const count of [1, 2, 3]) {
+		for (const nested of [false, true]) {
+			test(`transformation that changes the length before the final tabstop, ${count} cursor(s)${nested ? ', nested snippet' : ''}`, function () {
+				ctrl = instaService.createInstance(SnippetController2, editor);
+				model.setValue('\n'.repeat(count - 1));
+				const lines = Array.from({ length: count }, (_, i) => i + 1);
+				editor.setSelections(lines.map(line => new Selection(line, 1, line, 1)));
+				ctrl.insert('$1|${1/o/00/g}|$0');
+				if (nested) {
+					ctrl.insert('foo(${1:x})');
+					ctrl.next();
+				} else {
+					editor.trigger('test', 'type', { text: 'foo(x)' });
+				}
+				ctrl.next();
+				assert.strictEqual(model.getValue(), lines.map(() => 'foo(x)|f0000(x)|').join('\n'));
+				assertSelections(editor, ...lines.map(line => new Selection(line, 17, line, 17)));
+				assertContextKeys(contextKeys, false, false, false);
+			});
+		}
+	}
+
+	test('transformation that moves the cursor out of the active placeholder', function () {
+		ctrl = instaService.createInstance(SnippetController2, editor);
+		model.setValue('');
+		ctrl.insert('${1:o}${1/o//}$2|$0');
+		ctrl.next();
+		assert.strictEqual(model.getValue(), 'o|');
+		assertSelections(editor, new Selection(1, 2, 1, 2));
+		assertContextKeys(contextKeys, true, true, true);
+	});
+
 	suite('transformation with nested snippet, #112362', function () {
 
 		const upcase = '${1/(.*)/${1:/upcase}/}';
