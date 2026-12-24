@@ -15,7 +15,6 @@ import { IURITransformer } from '../../../base/common/uriIpc.js';
 import { Promises } from '../../../base/node/pfs.js';
 import { IMessagePassingProtocol } from '../../../base/parts/ipc/common/ipc.js';
 import { BufferedEmitter, PersistentProtocol, ProtocolConstants } from '../../../base/parts/ipc/common/ipc.net.js';
-import { toMessagePortData } from '../../../base/parts/ipc/node/ipc.mp.js';
 import { NodeSocket, WebSocketNodeSocket } from '../../../base/parts/ipc/node/ipc.net.js';
 import type { MessagePortMain, MessageEvent as UtilityMessageEvent } from '../../../base/parts/sandbox/node/electronTypes.js';
 import { boolean } from '../../../editor/common/config/editorOptions.js';
@@ -200,7 +199,7 @@ function _createExtHostProtocol(): Promise<IMessagePassingProtocol> {
 
 				resolve({
 					onMessage: onMessage.event,
-					send: message => port.postMessage(toMessagePortData(message))
+					send: message => port.postMessage(message.buffer)
 				});
 			};
 
