@@ -43,7 +43,7 @@ import { Disposable } from '../../../util/vs/base/common/lifecycle';
 
 export const getReadFileV2Description = (orig: vscode.LanguageModelToolInformation): vscode.LanguageModelToolInformation => ({
 	name: ToolName.ReadFile,
-	description: 'Read the contents of a file. Line numbers are 1-indexed. This tool will truncate its output at 2000 lines and may be called repeatedly with offset and limit parameters to read larger files in chunks. Binary files use offset/limit as byte offsets.',
+	description: 'Read the contents of a file. Line numbers are 1-indexed. This tool will truncate its output at 2000 lines and may be called repeatedly with offset and limit parameters to read more lines. Text lines longer than 2000 UTF-16 code units are truncated and marked individually. Binary files use offset/limit as byte offsets.',
 	tags: ['vscode_codesearch'],
 	source: undefined,
 	inputSchema: {
@@ -700,22 +700,20 @@ class ReadFileResult extends PromptElement<ReadFileResultProps> {
 			this.props.endLine - 1, Infinity,
 		);
 		const rawContents = documentSnapshot.getText(range);
-		let hadLongLines = false;
-		let contents = rawContents.split('\n').map(line => {
-			if (line.length > MAX_LINE_LENGTH) {
-				hadLongLines = true;
-				let end = MAX_LINE_LENGTH;
-				if (isHighSurrogate(line.charCodeAt(end - 1)) && isLowSurrogate(line.charCodeAt(end))) {
-					end--;
-				}
-				return line.slice(0, end) + ' [truncated]';
+		let contents = rawContents.split('\n').map((line, index) => {
+			const lineEnding = line.endsWith('\r') ? '\r' : '';
+			const originalLength = line.length - lineEnding.length;
+			if (originalLength <= MAX_LINE_LENGTH) {
+				return line;
 			}
-			return line;
-		}).join('\n');
 
-		if (hadLongLines) {
-			contents += `\n[One or more long lines were truncated at ${MAX_LINE_LENGTH} characters]\n`;
-		}
+			let shownLength = MAX_LINE_LENGTH;
+			if (isHighSurrogate(line.charCodeAt(shownLength - 1)) && isLowSurrogate(line.charCodeAt(shownLength))) {
+				shownLength--;
+			}
+			const lineNumber = this.props.startLine + index;
+			return `${line.slice(0, shownLength)} [line ${lineNumber} truncated: ${shownLength} of ${originalLength} UTF-16 code units shown]${lineEnding}`;
+		}).join('\n');
 
 		if (this.props.truncated) {
 			contents += `\n[File content truncated at line ${this.props.endLine}. Use ${ToolName.ReadFile} with offset/limit parameters to view more.]\n`;
