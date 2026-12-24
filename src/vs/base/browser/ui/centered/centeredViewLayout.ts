@@ -8,7 +8,7 @@ import { IView, IViewSize } from '../grid/grid.js';
 import { IBoundarySashes } from '../sash/sash.js';
 import { DistributeSizing, ISplitViewStyles, IView as ISplitViewView, Orientation, SplitView } from '../splitview/splitview.js';
 import { Color } from '../../../common/color.js';
-import { Event } from '../../../common/event.js';
+import { Emitter, Event } from '../../../common/event.js';
 import { DisposableStore, IDisposable } from '../../../common/lifecycle.js';
 
 export interface CenteredViewState {
@@ -27,8 +27,9 @@ const defaultState: CenteredViewState = {
 };
 
 const distributeSizing: DistributeSizing = { type: 'distribute' };
+const DEFAULT_MARGIN_MINIMUM_WIDTH = 60;
 
-function createEmptyView(background: Color | undefined): ISplitViewView<{ top: number; left: number }> {
+function createEmptyView(background: Color | undefined, getMinimumSize: () => number): ISplitViewView<{ top: number; left: number }> {
 	const element = $('.centered-layout-margin');
 	element.style.height = '100%';
 	if (background) {
@@ -38,7 +39,7 @@ function createEmptyView(background: Color | undefined): ISplitViewView<{ top: n
 	return {
 		element,
 		layout: () => undefined,
-		minimumSize: 60,
+		get minimumSize() { return getMinimumSize(); },
 		maximumSize: Number.POSITIVE_INFINITY,
 		onDidChange: Event.None
 	};
@@ -66,13 +67,17 @@ export class CenteredViewLayout implements IDisposable {
 	private didLayout = false;
 	private emptyViews: ISplitViewView<{ top: number; left: number }>[] | undefined;
 	private readonly splitViewDisposables = new DisposableStore();
+	private readonly onDidChangeMarginMinimum = new Emitter<IViewSize | undefined>();
+	private centeredLayoutMarginMinimumWidth: number;
 
 	constructor(
 		private container: HTMLElement,
 		private view: IView,
 		public state: CenteredViewState = { ...defaultState },
-		private centeredLayoutFixedWidth: boolean = false
+		private centeredLayoutFixedWidth: boolean = false,
+		centeredLayoutMarginMinimumWidth: number = DEFAULT_MARGIN_MINIMUM_WIDTH
 	) {
+		this.centeredLayoutMarginMinimumWidth = Math.max(0, centeredLayoutMarginMinimumWidth);
 		this.container.appendChild(this.view.element);
 		// Make sure to hide the split view overflow like sashes #52892
 		this.container.style.overflow = 'hidden';
@@ -82,7 +87,7 @@ export class CenteredViewLayout implements IDisposable {
 	get maximumWidth(): number { return this.splitView ? this.splitView.maximumSize : this.view.maximumWidth; }
 	get minimumHeight(): number { return this.view.minimumHeight; }
 	get maximumHeight(): number { return this.view.maximumHeight; }
-	get onDidChange(): Event<IViewSize | undefined> { return this.view.onDidChange; }
+	get onDidChange(): Event<IViewSize | undefined> { return Event.any(this.view.onDidChange, this.onDidChangeMarginMinimum.event); }
 
 	private _boundarySashes: IBoundarySashes = {};
 	get boundarySashes(): IBoundarySashes { return this._boundarySashes; }
@@ -139,6 +144,19 @@ export class CenteredViewLayout implements IDisposable {
 		}
 	}
 
+	setMarginMinimumWidth(minimumWidth: number): void {
+		const newMarginMinimumWidth = Math.max(0, minimumWidth);
+		if (this.centeredLayoutMarginMinimumWidth === newMarginMinimumWidth) {
+			return;
+		}
+
+		this.centeredLayoutMarginMinimumWidth = newMarginMinimumWidth;
+		if (this.splitView) {
+			this.resizeSplitViews();
+			this.onDidChangeMarginMinimum.fire(undefined);
+		}
+	}
+
 	private updateState() {
 		if (!!this.splitView) {
 			this.state.targetWidth = this.splitView.getViewSize(1);
@@ -187,7 +205,10 @@ export class CenteredViewLayout implements IDisposable {
 
 			this.splitView.layout(this.lastLayoutPosition.width, this.lastLayoutPosition);
 			const backgroundColor = this.style ? this.style.background : undefined;
-			this.emptyViews = [createEmptyView(backgroundColor), createEmptyView(backgroundColor)];
+			this.emptyViews = [
+				createEmptyView(backgroundColor, () => this.centeredLayoutMarginMinimumWidth),
+				createEmptyView(backgroundColor, () => this.centeredLayoutMarginMinimumWidth)
+			];
 
 			this.splitView.addView(this.emptyViews[0], distributeSizing, 0);
 			this.splitView.addView(toSplitViewView(this.view, () => this.lastLayoutPosition.height), distributeSizing, 1);
@@ -215,6 +236,7 @@ export class CenteredViewLayout implements IDisposable {
 	}
 
 	dispose(): void {
+		this.onDidChangeMarginMinimum.dispose();
 		this.splitViewDisposables.dispose();
 
 		if (this.splitView) {

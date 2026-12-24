@@ -489,6 +489,12 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': false,
 				'description': localize('centeredLayoutDynamicWidth', "Controls whether the centered layout tries to maintain constant width when the window is resized.")
 			},
+			'workbench.editor.centeredLayoutMarginMinimum': {
+				'type': 'integer',
+				'default': 60,
+				'minimum': 0,
+				'description': localize('centeredLayoutMarginMinimum', "Controls the minimum width in pixels of each side margin in Centered Layout. Set to 0 to allow the editor to expand to the full available width.")
+			},
 			'workbench.editor.doubleClickTabToToggleEditorGroupSizes': {
 				'type': 'string',
 				'enum': ['maximize', 'expand', 'off'],

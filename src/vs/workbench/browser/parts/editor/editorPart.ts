@@ -1249,8 +1249,19 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		this.doCreateGridControl();
 
 		// Centered layout widget
-		this.centeredLayoutWidget = this._register(new CenteredViewLayout(this.container, this.gridWidgetView, this.profileMemento[EditorPart.EDITOR_PART_CENTERED_VIEW_STORAGE_KEY], this._partOptions.centeredLayoutFixedWidth));
-		this._register(this.onDidChangeEditorPartOptions(e => this.centeredLayoutWidget.setFixedWidth(e.newPartOptions.centeredLayoutFixedWidth ?? false)));
+		this.centeredLayoutWidget = this._register(new CenteredViewLayout(
+			this.container,
+			this.gridWidgetView,
+			this.profileMemento[EditorPart.EDITOR_PART_CENTERED_VIEW_STORAGE_KEY],
+			this._partOptions.centeredLayoutFixedWidth,
+			this._partOptions.centeredLayoutMarginMinimum
+		));
+		this._register(this.onDidChangeEditorPartOptions(e => {
+			if (e.oldPartOptions.centeredLayoutFixedWidth !== e.newPartOptions.centeredLayoutFixedWidth) {
+				this.centeredLayoutWidget.setFixedWidth(e.newPartOptions.centeredLayoutFixedWidth);
+			}
+			this.centeredLayoutWidget.setMarginMinimumWidth(e.newPartOptions.centeredLayoutMarginMinimum);
+		}));
 
 		// Drag & Drop support
 		this.setupDragAndDropSupport(parent, this.container);

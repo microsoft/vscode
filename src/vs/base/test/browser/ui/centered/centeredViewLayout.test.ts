@@ -52,5 +52,39 @@ suite('CenteredViewLayout', () => {
 				widths: fixedWidth ? [220, 680] : [220, 1264],
 			});
 		});
+
+		test(`changing the minimum margin resizes the active editor (${fixedWidth ? 'fixed width' : 'margin ratios'})`, () => {
+			const view = store.add(new TestView(220, Number.POSITIVE_INFINITY, 70, Number.POSITIVE_INFINITY));
+			const state = { targetWidth: 800, leftMarginRatio: 0, rightMarginRatio: 0 };
+			const centered = store.add(new CenteredViewLayout($('.container'), view, state, fixedWidth));
+			centered.layout(800, 70, 0, 0);
+			centered.activate(true);
+
+			const geometry = () => [view.left, view.width, 800 - view.left - view.width];
+			const initial = geometry();
+			const minimumWidths: number[] = [];
+			store.add(centered.onDidChange(() => minimumWidths.push(centered.minimumWidth)));
+			centered.setMarginMinimumWidth(0);
+			const expanded = geometry();
+			centered.setMarginMinimumWidth(0);
+			centered.setMarginMinimumWidth(60);
+
+			assert.deepStrictEqual({ initial, expanded, restored: geometry(), minimumWidths }, {
+				initial: [60, 680, 60],
+				expanded: [0, 800, 0],
+				restored: [60, 680, 60],
+				minimumWidths: [220, 340],
+			});
+		});
 	}
+
+	test('a configured minimum still allows wider margins', () => {
+		const view = store.add(new TestView(220, Number.POSITIVE_INFINITY, 70, Number.POSITIVE_INFINITY));
+		const state = { targetWidth: 600, leftMarginRatio: 0.125, rightMarginRatio: 0.125 };
+		const centered = store.add(new CenteredViewLayout($('.container'), view, state, false, 0));
+		centered.layout(800, 70, 0, 0);
+		centered.activate(true);
+
+		assert.deepStrictEqual([centered.minimumWidth, view.left, view.width], [220, 100, 600]);
+	});
 });
