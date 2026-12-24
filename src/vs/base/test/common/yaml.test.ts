@@ -685,7 +685,7 @@ suite('YAML Parser', () => {
 		});
 
 		test('multiline scalar continues on lines that start with an indicator character', () => {
-			const lines = ['"quoted" word', `'tis fine`, '[link](url)', '[unclosed', '{name} here', '%percent', '|', '> more'];
+			const lines = ['"quoted" word', `'tis fine`, '[link](url)', '[unclosed', '{name} here', '%percent', '|', '> more', '- "quoted" item', '- [link](url)'];
 			const parsed = lines.map(line => {
 				const input = [
 					'a: b',

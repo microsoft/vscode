@@ -222,6 +222,9 @@ class YamlScanner {
 	// After the first key: value colon, subsequent ': ' on the same line is part of the scalar value.
 	private seenBlockColon = false;
 	private seenDocumentStart = 0;
+	// If the last content line ends with a plain scalar, the indentation that a line must exceed to continue it
+	private plainScalarParentIndent: number | undefined;
+	private seenContent = false;
 
 	constructor(private readonly input: string) { }
 
@@ -284,7 +287,10 @@ class YamlScanner {
 			if (c0 === '-' && c1 === '-' && c2 === '-' && isTerminator) {
 				this.tokens.push(makeToken(TokenType.DocumentStart, this.pos, this.pos + 3));
 				this.pos += 3;
+				this.seenContent = true;
+				this.plainScalarParentIndent = undefined;
 				this.scanLineContent();
+				this.updatePlainScalarParentIndent(this.tokens.length, indent);
 				this.scanNewline();
 				this.seenDocumentStart++;
 				return;
@@ -292,7 +298,10 @@ class YamlScanner {
 			if (c0 === '.' && c1 === '.' && c2 === '.' && isTerminator) {
 				this.tokens.push(makeToken(TokenType.DocumentEnd, this.pos, this.pos + 3));
 				this.pos += 3;
+				this.seenContent = true;
+				this.plainScalarParentIndent = undefined;
 				this.scanLineContent();
+				this.updatePlainScalarParentIndent(this.tokens.length, indent);
 				this.scanNewline();
 				return;
 			}
@@ -302,11 +311,14 @@ class YamlScanner {
 		if (this.peekChar() === '#') {
 			this.scanComment();
 			this.scanNewline();
+			this.plainScalarParentIndent = undefined;
 			return;
 		}
 
+		const firstTokenIndex = this.tokens.length;
+
 		// A line that continues a plain scalar is text, even if it starts with a character that is special elsewhere
-		if ('"\'[{|>%'.includes(this.peekChar()) && this.isPlainScalarContinuation(indent)) {
+		if ('"\'[{|>%-'.includes(this.peekChar()) && this.plainScalarParentIndent !== undefined && indent > this.plainScalarParentIndent) {
 			this.scanUnquotedScalar();
 		}
 
@@ -321,6 +333,7 @@ class YamlScanner {
 
 		// Scan the rest of the line for tokens
 		this.scanLineContent();
+		this.updatePlainScalarParentIndent(firstTokenIndex, indent);
 		this.scanNewline();
 	}
 
@@ -381,21 +394,17 @@ class YamlScanner {
 		}
 	}
 
-	/** Check if a line with the given indentation continues the plain scalar that ends the previous content line */
-	private isPlainScalarContinuation(indent: number): boolean {
-		if (this.flowDepth > 0) { return false; }
-		let hasScalar = false;
-		let i = this.tokens.length - 1;
-		for (; i >= 0; i--) {
-			const t = this.tokens[i];
-			if (t.type === TokenType.Scalar && t.format === 'none') {
-				hasScalar = true;
-			} else if (t.type !== TokenType.Newline && t.type !== TokenType.Indent) {
-				break;
-			}
+	/** Update `plainScalarParentIndent` after the content of a line, which starts at the given token, has been scanned */
+	private updatePlainScalarParentIndent(firstTokenIndex: number, indent: number): void {
+		const lastTokenIndex = this.tokens.length - 1;
+		const last = this.tokens[lastTokenIndex];
+		if (this.flowDepth > 0 || last.type !== TokenType.Scalar || last.format !== 'none') {
+			this.plainScalarParentIndent = undefined;
+		} else if (lastTokenIndex > firstTokenIndex || this.plainScalarParentIndent === undefined || indent <= this.plainScalarParentIndent) {
+			// A plain scalar starts on this line. At the document root it can continue at any indentation.
+			this.plainScalarParentIndent = this.seenContent || lastTokenIndex > firstTokenIndex ? this.getParentBlockIndent(lastTokenIndex - 1) : -1;
 		}
-		// Without a preceding token, the scalar is at the document root and can continue at any indentation
-		return hasScalar && (i < 0 || indent > this.getParentBlockIndent(i));
+		this.seenContent = true;
 	}
 
 	/** Check if '-' is a block sequence dash (followed by space, newline, or EOF) */
