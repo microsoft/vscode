@@ -25,7 +25,7 @@ import { agentHostCryptoOutDir, bundleAgentHostCrypto } from './agentHostCrypto.
 import { copyFile, mapWithConcurrency, MAX_CONCURRENT_FILE_OPERATIONS, transpileFile } from './transpile.ts';
 import { copyResources } from './resources.ts';
 import { optimizeSvgFiles } from './svg.ts';
-import { assertOneByteStartupBundle, bundleAssetLoaders, desktopWorkbenchEntryPoint, getBundleOptions } from './bundle.ts';
+import { assertOneByteStartupBundle, bundleAssetLoaders, bundleDesktopWorkbench, desktopWorkbenchCore, desktopWorkbenchEntryPoint, getBundleOptions } from './bundle.ts';
 import { compileStandaloneFiles } from './standalone.ts';
 import { copyMobileLibraries, mobileDirectory, mobileEntryPoint, mobilePlugin, mobileQuality, packageMobileExtensions, prepareMobile, writeMobileManifest } from './mobile.ts';
 
@@ -567,7 +567,9 @@ async function bundleToOutput(outDir: string, doMinify: boolean, doNls: boolean,
 			plugins,
 		};
 
-		const result = await esbuild.build(buildOptions);
+		const result = entryPoint === desktopWorkbenchEntryPoint
+			? await bundleDesktopWorkbench(path.join(REPO_ROOT, SRC_DIR), outDirPath, buildOptions)
+			: await esbuild.build(buildOptions);
 
 		buildResults.push({ outPath, result });
 	};
@@ -634,6 +636,7 @@ async function bundleToOutput(outDir: string, doMinify: boolean, doNls: boolean,
 			continue;
 		}
 
+		const privateNames = { next: 0 };
 		for (const file of result.outputFiles) {
 			await fs.promises.mkdir(path.dirname(file.path), { recursive: true });
 
@@ -647,7 +650,7 @@ async function bundleToOutput(outDir: string, doMinify: boolean, doNls: boolean,
 				// where true encapsulation matters more than the perf gain.
 				if (file.path.endsWith('.js') && doManglePrivates && !isExtensionHostBundle(file.path)) {
 					const preMangleCode = content;
-					const mangleResult = convertPrivateFields(content, file.path);
+					const mangleResult = convertPrivateFields(content, file.path, privateNames);
 					content = mangleResult.code;
 					if (mangleResult.editCount > 0) {
 						mangleStats.push({ file: path.relative(path.join(REPO_ROOT, outDir), file.path), result: mangleResult });
@@ -702,8 +705,10 @@ async function bundleToOutput(outDir: string, doMinify: boolean, doNls: boolean,
 	}
 
 	if (doMinify && target === 'desktop') {
-		const file = path.join(outDirPath, `${desktopWorkbenchEntryPoint}.js`);
-		assertOneByteStartupBundle(file, await fs.promises.readFile(file, 'utf8'), () => fs.readFileSync(`${file}.map`, 'utf8'));
+		for (const entry of [desktopWorkbenchEntryPoint, desktopWorkbenchCore]) {
+			const file = path.join(outDirPath, `${entry}.js`);
+			assertOneByteStartupBundle(file, await fs.promises.readFile(file, 'utf8'), () => fs.readFileSync(`${file}.map`, 'utf8'));
+		}
 	}
 
 	// Syntax-check JS files that were post-processed (mangle-privates, NLS).
