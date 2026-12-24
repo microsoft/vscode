@@ -1029,15 +1029,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: featuresExtensionsWhenContext
-			}, {
-				id: extensionsFilterSubMenu,
-				when: featuresExtensionsWhenContext,
-				group: '1_predefined',
-				order: 1,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('featured filter', "Featured")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@featured ')
 		});
 
@@ -1048,15 +1040,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CONTEXT_HAS_GALLERY
-			}, {
-				id: extensionsFilterSubMenu,
-				when: CONTEXT_HAS_GALLERY,
-				group: '1_predefined',
-				order: 2,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('most popular filter', "Most Popular")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@popular ')
 		});
 
@@ -1067,15 +1051,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CONTEXT_HAS_GALLERY
-			}, {
-				id: extensionsFilterSubMenu,
-				when: CONTEXT_HAS_GALLERY,
-				group: '1_predefined',
-				order: 2,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('most popular recommended', "Recommended")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@recommended ')
 		});
 
@@ -1086,15 +1062,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: CONTEXT_HAS_GALLERY
-			}, {
-				id: extensionsFilterSubMenu,
-				when: CONTEXT_HAS_GALLERY,
-				group: '1_predefined',
-				order: 2,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('recently published filter', "Recently Published")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@recentlyPublished ')
 		});
 
@@ -1116,7 +1084,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 					when: CONTEXT_HAS_GALLERY,
 					order: index,
 				}],
-				run: () => this.extensionsWorkbenchService.openSearch(`@category:"${category.toLowerCase()}"`)
+				run: () => this.filterSearch(`@category:"${category.toLowerCase()}"`)
 			});
 		});
 
@@ -1125,14 +1093,6 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			title: localize2('installedExtensions', 'Show Installed Extensions'),
 			category: ExtensionsLocalizedLabel,
 			f1: true,
-			menu: [{
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				order: 1,
-			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('installed filter', "Installed")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@installed ')
 		});
 
@@ -1143,14 +1103,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER, CONTEXT_HAS_WEB_SERVER)
-			}, {
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				order: 3,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('builtin filter', "Built-in")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@builtin ')
 		});
 
@@ -1160,15 +1113,6 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			category: ExtensionsLocalizedLabel,
 			precondition: CONTEXT_HAS_GALLERY,
 			f1: true,
-			menu: [{
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				when: CONTEXT_HAS_GALLERY,
-				order: 2,
-			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('extension updates filter', "Updates")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@updates')
 		});
 
@@ -1179,15 +1123,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER),
-			}, {
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				order: 6,
-				when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER),
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('workspace unsupported filter', "Workspace Unsupported")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@workspaceUnsupported')
 		});
 
@@ -1198,14 +1134,7 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER, CONTEXT_HAS_WEB_SERVER)
-			}, {
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				order: 4,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('enabled filter', "Enabled")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@enabled ')
 		});
 
@@ -1216,15 +1145,29 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			menu: [{
 				id: MenuId.CommandPalette,
 				when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER, CONTEXT_HAS_WEB_SERVER)
-			}, {
-				id: extensionsFilterSubMenu,
-				group: '3_installed',
-				order: 5,
 			}],
-			menuTitles: {
-				[extensionsFilterSubMenu.id]: localize('disabled filter', "Disabled")
-			},
 			run: () => this.extensionsWorkbenchService.openSearch('@disabled ')
+		});
+
+		// In contrast to the commands above, the filter menu keeps the search terms
+		[
+			{ filter: 'featured', title: localize('featured filter', "Featured"), when: featuresExtensionsWhenContext, group: '1_predefined', order: 1 },
+			{ filter: 'popular', title: localize('most popular filter', "Most Popular"), when: CONTEXT_HAS_GALLERY, group: '1_predefined', order: 2 },
+			{ filter: 'recommended', title: localize('most popular recommended', "Recommended"), when: CONTEXT_HAS_GALLERY, group: '1_predefined', order: 2 },
+			{ filter: 'recentlyPublished', title: localize('recently published filter', "Recently Published"), when: CONTEXT_HAS_GALLERY, group: '1_predefined', order: 2 },
+			{ filter: 'installed', title: localize('installed filter', "Installed"), when: undefined, group: '3_installed', order: 1 },
+			{ filter: 'updates', title: localize('extension updates filter', "Updates"), when: CONTEXT_HAS_GALLERY, group: '3_installed', order: 2 },
+			{ filter: 'builtin', title: localize('builtin filter', "Built-in"), when: undefined, group: '3_installed', order: 3 },
+			{ filter: 'enabled', title: localize('enabled filter', "Enabled"), when: undefined, group: '3_installed', order: 4 },
+			{ filter: 'disabled', title: localize('disabled filter', "Disabled"), when: undefined, group: '3_installed', order: 5 },
+			{ filter: 'workspaceUnsupported', title: localize('workspace unsupported filter', "Workspace Unsupported"), when: ContextKeyExpr.or(CONTEXT_HAS_LOCAL_SERVER, CONTEXT_HAS_REMOTE_SERVER), group: '3_installed', order: 6 },
+		].forEach(({ filter, title, when, group, order }) => {
+			this.registerExtensionAction({
+				id: `extensions.actions.filterSearch.${filter}`,
+				title,
+				menu: [{ id: extensionsFilterSubMenu, when, group, order }],
+				run: () => this.filterSearch(`@${filter}`)
+			});
 		});
 
 		const extensionsSortSubMenu = new MenuId('extensionsSortSubMenu');
@@ -1920,6 +1863,16 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
 			}
 		});
 
+	}
+
+	/**
+	 * Applies a filter to the current search.
+	 */
+	private async filterSearch(filter: string): Promise<void> {
+		const extensionsViewPaneContainer = ((await this.viewsService.openViewContainer(VIEWLET_ID, true))?.getViewPaneContainer()) as IExtensionsViewPaneContainer | undefined;
+		const query = Query.parse(extensionsViewPaneContainer?.searchValue ?? '').withFilter(filter).toString();
+		extensionsViewPaneContainer?.search(query === filter ? `${query} ` : query); // ready to type search terms
+		extensionsViewPaneContainer?.focus();
 	}
 
 	private registerExtensionAction(extensionActionOptions: IExtensionActionOptions): IDisposable {

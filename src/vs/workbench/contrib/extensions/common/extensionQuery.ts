@@ -9,6 +9,33 @@ import { EXTENSION_CATEGORIES } from '../../../../platform/extensions/common/ext
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { Extensions, IExtensionFeaturesRegistry } from '../../../services/extensionManagement/common/extensionFeatures.js';
 
+const MARKETPLACE_FILTERS = ['featured', 'popular', 'recentlypublished'];
+const LOCAL_FILTERS = ['installed', 'updates', 'outdated', 'recentlyupdated', 'restartrequired', 'enabled', 'disabled', 'builtin'];
+
+/**
+ * Which other filters are kept when a filter is applied. All others don't have an effect or no results together with it.
+ */
+const COMBINABLE_FILTERS: Record<string, readonly string[] | undefined> = {
+	category: [...MARKETPLACE_FILTERS, ...LOCAL_FILTERS, 'tag', 'ext'],
+	featured: ['category', 'tag', 'ext'],
+	popular: ['category', 'tag', 'ext'],
+	recentlypublished: ['category', 'tag', 'ext'],
+	installed: ['category'],
+	updates: ['category'],
+	enabled: ['category', 'builtin'],
+	disabled: ['category', 'builtin'],
+	builtin: ['category', 'enabled', 'disabled'],
+};
+
+/**
+ * @returns the lower case name of the filter, or `undefined` for a search term. Filters with a value, such as
+ * `@recommended:keymaps`, are different from those without, except for the ones that always have one.
+ */
+function getFilterName(part: string): string | undefined {
+	const match = /^@?(?<name>category|tag|ext):/i.exec(part) ?? /^@(?<name>.+)$/.exec(part);
+	return match?.groups?.name.toLowerCase();
+}
+
 export class Query {
 
 	constructor(public value: string, public sortBy: string) {
@@ -78,6 +105,34 @@ export class Query {
 			return '';
 		});
 		return new Query(value, sortBy);
+	}
+
+	/**
+	 * Applies a filter such as `@installed` or `@category:"themes"`. Search terms are kept, and so are those
+	 * filters that can be combined with the new one.
+	 */
+	withFilter(filter: string): Query {
+		const newFilter = getFilterName(filter);
+		const combinableFilters = COMBINABLE_FILTERS[newFilter ?? ''] ?? [];
+		const parts = [filter];
+		for (const part of this.value.match(/(?:"[^"]*"|\S)+/g) ?? []) {
+			const existingFilter = getFilterName(part);
+			if (!existingFilter || combinableFilters.includes(existingFilter)) {
+				parts.push(part);
+			}
+		}
+
+		// Some filters are only recognized in front of the search terms
+		const order = (part: string) => {
+			const name = getFilterName(part);
+			return !name ? 2 : name === 'category' ? 1 : 0;
+		};
+		parts.sort((a, b) => order(a) - order(b));
+
+		// These filters are sort orders themselves
+		const sortBy = newFilter === 'popular' || newFilter === 'recentlypublished' ? '' : this.sortBy;
+
+		return new Query(parts.join(' '), sortBy);
 	}
 
 	toString(): string {

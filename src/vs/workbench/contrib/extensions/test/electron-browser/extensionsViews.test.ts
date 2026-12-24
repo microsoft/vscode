@@ -59,6 +59,7 @@ import { IUserDataProfileService } from '../../../../services/userDataProfile/co
 import { UserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfileService.js';
 import { toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { Query } from '../../common/extensionQuery.js';
 import { IListService, ListService, WorkbenchPagedList } from '../../../../../platform/list/browser/listService.js';
 
 suite('ExtensionsViews Tests', () => {
@@ -503,6 +504,32 @@ suite('ExtensionsViews Tests', () => {
 		await testableView.show('@disabled category:"programming languages"').then(result => {
 			assert.strictEqual(result.length, 1, 'Unexpected number of results for @disabled query with quoted category inlcuding space');
 			assert.strictEqual(result.get(0).name, localDisabledLanguage.manifest.name, 'Unexpected extension for @disabled query with quoted category including space.');
+		});
+	});
+
+	test('Test local query results after applying another filter', async () => {
+		const names = async (value: string, filter: string) => {
+			// The view container removes the @ in front of categories
+			const result = await testableView.show(Query.parse(value).withFilter(filter).toString().replace(/@category/g, 'category'));
+			return Array.from({ length: result.length }, (_, index) => result.get(index).name).sort();
+		};
+
+		assert.deepStrictEqual({
+			installed: await names('first', '@installed'),
+			enabled: await names('@installed first', '@enabled'),
+			disabled: await names('first @enabled', '@disabled'),
+			builtin: await names('@installed my', '@builtin'),
+			enabledBuiltin: await names('@builtin my', '@enabled'),
+			category: await names('@installed first', '@category:"themes"'),
+			keptCategory: await names('@category:"programming languages" tag:other', '@disabled'),
+		}, {
+			installed: [localDisabledTheme.manifest.name, localEnabledTheme.manifest.name],
+			enabled: [localEnabledTheme.manifest.name],
+			disabled: [localDisabledTheme.manifest.name],
+			builtin: [builtInBasic.manifest.name, builtInTheme.manifest.name],
+			enabledBuiltin: [builtInBasic.manifest.name, builtInTheme.manifest.name],
+			category: [localDisabledTheme.manifest.name, localEnabledTheme.manifest.name],
+			keptCategory: [localDisabledLanguage.manifest.name],
 		});
 	});
 

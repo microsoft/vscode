@@ -173,4 +173,47 @@ suite('Extension query', () => {
 		Query.suggestions('@category:blah', null).some(x => x === '@category:"extension packs" ');
 		Query.suggestions('@category:"extension packs"', null).every(x => x !== '@category:formatters ');
 	});
+
+	test('withFilter keeps search terms and replaces filters that cannot be combined', () => {
+		const withFilter = (value: string, filter: string) => Query.parse(value).withFilter(filter).toString();
+		assert.deepStrictEqual([
+			withFilter('', '@installed'),
+			withFilter('jinja', '@installed'),
+			withFilter('jinja @sort:installs', '@installed'),
+			withFilter('@installed jinja html', '@enabled'),
+			withFilter('jinja @installed', '@installed'),
+			withFilter('@builtin git', '@enabled'),
+			withFilter('@enabled @builtin git', '@disabled'),
+			withFilter('@recommended:keymaps vim', '@popular'),
+			withFilter('@contribute:commands publisher:"some one" me@home', '@disabled'),
+			withFilter('@category:"themes" @tag:dark night', '@installed'),
+			withFilter('@category:"themes" @tag:dark night', '@popular'),
+			withFilter('@category:"themes" @tag:dark night', '@recommended'),
+			withFilter('jinja @sort:rating', '@popular'),
+			withFilter('jinja', '@category:"themes"'),
+			withFilter('@installed category:"themes" jinja @sort:name', '@category:"programming languages"'),
+			withFilter('jinja @installed', '@category:"themes"'),
+			withFilter('@recommended jinja', '@category:"themes"'),
+			withFilter('@id:a.b jinja', '@category:"themes"'),
+		], [
+			'@installed',
+			'@installed jinja',
+			'@installed jinja @sort:installs',
+			'@enabled jinja html',
+			'@installed jinja',
+			'@enabled @builtin git',
+			'@disabled @builtin git',
+			'@popular vim',
+			'@disabled publisher:"some one" me@home',
+			'@installed @category:"themes" night',
+			'@popular @tag:dark @category:"themes" night',
+			'@recommended night',
+			'@popular jinja',
+			'@category:"themes" jinja',
+			'@installed @category:"programming languages" jinja @sort:name',
+			'@installed @category:"themes" jinja',
+			'@category:"themes" jinja',
+			'@category:"themes" jinja',
+		]);
+	});
 });
