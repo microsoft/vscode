@@ -5,10 +5,12 @@
 
 import './media/agenttitlebarstatuswidget.css';
 import { $, addDisposableListener, EventType, getWindow, isHTMLElement, reset } from '../../../../../../base/browser/dom.js';
+import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event as EventUtils } from '../../../../../../base/common/event.js';
+import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -143,6 +145,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 	private _container: HTMLElement | undefined;
 	private readonly _dynamicDisposables = this._register(new DisposableStore());
+	private readonly _statusHoverLifecycleOptions = { groupId: generateUuid() };
 
 	/** The currently displayed in-progress session (if any) - clicking pill opens this */
 
@@ -954,9 +957,6 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			}
 		}));
 
-		// Hover delegate for status sections
-		const hoverDelegate = getDefaultHoverDelegate('mouse');
-
 		// Only show status indicators if chat.viewSessions.enabled is true
 		const viewSessionsEnabled = this.configurationService.getValue<boolean>(ChatConfiguration.ChatViewSessionsEnabled) !== false;
 
@@ -1009,7 +1009,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			const unreadTooltip = unreadSessions.length === 1
 				? localize('unreadSessionsTooltip1', "{0} unread session", unreadSessions.length)
 				: localize('unreadSessionsTooltip', "{0} unread sessions", unreadSessions.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, unreadSection, unreadTooltip));
+			disposables.add(this.hoverService.setupDelayedHover(unreadSection, { content: unreadTooltip, style: HoverStyle.Pointer }, this._statusHoverLifecycleOptions));
 		}
 
 		// Needs-input section - shows sessions requiring user attention (approval/confirmation/input)
@@ -1042,7 +1042,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			}));
 
 			const needsInputTooltip = localize('needsInputSessionsTooltip', "{0} sessions need input", attentionNeededSessions.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, needsInputSection, needsInputTooltip));
+			disposables.add(this.hoverService.setupDelayedHover(needsInputSection, { content: needsInputTooltip, style: HoverStyle.Pointer }, this._statusHoverLifecycleOptions));
 		}
 
 		// In-progress section - shows sessions that are actively running (excludes needs-input)
@@ -1078,7 +1078,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			const activeTooltip = inProgressOnly.length === 1
 				? localize('activeSessionsTooltip1', "{0} session in progress", inProgressOnly.length)
 				: localize('activeSessionsTooltip', "{0} sessions in progress", inProgressOnly.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, activeSection, activeTooltip));
+			disposables.add(this.hoverService.setupDelayedHover(activeSection, { content: activeTooltip, style: HoverStyle.Pointer }, this._statusHoverLifecycleOptions));
 		}
 
 		// Append status sections in the correct order and register for roving tabindex

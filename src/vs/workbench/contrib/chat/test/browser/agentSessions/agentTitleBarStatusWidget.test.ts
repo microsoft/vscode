@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAction } from '../../../../../../base/common/actions.js';
 import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
@@ -17,9 +18,15 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { IMenuService } from '../../../../../../platform/actions/common/actions.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
+import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
+import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -27,11 +34,13 @@ import { IEditorGroupsService } from '../../../../../services/editor/common/edit
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IChatWidgetService } from '../../../browser/chat.js';
+import { AgentSessionStatus, IAgentSession } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessionsService.js';
 import { IAgentTitleBarStatusService } from '../../../browser/agentSessions/experiments/agentTitleBarStatusService.js';
 import { AgentTitleBarStatusWidget } from '../../../browser/agentSessions/experiments/agentTitleBarStatusWidget.js';
 import { WindowTitle } from '../../../../../browser/parts/titlebar/windowTitle.js';
 import { ISessionWorkspaceTitle } from '../../../../../services/sessions/browser/sessionWorkspaceTitle.js';
+import { ChatConfiguration } from '../../../common/constants.js';
 
 suite('AgentTitleBarStatusWidget', () => {
 
@@ -52,7 +61,7 @@ suite('AgentTitleBarStatusWidget', () => {
 		}) as T;
 	}
 
-	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined } = { sessionWorkspaceTitle: undefined }) {
+	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined; badgeSessions?: readonly IAgentSession[]; hoverService?: IHoverService } = { sessionWorkspaceTitle: undefined }) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const windowTitle = inert<WindowTitle>({
 			workspaceName: 'repo-tasks',
@@ -65,20 +74,26 @@ suite('AgentTitleBarStatusWidget', () => {
 		});
 
 		instantiationService.stub(IAgentTitleBarStatusService, inert<IAgentTitleBarStatusService>({ mode: 'default', sessionInfo: undefined }));
-		instantiationService.stub(IHoverService, inert<IHoverService>());
+		instantiationService.stub(IHoverService, mode.hoverService ?? inert<IHoverService>());
 		instantiationService.stub(ICommandService, inert<ICommandService>());
 		instantiationService.stub(IKeybindingService, inert<IKeybindingService>());
-		instantiationService.stub(IAgentSessionsService, inert<IAgentSessionsService>({ model: inert({ sessions: [] }) }));
-		instantiationService.stub(IWorkspaceContextService, inert<IWorkspaceContextService>());
+		instantiationService.stub(IAgentSessionsService, inert<IAgentSessionsService>({ model: inert({ sessions: mode.badgeSessions ?? [] }) }));
+		instantiationService.stub(IWorkspaceContextService, inert<IWorkspaceContextService>({ getWorkbenchState: () => mode.badgeSessions ? WorkbenchState.FOLDER : WorkbenchState.EMPTY }));
 		instantiationService.stub(IEditorGroupsService, inert<IEditorGroupsService>({ partOptions: { showTabs: 'multiple' } }));
 		instantiationService.stub(IEditorService, inert<IEditorService>());
 		instantiationService.stub(IMenuService, inert<IMenuService>({ createMenu: () => inert({ getActions: () => [] }) }));
 		instantiationService.stub(IContextKeyService, inert<IContextKeyService>());
 		instantiationService.stub(IStorageService, inert<IStorageService>({ onDidChangeValue: () => Event.None, get: () => undefined, getBoolean: () => false, getNumber: () => 0 }));
-		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: () => undefined }));
+		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: (key: string) => mode.badgeSessions && key === ChatConfiguration.AgentStatusEnabled ? 'badge' : undefined }));
 		instantiationService.stub(IChatEntitlementService, inert<IChatEntitlementService>());
 		instantiationService.stub(IChatWidgetService, inert<IChatWidgetService>());
 		instantiationService.stub(ITelemetryService, inert<ITelemetryService>());
+		if (mode.badgeSessions) {
+			instantiationService.stub(IContextMenuService, inert<IContextMenuService>());
+			instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+			instantiationService.stub(INotificationService, inert<INotificationService>());
+			instantiationService.stub(IThemeService, new TestThemeService());
+		}
 
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		store.add({ dispose: () => container.remove() });
@@ -86,6 +101,28 @@ suite('AgentTitleBarStatusWidget', () => {
 		widget.render(container);
 		return { container, widget };
 	}
+
+	test('session counts use element-anchored hovers in the same group', () => {
+		const registrations: { target: HTMLElement; style: HoverStyle | undefined; groupId: string | undefined }[] = [];
+		const setupDelayedHover: IHoverService['setupDelayedHover'] = (target, options, lifecycle) => {
+			registrations.push({ target, style: (typeof options === 'function' ? options() : options).style, groupId: lifecycle?.groupId });
+			return Disposable.None;
+		};
+		const badgeSessions = [AgentSessionStatus.InProgress, AgentSessionStatus.NeedsInput].map(status => inert<IAgentSession>({
+			resource: URI.parse(`test:/${status}`), status, isArchived: () => false, isRead: () => false,
+		}));
+		const { container } = renderWidget({ current: undefined }, disposables.add(new DisposableStore()), {
+			sessionWorkspaceTitle: undefined,
+			badgeSessions,
+			hoverService: inert<IHoverService>({ setupDelayedHover }),
+		});
+
+		const byTarget = new Map(registrations.map(({ target, style, groupId }) => [target, { style, groupId }]));
+		const badges = [...container.querySelectorAll<HTMLElement>('.agent-status-badge-section[role="button"]')];
+		const groupId = byTarget.get(badges[0])?.groupId;
+		assert.ok(groupId);
+		assert.deepStrictEqual(badges.map(badge => byTarget.get(badge)), Array.from({ length: 3 }, () => ({ style: HoverStyle.Pointer, groupId })));
+	});
 
 	test('the focusable button keeps its Quick Access name and adds the folder location while switched', () => {
 		const location = { current: undefined as IFolderLocation | undefined };
