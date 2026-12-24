@@ -79,6 +79,11 @@ export interface IQuickPickItem extends IQuickItem {
 	 */
 	detail?: string;
 	/**
+	 * Whether icon syntax such as `$(zap)` in the texts of the item renders as an icon. Defaults to true.
+	 * Set it to false when the texts are not under your control, such as file names.
+	 */
+	supportIcons?: boolean;
+	/**
 	 * The tooltip for the quick pick item.
 	 */
 	tooltip?: string | IMarkdownString;

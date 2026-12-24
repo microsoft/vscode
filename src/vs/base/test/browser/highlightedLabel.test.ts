@@ -28,6 +28,12 @@ suite('HighlightedLabel', () => {
 		assert.strictEqual(label.element.innerHTML, '<span class="codicon codicon-symbol-class codicon-colored"></span> hello');
 	});
 
+	test('renders again when only icon support changes', function () {
+		label.set('$(zap) hello', undefined, undefined, undefined, true);
+		label.set('$(zap) hello', undefined, undefined, undefined, false);
+		assert.strictEqual(label.element.innerHTML, '$(zap) hello');
+	});
+
 	test('escape html', function () {
 		label.set('hel<lo');
 		assert.strictEqual(label.element.innerHTML, 'hel&lt;lo');
