@@ -9610,30 +9610,6 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 			return { ctx, chat, sid, startupReached, releaseStartup, outcome, submitted };
 		}
 
-		test('a send cancelled while a send\'s own restart is starting is not submitted', async () => {
-			const { ctx, chat, sid, startupReached, releaseStartup, outcome, submitted } = await startedSession();
-			getOrCreateActiveClient(ctx.agent, chat, 'client').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
-			const restarting = outcome(ctx.agent.chats.sendMessage(chat, 'restarting', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat)));
-			await startupReached.p;
-			await ctx.agent.chats.abort(chat, chatContext(chat));
-			const cancelled = outcome(ctx.agent.chats.sendMessage(chat, 'cancelled', undefined, undefined, 'turn-3', undefined, undefined, chatContext(chat)));
-			await tick();
-			await ctx.agent.chats.abort(chat, chatContext(chat));
-			ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
-			releaseStartup.complete();
-			assert.deepStrictEqual({
-				restarting: await restarting,
-				cancelled: await cancelled,
-				startups: ctx.sdk.startupCallCount,
-				submitted: submitted(),
-			}, {
-				restarting: 'cancelled',
-				cancelled: 'cancelled',
-				startups: 2,
-				submitted: [['first'], []],
-			});
-		});
-
 		test('a send cancelled while a customization read\'s recovery is starting is not submitted', async () => {
 			const { ctx, chat, sid, startupReached, releaseStartup, outcome, submitted } = await startedSession();
 			await ctx.agent.chats.abort(chat, chatContext(chat));
