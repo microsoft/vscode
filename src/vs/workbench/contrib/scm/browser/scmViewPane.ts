@@ -2364,7 +2364,8 @@ export class SCMViewPane extends ViewPane {
 						await this.tree.updateChildren(undefined);
 					}
 
-					if (focusedInput) {
+					// Recycling the input row can leave focus on the body. Respect any new focus target.
+					if (focusedInput && isActiveElement(this.treeContainer.ownerDocument.body)) {
 						this.inputRenderer.getRenderedInputWidget(focusedInput)?.focus();
 					}
 
