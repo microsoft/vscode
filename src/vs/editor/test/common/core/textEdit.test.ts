@@ -107,4 +107,35 @@ suite('TextEdit', () => {
 			test(`case ${seed}`, () => runTest(seed));
 		}
 	});
+
+	suite('mapPosition', () => {
+		test('multi-line to multi-line replacement', () => {
+			const edit = TextEdit.replace(new Range(1, 3, 2, 4), 'X\nY');
+			assert.deepStrictEqual(edit.mapPosition(new Position(2, 5)), new Position(2, 3));
+		});
+
+		test('single-line to multi-line insertion', () => {
+			const edit = TextEdit.insert(new Position(1, 3), '\n');
+			assert.deepStrictEqual(edit.mapPosition(new Position(1, 5)), new Position(2, 3));
+		});
+
+		test('multi-line to single-line replacement', () => {
+			const edit = TextEdit.replace(new Range(1, 3, 2, 4), 'XY');
+			assert.deepStrictEqual(edit.mapPosition(new Position(2, 5)), new Position(1, 6));
+		});
+
+		test('chained replacements across lines', () => {
+			const edit = new TextEdit([
+				new TextReplacement(new Range(1, 2, 1, 4), 'Z'),
+				new TextReplacement(new Range(1, 6, 2, 3), 'A\nB'),
+			]);
+			assert.deepStrictEqual(edit.mapPosition(new Position(2, 4)), new Position(2, 3));
+
+			const collapse = new TextEdit([
+				new TextReplacement(new Range(1, 2, 1, 4), 'XYZ'),
+				new TextReplacement(new Range(1, 5, 2, 3), 'AB'),
+			]);
+			assert.deepStrictEqual(collapse.mapPosition(new Position(2, 4)), new Position(1, 9));
+		});
+	});
 });

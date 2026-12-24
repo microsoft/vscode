@@ -74,28 +74,15 @@ export class TextEdit {
 
 			const end = replacement.range.getEndPosition();
 			const len = TextLength.ofText(replacement.text);
+			const startPos = new Position(start.lineNumber + lineDelta, start.column + (start.lineNumber + lineDelta === curLine ? columnDeltaInCurLine : 0));
+			const endPos = len.addToPosition(startPos);
 			if (position.isBefore(end)) {
-				const startPos = new Position(start.lineNumber + lineDelta, start.column + (start.lineNumber + lineDelta === curLine ? columnDeltaInCurLine : 0));
-				const endPos = len.addToPosition(startPos);
 				return rangeFromPositions(startPos, endPos);
 			}
 
-			if (start.lineNumber + lineDelta !== curLine) {
-				columnDeltaInCurLine = 0;
-			}
-
-			lineDelta += len.lineCount - (replacement.range.endLineNumber - replacement.range.startLineNumber);
-
-			if (len.lineCount === 0) {
-				if (end.lineNumber !== start.lineNumber) {
-					columnDeltaInCurLine += len.columnCount - (end.column - 1);
-				} else {
-					columnDeltaInCurLine += len.columnCount - (end.column - start.column);
-				}
-			} else {
-				columnDeltaInCurLine = len.columnCount;
-			}
-			curLine = end.lineNumber + lineDelta;
+			lineDelta = endPos.lineNumber - end.lineNumber;
+			columnDeltaInCurLine = endPos.column - end.column;
+			curLine = endPos.lineNumber;
 		}
 
 		return new Position(position.lineNumber + lineDelta, position.column + (position.lineNumber + lineDelta === curLine ? columnDeltaInCurLine : 0));
