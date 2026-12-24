@@ -310,7 +310,7 @@ export class Extension implements IExtension {
 
 	get description(): string {
 		const local = this.getLocal();
-		if (local?.manifest.description) {
+		if (local?.manifest.description !== undefined) {
 			return local.manifest.description;
 		}
 		return this.gallery ? this.gallery.description : this.getManifestFromLocalOrResource()?.description ?? '';

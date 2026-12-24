@@ -391,39 +391,33 @@ suite('ExtensionsWorkbenchServiceTest', () => {
 	});
 
 	test('test description and icon are from the installed extension when it is newer than the gallery extension', async () => {
-		const local = aLocalExtension('local1', {
-			publisher: 'localPublisher1',
-			version: '1.2.0',
-			description: 'localDescription1',
-			icon: 'localIcon1',
-		}, {
-			location: URI.file('localPath1')
-		});
-		const gallery = aGalleryExtension(local.manifest.name, {
-			identifier: local.identifier,
+		const local1 = aLocalExtension('local1', { version: '1.2.0', description: 'localDescription1', icon: 'localIcon1' }, { location: URI.file('localPath1') });
+		const local2 = aLocalExtension('local2', { version: '1.2.0', description: '', icon: 'localIcon2' }, { location: URI.file('localPath2') });
+		const galleryExtensions = [local1, local2].map(local => aGalleryExtension(local.manifest.name, {
 			version: '1.1.0',
-			publisher: local.manifest.publisher,
-			description: 'galleryDescription1',
+			description: 'galleryDescription',
 		}, {}, {
 			...noAssets,
 			icon: { uri: 'uri:icon', fallbackUri: 'fallback:icon' },
-		});
-		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local]);
-		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(gallery));
-		instantiationService.stubPromise(IExtensionGalleryService, 'getCompatibleExtension', gallery);
-		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', [gallery]);
+		}));
+		instantiationService.stubPromise(IExtensionManagementService, 'getInstalled', [local1, local2]);
+		instantiationService.stubPromise(IExtensionGalleryService, 'query', aPage(...galleryExtensions));
+		instantiationService.stubPromise(IExtensionGalleryService, 'getExtensions', galleryExtensions);
 		testObject = await aWorkbenchService();
 		await testObject.queryLocal();
-		await Event.toPromise(testObject.onChange);
+		await Event.toPromise(Event.filter(testObject.onChange, () => testObject.local.every(({ gallery }) => !!gallery)));
 
-		const { version, latestVersion, outdated, description, iconUrl } = testObject.local[0];
-		assert.deepStrictEqual({ version, latestVersion, outdated, description, iconUrl }, {
-			version: '1.2.0',
+		assert.deepStrictEqual(testObject.local.map(({ latestVersion, outdated, description, iconUrl }) => ({ latestVersion, outdated, description, iconUrl })), [{
 			latestVersion: '1.1.0',
 			outdated: false,
 			description: 'localDescription1',
 			iconUrl: FileAccess.uriToBrowserUri(URI.file('localPath1/localIcon1')).toString(true),
-		});
+		}, {
+			latestVersion: '1.1.0',
+			outdated: false,
+			description: '',
+			iconUrl: FileAccess.uriToBrowserUri(URI.file('localPath2/localIcon2')).toString(true),
+		}]);
 	});
 
 	test('test same-version blocking metadata changes are refreshed before returning gallery results', async () => {
