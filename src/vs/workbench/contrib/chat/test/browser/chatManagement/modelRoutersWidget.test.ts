@@ -34,8 +34,11 @@ import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/m
 import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
 import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
+import { IModelRouterIconService } from '../../../browser/agentSessions/agentHost/modelRouterIconService.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
+import { NullLanguageModelsService } from '../../common/languageModels.js';
+import { IUpdateService, StateType } from '../../../../../../platform/update/common/update.js';
 
 suite('ModelRoutersWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -54,7 +57,7 @@ suite('ModelRoutersWidget', () => {
 
 	const models = new Map<string, ILanguageModelChatMetadata>([
 		['opus', model('claude-opus', 'Opus', {
-			configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'high'] }, contextSize: { enum: [200_000, 1_000_000] } } },
+			configurationSchema: { properties: { thinkingLevel: { enum: ['low', 'high'], default: 'high' }, contextSize: { enum: [200_000, 1_000_000] } } },
 		})],
 		['haiku', model('claude-haiku', 'Haiku')],
 		['auto', model('auto', 'Auto')],
@@ -85,6 +88,9 @@ suite('ModelRoutersWidget', () => {
 		}
 	}
 
+	/** The agent's Auto, as a host that has Copilot Fusion presents it. The account can run it at two of its levels. */
+	const fusion = model('fusion', 'Copilot Fusion', { autoModelFusion: true, configurationSchema: { properties: { tier: { enum: ['balance', 'hydrafusion', 'hydrafusion-max'], enumItemLabels: ['Standard', 'High', 'Max'], enumItemDisabled: [false, false, true] } } } });
+
 	function createWidget(hasUnsavedChanges = false, hasListedModels = true, provider = new InMemoryFileSystemProvider(), remoteAuthority?: string) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('div'));
 		container.style.width = '900px';
@@ -109,11 +115,17 @@ suite('ModelRoutersWidget', () => {
 			}
 			onDidListModels.fire(harnessId);
 		};
-		instantiationService.stub(ILanguageModelsService, new class extends mock<ILanguageModelsService>() {
+		instantiationService.stub(ILanguageModelsService, new class extends NullLanguageModelsService {
 			override readonly onDidChangeLanguageModels = onDidListModels.event;
 			override getLanguageModelIds() { return hasListedModels ? [...models.keys(), ...laterModels.keys()].filter(key => !unlisted.has(key)) : []; }
 			override lookupLanguageModel(id: string) { return models.get(id) ?? laterModels.get(id); }
 		}());
+		// The routes' model pickers say whether an update is waiting.
+		instantiationService.stub(IUpdateService, { state: { type: StateType.Uninitialized } });
+		instantiationService.stub(IModelRouterIconService, new class extends mock<IModelRouterIconService>() {
+			override getIcon() { return undefined; }
+			override setIcon() { }
+		});
 		instantiationService.stub(ITextFileService, new class extends mock<ITextFileService>() {
 			override isDirty() { return hasUnsavedChanges; }
 		}());
@@ -183,7 +195,7 @@ suite('ModelRoutersWidget', () => {
 			input.dispatchEvent(new InputEvent('input', { bubbles: true }));
 		};
 		/** Resolves once the widget has changed what it shows so that `condition` holds, as it does after reading a file. */
-		const shows = (condition: () => boolean) => new Promise<void>(resolve => {
+		const shows = (condition: () => boolean, root: HTMLElement = container) => new Promise<void>(resolve => {
 			if (condition()) {
 				resolve();
 				return;
@@ -194,9 +206,66 @@ suite('ModelRoutersWidget', () => {
 					resolve();
 				}
 			});
-			observer.observe(container, { childList: true, subtree: true, characterData: true });
+			observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
 		});
-		return { widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
+		/** A route's model field, and what it reads as. */
+		const modelField = (position: number) => {
+			const field = container.querySelectorAll('.model-router-form-route')[position - 1].querySelector('.language-model-select-box')!;
+			return {
+				button: field.querySelector<HTMLElement>('.language-model-select-box-button')!,
+				model: field.querySelector('.language-model-select-box-model')!.textContent,
+				settings: field.querySelector('.language-model-select-box-settings')!.textContent,
+			};
+		};
+		const modelFields = () => [...container.querySelectorAll('.model-router-form-route')].map((_, index) => modelField(index + 1).model);
+		/** The models of the open list. */
+		const listedModels = () => [...mainWindow.document.querySelectorAll<HTMLElement>('.action-widget .monaco-list-row')];
+		const pickModel = (position: number, name: string) => {
+			modelField(position).button.click();
+			listedModels().find(row => row.textContent?.startsWith(name))!.click();
+		};
+		/** Opens the details of a route's model, and reads the effort and context they show. */
+		const openDetails = (position: number) => {
+			const { button, model, settings } = modelField(position);
+			button.click();
+			mainWindow.document.querySelector<HTMLElement>(`[role="button"][aria-label^="${model} Details"]`)!.click();
+			const card = mainWindow.document.querySelector('.chat-model-card')!;
+			return {
+				model, settings,
+				card: [...card.querySelectorAll('.chat-model-card-section')].filter(section => section.querySelector('[role="radio"]')).map(section => ({
+					heading: section.querySelector('.chat-model-card-section-heading')!.textContent,
+					choices: [...section.querySelectorAll('[role="radio"]')].map(choice => `${choice.textContent}${choice.getAttribute('aria-checked') === 'true' ? ' (checked)' : ''}`),
+				})),
+				canReset: !!mainWindow.document.querySelector('[aria-label="Reset to Default"]'),
+			};
+		};
+		/** What the details of a route's model say that its effort is when the route sets none. */
+		const describeDefaultEffort = async (position: number) => {
+			openDetails(position);
+			const label = mainWindow.document.querySelector('.chat-model-card [role="radio"][aria-label^="Default, "]')!.getAttribute('aria-label')!;
+			await closeDetails();
+			return label;
+		};
+		const closeDetails = async () => {
+			const card = mainWindow.document.querySelector('.chat-model-card')!;
+			const popup = card.closest('.context-view') ?? mainWindow.document.body;
+			(popup.querySelector('.monaco-list') ?? card).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+			await shows(() => !mainWindow.document.querySelector('.chat-model-card'), mainWindow.document.body);
+		};
+		const readDetails = async (position: number) => {
+			const details = openDetails(position);
+			await closeDetails();
+			return details;
+		};
+		/** Chooses a setting in the details of a route's model, and closes them once the route has it, which its field then shows. */
+		const chooseSetting = async (position: number, heading: 'Effort Level' | 'Context', label: string) => {
+			const { settings } = openDetails(position);
+			const section = [...mainWindow.document.querySelectorAll('.chat-model-card .chat-model-card-section')].find(candidate => candidate.querySelector('.chat-model-card-section-heading')?.textContent === heading)!;
+			[...section.querySelectorAll<HTMLElement>('[role="radio"]')].find(choice => choice.textContent === label)!.click();
+			await shows(() => modelField(position).settings !== settings);
+			await closeDetails();
+		};
+		return { describeDefaultEffort, modelField, modelFields, listedModels, pickModel, readDetails, chooseSetting, widget, container, fileService, rows, search, button, starts, start, isShown, nextChat: () => Event.toPromise(onDidStartChat.event), type, shows, listModels, nextError: () => Event.toPromise(onDidError.event), nextMenu: () => Event.toPromise(onDidShowMenu.event), onDidShowMenu: onDidShowMenu.event, choose: (label: string) => chosen = label, chosenDone: () => chosenRun, unlistModel, nextConfirmation: (answer: boolean) => { confirmed = answer; return Event.toPromise(onDidConfirm.event); }, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
 	test('lists this agent\'s routers with their routes under the ways to start one, and offers no search while they are few', () => {
@@ -373,19 +442,19 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('the form writes a new router to the user\'s folder', async () => {
-		const { container, fileService, button, type, start } = createWidget();
+		const { container, fileService, button, type, start, readDetails, chooseSetting, modelField, listedModels } = createWidget();
 		start('Start Blank').click();
 		// Routes can run on the agent's models, not on ones that route themselves.
-		const selects = () => [...container.querySelector('.model-router-form-route')!.querySelectorAll('select')];
-		const choose = (select: HTMLSelectElement, index: number) => {
-			select.selectedIndex = index;
-			select.dispatchEvent(new UIEvent('change'));
-		};
-		const offered = selects().map(select => [...select.options].map(option => option.textContent));
-		// Opus can be fixed to High on its long window. Haiku, the second route's model, has neither to choose.
-		choose(selects()[1], 2);
-		choose(selects()[2], 1);
+		modelField(1).button.click();
+		const offered = listedModels().map(row => ['Opus', 'Haiku', 'Auto', 'Daily Driver', 'Elsewhere'].find(name => row.textContent?.startsWith(name))).filter(name => name !== undefined);
+		modelField(1).button.click();
+		// Without an effort of its own the route runs at the one the router picks.
+		const details = await readDetails(1);
+		await chooseSetting(1, 'Effort Level', 'Low');
+		await chooseSetting(1, 'Context', '1M');
 		type('Guidance for route 1', 'Plan first.\nThen run the tests.');
+		// A field says what is wrong with it while it has the focus.
+		container.querySelector<HTMLElement>('[aria-label="Router name"]')!.focus();
 		type('Router name', 'Daily Driver');
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		// A field says what is wrong with it once it is typed in, and the router can't be created until every field is right.
@@ -409,12 +478,22 @@ suite('ModelRoutersWidget', () => {
 		await written;
 		assert.deepStrictEqual({
 			offered,
+			details,
 			taken,
 			incomplete,
 			canCreateWhileWriting,
 			content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString(),
 		}, {
-			offered: [['Opus', 'Haiku'], ['Default', 'Low', 'High'], ['Default', 'Long (1M)']],
+			offered: ['Haiku', 'Opus'],
+			details: {
+				model: 'Opus',
+				settings: 'Default \u00b7 200K',
+				card: [
+					{ heading: 'Effort Level', choices: ['Default (checked)', 'Low', 'High'] },
+					{ heading: 'Context', choices: ['200K (checked)', '1M'] },
+				],
+				canReset: false,
+			},
 			taken: { fields: ['Router name'], message: 'A router named daily-driver already exists.', canCreate: false },
 			incomplete: { fields: [], canCreate: false },
 			canCreateWhileWriting: false,
@@ -425,7 +504,7 @@ suite('ModelRoutersWidget', () => {
 				'routes:',
 				'  - name: feature',
 				'    model: claude-opus',
-				'    effort: high',
+				'    effort: low',
 				'    context-size: long',
 				'    when: Building a feature.',
 				'    guidance: |',
@@ -464,28 +543,134 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('a route\'s model changes what its effort and context offer without drawing the route again', () => {
-		const { container, start } = createWidget();
+	test('another model for a route starts its effort and context over, without drawing the route again', async () => {
+		const { container, start, modelField, pickModel, chooseSetting } = createWidget();
 		start('Start Blank').click();
 		const route = container.querySelector('.model-router-form-route')!;
-		const guidance = route.querySelector('[aria-label="Guidance for route 1"]')!;
-		const [modelSelect, ...settings] = route.querySelectorAll('select');
-		const choose = (select: HTMLSelectElement, index: number) => {
-			select.selectedIndex = index;
-			select.dispatchEvent(new UIEvent('change'));
-		};
-		const offered = () => settings.map(select => ({ options: [...select.options].map(option => option.textContent), chosen: select.selectedOptions[0]?.textContent, disabled: select.disabled }));
-		choose(settings[0], 2);
-		const opus = offered();
-		choose(modelSelect, 1);
-		const haiku = offered();
-		choose(modelSelect, 0);
-		assert.deepStrictEqual({ opus, haiku, opusAgain: offered(), kept: [route, guidance, modelSelect, ...settings].every(element => element.isConnected) }, {
-			opus: [{ options: ['Default', 'Low', 'High'], chosen: 'High', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
-			haiku: [{ options: ['Default'], chosen: 'Default', disabled: true }, { options: ['Default'], chosen: 'Default', disabled: true }],
-			opusAgain: [{ options: ['Default', 'Low', 'High'], chosen: 'Default', disabled: false }, { options: ['Default', 'Long (1M)'], chosen: 'Default', disabled: false }],
+		const elements = [route, route.querySelector('[aria-label="Guidance for route 1"]')!, modelField(1).button];
+		const field = () => [modelField(1).model, modelField(1).settings];
+		await chooseSetting(1, 'Effort Level', 'Low');
+		const changed = field();
+		pickModel(1, 'Haiku');
+		const haiku = field();
+		pickModel(1, 'Opus');
+		assert.deepStrictEqual({ changed, haiku, opusAgain: field(), kept: elements.every(element => element.isConnected) }, {
+			changed: ['Opus', 'Low \u00b7 200K'],
+			haiku: ['Haiku', ''],
+			opusAgain: ['Opus', 'Default \u00b7 200K'],
 			kept: true,
 		});
+	});
+
+	test('a route shows the effort it runs at without one of its own, and choosing that leaves the route without one', async () => {
+		const { container, fileService, button, shows, readDetails, chooseSetting } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (routeEffort: string) => `version: 1\ndescription: d\neffort: high\nroutes:\n  - model: claude-opus\n${routeEffort}    when: One.\n  - model: claude-haiku\n    when: Two.\n`;
+		await fileService.writeFile(file, VSBuffer.fromString(content('    effort: low\n')));
+		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await shows(() => !!container.querySelector('.model-router-form'));
+		const effort = async () => {
+			const { settings, card, canReset } = await readDetails(1);
+			return { settings, choices: card[0].choices, canReset };
+		};
+		const own = await effort();
+		await chooseSetting(1, 'Effort Level', 'High');
+		const chosen = await effort();
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Save').click();
+		await written;
+		assert.deepStrictEqual({ own, chosen, saved: (await fileService.readFile(file)).value.toString() }, {
+			own: { settings: 'Low \u00b7 200K', choices: ['Low (checked)', 'High'], canReset: true },
+			// The router fixes High for the routes that set none.
+			chosen: { settings: 'High \u00b7 200K', choices: ['Low', 'High (checked)'], canReset: false },
+			saved: content(''),
+		});
+	});
+
+	test('a model the agent does not list, such as a family, keeps its settings, can be configured, and can be gone back to', async () => {
+		const { container, fileService, button, shows, readDetails, chooseSetting, pickModel, modelField } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (settings: string) => `version: 1\ndescription: d\nroutes:\n  - model: opus\n${settings}    when: One.\n  - model: claude-haiku\n    when: Two.\n`;
+		await fileService.writeFile(file, VSBuffer.fromString(content('    effort: high\n    context-size: long\n')));
+		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await shows(() => !!container.querySelector('.model-router-form'));
+		const field = () => [modelField(1).model, modelField(1).settings];
+		const { card } = await readDetails(1);
+		const opened = field();
+		await chooseSetting(1, 'Effort Level', 'Low');
+		await chooseSetting(1, 'Context', 'Default');
+		const changed = field();
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		pickModel(1, 'Haiku');
+		const replaced = field();
+		pickModel(1, 'opus');
+		const goneBackTo = field();
+		await chooseSetting(1, 'Effort Level', 'High');
+		button('Save').click();
+		await written;
+		assert.deepStrictEqual({ card, opened, changed, replaced, goneBackTo, saved: (await fileService.readFile(file)).value.toString() }, {
+			card: [
+				// The efforts of the models that the agent lists.
+				{ heading: 'Effort Level', choices: ['Default', 'Low', 'High (checked)'] },
+				{ heading: 'Context', choices: ['Default', 'Long (checked)'] },
+			],
+			opened: ['opus', 'High \u00b7 Long'],
+			changed: ['opus', 'Low \u00b7 Default'],
+			replaced: ['Haiku', ''],
+			goneBackTo: ['opus', 'Default \u00b7 Default'],
+			saved: content('    effort: high\n'),
+		});
+	});
+
+	test('a route can be fixed at its model\'s default effort, and left to the router again', async () => {
+		const { container, fileService, button, shows, chooseSetting, modelField } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (effort: string) => `version: 1\ndescription: d\nroutes:\n  - model: claude-opus\n${effort}    when: One.\n  - model: claude-haiku\n    when: Two.\n`;
+		const openForm = async () => {
+			container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+			await shows(() => !!container.querySelector('.model-router-form'));
+			return modelField(1).settings;
+		};
+		const save = async () => {
+			const written = Event.toPromise(fileService.onDidRunOperation);
+			button('Save').click();
+			await written;
+			await shows(() => !container.querySelector('.model-router-form'));
+			return (await fileService.readFile(file)).value.toString();
+		};
+		await fileService.writeFile(file, VSBuffer.fromString(content('    effort: low\n')));
+		await openForm();
+		await chooseSetting(1, 'Effort Level', 'High');
+		const fixed = await save();
+		const reopened = await openForm();
+		await chooseSetting(1, 'Effort Level', 'Default');
+		assert.deepStrictEqual({ fixed, reopened, automatic: await save() }, { fixed: content('    effort: high\n'), reopened: 'High \u00b7 200K', automatic: content('') });
+	});
+
+	test('a larger context that a route asks for on a model without one is shown, and can be taken back', async () => {
+		const { container, fileService, button, shows, chooseSetting, modelField, readDetails } = createWidget();
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const content = (context: string) => `version: 1\ndescription: d\nroutes:\n  - model: claude-opus\n    when: One.\n  - model: claude-haiku\n${context}    when: Two.\n`;
+		await fileService.writeFile(file, VSBuffer.fromString(content('    context-size: long\n')));
+		container.querySelector<HTMLElement>('.monaco-list-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		await shows(() => !!container.querySelector('.model-router-form'));
+		const { settings, card } = await readDetails(2);
+		await chooseSetting(2, 'Context', 'Default');
+		const changed = modelField(2).settings;
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Save').click();
+		await written;
+		assert.deepStrictEqual({ settings, card, changed, saved: (await fileService.readFile(file)).value.toString() }, {
+			settings: 'Long', card: [{ heading: 'Context', choices: ['Default', 'Long (checked)'] }], changed: 'Default', saved: content(''),
+		});
+	});
+
+	test('a route can run on an on-device model', () => {
+		const { listModels, start, pickModel, modelFields } = createWidget();
+		listModels(model('vscode-on-device/example-flash', 'Example Flash'));
+		start('Start Blank').click();
+		pickModel(1, 'Example Flash');
+		assert.deepStrictEqual(modelFields(), ['Example Flash', 'Haiku']);
 	});
 
 	test('the form writes a router with one route, which is all a router needs, and says why its only route can\'t be removed', async () => {
@@ -521,7 +706,7 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a router opens in the form from its file, and saving keeps what the form does not show', async () => {
-		const { container, fileService, button, type, shows } = createWidget();
+		const { container, fileService, button, type, shows, modelFields } = createWidget();
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
 		const content = (changes: { description: string; when: string; examples?: string }) => [
 			'version: 1',
@@ -549,8 +734,8 @@ suite('ModelRoutersWidget', () => {
 			name: container.querySelector<HTMLInputElement>('[aria-label="Router name"]')!.value,
 			// The example requests an earlier version listed are part of `when`.
 			when: container.querySelector<HTMLTextAreaElement>('[aria-label="When to use route 1"]')!.value,
-			// A model the agent does not list is offered as the file writes it, and a context size the model does not have stays.
-			selects: [...container.querySelectorAll<HTMLSelectElement>('.model-router-form select')].map(select => select.selectedOptions[0]?.textContent),
+			// A model the agent does not list is shown as the file writes it.
+			models: modelFields(),
 		};
 		type('Router description', 'Opus for features, Haiku for the rest.');
 		type('When to use route 1', 'Building or changing a feature.');
@@ -568,7 +753,7 @@ suite('ModelRoutersWidget', () => {
 		button('Save').click();
 		await written;
 		assert.deepStrictEqual({ shown, refused, saved: (await fileService.readFile(file)).value.toString() }, {
-			shown: { title: 'Edit Model Router', name: 'Daily Driver', when: 'Building a feature. Examples: "add a setting"', selects: ['opus', 'Default', 'Default', 'Haiku', 'Default', 'Long'] },
+			shown: { title: 'Edit Model Router', name: 'Daily Driver', when: 'Building a feature. Examples: "add a setting"', models: ['opus', 'Haiku'] },
 			refused: 'daily-driver.model-router.yaml has changed since it was opened here. Cancel, and edit the router again.',
 			// Only what changed is written, so the file's comments stay. A `when` that is written takes the place of the listed examples.
 			saved: `# Ours\n${content({ description: 'Opus for features, Haiku for the rest.', when: 'Building or changing a feature.' })}`,
@@ -667,7 +852,8 @@ suite('ModelRoutersWidget', () => {
 	test('the form\'s Fallback picks the route used when none clearly fits, and the file names it unless it is the first', async () => {
 		const { container, fileService, button, type, start } = createWidget();
 		start('Start Blank').click();
-		const choices = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-button')];
+		// The first group offers the fallback. The levels of Copilot Fusion are in another.
+		const choices = () => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
 		const fallback = () => ({
 			// The route that is chosen is starred.
 			offered: choices().map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`),
@@ -700,28 +886,128 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
+	test('the effort of a route without its own is only said to be picked by the router while there is another route, and one chosen before that is kept', async () => {
+		const { container, start, listModels, describeDefaultEffort, chooseSetting, modelField } = createWidget();
+		listModels(fusion);
+		start('Start Blank').click();
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		const fallback = (label: string) => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-button')].find(choice => choice.textContent === label)!.click();
+		const withFusion = await describeDefaultEffort(1);
+		fallback('Route 1');
+		const alone = await describeDefaultEffort(1);
+		await chooseSetting(1, 'Effort Level', 'High');
+		container.querySelector<HTMLElement>('.mcp-config-form-kv-add .monaco-button')!.click();
+		assert.deepStrictEqual({ withFusion, alone, withAnother: await describeDefaultEffort(1), kept: modelField(1).settings }, {
+			withFusion: 'Default, The router picks the effort for each chat',
+			alone: 'Default, What the model runs at by itself, while the router has no other route to pick from',
+			withAnother: 'Default, The router picks the effort for each chat',
+			kept: 'High \u00b7 200K',
+		});
+	});
+
+	test('a new router falls back to Copilot Fusion where the agent has it, at a level of the account\'s, or to a route', async () => {
+		const { container, fileService, button, type, start, listModels } = createWidget();
+		listModels(fusion);
+		start('Start Blank').click();
+		const groups = () => [...container.querySelectorAll<HTMLElement>('.model-router-form-fallback .monaco-custom-radio')];
+		const choices = (group: HTMLElement) => [...group.querySelectorAll<HTMLElement>('.monaco-button')];
+		// What is chosen is starred. The levels show while Copilot Fusion is the fallback.
+		const read = (group: HTMLElement) => group.style.display === 'none' ? undefined : choices(group).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}`);
+		const state = () => ({
+			fallback: read(groups()[0]),
+			level: read(groups()[1]),
+			canCreate: !button('Create').classList.contains('disabled'),
+			canSwitch: !container.querySelector('.model-router-form-switching .monaco-custom-toggle')!.classList.contains('disabled'),
+		});
+		container.querySelector<HTMLElement>('[aria-label="Remove Route 2"]')!.click();
+		type('Router name', 'Work Day');
+		type('Router description', 'Opus for features, Copilot Fusion for the rest.');
+		// The one route is routed to beside Copilot Fusion, so it says when, and a chat can move between the two.
+		const opened = state();
+		type('When to use route 1', 'Building a feature.');
+		// With the route as the fallback there is nothing to route between.
+		choices(groups()[0])[1].click();
+		const route = state();
+		choices(groups()[0])[0].click();
+		choices(groups()[1])[1].click();
+		const high = state();
+		const written = Event.toPromise(fileService.onDidRunOperation);
+		button('Create').click();
+		await written;
+		assert.deepStrictEqual({ opened, route, high, content: (await fileService.readFile(URI.file('/.agents/model-routers/work-day.model-router.yaml'))).value.toString() }, {
+			opened: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard *', 'High'], canCreate: false, canSwitch: true },
+			route: { fallback: ['Copilot Fusion', 'Route 1 *'], level: undefined, canCreate: true, canSwitch: false },
+			high: { fallback: ['Copilot Fusion *', 'Route 1'], level: ['Standard', 'High *'], canCreate: true, canSwitch: true },
+			content: 'version: 1\ndisplay-name: Work Day\ndescription: Opus for features, Copilot Fusion for the rest.\nfallback: copilot-fusion-high\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n',
+		});
+	});
+
+	test('Copilot Fusion as the fallback takes the room of one route, and is the fallback of a new router whenever the agent lists it', () => {
+		const choices = (container: HTMLElement) => [...container.querySelector('.model-router-form-fallback .monaco-custom-radio')!.querySelectorAll<HTMLElement>('.monaco-button')];
+		const read = (container: HTMLElement) => choices(container).map(choice => `${choice.textContent}${choice.classList.contains('active') ? ' *' : ''}${choice.classList.contains('disabled') ? ', off' : ''}`);
+		const full = createWidget();
+		full.listModels(fusion);
+		full.start('Start Blank').click();
+		const add = () => full.button('Add Route');
+		for (let routes = 2; routes < 9; routes++) {
+			add().click();
+		}
+		const canAddToNine = !add().classList.contains('disabled');
+		// With a route as the fallback there is room for a tenth, and then none for Copilot Fusion.
+		choices(full.container)[1].click();
+		add().click();
+		// A form that opened before the agent listed its models.
+		const untouched = createWidget(false, false);
+		untouched.start('Start Blank').click();
+		const before = read(untouched.container);
+		untouched.listModels(fusion);
+		const chosen = createWidget(false, false);
+		chosen.start('Start Blank').click();
+		choices(chosen.container)[1].click();
+		chosen.listModels(fusion);
+		assert.deepStrictEqual({ canAddToNine, full: read(full.container).slice(0, 2), before, untouched: read(untouched.container), chosen: read(chosen.container) }, {
+			canAddToNine: false,
+			full: ['Copilot Fusion, off', 'Route 1 *'],
+			before: ['Route 1 *', 'Route 2'],
+			untouched: ['Copilot Fusion *', 'Route 1', 'Route 2'],
+			chosen: ['Copilot Fusion', 'Route 1', 'Route 2 *'],
+		});
+	});
+
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {
-		const { container, type, listModels, start } = createWidget(false, false);
+		const { container, type, listModels, start, modelFields } = createWidget(false, false);
 		start('Start Blank').click();
 		const name = () => container.querySelector<HTMLInputElement>('[aria-label="Route 1 name"]')!;
-		const selects = () => [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('select')!);
-		const offered = () => [...selects()[0].querySelectorAll('option')].map(option => option.textContent);
 		type('Route 1 name', 'feature');
 		name().focus();
 		name().setSelectionRange(2, 4);
-		const before = offered();
+		const before = modelFields();
 		listModels();
-		const first = offered();
+		const first = modelFields();
 		// The two routes start on different models, which routes without a name need, and keep them when another is listed.
 		listModels(model('claude-sonnet', 'Sonnet'));
-		assert.deepStrictEqual({ before, first, later: offered(), chosen: selects().map(select => select.selectedOptions[0]?.textContent), focused: mainWindow.document.activeElement === name(), value: name().value, selection: [name().selectionStart, name().selectionEnd] }, {
-			before: [],
+		assert.deepStrictEqual({ before, first, later: modelFields(), focused: mainWindow.document.activeElement === name(), value: name().value, selection: [name().selectionStart, name().selectionEnd] }, {
+			before: ['No models available', 'No models available'],
 			first: ['Opus', 'Haiku'],
-			later: ['Opus', 'Haiku', 'Sonnet'],
-			chosen: ['Opus', 'Haiku'],
+			later: ['Opus', 'Haiku'],
 			focused: true,
 			value: 'feature',
 			selection: [2, 4],
+		});
+	});
+
+	test('a list of models that is open stays open as the agent\'s models change', () => {
+		const { listModels, unlistModel, start, modelField, listedModels } = createWidget();
+		start('Start Blank').click();
+		modelField(1).button.click();
+		const lists = (name: string) => listedModels().some(row => row.textContent?.startsWith(name));
+		const before = lists('Sonnet');
+		listModels(model('claude-sonnet', 'Sonnet'));
+		const added = lists('Sonnet');
+		unlistModel('opus');
+		assert.deepStrictEqual({ before, added, open: modelField(1).button.getAttribute('aria-expanded'), removed: !lists('Opus'), field: modelField(1).model }, {
+			// The route keeps the model it was on, as a file would name it.
+			before: false, added: true, open: 'true', removed: true, field: 'claude-opus',
 		});
 	});
 
@@ -765,10 +1051,9 @@ suite('ModelRoutersWidget', () => {
 	});
 
 	test('a route added to the form starts on a model no route is on yet, as routes without a name need', async () => {
-		const { container, fileService, button, shows, listModels, start } = createWidget();
+		const { container, fileService, button, shows, listModels, start, modelFields: chosen } = createWidget();
 		listModels(model('claude-sonnet', 'Sonnet'));
 		const addRoute = () => container.querySelector<HTMLElement>('.mcp-config-form-kv-add .monaco-button')!.click();
-		const chosen = () => [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('select')!.selectedOptions[0]?.textContent);
 		start('Start Blank').click();
 		addRoute();
 		const third = chosen();
@@ -784,7 +1069,7 @@ suite('ModelRoutersWidget', () => {
 		assert.deepStrictEqual({ third, fourth, edited: chosen() }, {
 			third: ['Opus', 'Haiku', 'Sonnet'],
 			fourth: ['Opus', 'Haiku', 'Sonnet', 'Opus'],
-			edited: ['copilot/claude-opus', 'Haiku', 'Sonnet'],
+			edited: ['Opus', 'Haiku', 'Sonnet'],
 		});
 	});
 

@@ -168,6 +168,18 @@ const { createPackage, uncache } = nodeRequire('asar') as {
 		}
 	});
 
+	if (process.platform === 'linux') {
+		test('the first small buffer after bootstrap clones an 8 KiB pool', async () => {
+			const bootstrapPath = join(dirname(fileURLToPath(import.meta.url)), '../../../../bootstrap-node.js');
+			const { stdout } = await execFileAsync(process.execPath, [
+				'--import', pathToFileURL(bootstrapPath).href,
+				'-e', 'console.log(structuredClone(Buffer.allocUnsafe(5).fill(0)).buffer.byteLength)'
+			], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', VSCODE_DEV: '1' } });
+
+			assert.strictEqual(Number(stdout), 8 * 1024);
+		});
+	}
+
 	for (const condition of [undefined, 'require', 'import']) {
 		test(`preserves ESM and CommonJS fs behavior with the ${condition ? `"${condition}" user condition` : 'default conditions'}`, async () => {
 			const bootstrapPath = join(dirname(fileURLToPath(import.meta.url)), '../../../../bootstrap-esm.js');

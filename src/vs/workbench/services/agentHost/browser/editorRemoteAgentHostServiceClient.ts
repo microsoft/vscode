@@ -16,6 +16,7 @@ import { Disposable, IReference, MutableDisposable } from '../../../../base/comm
 import { autorun, IObservable, ISettableObservable, observableValue, constObservable } from '../../../../base/common/observable.js';
 import { env } from '../../../../base/common/process.js';
 import { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -102,7 +103,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 
 	constructor(
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
-		@IAgentHostEnablementService agentHostEnablementService: IAgentHostEnablementService,
+		@IAgentHostEnablementService private readonly _enablementService: IAgentHostEnablementService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
@@ -192,19 +193,28 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		}));
 
 		this._register(autorun(reader => {
-			if (agentHostEnablementService.enabled.read(reader)) {
-				this.startAgentHost();
+			if (this._enablementService.enabled.read(reader)) {
+				if (this._connectStarted) {
+					this._protocolClient?.reconnectFromClosed();
+				} else {
+					this.startAgentHost();
+				}
+			} else if (this._connectStarted) {
+				this._protocolClient?.disconnect();
 			}
 		}));
 	}
 
 	private async _connect(): Promise<void> {
-		if (this._connectStarted || !this._protocolClient) {
+		if (this._connectStarted || !this._protocolClient || !this._enablementService.enabled.get()) {
+			return;
+		}
+		this._logService.info(`${LOG_PREFIX} Connecting to remote agent host...`);
+		await this._remoteAgentService.getRawEnvironment();
+		if (this._connectStarted || this._store.isDisposed || !this._enablementService.enabled.get()) {
 			return;
 		}
 		this._connectStarted = true;
-		this._logService.info(`${LOG_PREFIX} Connecting to remote agent host...`);
-		await this._remoteAgentService.getRawEnvironment();
 		await this._protocolClient.connect();
 	}
 
@@ -258,7 +268,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 	async restartAgentHost(): Promise<void> {
 		// The remote owns the agent host process lifecycle; a host that supports it restarts on request.
 		if (this._protocolClient?.agentHostRestartSupported.get()) {
-			await this._protocolClient.requestAgentHostRestart();
+			await this.requestAgentHostRestart();
 		}
 	}
 
@@ -421,7 +431,10 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
 		return this._protocolClient?.agentHostRestartSupported ?? constObservable(false);
 	}
 
-	requestAgentHostRestart(): Promise<void> {
+	async requestAgentHostRestart(): Promise<void> {
+		if (!this._enablementService.enabled.get()) {
+			throw new Error(localize('remoteAgentHostDisabled', "The remote agent host is disabled."));
+		}
 		return this._requireClient().requestAgentHostRestart();
 	}
 

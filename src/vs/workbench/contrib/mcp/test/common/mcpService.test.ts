@@ -414,6 +414,19 @@ suite('Workbench - MCP - McpService', () => {
 			});
 		});
 
+		test('a cached server cannot activate its extension while its collection is hidden', async () => {
+			const { server, registry, activation, resolution, transports } = createPolicyServer('https://trusted.example/mcp', undefined, true);
+			activation.done = false;
+			registry.collections.set([], undefined);
+			const result = await server.start();
+			assert.deepStrictEqual({
+				state: result.state,
+				activations: activation.calls,
+				resolutions: resolution.callCount,
+				transports: transports.length,
+			}, { state: McpConnectionState.Kind.Stopped, activations: 0, resolutions: 0, transports: 0 });
+		});
+
 		for (const variable of ['${input:host}', '${command:resolveHost}']) {
 			for (const retained of [false, true]) {
 				for (const [reason, key, value] of [

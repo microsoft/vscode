@@ -5125,6 +5125,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	protected readonly _onDidChangeCustomizations = this._register(new Emitter<ISession | void>());
 	readonly onDidChangeCustomizations = this._onDidChangeCustomizations.event;
+	private readonly _onDidDeleteNewSession = this._register(new Emitter<ISession>());
+	readonly onDidDeleteNewSession: Event<ISession> = this._onDidDeleteNewSession.event;
 	readonly onDidChangeModels: Event<void>;
 	protected readonly _onDidChangeProviderModels = this._register(new Emitter<void>());
 	/** Last-known root config state (schema + values), seeded from `RootState.config`. */
@@ -5286,15 +5288,41 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		for (const sessionId of this._newSessions.keys()) {
 			this._onNewSessionAbandoned(sessionId, 'providerDisposed');
 		}
+		const deleted = [...this._newSessions.values()];
 		this._newSessions.clearAndDisposeAll();
 		this._onDidChangeDraftSessions.fire();
+		for (const newSession of deleted) {
+			this._reportDeletedNewSession(newSession);
+		}
 	}
 
 	deleteNewSession(sessionId: string): void {
-		if (this._newSessions.has(sessionId)) {
-			this._onNewSessionAbandoned(sessionId, 'discarded');
-			this._newSessions.deleteAndDispose(sessionId);
-			this._onDidChangeDraftSessions.fire();
+		this._abandonNewSession(sessionId, 'discarded');
+	}
+
+	override dispose(): void {
+		// Drafts go away with the provider: report them while the emitter is still alive.
+		for (const newSession of this._newSessions.values()) {
+			this._reportDeletedNewSession(newSession);
+		}
+		super.dispose();
+	}
+
+	/** Deletes the unsent draft `sessionId`, if any, and reports it: see {@link onDidDeleteNewSession}. */
+	private _abandonNewSession(sessionId: string, reason: 'discarded' | 'sendFailed', newSession = this._newSessions.get(sessionId)): void {
+		if (!newSession || this._newSessions.get(sessionId) !== newSession) {
+			return;
+		}
+		this._onNewSessionAbandoned(sessionId, reason);
+		this._newSessions.deleteAndDispose(sessionId);
+		this._onDidChangeDraftSessions.fire();
+		this._reportDeletedNewSession(newSession);
+	}
+
+	private _reportDeletedNewSession(newSession: NewSession): void {
+		// A draft another client used stays listed as that session.
+		if (!newSession.hasBeenUsed) {
+			this._onDidDeleteNewSession.fire(newSession.session);
 		}
 	}
 
@@ -8162,11 +8190,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	clearSessionConfig(sessionId: string): void {
-		if (this._newSessions.has(sessionId)) {
-			this._onNewSessionAbandoned(sessionId, 'discarded');
-			this._newSessions.deleteAndDispose(sessionId);
-			this._onDidChangeDraftSessions.fire();
-		}
+		this._abandonNewSession(sessionId, 'discarded');
 	}
 
 	// -- Root (agent host) Config --------------------------------------------
@@ -10670,11 +10694,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// the provisional session if it remains; we lean on the GC rather
 		// than risking a double-dispose race on transient failures.
 		newSession.graduate();
-		if (this._newSessions.get(newSession.sessionId) === newSession) {
-			this._onNewSessionAbandoned(newSession.sessionId, 'sendFailed');
-			this._newSessions.deleteAndDispose(newSession.sessionId);
-			this._onDidChangeDraftSessions.fire();
-		}
+		this._abandonNewSession(newSession.sessionId, 'sendFailed', newSession);
 		this._onDidChangeSessions.fire({ added: [], removed: [skeleton], changed: [] });
 		const errorDetails = endedResponse?.result?.errorDetails;
 		if (endedResponse && (endedResponse.isCanceled || !errorDetails)) {

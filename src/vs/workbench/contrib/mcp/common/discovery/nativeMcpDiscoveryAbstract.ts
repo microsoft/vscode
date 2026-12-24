@@ -62,6 +62,9 @@ export abstract class FilesystemMcpDiscovery extends Disposable implements IMcpD
 			} catch {
 				// ignored
 			}
+			if (store.isDisposed) {
+				return;
+			}
 			if (!definitions.length) {
 				collectionRegistration.clear();
 			} else {
@@ -120,7 +123,7 @@ export abstract class NativeFilesystemMcpDiscovery extends FilesystemMcpDiscover
 	}
 
 	protected setDetails(detailsDto: Dto<INativeMcpDiscoveryData> | undefined) {
-		if (!detailsDto) {
+		if (!detailsDto || this._store.isDisposed) {
 			return;
 		}
 
