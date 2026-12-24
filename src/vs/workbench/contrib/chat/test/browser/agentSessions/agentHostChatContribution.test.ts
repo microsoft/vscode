@@ -2259,11 +2259,15 @@ suite('AgentHostChatContribution', () => {
 		}
 
 		suite('checkpoint truncation', () => {
-			async function openCheckpointSession(restoreBefore?: string, turnsNextCursor?: string) {
-				const turns = ['turn-1', 'turn-2', 'turn-3'].map(id => ({
+			function completedTurns(...ids: string[]): Turn[] {
+				return ids.map(id => ({
 					id, message: { text: id, origin: { kind: MessageKind.User } },
 					responseParts: [], usage: undefined, state: TurnState.Complete,
 				}));
+			}
+
+			async function openCheckpointSession(restoreBefore?: string, turnsNextCursor?: string) {
+				const turns = completedTurns('turn-1', 'turn-2', 'turn-3');
 				const context = await openWireSession({ chat: { turns, turnsNextCursor } });
 				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
 				for (const turn of turns) {
@@ -2390,6 +2394,20 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
 			});
 
+			test('retrying an edit after turn preparation fails still replaces the original turns', async () => {
+				const context = await openCheckpointSession('turn-3');
+				const configuration = context.instantiationService.get(IConfigurationService);
+				assert.ok(configuration instanceof TestConfigurationService);
+				await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, false);
+				context.requests.splice(1, 2, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+				await assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-2']), /Agent mode is disabled/);
+
+				await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, true);
+				context.requests.splice(1, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+				await sendAndComplete(context, ['edit']);
+				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
+			});
+
 			test('retrying an edit after a failed page fetch retains its original host boundary', async () => {
 				const context = await openCheckpointSession(undefined, 'previous-page');
 				context.requests.splice(0, 4, upcastPartial<ChatRequestModel>({ id: 'edit' }));
@@ -2399,10 +2417,7 @@ suite('AgentHostChatContribution', () => {
 				await rejected;
 				assert.deepStrictEqual(context.dispatched, []);
 
-				context.fire({
-					type: ActionType.ChatTurnsLoaded,
-					turns: [{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
-				});
+				context.fire({ type: ActionType.ChatTurnsLoaded, turns: completedTurns('previous-turn') });
 				context.requests.splice(0, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
 				await sendAndComplete(context, ['edit']);
 				assert.deepStrictEqual(context.turnIds(), ['previous-turn', 'replacement']);
@@ -2417,11 +2432,32 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.dispatched, []);
 			});
 
-			test('retrying a request that never reached the host appends to the retained history', async () => {
+			test('retrying an unsent request before the model loads appends to complete host history', async () => {
 				const context = await openCheckpointSession();
+				context.requests.splice(0, 3);
 				await sendAndComplete(context, ['unsent']);
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'turn-3', 'replacement']);
 			});
+
+			for (const gap of [false, true]) {
+				test(`a replacement spanning pages requires every intervening turn to be selected (gap: ${gap})`, async () => {
+					const context = await openCheckpointSession(undefined, 'previous-page');
+					context.requests.splice(0, 3);
+					const fetching = context.peer.nextRequest('fetchTurns');
+					const sending = sendAndComplete(context, ['earlier-edit', 'turn-1', 'turn-2', 'turn-3']);
+					const page = await fetching;
+					const turns = gap ? completedTurns('keep', 'earlier-edit', 'unrelated') : completedTurns('keep', 'earlier-edit');
+					context.fire({ type: ActionType.ChatTurnsLoaded, turns });
+					context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });
+					if (gap) {
+						await assert.rejects(sending, /chat history changed/i);
+						assert.deepStrictEqual(context.dispatched, []);
+					} else {
+						await sending;
+						assert.deepStrictEqual(context.turnIds(), ['keep', 'replacement']);
+					}
+				});
+			}
 
 			test('restoring the first displayed checkpoint retains turns from earlier pages', async () => {
 				const context = await openRestoredSession(false, 'previous-page');
@@ -2432,7 +2468,7 @@ suite('AgentHostChatContribution', () => {
 				const page = await fetching;
 				context.fire({
 					type: ActionType.ChatTurnsLoaded,
-					turns: [{ id: 'previous-turn', message: { text: 'Previous', origin: { kind: MessageKind.User } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
+					turns: completedTurns('previous-turn'),
 					turnsNextCursor: 'even-earlier',
 				});
 				context.peer.deliver({ jsonrpc: '2.0', id: page.id, result: {} });

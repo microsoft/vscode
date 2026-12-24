@@ -2429,6 +2429,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const preparingStatus = new MutableDisposable();
 		let failureStage: AgentHostInvocationFailureStage = 'resolveSession';
 		try {
+			this._trackHistoryReplacement(request);
 			this._logService.info(`[AgentHost] _invokeAgent called for resource: ${request.sessionResource.toString()}`);
 			const invocationChat = this._getChatURIOrDefault(request.sessionResource, this._resolveSessionUri(request.sessionResource));
 			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat)) {
@@ -4103,9 +4104,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	// ---- Turn handling (state-driven) ---------------------------------------
 
-	private async _commitHistoryReplacement(
-		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
-	): Promise<void> {
+	private _trackHistoryReplacement(request: IChatAgentRequest): void {
+		if (!request.replacedRequestIds?.length || request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
+			return;
+		}
+		const model = this._chatService.getSession(request.sessionResource);
+		if (!model) {
+			return;
+		}
 		const replaced = new Set(request.replacedRequestIds);
 		const pending = this._pendingReplacements.get(model);
 		if (pending && replaced.delete(pending.requestId)) {
@@ -4113,9 +4119,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				replaced.add(id);
 			}
 		}
-		if (replaced.size) {
-			this._pendingReplacements.set(model, { requestId: request.requestId, turnIds: [...replaced] });
-		}
+		this._pendingReplacements.set(model, { requestId: request.requestId, turnIds: [...replaced] });
+	}
+
+	private async _commitHistoryReplacement(
+		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
+	): Promise<void> {
+		const pending = this._pendingReplacements.get(model);
+		const replaced = new Set(pending?.requestId === request.requestId ? pending.turnIds : request.replacedRequestIds);
 		// Checkpoints can be redone between attempts, so read their current state separately on every retry.
 		const controller = model.editingSession;
 		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
@@ -4135,7 +4146,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (boundary < 0) {
 			const latest = turns.at(-1);
 			// A rejected request can have a local checkpoint but no host turn.
-			if (!latest || model.getRequests().some(request => request.id === latest.id)) {
+			if (!latest || (!disabled?.length && state.turnsNextCursor === undefined) || model.getRequests().some(request => request.id === latest.id)) {
 				return;
 			}
 			throw state.turnsNextCursor === undefined ? historyChanged() : historyUnavailable();
@@ -4157,13 +4168,17 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const refreshed = subscription.verifiedValue;
 			const current = refreshed?.activeTurn ? [...refreshed.turns, refreshed.activeTurn] : refreshed?.turns;
 			const index = current?.findIndex(turn => replaced.has(turn.id)) ?? -1;
-			if (!current || index <= 0 || current.length !== index + tail.length ||
-				!tail.every((turn, i) => current[index + i].id === turn.id) ||
+			if (!current || current.length <= tail.length || index < 0 ||
+				!tail.every((turn, i) => current[current.length - tail.length + i].id === turn.id) ||
+				!current.slice(index).every(turn => replaced.has(turn.id)) ||
 				this._chatService.getSession(request.sessionResource) !== model || model.editingSession !== controller ||
 				(controller instanceof AgentHostSnapshotController && !equals(controller.requestDisablement.get(), disabled))) {
 				throw historyChanged();
 			}
-			keepTurnId = current[index - 1].id;
+			if (index === 0 && refreshed?.turnsNextCursor !== undefined) {
+				throw historyUnavailable();
+			}
+			keepTurnId = index > 0 ? current[index - 1].id : undefined;
 		}
 
 		const truncateAction: ChatTruncatedAction = {
