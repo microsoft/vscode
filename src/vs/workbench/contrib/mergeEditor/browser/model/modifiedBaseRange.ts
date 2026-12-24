@@ -107,6 +107,17 @@ export class ModifiedBaseRange {
 		return !input1.equals(input2);
 	}
 
+	/**
+	 * Returns the state after accepting the given input on top of the given state.
+	 * An equal change that the other input already contributes is not applied a second time.
+	 */
+	public getStateWithAcceptedInput(state: ModifiedBaseRangeState, inputNumber: InputNumber): ModifiedBaseRangeState {
+		if (this.isEqualChange && state.includesInput(getOtherInputNumber(inputNumber))) {
+			return state;
+		}
+		return state.withInputValue(inputNumber, true);
+	}
+
 	public getEditForBase(state: ModifiedBaseRangeState): { edit: LineRangeEdit | undefined; effectiveState: ModifiedBaseRangeState } {
 		const diffs: { diff: DetailedLineRangeMapping; inputNumber: InputNumber }[] = [];
 		if (state.includesInput1 && this.input1CombinedDiff) {
