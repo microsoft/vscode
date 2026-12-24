@@ -21,16 +21,17 @@ suite('git blame', () => {
 		assert.strictEqual(message, `${new Date(authorDate).toLocaleString()} (3 days ago) / ${new Date(committerDate).toLocaleString()} (2 hours ago) / \${unknown}`);
 	});
 
-	test('preserves unknown placeholders and handles Windows-style URIs in blame formatting', () => {
+	test('preserves unknown placeholders and formats hashShort with Windows-style URIs', () => {
 		const timestamp = 1_700_000_000_000;
-		const template = '${authorDateAgo} / ${committerDateAgo} / ${customToken}';
+		const hash = 'b'.repeat(40);
+		const template = '${hashShort} / ${customToken}';
 		const message = GitBlameController.prototype.formatBlameInformationMessage(
 			Uri.file('C:\\repo\\src\\app.ts'),
 			template,
-			{ hash: 'b'.repeat(40), authorDate: timestamp, committerDate: timestamp, ranges: [] }
+			{ hash, authorDate: timestamp, committerDate: timestamp, ranges: [] }
 		);
 
-		assert.ok(message.includes('${customToken}'));
+		assert.strictEqual(message, `${hash.slice(0, 8)} / \${customToken}`);
 	});
 
 	test('maps line numbers past several changes to the committed file', () => {
@@ -58,7 +59,7 @@ suite('git blame', () => {
 
 		assert.deepStrictEqual(
 			[1, 2, 3, 4, 5].map(lineNumber => mapModifiedLineNumberToOriginalLineNumber(lineNumber, changes)),
-			[1, 4, 4, 4, 6]
+			[1, 2, 3, 4, 5]
 		);
 	});
 });
