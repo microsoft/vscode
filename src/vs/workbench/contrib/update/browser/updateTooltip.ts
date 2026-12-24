@@ -6,6 +6,7 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -223,7 +224,9 @@ export class UpdateTooltip extends Disposable {
 				break;
 			case DisablementReason.DisabledByEnvironment:
 				this.renderMessage(
-					localize('updateTooltip.disabledByEnvironment', "Updates are disabled by the --disable-updates command line flag."),
+					isMacintosh
+						? localize('updateTooltip.disabledByEnvironmentMac', "Updates are disabled by the --disable-updates command line flag or the DISABLE_UPDATE_CHECK environment variable.")
+						: localize('updateTooltip.disabledByEnvironment', "Updates are disabled by the --disable-updates command line flag."),
 					Codicon.warning);
 				break;
 			case DisablementReason.ManuallyDisabled:

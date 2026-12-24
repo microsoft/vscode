@@ -270,9 +270,13 @@ async function pathTraversesSymlink(targetPath: string | undefined): Promise<boo
 	}
 }
 
+function checkWriteAccess(targetPath: string): Promise<void> {
+	return access(targetPath, fsConstants.W_OK);
+}
+
 async function isPathWritable(targetPath: string): Promise<boolean> {
 	try {
-		await access(targetPath, fsConstants.W_OK);
+		await checkWriteAccess(targetPath);
 		return true;
 	} catch {
 		return false;
@@ -537,7 +541,8 @@ export interface IDarwinUpdateHost {
 	readonly onUpdateNotAvailable: Event<void>;
 	readonly onUpdateAvailable: Event<void>;
 	readonly onUpdateDownloaded: Event<IUpdate>;
-	isPathWritable(targetPath: string): Promise<boolean>;
+	readonly updateChecksDisabled: boolean;
+	checkWriteAccess(targetPath: string): Promise<void>;
 	isDirectContentsWriteEnabled(): boolean;
 	registerEarlyStaging(enabled: boolean): void;
 	setFeedURL(url: string, headers: Record<string, string> | undefined): void;
@@ -561,7 +566,8 @@ function createElectronHost(): IDarwinUpdateHost {
 			productVersion,
 			timestamp: releaseDate instanceof Date ? releaseDate.getTime() || undefined : releaseDate,
 		})),
-		isPathWritable,
+		updateChecksDisabled: process.env['DISABLE_UPDATE_CHECK'] !== undefined,
+		checkWriteAccess,
 		isDirectContentsWriteEnabled: () => electron.systemPreferences.getUserDefault('SquirrelMacEnableDirectContentsWrite', 'boolean'),
 		registerEarlyStaging: enabled => electron.systemPreferences.registerDefaults({ SquirrelMacEnableEarlyStaging: enabled }),
 		setFeedURL: (url, headers) => electron.autoUpdater.setFeedURL({ url, headers }),
@@ -573,7 +579,7 @@ function createElectronHost(): IDarwinUpdateHost {
 
 export class DarwinUpdateService extends AbstractUpdateService implements IRelaunchHandler {
 
-	private requiresElevation = false;
+	private downloadRequiresElevation = false;
 	private earlyStagingDefault: boolean | undefined;
 	private pendingCheckEarlyStaging: boolean | undefined;
 	private activeDownload: IActiveDownload | undefined;
@@ -839,28 +845,46 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		return this.earlyStagingDefault ?? defaultValue ?? false;
 	}
 
-	protected override async postInitialize(): Promise<void> {
+	protected override get updatesDisabledByEnvironment(): boolean {
+		return super.updatesDisabledByEnvironment || this.host.updateChecksDisabled;
+	}
+
+	private async getInstallAccess(): Promise<'writable' | 'requiresElevation' | 'unavailable'> {
 		const bundlePath = findAppBundlePath(this.environmentMainService.appRoot);
 		if (!bundlePath) {
-			return;
+			this.logService.warn('update#getInstallAccess - failed to locate application bundle');
+			return 'unavailable';
 		}
 
-		let target: string;
 		try {
-			target = await realpath(bundlePath);
+			const target = await realpath(bundlePath);
+			await this.host.checkWriteAccess(target);
+			if (!this.host.isDirectContentsWriteEnabled()) {
+				await this.host.checkWriteAccess(path.dirname(target));
+			}
+			return 'writable';
 		} catch (error) {
-			this.logService.warn('update#postInitialize - failed to resolve application bundle', error);
-			return;
-		}
+			if (error.code === 'EACCES' || error.code === 'EPERM') {
+				return 'requiresElevation';
+			}
 
-		// Squirrel.Mac launches a privileged helper unless it can replace the bundle or write its contents directly.
-		this.requiresElevation = !await this.host.isPathWritable(target)
-			|| (!this.host.isDirectContentsWriteEnabled() && !await this.host.isPathWritable(path.dirname(target)));
+			// Squirrel rejects read-only volumes before it considers launching a privileged helper.
+			if (error.code === 'EROFS') {
+				this.logService.trace('update#getInstallAccess - application is on a read-only volume');
+			} else {
+				this.logService.warn('update#getInstallAccess - failed to check application permissions', error);
+			}
+			return 'unavailable';
+		}
 	}
 
 	protected override get supportsUpdateOverwrite(): boolean {
 		// Replacing a pending update would prompt for administrator credentials again.
-		return super.supportsUpdateOverwrite && !this.requiresElevation;
+		return super.supportsUpdateOverwrite && !this.downloadRequiresElevation;
+	}
+
+	protected override async canOverwriteUpdate(): Promise<boolean> {
+		return await this.getInstallAccess() === 'writable';
 	}
 
 	private onCheckingForUpdate(): void {
@@ -969,8 +993,23 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		return url;
 	}
 
-	protected doCheckForUpdates(explicit: boolean, pendingCommit?: string): void {
-		if (!this.quality) {
+	protected async doCheckForUpdates(explicit: boolean, pendingCommit?: string): Promise<void> {
+		const previous = this.state;
+		// Overwrites already checked access before discarding the pending update.
+		const access = pendingCommit ? 'writable' : await this.getInstallAccess();
+		if (this.state !== previous || !this.quality || this._store.isDisposed) {
+			return;
+		}
+
+		if (!explicit && access === 'unavailable') {
+			if (previous.type === StateType.AvailableForDownload) {
+				this.setState(State.Idle(UpdateType.Archive));
+			}
+			return;
+		}
+
+		const requiresElevation = access === 'requiresElevation';
+		if (!explicit && previous.type === StateType.AvailableForDownload && requiresElevation) {
 			return;
 		}
 
@@ -982,7 +1021,7 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		const commit = pendingCommit ?? this.productService.commit!;
 
 		// Electron automatically downloads the update and can prompt for credentials before restart.
-		const checkOnly = !explicit && (this.requiresElevation || this.meteredConnectionService.isConnectionMetered);
+		const checkOnly = !explicit && (requiresElevation || this.meteredConnectionService.isConnectionMetered);
 		const url = checkOnly
 			? this.getUpdateFeedUrl(this.quality, commit, { background, internalOrg })
 			: this.buildUpdateFeedUrl(this.quality, commit, { background, internalOrg });
@@ -992,16 +1031,17 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		}
 
 		if (checkOnly) {
-			this.logService.info('update#doCheckForUpdates - checking without auto-download', { requiresElevation: this.requiresElevation });
-			void this.checkForUpdateNoDownload(url, check);
+			this.logService.info('update#doCheckForUpdates - checking without auto-download', { requiresElevation });
+			void this.checkForUpdateNoDownload(url, check, requiresElevation);
 			return;
 		}
 
 		this.logService.trace('update#doCheckForUpdates - using Electron autoUpdater', { url, explicit, background });
+		this.downloadRequiresElevation = access !== 'writable';
 		this.host.checkForUpdates();
 	}
 
-	private async checkForUpdateNoDownload(url: string, check: CheckingForUpdates): Promise<void> {
+	private async checkForUpdateNoDownload(url: string, check: CheckingForUpdates, requiresElevation: boolean): Promise<void> {
 		const headers = getUpdateRequestHeaders(this.productService.version);
 		this.logService.trace('update#checkForUpdateNoDownload - checking update server', { url, headers });
 
@@ -1022,7 +1062,7 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 				this.setState(State.Idle(UpdateType.Archive));
 			} else {
 				this.logService.trace('update#checkForUpdateNoDownload - update available', { version: update.version, productVersion: update.productVersion });
-				this.setState(State.AvailableForDownload(update, this.requiresElevation));
+				this.setState(State.AvailableForDownload(update, requiresElevation));
 			}
 		} catch (err) {
 			this.logService.error('update#checkForUpdateNoDownload - failed to check for update', err);
@@ -1090,7 +1130,7 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 
 	protected override async doDownloadUpdate(): Promise<void> {
 		// The feed must be relative to the running build, not the update we just found.
-		this.doCheckForUpdates(true);
+		await this.doCheckForUpdates(true);
 	}
 
 	protected override doQuitAndInstall(options?: IQuitAndInstallOptions): void {

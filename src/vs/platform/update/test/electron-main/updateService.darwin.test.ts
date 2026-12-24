@@ -24,7 +24,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { IRequestService } from '../../../request/common/request.js';
 import { IApplicationStorageMainService } from '../../../storage/electron-main/storageMainService.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
-import { IUpdate, State, StateType } from '../../common/update.js';
+import { DisablementReason, IUpdate, State, StateType, UpdateType } from '../../common/update.js';
 import { DarwinUpdateService, IDarwinUpdateHost } from '../../electron-main/updateService.darwin.js';
 
 suite('DarwinUpdateService', () => {
@@ -47,20 +47,29 @@ suite('DarwinUpdateService', () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
-	async function createService(readOnlyPath?: string, directContentsWrite = false) {
+	async function createService(options?: { directContentsWrite?: boolean; updateChecksDisabled?: boolean }) {
 		const configuration = new TestConfigurationService({ 'update.mode': 'default' });
+		const error = store.add(new Emitter<{ message: string }>());
 		const available = store.add(new Emitter<void>());
+		const notAvailable = store.add(new Emitter<void>());
 		const downloaded = store.add(new Emitter<IUpdate>());
 		const checks: string[] = [];
+		const writeErrors = new Map<string, string>();
 		let feedURL: string;
 		const host: IDarwinUpdateHost = {
-			onError: Event.None,
+			onError: error.event,
 			onCheckingForUpdate: Event.None,
-			onUpdateNotAvailable: Event.None,
+			onUpdateNotAvailable: notAvailable.event,
 			onUpdateAvailable: available.event,
 			onUpdateDownloaded: downloaded.event,
-			isPathWritable: async target => target !== readOnlyPath,
-			isDirectContentsWriteEnabled: () => directContentsWrite,
+			updateChecksDisabled: options?.updateChecksDisabled ?? false,
+			checkWriteAccess: async target => {
+				const code = writeErrors.get(target);
+				if (code) {
+					throw Object.assign(new Error(code), { code });
+				}
+			},
+			isDirectContentsWriteEnabled: () => options?.directContentsWrite ?? false,
 			registerEarlyStaging: () => { },
 			setFeedURL: url => { feedURL = url; },
 			checkForUpdates: () => checks.push(feedURL),
@@ -89,13 +98,26 @@ suite('DarwinUpdateService', () => {
 			upcastPartial<IMeteredConnectionService>({ isConnectionMetered: false, onDidChangeIsConnectionMetered: Event.None }),
 		));
 		await initialized.p;
-		return { service, configuration, checks, request, available, downloaded };
+
+		async function disableAndReenable() {
+			for (const [mode, expected] of [['none', StateType.Disabled], ['manual', StateType.Idle]] as const) {
+				await configuration.setUserConfiguration('update.mode', mode);
+				const changed = Event.toPromise(Event.filter(service.onStateChange, state => state.type === expected));
+				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'update.mode' }));
+				await changed;
+			}
+		}
+
+		return { service, host, checks, request, error, available, notAvailable, downloaded, writeErrors, disableAndReenable };
 	}
 
 	test('automatic checks offer a download without prompting and never replace the approved update', async () => {
 		const clock = sinon.useFakeTimers();
-		const { service, checks, request, available, downloaded } = await createService(bundle);
+		const { service, checks, request, available, downloaded, writeErrors } = await createService();
+		writeErrors.set(bundle, 'EACCES');
+		const offered = Event.toPromise(Event.filter(service.onStateChange, state => state.type === StateType.AvailableForDownload));
 		await clock.tickAsync(30_000);
+		await offered;
 		await service.downloadUpdate(false);
 		assert.deepStrictEqual({ state: service.state, checks, url: request.firstCall.args[0].url }, {
 			state: State.AvailableForDownload(update, true), checks: [], url: `${feed}?bg=true&u=none`,
@@ -104,6 +126,7 @@ suite('DarwinUpdateService', () => {
 		await service.downloadUpdate(true);
 		available.fire();
 		downloaded.fire(update);
+		writeErrors.clear();
 		await clock.tickAsync(5 * 60_000);
 		await service.quitAndInstall();
 		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
@@ -113,8 +136,11 @@ suite('DarwinUpdateService', () => {
 
 	test('direct contents writes only bypass the parent permission check on the resolved bundle', async () => {
 		const results = [];
-		for (const [readOnlyPath, direct] of [[undefined, false], [dirname(bundle), false], [dirname(bundle), true], [bundle, true]] as const) {
-			const { service, request, checks } = await createService(readOnlyPath, direct);
+		for (const [deniedPath, directContentsWrite] of [[undefined, false], [dirname(bundle), false], [dirname(bundle), true], [bundle, true]] as const) {
+			const { service, request, checks, writeErrors } = await createService({ directContentsWrite });
+			if (deniedPath) {
+				writeErrors.set(deniedPath, 'EACCES');
+			}
 			await service.checkForUpdates(false);
 			results.push({ feedChecks: request.callCount, downloads: checks.length });
 		}
@@ -126,18 +152,88 @@ suite('DarwinUpdateService', () => {
 		]);
 	});
 
+	test('read-only volumes never offer a helper download but explicit checks still report the native error', async () => {
+		const { service, checks, request, writeErrors, error } = await createService();
+		writeErrors.set(bundle, 'EROFS');
+		await service.checkForUpdates(false);
+		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
+			state: State.Idle(UpdateType.Archive), checks: [], requests: 0,
+		});
+
+		await service.checkForUpdates(true);
+		const reported = Event.toPromise(service.onStateChange);
+		error.fire({ message: 'Read-only volume' });
+		assert.deepStrictEqual({ state: await reported, checks }, {
+			state: State.Idle(UpdateType.Archive, 'Read-only volume'), checks: [`${feed}?u=none`],
+		});
+	});
+
+	test('Squirrel DISABLE_UPDATE_CHECK also disables direct feed requests', async () => {
+		const { service, checks, request, writeErrors } = await createService({ updateChecksDisabled: true });
+		writeErrors.set(bundle, 'EACCES');
+		await service.checkForUpdates(false);
+		await service.checkForUpdates(true);
+		await service.isLatestVersion();
+		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
+			state: State.Disabled(DisablementReason.DisabledByEnvironment), checks: [], requests: 0,
+		});
+	});
+
+	test('automatic checks follow permission changes, including while a download is offered', async () => {
+		const { service, checks, request, notAvailable, writeErrors } = await createService();
+		await service.checkForUpdates(false);
+		notAvailable.fire();
+
+		writeErrors.set(dirname(bundle), 'EPERM');
+		const offered = Event.toPromise(Event.filter(service.onStateChange, state => state.type === StateType.AvailableForDownload));
+		await service.checkForUpdates(false);
+		assert.deepStrictEqual(await offered, State.AvailableForDownload(update, true));
+		await service.checkForUpdates(false);
+		writeErrors.clear();
+		await service.checkForUpdates(false);
+		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
+			state: State.CheckingForUpdates(false), checks: [`${feed}?bg=true&u=none`, `${feed}?bg=true&u=none`], requests: 1,
+		});
+	});
+
+	test('losing write access after download preserves the pending update on restart', async () => {
+		const { service, checks, request, available, downloaded, writeErrors } = await createService();
+		await service.checkForUpdates(false);
+		available.fire();
+		downloaded.fire(update);
+		writeErrors.set(bundle, 'EACCES');
+		await service.quitAndInstall({ unattended: true });
+		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
+			state: State.Restarting(update), checks: [`${feed}?bg=true&u=none`], requests: 1,
+		});
+	});
+
+	test('a late permission check cannot start a download after disabling and re-enabling updates', async () => {
+		const { service, host, checks, request, disableAndReenable } = await createService();
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		sinon.stub(host, 'checkWriteAccess').callsFake(async () => {
+			started.complete();
+			await pending.p;
+		});
+		const check = service.checkForUpdates(false);
+		await started.p;
+		await disableAndReenable();
+		pending.complete();
+		await check;
+		assert.deepStrictEqual({ state: service.state, checks, requests: request.callCount }, {
+			state: State.Idle(UpdateType.Archive), checks: [], requests: 0,
+		});
+	});
+
 	for (const statusCode of [200, 500]) {
 		test(`late HTTP ${statusCode} after disabling and re-enabling updates cannot replace an explicit check`, async () => {
-			const { service, configuration, request, checks } = await createService(bundle);
+			const { service, checks, request, writeErrors, disableAndReenable } = await createService();
+			writeErrors.set(bundle, 'EACCES');
 			const pending = new DeferredPromise<IRequestContext>();
 			request.returns(pending.p);
 			await service.checkForUpdates(false);
-			for (const [mode, expected] of [['none', StateType.Disabled], ['manual', StateType.Idle]] as const) {
-				await configuration.setUserConfiguration('update.mode', mode);
-				const changed = Event.toPromise(Event.filter(service.onStateChange, state => state.type === expected));
-				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === 'update.mode' }));
-				await changed;
-			}
+			await disableAndReenable();
 			await service.checkForUpdates(true);
 			pending.complete({ res: { statusCode, headers: {} }, stream: bufferToStream(VSBuffer.fromString(JSON.stringify(update))) });
 			await timeout(0);
