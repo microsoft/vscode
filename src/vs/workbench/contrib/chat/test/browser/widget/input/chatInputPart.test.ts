@@ -1025,6 +1025,38 @@ suite('ChatInputPart', () => {
 		assert.deepStrictEqual({ bound, revalidations }, { bound: 1, revalidations: ['agent-host-claude'] });
 	});
 
+	test('restores the repository picker placeholder when the Cloud session clears its selection', () => {
+		const resource = URI.parse('copilot-cloud-agent:/untitled-draft');
+		const repository = { id: 'owner/repository', name: 'owner/repository' };
+		const group = { id: 'repositories', name: 'Repository', description: 'Select repository', items: [repository] };
+		let selection: string | typeof repository | undefined = repository.id;
+		const selections: (typeof repository | undefined)[] = [];
+		const input: { refreshChatSessionPickers(): void } = Object.assign(Object.create(ChatInputPart.prototype), {
+			options: {},
+			_widget: { viewModel: { model: { sessionResource: resource } } },
+			getAllOptionsGroups: () => [group],
+			getVisibleOptionGroupsModeAndUpdateContextKeys: () => [group],
+			chatSessionPickerWidgets: new Map([[group.id, {}]]),
+			chatSessionsService: upcastPartial<IChatSessionsService>({
+				getOptionGroupsForSessionType: () => [group],
+				getSessionOption: () => selection,
+			}),
+			getOrCreateOptionEmitter: () => ({ fire: (option: typeof repository | undefined) => selections.push(option) }),
+		});
+
+		input.refreshChatSessionPickers();
+		selection = '___vscode_repository_default___';
+		input.refreshChatSessionPickers();
+		selection = undefined;
+		input.refreshChatSessionPickers();
+		const lockedRepository = { ...repository, locked: true };
+		selection = lockedRepository;
+		group.items = [];
+		input.refreshChatSessionPickers();
+
+		assert.deepStrictEqual(selections, [repository, undefined, undefined, lockedRepository]);
+	});
+
 	test('lets a host that submits for itself decide whether its session options are valid', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const contextKeyService = store.add(instantiationService.createInstance(ContextKeyService));

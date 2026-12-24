@@ -978,7 +978,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	private chatSessionPickerContainer: HTMLElement | undefined;
 	private _lastSessionPickerAction: MenuItemAction | undefined;
 	private _lastSessionPickerOptions: IChatInputPickerOptions | undefined;
-	private readonly _chatSessionOptionEmitters = this._register(new DisposableMap<string, Emitter<IChatSessionProviderOptionItem>>());
+	private readonly _chatSessionOptionEmitters = this._register(new DisposableMap<string, Emitter<IChatSessionProviderOptionItem | undefined>>());
 
 	/**
 	 * Scoped context key service for this chat input part.
@@ -3167,10 +3167,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		this.inputEditorHasSendableContent.set(hasSendableContent && hasUsableModel && (hostSubmit?.canSubmit.get() ?? true));
 	}
 
-	private getOrCreateOptionEmitter(optionGroupId: string): Emitter<IChatSessionProviderOptionItem> {
+	private getOrCreateOptionEmitter(optionGroupId: string): Emitter<IChatSessionProviderOptionItem | undefined> {
 		let emitter = this._chatSessionOptionEmitters.get(optionGroupId);
 		if (!emitter) {
-			emitter = new Emitter<IChatSessionProviderOptionItem>();
+			emitter = new Emitter<IChatSessionProviderOptionItem | undefined>();
 			this._chatSessionOptionEmitters.set(optionGroupId, emitter);
 		}
 		return emitter;
@@ -3464,26 +3464,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this.chatSessionPickerContainer.style.display = '';
 		}
 
-		// Fire option change events for existing widgets to sync their state
-		// (only if we have a session context - in welcome view, options aren't persisted yet)
+		// Sync existing widgets, including when a previously selected option has been cleared.
 		if (sessionResource) {
-			for (const [optionGroupId] of this.chatSessionPickerWidgets) {
-				const currentOption = this.chatSessionsService.getSessionOption(sessionResource, optionGroupId);
-				if (currentOption) {
-					const optionGroup = allOptionsGroups.find(g => g.id === optionGroupId);
-					if (optionGroup) {
-						const currentOptionId = typeof currentOption === 'string' ? currentOption : currentOption.id;
-						const item = optionGroup.items.find((m: IChatSessionProviderOptionItem) => m.id === currentOptionId);
-						// If currentOption is an object (not a string ID), it represents a complete option item and should be used directly.
-						// Otherwise, if it's a string ID, look up the corresponding item and use that.
-						if (item && typeof currentOption === 'string') {
-							this.getOrCreateOptionEmitter(optionGroupId).fire(item);
-						} else if (typeof currentOption !== 'string') {
-							this.getOrCreateOptionEmitter(optionGroupId).fire(currentOption);
-						}
-
-					}
-				}
+			for (const optionGroupId of this.chatSessionPickerWidgets.keys()) {
+				this.getOrCreateOptionEmitter(optionGroupId).fire(this.getCurrentOptionForGroup(optionGroupId));
 			}
 		}
 	}
@@ -3505,18 +3489,18 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		}
 
 		// Only return an option if the session has it configured
-		if (this.chatSessionsService.getSessionOption(sessionResource, optionGroupId) === undefined) {
+		const currentOptionValue = this.chatSessionsService.getSessionOption(sessionResource, optionGroupId);
+		if (currentOptionValue === undefined) {
 			return;
 		}
 
 		const effectiveSessionType = this.getEffectiveSessionType(sessionResource);
 		const optionGroups = effectiveSessionType ? this.chatSessionsService.getOptionGroupsForSessionType(effectiveSessionType) : undefined;
 		const optionGroup = optionGroups?.find(g => g.id === optionGroupId);
-		if (!optionGroup || optionGroup.items.length === 0) {
+		if (!optionGroup) {
 			return;
 		}
 
-		const currentOptionValue = this.chatSessionsService.getSessionOption(sessionResource, optionGroupId);
 		if (!currentOptionValue) {
 			const defaultItem = optionGroup.items.find(item => item.default);
 			return defaultItem;
