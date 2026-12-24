@@ -48,6 +48,7 @@ import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
 import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/languageModels/modelPickerCard.js';
 import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/languageModels/languageModelPicker.js';
+import { getAgentModelPickerInput } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerAgentModels.js';
 import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
@@ -602,7 +603,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 	let pickerContext: ILanguageModelPickerContext = {
 		comparison: options.comparison,
-		agentModelPreferences: options.agentModelPreferences,
+		...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
 		models: [...options.models ?? ALL_MODELS, ...options.localModels?.families.map(family => createOnDeviceModel(family, options.onDeviceThinking?.[family.familyId])).filter(isDefined) ?? []],
 		selectedModelId: options.selectedModelId ?? 'copilot/gpt-5-5',
 		pinnedModelIds: options.pinnedModelIds ?? ['copilot/claude-sonnet-5'],

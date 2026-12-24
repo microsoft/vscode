@@ -51,6 +51,8 @@ import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, IL
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../browser/languageModels/modelPickerModelConfig.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { getAgentModelPickerInput } from '../../../browser/widget/input/modelPicker/modelPickerAgentModels.js';
+import { IAgentModelPreferences } from '../../../common/promptSyntax/languageProviders/promptModelResolver.js';
 import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../browser/widget/input/modelPicker/modelPickerComparison.js';
 import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
@@ -162,7 +164,7 @@ suite('LanguageModelPicker', () => {
 	const models = [model('First'), model('Second'), model('Fixed', false)];
 
 	function createPicker(options: {
-		agentModelPreferences?: ILanguageModelPickerContext['agentModelPreferences'];
+		agentModelPreferences?: IAgentModelPreferences;
 		models?: ILanguageModelChatMetadataAndIdentifier[];
 		access?: IModelConfigurationAccess;
 		details?: string;
@@ -327,7 +329,7 @@ suite('LanguageModelPicker', () => {
 		let hintDismissed = false;
 		const availableModels = options.models ?? models;
 		const context: ILanguageModelPickerContext = {
-			agentModelPreferences: options.agentModelPreferences,
+			...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
 			comparison: options.comparison,
 			localModels: options.localModels,
 			models: availableModels, selectedModelId: options.selectedModelId ?? availableModels[0]?.identifier,

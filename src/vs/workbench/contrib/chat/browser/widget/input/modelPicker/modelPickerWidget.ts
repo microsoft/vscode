@@ -49,6 +49,7 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { getOrganizationSupportActionTooltip, openOrganizationSupport } from '../../../../../../services/policies/common/organizationSupport.js';
 import { getCompactCodicon } from '../../../chatIcons.js';
 import { renderChatInputPickerSplit, renderModelChipChevron } from '../chatInputPickerActionItem.js';
+import { getAgentModelPickerInput } from './modelPickerAgentModels.js';
 import { getCacheBreakNotices } from './modelPickerCacheNotices.js';
 import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from '../../../languageModels/modelPickerItems.js';
 import { requiresNewerVSCode } from '../../../languageModels/modelPickerItemPrimitives.js';
@@ -883,7 +884,7 @@ export class ModelPickerWidget extends Disposable {
 			}
 		};
 		this._showLanguageModelPicker(anchorElement, {
-			agentModelPreferences: this._delegate.getAgentModelPreferences?.(),
+			...getAgentModelPickerInput(this._delegate.getAgentModelPreferences?.(), this._instantiationService),
 			comparison: this._delegate.comparison,
 			models,
 			comparisonModels,
