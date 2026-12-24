@@ -1614,53 +1614,109 @@ suite('ClaudeAgent', () => {
 		});
 	});
 
-	test('keeps the last known-good models only when every attempted source fails', async () => {
-		// Retention is all-or-nothing across the merged catalog: a source that
-		// *answers* is authoritative for its own half. Asking the SDK on every
-		// refresh widened where that bites — a Copilot-only user used to skip the
-		// native half entirely, so a CAPI hiccup held their picker; now the native
-		// half answers "no account" and the merged write drops the stale rows.
-		const { agent, api, sdk } = createTestContext(disposables);
-		api.models = async () => [...ALL_MODELS];
+	test('a source that fails keeps its last known-good models while the other source updates', async () => {
+		const { agent, api, sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
+		const failure = async () => { throw new Error('transient failure'); };
+		const modelNames = () => agent.models.get().map(model => model.name);
+		const nativeModel = (displayName: string) => ({ value: displayName, displayName, description: '' });
+		sdk.supportedModelsResult = [nativeModel('Native A')];
 		await agent.authenticate('https://api.github.com', 'tok');
 		await agent.refreshModels();
-		const populated = agent.models.get().map(model => model.id);
+		const populated = modelNames();
 
-		// Only the proxy fails; the native half answers honestly (no account, so no
-		// models) and that answer is published.
-		api.models = async () => { throw new Error('transient failure'); };
+		api.models = failure;
+		sdk.supportedModelsResult = [nativeModel('Native B')];
 		await agent.refreshModels();
-		const proxyOnlyFailed = agent.models.get().map(model => model.id);
+		const proxyFailed = modelNames();
 
-		// Now nothing can answer: the catalog is held rather than blanked again.
-		api.models = async () => [...ALL_MODELS];
-		await agent.refreshModels();
-		const republished = agent.models.get().map(model => model.id);
-		api.models = async () => { throw new Error('transient failure'); };
+		api.models = async () => [CLAUDE_OPUS];
 		sdk.supportedModelsRejection = new Error('sdk subprocess died');
 		await agent.refreshModels();
+		const nativeFailed = modelNames();
 
-		assert.deepStrictEqual({
-			populated,
-			proxyOnlyFailed,
-			republished,
-			bothFailed: agent.models.get().map(model => model.id),
-		}, {
-			populated: [
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-opus-4.6'),
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-sonnet-4.6'),
-			],
-			proxyOnlyFailed: [],
-			republished: [
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-opus-4.6'),
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-sonnet-4.6'),
-			],
-			bothFailed: [
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-opus-4.6'),
-				toClaudeModelSelectionId(CLAUDE_PROVIDER_COPILOT, 'claude-sonnet-4.6'),
-			],
+		api.models = failure;
+		await agent.refreshModels();
+		const bothFailed = modelNames();
+
+		api.models = async () => [];
+		sdk.supportedModelsRejection = undefined;
+		sdk.supportedModelsResult = [];
+		await agent.refreshModels();
+
+		assert.deepStrictEqual({ populated, proxyFailed, nativeFailed, bothFailed, bothAnsweredEmpty: modelNames() }, {
+			populated: ['Claude Opus 4.6', 'Claude Sonnet 4.6', 'Native A'],
+			proxyFailed: ['Claude Opus 4.6', 'Claude Sonnet 4.6', 'Native B'],
+			nativeFailed: ['Claude Opus 4.6', 'Native B'],
+			bothFailed: ['Claude Opus 4.6', 'Native B'],
+			bothAnsweredEmpty: [],
 		});
 	});
+
+	test('a failed Copilot model fetch keeps the picker populated without a native account', async () => {
+		const { agent, api } = createTestContext(disposables);
+		await agent.authenticate('https://api.github.com', 'tok');
+		await agent.refreshModels();
+		const populated = agent.models.get();
+
+		api.models = async () => { throw new TypeError('fetch failed'); };
+		await agent.refreshModels();
+
+		assert.strictEqual(populated.length, 2);
+		assert.deepStrictEqual(agent.models.get(), populated);
+	});
+
+	for (const { name, leaveAccount } of [
+		{
+			name: 'sign-out',
+			leaveAccount: async (agent: ClaudeAgent) => { await agent.authenticate('https://api.github.com', ''); },
+		},
+		{
+			name: 'sign-out followed at once by another sign-in',
+			leaveAccount: async (agent: ClaudeAgent) => {
+				await agent.authenticate('https://api.github.com', '');
+				await agent.authenticate('https://api.github.com', 'tokB');
+			},
+		},
+		{
+			name: 'account change',
+			leaveAccount: async (agent: ClaudeAgent) => { await agent.authenticate('https://api.github.com', 'tokB'); },
+		},
+		{
+			name: 'account change whose proxy start fails',
+			leaveAccount: async (agent: ClaudeAgent, proxy: FakeClaudeProxyService) => {
+				proxy.start = async () => { throw new Error('proxy bind failed'); };
+				await agent.authenticate('https://api.github.com', 'tokB');
+			},
+		},
+		{
+			name: 'account change whose proxy start fails followed at once by another sign-in',
+			leaveAccount: async (agent: ClaudeAgent, proxy: FakeClaudeProxyService) => {
+				const start = proxy.start;
+				proxy.start = async () => { throw new Error('proxy bind failed'); };
+				await agent.authenticate('https://api.github.com', 'tokB');
+				proxy.start = start;
+				await agent.authenticate('https://api.github.com', 'tokC');
+			},
+		},
+	]) {
+		test(`failed fetches after ${name} keep native models and drop the previous account's Copilot models`, async () => {
+			const { agent, api, proxy, sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
+			sdk.supportedModelsResult = [{ value: 'native', displayName: 'Native', description: '' }];
+			await agent.authenticate('https://api.github.com', 'tokA');
+			await agent.refreshModels();
+			const before = agent.models.get().map(model => model.name);
+
+			api.models = async () => { throw new Error('transient failure'); };
+			sdk.supportedModelsRejection = new Error('sdk subprocess died');
+			await leaveAccount(agent, proxy);
+			await agent.refreshModels();
+
+			assert.deepStrictEqual({ before, after: agent.models.get().map(model => model.name) }, {
+				before: ['Claude Opus 4.6', 'Claude Sonnet 4.6', 'Native'],
+				after: ['Native'],
+			});
+		});
+	}
 
 	test('clears models when enumeration for a replacement token fails', async () => {
 		const { agent, api } = createTestContext(disposables);
