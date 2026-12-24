@@ -18,6 +18,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { FuzzyScore, createMatches } from '../../../../base/common/filters.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { removeAnsiEscapeCodes } from '../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { getContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
@@ -748,15 +749,31 @@ CommandsRegistry.registerCommand({
 		const evalContext = session.capabilities.supportsClipboardContext ? 'clipboard' : elementContext;
 		const toEvaluate = elements.map(element => element instanceof Variable ? (element.evaluateName || element.value) : element.name);
 
+		// Snapshot displayed values before evaluation because a stack frame change can update them in place.
+		const displayedValues = elements.map(element => ({
+			value: element.value,
+			isError: !element.available || element.lazyEvaluationFailed,
+			stripAnsi: !!element.getSession()?.rememberedCapabilities?.supportsANSIStyling,
+		}));
+		const toDisplayedText = ({ value, stripAnsi }: { value: string; stripAnsi: boolean }) => stripAnsi ? removeAnsiEscapeCodes(value) : value;
+
 		try {
 			const evaluations = await Promise.all(toEvaluate.map(expr => session.evaluate(expr, stackFrame.frameId, evalContext)));
-			const result = coalesce(evaluations).map(evaluation => evaluation.body.result);
+			const result = coalesce(evaluations.map((evaluation, i) => {
+				if (!evaluation) {
+					return undefined;
+				}
+				const displayed = displayedValues[i];
+				const { result: response, variablesReference } = evaluation.body;
+				// A placeholder with a reference means the adapter chose not to expand the value, so copy what the view shows.
+				const displayedText = response === '{...}' && variablesReference > 0 && !displayed.isError ? toDisplayedText(displayed) : undefined;
+				return { text: displayedText || response };
+			})).map(({ text }) => text);
 			if (result.length) {
 				clipboardService.writeText(result.join('\n'));
 			}
-		} catch (e) {
-			const result = elements.map(element => element.value);
-			clipboardService.writeText(result.join('\n'));
+		} catch {
+			clipboardService.writeText(displayedValues.map(({ value }) => value).join('\n'));
 		}
 	}
 });
