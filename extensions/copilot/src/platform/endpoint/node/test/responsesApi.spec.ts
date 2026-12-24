@@ -5,7 +5,7 @@
 
 import { Raw } from '@vscode/prompt-tsx';
 import type { OpenAI } from 'openai';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { TokenizerType } from '../../../../util/common/tokenizer';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { ChatLocation } from '../../../chat/common/commonTypes';
@@ -2268,10 +2268,14 @@ describe('processResponseFromChatEndpoint terminal events', () => {
 		});
 	});
 
-	describe('OpenAIResponsesProcessor reasoning summaries', () => {
-		it('marks streamed summary part boundaries', () => {
+	describe('OpenAIResponsesProcessor reasoning', () => {
+		function createProcessor() {
 			const services = createPlatformServices();
 			const accessor = services.createTestingAccessor();
+			onTestFinished(() => {
+				accessor.dispose();
+				services.dispose();
+			});
 			const processor = accessor.get(IInstantiationService).createInstance(
 				OpenAIResponsesProcessor,
 				TelemetryData.createAndMarkAsIssued(),
@@ -2287,6 +2291,48 @@ describe('processResponseFromChatEndpoint terminal events', () => {
 				deltas.push(delta);
 				return undefined;
 			};
+			return { processor, capture, deltas };
+		}
+
+		it('streams reasoning text once and keeps the encrypted item for replay', () => {
+			const { processor, capture, deltas } = createProcessor();
+			const part = { item_id: 'rs_1', output_index: 0, content_index: 0 };
+			processor.push({ type: 'response.reasoning_text.delta', ...part, delta: 'Check ', sequence_number: 0 }, capture);
+			processor.push({ type: 'response.reasoning_text.delta', ...part, delta: 'types', sequence_number: 1 }, capture);
+			processor.push({ type: 'response.reasoning_text.done', ...part, text: 'Check types', sequence_number: 2 }, capture);
+			processor.push({
+				type: 'response.output_item.done', output_index: 0, sequence_number: 3,
+				item: { type: 'reasoning', id: 'rs_1', content: [{ type: 'reasoning_text', text: 'Check types' }], summary: [], encrypted_content: 'opaque' },
+			}, capture);
+
+			expect(deltas).toEqual([
+				{ text: '', thinking: { id: 'rs_1', text: 'Check ' } },
+				{ text: '', thinking: { id: 'rs_1', text: 'types' } },
+				{ text: '', thinking: { id: 'rs_1', encrypted: 'opaque' } },
+			]);
+		});
+
+		it('uses one source of thinking text per reasoning item', () => {
+			const { processor, capture, deltas } = createProcessor();
+			processor.push({ type: 'response.reasoning_text.delta', item_id: 'rs_1', output_index: 0, content_index: 0, delta: 'first', sequence_number: 0 }, capture);
+			processor.push({ type: 'response.reasoning_summary_text.delta', item_id: 'rs_1', output_index: 0, summary_index: 0, delta: 'summary', sequence_number: 1 }, capture);
+			processor.push({
+				type: 'response.reasoning_summary_part.done', item_id: 'rs_1', output_index: 0, summary_index: 0, sequence_number: 2,
+				part: { type: 'summary_text', text: 'summary' },
+			}, capture);
+			processor.push({
+				type: 'response.output_item.done', output_index: 1, sequence_number: 3,
+				item: { type: 'reasoning', id: 'rs_2', summary: [{ type: 'summary_text', text: 'second' }], encrypted_content: 'opaque' },
+			}, capture);
+
+			expect(deltas.map(delta => delta.thinking)).toEqual([
+				{ id: 'rs_1', text: 'first' },
+				{ id: 'rs_2', text: ['second'], encrypted: 'opaque' },
+			]);
+		});
+
+		it('marks streamed summary part boundaries', () => {
+			const { processor, capture, deltas } = createProcessor();
 
 			processor.push({
 				type: 'response.reasoning_summary_text.delta',
@@ -2318,9 +2364,6 @@ describe('processResponseFromChatEndpoint terminal events', () => {
 				{ id: 'rs_1', metadata: { vscode_reasoning_summary_part_done: true } },
 				{ id: 'rs_1', text: 'second' },
 			]);
-
-			accessor.dispose();
-			services.dispose();
 		});
 	});
 

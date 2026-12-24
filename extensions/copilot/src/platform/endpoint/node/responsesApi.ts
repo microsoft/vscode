@@ -11,6 +11,7 @@ import { coalesce } from '../../../util/vs/base/common/arrays';
 import { AsyncIterableObject } from '../../../util/vs/base/common/async';
 import { binaryIndexOf } from '../../../util/vs/base/common/buffer';
 import { Lazy } from '../../../util/vs/base/common/lazy';
+import { getOrSet } from '../../../util/vs/base/common/map';
 import { SSEParser } from '../../../util/vs/base/common/sseParser';
 import { isDefined } from '../../../util/vs/base/common/types';
 import { generateUuid } from '../../../util/vs/base/common/uuid';
@@ -1221,7 +1222,7 @@ function mapResponsesApiError(err: OpenAI.Responses.ResponseError | null | undef
 
 export class OpenAIResponsesProcessor {
 	private textAccumulator: string = '';
-	private hasReceivedReasoningSummary = false;
+	private readonly streamedReasoning = new Map<string, 'text' | 'summary'>();
 	private sawCompactionMessage = false;
 	private latestCompactionOutputIndex: number | undefined;
 	private latestCompactionItem: OpenAIContextManagementResponse | undefined;
@@ -1394,14 +1395,13 @@ export class OpenAIResponsesProcessor {
 						});
 					}
 				} else if (chunk.item.type === 'reasoning') {
+					const streamed = this.streamedReasoning.delete(chunk.item.id);
 					onProgress({
 						text: '',
 						thinking: chunk.item.encrypted_content ? {
 							id: chunk.item.id,
-							// CAPI models don't stream the reasoning summary for some reason, byok do, so don't duplicate it
-							text: this.hasReceivedReasoningSummary ?
-								undefined :
-								chunk.item.summary.map(s => s.text),
+							// CAPI can send the summary only on the completed item.
+							text: streamed ? undefined : chunk.item.summary.map(s => s.text),
 							encrypted: chunk.item.encrypted_content,
 						} : undefined
 					});
@@ -1412,8 +1412,13 @@ export class OpenAIResponsesProcessor {
 					});
 				}
 				return;
-			case 'response.reasoning_summary_text.delta':
-				this.hasReceivedReasoningSummary = true;
+			case 'response.reasoning_text.delta':
+			case 'response.reasoning_summary_text.delta': {
+				// Both streams feed the same thinking part. Stick to the first one that carries text for this item.
+				const source = chunk.type === 'response.reasoning_text.delta' ? 'text' : 'summary';
+				if (!chunk.delta || getOrSet(this.streamedReasoning, chunk.item_id, source) !== source) {
+					return;
+				}
 				return onProgress({
 					text: '',
 					thinking: {
@@ -1421,8 +1426,11 @@ export class OpenAIResponsesProcessor {
 						text: chunk.delta,
 					}
 				});
+			}
 			case 'response.reasoning_summary_part.done':
-				this.hasReceivedReasoningSummary = true;
+				if (this.streamedReasoning.get(chunk.item_id) === 'text') {
+					return;
+				}
 				return onProgress({
 					text: '',
 					thinking: {
