@@ -73,16 +73,31 @@ suite('computeWorkingSetRangeChanges', () => {
 		});
 	});
 
-	test('does not split the changes of a file that is created, deleted, or not text', async () => {
+	test('does not split the changes of a file that is created, deleted, or binary', async () => {
 		const text = encoder.encode('text\n');
 		assert.deepStrictEqual({
 			created: await pick(range(0, 0, 0, 0), undefined, { baseline: undefined, current: text, rebased: false }),
 			deleted: await pick(range(0, 0, 0, 0), undefined, { baseline: text, current: undefined, rebased: false }),
-			notText: await pick(range(0, 0, 0, 0), undefined, { baseline: text, current: new Uint8Array([0xff]), rebased: false }),
+			binary: await pick(range(0, 0, 0, 0), undefined, { baseline: text, current: new Uint8Array([0xff, 0x00]), rebased: false }),
 		}, {
 			created: undefined,
 			deleted: undefined,
-			notText: undefined,
+			binary: undefined,
+		});
+	});
+
+	test('picks a hunk of a file in another encoding, like Windows-1252, keeping its bytes', async () => {
+		const windows1252 = (text: string) => Uint8Array.from(text, character => character.charCodeAt(0));
+		const changes = await computeWorkingSetRangeChanges({
+			baseline: windows1252('se\xF1al\nb\nc\n'),
+			current: windows1252('se\xF1al\nni\xF1o\nc\ns\xED\n'),
+			rebased: false,
+		}, undefined, range(1, 0, 1, 3), new InProcessDiffComputeService());
+
+		assert.deepStrictEqual(changes && { selected: `${changes.selected}/${changes.total}`, withRange: [...changes.baselineWithRange], withoutRange: [...changes.currentWithoutRange] }, {
+			selected: '1/2',
+			withRange: [...windows1252('se\xF1al\nni\xF1o\nc\n')],
+			withoutRange: [...windows1252('se\xF1al\nb\nc\ns\xED\n')],
 		});
 	});
 });

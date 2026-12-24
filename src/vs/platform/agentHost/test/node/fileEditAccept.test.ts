@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { isLinux } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import type { ISessionDatabase } from '../../common/sessionDataService.js';
+import { ContentEncoding } from '../../common/state/sessionProtocol.js';
 import { FileEditKind, type ISessionFileDiff } from '../../common/state/sessionState.js';
 import { createFileEditAcceptRecord, createPartialFileEditAcceptRecord, FILE_EDIT_ACCEPT_TOOL_CALL_ID_PREFIX, getUnacceptedFileEditRecords, isFileEditAcceptRecord, readFileEditEndContent } from '../../node/fileEditAccept.js';
 import { SessionDbResourceProvider } from '../../node/resourceProviders/sessionDbResourceProvider.js';
@@ -51,7 +53,7 @@ async function readDiffs(sources: readonly ISessionDiffSource[], diffs: readonly
 		...createSessionDataService(),
 		openDatabase: uri => ({ object: databases.get(uri.toString())!, dispose: () => { } }),
 	}, new InProcessDiffComputeService());
-	const read = async (contentUri: string | undefined) => contentUri ? (await provider.read(URI.parse(contentUri))).data : undefined;
+	const read = async (contentUri: string | undefined) => contentUri ? (await provider.read(URI.parse(contentUri), ContentEncoding.Utf8)).data : undefined;
 	return Promise.all([...diffs].sort((a, b) => (a.after?.uri ?? a.before?.uri ?? '').localeCompare(b.after?.uri ?? b.before?.uri ?? '')).map(async diff => ({
 		file: diff.after?.uri ?? diff.before?.uri,
 		before: await read(diff.before?.content.uri),
@@ -67,6 +69,18 @@ function lines(changes: Record<number, string> = {}): string {
 suite('fileEditAccept', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('reads recorded bytes as Base64 when asked, so a client decodes a file in another encoding with it', async () => {
+		const db = disposables.add(await SessionDatabase.open(':memory:'));
+		const windows1252 = new Uint8Array([0x73, 0xED, 0x0A]); // "sí" in Windows-1252
+		await db.storeFileEdit({ turnId: 't1', toolCallId: 'tc1', filePath: FILE, kind: FileEditKind.Edit, beforeContent: windows1252, afterContent: encode('no\n'), addedLines: undefined, removedLines: undefined });
+		const [diff] = await computeTurnDiffs(SESSION, db, new TestDiffComputeService(), 't1');
+		const provider = new SessionDbResourceProvider({ ...createSessionDataService(), openDatabase: () => ({ object: db, dispose: () => { } }) }, new InProcessDiffComputeService());
+
+		const result = await provider.read(URI.parse(diff.before!.content.uri), ContentEncoding.Base64);
+
+		assert.deepStrictEqual({ encoding: result.encoding, bytes: [...decodeBase64(result.data).buffer] }, { encoding: ContentEncoding.Base64, bytes: [...windows1252] });
+	});
 
 	test('an accept row starts the working set at the accepted content, and the other changesets ignore it', async () => {
 		const db = disposables.add(await SessionDatabase.open(':memory:'));

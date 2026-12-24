@@ -805,6 +805,9 @@ export function resumesSessionsAfterShutdown(mode: unknown, restart: boolean): b
 }
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
 
+/** Mirrors the client's global `files.encoding`, so agent tools keep text files in the encoding the user's editor uses. */
+export const AgentHostFilesEncodingConfigKey = 'filesEncoding';
+
 export const enum AgentHostKeepAwakeMode {
 	Never = 'never',
 	Always = 'always',
@@ -1356,6 +1359,12 @@ export const platformRootSchema = createSchema({
 		...agentHostKeepAwakeConfiguration,
 		title: localize('agentHost.config.keepAwake.title', "Keep Awake While Working"),
 		description: localize('agentHost.config.keepAwake.description', "Controls when this Agent Host prevents idle sleep while a chat is working. The display can turn off and explicit sleep is not inhibited."),
+	}),
+	[AgentHostFilesEncodingConfigKey]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.filesEncoding.title', "Files Encoding"),
+		description: localize('agentHost.config.filesEncoding.description', "The character set encoding of text files that are not UTF-8, such as `windows1252`. Agent tools read and write such files in this encoding."),
+		default: 'utf8',
 	}),
 	[AgentHostShowExternalSessionsConfigKey]: schemaProperty<ChatExternalSessionsMode>({
 		type: 'string',

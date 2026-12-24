@@ -38,6 +38,7 @@ import { FileEditTracker } from '../../node/shared/fileEditTracker.js';
 import { IEditArcReporterLaunchParams, IEditArcReporterService, NullEditArcReporterService } from '../../node/shared/editArcReporter.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { computeDiffCounts } from '../../node/diffWorkerMain.js';
+import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
 
 suite('FileEditTracker', () => {
 
@@ -327,6 +328,42 @@ suite('FileEditTracker', () => {
 		assert.ok(content);
 		assert.strictEqual(new TextDecoder().decode(content.beforeContent), '');
 		assert.strictEqual(new TextDecoder().decode(content.afterContent), 'new file\ncontent');
+	});
+
+	test('decodes the snapshots of a file in another encoding, like Windows-1252, for its counts and attribution, and without a decoder counts its lines byte for byte', async () => {
+		const attributedTexts: string[] = [];
+		const services = new ServiceCollection(
+			[ILogService, new NullLogService()],
+			[IFileService, fileService],
+			[IAgentHostFileEditCoordinator, fileEditCoordinator],
+			[IDiffComputeService, new InProcessDiffComputeService()],
+			[ISessionDataService, createSessionDataService(db)],
+			[IAgentEditAttributionService, new class extends NullAgentEditAttributionService {
+				override async recordEdit(edit: IAgentEditAttribution) { attributedTexts.push(edit.beforeText, edit.afterText); return undefined; }
+			}],
+			[IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory()],
+			[IEditArcReporterService, new NullEditArcReporterService()],
+		);
+		const instantiationService = disposables.add(new InstantiationService(services));
+		const file = URI.file('/workspace/notes.txt');
+		const editAccent = async (toolCallId: string, decodeTexts?: (contents: readonly VSBuffer[]) => Promise<string[]>) => {
+			const localTracker = disposables.add(instantiationService.createInstance(FileEditTracker, location, () => 'copilot:/test-session', undefined, decodeTexts ? { toUri: URI.file, toFileServiceUri: URI.file, decodeTexts } : undefined));
+			await fileService.writeFile(file, VSBuffer.wrap(new Uint8Array([0xE9, 0x6C, 0xE8, 0x76, 0x65, 0x0A]))); // "élève" in Windows-1252
+			await localTracker.trackEditStart(file.fsPath);
+			await fileService.writeFile(file, VSBuffer.wrap(new Uint8Array([0xE8, 0x6C, 0xE8, 0x76, 0x65, 0x0A]))); // "èlève"
+			await localTracker.completeEdit(file.fsPath);
+			const fileEdit = await localTracker.takeCompletedEdit('turn-1', toolCallId, file.fsPath, '', undefined, undefined, false);
+			const record = (await db.getAllFileEdits()).find(r => r.toolCallId === toolCallId);
+			return { diff: fileEdit?.diff, addedLines: record?.addedLines, removedLines: record?.removedLines, attributedTexts: attributedTexts.splice(0) };
+		};
+
+		const decoded = await editAccent('tc-decoded', async contents => contents.map(content => String.fromCharCode(...content.buffer)));
+		const undecoded = await editAccent('tc-undecoded');
+
+		assert.deepStrictEqual({ decoded, undecoded }, {
+			decoded: { diff: { added: 1, removed: 1 }, addedLines: 1, removedLines: 1, attributedTexts: ['élève\n', 'èlève\n'] },
+			undecoded: { diff: { added: 1, removed: 1 }, addedLines: 1, removedLines: 1, attributedTexts: ['\uFFFDl\uFFFDve\n', '\uFFFDl\uFFFDve\n'] },
+		});
 	});
 
 	test('takeCompletedEdit returns undefined for unknown file path', async () => {

@@ -8,6 +8,7 @@ import type { IFileEditRecord, ISessionDatabase } from '../common/sessionDataSer
 import { FileEditKind } from '../common/state/sessionState.js';
 import { getFileEditAcceptedContent, isFileEditAcceptRecord } from './fileEditAccept.js';
 import { isSameFileEditPath } from './fileEditPath.js';
+import { decodeFileEditDiffTexts } from './fileEditText.js';
 import { computeWorkingSetFileContents, fileEditContentMatches, type IWorkingSetFileContents } from './workingSetFileContents.js';
 
 type FileEditContentReader = Pick<ISessionDatabase, 'readFileEditContent'>;
@@ -61,7 +62,7 @@ export async function computeWorkingSetSources(databases: readonly FileEditConte
 		rows,
 		contents: await computeContents(databases[sourceIdx], rows, startsAtOwnBaseline, diffService),
 	})));
-	const changed = (source: IWorkingSetSource) => toText(source.contents.baseline) !== toText(source.contents.current);
+	const changed = (source: IWorkingSetSource) => !isSameText(source.contents.baseline, source.contents.current);
 	return {
 		pending: sources.filter(changed),
 		unchanged: sources.filter(source => !changed(source) && (source.rows.length > 1 || !isFileEditAcceptRecord(source.rows[0]))),
@@ -118,7 +119,7 @@ export async function findWorkingSetEnds(databases: readonly FileEditContentRead
 	if (single && (!isOrdered || sources[lastIndex] === single)) {
 		return getWorkingSetEnds(single);
 	}
-	if (toText(first.start) === toText(last.end)) {
+	if (isSameText(first.start, last.end)) {
 		// Contents that recur across the databases leave no order to tell, so one database's own changes show the file.
 		return isOrdered ? undefined : getWorkingSetEnds(pending[pending.length - 1]);
 	}
@@ -158,7 +159,8 @@ async function readStep(db: FileEditContentReader, record: IFileEditRecord): Pro
 	};
 }
 
-/** The text that a Working Set diff compares, a missing file comparing as an empty one. */
-function toText(content: Uint8Array | undefined): string {
-	return content ? new TextDecoder().decode(content) : '';
+/** Whether a Working Set diff of the two contents shows no change, a missing file comparing as an empty one. */
+function isSameText(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+	const [aText, bText] = decodeFileEditDiffTexts(a, b);
+	return aText === bText;
 }

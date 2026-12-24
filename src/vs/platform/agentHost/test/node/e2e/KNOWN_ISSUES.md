@@ -102,23 +102,6 @@ A user opens a canvas whose extension asks to read a sensitive environment varia
 - Gate: the tests assert the current behavior. The Agent Host reports such a retry as a decline kept for the session, which tells the user that a new session asks again and offers no Try Again. When the runtime lets a retry ask again, restore the original assertions and remove that reporting.
 - Reproduce: `./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/providerIntegration/copilotExtensionEnvConsent.integrationTest.ts --run src/vs/platform/agentHost/test/node/copilotSdkCanvas.integrationTest.ts`.
 
-### Historical binary Git changeset content loses non-UTF-8 bytes
-
-A user can inspect both sides of an agent's binary-file change through the changeset's content references. The current working file preserves its bytes, but reading the historical Git-blob reference converts invalid UTF-8 bytes into replacement characters, so binary content cannot be recovered exactly.
-
-- Test: `regression coverage: binary changeset references preserve both byte sequences`.
-- Scope: conformance reference host on all platforms; no model traffic.
-- Expected: the before and after content references preserve the exact binary byte sequences, using the encoding reported by `resourceRead`.
-- Observed: historical bytes containing `0xff` and `0xfe` are returned as UTF-8 replacement characters; the current-file reference still returns the correct bytes.
-- Source evidence: `AgentService._fetchGitBlobContent` converts the Git buffer to a string and always reports UTF-8.
-- Gate: a strict expected-failure marker accepts only the historical-byte assertion. Current-file corruption, unavailable content references, setup/teardown failures, and an unexpected pass still fail the test.
-- Reproduce:
-
-  ```bash
-  ./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/e2e/conformance/agentHostConformance.integrationTest.ts \
-    --grep "regression coverage: binary changeset references"
-  ```
-
 ### Codex rejects a schema-valid mixed-content MCP tool response
 
 An MCP application can call a tool that returns ordered text, an image, embedded text, and embedded binary content. Copilot forwards this schema-valid result, but the bundled Codex provider rejects it while decoding the response, preventing the application from consuming the tool output.

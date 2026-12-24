@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { decodeFileEditDiffTexts } from '../fileEditText.js';
 import { isThenable, SequencerByKey } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IArcTextEdit } from '../../../../base/common/editArcTracker.js';
@@ -104,7 +105,8 @@ export class FileEditTracker extends Disposable {
 		/** The session that owns the chat, read when an edit is attributed: it can change while the chat runs. */
 		private readonly _owner: () => string,
 		private readonly _provider: string | undefined,
-		private readonly _paths: { toUri(path: string): URI; toFileServiceUri(path: string): URI } = { toUri: URI.file, toFileServiceUri: URI.file },
+		/** `readFile` and `decodeTexts` read and decode the edits' snapshots, by default as UTF-8. */
+		private readonly _paths: { toUri(path: string): URI; toFileServiceUri(path: string): URI; readFile?(resource: URI): Promise<{ readonly value: VSBuffer }>; decodeTexts?(contents: readonly VSBuffer[]): Promise<string[]> } = { toUri: URI.file, toFileServiceUri: URI.file },
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
 		@IFileService private readonly _fileService: IFileService,
 		@ILogService private readonly _logService: ILogService,
@@ -293,8 +295,7 @@ export class FileEditTracker extends Disposable {
 
 		const beforeBytes = before.content.buffer;
 		const afterBytes = after.content.buffer;
-		const beforeText = before.content.toString();
-		const afterText = after.content.toString();
+		const [beforeText, afterText] = this._paths.decodeTexts ? await this._paths.decodeTexts([before.content, after.content]) : [before.content.toString(), after.content.toString()];
 		const completionTime = Date.now();
 
 		// Existence, not size, tells a created file from an edited one: either can be empty.
@@ -313,6 +314,13 @@ export class FileEditTracker extends Disposable {
 			diffHitTimeout = counts.hitTimeout ?? false;
 			if (!diffHitTimeout) {
 				initialEdit = createArcTextEditFromDiff(changes, beforeText, afterText);
+			}
+			// Text in another encoding read as UTF-8, like Windows-1252, has U+FFFD for each accent, so its lines are counted byte for byte.
+			const [countedBefore, countedAfter] = beforeText.includes('\uFFFD') || afterText.includes('\uFFFD') ? decodeFileEditDiffTexts(beforeBytes, afterBytes, true) : [beforeText, afterText];
+			if (countedBefore !== beforeText || countedAfter !== afterText) {
+				const exact = await this._diffComputeService.computeDiffCounts(countedBefore, countedAfter);
+				addedLines = exact.added;
+				removedLines = exact.removed;
 			}
 		} catch (err) {
 			this._logService.warn(`[FileEditTracker] Failed to compute diff counts: ${filePath}`, err);
@@ -448,7 +456,7 @@ export class FileEditTracker extends Disposable {
 	 */
 	private async _readFileSnapshot(filePath: string): Promise<IFileSnapshot | undefined> {
 		try {
-			const content = await this._fileService.readFile(this._paths.toFileServiceUri(filePath));
+			const content = await (this._paths.readFile ?? (resource => this._fileService.readFile(resource)))(this._paths.toFileServiceUri(filePath));
 			return { content: content.value, existed: true };
 		} catch (err) {
 			if (err instanceof Error && toFileOperationResult(err) === FileOperationResult.FILE_NOT_FOUND) {

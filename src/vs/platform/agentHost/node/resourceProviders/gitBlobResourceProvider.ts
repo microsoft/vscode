@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { encodeBase64 } from '../../../../base/common/buffer.js';
 import { equals } from '../../../../base/common/objects.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
@@ -35,7 +36,7 @@ export class GitBlobResourceProvider implements IAgentHostResourceProvider {
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 	) { }
 
-	async read(uri: URI): Promise<ResourceReadResult> {
+	async read(uri: URI, encoding: ContentEncoding): Promise<ResourceReadResult> {
 		const fields = parseGitBlobUri(uri.toString());
 		if (!fields) {
 			throw new ProtocolError(AhpErrorCodes.NotFound, `Content not found: ${uri.toString()}`);
@@ -69,9 +70,10 @@ export class GitBlobResourceProvider implements IAgentHostResourceProvider {
 			if (savedDirectories !== undefined && !equals(savedDirectories, await this._host.readSavedWorkingDirectories(owningSession, resource))) {
 				throw new ProtocolError(AhpErrorCodes.NotFound, 'Saved repository ownership changed while reading the file');
 			}
+			// Clients that ask for Base64 get the blob's bytes, so they decode it with the file's encoding like the working tree side.
 			return {
-				data: blob.toString(),
-				encoding: ContentEncoding.Utf8,
+				data: encoding === ContentEncoding.Base64 ? encodeBase64(blob) : blob.toString(),
+				encoding,
 				contentType: 'text/plain',
 			};
 		} finally {
