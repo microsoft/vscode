@@ -62,11 +62,12 @@ declare module '@vscode/copilot-api' {
 		ChatCompletions = 'ChatCompletions',
 		ChatResponses = 'ChatResponses',
 		ChatMessages = 'ChatMessages',
+		DotcomEmbeddings = 'DotcomEmbeddings',
 		Models = 'Models',
 	}
 
 	export type RequestMetadata =
-		| { type: RequestType.CopilotToken }
+		| { type: RequestType.CopilotToken | RequestType.DotcomEmbeddings }
 		| { type: RequestType.ChatCompletions | RequestType.ChatResponses | RequestType.ChatMessages | RequestType.Models; isModelLab?: boolean };
 
 	export interface IDomainChangeResponse {

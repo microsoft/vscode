@@ -13,7 +13,7 @@ import { ExtensionIdentifier } from '../../../../../platform/extensions/common/e
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { ILanguageModelSelectBoxOptions, LanguageModelSelectBox } from '../../../../contrib/chat/browser/widget/input/modelPicker/languageModelSelectBox.js';
+import { ILanguageModelSelectBoxOptions, LanguageModelSelectBox } from '../../../../contrib/chat/browser/languageModels/languageModelSelectBox.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../contrib/chat/common/languageModels.js';
 import { NullLanguageModelsService } from '../../../../contrib/chat/test/common/languageModels.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';

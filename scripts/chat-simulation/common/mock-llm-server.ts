@@ -937,6 +937,14 @@ function resolveCurrentTurn(turns: ScenarioTurn[], messages: any[]): { turn: Mod
 	return { turn: modelTurns[idx], turnIndex: idx };
 }
 
+/** The last message, ignoring the reminder of deferred tools that the Copilot runtime appends to a turn. */
+function findLastMessage(messages: any[]): any {
+	return messages.findLast(message => {
+		const content = typeof message.content === 'string' ? message.content : message.content?.map?.((part: any) => part.text ?? '').join('');
+		return message.role !== 'user' || !content?.startsWith('<system_reminder>');
+	});
+}
+
 function findLastToolResult(items: any[]): any {
 	for (let i = items.length - 1; i >= 0; i--) {
 		const item = items[i];
@@ -1039,7 +1047,7 @@ async function handleChatCompletions(body: string, res: import('http').ServerRes
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1191,7 +1199,7 @@ async function handleResponsesApi(body: string, res: import('http').ServerRespon
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastItem = input[input.length - 1];
+			const lastItem = findLastMessage(input);
 			const payload = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			await streamResponsesContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1258,7 +1266,7 @@ async function sendResponsesNonStreaming(
 		} else {
 			let text: string;
 			if (turn.kind === 'echo-last-message') {
-				const lastItem = input[input.length - 1];
+				const lastItem = findLastMessage(input);
 				text = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			} else if (turn.kind === 'echo-last-tool-result') {
 				text = '```json\n' + JSON.stringify(findLastToolResult(input) ?? null, null, 2) + '\n```';
@@ -1789,7 +1797,7 @@ async function handleMessagesApi(body: string, res: import('http').ServerRespons
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamAnthropicContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;

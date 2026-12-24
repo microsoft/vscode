@@ -7,7 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { ExtensionIdentifier } from '../../../../../../../../platform/extensions/common/extensions.js';
 import { renderModelConfigurationButton } from '../../../../../browser/widget/input/modelPicker/modelPickerConfiguration.js';
-import { getModelConfigChoices, getModelConfigProperty, IModelConfigurationAccess, setModelConfigValues } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { getModelConfigChoices, getModelConfigProperty, IModelConfigurationAccess, setModelConfigValues } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelConfigurationSchema } from '../../../../../common/languageModels.js';
 
 /**

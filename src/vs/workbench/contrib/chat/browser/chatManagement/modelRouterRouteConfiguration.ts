@@ -16,7 +16,7 @@ import { getReasoningEffortLabel, isReasoningEffortLevel, ReasoningEffortConfigK
 import { nullExtensionDescription } from '../../../../services/extensions/common/extensions.js';
 import { SessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelConfigurationSchema, IModelConfigurationAccess } from '../../common/languageModels.js';
-import { IModelConfigPropertySchema, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../widget/input/modelPicker/modelPickerModelConfig.js';
+import { IModelConfigPropertySchema, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../languageModels/modelPickerModelConfig.js';
 
 /** What a route of a router file sets for its model. */
 export interface IModelRouterRouteSettings {
