@@ -68,8 +68,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 
 		// Don't show completions if there's a comment at the beginning of the line
 		const lineRange = new vscode.Range(position.line, 0, position.line, position.character);
-		const linePrefix = document.getText(lineRange);
-		if (linePrefix.trimStart().startsWith('//')) {
+		if (document.getText(lineRange).trimStart().startsWith('//')) {
 			return;
 		}
 
@@ -168,8 +167,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
-			const isModulePath = /(?:^|[^\w$.])(?:from|import|(?:import|require)\s*\()\s*(?:'[^']*|"[^"]*)$/.test(linePrefix);
-			if (isModulePath) {
+			if (isInModulePath(lsDoc.getText(), offset)) {
 				return;
 			}
 
@@ -216,6 +214,54 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 			return new vscode.CompletionList(newItems, true);
 		});
 	}
+}
+
+function isInModulePath(text: string, offset: number): boolean {
+	// Bound the lookback on each keystroke, including multiline imports and JSX.
+	const prefix = text.slice(Math.max(0, offset - 500), offset);
+	if (!/\b(?:import|from|(?:import|require)\s*\()\s*['"]/.test(prefix)) {
+		return false;
+	}
+
+	// Only consider the opening quote of the string that still contains the cursor.
+	let quoteStart = -1;
+	for (let i = 0; i < prefix.length; i++) {
+		const char = prefix[i];
+		if (quoteStart !== -1) {
+			if (char === '\\') {
+				i++;
+			} else if (char === prefix[quoteStart] || (char === '\n' && prefix[quoteStart] !== '`')) {
+				quoteStart = -1;
+			}
+		} else if (prefix.startsWith('//', i)) {
+			i = prefix.indexOf('\n', i + 2);
+			if (i === -1) {
+				return false;
+			}
+		} else if (prefix.startsWith('/*', i)) {
+			const end = prefix.indexOf('*/', i + 2);
+			if (end === -1) {
+				return false;
+			}
+			i = end + 1;
+		} else if (char === '"' || char === '\'' || char === '`') {
+			quoteStart = i;
+		}
+	}
+
+	if (quoteStart === -1 || prefix[quoteStart] === '`') {
+		return false;
+	}
+
+	const beforeQuote = prefix.slice(0, quoteStart).trimEnd();
+	// JSX text can resemble a module path. A brace starts a JavaScript expression.
+	if (/<(?:[a-zA-Z][^<>]*)?>[^<>{};=]*$/.test(beforeQuote)) {
+		return false;
+	}
+
+	return /(?:^|[;\n])\s*import$/.test(beforeQuote)
+		|| /(?:^|[;\n])\s*(?:import|export)\b[^;'"`]*\bfrom$/.test(beforeQuote)
+		|| /(?:^|[;\n=([{,:?!&|+]|=>|\b(?:return|await|yield|void|default))\s*(?:import|require)\s*\($/.test(beforeQuote);
 }
 
 function toRange(lsRange: LSRange) {

@@ -82,38 +82,52 @@ suite('Tests for completion in CSS embedded in HTML', () => {
 suite('Emmet completions in JSX and TSX', () => {
 	teardown(closeAllEditors);
 
-	test('microsoft/vscode#333403, no Emmet completions in import paths', async () => {
-		await testCompletionProvider('tsx', `import { Space } from '#components/space|`, undefined);
-	});
+	const modulePaths = [
+		{ context: 'a named import', extension: 'tsx', contents: `import { Space } from '#components/space|` },
+		{ context: 'a side-effect import', extension: 'jsx', contents: `import "./styles|` },
+		{ context: 'a dynamic import', extension: 'tsx', contents: `const module = import('./space|` },
+		{ context: 'a require call', extension: 'jsx', contents: `const Space = require("./space|` },
+		{ context: 'a JSX expression', extension: 'tsx', contents: `const view = <div>{require('./space|` },
+		{ context: 'a lazy import', extension: 'tsx', contents: `const load = () => import('./space|` },
+		{ context: 'an import after a generic', extension: 'tsx', contents: `const ids = new Set<string>();\nconst load = import('./space|` }
+	];
 
-	test('microsoft/vscode#333403, no Emmet completions in side-effect imports', async () => {
-		await testCompletionProvider('jsx', `import "./styles|`, undefined);
-	});
-
-	test('microsoft/vscode#333403, no Emmet completions in dynamic imports', async () => {
-		await testCompletionProvider('tsx', `const module = import('./space|`, undefined);
-	});
-
-	test('microsoft/vscode#333403, no Emmet completions in require paths', async () => {
-		await testCompletionProvider('jsx', `const Space = require("./space|`, undefined);
-	});
-
-	test('microsoft/vscode#333403, JSX abbreviations still work after an import', async () => {
-		const contents = `import './space'; const view = <div>div.card</div>`;
-		await withRandomFileEditor(contents, 'tsx', async (_editor, document) => {
-			const position = document.positionAt(contents.indexOf('</div>'));
-			const source = new CancellationTokenSource();
-			try {
-				const result = await completionProvider.provideCompletionItems(document, position, source.token, {
-					triggerKind: CompletionTriggerKind.Invoke,
-					triggerCharacter: undefined
-				});
-				assert.ok(result?.items.some(item => item.label === 'div.card'));
-			} finally {
-				source.dispose();
-			}
+	for (const { context, extension, contents } of modulePaths) {
+		test(`microsoft/vscode#333403, no Emmet completions in ${context}`, async () => {
+			await testCompletionProvider(extension, contents, undefined);
 		});
-	});
+	}
+
+	const jsxCases = [
+		{ context: 'a closed import', contents: `import './space'; const view = <div>div.card</div>` },
+		{ context: 'a path ending in import', contents: `import './import'; const view = <div>div.card</div>` },
+		{ context: 'a path ending in from', contents: `import './from'; const view = <div>div.card</div>` },
+		{ context: 'an import in a string', contents: `const text = "import 'sample"; const view = <div>div.card</div>` },
+		{ context: 'import in JSX text', contents: `const view = <div>import 'div.card</div>` },
+		{ context: 'import in multiline JSX text', contents: `const view = <div>\n  import 'div.card</div>` },
+		{ context: 'require in JSX text', contents: `const view = <div>require('div.card</div>` },
+		{ context: 'a JSX child expression', contents: `const view = <div>{name} require('div.card</div>` },
+		{ context: 'import in a JSX attribute', contents: `const view = <div title="import 'sample">div.card</div>` },
+		{ context: 'require in a JSX attribute', contents: `const view = <div title="require('sample">div.card</div>` }
+	];
+
+	for (const { context, contents } of jsxCases) {
+		test(`microsoft/vscode#333403, JSX abbreviations still work after ${context}`, async () => {
+			await withRandomFileEditor(contents, 'tsx', async (_editor, document) => {
+				const position = document.positionAt(contents.indexOf('</div>'));
+				const source = new CancellationTokenSource();
+				try {
+					const result = await completionProvider.provideCompletionItems(document, position, source.token, {
+						triggerKind: CompletionTriggerKind.Invoke,
+						triggerCharacter: undefined
+					});
+					assert.ok(result?.items.some(item => item.label === 'div.card'));
+				} finally {
+					source.dispose();
+				}
+			});
+		});
+	}
 });
 
 interface TestCompletionItem {
