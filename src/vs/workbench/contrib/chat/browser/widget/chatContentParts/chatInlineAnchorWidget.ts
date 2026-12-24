@@ -7,6 +7,8 @@ import './media/chatInlineAnchorWidget.css';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
+import { disposableTimeout, raceCancellation } from '../../../../../../base/common/async.js';
+import { cancelOnDispose } from '../../../../../../base/common/cancellation.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -21,6 +23,8 @@ import { DefinitionAction } from '../../../../../../editor/contrib/gotoSymbol/br
 import * as nls from '../../../../../../nls.js';
 import { getFlatContextMenuActions } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Action2, IMenuService, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../../../../../platform/agentHost/common/streamingToolCallDisplay.js';
 import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKey, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -72,6 +76,8 @@ type InlineAnchorWidgetMetadata = {
 
 export interface IRenderFileWidgetsOptions {
 	readonly openResource?: (resource: URI, editorOptions: ITextEditorOptions, openToSide?: boolean, openInModal?: boolean) => Promise<boolean>;
+	/** Avoid probing transient paths while a streaming message replaces its links. */
+	readonly deferAgentHostStat?: boolean;
 	/** When provided, only render links carrying one of these metadata types. */
 	readonly linkTypes?: readonly string[];
 
@@ -224,16 +230,30 @@ export class InlineAnchorWidget extends Disposable {
 				iconEl.classList.add(...iconClasses);
 			};
 
-			let isDirectory = false;
-			fileService.stat(location.uri)
-				.then(stat => {
+			const isAgentHost = location.uri.scheme === AGENT_HOST_SCHEME;
+			const deferStat = isAgentHost && !!options?.deferAgentHostStat;
+			let isDirectory = deferStat && fileKind === FileKind.FOLDER;
+			const resolveFileKind = () => {
+				// A pending remote stat must not keep a disposed widget and its DOM alive.
+				const stat = fileService.stat(location.uri);
+				const lookup = isAgentHost ? raceCancellation(stat, cancelOnDispose(this._store)) : stat;
+				lookup.then(stat => {
+					if (!stat || this._store.isDisposed) {
+						return;
+					}
 					isDirectory = stat.isDirectory;
 					if (stat.isDirectory) {
 						fileKind = FileKind.FOLDER;
 						refreshIconClasses();
 					}
-				})
-				.catch(() => { });
+				}, () => { /* A file being created may not exist yet. */ });
+			};
+
+			if (deferStat) {
+				disposableTimeout(resolveFileKind, 2 * STREAMING_TOOL_DISPLAY_INTERVAL_MS, this._store);
+			} else {
+				resolveFileKind();
+			}
 
 			// Context menu (context key service created lazily on first context menu open)
 			let contextKeyService: IContextKeyService | undefined;
@@ -249,7 +269,7 @@ export class InlineAnchorWidget extends Disposable {
 				return contextKeyService;
 			};
 
-			this._register(dom.addDisposableListener(element, dom.EventType.CONTEXT_MENU, async domEvent => {
+			this._register(dom.addDisposableListener(element, dom.EventType.CONTEXT_MENU, domEvent => {
 				const event = new StandardMouseEvent(dom.getWindow(domEvent), domEvent);
 				dom.EventHelper.stop(domEvent, true);
 
