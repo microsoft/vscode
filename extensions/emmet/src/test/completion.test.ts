@@ -79,6 +79,43 @@ suite('Tests for completion in CSS embedded in HTML', () => {
 	});
 });
 
+suite('Emmet completions in JSX and TSX', () => {
+	teardown(closeAllEditors);
+
+	test('microsoft/vscode#333403, no Emmet completions in import paths', async () => {
+		await testCompletionProvider('tsx', `import { Space } from '#components/space|`, undefined);
+	});
+
+	test('microsoft/vscode#333403, no Emmet completions in side-effect imports', async () => {
+		await testCompletionProvider('jsx', `import "./styles|`, undefined);
+	});
+
+	test('microsoft/vscode#333403, no Emmet completions in dynamic imports', async () => {
+		await testCompletionProvider('tsx', `const module = import('./space|`, undefined);
+	});
+
+	test('microsoft/vscode#333403, no Emmet completions in require paths', async () => {
+		await testCompletionProvider('jsx', `const Space = require("./space|`, undefined);
+	});
+
+	test('microsoft/vscode#333403, JSX abbreviations still work after an import', async () => {
+		const contents = `import './space'; const view = <div>div.card</div>`;
+		await withRandomFileEditor(contents, 'tsx', async (_editor, document) => {
+			const position = document.positionAt(contents.indexOf('</div>'));
+			const source = new CancellationTokenSource();
+			try {
+				const result = await completionProvider.provideCompletionItems(document, position, source.token, {
+					triggerKind: CompletionTriggerKind.Invoke,
+					triggerCharacter: undefined
+				});
+				assert.ok(result?.items.some(item => item.label === 'div.card'));
+			} finally {
+				source.dispose();
+			}
+		});
+	});
+});
+
 interface TestCompletionItem {
 	label: string;
 

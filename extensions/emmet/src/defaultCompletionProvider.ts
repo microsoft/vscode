@@ -68,7 +68,8 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 
 		// Don't show completions if there's a comment at the beginning of the line
 		const lineRange = new vscode.Range(position.line, 0, position.line, position.character);
-		if (document.getText(lineRange).trimStart().startsWith('//')) {
+		const linePrefix = document.getText(lineRange);
+		if (linePrefix.trimStart().startsWith('//')) {
 			return;
 		}
 
@@ -167,6 +168,11 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
+			const isModulePath = /(?:^|[^\w$.])(?:from|import|(?:import|require)\s*\()\s*(?:'[^']*|"[^"]*)$/.test(linePrefix);
+			if (isModulePath) {
+				return;
+			}
+
 			const abbreviation: string = extractAbbreviationResults.abbreviation;
 			// For the second condition, we don't want abbreviations that have [] characters but not ='s in them to expand
 			// In turn, users must explicitly expand abbreviations of the form Component[attr1 attr2], but it means we don't try to expand a[i].
