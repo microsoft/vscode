@@ -32,7 +32,7 @@ import { InEditorZenModeContext } from '../../../../../common/contextkeys.js';
 import { HiddenItemStrategy, WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { DropdownWithPrimaryActionViewItem } from '../../../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
 import { createActionViewItem } from '../../../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { AgentSessionsBadgeFilter, IAgentSessionsFilterService } from '../agentSessionsFilterService.js';
 import { FocusAgentSessionsAction } from '../agentSessionsActions.js';
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { WORKBENCH_MENU_MOTION_CLASS, workbenchMenuCloseAnimation } from '../../../../../browser/actions/menuMotion.js';
@@ -78,21 +78,7 @@ type AgentStatusClickClassification = {
 const TOGGLE_CHAT_ACTION_ID = 'workbench.action.chat.toggle';
 const QUICK_OPEN_ACTION_ID = 'workbench.action.quickOpenWithModes';
 
-// Storage key for filter state
-const FILTER_STORAGE_KEY = 'agentSessions.filterExcludes.agentsessionsviewerfiltersubmenu';
-// Storage key for saving user's filter state before we override it
-const PREVIOUS_FILTER_STORAGE_KEY = 'agentSessions.filterExcludes.previousUserFilter';
-
 type AgentStatusSettingMode = 'hidden' | 'badge' | 'compact';
-
-interface IStoredAgentSessionsFilter {
-	providers: string[];
-	states: AgentSessionStatus[];
-	archived: boolean;
-	read: boolean;
-	automation: boolean;
-	repositoryGroupCapped: boolean;
-}
 
 function shouldForceHiddenAgentStatus(configurationService: IConfigurationService, contextKeyService: IContextKeyService): boolean {
 	// Hide all agent distractions while in Zen mode
@@ -156,10 +142,6 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	private _rovingElements: HTMLElement[] = [];
 	private _rovingIndex: number = 0;
 
-	/** Tracks if this window applied a badge filter (unread/inProgress), so we only auto-clear our own filters */
-	// TODO: This is imperfect. Targetted fix for vscode#290863. We should revisit storing filter state per-window to avoid this
-	private _badgeFilterAppliedByThisWindow: 'unread' | 'inProgress' | 'needsInput' | null = null;
-
 	/** Reusable menu for CommandCenterCenter items (e.g., debug toolbar) */
 	private readonly _commandCenterMenu;
 
@@ -181,7 +163,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		@IEditorService private readonly editorService: IEditorService,
 		@IMenuService private readonly menuService: IMenuService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IStorageService private readonly storageService: IStorageService,
+		@IAgentSessionsFilterService private readonly filterService: IAgentSessionsFilterService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
@@ -232,8 +214,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			this._render();
 		}));
 
-		// Re-render when storage changes (e.g., filter state changes from sessions view)
-		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, 'agentSessions.filterExcludes.agentsessionsviewerfiltersubmenu', this._store)(() => {
+		// Re-render when filter state changes in this window
+		this._register(this.filterService.onDidChange(() => {
 			this._render();
 		}));
 
@@ -329,6 +311,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			const mode = this.agentTitleBarStatusService.mode;
 			const sessionInfo = this.agentTitleBarStatusService.sessionInfo;
 			const { activeSessions, unreadSessions, attentionNeededSessions } = this._getSessionStats();
+			this._clearFilterIfCategoryEmpty(unreadSessions.length > 0, activeSessions.some(session => session.status === AgentSessionStatus.InProgress), attentionNeededSessions.length > 0);
 
 			// Get attention session info for state computation
 			const attentionSession = attentionNeededSessions.length > 0
@@ -480,8 +463,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		const sessions = this.agentSessionsService.model.sessions;
 
 		// Get excluded providers from current filter to respect session type filters
-		const currentFilter = this._getStoredFilter();
-		const excludedProviders = currentFilter?.providers ?? [];
+		const excludedProviders = this.filterService.getExcludes().providers;
 
 		// Filter sessions by provider type first (respects session type filters)
 		const filteredSessions = excludedProviders.length > 0
@@ -866,12 +848,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			return;
 		}
 
-		const hasActiveSessions = activeSessions.length > 0;
 		const hasUnreadSessions = unreadSessions.length > 0;
 		const hasAttentionNeeded = attentionNeededSessions.length > 0;
-
-		// Auto-clear filter if the filtered category becomes empty if this window applied it
-		this._clearFilterIfCategoryEmpty(hasUnreadSessions, hasActiveSessions, hasAttentionNeeded);
 
 		// When inlineContainer is provided, render sections directly into it (compact mode)
 		// Otherwise, create a separate badge container
@@ -1100,190 +1078,37 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 	}
 
 	/**
-	 * Clear the filter if the currently filtered category becomes empty.
-	 * For example, if filtered to "unread" but no unread sessions exist, restore user's previous filter.
-	 * Only auto-clears if THIS window applied the badge filter to avoid cross-window interference.
+	 * Restore the user's filter when a temporary badge filter has no matching sessions.
 	 */
-	private _clearFilterIfCategoryEmpty(hasUnreadSessions: boolean, hasActiveSessions: boolean, hasAttentionNeeded: boolean): void {
-		// Only auto-clear if this window applied the badge filter
-		// This prevents Window B from clearing filters that Window A set
-		if (this._badgeFilterAppliedByThisWindow === 'unread' && !hasUnreadSessions) {
-			this._restoreUserFilter();
-		} else if (this._badgeFilterAppliedByThisWindow === 'inProgress' && !hasActiveSessions) {
-			this._restoreUserFilter();
-		} else if (this._badgeFilterAppliedByThisWindow === 'needsInput' && !hasAttentionNeeded) {
-			this._restoreUserFilter();
+	private _clearFilterIfCategoryEmpty(hasUnreadSessions: boolean, hasInProgressSessions: boolean, hasAttentionNeeded: boolean): void {
+		const filter = this.filterService.badgeFilter;
+		if ((filter === 'unread' && !hasUnreadSessions)
+			|| (filter === 'inProgress' && !hasInProgressSessions)
+			|| (filter === 'needsInput' && !hasAttentionNeeded)) {
+			this.filterService.setBadgeFilter(undefined);
 		}
 	}
 
-	/**
-	 * Get the current filter state from storage.
-	 */
 	private _getCurrentFilterState(): { isFilteredToUnread: boolean; isFilteredToInProgress: boolean; isFilteredToNeedsInput: boolean } {
-		const filter = this._getStoredFilter();
-		if (!filter) {
-			return { isFilteredToUnread: false, isFilteredToInProgress: false, isFilteredToNeedsInput: false };
-		}
-
-		// Detect if filtered to unread (read=true excludes read sessions, leaving only unread)
-		const isFilteredToUnread = filter.read === true && filter.states.length === 0;
-		// Detect if filtered to in-progress only (3 excluded states including NeedsInput)
-		const isFilteredToInProgress = filter.states?.length === 3 && filter.states.includes(AgentSessionStatus.NeedsInput) && filter.read === false;
-		// Detect if filtered to needs-input only (3 excluded states including InProgress)
-		const isFilteredToNeedsInput = filter.states?.length === 3 && filter.states.includes(AgentSessionStatus.InProgress) && filter.read === false;
-
-		return { isFilteredToUnread, isFilteredToInProgress, isFilteredToNeedsInput };
+		const filter = this.filterService.badgeFilter;
+		return {
+			isFilteredToUnread: filter === 'unread',
+			isFilteredToInProgress: filter === 'inProgress',
+			isFilteredToNeedsInput: filter === 'needsInput',
+		};
 	}
 
 	/**
-	 * Get the stored filter object from storage.
+	 * Opens the agent sessions view with a temporary filter for the badge, or restores the user's filter.
 	 */
-	private _getStoredFilter(): IStoredAgentSessionsFilter | undefined {
-		const filterStr = this.storageService.get(FILTER_STORAGE_KEY, StorageScope.PROFILE);
-		if (!filterStr) {
-			return undefined;
-		}
-		try {
-			const filter = JSON.parse(filterStr) as Partial<IStoredAgentSessionsFilter>;
-			return {
-				providers: filter.providers ?? [],
-				states: filter.states ?? [],
-				archived: filter.archived ?? true,
-				read: filter.read ?? false,
-				automation: filter.automation ?? true,
-				repositoryGroupCapped: filter.repositoryGroupCapped ?? true,
-			};
-		} catch {
-			return undefined;
-		}
-	}
-
-	/**
-	 * Store a filter object to storage.
-	 */
-	private _storeFilter(filter: IStoredAgentSessionsFilter): void {
-		this.storageService.store(FILTER_STORAGE_KEY, JSON.stringify(filter), StorageScope.PROFILE, StorageTarget.USER);
-	}
-
-	/**
-	 * Clear all filters (reset to default).
-	 */
-	private _clearFilter(): void {
-		this._storeFilter({
-			providers: [],
-			states: [],
-			archived: true,
-			read: false,
-			automation: true,
-			repositoryGroupCapped: true,
-		});
-	}
-
-	/**
-	 * Save the current user filter before we override it with a badge filter.
-	 * Only saves if the current filter is NOT already a badge filter (unread or in-progress).
-	 * This preserves the original user filter when switching between badge filters.
-	 */
-	private _saveUserFilter(): void {
-		const { isFilteredToUnread, isFilteredToInProgress, isFilteredToNeedsInput } = this._getCurrentFilterState();
-
-		// Don't overwrite the saved filter if we're already in a badge-filtered state
-		// The previous user filter should already be saved
-		if (isFilteredToUnread || isFilteredToInProgress || isFilteredToNeedsInput) {
-			return;
-		}
-
-		const currentFilter = this._getStoredFilter();
-		if (currentFilter) {
-			this.storageService.store(PREVIOUS_FILTER_STORAGE_KEY, JSON.stringify(currentFilter), StorageScope.PROFILE, StorageTarget.USER);
-		}
-	}
-
-	/**
-	 * Restore the user's previous filter (saved before we applied a badge filter).
-	 */
-	private _restoreUserFilter(): void {
-		const previousFilterStr = this.storageService.get(PREVIOUS_FILTER_STORAGE_KEY, StorageScope.PROFILE);
-		if (previousFilterStr) {
-			try {
-				const previousFilter = JSON.parse(previousFilterStr);
-				this._storeFilter(previousFilter);
-			} catch {
-				// Fall back to clearing if parse fails
-				this._clearFilter();
-			}
-		} else {
-			// No previous filter saved, clear to default
-			this._clearFilter();
-		}
-		// Clear the saved filter after restoring
-		this.storageService.remove(PREVIOUS_FILTER_STORAGE_KEY, StorageScope.PROFILE);
-		// Clear the per-window badge filter tracking
-		this._badgeFilterAppliedByThisWindow = null;
-	}
-
-	/**
-	 * Opens the agent sessions view with a specific filter applied, or restores previous filter if already applied.
-	 * Preserves session type (provider) filters while toggling only status filters.
-	 */
-	private _openSessionsWithFilter(filterType: 'unread' | 'inProgress' | 'needsInput'): void {
-		const { isFilteredToUnread, isFilteredToInProgress, isFilteredToNeedsInput } = this._getCurrentFilterState();
-		const currentFilter = this._getStoredFilter();
-		// Preserve existing provider filters (session type filters like Local, Background, etc.)
-		const preservedProviders = currentFilter?.providers ?? [];
-		const preservedAutomation = currentFilter?.automation ?? true;
-		const preservedRepositoryGroupCapped = currentFilter?.repositoryGroupCapped ?? true;
-
-		// Log telemetry for filter button clicks
-		const isToggleOff = (filterType === 'unread' && isFilteredToUnread)
-			|| (filterType === 'inProgress' && isFilteredToInProgress)
-			|| (filterType === 'needsInput' && isFilteredToNeedsInput);
+	private _openSessionsWithFilter(filterType: AgentSessionsBadgeFilter): void {
+		const isToggleOff = this.filterService.badgeFilter === filterType;
 		this.telemetryService.publicLog2<AgentStatusClickEvent, AgentStatusClickClassification>('agentStatusWidget.click', {
 			source: filterType,
 			action: isToggleOff ? 'clearFilter' : 'applyFilter',
 		});
 
-		// Check if already filtered to this type — toggle off
-		if (isToggleOff) {
-			this._restoreUserFilter();
-		} else {
-			// Save current filter before applying our own
-			this._saveUserFilter();
-
-			if (filterType === 'unread') {
-				this._storeFilter({
-					providers: preservedProviders,
-					states: [],
-					archived: true,
-					read: true,
-					automation: preservedAutomation,
-					repositoryGroupCapped: preservedRepositoryGroupCapped,
-				});
-			} else if (filterType === 'inProgress') {
-				// Exclude Completed, Failed, and NeedsInput — show only InProgress
-				this._storeFilter({
-					providers: preservedProviders,
-					states: [AgentSessionStatus.Completed, AgentSessionStatus.Failed, AgentSessionStatus.NeedsInput],
-					archived: true,
-					read: false,
-					automation: preservedAutomation,
-					repositoryGroupCapped: preservedRepositoryGroupCapped,
-				});
-			} else {
-				// Exclude Completed, Failed, and InProgress — show only NeedsInput
-				this._storeFilter({
-					providers: preservedProviders,
-					states: [AgentSessionStatus.Completed, AgentSessionStatus.Failed, AgentSessionStatus.InProgress],
-					archived: true,
-					read: false,
-					automation: preservedAutomation,
-					repositoryGroupCapped: preservedRepositoryGroupCapped,
-				});
-			}
-			this._badgeFilterAppliedByThisWindow = filterType;
-		}
-
-		// Open the sessions view
+		this.filterService.setBadgeFilter(isToggleOff ? undefined : filterType);
 		this.commandService.executeCommand(FocusAgentSessionsAction.id);
 	}
 

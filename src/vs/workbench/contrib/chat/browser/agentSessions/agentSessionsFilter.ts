@@ -22,6 +22,7 @@ import { AgentSessionProviders, getAgentSessionProvider, getAgentSessionProvider
 import { AgentSessionStatus, IAgentSession } from './agentSessionsModel.js';
 import { IAgentSessionsService } from './agentSessionsService.js';
 import { IAgentSessionsFilter, IAgentSessionsFilterExcludes } from './agentSessionsViewer.js';
+import { DEFAULT_AGENT_SESSIONS_FILTER_EXCLUDES, IAgentSessionsFilterService } from './agentSessionsFilterService.js';
 
 export enum AgentSessionsGrouping {
 	Capped = 'capped',
@@ -59,15 +60,6 @@ export interface IAgentSessionsFilterOptions extends Partial<IAgentSessionsFilte
 	readonly onDidPickWorktree?: (worktree: string) => void;
 }
 
-const DEFAULT_EXCLUDES: IAgentSessionsFilterExcludes = Object.freeze({
-	providers: [] as const,
-	states: [] as const,
-	archived: true as const /* archived are never excluded but toggle between expanded and collapsed */,
-	read: false as const,
-	automation: true as const,
-	repositoryGroupCapped: true as const /* when true, repo groups are capped at a limit with a "show more" item */,
-});
-
 /** `excludes` showing the sessions of the worktree folder `worktree` alone, or of all folders where `undefined`. */
 function withWorktree(excludes: IAgentSessionsFilterExcludes, worktree: string | undefined): IAgentSessionsFilterExcludes {
 	const { worktree: _previous, ...rest } = excludes;
@@ -86,7 +78,6 @@ export function getAgentSessionWorktreeFolder(session: IAgentSession): ISessionW
 
 export class AgentSessionsFilter extends Disposable implements Required<IAgentSessionsFilter> {
 
-	private readonly STORAGE_KEY = `agentSessions.filterExcludes.agentsessionsviewerfiltersubmenu`;
 	private readonly SORTING_STORAGE_KEY = `agentSessions.sorting`;
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -95,8 +86,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 	readonly groupResults = () => this.options.groupResults?.();
 	readonly sortResults = (): AgentSessionsSorting | undefined => this.options.sortResults?.() ?? this.currentSorting;
 
-	private excludes = DEFAULT_EXCLUDES;
-	private isStoringExcludes = false;
+	private excludes = DEFAULT_AGENT_SESSIONS_FILTER_EXCLUDES;
 	private currentSorting: AgentSessionsSorting = AgentSessionsSorting.Created;
 
 	private readonly actionDisposables = this._register(new DisposableStore());
@@ -112,6 +102,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 		@IAgentSessionsService private readonly agentSessionsService: IAgentSessionsService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ILocalChatAvailabilityService private readonly localChatAvailabilityService: ILocalChatAvailabilityService,
+		@IAgentSessionsFilterService private readonly filterService: IAgentSessionsFilterService,
 	) {
 		super();
 
@@ -126,7 +117,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 		this._register(this.chatSessionsService.onDidChangeItemsProviders(() => this.updateFilterActions()));
 		this._register(this.chatSessionsService.onDidChangeAvailability(() => this.updateFilterActions()));
 
-		this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, this.STORAGE_KEY, this._store)(() => this.updateExcludes(true)));
+		this._register(this.filterService.onDidChange(() => this.updateExcludes(true)));
 		this._register(runOnChange(this.localChatAvailabilityService.hidden, () => this._onDidChange.fire()));
 
 		// The Worktrees submenu, and which folder's sessions show, follow the worktrees that sessions work in
@@ -153,42 +144,10 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 	}
 
 	private updateExcludes(fromEvent: boolean): void {
-		if (!this.isStoringExcludes) {
-			const excludedTypesRaw = this.storageService.get(this.STORAGE_KEY, StorageScope.PROFILE);
-			if (excludedTypesRaw) {
-				try {
-					// Earlier builds stored the hidden worktree folders (`worktrees`): those show all folders again
-					const { worktrees: _hiddenWorktrees, worktree, ...stored } = JSON.parse(excludedTypesRaw) as Partial<IAgentSessionsFilterExcludes> & { readonly worktrees?: unknown };
-					this.excludes = withWorktree({ ...DEFAULT_EXCLUDES, ...stored }, typeof worktree === 'string' ? worktree : undefined);
-				} catch {
-					this.excludes = { ...DEFAULT_EXCLUDES };
-				}
-			} else {
-				this.excludes = { ...DEFAULT_EXCLUDES };
-			}
-		}
-
+		this.excludes = this.filterService.getExcludes();
 		this.updateFilterActions();
-
 		if (fromEvent) {
 			this._onDidChange.fire();
-		}
-	}
-
-	private storeExcludes(excludes: IAgentSessionsFilterExcludes): void {
-		this.excludes = excludes;
-
-		// Set guard before storage operation to prevent our own listener from
-		// re-triggering updateExcludes which would re-register actions mid-click
-		this.isStoringExcludes = true;
-		try {
-			if (equals(this.excludes, DEFAULT_EXCLUDES)) {
-				this.storageService.remove(this.STORAGE_KEY, StorageScope.PROFILE);
-			} else {
-				this.storageService.store(this.STORAGE_KEY, JSON.stringify(this.excludes), StorageScope.PROFILE, StorageTarget.USER);
-			}
-		} finally {
-			this.isStoringExcludes = false;
 		}
 	}
 
@@ -320,7 +279,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 						providerExcludes.add(provider.id);
 					}
 
-					that.storeExcludes({ ...that.excludes, providers: Array.from(providerExcludes) });
+					that.filterService.updateExcludes({ providers: Array.from(providerExcludes) });
 				}
 			}));
 		}
@@ -362,7 +321,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 				});
 			}
 			run(): void {
-				that.storeExcludes(withWorktree(that.excludes, undefined));
+				that.filterService.updateExcludes({ worktree: undefined });
 			}
 		}));
 		for (const [index, option] of this.worktreeOptions.entries()) {
@@ -380,7 +339,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 					});
 				}
 				run(): void {
-					that.storeExcludes(withWorktree(that.excludes, option.key));
+					that.filterService.updateExcludes({ worktree: option.key });
 					that.options.onDidPickWorktree?.(option.key);
 				}
 			}));
@@ -417,7 +376,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 						stateExcludes.add(state.id);
 					}
 
-					that.storeExcludes({ ...that.excludes, states: Array.from(stateExcludes) });
+					that.filterService.updateExcludes({ states: Array.from(stateExcludes) });
 				}
 			}));
 		}
@@ -439,7 +398,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 				});
 			}
 			run(): void {
-				that.storeExcludes({ ...that.excludes, archived: !that.excludes.archived });
+				that.filterService.updateExcludes({ archived: !that.excludes.archived });
 			}
 		}));
 	}
@@ -460,7 +419,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 				});
 			}
 			run(): void {
-				that.storeExcludes({ ...that.excludes, read: !that.excludes.read });
+				that.filterService.updateExcludes({ read: !that.excludes.read });
 			}
 		}));
 	}
@@ -481,7 +440,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 				});
 			}
 			run(): void {
-				that.storeExcludes({ ...that.excludes, automation: !that.excludes.automation });
+				that.filterService.updateExcludes({ automation: !that.excludes.automation });
 			}
 		}));
 	}
@@ -507,7 +466,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 	}
 
 	isDefault(): boolean {
-		return equals(withWorktree(this.excludes, this.getSelectedWorktree()), DEFAULT_EXCLUDES) && this.currentSorting === AgentSessionsSorting.Created;
+		return equals(withWorktree(this.excludes, this.getSelectedWorktree()), DEFAULT_AGENT_SESSIONS_FILTER_EXCLUDES) && this.currentSorting === AgentSessionsSorting.Created;
 	}
 
 	getExcludes(): IAgentSessionsFilterExcludes {
@@ -561,7 +520,7 @@ export class AgentSessionsFilter extends Disposable implements Required<IAgentSe
 	}
 
 	reset(): void {
-		this.storeExcludes({ ...DEFAULT_EXCLUDES });
+		this.filterService.reset();
 		if (this.currentSorting !== AgentSessionsSorting.Created) {
 			this.setSorting(AgentSessionsSorting.Created);
 		}
