@@ -81,10 +81,12 @@ suite('AgentHostToolSearchService', () => {
 		const many = Array.from({ length: 8 }, (_, index) => ({ name: `browser_${index}`, description: 'browser' }));
 		const results = [
 			await service.search('browser', many, 'token', CancellationToken.None),
+			await service.search(many.map(tool => tool.name).join(' '), many, undefined, CancellationToken.None),
 			await service.search('browser', many, undefined, CancellationToken.None),
 		];
 		assert.deepStrictEqual(results.map(({ strategy, toolNames }) => ({ strategy, count: toolNames.length })), [
 			{ strategy: 'embeddings', count: 5 },
+			{ strategy: 'name', count: 5 },
 			{ strategy: 'keywords', count: 5 },
 		]);
 	});

@@ -209,7 +209,6 @@ function similarity(query: readonly number[], packedTool: Uint8Array): number {
 	return query.reduce((sum, value, index) => sum + (packedTool[index >> 3] & (1 << (index & 7)) ? value : -value), 0);
 }
 
-/** Returns every tool the query names. This is not limited to `MAX_RESULTS`: dropping a tool that was asked for by name only causes another search. */
 function findNamedTools(query: string, candidates: readonly IToolSearchCandidate[]): string[] {
 	const namesByLowerCase = new Map(candidates.map(({ name }) => [name.toLowerCase(), name]));
 	const toolNames = new Set<string>();
@@ -219,7 +218,7 @@ function findNamedTools(query: string, candidates: readonly IToolSearchCandidate
 			toolNames.add(name);
 		}
 	}
-	return [...toolNames];
+	return [...toolNames].slice(0, MAX_RESULTS);
 }
 
 /**
