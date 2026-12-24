@@ -815,16 +815,13 @@ suite('SyncedCustomizationBundler', () => {
 		assert.strictEqual(contentB.value.toString(), 'shared content');
 	});
 
-	test('a matching snapshot key never substitutes different bytes', () => {
-		const first = VSBuffer.fromByteArray([1, 2, 3, 4, 5]);
-		syncedFs.shareContent('key', first);
-		const variants = [
-			VSBuffer.fromByteArray([1, 2, 3, 4, 6]),
-			VSBuffer.fromByteArray([1, 0, 3, 4, 6]),
-			VSBuffer.fromByteArray([1, 0, 3, 4]),
-			VSBuffer.wrap(new Uint8Array([0, 1, 0, 3, 5]).subarray(1)),
-		];
-		assert.deepStrictEqual(variants.map(content => [...syncedFs.shareContent('key', content).buffer]), variants.map(content => [...content.buffer]));
+	test('snapshots with the same digest but different byte lengths are indexed separately', () => {
+		const short = VSBuffer.fromByteArray([1, 2]);
+		const long = VSBuffer.fromByteArray([1, 2, 3]);
+		syncedFs.shareContent('digest', short);
+		syncedFs.shareContent('digest', long);
+
+		assert.deepStrictEqual([short, long].map(content => syncedFs.shareContent('digest', content.clone()).buffer === content.buffer), [true, true]);
 	});
 
 	test('a second pass through a large skill reuses all live snapshots', () => {

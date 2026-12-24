@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Limiter, SequencerByKey } from '../../../../../../base/common/async.js';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { encodeHex, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { basename, dirname, extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { hash, hashAsync, StringSHA1 } from '../../../../../../base/common/hash.js';
+import { hash, StringSHA1 } from '../../../../../../base/common/hash.js';
 import { FileSystemProviderCapabilities, IFileService, IFileStat, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
@@ -414,11 +414,12 @@ export class SyncedCustomizationBundler extends Disposable {
 			// Source providers may return a view of mutable storage. Snapshot it before hashing or sharing.
 			const content = entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._fileService.readFile(entry.sourceUri)).value.clone();
 			this._throwIfDisposed();
-			const digest = await hashAsync(content);
+			const digest = await crypto.subtle.digest('SHA-256', content.buffer as Uint8Array<ArrayBuffer>);
+			const sha256 = encodeHex(VSBuffer.wrap(new Uint8Array(digest)));
 			return {
 				destUri: entry.destUri,
-				hashPart: `${entry.hashKey}:${digest}`,
-				content: provider instanceof SyncedCustomizationFileSystemProvider ? provider.shareContent(digest, content) : content,
+				hashPart: `${entry.hashKey}:${sha256}`,
+				content: provider instanceof SyncedCustomizationFileSystemProvider ? provider.shareContent(sha256, content) : content,
 			};
 		})));
 		this._throwIfDisposed();

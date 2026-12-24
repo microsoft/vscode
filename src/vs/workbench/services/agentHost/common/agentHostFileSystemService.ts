@@ -42,48 +42,24 @@ export interface IAgentHostFileSystemService {
 	ensureSyncedCustomizationProvider(): void;
 }
 
-/** Compare large skill assets a word at a time without allocating a copy. */
-function equalContents(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.byteLength !== b.byteLength) {
-		return false;
-	}
-	let offset = 0;
-	if (a.byteOffset % 4 === 0 && b.byteOffset % 4 === 0) {
-		const words = Math.floor(a.byteLength / 4);
-		const left = new Uint32Array(a.buffer, a.byteOffset, words);
-		const right = new Uint32Array(b.buffer, b.byteOffset, words);
-		for (let i = 0; i < words; i++) {
-			if (left[i] !== right[i]) {
-				return false;
-			}
-		}
-		offset = left.byteLength;
-	}
-	for (; offset < a.byteLength; offset++) {
-		if (a[offset] !== b[offset]) {
-			return false;
-		}
-	}
-	return true;
-}
-
 /** Shares identical file contents without extending the lifetime of any published bundle. */
 export class SyncedCustomizationFileSystemProvider extends InMemoryFileSystemProvider {
 	private readonly contents = new Map<string, WeakRef<Uint8Array>>();
-	private readonly finalizer = new FinalizationRegistry<string>(digest => {
-		if (!this.contents.get(digest)?.deref()) {
-			this.contents.delete(digest);
+	private readonly finalizer = new FinalizationRegistry<string>(key => {
+		if (!this.contents.get(key)?.deref()) {
+			this.contents.delete(key);
 		}
 	});
 
-	/** The caller hands off an immutable snapshot. Only the files themselves should keep it alive. */
-	shareContent(digest: string, content: VSBuffer): VSBuffer {
-		const existing = this.contents.get(digest)?.deref();
-		if (existing && equalContents(existing, content.buffer)) {
+	/** Trust the SHA-256 and byte length of the immutable snapshot without scanning its bytes again. */
+	shareContent(sha256: string, content: VSBuffer): VSBuffer {
+		const key = `${sha256}:${content.byteLength}`;
+		const existing = this.contents.get(key)?.deref();
+		if (existing) {
 			return VSBuffer.wrap(existing);
 		}
-		this.contents.set(digest, new WeakRef(content.buffer));
-		this.finalizer.register(content.buffer, digest);
+		this.contents.set(key, new WeakRef(content.buffer));
+		this.finalizer.register(content.buffer, key);
 		return content;
 	}
 
