@@ -22,7 +22,7 @@ import { withCustomizationEnablement } from '../../../../../../platform/agentHos
 import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { customizationId, type ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CustomizationEnablementKind, CustomizationType, type CustomizationEnablement, type URI as ProtocolURI } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
+import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME, SyncedCustomizationFileSystemProvider } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
 import { IgnoreFile } from '../../../../../../workbench/services/search/common/ignoreFile.js';
 
 // Re-export so existing consumers don't need to change their import source.
@@ -409,14 +409,21 @@ export class SyncedCustomizationBundler extends Disposable {
 		}
 
 		// Same-size edits can preserve mtime, so metadata cannot replace a content check.
-		const fileContents = await Promise.all(entries.map(async entry => ({
-			destUri: entry.destUri,
-			hashKey: entry.hashKey,
-			content: entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._queueFileOperation(() => this._fileService.readFile(entry.sourceUri))).value,
+		const provider = this._fileService.getProvider(SYNCED_CUSTOMIZATION_SCHEME);
+		const fileContents = await Promise.all(entries.map(entry => this._queueFileOperation(async () => {
+			// Source providers may return a view of mutable storage. Snapshot it before hashing or sharing.
+			const content = entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._fileService.readFile(entry.sourceUri)).value.clone();
+			this._throwIfDisposed();
+			const digest = await hashAsync(content);
+			return {
+				destUri: entry.destUri,
+				hashPart: `${entry.hashKey}:${digest}`,
+				content: provider instanceof SyncedCustomizationFileSystemProvider ? provider.shareContent(digest, content) : content,
+			};
 		})));
 		this._throwIfDisposed();
 
-		const contentHashParts = await Promise.all(fileContents.map(async entry => `${entry.hashKey}:${await hashAsync(entry.content)}`));
+		const contentHashParts = fileContents.map(entry => entry.hashPart);
 		const executableFiles = JSON.stringify(entries.filter(entry => entry.executable).map(entry => entry.hashKey).sort());
 		contentHashParts.push(`${SYNCED_CUSTOMIZATION_EXECUTABLES}:${executableFiles}`);
 		if (mcpContent !== undefined) {
