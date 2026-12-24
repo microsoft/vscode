@@ -109,9 +109,9 @@ export class OneSnippet {
 		});
 	}
 
-	move(fwd: boolean | undefined): Selection[] {
+	move(fwd: boolean | undefined): void {
 		if (!this._editor.hasModel()) {
-			return [];
+			return;
 		}
 
 		this._initDecorations();
@@ -153,7 +153,7 @@ export class OneSnippet {
 			// not acurate any more -> simply restore it
 		}
 
-		const newSelections = model.changeDecorations(accessor => {
+		model.changeDecorations(accessor => {
 
 			const activePlaceholders = new Set<Placeholder>();
 
@@ -162,7 +162,6 @@ export class OneSnippet {
 			// tabstop.
 			// Special case #1: reaching the final tabstop
 			// Special case #2: placeholders enclosing active placeholders
-			const selections: Selection[] = [];
 			for (const placeholder of this._placeholderGroups[this._placeholderGroupsIdx]) {
 				const id = this._placeholderDecorations!.get(placeholder);
 				const range = id ? model.getDecorationRange(id) : null;
@@ -175,8 +174,6 @@ export class OneSnippet {
 				if (!id || !range) {
 					continue;
 				}
-				selections.push(new Selection(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn));
-
 				accessor.changeDecorationOptions(id, placeholder.isFinalTabstop ? OneSnippet._decor.activeFinal : OneSnippet._decor.active);
 				activePlaceholders.add(placeholder);
 
@@ -196,11 +193,11 @@ export class OneSnippet {
 					accessor.changeDecorationOptions(id, placeholder.isFinalTabstop ? OneSnippet._decor.inactiveFinal : OneSnippet._decor.inactive);
 				}
 			}
-
-			return selections;
 		});
 
-		return !couldSkipThisPlaceholder ? newSelections ?? [] : this.move(fwd);
+		if (couldSkipThisPlaceholder) {
+			this.move(fwd);
+		}
 	}
 
 	private _createTransformEdit(placeholder: Placeholder): ISingleEditOperation | undefined {
@@ -471,6 +468,22 @@ export class OneSnippet {
 			result = marker instanceof Choice;
 			return !result;
 		});
+		return result;
+	}
+
+	get activeSelections(): Selection[] {
+		const model = this._editor.getModel();
+		if (!model || !this._placeholderDecorations) {
+			return [];
+		}
+		const result: Selection[] = [];
+		for (const placeholder of this._placeholderGroups[this._placeholderGroupsIdx]) {
+			const id = this._placeholderDecorations.get(placeholder);
+			const range = id ? model.getDecorationRange(id) : null;
+			if (range) {
+				result.push(Selection.fromRange(range, SelectionDirection.LTR));
+			}
+		}
 		return result;
 	}
 
@@ -979,12 +992,12 @@ export class SnippetSession {
 			}
 		}
 
-		const selections: Selection[] = [];
 		for (const snippet of this._snippets) {
-			const oneSelection = snippet.move(fwd);
-			selections.push(...oneSelection);
+			snippet.move(fwd);
 		}
-		return selections;
+		// Ask for the selections after all snippets have moved because the transformations
+		// of one snippet can shift the placeholders of another one
+		return this._snippets.flatMap(snippet => snippet.activeSelections);
 	}
 
 	get isAtFirstPlaceholder() {

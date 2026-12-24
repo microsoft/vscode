@@ -553,6 +553,35 @@ suite('SnippetController2', function () {
 		assert.strictEqual(model.getValue(), `foo: number;\n\nfoo: 'number',`);
 	});
 
+	for (const primary of ['left', 'right']) {
+		for (const nested of [false, true]) {
+			test(`transformation with cursors on the same line, ${primary} is primary${nested ? ', nested snippet' : ''}`, function () {
+				ctrl = instaService.createInstance(SnippetController2, editor);
+				model.setValue('  ');
+				const left = new Selection(1, 1, 1, 1);
+				const right = new Selection(1, 3, 1, 3);
+				editor.setSelections(primary === 'left' ? [left, right] : [right, left]);
+				ctrl.insert('$1|${1/o/00/g}|${2:next}|$0');
+				if (nested) {
+					ctrl.insert('foo(${1:x})');
+					ctrl.next();
+				} else {
+					editor.trigger('test', 'type', { text: 'foo(x)' });
+				}
+				ctrl.next();
+				assert.strictEqual(model.getValue(), 'foo(x)|f0000(x)|next|  foo(x)|f0000(x)|next|');
+				const expected = [new Selection(1, 17, 1, 21), new Selection(1, 40, 1, 44)];
+				assertSelections(editor, ...(primary === 'left' ? expected : expected.reverse()));
+				assertContextKeys(contextKeys, true, true, true);
+
+				ctrl.prev();
+				ctrl.next();
+				assertSelections(editor, ...expected);
+				assertContextKeys(contextKeys, true, true, true);
+			});
+		}
+	}
+
 	suite('transformation with nested snippet, #112362', function () {
 
 		const upcase = '${1/(.*)/${1:/upcase}/}';
