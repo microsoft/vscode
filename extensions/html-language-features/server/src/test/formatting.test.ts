@@ -160,6 +160,12 @@ suite('HTML Embedded Formatting', () => {
 			].join('\n')
 		);
 	});
+	test('#213628', async () => {
+		await assertFormat('<script>\n    //\n \n    //\n             </script>', '<script>\n  //\n\n  //\n</script>');
+		await assertFormat('<script>\n|//a\n \n//b|\n</script>', '<script>\n  //a\n\n  //b\n</script>');
+		await assertFormat('<script>\n/* a\n   \n b */\n//c\n</script>', '<script>\n  /* a\n     \n   b */\n  //c\n</script>');
+	});
+
 	test('#58435', async () => {
 		const options = {
 			html: {
