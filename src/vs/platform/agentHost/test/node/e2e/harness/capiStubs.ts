@@ -203,6 +203,9 @@ export function getAncillaryStub(method: string, path: string, body?: string): I
 	if (path === '/copilot/mcp_registry' && method === 'GET') {
 		return { status: 200, headers: JSON_HEADERS, body: JSON.stringify({ mcp_registries: [] }) };
 	}
+	if (path === '/copilot-connectors/api/v1/connectors' && method === 'GET') {
+		return { status: 404, headers: { 'content-type': 'text/plain', 'x-should-retry': 'false' }, body: 'Connector inventory is not available in replay' };
+	}
 	// The built-in GitHub MCP server shares the CAPI origin and starts alongside
 	// each provider. These E2E scenarios do not exercise its tools, so keep it
 	// unavailable in replay instead of recording unrelated MCP bootstrap traffic
