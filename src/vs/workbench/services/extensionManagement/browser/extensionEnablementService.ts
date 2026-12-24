@@ -187,7 +187,7 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 					if (this.configurationService.getValue(ChatAIDisabledSettingId) !== true) {
 						// Honor that choice by disabling AI features
 						this.logService.debug('Disabling AI features because builtin chat extension is disabled');
-						this.configurationService.updateValue(ChatAIDisabledSettingId, true)
+						this.configurationService.updateValue(ChatAIDisabledSettingId, true, ConfigurationTarget.USER)
 							.catch(err => this.logService.error('Failed to update chat.disableAIFeatures setting during builtin chat extension enablement migration', err));
 					}
 				}
