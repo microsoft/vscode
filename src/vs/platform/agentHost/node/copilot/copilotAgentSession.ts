@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
+import { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, withCopilotChatUsageInfo, type UsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import type { ILocalTurnExecution } from '../../common/localModel.js';
 import type { ILocalModelDirectRequestWait } from './localModelBridge/localModelProvider.js';
 import type { AttributedPermissionResult, CopilotClient, CopilotSession, CurrentToolMetadata, ElicitationContext, ElicitationFieldValue, ElicitationHandlerResult, ElicitationSchema, ElicitationSchemaField, ExitPlanModeCompletedData, ExitPlanModeRequest, ExitPlanModeResult, JsonValue, MessageOptions, NextActionPredictionOptions, NextActionPredictionSnapshot, MessageSource, PermissionDecisionSource, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, PermissionResult, CreateSessionOptions, SessionEvent, SessionEventPayload, SessionHooks, SessionMode as CopilotSdkMode, Tool, ToolInvocation, ToolResultObject, McpServerStatus as SdkMcpServerStatus } from '@microsoft/copilot-sdk';
@@ -2820,6 +2820,14 @@ export class CopilotAgentSession extends Disposable {
 			this._logService,
 		);
 		this._onDidSessionProgress = options.onDidSessionProgress;
+		this._register(this._owner.onDidChange(({ previous }) => {
+			const chatUri = this._chatChannelUri.toString();
+			const sourceState = this._stateManager.getSessionState(previous.toString());
+			const sourceNextMeta = withCopilotChatUsageInfo(sourceState?._meta, chatUri, undefined);
+			if (sourceNextMeta !== sourceState?._meta) {
+				this._onDidSessionProgress.fire({ kind: 'action', resource: previous, action: { type: ActionType.SessionMetaChanged, _meta: sourceNextMeta } });
+			}
+		}));
 		this._pendingCanvasHandoff = options.canvasHandoff;
 		for (const instanceId of options.canvasHandoff?.pendingCloseInstanceIds ?? []) {
 			this._deferredCanvasCloseInstanceIds.add(instanceId);
@@ -5440,7 +5448,7 @@ export class CopilotAgentSession extends Disposable {
 			invocationMessage: getInvocationMessage(tracked.toolName, tracked.displayName, tracked.parameters, path => this._resolveDisplayFilePath(path), this._resolveAgentName, this._resolveSubagentChat),
 			toolInput: getToolInputString(tracked.toolName, tracked.parameters, tracked.parameters ? tryStringify(tracked.parameters) : undefined),
 			confirmed: ToolCallConfirmationReason.NotNeeded,
-			_meta: toToolCallMeta({ ...(tracked.meta ?? {}), toolSearchCandidates: candidates }),
+			_meta: toToolCallMeta({ ...tracked.meta, toolSearchCandidates: candidates }),
 		}, tracked.parentToolCallId);
 	}
 
@@ -9617,7 +9625,7 @@ export class CopilotAgentSession extends Disposable {
 		this._retiring = true;
 		// A trust reconciliation already in flight finishes against this runtime before it disconnects, so it can't reach a
 		// runtime that resumes the same SDK session afterwards; it issues nothing new once retiring.
-		await Promise.allSettled([...this._projectExtensionTrustReconciliations]);
+		await Promise.allSettled(this._projectExtensionTrustReconciliations);
 		this._clearCanvasProjection();
 		try {
 			await this._editTracker.flushAttribution();
@@ -14212,7 +14220,7 @@ export class CopilotAgentSession extends Disposable {
 				...priorUsage,
 				model: e.data.chosenModel,
 				_meta: {
-					...(priorUsage?._meta ?? {}),
+					...priorUsage?._meta,
 					autoModeResolved: resolved,
 				},
 			};
@@ -14450,7 +14458,7 @@ export class CopilotAgentSession extends Disposable {
 			const enriched: UsageInfo = {
 				...usage,
 				_meta: {
-					...(usage._meta ?? {}),
+					...usage._meta,
 					...(copilotUsage ? { copilotUsage } : {}),
 					...(attribution ? { contextAttribution: attribution } : {}),
 				},
@@ -14533,7 +14541,7 @@ export class CopilotAgentSession extends Disposable {
 					...base,
 					model: base?.model ?? this._lastSeenModelId,
 					_meta: {
-						...(base?._meta ?? {}),
+						...base?._meta,
 						...(parentCopilotUsage ? { copilotUsage: parentCopilotUsage } : {}),
 						...(turnTokenTotals ? { turnTokenTotals } : {}),
 						...(directTurnTokenTotals ? { directTurnTokenTotals } : {}),
@@ -14552,7 +14560,7 @@ export class CopilotAgentSession extends Disposable {
 
 			if (parentToolCallId && directUsage) {
 				const priorUsage = this._lastSubagentUsageByToolCallId.get(parentToolCallId);
-				const metadata: UsageInfoMeta = { ...(priorUsage?._meta ?? {}) };
+				const metadata: UsageInfoMeta = { ...priorUsage?._meta };
 				// A compaction can be the first usage this subagent reports, so carry
 				// its routing across rather than describing it by a concrete model.
 				metadata.autoModeResolved ??= this._autoModeResolvedByToolCallId.get(parentToolCallId);
@@ -14562,8 +14570,8 @@ export class CopilotAgentSession extends Disposable {
 				if (directUsage.copilotNanoAiu !== undefined) {
 					metadata.directCopilotUsage = { totalNanoAiu: directUsage.copilotNanoAiu };
 					metadata.copilotUsage = {
-						...(metadata.copilotUsage ?? {}),
-						...(copilotUsage ?? {}),
+						...metadata.copilotUsage,
+						...copilotUsage,
 						totalNanoAiu: directUsage.copilotNanoAiu,
 					};
 				}
@@ -16385,6 +16393,25 @@ export class CopilotAgentSession extends Disposable {
 
 		store.add(wrapper.onSessionUsageInfo(e => {
 			this._logService.trace(`[Copilot:${sessionId}] Usage info: ${e.data.currentTokens}/${e.data.tokenLimit} tokens, ${e.data.messagesLength} messages`);
+			if (e.agentId) {
+				return;
+			}
+			const chatUri = this._chatChannelUri.toString();
+			const usageInfo = {
+				currentTokens: e.data.currentTokens,
+				tokenLimit: e.data.tokenLimit,
+				messagesLength: e.data.messagesLength,
+				...(typeof e.data.conversationTokens === 'number' ? { conversationTokens: e.data.conversationTokens } : {}),
+				...(typeof e.data.systemTokens === 'number' ? { systemTokens: e.data.systemTokens } : {}),
+				...(typeof e.data.toolDefinitionsTokens === 'number' ? { toolDefinitionsTokens: e.data.toolDefinitionsTokens } : {}),
+			};
+			const currentOwner = this._owner.get();
+			const sessionUri = currentOwner.toString();
+			const state = this._stateManager.getSessionState(sessionUri);
+			const nextMeta = withCopilotChatUsageInfo(state?._meta, chatUri, usageInfo);
+			if (nextMeta !== state?._meta) {
+				this._onDidSessionProgress.fire({ kind: 'action', resource: currentOwner, action: { type: ActionType.SessionMetaChanged, _meta: nextMeta } });
+			}
 		}));
 
 		store.add(wrapper.onSessionCompactionStart(() => {
