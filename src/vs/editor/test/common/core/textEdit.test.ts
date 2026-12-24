@@ -137,5 +137,13 @@ suite('TextEdit', () => {
 			]);
 			assert.deepStrictEqual(collapse.mapPosition(new Position(2, 4)), new Position(1, 9));
 		});
+
+		test('position inside later replacement after prior line-count change', () => {
+			const edit = new TextEdit([
+				new TextReplacement(new Range(1, 3, 2, 4), 'XY'),
+				new TextReplacement(new Range(2, 5, 2, 8), 'A\nB'),
+			]);
+			assert.deepStrictEqual(edit.mapPosition(new Position(2, 6)), new Range(1, 6, 2, 2));
+		});
 	});
 });
