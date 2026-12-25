@@ -16,6 +16,7 @@ import { IRange, Range } from '../../../../../../../../editor/common/core/range.
 import { DocumentPasteTriggerKind, ICustomEdit } from '../../../../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../../../../editor/common/services/model.js';
+import { testViewModel } from '../../../../../../../../editor/test/browser/viewModel/testViewModel.js';
 import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IConfigurationService } from '../../../../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../../../../platform/environment/common/environment.js';
@@ -296,6 +297,16 @@ suite('Chat Paste Providers', () => {
 		});
 	});
 
+	function editorHtml(text: string): string {
+		let html: string | undefined;
+		testViewModel(text.split('\n'), {}, (viewModel, model) => {
+			model.setLanguage('javascript');
+			html = viewModel.getRichTextToCopy([model.getFullModelRange()], false)?.html;
+		});
+		assert.ok(html);
+		return html;
+	}
+
 	for (const scheme of [Schemas.vscodeChatInput, Schemas.sessionsChatInput]) {
 		test(`automatic paste in ${scheme} converts external preformatted HTML but not editor selections`, async () => {
 			const model = upcastPartial<ITextModel>({ uri: URI.from({ scheme, path: 'paste-test' }) });
@@ -305,9 +316,23 @@ suite('Chat Paste Providers', () => {
 			const provider = new PasteHtmlProvider();
 			const paste = () => provider.provideDocumentPasteEdits(model, [new Range(1, 1, 1, 1)], transfer, { triggerKind: DocumentPasteTriggerKind.Automatic }, CancellationToken.None);
 			const external = await paste();
+			transfer.replace(Mimes.html, createStringDataTransferItem(editorHtml('a  + b')));
+			const withoutMetadata = await paste();
 			transfer.append('vscode-editor-data', createStringDataTransferItem('{"version":1,"mode":"javascript"}'));
 			const editor = await paste();
-			assert.deepStrictEqual({ external: external?.edits[0].insertText, editor }, { external: '```\na  + b\n```', editor: undefined });
+			transfer.replace(Mimes.html, createStringDataTransferItem('<a href="https://example.com/code">source</a>'));
+			const replacement = await paste();
+			assert.deepStrictEqual({
+				external: external?.edits[0].insertText,
+				withoutMetadata: withoutMetadata?.edits[0].insertText,
+				editor: editor?.edits[0].insertText,
+				replacement: replacement?.edits[0].insertText,
+			}, {
+				external: '```\na  + b\n```',
+				withoutMetadata: undefined,
+				editor: undefined,
+				replacement: '[source](https://example.com/code)',
+			});
 		});
 	}
 
@@ -374,8 +399,7 @@ suite('Chat Paste Providers', () => {
 		const editorText = `\t${longText}\n\n\n  next`;
 		const editorSession = await pasteInto(transferOf({
 			[Mimes.text]: editorText,
-			[Mimes.html]: `<pre>    ${longText}\n\n\n  next</pre>`,
-			'vscode-editor-data': '{"version":1,"mode":"javascript"}',
+			[Mimes.html]: editorHtml(editorText),
 		}));
 		const shortHtmlSession = await pasteInto(transferOf({ [Mimes.text]: 'hi', [Mimes.html]: '<strong>hi</strong>' }));
 		const attachmentSession = await pasteInto(transferOf({ [Mimes.text]: longText, [CHAT_ATTACHMENT_MIME_TYPE]: '{}' }));

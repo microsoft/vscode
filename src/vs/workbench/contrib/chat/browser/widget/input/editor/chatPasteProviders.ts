@@ -39,7 +39,6 @@ import { getAddedImageIds, IChatUserImageAttachmentService } from '../../../atta
 import { chatInputSchemes, isChatInputModel, ChatConfiguration } from '../../../../common/constants.js';
 import { cleanupOldImages, createFileForMedia, resizeImage } from '../../../chatImageUtils.js';
 
-const EDITOR_DATA_MIME_TYPE = 'vscode-editor-data';
 const COPY_MIME_TYPES = 'application/vnd.code.additional-editor-data';
 export const pastedTextArtifactDefaultMinLength = 10000;
 export const CHAT_ATTACHMENT_MIME_TYPE = 'application/vnd.chat.attachment+json';
@@ -421,7 +420,7 @@ export class PasteTextProvider implements DocumentPasteEditProvider {
 			return;
 		}
 		const text = dataTransfer.get(Mimes.text);
-		const editorData = dataTransfer.get(EDITOR_DATA_MIME_TYPE);
+		const editorData = dataTransfer.get('vscode-editor-data');
 		const additionalEditorData = dataTransfer.get(COPY_MIME_TYPES);
 
 		if (!text) {
@@ -933,15 +932,16 @@ export class PasteHtmlProvider implements DocumentPasteEditProvider {
 
 /** The Markdown form of pasted HTML, when the HTML carries real formatting. */
 async function getMeaningfulMarkdown(dataTransfer: IReadonlyVSDataTransfer, token: CancellationToken): Promise<string | undefined> {
-	// Editor HTML is for syntax highlighting. The plain text is the original source.
-	if (dataTransfer.has(EDITOR_DATA_MIME_TYPE)) {
-		return undefined;
-	}
-
 	const htmlText = await dataTransfer.get(Mimes.html)?.asString();
 	if (!htmlText || token.isCancellationRequested || !isMeaningfulHtml(htmlText)) {
 		return undefined;
 	}
+
+	// Clipboard managers can drop editor metadata, and copy providers can replace the HTML independently.
+	if (dataTransfer.has(Mimes.text) && /<pre\b[^<>]*\sdata-vscode-editor-copy=["']true["']/i.test(htmlText)) {
+		return undefined;
+	}
+
 	return convertHtmlToMarkdown(htmlText) || undefined;
 }
 

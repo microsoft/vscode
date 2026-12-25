@@ -1147,7 +1147,7 @@ export class ViewModel extends Disposable implements IViewModel {
 		}
 
 		// Some rich-text importers ignore CSS white-space; <pre> preserves spaces without inserting non-breaking characters.
-		return `<pre style="margin: 0; font: inherit;">${lines.join('\n')}</pre>`;
+		return `<pre data-vscode-editor-copy="true" style="margin: 0; font: inherit;">${lines.join('\n')}</pre>`;
 	}
 
 	private _getColorMap(): string[] {
