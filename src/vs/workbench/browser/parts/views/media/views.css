@@ -337,6 +337,7 @@
 	right: 0px;
 	display: flex;
 	align-items: center;
+	pointer-events: none;
 }
 
 .viewpane-filter.debug-console-filter > .viewpane-filter-controls {
@@ -347,6 +348,10 @@
 	margin: 4px 2px 4px 0px;
 	padding: 0px 8px;
 	border-radius: 2px;
+}
+
+.viewpane-filter-container > .viewpane-filter > .viewpane-filter-controls > .monaco-toolbar {
+	pointer-events: auto;
 }
 
 .viewpane-filter > .viewpane-filter-controls > .viewpane-filter-badge.hidden,
