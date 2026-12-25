@@ -947,33 +947,32 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		const original = entry.originalURI;
 		const referencesOriginal = ({ editor }: IEditorIdentifier) => isDiffEditorInput(editor) && isEqual(editor.original.resource, original);
 		const diffEditors = editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(referencesOriginal);
-		if (diffEditors.length === 0) {
+		if (diffEditors.length === 0 && !entry.originalModel.isAttachedToEditor()) {
 			entry.dispose();
 			return;
 		}
 		// The open editors own this lifetime, including when closing is vetoed or the review itself is disposed.
 		const lifetime = new DisposableStore();
 		lifetime.add(entry);
-		const releaseIfClosed = () => {
-			if (!editorService.getEditors(EditorsOrder.SEQUENTIAL).some(referencesOriginal)) {
+		const releaseIfClosed = (disposing?: IEditorIdentifier['editor']) => {
+			if (!lifetime.isDisposed && !entry.originalModel.isAttachedToEditor() && !editorService.getEditors(EditorsOrder.SEQUENTIAL)
+				.some(candidate => candidate.editor !== disposing && !candidate.editor.isDisposed() && referencesOriginal(candidate))) {
 				lifetime.dispose();
 			}
 		};
-		lifetime.add(editorService.onDidCloseEditor(releaseIfClosed));
+		// Closing the input can precede the diff widget detaching both sides and resetting its model.
+		lifetime.add(entry.originalModel.onDidChangeAttached(() => queueMicrotask(() => releaseIfClosed())));
+		lifetime.add(editorService.onDidCloseEditor(() => releaseIfClosed()));
 		for (const editor of new Set(diffEditors.map(identifier => identifier.editor))) {
-			lifetime.add(Event.once(editor.onWillDispose)(() => {
-				if (!editorService.getEditors(EditorsOrder.SEQUENTIAL).some(candidate => candidate.editor !== editor && !candidate.editor.isDisposed() && referencesOriginal(candidate))) {
-					lifetime.dispose();
-				}
-			}));
+			lifetime.add(Event.once(editor.onWillDispose)(() => releaseIfClosed(editor)));
 		}
-		if (closeEditors) {
+		if (closeEditors && diffEditors.length > 0) {
 			const logService = this._logService;
 			// The Working Set may already have moved keyboard focus to the next file.
 			const group = editorService.activeEditorPane?.group;
 			const focused = getActiveElement();
 			const preserveFocus = group instanceof EditorGroupView && focused && focused !== focused.ownerDocument.body && !isAncestor(focused, group.element);
-			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(releaseIfClosed, error => {
+			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(() => releaseIfClosed(), error => {
 				logService.error('[AgentHostEditReview] Could not close review diff editors', error);
 				releaseIfClosed();
 			});

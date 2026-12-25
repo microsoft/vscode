@@ -764,6 +764,25 @@ suite('AgentHostEditReview', () => {
 		});
 	});
 
+	test('releasing the last review hunk keeps the original alive through the diff widget detaching', async () => {
+		hostWrites('/a.ts', 'A\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		await waitForEntries('/a.ts');
+		const entry = getEntry('/a.ts');
+		await getChanges(entry);
+		openDiffEditor(entry);
+		const model = entry.originalModel;
+		const view = model.onBeforeAttached();
+		host.setWorkingSet([]);
+		await waitForEntries();
+		await settle();
+		const afterClose = model.isDisposed();
+		model.onBeforeDetached(view);
+		const duringDetach = model.isDisposed();
+		await settle();
+		assert.deepStrictEqual({ afterClose, duringDetach, detached: model.isDisposed() }, { afterClose: false, duringDetach: false, detached: true });
+	});
+
 	suite('review diff focus', () => {
 		// The review looks up open editors on disposal, before the editor part is torn down.
 		teardown(() => review.dispose());
