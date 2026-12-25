@@ -15314,6 +15314,46 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('accepts runtime-authorized Assisted approval without legacy prompt fields', async () => {
+			const { session, runtime } = await createAgentSession(disposables);
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'custom-tool', toolCallId: 'tc-assisted-policy', toolName: 'lookup_inventory', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual(result, {
+				kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' },
+			});
+		});
+
+		for (const requiresHumanApproval of [false, true]) {
+			test(`runtime approval policy overrides legacy recommendations, requiresHumanApproval=${requiresHumanApproval}`, async () => {
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = {
+					kind: 'mcp', toolCallId: 'tc-runtime-policy', serverName: 'computer-use', toolName: 'click', toolTitle: 'Click', readOnly: false, permissionRecommendation: 'approve',
+				} as const;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: false,
+					requiresHumanApproval,
+					promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' } },
+				});
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === request.toolCallId);
+				session.respondToPermissionRequest(request.toolCallId, false);
+				assert.deepStrictEqual({ requirement: signal.kind === 'pending_confirmation' ? signal.approvalRequirement : undefined, result: await pending }, {
+					requirement: AgentApprovalRequirement.Managed,
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+				});
+			});
+		}
+
 		function createShellPermissionRequest(toolCallId = 'tc-duplicate-shell') {
 			return {
 				kind: 'shell',
@@ -37921,6 +37961,29 @@ Use the attached image as context.
 				pendingConfirmations: 0,
 			});
 		});
+
+		for (const normallyConfirms of [false, true]) {
+			test(`runtime policy requires confirmation for a server tool, normallyConfirms=${normallyConfirms}`, async () => {
+				const serverToolHost = new FakeServerToolHost();
+				const toolName = serverToolHost.toolNames[0];
+				if (normallyConfirms) {
+					serverToolHost.confirmationToolNames.add(toolName);
+				}
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, { serverToolHost });
+				const pending = runtime.handlePermissionRequest({ kind: 'custom-tool', toolCallId: 'tc-server-policy', toolName }, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: false,
+					requiresHumanApproval: true,
+				});
+				const signal = await waitForSignal(s => s.kind === 'pending_confirmation' && s.state.toolCallId === 'tc-server-policy');
+				session.respondToPermissionRequest('tc-server-policy', false);
+				assert.deepStrictEqual({ requirement: signal.kind === 'pending_confirmation' ? signal.approvalRequirement : undefined, result: await pending }, {
+					requirement: AgentApprovalRequirement.Managed,
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+				});
+			});
+		}
 
 		test('requests confirmation when a server tool has content to confirm', async () => {
 			const serverToolHost = new FakeServerToolHost();
