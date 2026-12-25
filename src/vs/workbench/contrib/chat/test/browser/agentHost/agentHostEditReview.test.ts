@@ -173,6 +173,7 @@ suite('AgentHostEditReview', () => {
 	let dirty: ResourceSet;
 	/** Contents the agent host recorded, which it serves at their URIs. */
 	let recorded: ResourceMap<string>;
+	let beforeRead: ((resource: URI) => Promise<void>) | undefined;
 	let saves: string[];
 	let errors: string[];
 	/** The accessibility signals played, as `kept` or `undone`. */
@@ -402,6 +403,7 @@ suite('AgentHostEditReview', () => {
 		host = new TestAgentHost();
 		connectionAuthority = 'local';
 		canonicalUri = uri => uri;
+		beforeRead = undefined;
 		backendSession = URI.parse('copilot:/session');
 		store.add(host.onDidChangeWorkingSet);
 		store.add(host.onDidErrorWorkingSet);
@@ -494,6 +496,9 @@ suite('AgentHostEditReview', () => {
 				return disk.has(resource);
 			}
 			override async readFile(resource: URI): Promise<IFileContent> {
+				if (beforeRead) {
+					await beforeRead(resource);
+				}
 				const content = recorded.get(resource);
 				if (content === undefined) {
 					throw new Error(`Not recorded: ${resource}`);
@@ -679,6 +684,31 @@ suite('AgentHostEditReview', () => {
 		const changes = [diff, checkpoint, { ...checkpoint, originalURI: other }, { ...checkpoint, modifiedSnapshotURI: other }, { ...checkpoint, isCreated: true }];
 		const entries = await Promise.all(changes.map(change => review.resolveEntry(change)));
 		assert.deepStrictEqual(entries.map(entry => entry?.modifiedURI.path), ['/a.ts', '/a.ts', undefined, undefined, undefined]);
+	});
+
+	test('a replacement published during a checkpoint read invalidates live review before the editor updates', async () => {
+		hostWrites('/a.ts', 'A\n');
+		host.setWorkingSet([workingSetFile('/a.ts', 'a\n', 'A\n')]);
+		await waitForEntries('/a.ts');
+		const [diff] = review.fileChanges.get();
+		const originalURI = URI.file('/checkpoint/before');
+		recorded.set(originalURI, 'a\n');
+		const replacement = workingSetFile('/a.ts', 'a\n', 'B\n');
+		const release = new DeferredPromise<void>();
+		beforeRead = async resource => {
+			if (isEqual(resource, originalURI)) {
+				host.setWorkingSet([replacement]);
+			} else if (isEqual(resource, URI.parse(replacement.edit.after!.content.uri))) {
+				await release.p;
+			}
+		};
+		try {
+			const entry = await review.resolveEntry({ ...diff, originalURI });
+			assert.strictEqual(entry?.modifiedURI.path, undefined);
+		} finally {
+			release.complete();
+			await review.resolveEntry(diff.modifiedURI);
+		}
 	});
 
 	test('opening a file waits for a replacement working set queued during review preparation', async () => {

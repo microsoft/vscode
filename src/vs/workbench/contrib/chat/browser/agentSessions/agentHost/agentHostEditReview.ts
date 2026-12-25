@@ -370,22 +370,23 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 
 	async resolveEntry(resource: URI | IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined> {
 		const timer = StopWatch.create();
-		for (;;) {
+		while (timer.elapsed() < WORKING_SET_READY_TIMEOUT_MS) {
 			const workingSet = this._workingSet.get();
 			const remaining = WORKING_SET_READY_TIMEOUT_MS - timer.elapsed();
-			const state = workingSet && remaining > 0 && await raceCancellationError(whenReady(workingSet.subscription, remaining), this._lifetimeToken);
+			const state = workingSet && await raceCancellationError(whenReady(workingSet.subscription, remaining), this._lifetimeToken);
 			if (workingSet && !state) {
-				throw new Error(localize('agentHostEditReview.notReady', "The session's changes couldn't be checked. Try again."));
+				break;
 			}
 			await raceCancellationError(this._updates.queue(async () => { }), this._lifetimeToken);
 			// A new publication cancels the old update and queues its replacement behind our barrier.
 			if (workingSet === this._workingSet.get() && state === workingSet?.subscription.value) {
-				break;
+				return URI.isUri(resource) ? this.getEntry(resource) : this._resolveMatchingEntry(resource);
 			}
 		}
-		if (URI.isUri(resource)) {
-			return this.getEntry(resource);
-		}
+		throw new Error(localize('agentHostEditReview.notReady', "The session's changes couldn't be checked. Try again."));
+	}
+
+	private async _resolveMatchingEntry(resource: IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined> {
 		const entry = this._getVisibleEntry(resource.modifiedURI);
 		if (!entry || entry.isAgentEditing || resource.isDeleted || !resource.modifiedSnapshotURI || !!resource.isCreated !== !!entry.file.diff.isCreated) {
 			return undefined;
@@ -395,8 +396,11 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 			return entry;
 		}
 		// A Git checkpoint and the Working Set can name the same contents with different URIs.
+		const workingSet = this._workingSet.get();
+		const state = workingSet?.subscription.value;
 		const contents = await this._readContents(resource);
-		if (!contents || !this._isReviewing(entry) || entry.file !== file || entry.isAgentEditing) {
+		if (!contents || workingSet !== this._workingSet.get() || state !== workingSet?.subscription.value
+			|| !this._isReviewing(entry) || entry.file !== file || entry.isAgentEditing) {
 			return undefined;
 		}
 		return withLineEndings(contents.baseline, '\n') === withLineEndings(file.baseline, '\n')
