@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { HoverStyle } from '../../../../../../base/browser/ui/hover/hover.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
+import { timeout } from '../../../../../../base/common/async.js';
+import type { IHoverWidget } from '../../../../../../base/browser/ui/hover/hover.js';
+import type { IHoverDelegateTarget } from '../../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAction } from '../../../../../../base/common/actions.js';
 import { IFolderLocation } from '../../../../../../platform/workspace/common/folderLocations.js';
@@ -16,6 +18,8 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { HoverService } from '../../../../../../platform/hover/browser/hoverService.js';
+import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
@@ -84,7 +88,7 @@ suite('AgentTitleBarStatusWidget', () => {
 		instantiationService.stub(IMenuService, inert<IMenuService>({ createMenu: () => inert({ getActions: () => [] }) }));
 		instantiationService.stub(IContextKeyService, inert<IContextKeyService>());
 		instantiationService.stub(IStorageService, inert<IStorageService>({ onDidChangeValue: () => Event.None, get: () => undefined, getBoolean: () => false, getNumber: () => 0 }));
-		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: (key: string) => mode.badgeSessions && key === ChatConfiguration.AgentStatusEnabled ? 'badge' : undefined }));
+		instantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: (key: string) => key === 'workbench.hover.delay' ? 0 : mode.badgeSessions && key === ChatConfiguration.AgentStatusEnabled ? 'badge' : undefined }));
 		instantiationService.stub(IChatEntitlementService, inert<IChatEntitlementService>());
 		instantiationService.stub(IChatWidgetService, inert<IChatWidgetService>());
 		instantiationService.stub(ITelemetryService, inert<ITelemetryService>());
@@ -102,11 +106,28 @@ suite('AgentTitleBarStatusWidget', () => {
 		return { container, widget };
 	}
 
-	test('session counts use element-anchored hovers in the same group', () => {
-		const registrations: { target: HTMLElement; style: HoverStyle | undefined; groupId: string | undefined }[] = [];
-		const setupDelayedHover: IHoverService['setupDelayedHover'] = (target, options, lifecycle) => {
-			registrations.push({ target, style: (typeof options === 'function' ? options() : options).style, groupId: lifecycle?.groupId });
-			return Disposable.None;
+	test('session counts show their hovers on keyboard focus, anchored to the badge, until blurred', async () => {
+		const shown: { target: HTMLElement; content: unknown; showPointer: boolean | undefined }[] = [];
+		let visible = 0;
+		const hoverInstantiationService = disposables.add(new TestInstantiationService());
+		hoverInstantiationService.stub(IConfigurationService, inert<IConfigurationService>({ getValue: () => 0 }));
+		hoverInstantiationService.stub(IContextMenuService, inert<IContextMenuService>());
+		hoverInstantiationService.stub(IKeybindingService, inert<IKeybindingService>());
+		hoverInstantiationService.stub(ILayoutService, inert<ILayoutService>());
+		hoverInstantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+		const hoverService = disposables.add(hoverInstantiationService.createInstance(HoverService));
+		hoverService.showInstantHover = options => {
+			shown.push({ target: (options.target as IHoverDelegateTarget).targetElements[0], content: options.content, showPointer: options.appearance?.showPointer });
+			visible++;
+			let isDisposed = false;
+			return {
+				get isDisposed() { return isDisposed; },
+				dispose: () => {
+					isDisposed = true;
+					visible--;
+					(options.target as IHoverDelegateTarget).dispose();
+				},
+			} as IHoverWidget;
 		};
 		const badgeSessions = [AgentSessionStatus.InProgress, AgentSessionStatus.NeedsInput].map(status => inert<IAgentSession>({
 			resource: URI.parse(`test:/${status}`), status, isArchived: () => false, isRead: () => false,
@@ -114,14 +135,28 @@ suite('AgentTitleBarStatusWidget', () => {
 		const { container } = renderWidget({ current: undefined }, disposables.add(new DisposableStore()), {
 			sessionWorkspaceTitle: undefined,
 			badgeSessions,
-			hoverService: inert<IHoverService>({ setupDelayedHover }),
+			hoverService,
 		});
 
-		const byTarget = new Map(registrations.map(({ target, style, groupId }) => [target, { style, groupId }]));
 		const badges = [...container.querySelectorAll<HTMLElement>('.agent-status-badge-section[role="button"]')];
-		const groupId = byTarget.get(badges[0])?.groupId;
-		assert.ok(groupId);
-		assert.deepStrictEqual(badges.map(badge => byTarget.get(badge)), Array.from({ length: 3 }, () => ({ style: HoverStyle.Pointer, groupId })));
+		assert.strictEqual(badges.length, 3);
+		badges[badges.length - 1].focus(); // keyboard focus moves between controls, so later focus events have a related target
+		for (const badge of badges) {
+			badge.focus();
+			await timeout(10);
+		}
+		const visibleWhileFocused = visible;
+		badges[badges.length - 1].blur();
+
+		assert.deepStrictEqual({
+			shown: shown.slice(-3).map(({ target, content, showPointer }) => ({ badge: badges.indexOf(target), hasContent: !!content, showPointer })),
+			visibleWhileFocused,
+			visibleAfterBlur: visible,
+		}, {
+			shown: [0, 1, 2].map(badge => ({ badge, hasContent: true, showPointer: true })),
+			visibleWhileFocused: 1,
+			visibleAfterBlur: 0,
+		});
 	});
 
 	test('the focusable button keeps its Quick Access name and adds the folder location while switched', () => {
