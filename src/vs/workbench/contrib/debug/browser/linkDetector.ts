@@ -59,7 +59,7 @@ export function fileLinkToUri(uri: URI, pathSeparator: string): URI {
 }
 
 type LinkKind = 'web' | 'path' | 'text';
-type LinkPart = {
+export type LinkPart = {
 	kind: LinkKind;
 	value: string;
 	captures: string[];
@@ -138,7 +138,7 @@ export class LinkDetector implements ILinkDetector {
 		}
 
 		const container = document.createElement('span');
-		for (const part of this.detectLinks(text)) {
+		for (const part of detectLinks(text)) {
 			try {
 				let node: Node;
 				switch (part.kind) {
@@ -260,9 +260,8 @@ export class LinkDetector implements ILinkDetector {
 
 			if (uri.scheme === Schemas.file) {
 				const path = await this.pathService.path;
-				const fileUri = fileLinkToUri(uri, path.sep);
-				const exists = await this.fileService.exists(fileUri);
-				if (!exists) {
+				const fileUri = await this.resolveFile(fileLinkToUri(uri, path.sep));
+				if (!fileUri) {
 					return;
 				}
 
@@ -313,15 +312,29 @@ export class LinkDetector implements ILinkDetector {
 		const link = this.createLink(text);
 		link.tabIndex = 0;
 		const uri = URI.file(osPath.normalize(path));
-		this.fileService.stat(uri).then(stat => {
-			if (stat.isDirectory) {
-				return;
+		this.resolveFile(uri).then(resolved => {
+			if (resolved) {
+				this.decorateLink(link, resolved, fulltext, hoverBehavior, (preserveFocus: boolean) => this.editorService.openEditor({ resource: resolved, options: { ...options, preserveFocus } }));
 			}
-			this.decorateLink(link, uri, fulltext, hoverBehavior, (preserveFocus: boolean) => this.editorService.openEditor({ resource: uri, options: { ...options, preserveFocus } }));
-		}).catch(() => {
-			// If the uri can not be resolved we should not spam the console with error, remain quite #86587
 		});
 		return link;
+	}
+
+	/**
+	 * Returns the given file, or in a remote window preferably its remote
+	 * counterpart, if it exists and is not a directory (#111143).
+	 */
+	private async resolveFile(uri: URI): Promise<URI | undefined> {
+		const remoteAuthority = this.environmentService.remoteAuthority;
+		const candidates = remoteAuthority && !uri.authority ? [uri.with({ scheme: Schemas.vscodeRemote, authority: remoteAuthority }), uri] : [uri];
+		for (const candidate of candidates) {
+			// If the uri can not be resolved we should not spam the console with error, remain quiet #86587
+			const stat = await this.fileService.stat(candidate).catch(() => undefined);
+			if (stat && !stat.isDirectory) {
+				return candidate;
+			}
+		}
+		return undefined;
 	}
 
 	private createLink(text: string): HTMLElement {
@@ -377,46 +390,49 @@ export class LinkDetector implements ILinkDetector {
 			}
 		}));
 	}
+}
 
-	private detectLinks(text: string): LinkPart[] {
-		if (text.length > MAX_LENGTH) {
-			return [{ kind: 'text', value: text, captures: [], index: 0 }];
-		}
-
-		const regexes: RegExp[] = [WEB_LINK_REGEX, PATH_LINK_REGEX];
-		const kinds: LinkKind[] = ['web', 'path'];
-		const result: LinkPart[] = [];
-
-		const splitOne = (text: string, regexIndex: number, baseIndex: number) => {
-			if (regexIndex >= regexes.length) {
-				result.push({ value: text, kind: 'text', captures: [], index: baseIndex });
-				return;
-			}
-			const regex = regexes[regexIndex];
-			let currentIndex = 0;
-			let match;
-			regex.lastIndex = 0;
-			while ((match = regex.exec(text)) !== null) {
-				const stringBeforeMatch = text.substring(currentIndex, match.index);
-				if (stringBeforeMatch) {
-					splitOne(stringBeforeMatch, regexIndex + 1, baseIndex + currentIndex);
-				}
-				const value = match[0];
-				result.push({
-					value: value,
-					kind: kinds[regexIndex],
-					captures: match.slice(1),
-					index: baseIndex + match.index
-				});
-				currentIndex = match.index + value.length;
-			}
-			const stringAfterMatches = text.substring(currentIndex);
-			if (stringAfterMatches) {
-				splitOne(stringAfterMatches, regexIndex + 1, baseIndex + currentIndex);
-			}
-		};
-
-		splitOne(text, 0, 0);
-		return result;
+/**
+ * Splits the text into web links, path links and the text between them.
+ */
+export function detectLinks(text: string): LinkPart[] {
+	if (text.length > MAX_LENGTH) {
+		return [{ kind: 'text', value: text, captures: [], index: 0 }];
 	}
+
+	const regexes: RegExp[] = [WEB_LINK_REGEX, PATH_LINK_REGEX];
+	const kinds: LinkKind[] = ['web', 'path'];
+	const result: LinkPart[] = [];
+
+	const splitOne = (text: string, regexIndex: number, baseIndex: number) => {
+		if (regexIndex >= regexes.length) {
+			result.push({ value: text, kind: 'text', captures: [], index: baseIndex });
+			return;
+		}
+		const regex = regexes[regexIndex];
+		let currentIndex = 0;
+		let match;
+		regex.lastIndex = 0;
+		while ((match = regex.exec(text)) !== null) {
+			const stringBeforeMatch = text.substring(currentIndex, match.index);
+			if (stringBeforeMatch) {
+				splitOne(stringBeforeMatch, regexIndex + 1, baseIndex + currentIndex);
+			}
+			const value = match[0];
+			result.push({
+				value: value,
+				kind: kinds[regexIndex],
+				captures: match.slice(1),
+				index: baseIndex + match.index
+			});
+			currentIndex = match.index + value.length;
+		}
+		const stringAfterMatches = text.substring(currentIndex);
+		if (stringAfterMatches) {
+			splitOne(stringAfterMatches, regexIndex + 1, baseIndex + currentIndex);
+		}
+	};
+
+	splitOne(text, 0, 0);
+	return result;
 }

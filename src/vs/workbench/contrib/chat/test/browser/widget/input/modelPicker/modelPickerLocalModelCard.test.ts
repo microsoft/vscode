@@ -16,7 +16,7 @@ import { getLocalModelServerStopId } from '../../../../../../../services/agentHo
 import { LocalModelEntryPath } from '../../../../../browser/agentSessions/agentHost/localModelSetupFlow.js';
 import { LocalModelCard } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelCard.js';
 import { ILocalModelDetails, ILocalModelDirectModelConfig, ILocalModelPickerActionRequest } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
-import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../../../common/languageModels.js';
 
 const GB = 1024 ** 3;

@@ -628,7 +628,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('keeps session briefings silent across reconnects until meaningful user input', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const track = new TestMediaStreamTrack();
 		const peer = new TestRtcPeerConnection();
@@ -935,7 +935,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('plays autoplay-blocked remote audio through shared WebAudio with session awareness, mute, interruption, and disposal', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const disconnected: string[] = [];
 		const streams: MediaStream[] = [];
@@ -1617,7 +1617,7 @@ suite('VoiceClientService', () => {
 
 	for (const sessionId of ['chat-session:/a', undefined]) {
 		test(`preserves GPT-Live clarification questions when handing off to ${sessionId ? 'an existing chat' : 'the new-session composer'}`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 			store.add(toDisposable(() => clock.restore()));
 			const peer = new TestRtcPeerConnection();
 			const service = store.add(new TestGptLiveVoiceClientService(peer, new TestMicCaptureService(new TestMediaStream(new TestMediaStreamTrack())), productService));
@@ -1655,7 +1655,7 @@ suite('VoiceClientService', () => {
 	}
 
 	test('preserves multiple voice-only exchanges and snapshots context before the delegated answer', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const peer = new TestRtcPeerConnection();
 		const service = store.add(new TestGptLiveVoiceClientService(peer, new TestMicCaptureService(new TestMediaStream(new TestMediaStreamTrack())), productService));
@@ -1811,7 +1811,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('keeps a transient WebRTC disconnect alive and cancels its grace timer on recovery', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const peer = new TestRtcPeerConnection();
 		const service = store.add(new TestGptLiveVoiceClientService(peer, new TestMicCaptureService(new TestMediaStream(new TestMediaStreamTrack())), productService));
@@ -1830,7 +1830,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('ends a sustained WebRTC disconnect at the original grace deadline', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const peer = new TestRtcPeerConnection();
 		const service = store.add(new TestGptLiveVoiceClientService(peer, new TestMicCaptureService(new TestMediaStream(new TestMediaStreamTrack())), productService));
@@ -1849,7 +1849,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('failed WebRTC peers terminate immediately and explicit disconnect cancels a recovery timer', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const peer = new TestRtcPeerConnection();
 		const service = store.add(new TestGptLiveVoiceClientService(peer, new TestMicCaptureService(new TestMediaStream(new TestMediaStreamTrack())), productService));
@@ -1898,7 +1898,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('resumes remote playback for the next response after stopping speech', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const track = new TestMediaStreamTrack();
 		const peer = new TestRtcPeerConnection();
@@ -1915,7 +1915,7 @@ suite('VoiceClientService', () => {
 	});
 
 	test('suppresses output from the old input target until the next meaningful input', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		store.add(toDisposable(() => clock.restore()));
 		const track = new TestMediaStreamTrack();
 		const peer = new TestRtcPeerConnection();

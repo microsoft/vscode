@@ -46,19 +46,14 @@ export class RunToolbar extends CellContentPart {
 		this.primaryMenu = this._register(menuService.createMenu(primaryMenuId, contextKeyService));
 		this.secondaryMenu = this._register(menuService.createMenu(secondaryMenuId, contextKeyService));
 		this.createRunCellToolbar(runButtonContainer, cellContainer, contextKeyService);
-		const updateActions = () => {
-			const actions = this.getCellToolbarActions(this.primaryMenu);
-			const primary = actions.primary[0]; // Only allow one primary action
-			this.toolbar.setActions(primary ? [primary] : []);
-		};
-		updateActions();
-		this._register(this.primaryMenu.onDidChange(updateActions));
-		this._register(this.secondaryMenu.onDidChange(updateActions));
-		this._register(this.notebookEditor.notebookOptions.onDidChangeOptions(updateActions));
 	}
 
 	override didRenderCell(element: ICellViewModel): void {
 		this.cellDisposables.add(registerCellToolbarStickyScroll(this.notebookEditor, element, this.runButtonContainer));
+		this.updateActions();
+		this.cellDisposables.add(this.primaryMenu.onDidChange(() => this.updateActions()));
+		this.cellDisposables.add(this.secondaryMenu.onDidChange(() => this.updateActions()));
+		this.cellDisposables.add(this.notebookEditor.notebookOptions.onDidChangeOptions(() => this.updateActions()));
 
 		if (this.notebookEditor.hasModel()) {
 			const context: INotebookCellActionContext & { $mid: number } = {
@@ -69,6 +64,12 @@ export class RunToolbar extends CellContentPart {
 			};
 			this.toolbar.context = context;
 		}
+	}
+
+	private updateActions(): void {
+		const actions = this.getCellToolbarActions(this.primaryMenu);
+		const primary = actions.primary[0]; // Only allow one primary action
+		this.toolbar.setActions(primary ? [primary] : []);
 	}
 
 	getCellToolbarActions(menu: IMenu): { primary: IAction[]; secondary: IAction[] } {

@@ -11,7 +11,7 @@ import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { ChatInputPickerResponsiveLayout } from '../../../../browser/widget/input/chatInputPickerResponsiveLayout.js';
 import { renderChatInputPickerSplit } from '../../../../browser/widget/input/chatInputPickerActionItem.js';
-import '../../../../browser/widget/input/modelPicker/media/modelPicker.css';
+import '../../../../browser/languageModels/media/modelPicker.css';
 import '../../../../browser/widget/media/chat.css';
 
 suite('ChatInputPickerResponsiveLayout', () => {
@@ -215,7 +215,7 @@ suite('ChatInputPickerResponsiveLayout', () => {
 			measurements: clone.callCount,
 		}, {
 			compact: [false, true, true],
-			measurements: 2,
+			measurements: 1,
 		});
 	});
 

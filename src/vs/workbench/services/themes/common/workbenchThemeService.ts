@@ -50,6 +50,21 @@ export namespace ThemeSettingDefaults {
 }
 
 /**
+ * Returns inactive light and dark theme preferences to reset without overwriting the active scheme's selection.
+ */
+export function getPreferredColorThemeSettingsToReset(
+	colorScheme: ColorScheme | undefined
+): (ThemeSettings.PREFERRED_LIGHT_THEME | ThemeSettings.PREFERRED_DARK_THEME)[] {
+	if (colorScheme === ColorScheme.LIGHT) {
+		return [ThemeSettings.PREFERRED_DARK_THEME];
+	}
+	if (colorScheme === ColorScheme.DARK) {
+		return [ThemeSettings.PREFERRED_LIGHT_THEME];
+	}
+	return [ThemeSettings.PREFERRED_LIGHT_THEME, ThemeSettings.PREFERRED_DARK_THEME];
+}
+
+/**
  * Migrates legacy theme settings IDs to their current equivalents.
  * Theme IDs were simplified: "Default" prefix was removed from built-in themes,
  * and "Experimental" prefix was replaced when VS Code themes became GA.

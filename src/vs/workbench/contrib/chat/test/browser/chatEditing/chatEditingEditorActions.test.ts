@@ -13,7 +13,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IUntypedEditorInput, isResourceEditorInput } from '../../../../../common/editor.js';
+import { IUntypedEditorInput, isResourceDiffEditorInput, isResourceEditorInput } from '../../../../../common/editor.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { AcceptAction, AcceptHunkAction, RejectAction, RejectHunkAction } from '../../../browser/chatEditing/chatEditingEditorActions.js';
 import { findChatEditingSessionEntry, IChatEditReviewSession, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
@@ -24,6 +24,7 @@ suite('Chat editing editor actions', () => {
 
 	function entry(path: string, state = ModifiedFileEntryState.Modified, changes = 1): IModifiedFileEntry {
 		return new class extends mock<IModifiedFileEntry>() {
+			override readonly originalURI = URI.parse(`snapshot:${path}`);
 			override readonly modifiedURI = URI.file(path);
 			override readonly state = observableValue('state', state);
 			override readonly changesCount = constObservable(changes);
@@ -156,5 +157,29 @@ suite('Chat editing editor actions', () => {
 		}();
 		await instantiation.invokeFunction(accessor => new AcceptHunkAction().runChatEditingCommand(accessor, review, first, integration));
 		assert.deepStrictEqual(opened, []);
+	});
+
+	test('navigates to next change in a diff editor when reviewInDiffEditor is enabled', async () => {
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IInstantiationService, instantiation);
+		instantiation.stub(IConfigurationService, new TestConfigurationService({
+			[ChatConfiguration.RevealNextChangeOnResolve]: true,
+			[ChatConfiguration.ReviewInDiffEditor]: true,
+		}));
+		const opened: { original?: string; modified?: string }[] = [];
+		instantiation.stub(IEditorService, new class extends mock<IEditorService>() {
+			override async openEditor(input: IUntypedEditorInput) {
+				if (isResourceDiffEditorInput(input)) {
+					opened.push({ original: input.original.resource?.toString(), modified: input.modified.resource?.toString() });
+				}
+				return undefined;
+			}
+		});
+		const first = entry('/first.ts');
+		const second = entry('/second.ts');
+		const review = session([first, second]);
+		review.accept = async () => { review.entries.set([second], undefined); };
+		await instantiation.invokeFunction(accessor => new AcceptAction().runChatEditingCommand(accessor, review, first, new class extends mock<IModifiedFileEntryEditorIntegration>() { }()));
+		assert.deepStrictEqual(opened, [{ original: second.originalURI.toString(), modified: second.modifiedURI.toString() }]);
 	});
 });

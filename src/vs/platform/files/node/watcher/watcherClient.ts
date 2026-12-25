@@ -5,6 +5,7 @@
 
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../base/common/network.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { getNextTickChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { Client } from '../../../../base/parts/ipc/node/ipc.cp.js';
 import { IFileChange } from '../../common/files.js';
@@ -33,6 +34,8 @@ export class UniversalWatcherClient extends AbstractUniversalWatcherClient {
 				args: ['--type=fileWatcher'],
 				env: {
 					VSCODE_ESM_ENTRYPOINT: 'vs/platform/files/node/watcher/watcherMain',
+					// Match client disposal: process.exit() can wait for Parcel's native scan to finish.
+					VSCODE_SIGTERM_ON_PARENT_LOSS: isLinux ? 'true' : undefined,
 					VSCODE_PIPE_LOGGING: 'true',
 					VSCODE_VERBOSE_LOGGING: 'true' // transmit console logs from server to client
 				}

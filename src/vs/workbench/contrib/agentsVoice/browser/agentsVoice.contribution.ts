@@ -22,11 +22,10 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { PolicyCategory } from '../../../../base/common/policy.js';
-import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { Extensions as ConfigurationExtensions, ConfigurationScope, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { SegmentedVoiceInputModePillInactive } from '../../chat/browser/voiceInputMode/voiceInputModeContextKeys.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
@@ -58,10 +57,10 @@ import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IChatWidgetService } from '../../chat/browser/chat.js';
 import { IChatExecuteActionContext } from '../../chat/browser/actions/chatExecuteActions.js';
+import { focusChatInputIfElsewhere, retargetVoiceToInput } from '../../chat/browser/voiceClient/voiceInputUtils.js';
 
 // --- Context Keys ---
 
-export const AGENTS_VOICE_WIDGET_FOCUSED = new RawContextKey<boolean>('agentsVoiceWidgetFocused', false);
 const AGENTS_VOICE_INITIATED_HERE = ContextKeyExpr.equals('agentsVoiceInitiatedHere', true);
 const VOICE_ACTIVE_ON_SURFACE = ContextKeyExpr.or(IsSessionsWindowContext.negate(), AGENTS_VOICE_INITIATED_HERE)!;
 
@@ -278,22 +277,14 @@ registerAction2(class extends Action2 {
 
 		// An explicit press in another composer transfers Voice Mode ownership to
 		// that composer. The draft sentinel deliberately clears the concrete target.
-		const widget = accessor.get(IWorkbenchEnvironmentService).isSessionsWindow
-			? undefined : context?.widget ?? accessor.get(IChatWidgetService).lastFocusedWidget;
-		const currentSession = widget?.viewModel?.sessionResource.toString()
-			?? await accessor.get(ICommandService).executeCommand<string | undefined>('_chat.voice.getCurrentSession');
-		if (currentSession) {
-			try {
-				const resource = URI.parse(currentSession);
-				if (resource.scheme === 'sessions-voice') {
-					voiceController.setDraftTarget();
-				} else {
-					voiceController.setTargetSession(resource);
-					voiceController.activateSession(resource);
-				}
-			} catch {
-				// The routing command owns validation; leave the current target unchanged.
-			}
+		const focused = accessor.get(IWorkbenchEnvironmentService).isSessionsWindow
+			? undefined : accessor.get(IChatWidgetService).lastFocusedWidget;
+		const widget = context?.widget ?? (focused?.viewModel ? focused : undefined);
+		if (!await retargetVoiceToInput(widget, accessor.get(ICommandService), voiceController)) {
+			return;
+		}
+		if (context?.widget) {
+			focusChatInputIfElsewhere(context.widget);
 		}
 
 		// Ensure the session is connected before we start recording. The mic
@@ -569,7 +560,6 @@ registerAction2(class extends Action2 {
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {
 		const storageService = accessor.get(IStorageService);
-		storageService.remove(AgentsVoiceStorageKeys.OnboardingCompleted, StorageScope.PROFILE);
 		storageService.remove(AgentsVoiceStorageKeys.IntroBannerShown, StorageScope.APPLICATION);
 	}
 });
@@ -583,14 +573,6 @@ registerAction2(class extends Action2 {
 			title: nls.localize2('agentsVoicePushToTalk', "Voice Mode: Push to Talk"),
 			f1: true,
 			precondition: AGENTS_VOICE_ENABLED,
-			keybinding: {
-				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.Space,
-				when: ContextKeyExpr.and(
-					AGENTS_VOICE_WIDGET_FOCUSED,
-					ContextKeyExpr.not('inputFocus'),
-				),
-			},
 		});
 	}
 	async run(accessor: ServicesAccessor): Promise<void> {

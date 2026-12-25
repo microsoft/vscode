@@ -97,39 +97,6 @@ interface FuzzMatch {
 	fuzz: Fuzz;
 }
 
-export function assemble_changes(
-	orig: Record<string, string | null>,
-	updatedFiles: Record<string, string | null>,
-): Commit {
-	const commit: Commit = { changes: {} };
-	for (const [p, newContent] of Object.entries(updatedFiles)) {
-		const oldContent = orig[p];
-		if (oldContent === newContent) {
-			continue;
-		}
-		if (oldContent !== undefined && newContent !== undefined) {
-			commit.changes[p] = {
-				type: ActionType.UPDATE,
-				oldContent,
-				newContent,
-			};
-		} else if (newContent !== undefined) {
-			commit.changes[p] = {
-				type: ActionType.ADD,
-				newContent,
-			};
-		} else if (oldContent !== undefined) {
-			commit.changes[p] = {
-				type: ActionType.DELETE,
-				oldContent,
-			};
-		} else {
-			throw new Error('Unexpected state in assemble_changes');
-		}
-	}
-	return commit;
-}
-
 // -----------------------------------------------------------------------------
 // Patch‑related structures
 // -----------------------------------------------------------------------------
@@ -599,9 +566,9 @@ function find_context_core(
 	fuzz |= Fuzz.EditDistanceMatch;
 	if (maxDistance > 0) {
 		const ctxPass6 = ctxPass5.split('\n');
-		for (let i = start; i < lines.length; i++) {
+		for (let i = start; i <= lines.length - ctxPass6.length; i++) {
 			let totalDistance = 0;
-			for (let j = 0; j < ctxPass6.length && totalDistance < maxDistance; j++) {
+			for (let j = 0; j < ctxPass6.length && totalDistance <= maxDistance; j++) {
 				totalDistance += computeLevenshteinDistance(workingLines[i + j], ctxPass6[j]);
 			}
 			if (totalDistance <= maxDistance) {

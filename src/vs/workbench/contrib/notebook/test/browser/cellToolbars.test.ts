@@ -8,22 +8,28 @@ import sinon from 'sinon';
 import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import { $ } from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IMenuItem, IMenuService, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IActiveNotebookEditorDelegate, ICellViewModel, INotebookEditorDelegate } from '../../browser/notebookBrowser.js';
+import { RunToolbar } from '../../browser/view/cellParts/codeCellRunToolbar.js';
 import { CellTitleToolbarPart } from '../../browser/view/cellParts/cellToolbars.js';
+import { NotebookOptions } from '../../browser/notebookOptions.js';
 import { setupInstantiationService } from './testNotebookEditor.js';
 
 suite('Notebook cell toolbars', () => {
@@ -32,7 +38,7 @@ suite('Notebook cell toolbars', () => {
 
 	teardown(() => sinon.restore());
 
-	function createToolbar(titleItems: IMenuItem[] = [], deleteItems: IMenuItem[] = []) {
+	function createToolbarServices() {
 		const instantiationService = setupInstantiationService(disposables);
 		const commandService = new class extends mock<ICommandService>() {
 			override async executeCommand<T>(): Promise<T> {
@@ -53,6 +59,17 @@ suite('Notebook cell toolbars', () => {
 			}
 		});
 
+		return {
+			instantiationService, menuService, createMenu, executeCommand,
+			getDelegate: () => {
+				assert.ok(delegate);
+				return delegate;
+			}
+		};
+	}
+
+	function createToolbar(titleItems: IMenuItem[] = [], deleteItems: IMenuItem[] = []) {
+		const { instantiationService, createMenu, executeCommand, getDelegate } = createToolbarServices();
 		const id = nextId++;
 		const titleMenu = MenuId.for(`test.notebook.cellToolbar.${id}.title`);
 		const deleteMenu = MenuId.for(`test.notebook.cellToolbar.${id}.delete`);
@@ -95,11 +112,7 @@ suite('Notebook cell toolbars', () => {
 				title: createMenu.withArgs(titleMenu, contextKeyService).firstCall.returnValue,
 				delete: createMenu.withArgs(deleteMenu, contextKeyService).firstCall.returnValue
 			},
-			contextKeyService,
-			getDelegate: () => {
-				assert.ok(delegate);
-				return delegate;
-			}
+			contextKeyService, getDelegate
 		};
 	}
 
@@ -259,5 +272,77 @@ suite('Notebook cell toolbars', () => {
 			labels: ['More Actions...'], actions: ['Title secondary', 'Delete secondary']
 		});
 	});
+
+	test('run toolbar menu subscriptions follow the rendered cell lifecycle', () => runWithFakedTimers({}, async () => {
+		const { instantiationService, menuService, executeCommand, getDelegate } = createToolbarServices();
+		instantiationService.stub(IAccessibilityService, new TestAccessibilityService());
+		instantiationService.stub(INotificationService, new TestNotificationService());
+		const editor = new class extends mock<INotebookEditorDelegate>() {
+			override readonly notebookOptions = new class extends mock<NotebookOptions>() { override readonly onDidChangeOptions = Event.None; };
+			override readonly onDidScroll = Event.None;
+			override readonly onDidChangeLayout = Event.None;
+			override hasModel(): this is IActiveNotebookEditorDelegate { return true; }
+			override getCellByHandle() { return undefined; }
+		};
+		const primary = MenuId.for(`test.notebook.runToolbar.${nextId++}.primary`);
+		const secondary = MenuId.for(`test.notebook.runToolbar.${nextId++}.secondary`);
+		const keys = instantiationService.get(IContextKeyService);
+		const menus = [primary, secondary].map(id => disposables.add(menuService.createMenu(id, keys)));
+		let active = 0;
+		instantiationService.stub(IMenuService, {
+			createMenu(id) {
+				const menu = menus[id === primary ? 0 : 1];
+				return {
+					onDidChange: listener => {
+						active++;
+						return combinedDisposable(menu.onDidChange(listener), toDisposable(() => active--));
+					},
+					getActions: options => menu.getActions(options),
+					dispose: () => menu.dispose()
+				};
+			}
+		});
+		const container = $('.cell-run-button-container');
+		const toolbar = disposables.add(instantiationService.createInstance(RunToolbar, editor, keys, $('.cell-container'), container, primary, secondary));
+		const first = new class extends mock<ICellViewModel>() { };
+		const second = new class extends mock<ICellViewModel>() { };
+		const subscriptions = [active];
+		toolbar.renderCell(first);
+		subscriptions.push(active);
+
+		const primaryChanged = Event.toPromise(menus[0].onDidChange);
+		disposables.add(MenuRegistry.appendMenuItem(primary, action('Run')));
+		await primaryChanged;
+		const afterPrimary = labels(container);
+		const secondaryChanged = Event.toPromise(menus[1].onDidChange);
+		disposables.add(MenuRegistry.appendMenuItem(secondary, action('Run Below', 'secondary')));
+		await secondaryChanged;
+		const afterSecondary = labels(container);
+
+		toolbar.unrenderCell(first);
+		subscriptions.push(active);
+		toolbar.renderCell(second);
+		subscriptions.push(active);
+		container.querySelector<HTMLElement>('.action-label')!.click();
+		await executeCommand.firstCall.returnValue;
+		container.querySelector<HTMLElement>('.notebook-cell-run-toolbar')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+		const dropdown = getDelegate();
+		await dropdown.getActions()[0].run(dropdown.getActionsContext?.());
+		dropdown.onHide?.(false);
+		toolbar.unrenderCell(second);
+		subscriptions.push(active);
+		toolbar.renderCell(first);
+		subscriptions.push(active);
+		toolbar.dispose();
+		subscriptions.push(active);
+
+		const context = { ui: true, cell: second, notebookEditor: editor, $mid: MarshalledId.NotebookCellActionContext };
+		assert.deepStrictEqual({ subscriptions, afterPrimary, afterSecondary, calls: executeCommand.args }, {
+			subscriptions: [0, 2, 0, 2, 0, 2, 0],
+			afterPrimary: ['Run'],
+			afterSecondary: ['Run', 'More...'],
+			calls: [['Run', context], ['Run Below', context]]
+		});
+	}));
 
 });

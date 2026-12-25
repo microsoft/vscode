@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
-import { IListService } from '../../../../platform/list/browser/listService.js';
+import { IListService, IOpenEvent } from '../../../../platform/list/browser/listService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { OpenEditor, ISortOrderConfiguration } from '../common/files.js';
 import { EditorResourceAccessor, SideBySideEditor, IEditorIdentifier } from '../../../common/editor.js';
 import { List } from '../../../../base/browser/ui/list/listWidget.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { ExplorerItem } from '../common/explorerModel.js';
+import { ExplorerItem, LargeFolderExplorerItem } from '../common/explorerModel.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { AsyncDataTree } from '../../../../base/browser/ui/tree/asyncDataTree.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
@@ -17,7 +18,8 @@ import { IEditableData } from '../../../common/views.js';
 import { createDecorator, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ResourceFileEdit } from '../../../../editor/browser/services/bulkEditService.js';
 import { ProgressLocation } from '../../../../platform/progress/common/progress.js';
-import { isActiveElement } from '../../../../base/browser/dom.js';
+import { isActiveElement, isMouseEvent } from '../../../../base/browser/dom.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 
 export interface IExplorerService {
 	readonly _serviceBrand: undefined;
@@ -36,7 +38,13 @@ export interface IExplorerService {
 	refresh(): Promise<void>;
 	setToCopy(stats: ExplorerItem[], cut: boolean): Promise<void>;
 	isCut(stat: ExplorerItem): boolean;
-	applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window }): Promise<void>;
+
+	/**
+	 * Applies the file edits with progress. When a `token` is provided, the caller owns
+	 * cancellation and should show its own cancellable progress notification, passing
+	 * `ProgressLocation.Explorer` so that no second, non-cancellable notification is shown.
+	 */
+	applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void>;
 
 	/**
 	 * Selects and reveal the file element provided by the given resource if its found in the explorer.
@@ -68,6 +76,14 @@ export interface IExplorerView {
 	focusNext(): void;
 	focusLast(): void;
 	hasPhantomElements(): boolean;
+}
+
+export function shouldPreserveFocusOnOpen({ browserEvent, editorOptions, sideBySide }: IOpenEvent<unknown>, configurationService: IConfigurationService): boolean | undefined {
+	if (!sideBySide && isMouseEvent(browserEvent) && browserEvent.button === 0 && browserEvent.detail === 1 && configurationService.getValue<boolean>('explorer.focusEditorOnSingleClick')) {
+		return false;
+	}
+
+	return editorOptions.preserveFocus;
 }
 
 function getFocus(listService: IListService): unknown | undefined {
@@ -102,7 +118,7 @@ export function getResourceForCommand(commandArg: unknown, editorService: IEdito
 
 	const focus = getFocus(listService);
 	if (focus instanceof ExplorerItem) {
-		return focus.resource;
+		return focus instanceof LargeFolderExplorerItem ? undefined : focus.resource;
 	} else if (focus instanceof OpenEditor) {
 		return focus.getResource();
 	}

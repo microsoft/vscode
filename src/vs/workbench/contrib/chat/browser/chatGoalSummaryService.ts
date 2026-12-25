@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { ChatMessageRole, ILanguageModelsService } from '../common/languageModels.js';
+import { ChatMessageRole } from '../common/languageModels.js';
 import { IChatUtilityModelService } from '../common/chatUtilityModelService.js';
 
 export const IChatGoalSummaryService = createDecorator<IChatGoalSummaryService>('chatGoalSummaryService');
@@ -44,7 +44,6 @@ export class ChatGoalSummaryService implements IChatGoalSummaryService {
 	private readonly _inFlight = new Map<string, Promise<string | undefined>>();
 
 	constructor(
-		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
 		@IChatUtilityModelService private readonly _chatUtilityModelService: IChatUtilityModelService,
 	) { }
 
@@ -83,8 +82,8 @@ export class ChatGoalSummaryService implements IChatGoalSummaryService {
 	}
 
 	private async _invokeModel(prompt: string, token: CancellationToken): Promise<string | undefined> {
-		const models = await this._languageModelsService.selectLanguageModels({ vendor: 'copilot', id: 'copilot-utility-small' });
-		if (!models.length || token.isCancellationRequested) {
+		const model = await this._chatUtilityModelService.selectSmallModel();
+		if (!model || token.isCancellationRequested) {
 			return undefined;
 		}
 
@@ -99,7 +98,7 @@ export class ChatGoalSummaryService implements IChatGoalSummaryService {
 
 		const text = await this._chatUtilityModelService.sendRequest({
 			purpose: 'goalSummary',
-			model: models[0],
+			model,
 			messages: [
 				{ role: ChatMessageRole.System, content: [{ type: 'text', value: systemPrompt }] },
 				{ role: ChatMessageRole.User, content: [{ type: 'text', value: truncatedPrompt }] },

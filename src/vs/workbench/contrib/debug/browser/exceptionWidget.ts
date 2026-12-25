@@ -12,7 +12,6 @@ import { IExceptionInfo, IDebugSession, IDebugEditorContribution, EDITOR_CONTRIB
 import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { IThemeService, IColorTheme } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Color } from '../../../../base/common/color.js';
 import { registerColor } from '../../../../platform/theme/common/colorRegistry.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { DebugLinkHoverBehavior, DebugLinkHoverBehaviorTypeData, LinkDetector } from './linkDetector.js';
@@ -29,11 +28,9 @@ const $ = dom.$;
 // theming
 
 const debugExceptionWidgetBorder = registerColor('debugExceptionWidget.border', '#a31515', nls.localize('debugExceptionWidgetBorder', 'Exception widget border color.'));
-const debugExceptionWidgetBackground = registerColor('debugExceptionWidget.background', { dark: '#420b0d', light: '#f1dfde', hcDark: '#420b0d', hcLight: '#f1dfde' }, nls.localize('debugExceptionWidgetBackground', 'Exception widget background color.'));
+registerColor('debugExceptionWidget.background', { dark: '#420b0d', light: '#f1dfde', hcDark: '#420b0d', hcLight: '#f1dfde' }, nls.localize('debugExceptionWidgetBackground', 'Exception widget background color.'));
 
 export class ExceptionWidget extends ZoneWidget {
-
-	private backgroundColor: Color | undefined;
 
 	constructor(
 		editor: ICodeEditor,
@@ -56,19 +53,11 @@ export class ExceptionWidget extends ZoneWidget {
 	}
 
 	private applyTheme(theme: IColorTheme): void {
-		this.backgroundColor = theme.getColor(debugExceptionWidgetBackground);
 		const frameColor = theme.getColor(debugExceptionWidgetBorder);
 		this.style({
 			arrowColor: frameColor,
 			frameColor: frameColor
-		}); // style() will trigger _applyStyles
-	}
-
-	protected override _applyStyles(): void {
-		if (this.container) {
-			this.container.style.backgroundColor = this.backgroundColor ? this.backgroundColor.toString() : '';
-		}
-		super._applyStyles();
+		});
 	}
 
 	protected _fillContainer(container: HTMLElement): void {
@@ -79,6 +68,9 @@ export class ExceptionWidget extends ZoneWidget {
 		container.style.lineHeight = `${fontInfo.lineHeight}px`;
 		container.tabIndex = 0;
 		const title = $('.title');
+		const icon = $(ThemeIcon.asCSSSelector(Codicon.error));
+		icon.setAttribute('aria-hidden', 'true');
+		dom.append(title, icon);
 		const label = $('.label');
 		dom.append(title, label);
 		const actions = $('.actions');

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -132,6 +132,55 @@ suite('AgentHostSnapshotController', () => {
 		assert.deepStrictEqual(controller.entries.get(), []);
 	});
 
+	test('paging in checkpoints preserves an undo branch and allows restoring a fetched request', async () => {
+		const controller = createController(store, new Map());
+		controller.reconcileHistoryCheckpoints(['middle', 'latest']);
+		await controller.restoreSnapshot('latest', undefined);
+		controller.reconcileHistoryCheckpoints(['oldest', 'earlier', 'middle', 'latest', 'offline']);
+		controller.reconcileHistoryCheckpoints(['oldest', 'earlier', 'middle', 'latest', 'offline']);
+		const afterPaging = controller.requestDisablement.get().map(request => request.requestId);
+		await controller.restoreSnapshot('earlier', undefined);
+		assert.deepStrictEqual([afterPaging, controller.requestDisablement.get().map(request => request.requestId)], [
+			['latest', 'offline'], ['earlier', 'middle', 'latest', 'offline'],
+		]);
+	});
+
+	test('a page arriving during restore keeps the checkpoint on the same request', async () => {
+		const resolving = new DeferredPromise<void>();
+		const edits = new DeferredPromise<ISessionFileDiff[]>();
+		const controller = createController(store, new Map(), {
+			getChanges: () => undefined,
+			resolve: () => { resolving.complete(); return edits.p; },
+		});
+		controller.ensureRequestCheckpoint('first-visible');
+		const restore = controller.restoreSnapshot('first-visible', undefined);
+		await resolving.p;
+		controller.reconcileHistoryCheckpoints(['hidden', 'first-visible']);
+		await edits.complete([]);
+		await restore;
+		assert.deepStrictEqual(controller.requestDisablement.get(), [{ requestId: 'first-visible' }]);
+	});
+
+	test('a replacement window while fetching a checkpoint does not write the removed turn', async () => {
+		const file = URI.file('/file.txt').toString();
+		const before = URI.file('/snap/before').toString();
+		const after = URI.file('/snap/after').toString();
+		const contents = new Map([[file, 'current'], [before, 'old'], [after, 'current']]);
+		const resolving = new DeferredPromise<void>();
+		const edits = new DeferredPromise<ISessionFileDiff[]>();
+		const controller = createController(store, contents, {
+			getChanges: () => undefined,
+			resolve: () => { resolving.complete(); return edits.p; },
+		});
+		controller.reconcileHistoryCheckpoints(['removed']);
+		const restore = controller.restoreSnapshot('removed', undefined);
+		await resolving.p;
+		controller.reconcileHistoryCheckpoints(['replacement']);
+		await edits.complete([{ before: { uri: file, content: { uri: before } }, after: { uri: file, content: { uri: after } } }]);
+		await assert.rejects(restore, /history changed/);
+		assert.deepStrictEqual({ file: contents.get(file), disabled: controller.requestDisablement.get() }, { file: 'current', disabled: [] });
+	});
+
 	test('addToolCallEdits records snapshot data, enables undo', () => {
 		const contentMap = new Map<string, string>();
 		const controller = createController(store, contentMap);
@@ -238,6 +287,35 @@ suite('AgentHostSnapshotController', () => {
 		// Restore before the request → wraps back to the original content.
 		await controller.restoreSnapshot('req-1', undefined);
 		assert.strictEqual(contentMap.get(file), 'original');
+	});
+
+	test('restoring removes a created file but keeps a file that was empty before the request', async () => {
+		const created = URI.file('/created.md');
+		const existing = URI.file('/existing.md');
+		const snapshot = (name: string) => URI.file(`/snap/${name}`).toString();
+		const contentMap = new Map([
+			[snapshot('created-after'), 'note'],
+			[snapshot('existing-before'), ''],
+			[snapshot('existing-after'), 'filled'],
+			[created.toString(), 'note'],
+			[existing.toString(), 'filled'],
+		]);
+		const controller = createController(store, contentMap);
+		controller.addToolCallEdits('req-1', {
+			...makeToolCall({ toolCallId: 'create', filePath: created.fsPath, beforeURI: '', afterURI: snapshot('created-after') }),
+			content: [{ type: ToolResultContentType.FileEdit, after: { uri: created.toString(), content: { uri: snapshot('created-after') } } }],
+		});
+		controller.addToolCallEdits('req-1', makeToolCall({ toolCallId: 'edit', filePath: existing.fsPath, beforeURI: snapshot('existing-before'), afterURI: snapshot('existing-after') }));
+		const files = () => ({ created: contentMap.get(created.toString()), existing: contentMap.get(existing.toString()) });
+
+		await controller.restoreSnapshot('req-1', undefined);
+		const restored = files();
+		await controller.redoInteraction();
+
+		assert.deepStrictEqual({ restored, redone: files() }, {
+			restored: { created: undefined, existing: '' },
+			redone: { created: 'note', existing: 'filled' },
+		});
 	});
 
 	test('reads and restores distinct opaque snapshots sharing the same display path', async () => {
@@ -407,7 +485,9 @@ suite('AgentHostSnapshotController', () => {
 			beforeURI: beforeB, afterURI: afterB,
 		}));
 		await controller.restoreSnapshot('req-1', undefined);
-		assert.strictEqual(contentMap.get(file), 'v0');
+		const restored = contentMap.get(file);
+		await controller.redoInteraction();
+		assert.deepStrictEqual({ restored, redone: contentMap.get(file) }, { restored: 'v0', redone: 'v2' });
 	});
 
 	test('hasEditsInRequest reflects added tool call edits', () => {

@@ -5,9 +5,12 @@
 
 import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { disposableTimeout } from '../../../../base/common/async.js';
+import { asShownAccount } from '../../../../base/common/defaultAccount.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
+import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IDialogService, IPromptButton } from '../../../../platform/dialogs/common/dialogs.js';
@@ -86,6 +89,7 @@ export class AccountPolicyGateContribution extends Disposable implements IWorkbe
 		@IStorageService private readonly storageService: IStorageService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this.contextKey = ChatAccountPolicyGateActiveContext.bindTo(contextKeyService);
@@ -103,6 +107,11 @@ export class AccountPolicyGateContribution extends Disposable implements IWorkbe
 		}));
 		this._register(this.defaultAccountService.onDidChangeManagedSettingsCompatibilityError(() => this.updateManagedSettingsCompatibilityState()));
 		this._register(this.managedSettingsService.onDidChangeManagedSettings(() => this.refreshNotificationSupportUrl()));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(ChatAIDisabledSettingId)) {
+				this.apply(this.lastInfo, /*forceTelemetry*/ false, /*showNotification*/ this.initialised);
+			}
+		}));
 
 		this._register(disposableTimeout(() => {
 			if (!this.initialised) {
@@ -155,6 +164,12 @@ export class AccountPolicyGateContribution extends Disposable implements IWorkbe
 			return;
 		}
 
+		const aiDisabled = this.configurationService.getValue<boolean>(ChatAIDisabledSettingId) === true;
+		if (aiDisabled) {
+			// Hide without dismissing, but still invalidate a previous dismissal if the restriction changes.
+			this.notificationHandle.clear();
+		}
+
 		if (info.reason === AccountPolicyGateUnsatisfiedReason.PolicyNotResolved) {
 			return;
 		}
@@ -166,7 +181,9 @@ export class AccountPolicyGateContribution extends Disposable implements IWorkbe
 			this.notificationHandle.clear();
 			this.dismissedKey = undefined;
 		}
-		this.maybeShowNotification(info, notificationKey);
+		if (!aiDisabled) {
+			this.maybeShowNotification(info, notificationKey);
+		}
 	}
 
 	private maybeShowNotification(info: IAccountPolicyGateInfo, notificationKey: string): void {
@@ -181,7 +198,7 @@ export class AccountPolicyGateContribution extends Disposable implements IWorkbe
 			return;
 		}
 
-		const accountName = this.defaultAccountService.currentDefaultAccount?.accountName;
+		const accountName = asShownAccount(this.defaultAccountService.currentDefaultAccount)?.accountName;
 		const approvedOrgs = info.approvedOrganizations ?? [];
 		const hasConcreteOrgs = approvedOrgs.length > 0 && !approvedOrgs.includes('*');
 

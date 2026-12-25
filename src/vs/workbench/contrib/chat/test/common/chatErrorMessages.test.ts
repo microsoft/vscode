@@ -187,6 +187,16 @@ suite('ChatErrorMessages', () => {
 			]);
 		});
 
+		test('model source authentication failures offer different recovery steps without echoing the endpoint response', () => {
+			const messages = ([401, 403] as const).map(modelSourceStatusCode => getChatErrorDetailsFromFetchError({
+				type: ChatFetchResponseType.AgentUnauthorized, modelSourceStatusCode, reason: 'Private gateway details',
+			}, undefined).message);
+			assert.deepStrictEqual(messages, [
+				'The model provider rejected your credentials (401). Sign in again or update your API key.',
+				'The model provider denied access to this model (403). Choose another model or ask your administrator for access.',
+			]);
+		});
+
 		test('network error includes request id and reason', () => {
 			const details = getChatErrorDetailsFromFetchError({ type: ChatFetchResponseType.NetworkError, requestId: 'rid', reason: 'offline' }, undefined);
 			assert.deepStrictEqual(details, {
@@ -212,6 +222,15 @@ suite('ChatErrorMessages', () => {
 				'Sorry, the upstream model provider is currently experiencing high demand. Please try again in 30 seconds. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
 				'Sorry, GitHub Copilot Chat is currently experiencing high demand. Please try again in 30 seconds. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
 				'Sorry, your request was rate-limited. Please wait 30 seconds before trying again or consider switching to Auto. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
+			]);
+		});
+
+		test('rate-limit messages suggest Copilot Fusion when Auto is presented as Fusion', () => {
+			const message = (capiCode: string | undefined) => getChatErrorDetailsFromFetchError({ type: ChatFetchResponseType.RateLimited, retryAfter: 30, capiError: capiCode ? { code: capiCode } : undefined }, undefined, undefined, undefined, true).message;
+			assert.deepStrictEqual([message('model_overloaded'), message('user_model_rate_limited'), message(undefined)], [
+				'Sorry, the upstream model provider is currently experiencing high demand. Please try again in 30 seconds or consider switching to Copilot Fusion. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
+				'You\'ve hit the rate limit for this model. Please try switching to Copilot Fusion or try again in 30 seconds. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
+				'Sorry, your request was rate-limited. Please wait 30 seconds before trying again or consider switching to Copilot Fusion. [Learn More](https://aka.ms/github-copilot-rate-limit-error)',
 			]);
 		});
 

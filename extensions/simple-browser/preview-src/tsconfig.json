@@ -9,8 +9,6 @@
 			"DOM",
 			"DOM.Iterable"
 		],
-		"types": [
-			"vscode-webview"
-		]
+		"types": []
 	}
 }

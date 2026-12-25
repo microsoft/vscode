@@ -6,9 +6,7 @@
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { OutlineConfigCollapseItemsValues, IBreadcrumbsDataSource, IBreadcrumbsOutlineElement, IOutline, IOutlineCreator, IOutlineListConfig, IOutlineService, OutlineChangeEvent, OutlineConfigKeys, OutlineTarget, } from '../../../../services/outline/browser/outline.js';
-import { IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../../common/contributions.js';
-import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { IEditorPane } from '../../../../common/editor.js';
 import { DocumentSymbolComparator, DocumentSymbolAccessibilityProvider, DocumentSymbolRenderer, DocumentSymbolFilter, DocumentSymbolGroupRenderer, DocumentSymbolIdentityProvider, DocumentSymbolNavigationLabelProvider, DocumentSymbolVirtualDelegate, DocumentSymbolDragAndDrop } from './documentSymbolsTree.js';
 import { ICodeEditor, isCodeEditor, isDiffEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -118,6 +116,7 @@ export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 
 	private _outlineModel?: OutlineModel;
 	private readonly _outlineDisposables = new DisposableStore();
+	private _contentChangeRequest?: CancellationTokenSource;
 
 	private readonly _breadcrumbsDataSource: DocumentSymbolBreadcrumbsSource;
 
@@ -199,6 +198,8 @@ export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 		this._disposables.add(this._editor.onDidChangeModelContent(event => {
 			const model = this._editor.getModel();
 			if (model) {
+				// the pending request is for an older version, its reply shouldn't land while typing
+				this._contentChangeRequest?.cancel();
 				const timeout = _outlineModelService.getDebounceValue(model);
 				updateSoon.cancelAndSet(() => this._createOutline(event), timeout);
 			}
@@ -265,6 +266,9 @@ export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 
 		this._outlineDisposables.add(timeoutTimer);
 		this._outlineDisposables.add(toDisposable(() => cts.dispose(true)));
+		if (contentChangeEvent) {
+			this._contentChangeRequest = cts;
+		}
 
 		try {
 			const model = await this._outlineModelService.getOrCreate(buffer, cts.token);
@@ -355,6 +359,10 @@ export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 		} catch (err) {
 			this._setOutlineModel(undefined);
 			onUnexpectedError(err);
+		} finally {
+			if (this._contentChangeRequest === cts) {
+				this._contentChangeRequest = undefined;
+			}
 		}
 	}
 
@@ -397,6 +405,8 @@ export class DocumentSymbolsOutline implements IOutline<DocumentSymbolItem> {
 }
 
 class DocumentSymbolsOutlineCreator implements IOutlineCreator<IEditorPane, DocumentSymbolItem> {
+
+	static readonly ID = 'workbench.contrib.documentSymbolsOutlineCreator';
 
 	readonly dispose: () => void;
 
@@ -443,4 +453,4 @@ class DocumentSymbolsOutlineCreator implements IOutlineCreator<IEditorPane, Docu
 	}
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).registerWorkbenchContribution(DocumentSymbolsOutlineCreator, LifecyclePhase.Eventually);
+registerWorkbenchContribution2(DocumentSymbolsOutlineCreator.ID, DocumentSymbolsOutlineCreator, WorkbenchPhase.Eventually);

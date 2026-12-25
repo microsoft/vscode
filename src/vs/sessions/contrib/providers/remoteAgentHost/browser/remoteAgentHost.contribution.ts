@@ -11,13 +11,16 @@ import { TunnelAgentHostsSettingId } from '../../../../../platform/agentHost/com
 import { WslAutoStartSettingId } from '../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../../workbench/common/contributions.js';
 import { OpenAgentHostStateFileAction } from '../../../../../workbench/contrib/sessions/providers/agentHost/browser/openAgentHostStateFileAction.js';
 import '../../../../../workbench/contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.js';
 import './remoteAgentHostActions.js';
 import './missionControlAgentHost.contribution.js';
 import '../../agentHost/browser/agentHostAgentPicker.contribution.js';
+import { RemoteAgentHostLocationPreferenceReconnectContribution } from './remoteAgentHostLocationPreferenceReconnect.js';
 
 registerAction2(OpenAgentHostStateFileAction);
+registerWorkbenchContribution2(RemoteAgentHostLocationPreferenceReconnectContribution.ID, RemoteAgentHostLocationPreferenceReconnectContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	properties: {

@@ -15,7 +15,7 @@ import { SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, IS
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { IRemoteHostUnavailableEmptyStateContent } from './remoteHostUnavailableEmptyState.js';
-import { ISessionReadOnlyBannerContent } from './sessionReadOnlyBanner.js';
+import { IChatReadOnlyBannerContent } from '../../../chat/browser/widget/chatReadOnlyBanner.js';
 
 /**
  * How long a host must stay unreachable before the banner appears.
@@ -146,7 +146,7 @@ export class SessionRemoteConnection extends Disposable {
 		return Math.ceil(remaining / 1_000);
 	});
 
-	readonly bannerContent: IObservable<ISessionReadOnlyBannerContent | undefined> = derived(this, reader => this._getRemoteConnectionBannerContent(reader));
+	readonly bannerContent: IObservable<IChatReadOnlyBannerContent | undefined> = derived(this, reader => this._getRemoteConnectionBannerContent(reader));
 	readonly recoveryContent: IObservable<IRemoteHostUnavailableEmptyStateContent | undefined> = derived(this, reader => this._getRemoteHostUnavailableContent(reader));
 	readonly isQuiet: IObservable<boolean> = derived(this, reader => {
 		if (!this._inputReceived.read(reader)) {
@@ -402,9 +402,11 @@ export class SessionRemoteConnection extends Disposable {
 			return undefined;
 		}
 		if (status.reason === SessionRemoteConnectionFailureReason.HostNotRunning) {
+			const stopped = provider && isAgentHostProvider(provider) ? provider.stoppedState?.read(reader) : undefined;
 			return {
-				title: localize('sessionRemoteHost.notRunningTitle', "Unable to Connect to {0}", hostLabel),
-				description: localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
+				icon: stopped?.icon,
+				title: stopped?.title ?? localize('sessionRemoteHost.notRunningTitle', "Unable to Connect to {0}", hostLabel),
+				description: stopped?.description ?? localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
 				action: provider && isAgentHostProvider(provider) && provider.connect
 					? {
 						label: localize('sessionRemoteHost.start', "Start {0}", hostLabel),
@@ -429,7 +431,7 @@ export class SessionRemoteConnection extends Disposable {
 		};
 	}
 
-	private _getRemoteConnectionBannerContent(reader: IReader): ISessionReadOnlyBannerContent | undefined {
+	private _getRemoteConnectionBannerContent(reader: IReader): IChatReadOnlyBannerContent | undefined {
 		const session = this._session.read(reader);
 		if (!session) {
 			return undefined;
@@ -482,9 +484,10 @@ export class SessionRemoteConnection extends Disposable {
 				: undefined;
 		}
 		if (status.reason === SessionRemoteConnectionFailureReason.HostNotRunning) {
+			const stopped = provider && isAgentHostProvider(provider) ? provider.stoppedState?.read(reader) : undefined;
 			return {
-				icon: Codicon.debugDisconnect,
-				message: localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
+				icon: stopped?.icon ?? Codicon.debugDisconnect,
+				message: stopped?.message ?? localize('sessionRemoteHost.notRunning', "{0} is not running.", hostLabel),
 				action: provider && isAgentHostProvider(provider) && provider.connect
 					? {
 						label: localize('sessionRemoteHost.start', "Start {0}", hostLabel),

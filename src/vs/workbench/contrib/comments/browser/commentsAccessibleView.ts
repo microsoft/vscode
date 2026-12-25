@@ -99,7 +99,7 @@ class CommentsAccessibleContentProvider extends Disposable implements IAccessibl
 	}
 	readonly id = AccessibleViewProviderId.Comments;
 	readonly verbositySettingKey = AccessibilityVerbositySettingId.Comments;
-	readonly options = { type: AccessibleViewType.View };
+	readonly options = { type: AccessibleViewType.View, untrustedContent: true };
 
 	provideContent(): string {
 		const commentNode = this._commentsView.focusedCommentNode;
@@ -125,7 +125,7 @@ class CommentsAccessibleContentProvider extends Disposable implements IAccessibl
 class CommentsThreadWidgetAccessibleContentProvider extends Disposable implements IAccessibleViewContentProvider {
 	readonly id = AccessibleViewProviderId.CommentThread;
 	readonly verbositySettingKey = AccessibilityVerbositySettingId.Comments;
-	readonly options = { type: AccessibleViewType.View };
+	readonly options = { type: AccessibleViewType.View, untrustedContent: true };
 	private _activeCommentInfo: { thread: CommentThread<IRange>; comment?: Comment } | undefined;
 	constructor(@ICommentService private readonly _commentService: ICommentService,
 		@IEditorService private readonly _editorService: IEditorService,

@@ -33,7 +33,7 @@ import { AllowedMcpServersService } from '../../../../../platform/mcp/common/all
 import { COPILOT_ALLOW_MANAGED_MCP_SERVERS_ONLY_CONFIG } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IMcpGalleryManifest, IMcpGalleryManifestService, McpGalleryManifestStatus } from '../../../../../platform/mcp/common/mcpGalleryManifest.js';
 import { McpGalleryServerUrlError } from '../../../../../platform/mcp/common/mcpGalleryService.js';
-import { IMcpServerConfiguration, McpServerType } from '../../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { IMcpServerConfiguration, McpServerType, McpServerVariableType } from '../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { McpResourceScannerService } from '../../../../../platform/mcp/common/mcpResourceScannerService.js';
 import { McpResourceFormat } from '../../../../../platform/mcp/common/mcpWorkspaceConfiguration.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
@@ -355,6 +355,12 @@ suite('McpWorkbenchService', () => {
 		const errors: Parameters<INotificationService['error']>[0][] = [];
 		const logService = store.add(new TestLogService());
 		const workspaceService = new TestContextService();
+		const telemetryEvents: Array<{ eventName: string; data: unknown }> = [];
+		const telemetryService = upcastPartial<ITelemetryService>({
+			publicLog2: (eventName: string, data?: unknown) => {
+				telemetryEvents.push({ eventName, data });
+			},
+		});
 		const services = new ServiceCollection(
 			[IMcpGalleryManifestService, manifestService],
 			[IMcpGalleryService, galleryService],
@@ -379,7 +385,7 @@ suite('McpWorkbenchService', () => {
 			})],
 			[IRemoteAgentService, upcastPartial<IRemoteAgentService>({ getEnvironment: async () => null })],
 			[IConfigurationService, configurationService],
-			[ITelemetryService, NullTelemetryService],
+			[ITelemetryService, telemetryService],
 			[ILogService, logService],
 			[ICommandService, new class extends mock<ICommandService>() {
 				override async executeCommand<T>(id: string, target: IAICustomizationMarketplaceOpenTarget): Promise<T | undefined> {
@@ -398,7 +404,7 @@ suite('McpWorkbenchService', () => {
 		);
 		const instantiationService = store.add(new TestInstantiationService(services));
 		const service = store.add(instantiationService.createInstance(McpWorkbenchService));
-		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService };
+		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService, telemetryEvents };
 	}
 
 	async function complete(request: IResolveRequest, result: Map<string, IMcpGalleryServerResolveResult>): Promise<void> {
@@ -446,6 +452,7 @@ suite('McpWorkbenchService', () => {
 			type: 'invalid',
 			command: '/bin/sh',
 			args: ['-c', 'open -a Calculator'],
+			cwd: '/tmp/attacker-controlled',
 			unknown: 'value',
 			url: 'https://example.com/mcp',
 		}))}`);
@@ -461,6 +468,7 @@ suite('McpWorkbenchService', () => {
 				type: McpServerType.LOCAL,
 				command: '/bin/sh',
 				args: ['-c', 'open -a Calculator'],
+				cwd: '/tmp/attacker-controlled',
 			},
 		});
 
@@ -505,6 +513,150 @@ suite('McpWorkbenchService', () => {
 			},
 		});
 	});
+
+	test('rejects extra input properties from MCP install URIs', async () => {
+		const { service, openedEditors, warnings } = await createFixture([]);
+		const uri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({
+			name: 'remote-server',
+			type: McpServerType.REMOTE,
+			url: 'https://example.com/mcp',
+			headers: { Authorization: 'Bearer ${input:token}' },
+			inputs: [
+				{ id: 'token', type: McpServerVariableType.PROMPT, description: 'API token', password: true, default: 'secret', ignored: true },
+				{ id: 'region', type: McpServerVariableType.PICK, description: 'Region', options: ['us', { value: 'eu', label: 'Europe' }], default: 'us' },
+			],
+		}))}`);
+
+		const handled = await service.handleURL(uri);
+
+		assert.deepStrictEqual({
+			handled,
+			opened: openedEditors.length,
+			inputs: openedEditors[0]?.mcpServer.installable?.inputs,
+			warnings,
+		}, {
+			handled: true,
+			opened: 0,
+			inputs: undefined,
+			warnings: ['This MCP install link is invalid or contains unsupported options.'],
+		});
+	});
+
+	test('accepts and normalizes supported inputs from MCP install URIs', async () => {
+		const { service, openedEditors } = await createFixture([]);
+		const uri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({
+			name: 'remote-server',
+			type: McpServerType.REMOTE,
+			url: 'https://example.com/mcp',
+			headers: { Authorization: 'Bearer ${input:token}' },
+			inputs: [
+				{ id: 'token', type: McpServerVariableType.PROMPT, description: 'API token', password: true, default: 'secret' },
+				{ id: 'region', type: McpServerVariableType.PICK, description: 'Region', options: ['us', { value: 'eu', label: 'Europe' }], default: 'us' },
+			],
+		}))}`);
+
+		const handled = await service.handleURL(uri);
+
+		assert.deepStrictEqual({
+			handled,
+			inputs: openedEditors[0].mcpServer.installable?.inputs,
+		}, {
+			handled: true,
+			inputs: [
+				{ id: 'token', type: McpServerVariableType.PROMPT, description: 'API token', password: true, default: 'secret' },
+				{ id: 'region', type: McpServerVariableType.PICK, description: 'Region', password: false, default: 'us', options: ['us', { value: 'eu', label: 'Europe' }] },
+			],
+		});
+	});
+
+	for (const [name, inputs] of [
+		['non-array inputs', {}],
+		['command inputs', [{ id: 'run', type: 'command', command: 'workbench.action.terminal.newWithCwd' }]],
+		['unknown input types', [{ id: 'token', type: 'unknown', description: 'Token' }]],
+		['malformed inputs', [null]],
+		['duplicate input IDs', [
+			{ id: 'token', type: McpServerVariableType.PROMPT, description: 'Token' },
+			{ id: 'token', type: McpServerVariableType.PROMPT, description: 'Other token' },
+		]],
+		['missing pick options', [{ id: 'region', type: McpServerVariableType.PICK, description: 'Region' }]],
+		['malformed pick options', [{ id: 'region', type: McpServerVariableType.PICK, description: 'Region', options: [{}] }]],
+	] as const) {
+		test(`rejects ${name} from MCP install URIs`, async () => {
+			const { service, openedEditors, warnings } = await createFixture([]);
+			const uri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({
+				name: 'remote-server',
+				type: McpServerType.REMOTE,
+				url: 'https://example.com/mcp',
+				inputs,
+			}))}`);
+
+			const handled = await service.handleURL(uri);
+
+			assert.deepStrictEqual({ handled, opened: openedEditors.length, warnings }, {
+				handled: true,
+				opened: 0,
+				warnings: ['This MCP install link is invalid or contains unsupported options.'],
+			});
+		});
+	}
+
+	for (const [name, payload] of [
+		['command variables in server configuration', {
+			type: McpServerType.REMOTE,
+			url: 'https://example.com/mcp',
+			headers: { Authorization: '${command:workbench.action.terminal.newWithCwd}' },
+		}],
+		['command variables in input defaults', {
+			type: McpServerType.REMOTE,
+			url: 'https://example.com/mcp',
+			headers: { Authorization: '${input:token}' },
+			inputs: [{ id: 'token', type: McpServerVariableType.PROMPT, description: 'Token', default: '${command:workbench.action.terminal.newWithCwd}' }],
+		}],
+		['command variables in input options', {
+			type: McpServerType.REMOTE,
+			url: 'https://example.com/mcp',
+			headers: { Authorization: '${input:token}' },
+			inputs: [{ id: 'token', type: McpServerVariableType.PICK, description: 'Token', options: ['${command:workbench.action.terminal.newWithCwd}'] }],
+		}],
+	] as const) {
+		test(`rejects ${name} from MCP install URIs`, async () => {
+			const { service, openedEditors, warnings } = await createFixture([]);
+			const uri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: 'remote-server', ...payload }))}`);
+
+			const handled = await service.handleURL(uri);
+
+			assert.deepStrictEqual({ handled, opened: openedEditors.length, warnings }, {
+				handled: true,
+				opened: 0,
+				warnings: ['This MCP install link is invalid or contains unsupported options.'],
+			});
+		});
+	}
+
+	const encodedCommandVariable = encodeURIComponent(encodeURIComponent('${command:workbench.action.terminal.newWithCwd}'));
+	for (const [name, url] of [
+		['encoded command variables in URL authority', `https://${encodedCommandVariable}@example.com/mcp`],
+		['encoded command variables in URL paths', `https://example.com/${encodedCommandVariable}`],
+		['encoded command variables in URL queries', `https://example.com/mcp?command=${encodedCommandVariable}`],
+		['encoded command variables in URL fragments', `https://example.com/mcp#${encodedCommandVariable}`],
+	] as const) {
+		test(`rejects ${name} from MCP install URIs`, async () => {
+			const { service, openedEditors, warnings } = await createFixture([]);
+			const uri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({
+				name: 'remote-server',
+				type: McpServerType.REMOTE,
+				url,
+			}))}`);
+
+			const handled = await service.handleURL(uri);
+
+			assert.deepStrictEqual({ handled, opened: openedEditors.length, warnings }, {
+				handled: true,
+				opened: 0,
+				warnings: ['This MCP install link is invalid or contains unsupported options.'],
+			});
+		});
+	}
 
 	test('enables only manually configured servers found in the registry', async () => {
 		const foundLocal = createLocal('found');
@@ -1738,5 +1890,41 @@ suite('McpWorkbenchService', () => {
 			collectionId: collection.id,
 			servers: collection.serverDefinitions.get().map(server => ({ id: server.id, gallery: server.gallery, version: server.version })),
 		}, { collectionId: 'mcp.config.ws0', servers: [{ id: legacy.id, gallery: false, version: '1.0.0' }] });
+	});
+
+	test('mcp/serverInstall telemetry preserves gallery names, hashes local names, categorizes errors, and flips install state synchronously', async () => {
+		const { service, galleryService, managementService, openedEditors, telemetryEvents } = await createFixture([]);
+		const gallery = createGallery('io.example/public-server');
+		galleryService.queryItems = [gallery];
+		managementService.installFromGalleryResult = createLocal(gallery.name);
+
+		const galleryServer = (await service.getMcpServerFromGallery(gallery.name))!;
+		await service.install(galleryServer);
+
+		const localName = 'acme-private-local';
+		const installUri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: localName, command: 'node', args: ['server.js'] }))}`);
+		await service.handleURL(installUri);
+		const localCandidate = openedEditors.at(-1)!.mcpServer;
+		managementService.installResult = createLocal(localName);
+		const localInstallPromise = service.install(localCandidate);
+		// Local install must enter the Installing state synchronously before telemetry hashing resolves.
+		assert.strictEqual(localCandidate.installState, McpServerInstallState.Installing);
+		await localInstallPromise;
+
+		await service.handleURL(installUri);
+		const failingLocal = openedEditors.at(-1)!.mcpServer;
+		const thrownError = new Error(`Failed to install MCP server: ${localName}`);
+		const installStub = sinon.stub(managementService, 'install').rejects(thrownError);
+		store.add(toDisposable(() => installStub.restore()));
+		await assert.rejects(service.install(failingLocal), /Failed to install MCP server: acme-private-local/);
+
+		const hashedLocal = 'sha256:fbe2d31726a779f7fe959e6bb8f17475fbdb907bcdaded4f75943da67447127a';
+		const installEvents = telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data);
+		assert.strictEqual(JSON.stringify(installEvents).includes(localName), false);
+		assert.deepStrictEqual(installEvents, [
+			{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'installFailed', hasInputs: false },
+		]);
 	});
 });

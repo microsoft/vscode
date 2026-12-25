@@ -13,6 +13,8 @@ export const IOpenerService = createDecorator<IOpenerService>('openerService');
 
 export const defaultExternalUriOpenerId = 'default';
 
+export const OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING = 'workbench.editor.openLinksInModalOnMiddleClick';
+
 export type OpenInternalOptions = {
 
 	/**
@@ -20,6 +22,11 @@ export type OpenInternalOptions = {
 	 * of the currently active editor.
 	 */
 	readonly openToSide?: boolean;
+
+	/**
+	 * Signals that the intent is to open an editor in a modal overlay.
+	 */
+	readonly openInModal?: boolean;
 
 	/**
 	 * Extra editor options to apply in case an editor is used to open.
@@ -74,6 +81,7 @@ export interface IExternalUriOpenContext {
 	/** The URL before resolution or port forwarding, preserving its original encoding when opened as a string. */
 	readonly sourceHref: string;
 	readonly viewColumn?: ViewColumn;
+	readonly openInModal?: boolean;
 	/** The window the link was activated in; see {@link OpenExternalOptions.sourceWindowId}. */
 	readonly sourceWindowId?: number;
 }

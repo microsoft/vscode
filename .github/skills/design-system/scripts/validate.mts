@@ -1,0 +1,414 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { execFileSync } from 'node:child_process';
+import { open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
+import { load as loadYaml } from 'js-yaml';
+import { marked } from '../../../../src/vs/base/common/marked/marked.js';
+
+const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
+const maxFrontMatterBytes = 64 * 1024;
+const specRoots = [
+	{ path: '.github/skills/design-system/foundations', kind: 'foundation' },
+	{ path: '.github/skills/design-system/patterns', kind: 'pattern' },
+	{ path: 'src/vs', kind: 'component' }
+] as const;
+
+type SpecKind = 'foundation' | 'pattern' | 'component';
+
+interface ComponentBindings {
+	readonly implementation?: string;
+	readonly relatedSources?: readonly string[];
+	readonly api?: readonly string[];
+	readonly fixtures?: readonly string[];
+	readonly designReference?: string;
+}
+
+interface DesignSpec {
+	readonly id: string;
+	readonly path: string;
+	readonly title: string;
+	readonly kind: SpecKind;
+	readonly isDraft: boolean;
+	readonly aliases: readonly string[];
+	readonly replacedBy?: string;
+	readonly hidden?: boolean;
+	readonly component?: ComponentBindings;
+	readonly examples?: Record<string, string>;
+}
+
+interface ValidationOptions {
+	readonly root: string;
+}
+
+export interface ValidationReport {
+	readonly root: string;
+	readonly identity: string;
+	readonly sources: 'passed';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function requiredString(metadata: Record<string, unknown>, key: string, file: string): string {
+	const value = metadata[key];
+	if (typeof value !== 'string' || value.trim().length === 0) {
+		throw new Error(`${file}: requires a non-empty '${key}' string`);
+	}
+	return value.trim();
+}
+
+function optionalString(metadata: Record<string, unknown>, key: string, file: string): string | undefined {
+	const value = metadata[key];
+	if (value === undefined) {
+		return undefined;
+	}
+	if (typeof value !== 'string' || value.trim().length === 0) {
+		throw new Error(`${file}: '${key}' must be a non-empty string`);
+	}
+	return value.trim();
+}
+
+function stringArray(metadata: Record<string, unknown>, key: string, file: string): readonly string[] {
+	const value = metadata[key];
+	if (value === undefined) {
+		return [];
+	}
+	if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string' || entry.trim().length === 0)) {
+		throw new Error(`${file}: '${key}' must be an array of non-empty strings`);
+	}
+	const values: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== 'string' || entry.trim().length === 0) {
+			throw new Error(`${file}: '${key}' must be an array of non-empty strings`);
+		}
+		values.push(entry.trim());
+	}
+	if (new Set(values).size !== values.length) {
+		throw new Error(`${file}: '${key}' contains duplicates`);
+	}
+	return values;
+}
+
+async function readFrontMatter(file: string): Promise<Record<string, unknown>> {
+	const handle = await open(file, 'r');
+	try {
+		const buffer = Buffer.alloc(4096);
+		const decoder = new StringDecoder('utf8');
+		let source = '';
+		let position = 0;
+		while (position <= maxFrontMatterBytes) {
+			const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+			if (bytesRead === 0) {
+				break;
+			}
+			source += decoder.write(buffer.subarray(0, bytesRead));
+			position += bytesRead;
+			const match = /^(?:\uFEFF)?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(source);
+			if (match) {
+				if (Buffer.byteLength(match[1]) > maxFrontMatterBytes) {
+					throw new Error(`${file}: oversized YAML front matter`);
+				}
+				const value = loadYaml(match[1]);
+				if (!isRecord(value)) {
+					throw new Error(`${file}: front matter must be a YAML object`);
+				}
+				return value;
+			}
+		}
+		throw new Error(`${file}: missing or oversized YAML front matter`);
+	} finally {
+		await handle.close();
+	}
+}
+
+function validateId(id: string, file: string): void {
+	if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id)) {
+		throw new Error(`${file}: spec id '${id}' must be a lowercase kebab-case identifier`);
+	}
+}
+
+async function componentBindings(root: string, metadata: Record<string, unknown>, file: string, expectedKind: string): Promise<ComponentBindings | undefined> {
+	const value = metadata.component;
+	if (value === undefined) {
+		return undefined;
+	}
+	if (expectedKind !== 'component' || !isRecord(value)
+		|| Object.keys(value).some(key => !['implementation', 'relatedSources', 'api', 'fixtures', 'designReference'].includes(key))) {
+		throw new Error(`${file}: invalid component bindings`);
+	}
+	const implementation = optionalString(value, 'implementation', file);
+	const relatedSources = stringArray(value, 'relatedSources', file);
+	const api = stringArray(value, 'api', file);
+	const fixtures = stringArray(value, 'fixtures', file);
+	const designReference = optionalString(value, 'designReference', file);
+	for (const source of [...(implementation ? [implementation] : []), ...relatedSources]) {
+		if (!/^src\/[\w/.-]+\.ts$/.test(source) || source.split('/').includes('..')) {
+			throw new Error(`${file}: invalid component source '${source}'`);
+		}
+		await checkFile(root, source, file);
+	}
+	if (implementation && path.posix.dirname(implementation) !== path.posix.dirname(file)) {
+		throw new Error(`${file}: a component specification must be beside its implementation '${implementation}'`);
+	}
+	if (api.length && !implementation || api.some(member => !/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?$/.test(member))) {
+		throw new Error(`${file}: API selections require an implementation and public symbol names`);
+	}
+	if (designReference && !/^https:\/\/www\.figma\.com\/(?:design|file)\/[A-Za-z0-9]+\/[^#\s]*$/.test(designReference)) {
+		throw new Error(`${file}: designReference must be an HTTPS Figma design link`);
+	}
+	return {
+		...(implementation ? { implementation } : {}),
+		...(value.relatedSources === undefined ? {} : { relatedSources }),
+		...(value.api === undefined ? {} : { api }),
+		...(value.fixtures === undefined ? {} : { fixtures }),
+		...(designReference ? { designReference } : {}),
+	};
+}
+
+const frontMatterKeys = new Set([
+	'title', 'kind', 'isDraft', 'id', 'hidden', 'aliases', 'replacedBy', 'references', 'component', 'examples'
+]);
+// Rendering choices that belong to a viewer's own topic configuration, not to the specification agents read.
+const viewerKeys = new Set(['order', 'presentation', 'specimens', 'sectionCopy', 'tokenDomain']);
+
+async function sharedExamples(root: string, value: unknown, file: string): Promise<Record<string, string> | undefined> {
+	// Also rejects HTML anchors: viewers bind visuals to heading text, so specifications stay plain Markdown.
+	if (value !== undefined && (!isRecord(value) || !Object.keys(value).length || Object.entries(value).some(([id, group]) =>
+		!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || typeof group !== 'string' || !/^[\w-]+(?:\/[\w-]+)*$/.test(group)))) {
+		throw new Error(`${file}: 'examples' must map kebab-case IDs to fixture groups`);
+	}
+	const bindings = value ?? {};
+	const source = (await readFile(path.join(root, file), 'utf8')).replace(/^(?:\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+	const markers: string[] = [];
+	const tokens = marked.lexer(source);
+	marked.walkTokens(tokens, token => {
+		if (token.type !== 'html') {
+			return;
+		}
+		const html = token.raw.replace(/<!--[\s\S]*?-->/g, '');
+		for (const anchor of html.matchAll(/<a(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi)) {
+			const attributes = anchor[0].replace(/"[^"]*"|'[^']*'/g, '');
+			if (/\s(?:id|name)\s*=/i.test(attributes)) {
+				throw new Error(`${file}: remove the HTML anchor '${anchor[0]}'; link to the heading's generated ID instead`);
+			}
+		}
+	});
+	// Only standalone, top-level comments are live examples; container and code tokens are not.
+	for (const token of tokens) {
+		if (token.type !== 'html') {
+			continue;
+		}
+		for (const comment of token.raw.matchAll(/<!--[\s\S]*?-->/g)) {
+			const marker = /^<!--[ \t]*design-example:[ \t]*(?<id>[a-z0-9]+(?:-[a-z0-9]+)*)[ \t]*-->$/.exec(comment[0])?.groups;
+			const before = token.raw.slice(0, comment.index).split('\n').at(-1) ?? '';
+			const after = token.raw.slice(comment.index + comment[0].length).split('\n')[0];
+			if (marker && /^ {0,3}$/.test(before) && /^\s*$/.test(after)) {
+				markers.push(marker.id);
+			}
+		}
+	}
+	if (new Set(markers).size !== markers.length || markers.length !== Object.keys(bindings).length
+		|| markers.some(id => !Object.hasOwn(bindings, id))) {
+		throw new Error(`${file}: each example needs one matching Markdown design-example marker`);
+	}
+	return value === undefined ? undefined : Object.fromEntries(Object.entries(bindings).map(([id, group]) => [id, String(group)]));
+}
+
+async function readSpec(root: string, file: string, expectedKind: (typeof specRoots)[number]['kind']): Promise<DesignSpec> {
+	const metadata = await readFrontMatter(path.join(root, file));
+	const title = requiredString(metadata, 'title', file);
+	const kindValue = requiredString(metadata, 'kind', file);
+	const id = optionalString(metadata, 'id', file) ?? path.posix.basename(file, '.design.md');
+	validateId(id, file);
+
+	if (kindValue !== expectedKind) {
+		throw new Error(`${file}: kind '${kindValue}' is not valid under ${expectedKind}`);
+	}
+	if (metadata.status !== undefined) {
+		throw new Error(`${file}: use 'isDraft' instead of 'status'`);
+	}
+	const viewerKey = Object.keys(metadata).find(key => viewerKeys.has(key));
+	if (viewerKey !== undefined) {
+		throw new Error(`${file}: front matter '${viewerKey}' is a viewer rendering choice; configure it in the viewer, not the specification`);
+	}
+	const unknownKey = Object.keys(metadata).find(key => !frontMatterKeys.has(key));
+	if (unknownKey !== undefined) {
+		throw new Error(`${file}: front matter '${unknownKey}' is not supported; move its copy into Markdown`);
+	}
+	const isDraftValue = metadata.isDraft;
+	if (isDraftValue !== undefined && typeof isDraftValue !== 'boolean') {
+		throw new Error(`${file}: 'isDraft' must be a boolean`);
+	}
+	const isDraft = isDraftValue ?? false;
+
+	const replacedBy = optionalString(metadata, 'replacedBy', file);
+	if (isDraft && replacedBy) {
+		throw new Error(`${file}: 'replacedBy' is not valid on draft specs`);
+	}
+
+	const hiddenValue = metadata.hidden;
+	if (hiddenValue !== undefined && typeof hiddenValue !== 'boolean') {
+		throw new Error(`${file}: 'hidden' must be a boolean`);
+	}
+
+	return {
+		id,
+		path: file,
+		title,
+		kind: expectedKind,
+		isDraft,
+		aliases: stringArray(metadata, 'aliases', file),
+		replacedBy,
+		hidden: typeof hiddenValue === 'boolean' ? hiddenValue : undefined,
+		component: await componentBindings(root, metadata, file, expectedKind),
+		examples: await sharedExamples(root, metadata.examples, file)
+	};
+}
+
+function validateSpecSet(specs: readonly DesignSpec[]): void {
+	const byId = new Map<string, DesignSpec>();
+	const aliases = new Map<string, string>();
+
+	for (const spec of specs) {
+		if (byId.has(spec.id)) {
+			throw new Error(`Duplicate spec id '${spec.id}' in ${byId.get(spec.id)!.path} and ${spec.path}`);
+		}
+		byId.set(spec.id, spec);
+	}
+
+	for (const spec of specs) {
+		if (spec.replacedBy) {
+			const replacement = byId.get(spec.replacedBy);
+			if (!replacement || replacement.replacedBy) {
+				throw new Error(`${spec.path}: replacement '${spec.replacedBy}' must identify an existing nondeprecated spec`);
+			}
+		}
+		for (const alias of spec.aliases) {
+			if (byId.has(alias)) {
+				throw new Error(`${spec.path}: alias '${alias}' collides with spec id '${alias}'`);
+			}
+			const previous = aliases.get(alias);
+			if (previous) {
+				throw new Error(`Alias '${alias}' is claimed by both ${previous} and ${spec.path}`);
+			}
+			aliases.set(alias, spec.path);
+		}
+	}
+}
+
+function compareSpecs(a: DesignSpec, b: DesignSpec): number {
+	const kindOrder: Record<SpecKind, number> = { foundation: 0, pattern: 1, component: 2 };
+	return kindOrder[a.kind] - kindOrder[b.kind]
+		|| a.title.localeCompare(b.title)
+		|| a.path.localeCompare(b.path);
+}
+
+export async function discoverDesignSpecs(root: string): Promise<readonly DesignSpec[]> {
+	root = await realpath(root);
+	const specs: DesignSpec[] = [];
+	for (const specRoot of specRoots) {
+		const entries = await readdir(path.join(root, specRoot.path), { recursive: true });
+		for (const entry of entries) {
+			const file = path.posix.join(specRoot.path, entry.replaceAll(path.sep, '/'));
+			if (file.endsWith('.design.md')) {
+				specs.push(await readSpec(root, file, specRoot.kind));
+			}
+		}
+	}
+	validateSpecSet(specs);
+	return specs.sort(compareSpecs);
+}
+
+async function checkFile(root: string, file: string, owner: string): Promise<void> {
+	if (path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) {
+		throw new Error(`${owner}: path must be relative to the repository: ${file}`);
+	}
+	let resolved: string;
+	try {
+		resolved = await realpath(path.join(root, file));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			throw new Error(`${owner}: referenced file does not exist: ${file}`);
+		}
+		throw error;
+	}
+	if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+		throw new Error(`${owner}: path escapes the repository: ${file}`);
+	}
+	if (!(await stat(resolved)).isFile()) {
+		throw new Error(`${owner}: path must identify a file: ${file}`);
+	}
+}
+
+export async function checkDesignPlacement(root: string): Promise<void> {
+	root = await realpath(root);
+	const specs = await discoverDesignSpecs(root);
+	console.log(`Design guidance: validated ${specs.length} discovered specifications and their owned bindings.`);
+}
+
+function command(program: string, args: string[], cwd: string): string {
+	return execFileSync(program, args, { cwd, encoding: 'utf8', stdio: 'pipe', timeout: 180000 }).trim();
+}
+
+export async function validateDesignSystem(options: ValidationOptions): Promise<ValidationReport> {
+	const root = await realpath(options.root);
+	await checkDesignPlacement(root);
+
+	const identity = command('git', ['log', '-1', '--format=%h %s'], root);
+	const report = { root, identity, sources: 'passed' as const };
+	console.log(JSON.stringify({ ...report, status: 'passed' }, null, 2));
+	return report;
+}
+
+function parseArguments(args: string[]): { root: string; list: boolean } {
+	let root = checkout;
+	let list = false;
+	const readValue = (index: number, flag: string): string => {
+		const value = args[index + 1];
+		if (!value || value.startsWith('--')) {
+			throw new Error(`${flag} requires a value`);
+		}
+		return value;
+	};
+	for (let index = 0; index < args.length; index++) {
+		switch (args[index]) {
+			case '--root':
+				root = path.resolve(readValue(index++, '--root'));
+				break;
+			case '--list':
+				list = true;
+				break;
+			default:
+				throw new Error(`Unknown argument: ${args[index]}`);
+		}
+	}
+	return { root, list };
+}
+
+async function main(): Promise<void> {
+	const options = parseArguments(process.argv.slice(2));
+	if (options.list) {
+		const specs = await discoverDesignSpecs(options.root);
+		console.log(JSON.stringify(specs.map(({ id, path: file, title, kind, isDraft, hidden }) => ({
+			id,
+			path: file,
+			title,
+			kind,
+			isDraft,
+			...(hidden === undefined ? {} : { hidden })
+		})), null, 2));
+		return;
+	}
+	await validateDesignSystem(options);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+	await main();
+}

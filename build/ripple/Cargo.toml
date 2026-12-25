@@ -6,10 +6,10 @@ publish = false
 description = "Content-addressed change impact engine for TypeScript repositories (prototype)"
 
 [dependencies]
-globset = "0.4"
+globset = { version = "0.4", default-features = false }
 oxc_allocator = "0.155"
 oxc_ast = "0.155"
-oxc_parser = "0.155"
+oxc_parser = { version = "0.155", default-features = false }
 oxc_semantic = "0.155"
 oxc_span = "0.155"
 oxc_str = "0.155"

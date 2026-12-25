@@ -22,7 +22,7 @@ import { readCodexRolloutMetadata } from './codexRolloutMetadata.js';
 import { readCodexSavedThreadFromDisk } from './codexSavedThreadReader.js';
 import { CodexSdkPackage, codexBinaryTriple, codexPackageSuffix, resolveCodexBinaryPath, resolveCodexDevSdkRoot } from './codexSdk.js';
 import { CodexSessionMetadataStore } from './codexSessionMetadataStore.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
+import type { Thread } from './protocol/generated/codexProtocol.js';
 
 export class CodexSavedChatReader implements IAgentHostSavedChatReader {
 	private readonly _metadataStore: CodexSessionMetadataStore;

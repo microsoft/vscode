@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $, EventType } from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -11,9 +12,11 @@ import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { ChatActivityLabelTransition } from '../../../../browser/widget/chatContentParts/chatActivityLabelTransition.js';
+import { registerTestIframe } from '../../../../../../../base/test/browser/testWindow.js';
 
 suite('ChatActivityLabelTransition', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => sinon.restore());
 
 	function createLabel(options: { readonly motionReduced?: () => boolean; readonly onDidChangeReducedMotion?: Event<void>; readonly targetDocument?: Document } = {}) {
 		const targetDocument = options.targetDocument ?? mainWindow.document;
@@ -78,6 +81,17 @@ suite('ChatActivityLabelTransition', () => {
 			settled: { text: 'Running tests', wipe: undefined },
 			shown: ['Editing', 'Running tests'],
 		});
+	});
+
+	test('does not force style or layout while swapping activity labels', () => {
+		const { label, request, endWipe } = createLabel();
+		const width = sinon.spy(label, 'offsetWidth', ['get']);
+		const animations = sinon.spy(label, 'getAnimations');
+		request('Searching');
+		endWipe();
+		endWipe();
+
+		assert.deepStrictEqual({ layouts: width.get.callCount, styleQueries: animations.callCount }, { layouts: 0, styleQueries: 0 });
 	});
 
 	test('subscribes to reduced motion only while an animation is running', () => {
@@ -152,6 +166,7 @@ suite('ChatActivityLabelTransition', () => {
 		const frame = mainWindow.document.createElement('iframe');
 		mainWindow.document.body.appendChild(frame);
 		store.add(toDisposable(() => frame.remove()));
+		store.add(registerTestIframe(frame));
 		const frameDocument = frame.contentDocument!;
 		const style = frameDocument.createElement('style');
 		style.textContent = '.monaco-enable-motion .chat-activity-label-wipe-out { animation: chat-activity-label-wipe-out 220ms forwards; } @keyframes chat-activity-label-wipe-out { to { opacity: 0; } }';

@@ -17,11 +17,10 @@ import { ActiveEditorContext, ResourceContextKey } from '../../../common/context
 import { DEFAULT_EDITOR_ASSOCIATION } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { TEXT_FILE_EDITOR_ID } from '../../files/common/files.js';
-import { IMAGE_PREVIEW_EDITOR_ID } from '../common/mediaPreview.js';
+import { IMAGE_PREVIEW_EDITOR_ID, SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID } from '../common/mediaPreview.js';
 import { ActiveImagePreviewContext, getActiveInnerEditorPane } from './activeMediaPreview.js';
 import { ImagePreviewEditor } from './imagePreviewEditor.js';
-import { ImageViewer, ImageViewerContextMenuId, ImageViewerScale, isImageViewerEditorPane } from './imageViewer.js';
-import { getImageZoomLabel, SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID } from './mediaPreviewStatusBar.js';
+import { getImageZoomLabel, ImageViewer, ImageViewerContextMenuId, ImageViewerScale, isImageViewerEditorPane } from './imageViewer.js';
 
 const imagePreviewCategory = localize2('imagePreview', "Image Preview");
 

@@ -48,7 +48,7 @@ function getDevContainerCachePath(serverDataFolderName: string, platform: { os: 
 	if (!sharedFolderName) {
 		throw new Error('Invalid Dev Container server data folder');
 	}
-	if (!['linux', 'alpine'].includes(platform.os) || !['x64', 'arm64', 'armhf'].includes(platform.arch)) {
+	if (!['linux', 'alpine'].includes(platform.os) || !['x64', 'arm64'].includes(platform.arch)) {
 		throw new Error(`Unsupported Dev Container server cache platform: ${platform.os}-${platform.arch}`);
 	}
 	return posix.join('/vscode', sharedFolderName, 'cli', kind, `${platform.os}-${platform.arch}`);

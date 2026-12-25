@@ -32,7 +32,8 @@ export class McpWorkspaceInstallTargetService implements IMcpWorkspaceInstallTar
 			return [];
 		}
 		const workspace = this.workspaceService.getWorkspace();
-		return state === WorkbenchState.WORKSPACE && workspace.configuration
+		// A temporary workspace, such as the one an editor window in Agents mode shows several folders in, keeps no settings
+		return state === WorkbenchState.WORKSPACE && workspace.configuration && !workspace.transient
 			? [...workspace.folders, ConfigurationTarget.WORKSPACE]
 			: workspace.folders;
 	}

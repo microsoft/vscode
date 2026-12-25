@@ -18,6 +18,8 @@ export const webviewMouseActivityEvent = 'vscode-webview-mouse-activity';
 export interface WebviewMouseActivity {
 	readonly screenX: number;
 	readonly screenY: number;
+	/** The mouse buttons held during the movement, as in `MouseEvent.buttons`. */
+	readonly buttons?: number;
 }
 
 /**

@@ -8,7 +8,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ITerminalLinkDetector, ITerminalLinkResolver, ITerminalSimpleLink, ResolvedLink, TerminalBuiltinLinkType } from './links.js';
-import { convertLinkRangeToBuffer, getXtermLineContent, getXtermRangesByAttr, osPathModule, updateLinkWithRelativeCwd } from './terminalLinkHelpers.js';
+import { getXtermRangesByAttr, osPathModule, TerminalLinkLine, updateLinkWithRelativeCwd } from './terminalLinkHelpers.js';
 import { ITerminalCapabilityStore, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import type { IBufferLine, IBufferRange, Terminal } from '@xterm/xterm';
 import { ITerminalProcessManager } from '../../../terminal/common/terminal.js';
@@ -81,8 +81,8 @@ export class TerminalLocalLinkDetector implements ITerminalLinkDetector {
 	async detect(lines: IBufferLine[], startLine: number, endLine: number): Promise<ITerminalSimpleLink[]> {
 		const links: ITerminalSimpleLink[] = [];
 
-		// Get the text representation of the wrapped line
-		const text = getXtermLineContent(this.xterm.buffer.active, startLine, endLine, this.xterm.cols);
+		const linkLine = new TerminalLinkLine(lines, this.xterm.cols, startLine);
+		const { text } = linkLine;
 		if (text === '' || text.length > Constants.MaxLineLength) {
 			return [];
 		}
@@ -102,12 +102,12 @@ export class TerminalLocalLinkDetector implements ITerminalLinkDetector {
 			}
 
 			// Convert the link text's string index into a wrapped buffer range
-			const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, {
+			const bufferRange = linkLine.getBufferRange({
 				startColumn: (parsedLink.prefix?.index ?? parsedLink.path.index) + 1,
 				startLineNumber: 1,
 				endColumn: parsedLink.path.index + parsedLink.path.text.length + (parsedLink.suffix?.suffix.text.length ?? 0) + 1,
 				endLineNumber: 1
-			}, startLine);
+			});
 
 			// Get a single link candidate if the cwd of the line is known
 			const linkCandidates: string[] = [];
@@ -200,12 +200,12 @@ export class TerminalLocalLinkDetector implements ITerminalLinkDetector {
 
 				// Convert the link text's string index into a wrapped buffer range
 				stringIndex = text.indexOf(link);
-				const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, {
+				const bufferRange = linkLine.getBufferRange({
 					startColumn: stringIndex + 1,
 					startLineNumber: 1,
 					endColumn: stringIndex + link.length + 1,
 					endLineNumber: 1
-				}, startLine);
+				});
 
 				// Validate and add link
 				const suffix = line ? `:${line}${col ? `:${col}` : ''}` : '';

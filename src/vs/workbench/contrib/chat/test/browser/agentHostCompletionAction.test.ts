@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ResolveSessionConfigResult, SessionConfigSchema } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { IConfigurationOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationInspectOverrides, IConfigurationOverrides, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -146,7 +146,7 @@ suite('applyAgentHostCompletionAction', () => {
 		assert.deepStrictEqual({ initial, explicit: getAgentHostApprovalDefault(config) }, { initial: undefined, explicit: 'default' });
 	});
 
-	test('an organization-managed approval default keeps the configured mode and explains the preference it supersedes', () => {
+	test('an organization-managed approval default keeps the configured mode and is explained without the preference it supersedes', () => {
 		const configured = { mode: 'plan', approvals: 'allowAll' };
 		const config = new class extends TestConfigurationService {
 			override inspect<T>(key: string): IConfigurationValue<T> {
@@ -160,27 +160,44 @@ suite('applyAgentHostCompletionAction', () => {
 			effective: getChatDefaultConfiguration(config),
 			organizationDefault: getOrganizationDefaultApprovalLevel(config),
 			unmanaged: getChatDefaultConfiguration(new TestConfigurationService({ [ChatConfiguration.DefaultConfiguration]: configured })),
-			superseded: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }, configured),
-			matching: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }, { approvals: 'assisted' }),
+			description: getDefaultConfigurationPolicyDescription({ approvals: 'assisted' }),
 		}, {
 			effective: { mode: 'plan', approvals: 'assisted' },
 			organizationDefault: 'assisted',
 			unmanaged: configured,
-			superseded: 'Your organization sets Assisted permissions as the default for new agent sessions. Your saved preference Allow All is preserved but does not apply while this policy is in effect. You can choose other permissions for each session.',
-			matching: 'Your organization sets Assisted permissions as the default for new agent sessions. You can choose other permissions for each session.',
+			description: 'Your organization sets Assisted permissions as the default for new agent sessions. You can choose other permissions for each session.',
 		});
 	});
 
-	test('an organization-managed approval default merges unmanaged properties across configuration scopes', () => {
+	test('managed defaults merge only effective workspace values, and approval preferences ignore filtered values', () => {
 		const config = new class extends TestConfigurationService {
-			override inspect<T>(key: string): IConfigurationValue<T> {
-				const value = super.inspect<T>(key);
-				return key === ChatConfiguration.DefaultConfiguration
-					? { ...value, policyValue: { approvals: 'assisted' } as T, userValue: { mode: 'plan' } as T, workspaceValue: { approvals: 'manual' } as T, value: { approvals: 'assisted' } as T }
-					: value;
+			trusted = false;
+			managed = false;
+			override inspect<T>(key: string, overrides?: IConfigurationInspectOverrides): IConfigurationValue<T> {
+				const value = super.inspect<T>(key, overrides);
+				if (key !== ChatConfiguration.DefaultConfiguration) {
+					return value;
+				}
+				return {
+					...value,
+					userValue: { mode: 'plan', approvals: 'manual' } as T,
+					workspaceValue: this.trusted || overrides?.includeFilteredWorkspaceSettings !== false ? { mode: 'interactive', approvals: 'assisted' } as T : undefined,
+					policyValue: this.managed ? { approvals: 'manual' } as T : undefined,
+				};
 			}
 		}();
-		assert.deepStrictEqual(getChatDefaultConfiguration(config), { mode: 'plan', approvals: 'assisted' });
+		const untrustedApprovals = getAgentHostApprovalDefault(config);
+		config.trusted = true;
+		const trustedApprovals = getAgentHostApprovalDefault(config);
+		config.managed = true;
+		const trustedManaged = getChatDefaultConfiguration(config);
+		config.trusted = false;
+		assert.deepStrictEqual({ untrustedApprovals, trustedApprovals, trustedManaged, untrustedManaged: getChatDefaultConfiguration(config) }, {
+			untrustedApprovals: 'default',
+			trustedApprovals: 'assisted',
+			trustedManaged: { mode: 'interactive', approvals: 'manual' },
+			untrustedManaged: { mode: 'plan', approvals: 'manual' },
+		});
 	});
 
 	for (const native of [false, true]) {

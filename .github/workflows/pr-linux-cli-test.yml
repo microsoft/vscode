@@ -12,6 +12,13 @@ on:
         description: Whether the pull request can affect the Copilot shim crate, whose job is skipped when false
         type: boolean
         default: true
+      runner:
+        description: The runner of the jobs. The merge queue and the pull requests to release branches pass dedicated runners (see the top of pr.yml)
+        type: string
+        default: vscode-large-runners-ubuntu-8-core
+
+permissions:
+  contents: read
 
 env:
   RUSTUP_TOOLCHAIN: ${{ inputs.rustup_toolchain }}
@@ -27,12 +34,15 @@ jobs:
   cli:
     name: CLI
     if: ${{ inputs.cli_affected }}
-    runs-on: vscode-large-runners-ubuntu-8-core
+    runs-on: ${{ inputs.runner }}
     env:
       CRATE_DIRECTORY: cli
+      CARGO_LOCKED: 'true'
     steps: &steps
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         run: |
@@ -88,7 +98,7 @@ jobs:
   copilot-shim:
     name: Copilot Shim
     if: ${{ inputs.copilot_shim_affected }}
-    runs-on: vscode-large-runners-ubuntu-8-core
+    runs-on: ${{ inputs.runner }}
     env:
       CRATE_DIRECTORY: copilot_shim
       CHECK_FORMATTING: 'true'

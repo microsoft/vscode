@@ -145,7 +145,7 @@ export class DecorationAddon extends Disposable implements ITerminalAddon, IDeco
 	}
 
 	private _updateGutterDecorationVisibility(): void {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const commandDecorationElements = this._terminal?.element?.querySelectorAll(DecorationSelector.CommandDecoration);
 		if (commandDecorationElements) {
 			for (const commandDecorationElement of commandDecorationElements) {
@@ -347,6 +347,9 @@ export class DecorationAddon extends Disposable implements ITerminalAddon, IDeco
 					if (index !== -1) {
 						commandItems.splice(index, 1);
 					}
+				}
+				if (commandItems.length === 0) {
+					this._registeredMenuItems.delete(command);
 				}
 			}
 		});

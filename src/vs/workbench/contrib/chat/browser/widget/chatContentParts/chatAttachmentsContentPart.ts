@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
+import { IHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { Emitter } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
@@ -12,10 +13,10 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ResourceLabels } from '../../../../../browser/labels.js';
-import { getImageAttachmentLimit, IChatRequestVariableEntry, isAgentHostCompletionVariableEntry, isBrowserViewVariableEntry, isElementVariableEntry, isImageVariableEntry, isNotebookOutputVariableEntry, isPasteVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isSCMHistoryItemChangeRangeVariableEntry, isSCMHistoryItemChangeVariableEntry, isSCMHistoryItemVariableEntry, isTerminalVariableEntry, isWorkspaceVariableEntry, OmittedState } from '../../../common/attachments/chatVariableEntries.js';
+import { getImageAttachmentLimit, IChatRequestVariableEntry, isAgentHostCompletionVariableEntry, isBrowserViewVariableEntry, isDebugSessionVariableEntry, isElementVariableEntry, isImageVariableEntry, isNotebookOutputVariableEntry, isPasteVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isSCMHistoryItemChangeRangeVariableEntry, isSCMHistoryItemChangeVariableEntry, isSCMHistoryItemVariableEntry, isTerminalVariableEntry, isTestResultVariableEntry, isWorkspaceVariableEntry, OmittedState } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatResponseReferencePartStatusKind, IChatContentReference } from '../../../common/chatService/chatService.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAutoLanguageModel } from '../../../common/languageModels.js';
-import { DefaultChatAttachmentWidget, ElementChatAttachmentWidget, FileAttachmentWidget, ImageAttachmentWidget, IChatImageBase64Data, BrowserViewAttachmentWidget, NotebookCellOutputChatAttachmentWidget, PasteAttachmentWidget, PromptFileAttachmentWidget, PromptTextAttachmentWidget, SCMHistoryItemAttachmentWidget, SCMHistoryItemChangeAttachmentWidget, SCMHistoryItemChangeRangeAttachmentWidget, TerminalCommandAttachmentWidget, ToolSetOrToolItemAttachmentWidget } from '../../attachments/chatAttachmentWidgets.js';
+import { DefaultChatAttachmentWidget, DebugSessionAttachmentWidget, ElementChatAttachmentWidget, FileAttachmentWidget, ImageAttachmentWidget, IChatImageBase64Data, BrowserViewAttachmentWidget, NotebookCellOutputChatAttachmentWidget, PasteAttachmentWidget, PromptFileAttachmentWidget, PromptTextAttachmentWidget, SCMHistoryItemAttachmentWidget, SCMHistoryItemChangeAttachmentWidget, SCMHistoryItemChangeRangeAttachmentWidget, TerminalCommandAttachmentWidget, TestResultAttachmentWidget, ToolSetOrToolItemAttachmentWidget } from '../../attachments/chatAttachmentWidgets.js';
 import { IChatAttachmentWidgetRegistry } from '../../attachments/chatAttachmentWidgetRegistry.js';
 import { IChatImageRevealOrigin } from '../../attachments/chatImageReveal.js';
 
@@ -34,6 +35,8 @@ export interface IChatAttachmentsContentPartOptions {
 	readonly imageReveal?: IChatImageRevealOrigin;
 	readonly imageDimensions?: ResourceMap<dom.IDimension>;
 	readonly imageBase64Data?: ReadonlyMap<string, IChatImageBase64Data>;
+	/** Shared by related pills that preview a GitHub issue or pull request, so that moving between them shows the next preview right away. */
+	readonly hoverDelegate?: IHoverDelegate;
 }
 
 export class ChatAttachmentsContentPart extends Disposable {
@@ -41,6 +44,9 @@ export class ChatAttachmentsContentPart extends Disposable {
 
 	private readonly _onDidChangeVisibility = this._register(new Emitter<boolean>());
 	private readonly _contextResourceLabels: ResourceLabels;
+	private readonly _onDidShowAll = this._register(new Emitter<void>());
+	/** Fires once the attachments beyond the limit are rendered too. */
+	public readonly onDidShowAll = this._onDidShowAll.event;
 	private _showingAll = false;
 
 	private _variables: readonly IChatRequestVariableEntry[];
@@ -54,6 +60,7 @@ export class ChatAttachmentsContentPart extends Disposable {
 	private readonly imageReveal: IChatImageRevealOrigin | undefined;
 	private readonly imageDimensions: ResourceMap<dom.IDimension> | undefined;
 	private readonly imageBase64Data: ReadonlyMap<string, IChatImageBase64Data> | undefined;
+	private readonly hoverDelegate: IHoverDelegate | undefined;
 	public readonly domNode: HTMLElement | undefined;
 
 	public contextMenuHandler?: (attachment: IChatRequestVariableEntry, event: MouseEvent) => void;
@@ -76,6 +83,7 @@ export class ChatAttachmentsContentPart extends Disposable {
 		this.imageReveal = options.imageReveal;
 		this.imageDimensions = options.imageDimensions;
 		this.imageBase64Data = options.imageBase64Data;
+		this.hoverDelegate = options.hoverDelegate;
 		this.domNode = options.domNode ?? dom.$('.chat-attached-context');
 
 		this._contextResourceLabels = this._register(this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this._onDidChangeVisibility.event }));
@@ -92,8 +100,20 @@ export class ChatAttachmentsContentPart extends Disposable {
 	public updateVariables(variables: readonly IChatRequestVariableEntry[]): void {
 		this._variables = variables;
 		if (this.domNode) {
+			// Rendering replaces the attachments, so keep the keyboard position of a focused one
+			const focused = this.domNode.ownerDocument.activeElement;
+			const focusedIndex = Array.from(this.domNode.children).findIndex(child => child.contains(focused));
 			this.initAttachedContext(this.domNode);
+			const replacement = focusedIndex >= 0 ? this.domNode.children[Math.min(focusedIndex, this.domNode.childElementCount - 1)] : undefined;
+			if (dom.isHTMLElement(replacement)) {
+				replacement.focus({ preventScroll: true });
+			}
 		}
+	}
+
+	/** The attachments that are rendered, which leaves out the ones beyond the limit until they are shown. */
+	public getRenderedAttachments(): readonly IChatRequestVariableEntry[] {
+		return this.getVisibleAttachments(this.getRenderableAttachments());
 	}
 
 	private initAttachedContext(container: HTMLElement) {
@@ -219,6 +239,7 @@ export class ChatAttachmentsContentPart extends Disposable {
 		const clickHandler = () => {
 			this._showingAll = true;
 			this.initAttachedContext(container);
+			this._onDidShowAll.fire();
 		};
 
 		this.attachedContextDisposables.add(dom.addDisposableListener(showMoreButton, 'click', clickHandler));
@@ -276,12 +297,17 @@ export class ChatAttachmentsContentPart extends Disposable {
 			widget = this.instantiationService.createInstance(SCMHistoryItemChangeRangeAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, container, this._contextResourceLabels);
 		} else if (isBrowserViewVariableEntry(attachment)) {
 			widget = this.instantiationService.createInstance(BrowserViewAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, container, this._contextResourceLabels);
+		} else if (isDebugSessionVariableEntry(attachment)) {
+			widget = this.instantiationService.createInstance(DebugSessionAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, container, this._contextResourceLabels);
+		} else if (isTestResultVariableEntry(attachment)) {
+			widget = this.instantiationService.createInstance(TestResultAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, container, this._contextResourceLabels);
 		} else if (isWorkspaceVariableEntry(attachment)) {
 			// skip workspace attachments
 			return;
 		} else {
+			// These attachments are shown rather than edited, so a GitHub issue or pull request previews its details and opens when activated.
 			widget = this.chatAttachmentWidgetRegistry.createWidget(attachment, { shouldFocusClearButton: false, supportsDeletion: false }, container, this.sessionResource)
-				?? this.instantiationService.createInstance(DefaultChatAttachmentWidget, resource, range, attachment, correspondingContentReference, undefined, { shouldFocusClearButton: false, supportsDeletion: false }, container, this._contextResourceLabels);
+				?? this.instantiationService.createInstance(DefaultChatAttachmentWidget, resource, range, attachment, correspondingContentReference, undefined, { shouldFocusClearButton: false, supportsDeletion: false, supportsReferencePreview: true, hoverDelegate: this.hoverDelegate }, container, this._contextResourceLabels);
 		}
 
 		let ariaLabel: string | null = null;
@@ -293,7 +319,7 @@ export class ChatAttachmentsContentPart extends Disposable {
 		if (isAttachmentPartialOrOmitted) {
 			ariaLabel = `${ariaLabel}${description ? ` ${description}` : ''}`;
 			for (const selector of ['.monaco-icon-suffix-container', '.monaco-icon-name-container']) {
-				// eslint-disable-next-line no-restricted-syntax
+				// eslint-disable-next-line eslint-js/no-restricted-syntax
 				const element = widget.label?.element.querySelector(selector);
 				if (element) {
 					element.classList.add('warning');

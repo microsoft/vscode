@@ -627,12 +627,12 @@ export class BrowserKeyboardLayoutService extends Disposable implements IKeyboar
 		return this._factory.activeKeyMapping;
 	}
 
-	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void {
-		if (this._keyboardLayoutMode !== 'autodetect') {
-			return;
+	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean {
+		if (this._keyboardLayoutMode === 'autodetect') {
+			// Switches asynchronously, after the key press is resolved
+			this._factory.validateCurrentKeyboardMapping(keyboardEvent);
 		}
-
-		this._factory.validateCurrentKeyboardMapping(keyboardEvent);
+		return false;
 	}
 }
 

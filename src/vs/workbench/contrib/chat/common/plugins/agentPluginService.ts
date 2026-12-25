@@ -14,6 +14,7 @@ import { ContributionEnablementState, IEnablementModel, isContributionEnabled } 
 import { IAutomationBlueprint } from '../automations/automationBlueprint.js';
 import { HookType } from '../promptSyntax/hookTypes.js';
 import { IMarketplacePlugin } from './pluginMarketplaceService.js';
+import { ICopilotCliPluginInstallation } from './copilotCliPluginInstallation.js';
 import { localize } from '../../../../../nls.js';
 
 export const IAgentPluginService = createDecorator<IAgentPluginService>('agentPluginService');
@@ -44,20 +45,19 @@ export interface IAgentPluginAutomation {
 	readonly blueprint: IAutomationBlueprint;
 }
 
-export type CopilotCliPluginInstallSource =
-	| { readonly kind: 'github'; readonly repository: string; readonly ref?: string; readonly sha?: string; readonly path?: string }
-	| { readonly kind: 'url'; readonly url: string; readonly ref?: string; readonly sha?: string; readonly path?: string }
-	| { readonly kind: 'local'; readonly path: string };
-
-export interface ICopilotCliPluginInstallation {
-	readonly name: string;
-	readonly marketplace: string;
-	readonly directSourceId?: string;
-	readonly source?: CopilotCliPluginInstallSource;
-}
+/**
+ * Which discovery found a plugin:
+ * - `configured`: a path in `chat.pluginLocations`.
+ * - `marketplace`: installed from a marketplace into VS Code's own plugin storage.
+ * - `extension`: contributed by an extension.
+ * - `harness`: an installation that an agent harness (the Copilot SDK) owns.
+ */
+export type AgentPluginDiscoveryKind = 'configured' | 'marketplace' | 'extension' | 'harness';
 
 export interface IAgentPlugin {
 	readonly uri: URI;
+	/** Which discovery found this plugin. Marketplace metadata alone ({@link fromMarketplace}) does not tell. */
+	readonly discovery: AgentPluginDiscoveryKind;
 	readonly format: PluginFormat;
 	/** Human-readable display name for the plugin. */
 	readonly label: string;
@@ -68,6 +68,8 @@ export interface IAgentPlugin {
 	readonly policyEnablement?: IObservable<boolean | undefined>;
 	/** Compatibility view for consumers that only distinguish policy-blocked plugins. */
 	readonly policyBlocked?: IObservable<boolean>;
+	/** Whether the user's GitHub Team assigns this plugin. Provenance only; undefined when no runtime reports it. */
+	readonly teamProvided?: IObservable<boolean>;
 	/** Removes this plugin from its discovery source (config or installed storage). */
 	remove?(): Promise<boolean>;
 	/** Persists global enablement through the runtime that owns this installation. */
@@ -91,10 +93,17 @@ export interface IAgentPluginService {
 	readonly enablementModel: IEnablementModel;
 }
 
-/** Commits global runtime enablement before publishing the client's decision; workspace overrides stay local. */
+/** Routes runtime-owned installations to their owner; other plugins retain workbench-scoped decisions. */
 export async function setAgentPluginEnablement(plugin: IAgentPlugin, model: IEnablementModel, state: ContributionEnablementState): Promise<void> {
 	if (plugin.policyEnablement?.get() !== undefined || plugin.policyBlocked?.get()) {
 		throw new Error(localize('pluginEnablementManaged', "Plugin '{0}' is managed by your organization.", plugin.label));
+	}
+	if (plugin.copilotCliInstallation) {
+		if (!plugin.setEnabled || (state !== ContributionEnablementState.EnabledProfile && state !== ContributionEnablementState.DisabledProfile)) {
+			throw new Error(localize('pluginRuntimeScopeRequired', "Change repository enablement for plugin '{0}' from its chat customizations.", plugin.label));
+		}
+		await plugin.setEnabled(isContributionEnabled(state));
+		return;
 	}
 	const key = plugin.uri.toString();
 	const rejected = () => new Error(localize('pluginEnablementRejected', "Plugin '{0}' enablement was rejected by the local enablement model.", plugin.label));
@@ -124,6 +133,39 @@ export async function setAgentPluginEnablement(plugin: IAgentPlugin, model: IEna
 		return;
 	}
 	model.setEnabled(key, state);
+}
+
+/** Removes a plugin's workspace decision so it follows its global decision again. */
+export function clearAgentPluginWorkspaceEnablement(plugin: IAgentPlugin, model: IEnablementModel): void {
+	if (plugin.policyEnablement?.get() !== undefined || plugin.policyBlocked?.get()) {
+		throw new Error(localize('pluginEnablementManaged', "Plugin '{0}' is managed by your organization.", plugin.label));
+	}
+	if (plugin.copilotCliInstallation) {
+		throw new Error(localize('pluginRuntimeScopeRequired', "Change repository enablement for plugin '{0}' from its chat customizations.", plugin.label));
+	}
+	if (!model.clearWorkspaceEnabled) {
+		throw new Error(localize('pluginWorkspaceEnablementUnavailable', "The workspace enablement of plugin '{0}' can't be removed.", plugin.label));
+	}
+	model.clearWorkspaceEnabled(plugin.uri.toString());
+}
+
+/**
+ * Sets only a plugin's global enablement. Unlike {@link setAgentPluginEnablement}, its workspace
+ * decision and the decisions of colliding plugins are kept.
+ */
+export async function setAgentPluginGlobalEnablement(plugin: IAgentPlugin, model: IEnablementModel, enabled: boolean): Promise<void> {
+	if (plugin.setEnabled) {
+		// The plugin's runtime owns its global enablement.
+		return setAgentPluginEnablement(plugin, model, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+	}
+	if (plugin.policyEnablement?.get() !== undefined || plugin.policyBlocked?.get()) {
+		throw new Error(localize('pluginEnablementManaged', "Plugin '{0}' is managed by your organization.", plugin.label));
+	}
+	const key = plugin.uri.toString();
+	if (!model.setGlobalEnabled || model.canSetEnabled?.(key, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile) === false) {
+		throw new Error(localize('pluginEnablementRejected', "Plugin '{0}' enablement was rejected by the local enablement model.", plugin.label));
+	}
+	model.setGlobalEnabled(key, enabled);
 }
 
 export interface IAgentPluginDiscovery extends IDisposable {

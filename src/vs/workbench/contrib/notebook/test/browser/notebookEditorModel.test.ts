@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { bufferToStream, VSBuffer, VSBufferReadableStream } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Mimes } from '../../../../../base/common/mime.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -15,14 +16,71 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ILogService } from '../../../../../platform/log/common/log.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { SaveReason } from '../../../../common/editor.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { CellKind, IOutputDto, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
+import { CellEditType, CellKind, IOutputDto, NotebookCellExecutionState, NotebookData, NotebookSetting, TransientOptions } from '../../common/notebookCommon.js';
+import { NotebookEditorInput } from '../../common/notebookEditorInput.js';
 import { NotebookFileWorkingCopyModel } from '../../common/notebookEditorModel.js';
+import { INotebookEditorModelResolverService } from '../../common/notebookEditorModelResolverService.js';
+import { NotebookModelResolverServiceImpl } from '../../common/notebookEditorModelResolverServiceImpl.js';
+import { INotebookCellExecution, INotebookExecutionStateService } from '../../common/notebookExecutionStateService.js';
+import { INotebookLoggingService } from '../../common/notebookLoggingService.js';
 import { INotebookSerializer, INotebookService, SimpleNotebookProviderInfo } from '../../common/notebookService.js';
 import { setupInstantiationService } from './testNotebookEditor.js';
 import { SnapshotContext } from '../../../../services/workingCopy/common/fileWorkingCopy.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+
+class NotebookLifecycleLog extends NullLogService {
+	readonly entries: string[] = [];
+
+	override trace(category: string, message: string) {
+		if (category === 'notebookLifecycle') {
+			this.entries.push(message);
+		}
+	}
+}
+
+suite('Notebook lifecycle', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('temporary reference release is distinct from disposal of the last editor', async () => {
+		const logger = disposables.add(new NotebookLifecycleLog());
+		const services = setupInstantiationService(disposables);
+		services.stub(INotebookLoggingService, logger);
+		const notebook = disposables.add(services.createInstance(NotebookTextModel, 'notebook', URI.file('/private.ipynb'), [], {},
+			{ transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false }));
+		const workbench = workbenchInstantiationService(undefined, disposables);
+		workbench.stub(INotebookLoggingService, logger);
+		workbench.stub(INotebookService, new class extends mock<INotebookService>() {
+			override onDidAddNotebookDocument = Event.None;
+			override async canResolve() { return true; }
+			override getNotebookTextModel() { return notebook; }
+			override async createNotebookTextDocumentSnapshot() { return bufferToStream(VSBuffer.fromString('')); }
+		});
+		const resolver = disposables.add(workbench.createInstance(NotebookModelResolverServiceImpl));
+		workbench.stub(INotebookEditorModelResolverService, resolver);
+		const temporary = disposables.add(await resolver.resolve(notebook.uri, undefined, { referenceOwner: 'extension' }));
+		const input = disposables.add(workbench.createInstance(NotebookEditorInput, notebook.uri, undefined, notebook.viewType, {}));
+		const model = await input.resolve();
+		let closed = false;
+		disposables.add(notebook.onWillDispose(() => closed = true));
+		notebook.applyEdits([{ editType: CellEditType.DocumentMetadata, metadata: { changed: true } }], true, undefined, () => undefined, undefined, false);
+		temporary.dispose();
+		assert.ok(model && model.isDirty());
+		await model.save({ reason: SaveReason.AUTO });
+		assert.ok(!closed && !model.isDirty() && model.notebook === notebook);
+		const disposed = Event.toPromise(notebook.onWillDispose);
+		input.dispose();
+		await disposed;
+
+		const log = logger.entries.join('\n');
+		assert.match(log, /model=(?<id>\d+) release extension.*release dirty.*model=\k<id> release editor.*model=\k<id> dispose notebook/s);
+		assert.ok(log.includes(`saved reason=${SaveReason.AUTO}`));
+		assert.ok(!log.includes('private.ipynb'));
+	});
+});
 
 suite('NotebookFileWorkingCopyModel', function () {
 
@@ -41,6 +99,49 @@ suite('NotebookFileWorkingCopyModel', function () {
 	setup(() => {
 		disposables = new DisposableStore();
 		instantiationService = setupInstantiationService(disposables);
+	});
+
+	test('reload preserves an executing cell between completed cells that lost timing metadata', async () => {
+		const logger = disposables.add(new NotebookLifecycleLog());
+		instantiationService.stub(INotebookLoggingService, logger);
+		const options = { transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false };
+		const display = (outputId: string, width: number): IOutputDto => ({
+			outputId,
+			outputs: [{ mime: Mimes.text, data: VSBuffer.fromString('result') }],
+			metadata: { outputType: 'display_data', metadata: { width } }
+		});
+		const cells = ['before', 'running', 'after'].map(source => ({
+			source, language: 'python', cellKind: CellKind.Code, mime: undefined,
+			outputs: source === 'running' ? [display('reload', 200)] : []
+		}));
+		const execution = new class extends mock<INotebookCellExecution>() {
+			override cellHandle = 1;
+			override state = NotebookCellExecutionState.Executing;
+		};
+		instantiationService.stub(INotebookExecutionStateService, new class extends mock<INotebookExecutionStateService>() {
+			override getCellExecutionsForNotebook() { return [execution]; }
+			override getCellExecutionsByHandleForNotebook() { return new Map([[execution.cellHandle, execution]]); }
+		});
+		const notebook = disposables.add(instantiationService.createInstance(NotebookTextModel, 'notebook', URI.file('/test.ipynb'),
+			cells.map(cell => ({ ...cell, outputs: cell.outputs.length ? [display('live', 100)] : [], internalMetadata: { runStartTime: 123 } })), {}, options));
+		const running = notebook.cells[1];
+		const serializer = new class extends mock<INotebookSerializer>() {
+			override options = options;
+			override async dataToNotebook() { return { cells, metadata: {} }; }
+		};
+		const model = disposables.add(new NotebookFileWorkingCopyModel(notebook, mockNotebookService(notebook, serializer), configurationService, telemetryService, logger));
+		await model.update(bufferToStream(VSBuffer.fromString('')), CancellationToken.None);
+		assert.deepStrictEqual({
+			runningIndex: notebook.cells.indexOf(running),
+			timing: notebook.cells.map(cell => cell.internalMetadata.runStartTime),
+			outputId: running.outputs[0].outputId,
+			metadata: running.outputs[0].metadata
+		}, { runningIndex: 1, timing: [undefined, 123, undefined], outputId: 'live', metadata: cells[1].outputs[0].metadata });
+
+		cells[1].source = 'changed externally';
+		await model.update(bufferToStream(VSBuffer.fromString('')), CancellationToken.None);
+		assert.strictEqual(notebook.cells.indexOf(running), -1);
+		assert.match(logger.entries.join('\n'), /preserve unchanged executing cell handle=1.*replace executing cell handle=1 index=1 delete=1 insert=1/s);
 	});
 
 	test('no transient output is send to serializer', async function () {

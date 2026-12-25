@@ -8,7 +8,7 @@
 
 import type { URI } from './state.js';
 
-import type { RootAgentsChangedAction, RootActiveSessionsChangedAction, RootTerminalsChangedAction, RootConfigChangedAction } from '../channels-root/actions.js';
+import type { RootAgentsChangedAction, RootActiveSessionsChangedAction, RootTerminalsChangedAction, RootConfigChangedAction, RootModelSourceRegisterRequestedAction, RootModelSourceSetAction, RootModelSourceRemovedAction } from '../channels-root/actions.js';
 
 import type { SessionReadyAction, SessionCreationFailedAction, SessionChatAddedAction, SessionChatRemovedAction, SessionChatUpdatedAction, SessionChatsReorderedAction, SessionDefaultChatChangedAction, SessionTitleChangedAction, SessionServerToolsChangedAction, SessionActiveClientSetAction, SessionActiveClientRemovedAction, SessionWorkingDirectorySetAction, SessionWorkingDirectoryRemovedAction, SessionWorkingDirectoryReplacedAction, SessionInputNeededSetAction, SessionInputNeededRemovedAction, SessionCustomizationsChangedAction, SessionCustomizationToggledAction, SessionCustomizationUpdatedAction, SessionCustomizationRemovedAction, SessionMcpServerStateChangedAction, SessionMcpServerStartRequestedAction, SessionMcpServerStopRequestedAction, SessionMcpServerBackgroundRequestedAction, SessionIsReadChangedAction, SessionIsArchivedChangedAction, SessionActivityChangedAction, SessionChangesetsChangedAction, SessionConfigChangedAction, SessionMetaChangedAction } from '../channels-session/actions.js';
 
@@ -23,6 +23,7 @@ import type { AnnotationsSetAction, AnnotationsUpdatedAction, AnnotationsRemoved
 import type { TerminalDataAction, TerminalInputAction, TerminalResizedAction, TerminalClaimedAction, TerminalTitleChangedAction, TerminalCwdChangedAction, TerminalExitedAction, TerminalClearedAction, TerminalCommandDetectionAvailableAction, TerminalCommandExecutedAction, TerminalCommandFinishedAction } from '../channels-terminal/actions.js';
 
 import type { ResourceWatchChangedAction } from '../channels-resource-watch/actions.js';
+import type { SearchQueryChangedAction, SearchResultsChangedAction, SearchLifecycleChangedAction } from '../channels-search/actions.js';
 import type { AutomationCreateRequestedAction, AutomationRemovedAction, AutomationSetAction, AutomationUpdateRequestedAction } from '../channels-automation/actions.js';
 import type { AutomationRunLifecycleChangedAction, AutomationRunSessionSetAction, AutomationRunSessionRemovedAction, AutomationRunPrimarySessionChangedAction, AutomationRunCancelRequestedAction } from '../channels-automation-run/actions.js';
 
@@ -122,6 +123,9 @@ export const enum ActionType {
 	AnnotationsEntryRemoved = 'annotations/entryRemoved',
 	RootTerminalsChanged = 'root/terminalsChanged',
 	RootConfigChanged = 'root/configChanged',
+	RootModelSourceRegisterRequested = 'root/modelSourceRegisterRequested',
+	RootModelSourceSet = 'root/modelSourceSet',
+	RootModelSourceRemoved = 'root/modelSourceRemoved',
 	TerminalData = 'terminal/data',
 	TerminalInput = 'terminal/input',
 	TerminalResized = 'terminal/resized',
@@ -134,6 +138,9 @@ export const enum ActionType {
 	TerminalCommandExecuted = 'terminal/commandExecuted',
 	TerminalCommandFinished = 'terminal/commandFinished',
 	ResourceWatchChanged = 'resourceWatch/changed',
+	SearchQueryChanged = 'search/queryChanged',
+	SearchResultsChanged = 'search/resultsChanged',
+	SearchLifecycleChanged = 'search/lifecycleChanged',
 	AutomationCreateRequested = 'automation/createRequested',
 	AutomationUpdateRequested = 'automation/updateRequested',
 	AutomationSet = 'automation/set',
@@ -183,6 +190,9 @@ export type StateAction =
 	| RootActiveSessionsChangedAction
 	| RootTerminalsChangedAction
 	| RootConfigChangedAction
+	| RootModelSourceRegisterRequestedAction
+	| RootModelSourceSetAction
+	| RootModelSourceRemovedAction
 	| SessionReadyAction
 	| SessionCreationFailedAction
 	| SessionChatAddedAction
@@ -278,6 +288,9 @@ export type StateAction =
 	| TerminalCommandExecutedAction
 	| TerminalCommandFinishedAction
 	| ResourceWatchChangedAction
+	| SearchQueryChangedAction
+	| SearchResultsChangedAction
+	| SearchLifecycleChangedAction
 	| AutomationCreateRequestedAction
 	| AutomationUpdateRequestedAction
 	| AutomationSetAction

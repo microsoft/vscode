@@ -19,8 +19,6 @@ function toOSProxyResolverPlatform(platform: string, arch: string): string | und
 			return arch === 'arm64' || arch === 'x64' ? `darwin-${arch}` : undefined;
 		case 'linux':
 			switch (arch) {
-				case 'arm':
-				case 'armhf': return 'linux-arm-gnueabihf';
 				case 'arm64': return 'linux-arm64-gnu';
 				case 'x64': return 'linux-x64-gnu';
 			}

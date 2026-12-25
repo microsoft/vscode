@@ -57,6 +57,12 @@ suite('selfSignedCert', () => {
 		);
 	});
 
+	test('certificate has serverAuth extended key usage', () => {
+		// macOS rejects TLS server certificates without it, even as trusted roots
+		const x509 = new crypto.X509Certificate(cert.cert);
+		assert.deepStrictEqual(x509.keyUsage, ['1.3.6.1.5.5.7.3.1']);
+	});
+
 	test('certificate is not yet expired', () => {
 		const x509 = new crypto.X509Certificate(cert.cert);
 		const notBefore = new Date(x509.validFrom);

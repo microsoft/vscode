@@ -3,8 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ApiQueryOptions, ApiRequestOptions } from '../client/request.js';
 import type { ActivationContext, EnvironmentKind } from './missionControl.js';
+
+/** Prefix of a sealed environment credential envelope (`copilot-sealed.v1.<key_id>.<b64url>`). */
+export const SEALED_ENVIRONMENT_TOKEN_PREFIX = 'copilot-sealed.v1.';
+
+/** Whether a token has the sealed environment credential envelope prefix. */
+export function isSealedEnvironmentToken(token: string | undefined): boolean {
+	return typeof token === 'string' && token.startsWith(SEALED_ENVIRONMENT_TOKEN_PREFIX);
+}
 
 /** The operational state of an environment. */
 export type EnvironmentStatus = 'online' | 'offline' | 'waking' | 'degraded' | 'draining';
@@ -43,10 +52,36 @@ export interface AdvertisedEncryptionKey {
 	readonly key_id: string;
 	/** The key's trust domain, such as auth-token. */
 	readonly use: string;
-	/** The sealing scheme, currently x25519-sealedbox. */
+	/** The sealing algorithm advertised by the host. */
 	readonly algorithm: string;
 	/** The recipient public key encoded in standard padded base64. */
 	readonly public_key: string;
+}
+
+/** An identity credential that must be sealed before transmission to an environment host. */
+export interface EnvironmentIdentityToken {
+	/** The unsealed identity credential; must not be logged or persisted. */
+	readonly token: string;
+	/** Absolute expiry as an RFC 3339 timestamp, when supplied. */
+	readonly expires_at?: string;
+	/** Remaining token lifetime in seconds, when supplied. */
+	readonly expires_in?: number;
+}
+
+/** Parameters for sealing a caller-provided credential to an environment's host key. */
+export interface SealEnvironmentTokenRequest {
+	/** The unsealed credential; must not be logged, persisted, or sent over the relay. */
+	readonly token: string;
+	/** Optional resource URL to bind to the sealed credential. */
+	readonly resource?: string;
+}
+
+/** An opaque sealed credential and the public key advertised by its recipient. */
+export interface SealedEnvironmentToken {
+	/** The opaque credential envelope to forward to the host; must not be logged or persisted. */
+	readonly encrypted_github_token: string;
+	/** The recipient's advertised public key used to seal the credential. */
+	readonly host_encryption_key: AdvertisedEncryptionKey;
 }
 
 /** Named group identifiers for the daemon's environment-scoped channels. */
@@ -111,6 +146,13 @@ export interface Environment {
 	readonly lifecycle_controls?: LifecycleCapabilities;
 	/** Public sealing keys advertised by the most recent register or heartbeat. */
 	readonly encryption_keys?: readonly AdvertisedEncryptionKey[];
+}
+
+/** A private URL serving a forwarded port on an environment. */
+export interface ForwardedPort {
+	readonly port: number;
+	readonly url: string;
+	readonly visibility: 'private';
 }
 
 /** Filters for the authenticated account's environment inventory. */
@@ -185,7 +227,7 @@ export type ConnectEnvironmentOptions = ApiQueryOptions<EnvironmentConnectionQue
 }>;
 
 /** Connection credentials (200) or a pending environment wake operation (202). */
-export type EnvironmentConnectResult =
+export type EnvironmentConnectResult = (
 	| {
 		/** Credentials were successfully minted. */
 		readonly status: 200;
@@ -199,29 +241,46 @@ export type EnvironmentConnectResult =
 		readonly data: WakingResponse;
 		/** The Retry-After delay in seconds, omitted if the service supplied no delay. */
 		readonly retryAfterSeconds?: number;
-	};
+	}
+) & {
+	/** The server's request identifier for correlating connection diagnostics. */
+	readonly requestId?: string;
+};
 
-/** Operations for listing environments and requesting connection credentials. */
+/** Environment discovery, lifecycle, and credential operations. */
 export interface IEnvironmentsClient {
 	/** POST /agents/environments/tokens: mint a short-lived identity credential for host authentication. */
-	mintIdentityToken(signal: AbortSignal, options?: ApiRequestOptions): Promise<EnvironmentIdentityToken>;
+	mintIdentityToken(cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<EnvironmentIdentityToken>;
 
 	/** GET /agents/environments: list the authenticated account's environments with optional filters. */
-	list(signal: AbortSignal, options?: ListEnvironmentsOptions): Promise<readonly Environment[]>;
+	list(cancellationToken: CancellationToken, options?: ListEnvironmentsOptions): Promise<readonly Environment[]>;
 
 	/** GET /agents/environments/{environment_id}: read an environment owned by the authenticated account. */
-	get(environmentId: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<Environment>;
+	get(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<Environment>;
+
+	/** DELETE /agents/environments/{environment_id}: delete an owned environment; missing environments reject with HTTP 404. */
+	delete(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
+
+	/**
+	 * GET /agents/environments/{environment_id}/ports: read the current forwarded ports without caching.
+	 *
+	 * TODO: The Mission Control live feed (`CloudSandboxSessionFeed`) doesn't advertise port changes yet. Read
+	 * when a session opens and on demand, never on a timer. Once the feed advertises port changes, read again when it does.
+	 */
+	listPorts(environmentId: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<readonly ForwardedPort[]>;
+
+	/** PUT /agents/environments/{environment_id}/ports/{port}: forward a private port, or return its existing forwarding. */
+	forwardPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<ForwardedPort>;
+
+	/** DELETE /agents/environments/{environment_id}/ports/{port}: stop forwarding a port without stopping its server. */
+	stopForwardingPort(environmentId: string, port: number, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
+
+	/** POST /agents/environments/{environment_id}/seal-token: seal a credential through the approved credential gateway without replay or caching. */
+	sealToken(environmentId: string, request: SealEnvironmentTokenRequest, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<SealedEnvironmentToken>;
 
 	/** GET /agents/environments/{environment_id}/connect: request credentials for a new logical client connection, or report that the environment is waking. */
-	connect(environmentId: string, signal: AbortSignal, options?: ConnectEnvironmentOptions): Promise<EnvironmentConnectResult>;
+	connect(environmentId: string, cancellationToken: CancellationToken, options?: ConnectEnvironmentOptions): Promise<EnvironmentConnectResult>;
 
 	/** GET /agents/environments/{environment_id}/reconnect: refresh an existing client's credentials, or report that the environment is waking. */
-	reconnect(environmentId: string, clientId: string, signal: AbortSignal, options?: EnvironmentConnectionOptions): Promise<EnvironmentConnectResult>;
-}
-
-/** An identity credential that must be sealed before transmission to an environment host. */
-export interface EnvironmentIdentityToken {
-	readonly token: string;
-	readonly expires_at?: string;
-	readonly expires_in?: number;
+	reconnect(environmentId: string, clientId: string, cancellationToken: CancellationToken, options?: EnvironmentConnectionOptions): Promise<EnvironmentConnectResult>;
 }

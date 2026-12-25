@@ -7,15 +7,15 @@ import { Disposable, DisposableStore, IDisposable } from '../../../base/common/l
 import { localize } from '../../../nls.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import type { IChangesetOperationContribution, IChangesetOperationContext, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
-import { ChangesetKind } from '../common/changesetUri.js';
+import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, type ChangesetOperation } from '../common/state/sessionState.js';
+import { getWorkingDirectoryKey } from '../common/agentHostWorkingDirectories.js';
+import { readSessionRepositories } from '../common/meta/agentSessionRepositoriesMeta.js';
+import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 import { AgentHostCommitOperationHandler } from './agentHostCommitOperationHandler.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
-import type { IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
 
 export class AgentHostCommitOperationContribution extends Disposable implements IChangesetOperationContribution {
-
-	private _registry: IChangesetOperationRegistry | undefined;
 
 	constructor(
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
@@ -25,19 +25,20 @@ export class AgentHostCommitOperationContribution extends Disposable implements 
 	}
 
 	registerHandlers(registry: IChangesetOperationRegistry): IDisposable {
-		this._registry = registry;
 		const store = new DisposableStore();
 		const getSessionState = (sessionKey: string) => this._stateManager.getSessionState(sessionKey);
-		const handler = this._instantiationService.createInstance(AgentHostCommitOperationHandler, getSessionState, (sessionKey: string, source?: IAgentHostCredentialSource) => this._onCommitted(sessionKey, source));
+		const handler = this._instantiationService.createInstance(AgentHostCommitOperationHandler, getSessionState);
 		store.add(registry.registerChangesetOperationHandler(AgentHostCommitOperationHandler.OPERATION_COMMIT, handler));
-		store.add({ dispose: () => { this._registry = undefined; } });
 		return store;
 	}
 
-	getOperations({ sessionKey, changesetKind, gitState }: IChangesetOperationContext): ChangesetOperation[] {
+	getOperations({ sessionKey, ownerKey, changesetUri, changesetKind, gitState }: IChangesetOperationContext): ChangesetOperation[] {
 		// Commit always commits every uncommitted change in the working directory,
-		// so it is only advertised on the changeset that shows exactly those changes.
-		if (changesetKind !== ChangesetKind.Uncommitted) {
+		// so it is only advertised on the uncommitted changeset of an owner of one
+		// repository. The changesets of several repositories show the changes of
+		// every repository, while Commit, like the git state, covers only the first.
+		if (changesetKind !== ChangesetKind.Uncommitted
+			|| !this._hasSingleRepository(ownerKey ?? parseChangesetUri(changesetUri)?.ownerUri ?? sessionKey)) {
 			return [];
 		}
 
@@ -56,8 +57,14 @@ export class AgentHostCommitOperationContribution extends Disposable implements 
 		} satisfies ChangesetOperation];
 	}
 
-	private async _onCommitted(sessionKey: string, source?: IAgentHostCredentialSource): Promise<void> {
-		this._registry?.onDidChangeOperations(sessionKey);
-		await this._registry?.refreshSessionGitState(sessionKey, source);
+	/** Whether the changesets of `owner` show one repository: one folder, with no repositories found inside it. */
+	private _hasSingleRepository(owner: string): boolean {
+		const { sessionUri, workingDirectories } = resolveChangesetOwnerScope(this._stateManager, owner);
+		if (workingDirectories.length > 1) {
+			return false;
+		}
+		const folder = workingDirectories[0];
+		const repositories = folder === undefined ? undefined : readSessionRepositories(this._stateManager.getSessionState(sessionUri)?._meta)?.[getWorkingDirectoryKey(folder)];
+		return !repositories?.some(repository => repository.kind !== 'folder');
 	}
 }

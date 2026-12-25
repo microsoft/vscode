@@ -4,19 +4,71 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Dimension, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Codicon } from '../../../../base/common/codicons.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { getIconRegistry } from '../../../../platform/theme/common/iconRegistry.js';
+import { getIconRegistry, IconContribution, IconDefinition } from '../../../../platform/theme/common/iconRegistry.js';
+import { IProductIconTheme } from '../../../../platform/theme/common/themeService.js';
 import { WorkbenchIconSelectBox } from './iconSelectBox.js';
+import './iconPicker.css';
+
+/** Marks the container whose quick input shows the icon picker. */
+const ICON_PICKER_VISIBLE_CLASS = 'icon-picker-visible';
+
+// "Compact" names the layout density here, not the glyph size.
+const excludedCodiconIds = new Set(Object.values(Codicon).map(icon => icon.id).filter(id => id !== Codicon.layoutDensityCompact.id && /(^|-)(?:small|compact)($|-)/.test(id)));
+const excludedCodiconCharacters = new Set([...excludedCodiconIds].flatMap(id => {
+	const defaults = getIconRegistry().getIcon(id)?.defaults;
+	return defaults && !ThemeIcon.isThemeIcon(defaults) ? [defaults.fontCharacter] : [];
+}));
+
+function isExcludedGlyph(definition: IconDefinition): boolean {
+	return !definition.font && excludedCodiconCharacters.has(definition.fontCharacter);
+}
+
+/** Resolves an exact icon name without reintroducing glyphs excluded from the picker. */
+export function resolvePickableIcon(id: string, theme?: IProductIconTheme): ThemeIcon | undefined {
+	const registry = getIconRegistry();
+	const icon = registry.getIcon(id);
+	if (id === 'blank' || excludedCodiconIds.has(id) || icon?.id !== id) {
+		return undefined;
+	}
+	const themedDefinition = theme?.getIcon(icon);
+	if (themedDefinition) {
+		return !isExcludedGlyph(themedDefinition) ? icon : undefined;
+	}
+	const defaults = IconContribution.getDefinition(icon, registry);
+	return defaults && !isExcludedGlyph(defaults) ? icon : undefined;
+}
+
+/**
+ * Returns one icon per glyph, excluding small and compact variants. Read the registry each time the picker opens to include newly registered icons.
+ */
+export function getPickableIcons(): ThemeIcon[] {
+	const characters = new Set<string>();
+	return getIconRegistry().getIcons().filter(icon => {
+		if (icon.id === 'blank' || ThemeIcon.isThemeIcon(icon.defaults) || isExcludedGlyph(icon.defaults)) {
+			return false;
+		}
+		const character = icon.defaults.font ? `${icon.defaults.font.id}:${icon.defaults.fontCharacter}` : icon.defaults.fontCharacter;
+		if (characters.has(character)) {
+			return false;
+		}
+		characters.add(character);
+		return true;
+	});
+}
 
 export class IconPicker extends Disposable {
 	constructor(
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
+		@ILayoutService private readonly layoutService: ILayoutService,
 	) {
 		super();
 	}
@@ -26,19 +78,10 @@ export class IconPicker extends Disposable {
 		const disposables = this._register(new DisposableStore());
 		try {
 			const picker = disposables.add(this.quickInputService.createQuickWidget());
-			const characters = new Set<string>();
-			const icons = getIconRegistry().getIcons().filter(icon => {
-				if (icon.id === 'blank' || ThemeIcon.isThemeIcon(icon.defaults) || characters.has(icon.defaults.fontCharacter)) {
-					return false;
-				}
-				characters.add(icon.defaults.fontCharacter);
-				return true;
-			});
 			const grid = disposables.add(this.instantiationService.createInstance(WorkbenchIconSelectBox, {
-				icons,
+				icons: getPickableIcons(),
 				inputBoxStyles: defaultInputBoxStyles,
-				showIconInfo: true,
-				showResetButton: true,
+				showResetAction: true,
 			}));
 			picker.title = title;
 			picker.widget = grid.domNode;
@@ -54,6 +97,9 @@ export class IconPicker extends Disposable {
 				disposables.add(grid.onDidSelect(icon => complete(icon)));
 				disposables.add(grid.onDidReset(() => complete(null)));
 				disposables.add(grid.onDidCancel(() => picker.hide()));
+				const host = this.layoutService.activeContainer;
+				host.classList.add(ICON_PICKER_VISIBLE_CLASS);
+				disposables.add(toDisposable(() => host.classList.remove(ICON_PICKER_VISIBLE_CLASS)));
 				picker.show();
 				const container = grid.domNode.parentElement;
 				if (!container) {

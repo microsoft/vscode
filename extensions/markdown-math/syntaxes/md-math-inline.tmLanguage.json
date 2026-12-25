@@ -3,6 +3,10 @@
 	"injectionSelector": "L:meta.paragraph.markdown - (comment, string, markup.math.inline.markdown, markup.fenced_code.block.markdown)",
 	"patterns": [
 		{
+			"match": "\\\\\\$",
+			"name": "constant.character.escape.markdown"
+		},
+		{
 			"include": "#math_inline_double"
 		},
 		{
@@ -14,8 +18,9 @@
 	],
 	"repository": {
 		"math_inline_single": {
+			"comment": "Both inline openers reject a preceding dollar only when that dollar is unescaped (preceded by an even number of backslashes).",
 			"name": "markup.math.inline.markdown",
-			"match": "(?<=\\s|\\W|^)(?<!\\$)(\\$)(.+?)(\\$)(?!\\$)(?=\\s|\\W|$)",
+			"match": "(?<=\\s|\\W|^)(?<!(?<!\\\\)(?:\\\\\\\\)*\\$)(\\$)(?!\\$)((?:\\\\.|[^\\\\])+?)(\\$)(?!\\$)(?=\\s|\\W|$)",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
@@ -35,7 +40,7 @@
 		},
 		"math_inline_double": {
 			"name": "markup.math.inline.markdown",
-			"match": "(?<=\\s|\\W|^)(?<!\\$)(\\$\\$)(.+?)(\\$\\$)(?!\\$)(?=\\s|\\W|$)",
+			"match": "(?<=\\s|\\W|^)(?<!(?<!\\\\)(?:\\\\\\\\)*\\$)(\\$\\$)((?:\\\\.|[^\\\\])+?)(\\$\\$)(?!\\$)(?=\\s|\\W|$)",
 			"captures": {
 				"1": {
 					"name": "punctuation.definition.math.begin.markdown"
@@ -54,6 +59,7 @@
 			}
 		},
 		"math_inline_block": {
+			"comment": "At the closing delimiter, \\K keeps any preceding pairs of backslashes inside the math content.",
 			"name": "markup.math.inline.markdown",
 			"contentName": "meta.embedded.math.markdown",
 			"begin": "(?<=\\s|^)(\\${2})",
@@ -62,7 +68,7 @@
 					"name": "punctuation.definition.math.begin.markdown"
 				}
 			},
-			"end": "(\\${2})(?=\\s|$)",
+			"end": "(?<!\\\\)(?:\\\\\\\\)*\\K(\\${2})(?=\\s|$)",
 			"endCaptures": {
 				"2": {
 					"name": "punctuation.definition.math.end.markdown"

@@ -6,11 +6,16 @@ parameters:
   - name: VSCODE_POOL_NAME
     type: string
     default: 1es-windows-2022-x64
+  - name: VSCODE_BUILD_WEB_MOBILE
+    type: boolean
+    default: false
 
 jobs:
   - job: PublishBuild
     displayName: Publish Build
-    timeoutInMinutes: 180
+    # Publish starts with the build and waits for every stage, then for the releases to finish, so it needs the
+    # slowest legitimate build plus a slow release. macOS Sign alone may take up to 240 minutes.
+    timeoutInMinutes: 300
     pool:
       name: ${{ parameters.VSCODE_POOL_NAME }}
       os: windows
@@ -28,20 +33,22 @@ jobs:
           condition: always()
     steps:
       - template: ./common/checkout.yml@self
+        parameters:
+          persistCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - template: ./common/setup-node.yml@self
 
       - template: ./distro/download-distro.yml@self
+        parameters:
+          captureBranchHead: true
+
+      - template: ./common/check-distro-commit.yml@self
+        parameters:
+          condition: "and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))"
+          clearCheckoutCredentials: ${{ startsWith(variables['Build.SourceBranch'], 'refs/heads/release/') }}
 
       - script: node build/azure-pipelines/distro/mixin-quality.ts
         displayName: Mixin distro quality
-
-      - task: AzureKeyVault@2
-        displayName: "Azure Key Vault: Get Secrets"
-        inputs:
-          azureSubscription: vscode-oss-build-secrets
-          KeyVaultName: vscode-oss-build-secrets
-          SecretsFilter: "github-token-code-oss"
 
       - task: AzureKeyVault@2
         displayName: "Azure Key Vault: Get ESRP Secrets"
@@ -76,8 +83,6 @@ jobs:
       - pwsh: |
           pnpm install --frozen-lockfile
         workingDirectory: build
-        env:
-          GITHUB_TOKEN: "$(github-token-code-oss)"
         displayName: Install build dependencies
 
       - download: current
@@ -115,7 +120,10 @@ jobs:
 
       - pwsh: |
           $publishAuthTokens = (node build/azure-pipelines/common/getPublishAuthTokens.ts)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $cosmosDBAccessToken = ($publishAuthTokens | ConvertFrom-Json).cosmosDBAccessToken.token
           Write-Host "##vso[task.setvariable variable=PUBLISH_AUTH_TOKENS;issecret=true]$publishAuthTokens"
+          Write-Host "##vso[task.setvariable variable=COSMOSDB_ACCESS_TOKEN;issecret=true]$cosmosDBAccessToken"
         env:
           AZURE_TENANT_ID: "$(AZURE_TENANT_ID)"
           AZURE_CLIENT_ID: "$(AZURE_CLIENT_ID)"
@@ -124,6 +132,7 @@ jobs:
 
       - pwsh: node build/azure-pipelines/common/publish.ts
         env:
+          VSCODE_BUILD_STAGE_MOBILE: ${{ parameters.VSCODE_BUILD_WEB_MOBILE }}
           SYSTEM_ACCESSTOKEN: $(System.AccessToken)
           PUBLISH_AUTH_TOKENS: "$(PUBLISH_AUTH_TOKENS)"
           RELEASE_TENANT_ID: "$(ESRP_TENANT_ID)"
@@ -140,5 +149,5 @@ jobs:
             eq(variables['Build.CronSchedule.DisplayName'], 'Mon-Fri at 5:00 UTC (build, publish, and release)'),
             eq(variables['Build.CronSchedule.DisplayName'], 'Mon-Fri at 17:00 UTC (build, publish, and release)')))
           env:
-            PUBLISH_AUTH_TOKENS: "$(PUBLISH_AUTH_TOKENS)"
+            COSMOSDB_ACCESS_TOKEN: "$(COSMOSDB_ACCESS_TOKEN)"
           displayName: Release build

@@ -12,11 +12,20 @@ import { getChatSessionType } from '../../common/model/chatUri.js';
 import { isAgentHostTarget, SessionType } from '../../common/chatSessionsService.js';
 import { IChatRequestVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { AgentSessionRefreshReason } from './agentSessionsModel.js';
 
 export const AgentSessionChatContextMenu = new MenuId('AgentSessionChatContext');
 export const AgentSessionChatToolbar = new MenuId('AgentSessionChatToolbar');
+
+/** Notifies compatible, already-active Cloud extensions without activating or resolving a task for telemetry. */
+export async function markCloudTaskOpen(commands: ICommandService, resource: URI, source: 'automationHistory' | 'sessionsList' | 'other'): Promise<void> {
+	const command = 'github.copilot.chat.cloudSessions.markTaskOpen';
+	if (resource.scheme === SessionType.CopilotCloud && CommandsRegistry.getCommand(command)) {
+		await commands.executeCommand(command, resource, source);
+	}
+}
 
 export enum AgentSessionProviders {
 	Local = SessionType.Local,
@@ -39,7 +48,6 @@ export type AgentSessionTarget = AgentSessionProviders | (string & {});
 
 export function isBuiltInAgentSessionProvider(provider: AgentSessionTarget): boolean {
 	return provider === AgentSessionProviders.Local ||
-		provider === AgentSessionProviders.Background ||
 		provider === AgentSessionProviders.Cloud;
 }
 

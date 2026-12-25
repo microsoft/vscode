@@ -30,10 +30,11 @@ import { defaultButtonStyles } from '../../../../../../../platform/theme/browser
 import { getLocalModelErrorActionLabel } from '../../../agentSessions/agentHost/localModelErrorActions.js';
 import { buildLocalModelSetUpConsent, formatLocalModelBytes, formatLocalModelDuration, getLocalModelDrainingStreams, getLocalModelLoad, getLocalModelLoadProgress, getLocalModelLoadStepKey, getLocalModelSetUpAgreement, ILocalModelLicenseLink, ILocalModelSetUpConsent, isLocalModelReload, LocalModelEntryPath, LocalModelLoadTicker } from '../../../agentSessions/agentHost/localModelSetupFlow.js';
 import { getLocalModelServerStopId } from '../../../../../../services/agentHost/common/localModelService.js';
-import { createModelCardChoiceControl, IModelCardChoice } from './modelPickerCard.js';
-import { createMessageBanner } from './modelPickerHover.js';
+import { ILanguageModelPickerTabDetails } from '../../../languageModels/languageModelPickerTab.js';
+import { createModelCardChoiceControl, IModelCardChoice } from '../../../languageModels/modelPickerCard.js';
+import { createMessageBanner } from '../../../languageModels/modelPickerHover.js';
 import { formatLocalModelContextTokens, getLocalModelFamilyError, getLocalModelLoadStepLabel, getLocalModelOperationPercent, getLocalModelPausedLabel, getLocalModelPausedReasonLabel, getLocalModelPreparingLabel, getLocalModelRunningAction, getLocalModelServingContextTokens, getLocalModelStateLabel, getLocalModelThinkingProperty, getLocalModelThinkingTitle, ILocalModelDetails, ILocalModelDirectModelConfig, ILocalModelFamilyError, ILocalModelPickerActionRequest, needsLocalModelSetUpConsent } from './modelPickerLocalModelItems.js';
-import { getModelConfigChoices, setModelConfigValues } from './modelPickerModelConfig.js';
+import { getModelConfigChoices, setModelConfigValues } from '../../../languageModels/modelPickerModelConfig.js';
 
 /** The parts of the Status section that follow progress without a re-render. */
 interface IProgressElements {
@@ -50,7 +51,7 @@ function getThinkingSignature(directModel: ILocalModelDirectModelConfig | undefi
 }
 
 /** Everything the page shows except progress: a change re-renders it, progress alone updates it in place. */
-function getCardSignature({ status, family, readiness, directModel, pendingStops }: ILocalModelDetails): string {
+function getCardSignature({ status, family, readiness, directModel, pendingStops, autoModelFusion }: ILocalModelDetails): string {
 	const { usage: _usage, operation, ...rest } = family;
 	return JSON.stringify([
 		readiness,
@@ -59,6 +60,7 @@ function getCardSignature({ status, family, readiness, directModel, pendingStops
 		status.runtime,
 		status.active && { ...status.active, drain: !!status.active.drain },
 		status.useInAuto,
+		!!autoModelFusion,
 		status.device,
 		getThinkingSignature(directModel),
 		[operation?.id, getLocalModelServerStopId(family.familyId)].map(id => !!id && !!pendingStops?.has(id)),
@@ -294,7 +296,7 @@ class LocalModelStateActionViewItem extends ActionViewItem {
  * memory warning, error, progress, setup consent, thinking level, context size and Use in Auto. Updates follow the
  * family's status and keep keyboard focus.
  */
-export class LocalModelCard extends DisposableStore {
+export class LocalModelCard extends DisposableStore implements ILanguageModelPickerTabDetails {
 
 	readonly element = dom.$('.chat-model-card.chat-local-model-card');
 	readonly headerElement = dom.$('.chat-model-card-header.chat-local-model-card-header');
@@ -364,8 +366,12 @@ export class LocalModelCard extends DisposableStore {
 		}));
 	}
 
-	get familyId(): string {
+	get detailsId(): string {
 		return this._details.family.familyId;
+	}
+
+	get name(): string {
+		return this._details.family.displayName;
 	}
 
 	/** Shows the family's latest status, keeping keyboard focus; a change of state, or of a load's step, is announced. */
@@ -794,10 +800,16 @@ export class LocalModelCard extends DisposableStore {
 		const { status, family } = details;
 		const active = status.active?.familyId === family.familyId ? status.active : undefined;
 		const tooSlow = active?.autoEligible === false;
-		const label = localize('localModel.useInAuto', "Use in Auto");
-		const description = tooSlow
-			? localize('localModel.useInAuto.tooSlow', "{0} runs on this device but is too slow for Auto. You can still select it directly.", family.displayName)
-			: localize('localModel.useInAuto.description', "Let Auto route turns to this on-device model, with cloud fallback.");
+		const label = details.autoModelFusion
+			? localize('localModel.useInFusion', "Use in Copilot Fusion")
+			: localize('localModel.useInAuto', "Use in Auto");
+		const description = details.autoModelFusion
+			? tooSlow
+				? localize('localModel.useInFusion.tooSlow', "{0} runs on this device but is too slow for Copilot Fusion. You can still select it directly.", family.displayName)
+				: localize('localModel.useInFusion.description', "Let Copilot Fusion route turns to this on-device model, with cloud fallback.")
+			: tooSlow
+				? localize('localModel.useInAuto.tooSlow', "{0} runs on this device but is too slow for Auto. You can still select it directly.", family.displayName)
+				: localize('localModel.useInAuto.description', "Let Auto route turns to this on-device model, with cloud fallback.");
 		const section = this._section();
 		const row = dom.append(section, dom.$('.chat-local-model-card-setting'));
 		const labelId = `chat-local-model-card-auto-${generateUuid()}`;

@@ -280,7 +280,7 @@ export class Button extends Disposable implements IButton {
 			rendered.dispose();
 
 			// Don't include outer `<p>`
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const root = rendered.element.querySelector('p')?.innerHTML;
 			if (root) {
 				safeSetInnerHtml(labelElement, root, buttonSanitizerConfig);
@@ -552,6 +552,13 @@ export class ButtonWithDescription implements IButtonWithDescription {
 		return this._element;
 	}
 
+	/**
+	 * The focusable button inside the wrapper {@link element}.
+	 */
+	get buttonElement(): HTMLElement {
+		return this._button.element;
+	}
+
 	set label(value: string) {
 		this._button.label = value;
 	}
@@ -715,7 +722,7 @@ export class ButtonWithIcon extends Button {
 			const rendered = renderMarkdown(value, buttonMarkdownRenderOptions, document.createElement('span'));
 			rendered.dispose();
 
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const root = rendered.element.querySelector('p')?.innerHTML;
 			if (root) {
 				safeSetInnerHtml(this._mdlabelElement, root, buttonSanitizerConfig);

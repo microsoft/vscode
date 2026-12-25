@@ -22,18 +22,17 @@ import { IPaneCompositePartService } from '../../services/panecomposite/browser/
 import { ToggleAuxiliaryBarAction } from '../parts/auxiliarybar/auxiliaryBarActions.js';
 import { TogglePanelAction } from '../parts/panel/panelActions.js';
 import { ICommandService } from '../../../platform/commands/common/commands.js';
-import { AuxiliaryBarVisibleContext, PanelAlignmentContext, PanelVisibleContext, SideBarVisibleContext, FocusedViewContext, InEditorZenModeContext, IsMainEditorCenteredLayoutContext, MainEditorAreaVisibleContext, IsMainWindowFullscreenContext, PanelPositionContext, IsAuxiliaryWindowFocusedContext, IsSessionsWindowContext, TitleBarStyleContext, IsAuxiliaryWindowContext, CustomMenuBarVisibleContext } from '../../common/contextkeys.js';
+import { AuxiliaryBarVisibleContext, PanelAlignmentContext, PanelVisibleContext, SideBarVisibleContext, FocusedViewContext, InEditorZenModeContext, IsMainEditorCenteredLayoutContext, MainEditorAreaVisibleContext, ChatPartVisibleContext, EditorAreaHiddenByChatContext, IsMainWindowFullscreenContext, PanelPositionContext, IsAuxiliaryWindowFocusedContext, IsSessionsWindowContext, TitleBarStyleContext, IsAuxiliaryWindowContext, EditorPartMultipleEditorGroupsContext, AuxiliaryBarMaximizedContext, CustomMenuBarVisibleContext, LayoutModeContext } from '../../common/contextkeys.js';
 import { Codicon } from '../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
 import { ICommandActionTitle } from '../../../platform/action/common/action.js';
-import { mainWindow } from '../../../base/browser/window.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { TitlebarStyle } from '../../../platform/window/common/window.js';
 import { IPreferencesService } from '../../services/preferences/common/preferences.js';
 import { QuickInputAlignmentContextKey } from '../../../platform/quickinput/browser/quickInput.js';
-import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
+import { GroupDirection, IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 
 // Register Icons
 const menubarIcon = registerIcon('menuBar', Codicon.layoutMenubar, localize('menuBarIcon', "Represents the menu bar"));
@@ -180,7 +179,8 @@ MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, {
 	group: '1_workbench_layout',
 	when: ContextKeyExpr.and(
 		IsAuxiliaryWindowContext.negate(),
-		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu')
+		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu'),
+		ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 	)
 });
 
@@ -253,11 +253,15 @@ MenuRegistry.appendMenuItem(MenuId.MenubarAppearanceMenu, {
 
 // --- Toggle Editor Visibility
 
-registerAction2(class extends Action2 {
+const EDITOR_AREA_CHAT_CASE = ContextKeyExpr.or(ChatPartVisibleContext, EditorAreaHiddenByChatContext);
+
+class ToggleEditorVisibilityAction extends Action2 {
+
+	static readonly ID = 'workbench.action.toggleEditorVisibility';
 
 	constructor() {
 		super({
-			id: 'workbench.action.toggleEditorVisibility',
+			id: ToggleEditorVisibilityAction.ID,
 			title: {
 				...localize2('toggleEditor', "Toggle Editor Area Visibility"),
 				mnemonicTitle: localize({ key: 'miShowEditorArea', comment: ['&& denotes a mnemonic'] }, "Show &&Editor Area"),
@@ -265,13 +269,64 @@ registerAction2(class extends Action2 {
 			category: Categories.View,
 			f1: true,
 			toggled: MainEditorAreaVisibleContext,
-			// the workbench grid currently prevents us from supporting panel maximization with non-center panel alignment
-			precondition: ContextKeyExpr.and(IsAuxiliaryWindowFocusedContext.toNegated(), ContextKeyExpr.or(PanelAlignmentContext.isEqualTo('center'), PanelPositionContext.notEqualsTo('bottom')))
+			precondition: ContextKeyExpr.and(
+				IsAuxiliaryWindowFocusedContext.toNegated(),
+				ContextKeyExpr.or(
+					EDITOR_AREA_CHAT_CASE,
+					// the workbench grid currently prevents us from supporting panel maximization with non-center panel alignment
+					ContextKeyExpr.or(PanelAlignmentContext.isEqualTo('center'), PanelPositionContext.notEqualsTo('bottom'))
+				)
+			),
+			menu: {
+				id: MenuId.MenubarAppearanceMenu,
+				group: '2_workbench_layout',
+				order: 6,
+				when: ContextKeyExpr.and(EDITOR_AREA_CHAT_CASE, IsSessionsWindowContext.negate())
+			}
 		});
 	}
 
 	run(accessor: ServicesAccessor): void {
-		accessor.get(IWorkbenchLayoutService).toggleMaximizedPanel();
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		if (layoutService.isEditorHiddenByChat() || layoutService.isVisible(Parts.CHAT_PART)) {
+			layoutService.setEditorHiddenByChat(!layoutService.isEditorHiddenByChat());
+		} else {
+			layoutService.toggleMaximizedPanel();
+		}
+	}
+}
+registerAction2(ToggleEditorVisibilityAction);
+
+/**
+ * Hides the editor area while the chat part shows, from the toolbar of the watermark of its only editor group once that group
+ * is empty: the group's own toolbar does not show while it is the only one.
+ */
+registerAction2(class HideEditorAreaForChatAction extends Action2 {
+
+	static readonly ID = 'workbench.action.hideEditorAreaForChat';
+
+	constructor() {
+		super({
+			id: HideEditorAreaForChatAction.ID,
+			title: localize2('hideEditorAreaForChat', "Hide Editor Area"),
+			icon: Codicon.close,
+			f1: false,
+			precondition: ChatPartVisibleContext,
+			menu: {
+				id: MenuId.EditorGroupWatermarkToolbar,
+				group: 'navigation',
+				order: 10,
+				// Not while the secondary side bar is maximized, over the editor area
+				when: ContextKeyExpr.and(ChatPartVisibleContext, IsSessionsWindowContext.negate(), IsAuxiliaryWindowContext.negate(), EditorPartMultipleEditorGroupsContext.negate(), AuxiliaryBarMaximizedContext.negate())
+			}
+		});
+	}
+
+	run(accessor: ServicesAccessor): void {
+		const layoutService = accessor.get(IWorkbenchLayoutService);
+		if (layoutService.isVisible(Parts.CHAT_PART)) {
+			layoutService.setEditorHiddenByChat(true);
+		}
 	}
 });
 
@@ -304,6 +359,7 @@ export class ToggleSidebarVisibilityAction extends Action2 {
 			},
 			category: Categories.View,
 			f1: true,
+			precondition: LayoutModeContext.negate(),
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
 				primary: KeyMod.CtrlCmd | KeyCode.KeyB
@@ -367,7 +423,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 0
 		}
@@ -386,7 +443,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 2
 		}
@@ -422,13 +480,9 @@ export class ToggleStatusbarVisibilityAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): Promise<void> {
-		const layoutService = accessor.get(IWorkbenchLayoutService);
 		const configurationService = accessor.get(IConfigurationService);
-
-		const visibility = layoutService.isVisible(Parts.STATUSBAR_PART, mainWindow);
-		const newVisibilityValue = !visibility;
-
-		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
+		const visible = configurationService.getValue<boolean>(ToggleStatusbarVisibilityAction.statusbarVisibleKey);
+		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, !visible);
 	}
 }
 
@@ -1278,6 +1332,49 @@ registerAction2(DecreaseViewSizeAction);
 registerAction2(DecreaseViewWidthAction);
 registerAction2(DecreaseViewHeightAction);
 
+// Directional resizing leaves the opposite edge of the editor group in place.
+for (const { id, title, direction } of [
+	{ id: 'workbench.action.resizeEditorLeft', title: localize2('resizeEditorLeft', "Resize Editor Left"), direction: GroupDirection.LEFT },
+	{ id: 'workbench.action.resizeEditorRight', title: localize2('resizeEditorRight', "Resize Editor Right"), direction: GroupDirection.RIGHT },
+	{ id: 'workbench.action.resizeEditorUp', title: localize2('resizeEditorUp', "Resize Editor Up"), direction: GroupDirection.UP },
+	{ id: 'workbench.action.resizeEditorDown', title: localize2('resizeEditorDown', "Resize Editor Down"), direction: GroupDirection.DOWN }
+]) {
+	registerAction2(class extends BaseResizeViewAction {
+		constructor() {
+			super({
+				id,
+				title,
+				f1: true,
+				metadata: {
+					description: title,
+					args: [{
+						name: 'args',
+						schema: {
+							type: 'object',
+							properties: {
+								increment: {
+									type: 'number',
+									default: BaseResizeViewAction.RESIZE_INCREMENT,
+									description: localize('resizeEditorIncrement', "Amount in CSS pixels. Positive values grow the selected edge; negative values shrink it.")
+								}
+							}
+						}
+					}]
+				}
+			});
+		}
+
+		run(accessor: ServicesAccessor, args?: { increment?: number }): void {
+			const increment = args?.increment ?? BaseResizeViewAction.RESIZE_INCREMENT;
+			if (typeof increment !== 'number' || !Number.isFinite(increment)) {
+				return;
+			}
+			const editorGroupsService = accessor.get(IEditorGroupsService);
+			editorGroupsService.resizeGroup(editorGroupsService.activeGroup, direction, increment);
+		}
+	});
+}
+
 //#region Quick Input Alignment Actions
 
 registerAction2(class AlignQuickInputTopAction extends Action2 {
@@ -1445,7 +1542,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar.negate()
+						EditorActionsInTitleBar.negate(),
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: 'navigation'
 				},
@@ -1454,7 +1552,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar
+						EditorActionsInTitleBar,
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: '1_layout'
 				}

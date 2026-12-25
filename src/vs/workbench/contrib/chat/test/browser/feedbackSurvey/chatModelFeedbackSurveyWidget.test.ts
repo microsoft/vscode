@@ -29,6 +29,12 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 			id: 'routing',
 			title: 'Right model?',
 			options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }, { id: 'maybe', label: 'Maybe' }],
+		}, {
+			kind: ChatModelFeedbackSurveyStepKind.Text,
+			id: 'comment',
+			title: 'Tell us more about your experience',
+			placeholder: 'Optional',
+			maxLength: 500,
 		}],
 	} as IChatModelFeedbackSurveyConfig;
 
@@ -48,6 +54,7 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 	}
 
 	function createWidget(options?: {
+		stepIndex?: number;
 		openTrigger?: 'manual' | 'chance';
 		isSubmitted?: boolean;
 		onGetSurvey?: () => void;
@@ -60,7 +67,7 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 				config,
 				instanceId: 'instance-1',
 				status: ChatModelFeedbackSurveyStatus.Open,
-				stepIndex: 0,
+				stepIndex: options?.stepIndex ?? 0,
 				answers: new Map<string, string>(),
 				commentDraft: '',
 				isSubmitted: options?.isSubmitted ?? false,
@@ -123,6 +130,36 @@ suite('ChatModelFeedbackSurveyWidget', () => {
 	function activeLabel(container: HTMLElement): string | undefined {
 		return container.querySelector('.chat-feedback-survey-list-item.active')?.textContent ?? undefined;
 	}
+
+	test('centers the survey and acknowledgement titles with their close button', () => {
+		const alignment = [false, true].map(isSubmitted => {
+			const { container } = createWidget({ isSubmitted });
+			container.style.cssText = 'width: 400px; --vscode-fontSize-heading3: 13px; --vscode-fontWeight-semiBold: 600; --vscode-spacing-size80: 8px; --vscode-spacing-size160: 16px; --vscode-strokeThickness: 1px; --vscode-chat-requestBorder: #888;';
+			const title = container.querySelector<HTMLElement>('.chat-feedback-survey-title')!.getBoundingClientRect();
+			const button = container.querySelector<HTMLElement>('.chat-feedback-survey-header .chat-card-icon-button')!.getBoundingClientRect();
+			return Math.abs((title.top + title.bottom - button.top - button.bottom) / 2) < 0.5;
+		});
+		assert.deepStrictEqual(alignment, [true, true]);
+	});
+
+	test('keeps a fitted Submit on the step row at the trailing edge as the survey widens', () => {
+		const { container } = createWidget({ stepIndex: 1 });
+		const field = container.querySelector<HTMLElement>('.chat-feedback-survey-body .monaco-inputbox')!;
+		const progress = container.querySelector<HTMLElement>('.chat-feedback-survey-footer .chat-feedback-survey-progress')!;
+		const submit = container.querySelector<HTMLElement>('.chat-feedback-survey-footer .chat-feedback-survey-actions .monaco-button')!;
+		const [narrow, wide] = [240, 800].map(width => {
+			container.style.width = `${width}px`;
+			return { field: field.getBoundingClientRect(), progress: progress.getBoundingClientRect(), submit: submit.getBoundingClientRect() };
+		});
+
+		assert.ok(wide.field.width > narrow.field.width);
+		assert.deepStrictEqual({
+			sharesStepRow: [narrow, wide].every(rects => Math.abs((rects.submit.top + rects.submit.bottom - rects.progress.top - rects.progress.bottom) / 2) < 0.5),
+			alignsWithFieldEnd: [narrow, wide].every(rects => rects.submit.right === rects.field.right),
+			narrowerThanField: narrow.submit.width < narrow.field.width,
+			keepsWidth: wide.submit.width === narrow.submit.width,
+		}, { sharesStepRow: true, alignsWithFieldEnd: true, narrowerThanField: true, keepsWidth: true });
+	});
 
 	test('moves the active option with the arrow keys and answers on Enter', () => {
 		const { container, answers } = createWidget();

@@ -39,6 +39,7 @@ import {
 	type ITunnelVisibility,
 	ITunnelAgentHostService,
 	type TunnelAutoConnectMode,
+	type TunnelGatewayServerType,
 } from '../../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import type { ITunnelDuplexStream, ITunnelMessageSocket } from '../../../../../../platform/agentHost/common/tunnelMessageSocket.js';
 import { connectWebSocketOverDuplex } from '../../../../../../platform/agentHost/common/webSocketOverDuplex.js';
@@ -62,6 +63,7 @@ const LOG_PREFIX = '[BrowserTunnelAgentHost]';
 class BrowserTunnelConnectionFactory extends Disposable implements IRemoteAgentHostConnectionFactory {
 	readonly kind = RemoteAgentHostEntryType.Tunnel;
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	readonly knownEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
 	private readonly _onDidStageTunnel = this._register(new Emitter<void>());
 	private readonly _stagedAuthProviders = new Map<string, 'github' | 'microsoft' | undefined>();
@@ -81,6 +83,11 @@ class BrowserTunnelConnectionFactory extends Disposable implements IRemoteAgentH
 		private readonly _createConnection: (entry: IRemoteAgentHostEntry, authProvider: 'github' | 'microsoft' | undefined, options: IRemoteAgentHostConnectOptions) => Promise<IRemoteAgentHostCreatedConnection>,
 	) {
 		super();
+		this.knownEntries = derived(this, reader => {
+			this._onDidStageTunnelSignal.read(reader);
+			return this._storage.cachedTunnels.read(reader)
+				.map(tunnel => this._entryForTunnel(tunnel, tunnel.authProvider));
+		});
 		this.entries = derived(this, reader => {
 			this._onDidStageTunnelSignal.read(reader);
 			const autoConnectSuppressedTunnels = this._storage.autoConnectSuppressedTunnels.read(reader);
@@ -239,6 +246,9 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 	private readonly _loadDevTunnelsWeb: () => Promise<IDevTunnelsWeb>;
 	private _lastAuthProvider: 'github' | 'microsoft' | undefined;
 
+	/** The server type of each tunnel's latest gateway selection, including reconnects. */
+	private readonly _selectedServerTypes = new Map<string, TunnelGatewayServerType | 'unknown'>();
+
 	constructor(
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		@ILogService private readonly _logService: ILogService,
@@ -305,8 +315,11 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 	}
 
 	getAutoConnectMode(tunnel: ITunnelInfo): TunnelAutoConnectMode {
+		const hostKey = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		// An editor-bound tunnel selects its editor without asking.
 		return tunnel.protocolVersion >= TUNNEL_GATEWAY_MIN_PROTOCOL_VERSION
-			&& this._locationPreferenceService.getPreference(`${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`) === undefined
+			&& this._locationPreferenceService.getPreference(hostKey) === undefined
+			&& !this._locationPreferenceService.isEditorBound(hostKey)
 			? 'prompt'
 			: 'background';
 	}
@@ -366,6 +379,7 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 				throw new NonReconnectableTransportError('Tunnel agent host selection requires user interaction.');
 			}
 			result = connected;
+			this._selectedServerTypes.set(result.address, result.selected.serverType);
 		} catch (error) {
 			if (isTunnelNotFoundError(error)) {
 				throw new NonReconnectableTransportError(error.message);
@@ -403,6 +417,7 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 				if (!reconnected) {
 					throw new NonReconnectableTransportError('Tunnel agent host selection requires user interaction.');
 				}
+				this._selectedServerTypes.set(reconnected.address, reconnected.selected.serverType);
 				try {
 					return {
 						transport: new BrowserTunnelConnectionTransport(reconnected.connectionId, this._connector, this._logService),
@@ -449,6 +464,10 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 		await this._remoteAgentHostService.removeRemoteAgentHost(address);
 	}
 
+	getSelectedServerType(address: string): TunnelGatewayServerType | 'unknown' | undefined {
+		return this._selectedServerTypes.get(address);
+	}
+
 	async getAuthProvider(options?: { silent?: boolean }): Promise<'github' | 'microsoft' | undefined> {
 		return (await this._getToken(options?.silent ?? true))?.provider;
 	}
@@ -465,6 +484,10 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 			protocolVersion: tunnel.protocolVersion,
 			authProvider,
 		});
+	}
+
+	updateCachedTunnel(tunnel: ITunnelInfo): void {
+		this._storage.updateCachedTunnel(tunnel);
 	}
 
 	removeCachedTunnel(tunnelId: string): void {

@@ -21,8 +21,14 @@ export function getAllOutputsText(notebook: NotebookTextModel, viewCell: ICellVi
 	for (let i = 0; i < viewCell.outputsViewModels.length; i++) {
 		const outputViewModel = viewCell.outputsViewModels[i];
 		const outputTextModel = viewCell.model.outputs[i];
+		if (!outputTextModel) {
+			continue;
+		}
 		const [mimeTypes, pick] = outputViewModel.resolveMimeTypes(notebook, undefined);
-		const mimeType = mimeTypes[pick].mimeType;
+		const mimeType = mimeTypes[pick]?.mimeType;
+		if (!mimeType) {
+			continue;
+		}
 		let buffer = outputTextModel.outputs.find(output => output.mime === mimeType);
 
 		if (!buffer || mimeType.startsWith('image')) {

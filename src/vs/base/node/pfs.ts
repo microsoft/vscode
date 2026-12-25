@@ -96,14 +96,23 @@ export interface IDirent {
 	isSymbolicLink(): boolean;
 }
 
+type OpenDir = (path: string, options: { bufferSize: number }) => Promise<{ read(): Promise<IDirent | null>; close(): Promise<void> }>;
+
+interface IReaddirOptions {
+	readonly withFileTypes: true;
+	/** Stop reading after this many entries, in filesystem order. */
+	readonly limit?: number;
+	readonly opendir?: OpenDir;
+}
+
 /**
  * Drop-in replacement of `fs.readdir` with support
  * for converting from macOS NFD unicon form to NFC
  * (https://github.com/nodejs/node/issues/2165)
  */
 async function readdir(path: string): Promise<string[]>;
-async function readdir(path: string, options: { withFileTypes: true }): Promise<IDirent[]>;
-async function readdir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function readdir(path: string, options: IReaddirOptions): Promise<IDirent[]>;
+async function readdir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
 	try {
 		return await doReaddir(path, options);
 	} catch (error) {
@@ -121,8 +130,56 @@ async function readdir(path: string, options?: { withFileTypes: true }): Promise
 	}
 }
 
-async function doReaddir(path: string, options?: { withFileTypes: true }): Promise<(string | IDirent)[]> {
+async function doReaddir(path: string, options?: IReaddirOptions): Promise<(string | IDirent)[]> {
+	if (options?.limit !== undefined) {
+		return handleDirectoryChildren(await readDirWithLimit(path, options.limit, options.opendir));
+	}
+
 	return handleDirectoryChildren(await (options ? safeReaddirWithFileTypes(path) : fs.promises.readdir(path)));
+}
+
+async function readDirWithLimit(path: string, limit: number, opendir: OpenDir = fs.promises.opendir, bufferSize = 1024): Promise<IDirent[]> {
+	const children: IDirent[] = [];
+	if (limit === 0) {
+		return children;
+	}
+
+	const dir = await opendir(path, { bufferSize });
+	let retryWithSingleEntries = false;
+	try {
+		while (children.length < limit) {
+			let child: IDirent | null;
+			try {
+				child = await dir.read();
+			} catch (error) {
+				if (error.syscall !== 'lstat' || typeof error.path !== 'string') {
+					throw error;
+				}
+				if (bufferSize > 1) {
+					// Node discards the rest of the batch when lstat fails for an unknown entry type.
+					retryWithSingleEntries = true;
+					break;
+				}
+				child = unknownDirent(basename(error.path), error);
+			}
+			if (!child) {
+				break;
+			}
+			children.push(child);
+		}
+	} finally {
+		await dir.close();
+	}
+
+	return retryWithSingleEntries ? readDirWithLimit(path, limit, opendir, 1) : children;
+}
+
+function unknownDirent(name: string, error: NodeJS.ErrnoException): IDirent {
+	if (error.code !== 'ENOENT') {
+		console.warn('[node.js fs] unexpected error from lstat after readdir: ', error);
+	}
+
+	return { name, isFile: () => false, isDirectory: () => false, isSymbolicLink: () => false };
 }
 
 async function safeReaddirWithFileTypes(path: string): Promise<IDirent[]> {
@@ -143,28 +200,20 @@ async function safeReaddirWithFileTypes(path: string): Promise<IDirent[]> {
 	const result: IDirent[] = [];
 	const children = await readdir(path);
 	for (const child of children) {
-		let isFile = false;
-		let isDirectory = false;
-		let isSymbolicLink = false;
-
 		try {
 			const lstat = await fs.promises.lstat(join(path, child));
-
-			isFile = lstat.isFile();
-			isDirectory = lstat.isDirectory();
-			isSymbolicLink = lstat.isSymbolicLink();
+			const isFile = lstat.isFile();
+			const isDirectory = lstat.isDirectory();
+			const isSymbolicLink = lstat.isSymbolicLink();
+			result.push({
+				name: child,
+				isFile: () => isFile,
+				isDirectory: () => isDirectory,
+				isSymbolicLink: () => isSymbolicLink
+			});
 		} catch (error) {
-			if (error.code !== 'ENOENT') {
-				console.warn('[node.js fs] unexpected error from lstat after readdir: ', error);
-			}
+			result.push(unknownDirent(child, error));
 		}
-
-		result.push({
-			name: child,
-			isFile: () => isFile,
-			isDirectory: () => isDirectory,
-			isSymbolicLink: () => isSymbolicLink
-		});
 	}
 
 	return result;

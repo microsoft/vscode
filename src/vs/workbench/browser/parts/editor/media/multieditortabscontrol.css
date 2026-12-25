@@ -91,10 +91,6 @@
 	height: var(--editor-group-tab-height);
 }
 
-.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tabs-bar-add-tab.hidden {
-	display: none;
-}
-
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tabs-bar-add-tab .action-label {
 	margin: 0 4px;
 }
@@ -197,6 +193,15 @@
 	margin-inline-end: 0;
 }
 
+.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping.has-add-tab.add-tab-follows-last-tab .tabs-container > .tab.last-tab {
+	/* Reserves the space of the add tab button, which overlaps it, so that the button wraps with the last tab and never forms a row of its own */
+	margin-inline-end: calc(var(--last-tab-add-tab-width) + var(--last-tab-margin-right));
+}
+
+.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping.has-add-tab.add-tab-follows-last-tab .tabs-container > .tabs-bar-add-tab {
+	margin-inline-start: calc(-1 * (var(--last-tab-add-tab-width) + var(--last-tab-margin-right)));
+}
+
 .monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping .tabs-container > .tab.last-in-row:not(:last-child) {
 	border-right: 0 !important; /* ensure no border for every last tab in a row except last row (#115046) */
 }
@@ -209,9 +214,16 @@
 }
 
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit {
-	width: 120px;
-	min-width: fit-content;
+	--tab-sizing-fit-max-width: 400px;
+	width: max-content;
+	min-width: min(120px, var(--tab-sizing-fit-available-width, 120px));
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%));
 	flex-shrink: 0;
+}
+
+.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping:not(.has-add-tab) .tabs-container > .tab.sizing-fit.last-tab:where(:not(.sticky-compact, .sticky-shrink)) {
+	min-width: min(120px, var(--tab-sizing-fit-available-width, 120px), max(0px, calc(100% - var(--last-tab-margin-right, 0px))));
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%), max(0px, calc(100% - var(--last-tab-margin-right, 0px))));
 }
 
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fixed {
@@ -227,8 +239,9 @@
 	min-width: calc(var(--tab-sizing-current-width, var(--tab-sizing-fixed-min-width, 50px)) - 1px);
 }
 
-.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping .tabs-container > .tab.sizing-fit.last-in-row:not(:last-child) {
+.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping .tabs-container > .tab:where(:not(.sticky-compact, .sticky-shrink)).sizing-fit.last-in-row:not(:last-child) {
 	flex-grow: 1; /* grow the last tab in a row for a more homogeneous look except for last row (#113801) */
+	max-width: 100%;
 }
 
 .monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-shrink {
@@ -407,8 +420,8 @@
 	text-align: center; /* ensure that sticky-compact tabs without icon have label centered */
 }
 
-.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label,
-.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label > .monaco-icon-label-container {
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit .monaco-icon-label {
+	min-width: 0;
 	overflow-x: visible; /* fixes https://github.com/microsoft/vscode/issues/20182 by ensuring the horizontal overflow is visible */
 
 	scrollbar-width: none; /* Firefox */
@@ -614,6 +627,6 @@
 	right: -2px; /* -2 to connect with drop-target-right */
 }
 
-.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(:last-child)::after {
+.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.last-in-row.drop-target-left:not(.last-tab)::after {
 	right: 0;
 }
