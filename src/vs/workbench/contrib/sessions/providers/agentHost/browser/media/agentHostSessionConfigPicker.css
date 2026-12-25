@@ -56,3 +56,21 @@
 .action-widget .monaco-list-row.action.sessions-chat-config-secondary-badge.focused .action-item-badge {
 	color: inherit;
 }
+
+/* A repository of the base branch picker: [branch] name, then a chevron, as choosing it lists its branches. A flex row centers the icons on the text; vertical-align: middle sets them below it. */
+.action-widget .monaco-list-row.action.sessions-chat-repository-row .description p {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	margin: 0;
+	vertical-align: top;
+	height: 100%;
+}
+
+.action-widget .monaco-list-row.action.sessions-chat-repository-row .description .codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.action-widget .monaco-list-row.action.sessions-chat-repository-row .description .codicon-chevron-right {
+	margin-left: var(--vscode-spacing-size20);
+}

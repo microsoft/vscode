@@ -357,8 +357,24 @@ export class CompositeBar extends Widget implements ICompositeBar {
 		this.updateCompositeSwitcher();
 	}
 
+	/**
+	 * Adds the composite without showing it, or updates the name and order of a composite that the bar has.
+	 */
 	addComposite({ id, name, order, requestedIndex }: { id: string; name: string; order?: number; requestedIndex?: number }): void {
 		if (this.model.add(id, name, order, requestedIndex)) {
+			const item = this.model.findItem(id);
+			if (item.visible) {
+				this.computeSizes([item]);
+				this.updateCompositeSwitcher();
+			}
+		}
+	}
+
+	/**
+	 * Shows a composite that the bar has.
+	 */
+	showComposite(id: string): void {
+		if (this.model.show(id)) {
 			this.computeSizes([this.model.findItem(id)]);
 			this.updateCompositeSwitcher();
 		}
@@ -763,14 +779,10 @@ class CompositeBarModel {
 				changed = item.order !== order;
 				item.order = order;
 			}
-			if (!item.visible) {
-				item.visible = true;
-				changed = true;
-			}
 
 			return changed;
 		} else {
-			const item = this.createCompositeBarItem(id, name, order, true, true);
+			const item = this.createCompositeBarItem(id, name, order, true, false);
 			if (!isUndefinedOrNull(requestedIndex)) {
 				let index = 0;
 				let rIndex = requestedIndex;
@@ -801,6 +813,15 @@ class CompositeBarModel {
 				this.items.splice(index, 1);
 				return true;
 			}
+		}
+		return false;
+	}
+
+	show(id: string): boolean {
+		const item = this.findItem(id);
+		if (item && !item.visible) {
+			item.visible = true;
+			return true;
 		}
 		return false;
 	}

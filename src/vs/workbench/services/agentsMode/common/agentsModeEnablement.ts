@@ -4,8 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
-import { ConfigurationScope, IConfigurationNode, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { IProductService } from '../../../../platform/product/common/productService.js';
+import { ConfigurationScope, IConfigurationNode } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 
 /**
@@ -16,8 +15,7 @@ export const AGENT_FIRST_ENABLED_SETTING = 'workbench.agentFirst.enabled';
 
 /**
  * Declares {@link AGENT_FIRST_ENABLED_SETTING}. Registered only by desktop editor
- * windows, through {@link registerEnabledConfiguration}, before they read it at
- * startup, and never in Stable.
+ * windows, before they read it at startup.
  */
 export const agentsModeEnabledConfiguration: IConfigurationNode = {
 	id: 'workbench',
@@ -36,36 +34,15 @@ export const agentsModeEnabledConfiguration: IConfigurationNode = {
 };
 
 /**
- * Whether builds of the given quality offer Agents mode: not Stable, where
- * {@link AGENT_FIRST_ENABLED_SETTING} is neither registered nor read.
- */
-export function isAvailableInQuality(quality: string | undefined): boolean {
-	return quality !== 'stable';
-}
-
-/**
- * Registers {@link AGENT_FIRST_ENABLED_SETTING} in builds of the given quality that
- * offer Agents mode. In Stable it is not registered, so it is neither shown in the
- * Settings editor nor suggested in settings.json.
- */
-export function registerEnabledConfiguration(registry: IConfigurationRegistry, quality: string | undefined): void {
-	if (isAvailableInQuality(quality)) {
-		registry.registerConfiguration(agentsModeEnabledConfiguration);
-	}
-}
-
-/**
  * Whether a window can switch into Agents mode: only local editor windows that have a
- * backup folder, in builds that offer the mode. They can, whatever {@link AGENT_FIRST_ENABLED_SETTING},
- * so that they follow the setting as it changes.
+ * backup folder. They can, whatever {@link AGENT_FIRST_ENABLED_SETTING}, so that they
+ * follow the setting as it changes.
  */
 export function supportsAgentsMode(
-	productService: Pick<IProductService, 'quality'>,
 	environmentService: Pick<IWorkbenchEnvironmentService, 'remoteAuthority' | 'isExtensionDevelopment' | 'isSessionsWindow'>,
 	hasBackupPath: boolean,
 ): boolean {
-	return isAvailableInQuality(productService.quality)
-		&& !environmentService.remoteAuthority
+	return !environmentService.remoteAuthority
 		&& !environmentService.isExtensionDevelopment
 		&& !environmentService.isSessionsWindow
 		&& hasBackupPath;

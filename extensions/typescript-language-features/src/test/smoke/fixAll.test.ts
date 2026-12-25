@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { createTestEditor, joinLines, wait } from '../../test/testUtils';
 import { disposeAll } from '../../utils/dispose';

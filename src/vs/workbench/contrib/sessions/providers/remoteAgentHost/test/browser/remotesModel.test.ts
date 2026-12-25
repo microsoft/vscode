@@ -19,8 +19,9 @@ import { cloudSandboxAddress } from '../../../../../../../platform/agentHost/com
 import { withAgentHostResources } from '../../../../../../../platform/agentHost/common/meta/agentHostResources.js';
 import { RootState } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionRemoteAgentHostsService, IExtensionRemoteAgentHostsService } from '../../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { addSSHRemoteAgentHostEntry, IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
+import { addSSHRemoteAgentHostEntry, IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, readDisconnectedRemoteAgentHostAddresses, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService, ISSHTrustedHostKey } from '../../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
 import { IRemoteConnectionDiagnosticEvent } from '../../../../../../../platform/agentHost/common/connectionDiagnostics.js';
@@ -101,7 +102,6 @@ suite('RemotesModel', () => {
 		const devContainerPicks: { picked?: string; readonly offered: string[][] } = { offered: [] };
 		const environmentHosts = observableValue<readonly IMissionControlHost[]>(store, []);
 		const ownEnvironmentId = observableValue<string | undefined>(store, undefined);
-		const environmentAvailable = observableValue<boolean | undefined>(store, false);
 		const environmentState = {
 			account: 'account-one' as string | undefined,
 			refreshCalls: 0,
@@ -157,9 +157,18 @@ suite('RemotesModel', () => {
 			}
 		}({ confirmed: true }, locationPromptResult));
 		instantiationService.stub(IClipboardService, { writeText: async text => { copiedAddresses.push(text); } });
+		const editorBoundHosts = new Set<string>();
+		const editorBoundChanged = store.add(new Emitter<string>());
+		const setEditorBound = (key: string, bound: boolean) => {
+			if (bound) { editorBoundHosts.add(key); } else { editorBoundHosts.delete(key); }
+			editorBoundChanged.fire(key);
+		};
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, {
 			getPreference: key => locationPreferences.get(key),
 			setPreference: (key, preference) => { locationPreferences.set(key, preference); },
+			onDidChangeEditorBound: editorBoundChanged.event,
+			isEditorBound: key => editorBoundHosts.has(key),
+			setEditorBound,
 		});
 		instantiationService.stub(IProductService, { nameShort: 'Code - OSS', nameLong: 'Code - OSS', version: '1.140.0', commit: 'client-commit', quality: 'insider', date: '2026-11-20T00:00:00.000Z', serverDataFolderName: '.vscode-server-insiders' });
 		instantiationService.stub(IProgressService, new TestProgressService());
@@ -227,12 +236,12 @@ suite('RemotesModel', () => {
 				return items.find(item => item.id === devContainerPicks.picked);
 			}) as IQuickInputService['pick'],
 		});
-		instantiationService.stub(IMissionControlAvailabilityService, { available: environmentAvailable });
+		instantiationService.stub(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 		instantiationService.stub(IMissionControlEnvironmentService, {
 			hosts: environmentHosts,
 			ownEnvironmentId,
 			get enabled() {
-				return environmentAvailable.get() === true && configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true;
+				return configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true;
 			},
 			get accountKey() { return environmentState.account; },
 			refresh: async () => {
@@ -260,6 +269,7 @@ suite('RemotesModel', () => {
 			// Records how many removals had happened, to verify that sharing stops first.
 			events: [] as string[],
 		};
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		instantiationService.stub(IRemoteGitHubEnvironmentSharingService, {
 			shareable: sharing.shareable,
 			shares: sharing.shares,
@@ -269,7 +279,7 @@ suite('RemotesModel', () => {
 				return sharing.disconnectConfirmed;
 			},
 			setShared: async (address, shared) => {
-				sharing.events.push(`${shared ? 'share' : 'unshare'} ${address} after ${removals.length + sshDisconnects.length + deletedTunnels.length} removals`);
+				sharing.events.push(`${shared ? 'share' : 'unshare'} ${address} after ${removals.length + sshDisconnects.length + deletedTunnels.length + devContainers.deletions.length} removals`);
 				const shares = new Map(sharing.shares.get());
 				if (shared) {
 					shares.set(address, { state: 'enabled', environmentId: `env-${address}` });
@@ -432,7 +442,7 @@ suite('RemotesModel', () => {
 		};
 		return {
 			model, storage, configuration, removals, sshDisconnects, removedConnections, logEntries, providers, providersChanged, connectionChanges, reconnects, signIns,
-			copiedAddresses, locationPromptResult, locationPreferences, notifications, upgrades, upgrade,
+			copiedAddresses, locationPromptResult, locationPreferences, setEditorBound, notifications, upgrades, upgrade,
 			wslState, wslConnectionsChanged, terminatedDistros, diagnosticEvents, trustedHostKeys, forgottenHosts, resolvedSSHHosts, sshConfigs,
 			setConnections: (value: readonly IRemoteAgentHostConnectionInfo[]) => { connections = value; connectionsChanged.fire(); },
 			createProvider, setCachedDistros: (cached: IWSLCachedDistro[]) => { distros = cached; },
@@ -445,8 +455,8 @@ suite('RemotesModel', () => {
 			getWSLDiscoveryCalls: () => wslDiscoveryCalls, setWSLDistros: (value: IWSLDistro[]) => { wslDistros = value; }, setSSHDiscovery: (discovery: () => Promise<string[]>) => { sshDiscovery = discovery; },
 			setTunnelDiscovery: (discovery: () => Promise<ITunnelInfo[]>) => { tunnelDiscovery = discovery; },
 			setTunnelAuthentication: (authentication: () => Promise<'github' | 'microsoft' | undefined>) => { tunnelAuthentication = authentication; },
-			environmentHosts, ownEnvironmentId, environmentAvailable, environmentState, environmentConnections, environmentNames, environmentDeletions, confirmations, sharing, extensionHosts, devContainers, devContainerPicks, telemetry,
-			setConfiguration: async (key: string, value: boolean) => {
+			environmentHosts, ownEnvironmentId, environmentState, environmentConnections, environmentNames, environmentDeletions, confirmations, sharing, extensionHosts, devContainers, devContainerPicks, telemetry,
+			setConfiguration: async (key: string, value: unknown) => {
 				await configuration.setUserConfiguration(key, value);
 				configuration.onDidChangeConfigurationEmitter.fire({
 					source: ConfigurationTarget.USER, affectedKeys: new Set([key]),
@@ -513,8 +523,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('reads host-reported system resources for every connection method and retains them as last known after disconnect', async () => {
-		const { model, providers, environmentAvailable, environmentHosts, setConfiguration, addEnvironmentProvider, connectionChanges } = setup();
-		environmentAvailable.set(true, undefined);
+		const { model, providers, environmentHosts, setConfiguration, addEnvironmentProvider, connectionChanges } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		environmentHosts.set([{ id: 'personal', name: 'Personal', kind: 'user-local', status: 'online' }], undefined);
 		addEnvironmentProvider('personal');
@@ -552,8 +561,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('distinguishes ambiguous names without exposing IDs, merging hosts or renumbering on availability changes', async () => {
-		const { model, environmentAvailable, environmentHosts, setConfiguration } = setup();
-		environmentAvailable.set(true, undefined);
+		const { model, environmentHosts, setConfiguration } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		environmentHosts.set(['one', 'two', 'three'].map(id => ({ id, name: 'Workstation', kind: 'user-local', status: 'offline' })), undefined);
 		const before = model.remotes.get().filter(remote => remote.kind === 'environment').map(remote => [remote.id, remote.name]);
@@ -566,8 +574,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('excludes this computer by registration identity even without a connected local provider, not by its name', async () => {
-		const { model, ownEnvironmentId, environmentAvailable, environmentHosts, setConfiguration } = setup();
-		environmentAvailable.set(true, undefined);
+		const { model, ownEnvironmentId, environmentHosts, setConfiguration } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		environmentHosts.set(['own', 'other'].map(id => ({ id, name: 'Workstation', kind: 'user-local', status: 'offline' })), undefined);
 		ownEnvironmentId.set('own', undefined);
@@ -577,8 +584,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('same-named connection methods get meaningful route names and keep their original connection targets', async () => {
-		const { model, environmentAvailable, environmentHosts, setConfiguration, connectionChanges } = setup();
-		environmentAvailable.set(true, undefined);
+		const { model, environmentHosts, setConfiguration, connectionChanges } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		environmentHosts.set([{ id: 'remote', name: 'build', kind: 'user-local', status: 'online' }], undefined);
 		await model.refresh(CancellationToken.None);
@@ -642,6 +648,17 @@ suite('RemotesModel', () => {
 		});
 	});
 
+	test('marks a tunnel editor-bound as soon as the location service learns it, and clears it again', async () => {
+		const { model, setEditorBound } = setup();
+		await model.refresh(CancellationToken.None);
+		const editorBound = () => model.remotes.get().filter(remote => remote.editorBound).map(remote => remote.id);
+		const initial = editorBound();
+		setEditorBound('tunnel:laptop', true);
+		const bound = editorBound();
+		setEditorBound('tunnel:laptop', false);
+		assert.deepStrictEqual({ initial, bound, cleared: editorBound() }, { initial: [], bound: ['tunnel:laptop'], cleared: [] });
+	});
+
 	test('explicit inline run behavior bypasses the prompt and uses the existing stable preference and reconnect path', async () => {
 		const { model, providers, locationPreferences, connectionChanges } = setup();
 		await model.refresh(CancellationToken.None);
@@ -653,8 +670,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('last-known environment metadata is account-scoped and corrupt cache entries are discarded with a warning', async () => {
-		const { model, storage, setConfiguration, environmentAvailable, environmentHosts, environmentState, addEnvironmentProvider, logEntries } = setup();
-		environmentAvailable.set(true, undefined);
+		const { model, storage, setConfiguration, environmentHosts, environmentState, addEnvironmentProvider, logEntries } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		const host = { id: 'personal', name: 'Personal', kind: 'user-local', status: 'online' };
 		environmentHosts.set([host], undefined);
@@ -703,6 +719,42 @@ suite('RemotesModel', () => {
 			disconnected: [],
 			reconnects: ['127.0.0.1:8445'],
 			unregistered: [],
+		});
+	});
+
+	test('lists WebSocket hosts from settings unless an extension registers the address, connects disconnected ones and removes them after confirmation', async () => {
+		const { model, storage, setConfiguration, extensionHosts, createProvider, providers, providersChanged, connectionChanges, confirmations, removals } = setup();
+		await setConfiguration(RemoteAgentHostsSettingId, [
+			{ name: 'Kith', address: 'ws://desktop:8089', connectionToken: 'secret' },
+			{ name: 'Jobs', address: '127.0.0.1:8445' },
+		]);
+		const registration = extensionHosts.registerHost({ extensionId: 'publisher.jobs', extensionDisplayName: 'Job Runner', name: 'Runner Jobs', address: 'ws://127.0.0.1:8445' });
+		const listed = () => model.remotes.get().filter(remote => remote.kind === 'webSocket' || remote.kind === 'extension')
+			.map(({ id, kind, name, detail, copyableAddress, canRemove }) => ({ id, kind, name, detail, copyableAddress, canRemove }));
+		const withoutProvider = listed();
+		const provider = createProvider('desktop:8089');
+		Object.defineProperty(provider, 'label', { value: 'Kith' });
+		providers.set('desktop:8089', provider);
+		providersChanged.fire({ added: [], removed: [] });
+		setRemoteAgentHostDisconnected(storage, 'desktop:8089', true);
+		await model.setConnected('desktop:8089', true);
+		const markedAfterConnect = [...readDisconnectedRemoteAgentHostAddresses(storage)];
+		await model.remove('desktop:8089');
+		registration.dispose();
+
+		assert.deepStrictEqual({
+			withoutProvider, withProvider: listed().find(remote => remote.id === 'desktop:8089'), markedAfterConnect, connectionChanges,
+			confirmation: confirmations.map(({ message, primaryButton }) => ({ message, primaryButton })), removals,
+		}, {
+			withoutProvider: [
+				{ id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: false },
+				{ id: '127.0.0.1:8445', kind: 'extension', name: 'Runner Jobs', detail: '127.0.0.1:8445', copyableAddress: undefined, canRemove: false },
+			],
+			withProvider: { id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: true },
+			markedAfterConnect: [],
+			connectionChanges: [{ id: 'desktop:8089', connected: true }],
+			confirmation: [{ message: 'Remove host \'Kith\'?', primaryButton: '&&Remove' }],
+			removals: ['desktop:8089'],
 		});
 	});
 
@@ -999,9 +1051,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('unrecognized GitHub Environment states and failed refreshes are not reported as offline', async () => {
-		const { model, setConfiguration, environmentAvailable, environmentHosts, environmentState } = setup();
+		const { model, setConfiguration, environmentHosts, environmentState } = setup();
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		const host = { id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'starting' };
 		environmentHosts.set([host], undefined);
 		await model.refresh(CancellationToken.None);
@@ -1041,7 +1092,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('tunnel availability follows discovery even when a GitHub Environment has the same name', async () => {
-		const { model, providers, setCachedTunnels, setTunnelDiscovery, setConfiguration, environmentAvailable, environmentHosts } = setup();
+		const { model, providers, setCachedTunnels, setTunnelDiscovery, setConfiguration, environmentHosts } = setup();
 		const reasons = () => Object.fromEntries(model.remotes.get().filter(remote => remote.kind === 'tunnel').map(remote => [remote.id, `${remote.availability}: ${remote.unavailableReason?.split(' ').slice(0, 4).join(' ')}`]));
 		setCachedTunnels([{ ...tunnel, tunnelId: 'gone', name: 'Gone', authProvider: 'github' }]);
 		setTunnelDiscovery(async () => { throw new Error('network'); });
@@ -1054,7 +1105,6 @@ suite('RemotesModel', () => {
 		]);
 		await model.refresh(CancellationToken.None);
 		const discovered = reasons();
-		environmentAvailable.set(true, undefined);
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		environmentHosts.set([{ id: 'moogle', name: 'moogle', kind: 'user-local', status: 'online' }], undefined);
 		const matchingName = reasons()['tunnel:moogle'];
@@ -1165,9 +1215,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('copies only pasteable SSH hosts, without connecting or copying display names', async () => {
-		const { model, storage, configuration, environmentAvailable, environmentHosts, copiedAddresses, connectionChanges, reconnects, setDisplayName } = setup();
+		const { model, storage, configuration, environmentHosts, copiedAddresses, connectionChanges, reconnects, setDisplayName } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([{ id: 'desktop', name: 'Friendly desktop', kind: 'user-local', status: 'offline' }], undefined);
 		for (const port of [2222, 22]) {
 			addSSHRemoteAgentHostEntry(storage, {
@@ -1392,9 +1441,10 @@ suite('RemotesModel', () => {
 		failConnection(new Error('Connection refused'));
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		providers.delete('tunnel:laptop');
+		locationPromptResult.result = 'dedicated';
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		assert.deepStrictEqual({ preferences: [...locationPreferences], messages: notifications.map(notification => notification.message) }, {
-			preferences: [['tunnel:laptop', 'editor']],
+			preferences: [['tunnel:laptop', 'dedicated']],
 			messages: ['Preference saved for Laptop, but reconnection failed: Connection refused', 'Preference saved for Laptop, but no active connection was found. This takes effect the next time it connects.'],
 		});
 	});
@@ -1686,8 +1736,8 @@ suite('RemotesModel', () => {
 		const partial = { ssh: refreshing.has('ssh'), tunnel: refreshing.has('tunnel') };
 		await tunnel.error(new Error('Tunnel discovery failed'));
 		const failures = await refresh;
-		// Extension remotes are registered and Dev Containers are created in this client rather than discovered.
-		const discoveredKinds = remoteKinds.filter(kind => kind !== 'extension' && kind !== 'devContainer').sort();
+		// WebSocket and extension remotes are registered and Dev Containers are created in this client rather than discovered.
+		const discoveredKinds = remoteKinds.filter(kind => kind !== 'webSocket' && kind !== 'extension' && kind !== 'devContainer').sort();
 		assert.deepStrictEqual({
 			partial, failures, remaining: [...refreshing],
 			started: updates.filter(update => update.refreshing).map(update => update.kind).sort(),
@@ -1752,6 +1802,33 @@ suite('RemotesModel', () => {
 		assert.deepStrictEqual({ required, retained, network, recovered: model.tunnelAuthenticationRequired.get(), reconnects, signIns }, {
 			required: 'github', retained: true, network: undefined, recovered: undefined, reconnects: [], signIns: ['github'],
 		});
+	});
+
+	test('a tunnel-only refresh reports a required sign-in without waiting for other discovery', async () => {
+		const { model, setSSHDiscovery, setTunnelAuthentication, setTunnelDiscovery } = setup();
+		setSSHDiscovery(() => new Promise<string[]>(() => { }));
+		setTunnelAuthentication(async () => undefined);
+		setTunnelDiscovery(async () => { throw new TunnelAuthenticationRequiredError('github'); });
+		const started: string[] = [];
+		const failures = await model.refresh(CancellationToken.None, {
+			report: update => {
+				if (update.refreshing) {
+					started.push(update.kind);
+				}
+			},
+		}, ['tunnel']);
+		assert.deepStrictEqual({ failures, started, required: model.tunnelAuthenticationRequired.get() }, { failures: ['tunnel'], started: ['tunnel'], required: 'github' });
+	});
+
+	test('refreshing some kinds keeps the discovery of other kinds that is already running current', async () => {
+		const { model, setTunnelDiscovery } = setup();
+		const discovery = new DeferredPromise<ITunnelInfo[]>();
+		setTunnelDiscovery(() => discovery.p);
+		const full = model.refresh(CancellationToken.None);
+		await model.refresh(CancellationToken.None, undefined, ['ssh']);
+		await discovery.complete([tunnel]);
+		const failures = await full;
+		assert.deepStrictEqual({ failures, availability: model.remotes.get().find(remote => remote.id === 'tunnel:laptop')?.availability }, { failures: [], availability: 'online' });
 	});
 
 	test('canceled discovery does not publish an authentication prompt', async () => {
@@ -2020,9 +2097,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('offline environment visibility remains editable and account-scoped without bypassing availability', async () => {
-		const { model, configuration, providers, environmentAvailable, environmentHosts, environmentState, environmentConnections, addEnvironmentProvider } = setup();
+		const { model, configuration, providers, environmentHosts, environmentState, environmentConnections, addEnvironmentProvider } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		const host = { id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' } as const;
 		environmentHosts.set([host], undefined);
 		const provider = addEnvironmentProvider(host.id);
@@ -2192,15 +2268,13 @@ suite('RemotesModel', () => {
 		assert.throws(() => model.setHidden('ssh:build', true), /no longer available/);
 	});
 
-	test('environment inventory is gated and reacts to availability, configuration and account changes', async () => {
-		const { model, configuration, setConfiguration, environmentAvailable, environmentHosts, environmentState } = setup();
+	test('environment inventory is gated and reacts to configuration and account changes', async () => {
+		const { model, setConfiguration, environmentHosts, environmentState } = setup();
 		environmentHosts.set([{ id: 'env-one', name: 'Shared desktop', kind: 'user-local', status: 'online' }], undefined);
 		const snapshot = () => ({ enabled: model.environmentsEnabled.get(), names: model.remotes.get().filter(remote => remote.kind === 'environment').map(remote => remote.name) });
 		await model.refresh(CancellationToken.None);
 		const hidden = snapshot();
-		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		const unavailable = snapshot();
-		environmentAvailable.set(true, undefined);
+		await setConfiguration(GitHubEnvironmentsEnabledSettingId, true);
 		const available = snapshot();
 		await model.refresh(CancellationToken.None);
 		await setConfiguration(GitHubEnvironmentsEnabledSettingId, false);
@@ -2210,18 +2284,16 @@ suite('RemotesModel', () => {
 		environmentState.account = undefined;
 		environmentHosts.set([], undefined);
 		const signedOut = snapshot();
-		environmentAvailable.set(false, undefined);
-		assert.deepStrictEqual({ hidden, unavailable, available, configurationDisabled, signedOut, disabled: snapshot(), refreshCalls: environmentState.refreshCalls }, {
-			hidden: { enabled: false, names: [] }, unavailable: { enabled: false, names: [] },
+		assert.deepStrictEqual({ hidden, available, configurationDisabled, signedOut, refreshCalls: environmentState.refreshCalls }, {
+			hidden: { enabled: false, names: [] },
 			available: { enabled: true, names: ['Shared desktop'] }, configurationDisabled: { enabled: false, names: [] }, signedOut: { enabled: true, names: [] },
-			disabled: { enabled: false, names: [] }, refreshCalls: 1,
+			refreshCalls: 1,
 		});
 	});
 
 	test('environments include deletable offline hosts but exclude other kinds', async () => {
-		const { model, configuration, environmentAvailable, environmentHosts, environmentDeletions, removals } = setup();
+		const { model, configuration, environmentHosts, environmentDeletions, removals } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([
 			{ id: 'online', name: 'A desktop', kind: 'user-local', status: 'online' },
 			{ id: 'offline', name: 'B desktop', kind: 'user-local', status: 'offline' },
@@ -2391,9 +2463,8 @@ suite('RemotesModel', () => {
 
 	for (const confirmed of [true, false]) {
 		test(`environment deletion waits for confirmation and ${confirmed ? 'deletes only the chosen host' : 'preserves inventory on cancellation'}`, async () => {
-			const { model, configuration, environmentAvailable, environmentHosts, environmentState, environmentDeletions, confirmations } = setup();
+			const { model, configuration, environmentHosts, environmentState, environmentDeletions, confirmations } = setup();
 			await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-			environmentAvailable.set(true, undefined);
 			const host: IMissionControlHost = { id: 'desktop', name: 'Desktop', displayName: 'Office desktop', kind: 'user-local', status: 'offline' };
 			const retained: IMissionControlHost = { id: 'retained', name: 'Other machine', kind: 'user-local', status: 'online' };
 			environmentHosts.set([host, retained], undefined);
@@ -2418,11 +2489,10 @@ suite('RemotesModel', () => {
 		});
 	}
 
-	for (const change of ['account', 'inventory', 'availability', 'configuration', 'AI', 'disposal'] as const) {
+	for (const change of ['account', 'inventory', 'environmentsSetting', 'configuration', 'AI', 'disposal'] as const) {
 		test(`environment deletion is cancelled when ${change} changes during confirmation`, async () => {
-			const { model, configuration, setConfiguration, environmentAvailable, environmentHosts, environmentState, environmentDeletions } = setup();
+			const { model, configuration, setConfiguration, environmentHosts, environmentState, environmentDeletions } = setup();
 			await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-			environmentAvailable.set(true, undefined);
 			const host: IMissionControlHost = { id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' };
 			environmentHosts.set([host], undefined);
 			environmentState.pendingConfirmation = new DeferredPromise<IConfirmationResult>();
@@ -2436,8 +2506,8 @@ suite('RemotesModel', () => {
 				case 'inventory':
 					environmentHosts.set([], undefined);
 					break;
-				case 'availability':
-					environmentAvailable.set(false, undefined);
+				case 'environmentsSetting':
+					await setConfiguration(GitHubEnvironmentsEnabledSettingId, false);
 					break;
 				case 'configuration':
 					await setConfiguration(RemoteAgentHostsEnabledSettingId, false);
@@ -2456,9 +2526,8 @@ suite('RemotesModel', () => {
 	}
 
 	test('environment connections prefer provider hooks and retain inventory on disconnect', async () => {
-		const { model, configuration, environmentAvailable, environmentHosts, environmentConnections, connectionChanges, addEnvironmentProvider, sharing } = setup();
+		const { model, configuration, environmentHosts, environmentConnections, connectionChanges, addEnvironmentProvider, sharing } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([{ id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' }], undefined);
 		const id = cloudSandboxAddress('desktop');
 		await model.setConnected(id, true);
@@ -2471,9 +2540,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('omits this computer\'s own registrations', async () => {
-		const { model, configuration, environmentAvailable, environmentHosts, addEnvironmentProvider, addProvider } = setup();
+		const { model, configuration, environmentHosts, addEnvironmentProvider, addProvider } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([
 			{ id: 'self', name: 'Workstation', kind: 'user-local', status: 'online' },
 			{ id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'offline' },
@@ -2495,7 +2563,7 @@ suite('RemotesModel', () => {
 	});
 
 	test('GitHub environment sharing is gated, lists shared remotes once and rejects unsupported targets', async () => {
-		const { model, configuration, setConfiguration, environmentAvailable, environmentHosts, sharing } = setup();
+		const { model, configuration, setConfiguration, environmentHosts, sharing } = setup();
 		await model.refresh(CancellationToken.None);
 		sharing.shareable.set(new Set(['ssh:build', 'tunnel:laptop']), undefined);
 		const snapshot = () => ({
@@ -2506,7 +2574,6 @@ suite('RemotesModel', () => {
 		const gated = snapshot();
 		await assert.rejects(model.setSharedAsGitHubEnvironment('ssh:build', true), /no longer available/);
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([
 			{ id: 'shared-build', name: 'Shared build', kind: 'user-local', status: 'online' },
 			{ id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' },
@@ -2532,12 +2599,15 @@ suite('RemotesModel', () => {
 	});
 
 	test('removing or deleting a shared remote stops sharing it first', async () => {
-		const { model, storage, configuration, environmentAvailable, sharing } = setup();
+		const { model, storage, configuration, sharing, devContainers, setConfiguration } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
+		await setConfiguration(DevContainerAgentHostEnabledSettingId, true);
+		await setConfiguration(DevContainerEnvironmentsEnabledSettingId, true);
 		addSSHRemoteAgentHostEntry(storage, savedSSHHost);
 		await model.refresh(CancellationToken.None);
-		const ids = ['ssh:removed', 'wsl:Ubuntu', 'tunnel:laptop'];
+		devContainers.hosts.set(new Set(['wsl:Ubuntu']), undefined);
+		await model.createDevContainer('wsl:Ubuntu');
+		const ids = ['ssh:removed', 'wsl:Ubuntu', 'tunnel:laptop', 'devcontainer:wsl:Ubuntu'];
 		sharing.shareable.set(new Set(ids), undefined);
 		for (const id of ids) {
 			await model.setSharedAsGitHubEnvironment(id, true);
@@ -2545,8 +2615,9 @@ suite('RemotesModel', () => {
 		await model.deleteSSHHost('ssh:removed');
 		await model.remove('wsl:Ubuntu');
 		await model.deleteTunnel('tunnel:laptop');
+		await model.deleteDevContainer('devcontainer:wsl:Ubuntu');
 		assert.deepStrictEqual({ events: sharing.events.slice(ids.length), shares: [...sharing.shares.get().keys()] }, {
-			events: ['unshare ssh:removed after 0 removals', 'unshare wsl:Ubuntu after 1 removals', 'unshare tunnel:laptop after 2 removals'],
+			events: ['unshare ssh:removed after 0 removals', 'unshare wsl:Ubuntu after 1 removals', 'unshare tunnel:laptop after 2 removals', 'unshare devcontainer:wsl:Ubuntu after 3 removals'],
 			shares: [],
 		});
 	});
@@ -2568,9 +2639,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('environment rename uses inventory names and cancels when the account changes during the prompt', async () => {
-		const { model, configuration, environmentAvailable, environmentHosts, environmentState, environmentNames, setRenameInput } = setup();
+		const { model, configuration, environmentHosts, environmentState, environmentNames, setRenameInput } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		const host: IMissionControlHost = { id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' };
 		environmentHosts.set([host], undefined);
 		const id = cloudSandboxAddress(host.id);
@@ -2589,9 +2659,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('environment refresh failures retain current inventory and later removals are reflected immediately', async () => {
-		const { model, configuration, environmentAvailable, environmentHosts, environmentState } = setup();
+		const { model, configuration, environmentHosts, environmentState } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([{ id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' }], undefined);
 		environmentState.refreshFailure = new Error('Network unavailable');
 		const failures = await model.refresh(CancellationToken.None);
@@ -2604,9 +2673,8 @@ suite('RemotesModel', () => {
 	});
 
 	test('disabled AI withdraws environment rows and blocks subsequent connection or rename actions', async () => {
-		const { model, configuration, setConfiguration, environmentAvailable, environmentHosts, environmentNames, environmentConnections } = setup();
+		const { model, configuration, setConfiguration, environmentHosts, environmentNames, environmentConnections } = setup();
 		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, true);
-		environmentAvailable.set(true, undefined);
 		environmentHosts.set([{ id: 'desktop', name: 'Desktop', kind: 'user-local', status: 'online' }], undefined);
 		await setConfiguration('chat.disableAIFeatures', true);
 		await assert.rejects(model.setConnected(cloudSandboxAddress('desktop'), true), /no longer available/);

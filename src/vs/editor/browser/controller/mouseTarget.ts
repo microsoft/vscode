@@ -800,11 +800,15 @@ export class MouseTargetFactory {
 					return request.fulfillContentEmpty(pos, detail);
 				}
 
-				const position = ctx.viewLineHitTestProvider.getPositionAtCoordinate(lineNumber, request.mouseContentHorizontalOffset);
-				if (position) {
+				const hitPosition = ctx.viewLineHitTestProvider.getPositionAtCoordinate(lineNumber, request.mouseContentHorizontalOffset);
+				if (hitPosition) {
+					// Like `doHitTest`, report the injected text (inlay hints, ghost text, color swatches) under the mouse,
+					// and move the position out of it
+					const injectedText = ctx.viewModel.getInjectedTextAt(hitPosition);
+					const position = ctx.viewModel.normalizePosition(hitPosition, PositionAffinity.None);
 					const detail: IMouseTargetContentTextData = {
-						injectedText: null,
-						mightBeForeignElement: false
+						injectedText,
+						mightBeForeignElement: !!injectedText
 					};
 					return request.fulfillContentText(position, EditorRange.fromPositions(position, position), detail);
 				}

@@ -6,7 +6,6 @@
 import { ServiceCollection } from '../../platform/instantiation/common/serviceCollection.js';
 import { ILogService } from '../../platform/log/common/log.js';
 import { IBrowserMainWorkbench } from '../../workbench/browser/web.main.js';
-import { DesktopWorkbench as SessionsWorkbench } from '../browser/desktopWorkbench.js';
 import { SessionsBrowserMain } from '../browser/web.main.js';
 import { Emitter, Event } from '../../base/common/event.js';
 import { CancellationToken } from '../../base/common/cancellation.js';
@@ -23,7 +22,6 @@ import { Disposable } from '../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../workbench/common/contributions.js';
 import { IChatProgress } from '../../workbench/contrib/chat/common/chatService/chatService.js';
 import { IChatSessionsService, IChatSessionItem, ChatSessionStatus, IChatSessionHistoryItem, IChatSessionItemsDelta, IChatSessionProviderOptionItem } from '../../workbench/contrib/chat/common/chatSessionsService.js';
-import { IGitService, IGitExtensionDelegate, IGitRepository } from '../../workbench/contrib/git/common/gitService.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../platform/files/common/inMemoryFilesystemProvider.js';
 import { VSBuffer } from '../../base/common/buffer.js';
@@ -33,7 +31,7 @@ import { ServiceIdentifier } from '../../platform/instantiation/common/instantia
 import { IWorkbench, IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
 import { isEqual } from '../../base/common/resources.js';
 import { IChatSessionFileChange } from '../../workbench/common/chatSessionFileChange.js';
-import { SessionsWorkbenchFactory } from '../browser/workbenchFactory.js';
+import type { SessionsWorkbenchFactory } from '../browser/workbenchFactory.js';
 import { IAgentHostFilterService } from '../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../workbench/contrib/chat/common/languageModels.js';
 
@@ -547,17 +545,6 @@ class MockLanguageModelContribution extends Disposable implements IWorkbenchCont
 registerWorkbenchContribution2(MockLanguageModelContribution.ID, MockLanguageModelContribution, WorkbenchPhase.BlockStartup);
 
 // ---------------------------------------------------------------------------
-// MockGitService — resolves immediately instead of waiting 10s for delegate
-// ---------------------------------------------------------------------------
-
-class MockGitService implements IGitService {
-	declare readonly _serviceBrand: undefined;
-	readonly repositories: Iterable<IGitRepository> = [];
-	setDelegate(_delegate: IGitExtensionDelegate) { return Disposable.None; }
-	async openRepository(_uri: URI) { return undefined; }
-}
-
-// ---------------------------------------------------------------------------
 // TestSessionsBrowserMain
 // ---------------------------------------------------------------------------
 
@@ -572,15 +559,10 @@ export class TestSessionsBrowserMain extends SessionsBrowserMain {
 
 	private _savedDescriptors: [ServiceIdentifier<any>, SyncDescriptor<any>][] = [];
 
-	/**
-	 * @param workbenchFactory Creates the workbench under test. Defaults to the
-	 * classic desktop workbench (never the single-pane variant) so existing E2E
-	 * scenarios keep their layout; the mobile test entry passes the mobile factory.
-	 */
 	constructor(
 		domElement: HTMLElement,
 		configuration: IWorkbenchConstructionOptions,
-		workbenchFactory: SessionsWorkbenchFactory = (parent, options, serviceCollection, logService) => new SessionsWorkbench(parent, options, serviceCollection, logService),
+		workbenchFactory: SessionsWorkbenchFactory,
 	) {
 		super(domElement, configuration, workbenchFactory);
 	}
@@ -593,7 +575,6 @@ export class TestSessionsBrowserMain extends SessionsBrowserMain {
 		const overrides: [ServiceIdentifier<any>, SyncDescriptor<any>][] = [
 			[IChatEntitlementService, new SyncDescriptor(MockChatEntitlementService)],
 			[IDefaultAccountService, new SyncDescriptor(MockDefaultAccountService)],
-			[IGitService, new SyncDescriptor(MockGitService)],
 		];
 		for (const [serviceId, mockDescriptor] of overrides) {
 			const idx = registry.findIndex(([id]) => id === serviceId);

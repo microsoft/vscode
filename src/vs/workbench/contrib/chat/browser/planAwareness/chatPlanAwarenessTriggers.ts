@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { escapeMarkdownSyntaxTokens, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, observableFromEvent, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { language } from '../../../../../base/common/platform.js';
 import { removeAnsiEscapeCodes } from '../../../../../base/common/strings.js';
 import { localize } from '../../../../../nls.js';
@@ -15,7 +16,8 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { ITerminalCommand, TerminalCapability } from '../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { ISCMRepository, ISCMRepositoryNotice, ISCMService, ISCMViewService } from '../../../scm/common/scm.js';
+import { IViewsService } from '../../../../services/views/common/viewsService.js';
+import { ISCMRepository, ISCMRepositoryNotice, ISCMService, ISCMViewService, VIEW_PANE_ID as SCM_VIEW_PANE_ID } from '../../../scm/common/scm.js';
 import { ITerminalInstance, ITerminalService } from '../../../terminal/browser/terminal.js';
 import { ChatModeKind } from '../../common/constants.js';
 import { getAgentLimitState, getPlanCreditsAvailableFact, getPlanFactMarkdown, IPlanSummary, ITerminalAgent, parseAgentCommandLine, parseTerminalAgents, PlanNudgeId, PlanNudgeSurface } from '../../common/planAwareness/chatPlanAwareness.js';
@@ -51,6 +53,7 @@ export class ChatPlanAwarenessTriggers extends Disposable implements IWorkbenchC
 		@ISCMService private readonly scmService: ISCMService,
 		@ISCMViewService private readonly scmViewService: ISCMViewService,
 		@IProductService productService: IProductService,
+		@IViewsService private readonly viewsService: IViewsService,
 	) {
 		super();
 
@@ -86,6 +89,9 @@ export class ChatPlanAwarenessTriggers extends Disposable implements IWorkbenchC
 		this.agentTerminals.set(instance, instance.onData(data => {
 			output = (output + removeAnsiEscapeCodes(data)).slice(-AGENT_OUTPUT_WINDOW);
 			const state = getAgentLimitState(output, agentCommand.agent);
+			if (state === 'reached' || (state === 'approaching' && !approaching)) {
+				this.planAwarenessService.logMomentTrigger(PlanNudgeId.AgentUsageLimit);
+			}
 			if (state === 'reached') {
 				this.agentTerminals.deleteAndDispose(instance);
 				this.planAwarenessService.showMoment(this.moments.agentUsageLimit(agentCommand.agent, agentCommand.prompt, true));
@@ -110,6 +116,16 @@ export class ChatPlanAwarenessTriggers extends Disposable implements IWorkbenchC
 			return plan && this.getReviewNotice(repository, plan);
 		});
 		const changesChanged = observableSignalFromEvent(this, repository.provider.onDidChangeResources);
+		const shownInView = observableFromEvent(this,
+			Event.any<unknown>(this.viewsService.onDidChangeViewVisibility, this.scmViewService.onDidChangeVisibleRepositories),
+			() => this.viewsService.isViewVisible(SCM_VIEW_PANE_ID) && this.scmViewService.visibleRepositories.includes(repository));
+		// Every experiment arm logs the trigger where the notice would show: the Source Control view shows the repository with changes
+		store.add(autorun(reader => {
+			changesChanged.read(reader);
+			if (this.planAwarenessService.targeted.read(reader) && shownInView.read(reader) && repository.provider.groups.some(group => group.resources.length > 0)) {
+				this.planAwarenessService.logMomentTrigger(PlanNudgeId.ReviewChanges);
+			}
+		}));
 		store.add(autorun(reader => {
 			changesChanged.read(reader);
 			const notice = reviewNotice.read(reader);
@@ -119,7 +135,7 @@ export class ChatPlanAwarenessTriggers extends Disposable implements IWorkbenchC
 			// user opens the view.
 			const show = !!notice && hasChanges && !this.reviewNoticeHidden.read(reader) && (this.reviewNoticeShown
 				? this.planAwarenessService.developerMode.read(reader).has(PlanNudgeId.ReviewChanges)
-				|| (!!this.planAwarenessService.summary.read(reader) && !this.planAwarenessService.isDismissed(PlanNudgeId.ReviewChanges, reader))
+				|| (!!this.planAwarenessService.summary.read(reader) && this.planAwarenessService.isTurnedOn(PlanNudgeId.ReviewChanges, reader) && !this.planAwarenessService.isDismissed(PlanNudgeId.ReviewChanges, reader))
 				: this.planAwarenessService.canShow(PlanNudgeId.ReviewChanges, PlanNudgeSurface.Hint, reader));
 			const next = show ? notice : undefined;
 			if (next !== shownNotice) {

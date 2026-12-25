@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { exec, spawnSync } from 'child_process';
+import { execFile, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import { glob } from 'glob';
 import * as jsonc from 'jsonc-parser';
@@ -17,7 +17,7 @@ const CHAT_LIB_DIR = path.join(REPO_ROOT, 'chat-lib');
 // The root of the vscode repository, whose pnpm workspace Copilot and chat-lib are members of
 const WORKSPACE_ROOT = path.join(REPO_ROOT, '..', '..');
 const TARGET_DIR = path.join(CHAT_LIB_DIR, 'src');
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 // Entry point - follow imports from the main chat-lib file
 // Note: All *.ts files in src/lib/node/test/ are automatically included
@@ -854,8 +854,9 @@ class ChatLibExtractor {
 		console.log('Compiling TypeScript to validate module...');
 
 		try {
-			// Change to the chat-lib directory and run TypeScript compiler
-			const { stdout, stderr } = await execAsync('npx tsc6 --noEmit', {
+			// Bypass npx's shell-dependent launcher selection on Windows.
+			const tscPath = require.resolve('typescript/bin/tsc6', { paths: [CHAT_LIB_DIR] });
+			const { stderr } = await execFileAsync(process.execPath, [tscPath, '--noEmit'], {
 				cwd: CHAT_LIB_DIR,
 				timeout: 60000 // 60 second timeout
 			});

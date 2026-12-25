@@ -8,7 +8,7 @@ import { Disposable, l10n, LogOutputChannel, ProgressLocation, scm, SourceContro
 import { ActionButton } from './actionButton';
 import { GitArtifactProvider } from './artifactProvider';
 import { GitQuickDiffProvider, StagedResourceQuickDiffProvider } from './quickDiffProvider';
-import type { GitResourceGroup, IRepositoryResolver, Repository } from './repository';
+import type { GitResourceGroup, IRepositoryResolver, Repository, Resource } from './repository';
 import { debounceEvent, dispose, EmptyDisposable, eventToPromise, filterEvent, IDisposable, isCopilotWorktreeFolder, onceEvent } from './util';
 import { OperationKind } from './operation';
 import type { CommitCommandsCenter } from './postCommitCommands';
@@ -234,11 +234,21 @@ export class GitSourceControl implements Disposable {
 	}
 
 	private updateResourceStates(): void {
-		this.indexGroup.resourceStates = [...this.repository.indexChanges];
+		this.updateResourceGroup(this.indexGroup, this.repository.indexChanges);
 		this.mergeGroup.resourceStates = [...this.repository.mergeChanges];
 		this.untrackedGroup.resourceStates = [...this.repository.untrackedChanges];
-		this.workingTreeGroup.resourceStates = [...this.repository.workingTreeChanges];
+		this.updateResourceGroup(this.workingTreeGroup, this.repository.workingTreeChanges);
 		this.setCountBadge();
+	}
+
+	private updateResourceGroup(group: GitResourceGroup, resources: readonly Resource[]): void {
+		group.resourceStates = [...resources];
+
+		// Use an explicit non-empty value: undefined is omitted from group updates over RPC.
+		const contextValue = resources.length === 0 ? 'gitEmpty' : 'gitNonEmpty';
+		if (group.contextValue !== contextValue) {
+			group.contextValue = contextValue;
+		}
 	}
 
 	private setCountBadge(): void {

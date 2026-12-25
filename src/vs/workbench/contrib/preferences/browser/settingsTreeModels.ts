@@ -19,7 +19,7 @@ import { IManagedSettingsPresentationService } from '../../../services/configura
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { USER_LOCAL_AND_REMOTE_SETTINGS } from '../../../../platform/request/common/request.js';
 import { AgentSandboxSettingId } from '../../../../platform/sandbox/common/settings.js';
-import { APPLICATION_SCOPES, FOLDER_SCOPES, IWorkbenchConfigurationService, LOCAL_MACHINE_SCOPES, REMOTE_MACHINE_SCOPES, WORKSPACE_SCOPES } from '../../../services/configuration/common/configuration.js';
+import { APPLICATION_SCOPES, FOLDER_SCOPES, isLayoutOverridableSetting, IWorkbenchConfigurationService, LOCAL_MACHINE_SCOPES, REMOTE_MACHINE_SCOPES, WORKSPACE_SCOPES } from '../../../services/configuration/common/configuration.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IExtensionSetting, ISearchResult, ISetting, ISettingMatch, SettingMatchType, SettingValueType } from '../../../services/preferences/common/preferences.js';
 import { IUserDataProfileService } from '../../../services/userDataProfile/common/userDataProfile.js';
@@ -161,6 +161,12 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	policyValueDescription: string | undefined;
 
 	/**
+	 * Explains a default the organization supplies without locking the setting. Never set alongside
+	 * {@link hasPolicyValue}.
+	 */
+	managedDefaultDescription: string | undefined;
+
+	/**
 	 * Whether the setting is read-only in the Agents window.
 	 */
 	isAgentsReadOnly = false;
@@ -298,6 +304,10 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 	}
 
 	private getTargetToInspect(setting: ISetting): SettingsTarget {
+		// The Layout tab shows the values of the active named layout, also of settings that apply to all profiles
+		if (this.settingsTarget === ConfigurationTarget.LAYOUT) {
+			return ConfigurationTarget.LAYOUT;
+		}
 		if (!this.userDataProfileService.currentProfile.isDefault && !this.userDataProfileService.currentProfile.useDefaultFlags?.settings) {
 			if (setting.scope === ConfigurationScope.APPLICATION) {
 				return ConfigurationTarget.APPLICATION;
@@ -331,6 +341,10 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		}
 		if ((languageSelector || targetSelector !== 'userLocalValue') && typeof inspected.userLocalValue !== 'undefined') {
 			overriddenScopeList.push('user:');
+		}
+		// A named layout has no language specific values
+		if (!languageSelector && targetSelector !== 'layoutValue' && typeof inspected.layoutValue !== 'undefined') {
+			overriddenScopeList.push('layout:');
 		}
 
 		if (inspected.overrideIdentifiers) {
@@ -368,6 +382,7 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 		this.policyValueDescription = inspected.policyValue !== undefined
 			? Registry.as<IConfigurationRegistry>(Extensions.Configuration).getConfigurationProperties()[this.setting.key]?.policyValueDescription?.(inspected.policyValue, inspected[targetSelector])
 			: undefined;
+		this.managedDefaultDescription = this.hasPolicyValue ? undefined : this.managedSettingsPresentationService.getDefaultDescription(this.setting.key);
 		if (this.hasPolicyValue) {
 			isConfigured = false; // The user did not manually configure the setting themselves.
 			displayValue = policyValue;
@@ -470,6 +485,11 @@ export class SettingsTreeSettingElement extends SettingsTreeElement {
 
 	matchesScope(scope: SettingsTarget, isRemote: boolean): boolean {
 		const configTarget = URI.isUri(scope) ? ConfigurationTarget.WORKSPACE_FOLDER : scope;
+
+		// A named layout can only define the settings that are layout overridable
+		if (configTarget === ConfigurationTarget.LAYOUT) {
+			return isLayoutOverridableSetting(this.setting.key);
+		}
 
 		if (!this.setting.scope) {
 			return true;
@@ -755,7 +775,7 @@ export class SettingsTreeModel implements IDisposable {
 interface IInspectResult {
 	isConfigured: boolean;
 	inspected: IConfigurationValue<unknown>;
-	targetSelector: 'applicationValue' | 'userLocalValue' | 'userRemoteValue' | 'workspaceValue' | 'workspaceFolderValue';
+	targetSelector: 'applicationValue' | 'userLocalValue' | 'userRemoteValue' | 'workspaceValue' | 'workspaceFolderValue' | 'layoutValue';
 	inspectedLanguageOverrides: Map<string, IConfigurationValue<unknown>>;
 	languageSelector: string | undefined;
 }
@@ -767,12 +787,14 @@ export function inspectSetting(key: string, target: SettingsTarget, languageFilt
 		target === ConfigurationTarget.USER_LOCAL ? 'userLocalValue' :
 			target === ConfigurationTarget.USER_REMOTE ? 'userRemoteValue' :
 				target === ConfigurationTarget.WORKSPACE ? 'workspaceValue' :
-					'workspaceFolderValue';
+					target === ConfigurationTarget.LAYOUT ? 'layoutValue' :
+						'workspaceFolderValue';
 	const targetOverrideSelector = target === ConfigurationTarget.APPLICATION ? 'application' :
 		target === ConfigurationTarget.USER_LOCAL ? 'userLocal' :
 			target === ConfigurationTarget.USER_REMOTE ? 'userRemote' :
 				target === ConfigurationTarget.WORKSPACE ? 'workspace' :
-					'workspaceFolder';
+					target === ConfigurationTarget.LAYOUT ? 'layout' :
+						'workspaceFolder';
 	let isConfigured = typeof inspected[targetSelector] !== 'undefined';
 
 	const overrideIdentifiers = inspected.overrideIdentifiers;

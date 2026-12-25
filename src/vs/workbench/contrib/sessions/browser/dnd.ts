@@ -95,6 +95,7 @@ export function fillSessionChatDragData(e: DragEvent, sessionId: string, resourc
 	const data: IDraggedSessionChat = { sessionId, resource: resource.toString(), ...(isDetached ? { isDetached: true } : {}) };
 	e.dataTransfer?.setData(SessionsDataTransfers.CHAT, JSON.stringify(data));
 	e.dataTransfer?.setData(getSessionChatDragType(sessionId), '');
+	e.dataTransfer?.setData(getSessionChatResourceDragType(data.resource), '');
 	if (isDetached) {
 		e.dataTransfer?.setData(SessionsDataTransfers.DETACHED_CHAT, '');
 	}
@@ -113,6 +114,18 @@ export function isSessionChatDrag(e: DragEvent, sessionId?: string): boolean {
 
 function getSessionChatDragType(sessionId: string): string {
 	return `${SessionsDataTransfers.CHAT}.${(stringHash(sessionId, 0) >>> 0).toString(16)}`;
+}
+
+/**
+ * Whether the drag carries the session chat with the given resource. Reads the
+ * `dataTransfer` **types**, so it works during `dragover`.
+ */
+export function isSessionChatDragOf(e: DragEvent, resource: string): boolean {
+	return e.dataTransfer?.types.includes(getSessionChatResourceDragType(resource)) === true;
+}
+
+function getSessionChatResourceDragType(resource: string): string {
+	return `${SessionsDataTransfers.CHAT}.resource.${(stringHash(resource, 0) >>> 0).toString(16)}`;
 }
 
 /**

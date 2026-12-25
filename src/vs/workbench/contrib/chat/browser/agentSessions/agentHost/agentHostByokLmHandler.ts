@@ -34,7 +34,7 @@ import {
 	ILanguageModelsService,
 } from '../../../common/languageModels.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
-import { IAgentHostModelSourceStatusService } from './agentHostModelSourceRegistrar.js';
+import { IAgentHostModelSourceStatusService } from './agentHostModelSourceStatusService.js';
 
 const STATEFUL_MARKER_MIME_TYPE = 'stateful_marker';
 const USAGE_MIME_TYPE = 'usage';

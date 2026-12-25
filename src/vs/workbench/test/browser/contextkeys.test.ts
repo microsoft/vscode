@@ -5,7 +5,11 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../base/common/event.js';
+import { Schemas } from '../../../base/common/network.js';
 import { URI } from '../../../base/common/uri.js';
+import { mock } from '../../../base/test/common/mock.js';
+import { ITextModel } from '../../../editor/common/model.js';
+import { IModelService } from '../../../editor/common/services/model.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../platform/commands/common/commands.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../platform/actions/common/actions.js';
@@ -19,7 +23,11 @@ import '../../browser/actions/layoutActions.js';
 import '../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
 import { DEFAULT_EDITOR_PART_OPTIONS } from '../../browser/parts/editor/editor.js';
 import { WorkbenchContextKeysHandler } from '../../browser/contextkeys.js';
-import { VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
+import { canSwitchUntitledEditor, VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities } from '../../common/editor.js';
+import { EditorInput } from '../../common/editor/editorInput.js';
+import { SideBySideEditorInput } from '../../common/editor/sideBySideEditorInput.js';
+import { IEditorService } from '../../services/editor/common/editorService.js';
 import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 import { TestLayoutService, workbenchInstantiationService } from './workbenchTestServices.js';
@@ -216,5 +224,54 @@ suite('Workbench Context Keys', () => {
 			secondarySideBarMaximized: shown({ chatPartVisible: true, auxiliaryBarMaximized: true }),
 			steps,
 		}, { chatShows: offered, chatHidden: [], agentsWindow: [], auxiliaryWindow: [], otherGroups: [], secondarySideBarMaximized: [], steps: ['setEditorHiddenByChat(true)'] });
+	});
+
+	test('canSwitchUntitledEditor distinguishes text-backed editors from binary custom editors', () => {
+		const untitled = URI.from({ scheme: Schemas.untitled, path: 'Untitled-1' });
+		const file = URI.file('/workspace/example.txt');
+		class TestEditorInput extends EditorInput {
+			constructor(
+				override readonly resource: URI,
+				private readonly id: string,
+				private readonly caps: EditorInputCapabilities = EditorInputCapabilities.None,
+			) {
+				super();
+			}
+
+			override get typeId(): string { return 'test.editor'; }
+			override get editorId(): string { return this.id; }
+			override get capabilities(): EditorInputCapabilities { return this.caps; }
+		}
+		const noModels = new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return null; }
+		};
+		const withModel = new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return new class extends mock<ITextModel>() { }; }
+		};
+		const defaultUntitled = disposables.add(new TestEditorInput(untitled, DEFAULT_EDITOR_ASSOCIATION.id, EditorInputCapabilities.Untitled));
+		const textCustomUntitled = disposables.add(new TestEditorInput(untitled, 'vscode.markdown.editor', EditorInputCapabilities.Untitled | EditorInputCapabilities.UsesTextModel));
+		const binaryCustomUntitled = disposables.add(new TestEditorInput(untitled, 'luna.editor', EditorInputCapabilities.Untitled));
+		const binaryCustomFile = disposables.add(new TestEditorInput(file, 'luna.editor'));
+		const editorService = new class extends mock<IEditorService>() { };
+		const splitDefaultUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, defaultUntitled, defaultUntitled, editorService));
+		const splitBinaryUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, binaryCustomUntitled, binaryCustomUntitled, editorService));
+
+		assert.deepStrictEqual({
+			defaultUntitled: canSwitchUntitledEditor(defaultUntitled, noModels),
+			splitDefaultUntitled: canSwitchUntitledEditor(splitDefaultUntitled, withModel),
+			splitBinaryUntitled: canSwitchUntitledEditor(splitBinaryUntitled, withModel),
+			textCustomWithModel: canSwitchUntitledEditor(textCustomUntitled, withModel),
+			textCustomWithoutModel: canSwitchUntitledEditor(textCustomUntitled, noModels),
+			binaryCustomWithStaleModel: canSwitchUntitledEditor(binaryCustomUntitled, withModel),
+			binaryCustomFile: canSwitchUntitledEditor(binaryCustomFile, noModels),
+		}, {
+			defaultUntitled: true,
+			splitDefaultUntitled: true,
+			splitBinaryUntitled: false,
+			textCustomWithModel: true,
+			textCustomWithoutModel: false,
+			binaryCustomWithStaleModel: false,
+			binaryCustomFile: true,
+		});
 	});
 });

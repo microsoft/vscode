@@ -53,6 +53,7 @@ namespace WebviewState {
 
 	export class Initializing {
 		readonly type = Type.Initializing;
+		focusOnReady = false;
 
 		constructor(
 			public pendingMessages: Array<{
@@ -113,7 +114,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 	});
 
-	private readonly _expectedServiceWorkerVersion = 6; // Keep this in sync with the version in service-worker.js
+	private readonly _expectedServiceWorkerVersion = 8; // Keep this in sync with the version in service-worker.js
 
 	private _element: HTMLIFrameElement | undefined;
 	protected get element(): HTMLIFrameElement | undefined { return this._element; }
@@ -248,8 +249,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this._onDidWheel.fire(event);
 		}));
 
-		this._register(this.on('did-mouse-move', ({ screenX, screenY }) => {
-			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY } }));
+		this._register(this.on('did-mouse-move', ({ screenX, screenY, buttons }) => {
+			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY, buttons } }));
 		}));
 
 		this._register(this.on('did-find', ({ didFind }) => {
@@ -272,6 +273,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this.handleKeyEvent('keyup', data);
 		}));
 
+		// A native menu can close after its replacement has already opened.
+		let openContextMenus = 0;
 		this._register(this.on('did-context-menu', (data) => {
 			if (!this.element) {
 				return;
@@ -293,18 +296,25 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				getAnchor: () => ({
 					x: elementBox.x + data.clientX,
 					y: elementBox.y + data.clientY
-				})
+				}),
+				onShow: () => {
+					if (++openContextMenus === 1) {
+						this._send('set-context-menu-visible', { visible: true });
+					}
+				},
+				onHide: () => {
+					if (--openContextMenus === 0) {
+						this._send('set-context-menu-visible', { visible: false });
+					}
+				},
 			});
-			this._send('set-context-menu-visible', { visible: true });
 		}));
 
 		this._register(this.on('load-resource', async (entry) => {
 			try {
-				// Restore the authority we previously encoded
-				const authority = decodeAuthority(entry.authority);
 				const uri = URI.from({
 					scheme: entry.scheme,
-					authority: authority,
+					authority: entry.isRawAuthority ? entry.authority : decodeAuthority(entry.authority),
 					path: decodeURIComponent(entry.path), // This gets re-encoded
 					query: entry.query ? decodeURIComponent(entry.query) : entry.query,
 				});
@@ -325,7 +335,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		this._register(Event.runAndSubscribe(webviewThemeDataProvider.onThemeDataChanged, () => this.style()));
 		this._register(_accessibilityService.onDidChangeReducedMotion(() => this.style()));
 		this._register(_accessibilityService.onDidChangeScreenReaderOptimized(() => this.style()));
-		this._register(contextMenuService.onDidHideContextMenu(() => this._send('set-context-menu-visible', { visible: false })));
 
 		this._confirmBeforeClose = configurationService.getValue<string>('window.confirmBeforeClose');
 
@@ -593,12 +602,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 				this.element?.classList.add('ready');
 
-				if (this._state.type === WebviewState.Type.Initializing) {
-					this._state.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
-				}
+				const previousState = this._state;
 				this._state = WebviewState.Ready;
-
 				this._readyListener.clear();
+
+				if (previousState.type === WebviewState.Type.Initializing) {
+					previousState.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
+					if (previousState.focusOnReady && targetWindow.document.activeElement === this._mountContainer && targetWindow.document.hasFocus()) {
+						this._doFocus();
+					}
+				}
 			}
 		});
 		this._readyListener.value = subscription;
@@ -1043,6 +1056,22 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			return;
 		}
 
+		const container = this._mountContainer;
+		if (container && this._state.type === WebviewState.Type.Initializing) {
+			// Focusing the iframe before its initial navigation finishes loses focus to the document body.
+			this._state.focusOnReady = true;
+			if (!container.hasAttribute('tabindex')) {
+				container.tabIndex = -1;
+			}
+			container.focus({ preventScroll: true });
+			return;
+		}
+
+		if (container && !container.ownerDocument.hasFocus()) {
+			// Element focus goes through the workbench's window activation; contentWindow.focus() alone does not.
+			container.ownerDocument.body.focus();
+		}
+
 		try {
 			this.element.contentWindow?.focus();
 		} catch {
@@ -1068,11 +1097,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			if (this.window?.document.activeElement && this.window.document.activeElement !== this.element && this.window.document.activeElement?.tagName !== 'BODY') {
 				return;
 			}
-
-			// It is possible for the webview to be contained in another window
-			// that does not have focus. As such, also focus the body of the
-			// webview's window to ensure it is properly receiving keyboard focus.
-			this.window?.document.body?.focus();
 
 			this._send('focus', undefined);
 		});

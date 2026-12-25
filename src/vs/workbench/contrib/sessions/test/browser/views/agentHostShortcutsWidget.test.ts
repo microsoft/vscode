@@ -82,7 +82,7 @@ suite('AgentHostShortcutsWidget', () => {
 			toolbarPresent: !!toolbar,
 			contentPresent: !!content,
 			collapsed: toolbar?.classList.contains('collapsed') ?? false,
-			hasChevron: !!container.querySelector('.ai-customization-chevron, .agent-host-toolbar-chevron'),
+			hasChevron: !!container.querySelector('.agent-host-toolbar-chevron'),
 		}, {
 			toolbarPresent: true,
 			contentPresent: true,

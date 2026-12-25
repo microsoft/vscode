@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { formatUnavailableAutomationsMessage, getConnectedAutomationRemoteCount } from '../../browser/views/automationCataloguePresentation.js';
+import { formatUnavailableAutomationsMessage, getAutomationRemoteStatusPresentation, getConnectedAutomationRemoteCount } from '../../browser/views/automationCataloguePresentation.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 
 suite('Automation catalogue presentation', () => {
@@ -34,7 +34,6 @@ suite('Automation catalogue presentation', () => {
 			{ id: 'host5', label: 'Host 5', unavailableReasonCode: 'incompatible' },
 			{ id: 'host6', label: 'Host 6', unavailableReasonCode: 'initializing' },
 		]), [
-			'- The agent host is disconnected on Host 1, Host 4.',
 			'- Automations are disabled on Host 2.',
 			'- Automations are not supported on Host 3.',
 			'- The agent host needs to be updated to use automations on Host 5.',
@@ -51,7 +50,6 @@ suite('Automation catalogue presentation', () => {
 			{ id: 'host5', label: 'Host 5' },
 		]), [
 			'- Automations are unavailable on Host 1, Host 3. Custom failure.',
-			'- The agent host is disconnected on Host 2.',
 			'- Automations are unavailable on Host 4. disconnected',
 			'- Automations are unavailable on Host 5.',
 		].join('\n'));
@@ -67,15 +65,29 @@ suite('Automation catalogue presentation', () => {
 			'Some automations are unavailable.',
 			'Automations are unavailable on Host 1.',
 			'Automations are unavailable on Host 1, Host 2.',
-			'The agent host is disconnected on Host 1.',
+			'',
 		]);
 	});
 
-	test('omits the bullet for multiple providers sharing one reason', () => {
+	test('omits disconnected hosts even when they supply a custom warning', () => {
 		assert.strictEqual(formatUnavailableAutomationsMessage([
 			{ id: 'host1', label: 'Host 1', unavailableReasonCode: 'disconnected' },
-			{ id: 'host2', label: 'Host 2', unavailableReasonCode: 'disconnected' },
-		]), 'The agent host is disconnected on Host 1, Host 2.');
+			{ id: 'host2', label: 'Host 2', unavailableReasonCode: 'disconnected', unavailableMessage: 'Reconnect to Host 2.' },
+		]), '');
+	});
+
+	test('suppresses disconnected providers regardless of remote management availability', () => {
+		assert.deepStrictEqual([false, true].map(managementEnabled => {
+			const { visibleUnavailableProviders, suppressedAllReasons } = getAutomationRemoteStatusPresentation([
+				{ id: 'wsl', label: 'WSL', unavailableReasonCode: 'disconnected' },
+				{ id: 'ssh', label: 'SSH', unavailableReasonCode: 'disconnected' },
+				{ id: 'local', label: 'This Computer', unavailableReasonCode: 'disconnected' },
+			], [], managementEnabled);
+			return { visibleUnavailableProviders, suppressedAllReasons };
+		}), [
+			{ visibleUnavailableProviders: [], suppressedAllReasons: true },
+			{ visibleUnavailableProviders: [], suppressedAllReasons: true },
+		]);
 	});
 
 	test('uses a provider-supplied message instead of naming the provider', () => {

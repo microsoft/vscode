@@ -21,7 +21,7 @@ import { ILogService } from '../../log/common/log.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { clientGitCredentialOperationValidator, type ClientForwardingDescription, type ClientForwardingSocket, type ClientGitConfig, type ClientGitCredentialOperation, type ClientGpgKeys } from '../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingEnvVar } from '../common/agentService.js';
-import { ClientForwardingTelemetry, getClientForwardingSetup, getGitCredentialOutcome, type ClientForwardingGitConfigSetup, type ClientForwardingGitIdentitySetup, type ClientForwardingSocketOutcome, type IClientForwardingSetupState } from './agentHostClientForwardingTelemetry.js';
+import { ClientForwardingTelemetry, getClientForwardingSetup, getGitCredentialErrorOutcome, getGitCredentialOutcome, getSocketErrorOutcome, type ClientForwardingGitConfigSetup, type ClientForwardingGitIdentitySetup, type ClientForwardingSocketErrorCategory, type ClientForwardingSocketOutcome, type IClientForwardingSetupState } from './agentHostClientForwardingTelemetry.js';
 import { parseGpgDirs, useKeyboxdPattern } from './clientForwardingHost.js';
 import { applyClientGitConfig, IClientGitConfigTarget } from './clientGitConfig.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
@@ -442,7 +442,7 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 		} catch (error) {
 			this._logService.warn('[AgentHostClientForwarding] Git credential request failed', error);
 			response.writeHead(502).end();
-			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, 'error');
+			this._telemetry.reportGitCredentialUse(clientId, content.operation, content.input, getGitCredentialErrorOutcome(error));
 		}
 	}
 
@@ -666,9 +666,13 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 		const connection: IForwardedConnection = { socket, client, open: false, sandboxed: false, pending: [] };
 		this._connections.set(id, connection);
 		// A connection sandboxing closed while the client was connecting was not forwarded.
-		const report = (outcome: ClientForwardingSocketOutcome) => {
+		const report = (outcome: ClientForwardingSocketOutcome, errorCategory?: ClientForwardingSocketErrorCategory) => {
 			if (reportUse) {
-				this._telemetry.reportSocketUse(client.client.clientId, name, connection.sandboxed ? 'sandboxed' : outcome);
+				if (connection.sandboxed) {
+					this._telemetry.reportSocketUse(client.client.clientId, name, 'sandboxed');
+				} else {
+					this._telemetry.reportSocketUse(client.client.clientId, name, outcome, errorCategory);
+				}
 			}
 		};
 		socket.on('data', (data: Buffer) => {
@@ -698,7 +702,8 @@ export class AgentHostClientForwardingService extends Disposable implements IAge
 				client.client.sendData(id, data);
 			}
 		}, error => {
-			report('error');
+			const { outcome, errorCategory } = getSocketErrorOutcome(error);
+			report(outcome, errorCategory);
 			// Every use of a missing agent fails the same way.
 			if (!this._failedSockets.has(name)) {
 				this._failedSockets.add(name);

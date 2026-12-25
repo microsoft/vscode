@@ -15,6 +15,7 @@ import { IAgentConnection } from '../../../../../../platform/agentHost/common/ag
 import { supportsAgentHostDetachedWorktrees } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
 import { withAgentDevContainerWorktreeMetadata } from '../../../../../../platform/agentHost/common/meta/agentDevContainerWorktreeMeta.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { isChatDefaultSandboxEnabled } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { findDevContainerSample, getDevContainerSampleUrl } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { AgentCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
@@ -327,8 +328,10 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 		await raceCancellationError(draft.waitForConfigurationReady(), token);
 		const sourceConfig = await this.whenSessionConfigResolved(sessionId, token);
 		const sandboxValue = sourceConfig.values[SessionConfigKey.SandboxEnabled];
+		const defaultSandboxEnabled = isChatDefaultSandboxEnabled(this.getRootConfig(), sourceConfig.values)
+			?? isAgentSandboxEnabledValue(this._baseConfigurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled));
 		const sandboxEnabled = draft.agentProvider === CopilotCLISessionType.id
-			&& (sandboxValue === 'on' || (sandboxValue !== 'off' && isAgentSandboxEnabledValue(this._baseConfigurationService.getValue<AgentSandboxEnabledSettingValue>(AgentSandboxSettingId.AgentSandboxEnabled))));
+			&& (sandboxValue === 'on' || (sandboxValue !== 'off' && defaultSandboxEnabled));
 		let devContainerWorkspace = sourceWorkspace;
 		let detachedWorktree: { readonly handle: string; readonly worktree: URI; readonly connection: IAgentConnection } | undefined;
 		if (!sample && sourceConfig.values[SessionConfigKey.Isolation] === 'worktree') {
@@ -411,6 +414,10 @@ export abstract class DevContainerAgentHostSessionsProvider extends BaseAgentHos
 				targetConfig = await targetProvider.whenSessionConfigResolved(replacement.sessionId, token);
 			}
 			for (const [property, value] of Object.entries(sourceConfig.values)) {
+				// The target container draft resolves its own sandbox source for the container connection.
+				if (property === SessionConfigKey.SandboxSource) {
+					continue;
+				}
 				if ((detachedWorktree || sample) && property === SessionConfigKey.Isolation) {
 					continue;
 				}

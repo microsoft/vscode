@@ -45,7 +45,8 @@
 	flex-shrink: 0;
 }
 
-.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start {
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-start,
+.monaco-workbench .part > .title > .title-actions .start-debug-action-item .codicon-debug-continue {
 	width: 18px;
 	height: 22px;
 	padding-left: 2px;
@@ -239,6 +240,19 @@
 
 .debug-pane .debug-call-stack .load-all {
 	text-align: center;
+}
+
+/* Center rows within the visible width rather than the horizontally scrollable content width (#225594) */
+.debug-pane .debug-call-stack .monaco-list {
+	container-type: inline-size;
+}
+
+.debug-pane .debug-call-stack .stack-frame.label,
+.debug-pane .debug-call-stack .load-all,
+.debug-pane .debug-call-stack .show-more {
+	max-width: 100cqw;
+	position: relative;
+	left: var(--list-scroll-left-offset, 0px);
 }
 
 .debug-pane .debug-call-stack .show-more {

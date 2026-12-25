@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/imageCarousel.css';
+import '../common/imageCarouselConfiguration.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -11,10 +12,10 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { VSBuffer } from '../../../../base/common/buffer.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ImageCarouselEditor, ImageCarouselMarkingUpContext } from './imageCarouselEditor.js';
 import { ImageCarouselEditorInput } from './imageCarouselEditorInput.js';
+import { OPEN_IMAGE_CAROUSEL_COMMAND_ID, toImageCarouselCollectionArgs } from './imageCarouselCommand.js';
 import { ICarouselImage, IImageCarouselCollection } from './imageCarouselTypes.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
@@ -30,28 +31,6 @@ import { basename, dirname, extname } from '../../../../base/common/resources.js
 import { ResourceSet } from '../../../../base/common/map.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-
-// --- Configuration ---
-
-Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
-	id: 'imageCarousel',
-	title: localize('imageCarouselConfigurationTitle', "Images Preview"),
-	type: 'object',
-	properties: {
-		'imageCarousel.explorerContextMenu.enabled': {
-			type: 'boolean',
-			default: true,
-			markdownDescription: localize('imageCarousel.explorerContextMenu.enabled', "Controls whether the **Open in Images Preview** option appears in the Explorer context menu."),
-			tags: ['experimental'],
-		},
-		'imageCarousel.chat.enabled': {
-			type: 'boolean',
-			default: true,
-			description: localize('imageCarousel.chat.enabled', "Controls whether clicking an image attachment in chat opens the Images Preview viewer."),
-		},
-	}
-});
 
 // --- Editor Pane Registration ---
 
@@ -85,39 +64,12 @@ class ImageCarouselEditorInputSerializer implements IEditorSerializer {
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory)
 	.registerEditorSerializer(ImageCarouselEditorInput.ID, ImageCarouselEditorInputSerializer);
 
-// --- Args Types ---
-
-interface IOpenCarouselCollectionArgs {
-	readonly collection: IImageCarouselCollection;
-	readonly startIndex: number;
-}
-
-interface IOpenCarouselSingleImageArgs {
-	readonly name: string;
-	readonly mimeType: string;
-	readonly data: Uint8Array;
-	readonly title?: string;
-}
-
-function isCollectionArgs(args: unknown): args is IOpenCarouselCollectionArgs {
-	return typeof args === 'object' && args !== null
-		&& typeof (args as IOpenCarouselCollectionArgs).collection === 'object'
-		&& typeof (args as IOpenCarouselCollectionArgs).startIndex === 'number';
-}
-
-function isSingleImageArgs(args: unknown): args is IOpenCarouselSingleImageArgs {
-	return typeof args === 'object' && args !== null
-		&& typeof (args as IOpenCarouselSingleImageArgs).name === 'string'
-		&& typeof (args as IOpenCarouselSingleImageArgs).mimeType === 'string'
-		&& (args as IOpenCarouselSingleImageArgs).data instanceof Uint8Array;
-}
-
 // --- Actions ---
 
 class OpenImageInCarouselAction extends Action2 {
 	constructor() {
 		super({
-			id: 'workbench.action.chat.openImageInCarousel',
+			id: OPEN_IMAGE_CAROUSEL_COMMAND_ID,
 			title: localize2('openImageInCarousel', "Open in Images Preview"),
 			f1: false
 		});
@@ -125,33 +77,12 @@ class OpenImageInCarouselAction extends Action2 {
 
 	async run(accessor: ServicesAccessor, args?: unknown): Promise<void> {
 		const editorService = accessor.get(IEditorService);
-
-		let collection: IImageCarouselCollection;
-		let startIndex: number;
-
-		if (isCollectionArgs(args)) {
-			collection = args.collection;
-			startIndex = args.startIndex;
-		} else if (isSingleImageArgs(args)) {
-			collection = {
-				id: generateUuid(),
-				title: args.title ?? localize('imageCarousel.title', "Images Preview"),
-				sections: [{
-					title: '',
-					images: [{
-						id: generateUuid(),
-						name: args.name,
-						mimeType: args.mimeType,
-						data: VSBuffer.wrap(args.data),
-					}],
-				}],
-			};
-			startIndex = 0;
-		} else {
+		const collectionArgs = toImageCarouselCollectionArgs(args);
+		if (!collectionArgs) {
 			return;
 		}
 
-		const input = new ImageCarouselEditorInput(collection, startIndex);
+		const input = new ImageCarouselEditorInput(collectionArgs.collection, collectionArgs.startIndex);
 		await editorService.openEditor(input, { pinned: true });
 	}
 }

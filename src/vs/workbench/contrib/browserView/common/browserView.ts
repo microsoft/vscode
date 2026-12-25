@@ -59,6 +59,7 @@ import {
 	browserZoomFactors,
 	IBrowserViewState,
 	IBrowserDeviceProfile,
+	BrowserViewColorScheme,
 	IBrowserViewPermissionRequestEvent,
 	IBrowserElementSelectionState,
 	isBrowserViewStorageScopeShareableWithAgent,
@@ -505,7 +506,7 @@ export interface IBrowserViewWorkbenchService {
 	 * fails rather than load from the local network when it cannot use that network.
 	 * `onCreated` attaches its host before navigation, so load-time dialogs can be presented.
 	 */
-	createExternalBrowserView(initialUrl: string, openSource?: IntegratedBrowserOpenSource, networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void): Promise<IBrowserViewModel>;
+	createExternalBrowserView(initialUrl: string, openSource?: IntegratedBrowserOpenSource, networkOwner?: IBrowserViewOwner, onCreated?: (model: IBrowserViewModel) => void, colorScheme?: BrowserViewColorScheme): Promise<IBrowserViewModel>;
 
 	/**
 	 * Get an existing browser view for the given ID, or create a new one if it doesn't exist.
@@ -592,6 +593,8 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly elementSelectionState: IBrowserElementSelectionState;
 	readonly isAreaSelectionActive: boolean;
 	readonly device: IBrowserDeviceProfile | undefined;
+	/** The tab's color scheme override, if any. */
+	readonly colorScheme: 'light' | 'dark' | undefined;
 
 	readonly onDidChangeSharingState: Event<BrowserViewSharingState>;
 	readonly onDidChangeZoom: Event<void>;
@@ -614,6 +617,7 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly onDidPickArea: Event<IBrowserViewRect | undefined>;
 	readonly onDidChangeAreaSelectionActive: Event<boolean>;
 	readonly onDidChangeDevice: Event<IBrowserDeviceProfile | undefined>;
+	readonly onDidChangeColorScheme: Event<'light' | 'dark' | undefined>;
 	readonly onDidRequestPermission: Event<IBrowserViewPermissionRequestEvent>;
 	readonly onDidChangeDialog: Event<IBrowserViewDialog | undefined>;
 	readonly onDidRequestOpenExternal: Event<string>;
@@ -648,6 +652,7 @@ export interface IBrowserViewModel extends IDisposable {
 	setElementComments(update: IBrowserElementCommentsUpdate): Promise<void>;
 	toggleAreaSelection(enabled?: boolean): Promise<void>;
 	setDevice(device: IBrowserDeviceProfile | undefined): Promise<void>;
+	setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void>;
 }
 
 export type BrowserViewEventEmitters = { [K in keyof BrowserViewEventData]: Emitter<BrowserViewEventData[K]> };
@@ -656,6 +661,7 @@ export function createBrowserViewEventEmitters(store: DisposableStore): BrowserV
 	return {
 		onDidChangeAreaSelectionActive: store.add(new Emitter<BrowserViewEventData['onDidChangeAreaSelectionActive']>()),
 		onDidChangeAudiences: store.add(new Emitter<BrowserViewEventData['onDidChangeAudiences']>()),
+		onDidChangeColorScheme: store.add(new Emitter<BrowserViewEventData['onDidChangeColorScheme']>()),
 		onDidChangeDeviceEmulation: store.add(new Emitter<BrowserViewEventData['onDidChangeDeviceEmulation']>()),
 		onDidChangeDevToolsState: store.add(new Emitter<BrowserViewEventData['onDidChangeDevToolsState']>()),
 		onDidChangeElementSelectionState: store.add(new Emitter<BrowserViewEventData['onDidChangeElementSelectionState']>()),
@@ -704,6 +710,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	private _elementSelectionState: IBrowserElementSelectionState = { active: false, options: {} };
 	private _isAreaSelectionActive: boolean = false;
 	private _device: IBrowserDeviceProfile | undefined;
+	private _colorScheme: 'light' | 'dark' | undefined;
 
 	readonly history = this._register(new BrowserHistoryStore());
 	readonly permissions = this._register(new BrowserPermissionStore());
@@ -724,6 +731,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	get onDidChangeElementSelectionState() { return this._remoteEvents.onDidChangeElementSelectionState.event; }
 	get onDidPickArea() { return this._remoteEvents.onDidPickArea.event; }
 	get onDidChangeAreaSelectionActive() { return this._remoteEvents.onDidChangeAreaSelectionActive.event; }
+	get onDidChangeColorScheme() { return this._remoteEvents.onDidChangeColorScheme.event; }
 	get onDidRequestPermission() { return this._remoteEvents.onDidRequestPermission.event; }
 	get onDidChangeDialog() { return this._remoteEvents.onDidChangeDialog.event; }
 	get onDidRequestOpenExternal() { return this._remoteEvents.onDidRequestOpenExternal.event; }
@@ -782,6 +790,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 		this._elementSelectionState = initialState.elementSelectionState;
 		this._isAreaSelectionActive = initialState.isAreaSelectionActive;
 		this._device = initialState.device;
+		this._colorScheme = initialState.colorScheme;
 		this._audiences = initialState.audiences;
 		this._isInMemory = isInMemoryStorageScope(this._session.scope);
 		this._zoomHost = parseZoomHost(this._url);
@@ -880,6 +889,9 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 				this._onDidChangeDevice.fire(device);
 			}
 		}));
+		this._register(this.onDidChangeColorScheme(scheme => {
+			this._colorScheme = scheme;
+		}));
 
 		this._register(this.onDidChangeElementSelectionState(state => {
 			if (state.active && !this._elementSelectionState.active) {
@@ -941,6 +953,7 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 	get elementSelectionState(): IBrowserElementSelectionState { return this._elementSelectionState; }
 	get isAreaSelectionActive(): boolean { return this._isAreaSelectionActive; }
 	get device(): IBrowserDeviceProfile | undefined { return this._device; }
+	get colorScheme(): 'light' | 'dark' | undefined { return this._colorScheme; }
 
 	async layout(bounds: IBrowserViewBounds): Promise<void> {
 		return this.browserViewService.layout(this.id, bounds);
@@ -1117,6 +1130,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 			this._onDidChangeDevice.fire(device);
 		}
 		return this.browserViewService.setDeviceEmulation(this.id, device);
+	}
+
+	async setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void> {
+		return this.browserViewService.setColorScheme(this.id, scheme);
 	}
 
 	private static readonly SHARE_DONT_ASK_KEY = 'browserView.shareWithAgent.dontAskAgain';

@@ -1,0 +1,111 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.session-desktop-editor {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	min-height: 0;
+	outline: none;
+}
+
+.session-desktop-editor-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size80);
+	min-width: 0;
+	padding: var(--vscode-spacing-size80);
+}
+
+.session-desktop-editor:not(.has-desktop) .session-desktop-editor-toolbar {
+	flex: 1;
+	flex-flow: column nowrap;
+	justify-content: safe center;
+	min-height: 0;
+	gap: 0;
+	padding: var(--vscode-spacing-size160);
+	overflow: auto;
+	text-align: center;
+}
+
+.session-desktop-editor-message,
+.session-desktop-editor-heading {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+	overflow-wrap: anywhere;
+}
+
+.session-desktop-editor-heading {
+	gap: var(--vscode-spacing-size80);
+}
+
+.session-desktop-editor-heading .codicon {
+	color: var(--vscode-descriptionForeground);
+}
+
+.session-desktop-editor:not(.has-desktop) .session-desktop-editor-message {
+	flex: none;
+	max-width: min(100%, 38ch);
+}
+
+.session-desktop-editor.has-desktop .session-desktop-editor-message {
+	flex: 1 1 12ch;
+	min-width: 0;
+}
+
+.session-desktop-editor.has-desktop .session-desktop-editor-heading {
+	display: none;
+}
+
+/* The action already names the mode. Keep the status in the accessibility tree. */
+.session-desktop-editor.has-control-action .session-desktop-editor-status.mode-status {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.session-desktop-editor-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: var(--vscode-spacing-size80);
+	max-width: 100%;
+}
+
+.session-desktop-editor-actions > .monaco-button {
+	width: auto;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+
+.session-desktop-editor:not(.has-desktop) .session-desktop-editor-actions > .monaco-button {
+	margin-block-start: var(--vscode-spacing-size120);
+}
+
+.session-desktop-editor-actions > [hidden] {
+	display: none;
+}
+
+.session-desktop-editor-control-hint {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+}
+
+.session-desktop-editor-screen {
+	min-width: 0;
+	min-height: 0;
+	flex: 1;
+	overflow: hidden;
+	background-color: var(--vscode-editor-background);
+}
+
+.session-desktop-editor-screen.control:focus-within {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}

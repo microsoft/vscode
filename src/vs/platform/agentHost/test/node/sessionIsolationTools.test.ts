@@ -281,8 +281,28 @@ suite('Session isolation tool', () => {
 		assert.match(description, /Moving the chat's main folder moves the chat to a new worktree; its other folders stay unless you pass them too/);
 		assert.match(description, /Not needed for reading, or for folders that are already in a worktree or not in a Git repository/);
 		assert.match(description, /other chats and the original checkouts are left unchanged/);
-		assert.match(description, /Follow the tool confirmation flow; if the user skips it, nothing moves and you continue where you are/);
-		assert.match(description, /final tool call and end the turn/);
+		assert.match(description, /Follow the tool confirmation flow; if the user skips it, nothing moves and the result tells you to continue the task where you are/);
+		assert.match(description, /Once the move is scheduled, make this the final tool call and end the turn/);
 		assert.match(description, /Do not poll or repeat the request/);
+	});
+
+	test('a skipped move tells the agent that nothing moved and to continue the task in place', () => {
+		const { host, calls, folderCalls } = createHarness();
+		const skipped = (args: unknown) => host.getSkippedResult(SessionServerToolName.IsolateSession, args);
+		const one = JSON.stringify(protocol.fsPath);
+		const several = `${JSON.stringify(protocol.fsPath)}, ${JSON.stringify(docs.fsPath)}`;
+		assert.deepStrictEqual({
+			one: skipped({ folders: [protocol.fsPath] }),
+			several: skipped({ folders: [protocol.fsPath, docs.fsPath] }),
+			malformed: skipped({ folder: protocol.fsPath }),
+			otherTool: host.getSkippedResult('unknown_tool', {}),
+			requested: [...calls, ...folderCalls],
+		}, {
+			one: `The user skipped moving ${one} to a new worktree: nothing was moved. This is not a denial. Continue the task now and make its changes in place at ${one}, the user's own checkout. Do not call ${SessionServerToolName.IsolateSession} for it again unless the user asks to move it.`,
+			several: `The user skipped moving ${several} to new worktrees: nothing was moved. This is not a denial. Continue the task now and make its changes in place at ${several}, the user's own checkouts. Do not call ${SessionServerToolName.IsolateSession} for them again unless the user asks to move them.`,
+			malformed: 'The user skipped moving folders to new worktrees: nothing was moved. This is not a denial. Continue the task now and make its changes in place, where the folders are.',
+			otherTool: undefined,
+			requested: [],
+		});
 	});
 });

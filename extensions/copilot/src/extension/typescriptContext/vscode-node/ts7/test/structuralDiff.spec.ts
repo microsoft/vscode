@@ -6,7 +6,7 @@
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
-import { API } from '@typescript/native/async';
+import { API, type CreateSourceFileOptions } from '@typescript/native/async';
 import { afterAll, afterEach, beforeAll, beforeEach, suite, test } from 'vitest';
 import * as vscode from 'vscode';
 import { toGitUri } from '../../../../../platform/git/common/utils';
@@ -43,7 +43,7 @@ suite('TypeScript 7 structural diff', () => {
 	});
 
 	for (const [file, languageId] of [['example.ts', 'typescript'], ['component.tsx', 'typescriptreact']]) {
-		test(`analyzes staged ${languageId} contents using the backing file only to choose how to parse them`, async () => {
+		test(`analyzes staged ${languageId} contents named by their backing file, which it leaves unchanged`, async () => {
 			const fileUri = vscode.Uri.file(path.join(fixtureDirectory, file));
 			const diskContents = fs.readFileSync(fileUri.fsPath, 'utf8');
 			const original = 'function stagedOnly() { return 1; }';
@@ -83,6 +83,27 @@ suite('TypeScript 7 structural diff', () => {
 		});
 	});
 
+	// Like the documents of a pull request, which name the file of the repository either by its local path or by its path in the repository.
+	for (const [kind, fileUri] of [
+		['local', vscode.Uri.file(path.join(fixtureDirectory, 'component.tsx')).with({ scheme: 'pr', query: JSON.stringify({ isBase: false }) })],
+		['repository', vscode.Uri.from({ scheme: 'githubcommit', path: '/src/component.tsx', query: JSON.stringify({ commit: 'head' }) })],
+	] as const) {
+		test(`names a document without a backing file by its ${kind} path`, async () => {
+			const original = 'function View() { return <div>1</div>; }';
+			const modified = 'function View() { return <div>2</div>; }';
+			const result = await compute(original, modified, [{
+				originalRange: rangeOf(original, '1'), modifiedRange: rangeOf(modified, '2'),
+			}], fileUri, 'typescriptreact', fileUri.with({ query: JSON.stringify({ isBase: true }) }));
+			assert.deepStrictEqual({
+				names: result.root.children.map(node => node.modifiedItem?.name),
+				requests: native.requests,
+			}, {
+				names: ['View'],
+				requests: [fileUri.fsPath, fileUri.fsPath],
+			});
+		});
+	}
+
 	test('keeps simultaneous staged and unstaged requests for the same backing file isolated', async () => {
 		const head = 'function before() { return 1; }';
 		const index = 'function renamed() { return 1; }';
@@ -120,6 +141,15 @@ suite('TypeScript 7 structural diff', () => {
 			assert.deepStrictEqual(native.requests, []);
 		});
 	}
+
+	test('parses the contents of a TypeScript React document as TSX, also when its name has no extension', async () => {
+		const fileUri = vscode.Uri.from({ scheme: 'untitled', path: 'Untitled-1' });
+		// Parsed as TypeScript, the backtick in the JSX text would start a template literal that contains the rest of the file.
+		const original = 'export function View() {\n\treturn <p>Press ` to open the console</p>;\n}\n\nexport function helper() {\n\treturn 1;\n}\n';
+		const modified = original.replace('return 1', 'return 2');
+		const result = await compute(original, modified, [{ originalRange: rangeOf(original, '1'), modifiedRange: rangeOf(modified, '2') }], fileUri, 'typescriptreact', fileUri);
+		assert.deepStrictEqual(result.root.children.map(node => node.modifiedItem?.name), ['helper']);
+	});
 
 	defineStructuralDiffCases(compute);
 
@@ -228,10 +258,10 @@ class TestTypeScript7Api {
 			return undefined;
 		}
 		return {
-			createSourceFile: async (fileName: string, sourceText: string) => {
+			createSourceFile: async (fileName: string, sourceText: string, options: CreateSourceFileOptions) => {
 				this.beforeCreate?.(this.requests.length);
 				this.requests.push(fileName);
-				const retained = await this.api.createSourceFile(fileName, sourceText);
+				const retained = await this.api.createSourceFile(fileName, sourceText, options);
 				const index = this.released.push(false) - 1;
 				return {
 					sourceFile: retained.sourceFile,

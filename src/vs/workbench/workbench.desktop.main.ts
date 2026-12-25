@@ -66,6 +66,7 @@ import './services/secrets/electron-browser/secretStorageService.js';
 import './services/localization/electron-browser/languagePackService.js';
 import './services/telemetry/electron-browser/telemetryService.js';
 import './services/extensions/electron-browser/extensionHostStarter.js';
+import './services/extensions/electron-browser/extensionLockService.js';
 import '../platform/extensionResourceLoader/common/extensionResourceLoaderService.js';
 import './services/localization/electron-browser/localeService.js';
 import './services/extensions/electron-browser/extensionsScannerService.js';
@@ -107,8 +108,11 @@ import './services/power/electron-browser/powerService.js';
 import { registerSingleton } from '../platform/instantiation/common/extensions.js';
 import { IUserDataInitializationService, UserDataInitializationService } from './services/userData/browser/userDataInit.js';
 import { SyncDescriptor } from '../platform/instantiation/common/descriptors.js';
+import { registerSharedProcessRemoteService } from '../platform/ipc/electron-browser/services.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataInitializationService, [[]], true));
+registerSharedProcessRemoteService(ICloudSandboxPortRelayService, CLOUD_SANDBOX_PORT_RELAY_CHANNEL);
 
 
 //#endregion
@@ -116,11 +120,16 @@ registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataIni
 
 //#region --- workbench contributions
 
+import './contrib/sessions/browser/sessionPorts/sessionDesktop.contribution.js';
+
 // Onboarding
 import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
+
+// Telemetry
+import './contrib/telemetry/electron-browser/telemetry.contribution.js';
 
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';
@@ -168,6 +177,8 @@ import './contrib/userDataSync/electron-browser/userDataSync.contribution.js';
 // Tags
 import './contrib/tags/electron-browser/workspaceTagsService.js';
 import './contrib/tags/electron-browser/tags.contribution.js';
+// AI Tool Usage
+import './contrib/aiToolUsage/electron-browser/aiToolUsage.contribution.js';
 // Performance
 import './contrib/performance/electron-browser/performance.contribution.js';
 
@@ -202,6 +213,9 @@ import './contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 // Chat
 import './contrib/chat/electron-browser/chat.contribution.js';
 import './contrib/chat/electron-browser/tunnelHost.contribution.js';
+
+// Sessions
+import './contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 // Encryption
 import './contrib/encryption/electron-browser/encryption.contribution.js';

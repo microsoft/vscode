@@ -8,7 +8,9 @@ import { Sequencer } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -25,13 +27,13 @@ import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTele
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { MessageAttachment, ToolDefinition } from '../../common/state/protocol/state.js';
-import { AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxKey, readChatSandboxSource } from '../../common/sandboxConfigSchema.js';
 import { SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant, type ISessionSandboxPaths } from '../../common/sandboxPathGrant.js';
-import { ISessionDataService } from '../../common/sessionDataService.js';
+import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { getApplicationSandboxReadRoots } from '../applicationSandboxPaths.js';
-import { getRootSandboxConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
+import { getChatSandboxBaseConfig, getSessionSandboxConfig, getSessionSandboxOverrides } from '../sessionSandbox.js';
 import { ISessionSandboxPathService } from '../sessionSandboxPathService.js';
 import { getWorkspaceSandboxScopeId, IWorkspaceSandboxPathService } from '../workspaceSandboxPathService.js';
 import type { ActionOrigin } from '../../common/state/sessionActions.js';
@@ -40,7 +42,7 @@ import { CopilotSandboxDiagnostics } from './copilotSandboxDiagnostics.js';
 import { CopilotSandboxCertificateDiagnostics } from './copilotSandboxCertificateDiagnostics.js';
 import { applySandboxConfig } from './copilotSessionLauncher.js';
 import type { ShellManager } from './copilotShellTools.js';
-import { buildSandboxConfigForSdk, resolveAttachedPathGrants, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
+import { buildSandboxConfigForSdk, isPathInSandboxPolicyList, resolveAttachedPathGrants, resolveBlockedSourcePath, toSandboxFileSystemPath, type ISandboxAttachedPathGrants, type ISandboxAttachedPaths, type SandboxConfig } from './sandboxConfigForSdk.js';
 
 /** A config change of the chat this SDK session runs. */
 interface ISandboxConfigChange {
@@ -70,7 +72,7 @@ interface ICopilotSessionSandboxOptions {
 	readonly getAppliedPluginDirectories: () => readonly URI[];
 	/** The working directory the runtime grants when `addCurrentWorkingDirectory` is on. */
 	readonly getWorkingDirectory: () => URI | undefined;
-	/** Further working directories the SDK session was launched with; the runtime grants them read/write. */
+	/** Further working directories the SDK session was launched with; granted read/write unless restricted by policy. */
 	readonly getAdditionalWorkingDirectories: () => readonly URI[];
 	/** Authoritative launch roots; absent for workspace-less and virtual chats. */
 	readonly getWorkspaceWorkingDirectories: () => readonly URI[] | undefined;
@@ -190,6 +192,8 @@ export class CopilotSessionSandbox extends Disposable {
 	private readonly _pendingWorkspaceRoots = new Map<string, readonly URI[] | undefined>();
 	/** Local files and folders the user attached to this chat, by URI; read-only for the life of the SDK session, never saved to settings. */
 	private readonly _attachedPaths = new Map<string, URI>();
+	/** Host snapshot copies whose backing source file is blocked by policy; denied in the sandbox when `attachments/` is otherwise readable. */
+	private readonly _deniedSnapshotPaths = new Map<string, URI>();
 	private readonly _configSequencer = new Sequencer();
 	private readonly _diagnostics: CopilotSandboxDiagnostics;
 	private readonly _certificateDiagnostics: CopilotSandboxCertificateDiagnostics;
@@ -244,7 +248,7 @@ export class CopilotSessionSandbox extends Disposable {
 
 	private _getWorkspacePaths(): ISessionSandboxPaths | undefined {
 		const enabled = getSessionSandboxOverrides(this._configurationService, this._target())[AgentHostSandboxKey.Enabled]
-			?? getRootSandboxConfig(this._configurationService)?.[AgentHostSandboxKey.Enabled];
+			?? getChatSandboxBaseConfig(this._configurationService, this._target())?.[AgentHostSandboxKey.Enabled];
 		if (enabled !== AgentSandboxEnabledValue.On) {
 			return undefined;
 		}
@@ -328,7 +332,7 @@ export class CopilotSessionSandbox extends Disposable {
 		}
 		const removed = new Set(grant.removedReadonlyPaths);
 		const paths = [
-			...getRootSandboxConfig(this._configurationService)?.[AgentHostSandboxKey.UserConfiguredPaths]?.readonlyPaths ?? [],
+			...getChatSandboxBaseConfig(this._configurationService, this._target())?.[AgentHostSandboxKey.UserConfiguredPaths]?.readonlyPaths ?? [],
 			...this._getWorkspacePaths()?.readonlyPaths ?? [],
 			...this._configurationService.getSessionSandboxPaths(this._target().session)?.readonlyPaths ?? [],
 		];
@@ -461,13 +465,98 @@ export class CopilotSessionSandbox extends Disposable {
 		return { blocked, containsWritable };
 	}
 
+	/** The session attachment directories belonging to this chat. */
+	getSessionAttachmentDirectories(): URI[] {
+		return this._getSessionDataDirectories().map(dir => normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)));
+	}
+
+	/** Whether sandboxing is active for this chat's effective configuration. */
+	isEnabled(): boolean {
+		if (this._disabledForSession) {
+			return false;
+		}
+		const target = this._target();
+		return getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths())[AgentHostSandboxKey.Enabled] === AgentSandboxEnabledValue.On;
+	}
+
+	/**
+	 * Whether the effective sandbox policy blocks reading `uri` (for example because a managed
+	 * `readonlyPaths` list excludes the session attachments directory, or `deniedPaths` covers it).
+	 */
+	isPathUnreadable(uri: URI): boolean {
+		if (this._disabledForSession) {
+			return false;
+		}
+		const target = this._target();
+		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
+		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
+		const { blocked } = resolveAttachedPathGrants(this._options.platform, sandbox, policy, this._attachedPathsFor([normalizePath(uri)]), this._extensionHome);
+		return blocked.length > 0;
+	}
+
+	/**
+	 * Checks whether the effective sandbox policy blocks reading an embedded/snapshotted
+	 * attachment's backing host file `sourceUri` (including canonical symlink target resolution).
+	 * Returns the normalized blocked path when unreadable, or `undefined` when allowed or when
+	 * sandboxing is inactive.
+	 */
+	getBlockedSourcePath(sourceUri: URI, resolveRealPath: (path: string) => Promise<string>): Promise<string | undefined> {
+		if (this._disabledForSession) {
+			return Promise.resolve(undefined);
+		}
+		const target = this._target();
+		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
+		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
+		return resolveBlockedSourcePath(this._options.platform, sandbox, policy, this._attachedPathsFor([]), sourceUri, resolveRealPath, this._extensionHome);
+	}
+
+	/** Whether `uri` is a host snapshot copy previously denied because its backing source file was blocked. */
+	isDeniedSnapshotPath(uri: URI): boolean {
+		const normalized = normalizePath(uri);
+		if (this._deniedSnapshotPaths.has(normalized.toString())) {
+			return true;
+		}
+		const persisted = this._configurationService.getSessionSandboxPaths(this._options.ownerSession.toString())?.deniedPaths;
+		if (!persisted?.length) {
+			return false;
+		}
+		return isPathInSandboxPolicyList(this._options.platform, toSandboxFileSystemPath(normalized, this._options.platform), persisted);
+	}
+
+	/**
+	 * Denies a snapshot file path inside the session attachments directory and persists the denial
+	 * in session sandbox metadata so resumed sessions after a host restart also keep the copy
+	 * unreadable when `attachments/` is otherwise readable. Returns whether the path was newly added.
+	 */
+	async addDeniedSnapshotPath(uri: URI): Promise<boolean> {
+		const normalized = normalizePath(uri);
+		if (this.isDeniedSnapshotPath(normalized)) {
+			return false;
+		}
+		this._deniedSnapshotPaths.set(normalized.toString(), normalized);
+		const path = toSandboxFileSystemPath(normalized, this._options.platform);
+		try {
+			await this._sessionPaths.denyPath(this._options.ownerSession, path, this._options.chat.toString());
+		} catch (error) {
+			this._logService.error(error, `[Copilot:${this._options.sessionId}] Failed to persist denied snapshot path`);
+		}
+		return true;
+	}
+
+	/** Local additional working directories in the session's target platform syntax. */
+	private _additionalWorkingDirectoryPaths(): readonly string[] {
+		return this._options.getAdditionalWorkingDirectories()
+			.filter(uri => uri.scheme === Schemas.file)
+			.map(uri => toSandboxFileSystemPath(uri, this._options.platform));
+	}
+
 	/** Uses the session's platform rather than `URI.fsPath`, whose syntax follows the OS of the current process. */
 	private _attachedPathsFor(uris: readonly URI[]): ISandboxAttachedPaths {
 		const workingDirectory = this._options.getWorkingDirectory();
 		return {
 			paths: uris.map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
 			...(workingDirectory ? { workingDirectory: toSandboxFileSystemPath(workingDirectory, this._options.platform) } : {}),
-			additionalWorkingDirectories: this._options.getAdditionalWorkingDirectories().map(uri => toSandboxFileSystemPath(uri, this._options.platform)),
+			additionalWorkingDirectories: this._additionalWorkingDirectoryPaths(),
 		};
 	}
 
@@ -543,18 +632,26 @@ export class CopilotSessionSandbox extends Disposable {
 		return requestedSelection === 'off' && policy?.failClosed ? { enabled: false } : base ?? { enabled: false };
 	}
 
+	private _getSessionDataDirectories(): URI[] {
+		const target = this._target();
+		return [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
+			.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
+			.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope)));
+	}
+
 	private _computeConfig(): SandboxConfig | undefined {
 		const target = this._target();
 		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
 		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
 		const readonlyPaths = [...getVSCodeSandboxReadRoots({
 			applicationReadRoots: this._applicationReadRoots,
-			sessionDataDirectories: [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
-				.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
-				.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope))),
+			sessionDataDirectories: this._getSessionDataDirectories(),
 			shellInitDirectory: this._options.getShellInitDirectory(),
 		}), ...this._options.getAppliedPluginDirectories()].map(root => root.fsPath);
-		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome);
+		const deniedSnapshotPaths = this._deniedSnapshotPaths.size > 0
+			? [...this._deniedSnapshotPaths.values()].map(uri => toSandboxFileSystemPath(uri, this._options.platform))
+			: undefined;
+		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome, this._additionalWorkingDirectoryPaths(), deniedSnapshotPaths);
 	}
 
 	updateDiagnostics(config?: SandboxConfig): Promise<void> {
@@ -599,8 +696,8 @@ export class CopilotSessionSandbox extends Disposable {
 	}
 
 	/** Serializes configuration pushes with request-bound grants and session opt-outs. */
-	applyConfig(failOnError = true, requestedSelection?: 'on' | 'off' | 'default', recorder?: IAgentProviderSendStageRecorder): Promise<void> {
-		return measureAgentProviderOperation(recorder, 'sandbox', () => this._updateConfig(failOnError, requestedSelection, recorder), this._configSequencer);
+	applyConfig(failOnError = true, requestedSelection?: 'on' | 'off' | 'default', recorder?: IAgentProviderSendStageRecorder, rejectPolicyConflicts = false): Promise<void> {
+		return measureAgentProviderOperation(recorder, 'sandbox', () => this._updateConfig(failOnError, requestedSelection, recorder, undefined, true, false, rejectPolicyConflicts), this._configSequencer);
 	}
 
 	/** Captures request attribution before permission synchronization can yield. */
@@ -643,7 +740,7 @@ export class CopilotSessionSandbox extends Disposable {
 		return (policy?.enabled === true && policy.allowBypass === true) || this._disabledForSession;
 	}
 
-	private async _updateConfig(failOnError: boolean, requestedSelection: 'on' | 'off' | 'default' | undefined, recorder?: IAgentProviderSendStageRecorder, session = this._options.getSession() ?? this._launchSession, reportMutation = true, isResume = false): Promise<void> {
+	private async _updateConfig(failOnError: boolean, requestedSelection: 'on' | 'off' | 'default' | undefined, recorder?: IAgentProviderSendStageRecorder, session = this._options.getSession() ?? this._launchSession, reportMutation = true, isResume = false, rejectPolicyConflicts = false): Promise<void> {
 		if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 			return;
 		}
@@ -656,6 +753,9 @@ export class CopilotSessionSandbox extends Disposable {
 		// Saving settings must not replace the live policy before the runtime accepts the pending grant.
 		if (this._pendingPathGrants.size && requestedSelection === undefined && !isResume) {
 			this._configUpdateDeferred = true;
+			if (rejectPolicyConflicts && failOnError) {
+				throw new Error('Cannot apply required sandbox restriction while a path grant is pending');
+			}
 			return;
 		}
 		const base = this._computeConfig();
@@ -686,12 +786,16 @@ export class CopilotSessionSandbox extends Disposable {
 				this._options.onDidChangeRuntimeConfig?.();
 			}
 			if (!unchanged) {
-				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session)));
+				const sandboxSource = readChatSandboxSource(this._configurationService.getChatConfigValues(target));
+				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, requestedSelection !== undefined || rejectPolicyConflicts, () => !!this._options.isSessionClosed?.(session), sandboxSource));
 				if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 					return;
 				}
 				if (!result.applied) {
 					this._configurationService.reportChatSandboxConflict(target, result.message);
+					if (rejectPolicyConflicts && failOnError) {
+						throw new Error(result.message);
+					}
 					return;
 				}
 			}

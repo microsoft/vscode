@@ -29,7 +29,7 @@ import { ILayoutService } from '../../../layout/browser/layoutService.js';
 import { IOpenerService } from '../../../opener/common/opener.js';
 import { NullOpenerService } from '../../../opener/test/common/nullOpenerService.js';
 import { URI } from '../../../../base/common/uri.js';
-import { acceptSelectedActionCommand, ActionList, ActionListItemKind, ActionListWidget, IActionListItem, IActionListOptions } from '../../browser/actionList.js';
+import { acceptSelectedActionCommand, ActionList, ActionListItemKind, ActionListWidget, IActionListDelegate, IActionListItem, IActionListOptions } from '../../browser/actionList.js';
 import { AnchorPosition } from '../../../../base/common/layout.js';
 
 interface ITestActionItem {
@@ -49,6 +49,7 @@ function createActionListWidget(disposables: ReturnType<typeof ensureNoDisposabl
 	readonly items?: readonly IActionListItem<ITestActionItem>[];
 	readonly onFilter?: (filter: string, cancellationToken: CancellationToken) => Promise<readonly IActionListItem<ITestActionItem>[]>;
 	readonly onHide?: () => void;
+	readonly onHover?: IActionListDelegate<ITestActionItem>['onHover'];
 	readonly onSelect?: (item: ITestActionItem) => void;
 	readonly listOptions?: Partial<IActionListOptions>;
 	readonly keybindingService?: IKeybindingService;
@@ -57,16 +58,12 @@ function createActionListWidget(disposables: ReturnType<typeof ensureNoDisposabl
 	instantiationService.set(IKeybindingService, options.keybindingService ?? new MockKeybindingService());
 	instantiationService.set(IHoverService, NullHoverService);
 	instantiationService.set(IOpenerService, NullOpenerService);
-	const delegate = options.onFilter
-		? {
-			onHide: options.onHide ?? (() => { }),
-			onSelect: options.onSelect ?? (() => { }),
-			onFilter: options.onFilter,
-		}
-		: {
-			onHide: options.onHide ?? (() => { }),
-			onSelect: options.onSelect ?? (() => { }),
-		};
+	const delegate = {
+		onHide: options.onHide ?? (() => { }),
+		onSelect: options.onSelect ?? (() => { }),
+		onFilter: options.onFilter,
+		onHover: options.onHover,
+	};
 
 	const widget = disposables.add(instantiationService.createInstance(
 		ActionListWidget<ITestActionItem>,
@@ -634,6 +631,34 @@ suite('ActionListWidget', () => {
 		rows[2].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
 		assert.strictEqual(widget.getFocusedElement()?.item?.id, 'third');
 	});
+
+	for (const scenario of ['unchanged', 'filtered', 'replaced', 'focus moved', 'hidden', 'disposed']) {
+		test(`deferred hover preview: ${scenario}`, async () => {
+			const preview = new DeferredPromise<{ canPreview: boolean }>();
+			const third = action('third');
+			const widget = createActionListWidget(disposables, {
+				items: [action('first'), action('second'), third],
+				onHover: () => preview.p,
+			});
+			widget.domNode.querySelectorAll('.monaco-list-row')[2].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, movementX: 1 }));
+			assert.strictEqual(widget.getFocusedElement(), third);
+
+			switch (scenario) {
+				case 'filtered': typeFilter(widget, 'first'); break;
+				case 'replaced': widget.updateItems([action('first'), action('second'), action('replacement')], 'replacement'); break;
+				case 'focus moved': widget.focusPrevious(); break;
+				case 'hidden': widget.hide(); break;
+				case 'disposed': widget.dispose(); break;
+			}
+
+			const focused = scenario === 'disposed' ? undefined : widget.getFocusedElement();
+			await preview.complete({ canPreview: true });
+			assert.strictEqual(third.canPreview, scenario === 'unchanged' ? true : undefined);
+			if (scenario !== 'disposed') {
+				assert.strictEqual(widget.getFocusedElement(), focused);
+			}
+		});
+	}
 
 	test('pointer movement to a disabled hover row restores list focus before hiding the previous toolbar', () => {
 		const widget = createActionListWidget(disposables, {

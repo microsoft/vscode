@@ -38,12 +38,17 @@ export interface IDecorationData {
 	readonly color?: ColorIdentifier;
 	readonly letter?: string | ThemeIcon;
 	readonly tooltip?: string;
+	readonly ariaLabel?: string;
+	/** Description for ancestor folders when this decoration bubbles. */
+	readonly bubbleAriaLabel?: string;
 	readonly strikethrough?: boolean;
 	readonly bubble?: boolean;
 }
 
 export interface IDecoration extends IDisposable {
 	readonly tooltip: string;
+	/** The highest-priority description available for this resource or its bubbled badge. */
+	readonly ariaLabel?: string;
 	readonly strikethrough: boolean;
 	readonly labelClassName: string;
 	readonly badgeClassName: string;
@@ -54,6 +59,8 @@ export interface IDecoration extends IDisposable {
 
 export interface IDecorationsProvider {
 	readonly label: string;
+	/** Resources whose decorations must bubble before they are requested individually. */
+	readonly initialResources?: readonly URI[];
 	readonly onDidChange: Event<readonly URI[]>;
 	provideDecorations(uri: URI, token: CancellationToken): IDecorationData | Promise<IDecorationData | undefined> | undefined;
 }

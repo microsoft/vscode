@@ -38,7 +38,7 @@ import { ICommandActionToggleInfo } from '../../../../../platform/action/common/
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDiffEditorOptionsService, SESSIONS_DIFF_EDITOR_WORD_WRAP_SETTING, SESSIONS_EDITOR_WORD_WRAP_SETTING, SessionsDiffViewModeContext, SessionsWordWrap } from '../../../../../workbench/services/editor/common/diffEditorOptionsService.js';
-import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, AuxiliaryBarVisibleContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, IsTopRightEditorGroupContext, LayoutModeContext, MainEditorAreaVisibleContext, TextCompareEditorActiveContext } from '../../../../../workbench/common/contextkeys.js';
 import { ChatPetAchievementId, ChatPetAchievementIds } from '../../../../../workbench/contrib/chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { TEXT_FILE_EDITOR_ID } from '../../../../../workbench/contrib/files/common/files.js';
@@ -1696,7 +1696,7 @@ suite('Changes View Actions', () => {
 		});
 	});
 
-	test('Create Pull Request anchor shows in the title bar of each window for the session it shows, by the keys of that window: in a chat window for its session, and not in an editor window, which shows none', () => {
+	test('Create Pull Request anchor shows in the title bar of each window for the session it shows, by the keys of that window: in a chat window for its session, and not in an editor window, such as the Process Explorer, which shows none but inherits the keys of the main window', () => {
 		const item = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarSessionMenu).filter(isIMenuItem).find(item => item.command.id === CHANGES_HEADER_ACTIONS_ID)!;
 		// The main window's context: its session is not created yet, and it shows a custom view.
 		const mainContextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
@@ -1705,17 +1705,17 @@ suite('Changes View Actions', () => {
 		SessionIsCreatedContext.bindTo(mainContextKeyService).set(false);
 		const customView = CustomViewVisibleContext.bindTo(mainContextKeyService);
 		customView.set(true);
-		// A chat window's context, an auxiliary window's, which binds the keys of the created session it shows.
+		// A chat window's context, an auxiliary window's with layout modes, which binds the keys of the created session it shows.
 		const chatWindowContextKeyService = disposables.add(mainContextKeyService.createScoped(document.createElement('div')));
 		IsAuxiliaryWindowContext.bindTo(chatWindowContextKeyService).set(true);
+		LayoutModeContext.bindTo(chatWindowContextKeyService).set('sideBySide');
 		// As the chat window's provider binds them for the session it shows.
 		CustomViewVisibleContext.bindTo(chatWindowContextKeyService).set(false);
 		const chatWindowSession = createTestActiveSession('chat');
 		setHostSessionContextKeys(chatWindowSession, chatWindowSession.activeChat.get(), testPaneContentOf(chatWindowSession, () => { }).state, chatWindowContextKeyService, undefined);
-		// An editor window's title bar, an auxiliary window's, which binds no session.
+		// An editor window's context, an auxiliary window's, which binds no session keys of its own.
 		const editorWindowContextKeyService = disposables.add(mainContextKeyService.createScoped(document.createElement('div')));
 		IsAuxiliaryWindowContext.bindTo(editorWindowContextKeyService).set(true);
-		setHostSessionContextKeys(undefined, undefined, undefined, editorWindowContextKeyService, undefined);
 		const visible = () => [mainContextKeyService, chatWindowContextKeyService, editorWindowContextKeyService].map(contextKeyService => contextKeyService.contextMatchesRules(item.when));
 		const whileMainShowsCustomView = visible();
 		customView.set(false);
@@ -1784,8 +1784,8 @@ suite('Changes View Actions', () => {
 			group: 'navigation',
 			order: 5,
 			hasSessionsWindowGate: true,
-			// Each window binds the keys of the session it shows, an editor window's title bar none.
-			hasAuxiliaryWindowGate: false,
+			// Only in the main window and windows with layout modes: an editor window inherits the main window's session keys.
+			hasAuxiliaryWindowGate: true,
 			hasDesktopLayoutGate: true,
 			hasCreatedSessionGate: true,
 			visibleWhileChangesResolve: true,

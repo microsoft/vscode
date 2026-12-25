@@ -8,7 +8,7 @@ import { constObservable, IObservable } from '../../../../../base/common/observa
 import { URI } from '../../../../../base/common/uri.js';
 import { ISessionGridPane } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost } from '../../../../services/sessions/browser/sessionHost.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../../services/sessions/common/session.js';
 import { inheritableSessionTarget, ISessionsManagementService } from '../../common/sessionsManagement.js';
 import { ISessionsNavigationService } from '../sessionsNavigationService.js';
 import { IOpenChatOptions, IOpenSessionOptions, ISessionsService } from '../sessionsService.js';
@@ -114,6 +114,28 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		this._open.start();
 		const target = like && this._getNewSessionTarget(like, environmentOnly);
 		await this._sessionsService.openNewSession({ folderUri: target?.folderUri, providerId: target?.providerId, sessionTypeId: target?.sessionTypeId, newComposer: true });
+	}
+
+	/** In a new composer, which starts sessions in one folder: like `like`, else in the workspace's default folder. */
+	async openNewSessionInWorkspace(workspace: ISessionWorkspaceConfig, like: ISession | undefined): Promise<void> {
+		if (like) {
+			return this.openNewSessionLike(like, false);
+		}
+		this._open.start();
+		await this._sessionsService.openNewSession({ folderUri: workspace.folders[0], newComposer: true });
+	}
+
+	/** In a new composer aimed at `folderUri`, with the provider asked for, else the one the composer picks for it. */
+	async openNewSessionInFolder(folderUri: URI, providerId: string | undefined): Promise<void> {
+		this._open.start();
+		await this._sessionsService.openNewSession({ folderUri, providerId, newComposer: true });
+	}
+
+	/** In a new composer aimed at a chat without a workspace, also in place of a composer that shows, as the Agents window's Chat does. */
+	async openNewQuickChat(): Promise<void> {
+		// Through the sessions service, whose new composer supersedes its opens still resolving, as the sessions list's are
+		this._open.start();
+		await this._sessionsService.openNewSession({ newComposer: true, noWorkspace: true });
 	}
 
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {

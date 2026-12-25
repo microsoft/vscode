@@ -19,6 +19,9 @@ import { IConfigurationChangeEvent } from '../../../../../../../platform/configu
 import { ApiRequestError } from '../../../../../../../platform/github/common/missionControl/missionControlClient.js';
 import { GetTaskResponse, ITasksClient, TaskEvent } from '../../../../../../../platform/github/common/missionControl/tasks.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../../../../platform/product/common/productService.js';
+import { NullTelemetryService } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestDataTelemetryService } from '../../../../../../../platform/telemetry/test/common/testTelemetryService.js';
 import { IExtensionDescription } from '../../../../../../../platform/extensions/common/extensions.js';
 import { ChatSessionStatus, IChatSessionContentProvider, IChatSessionsService, SessionType } from '../../../../../chat/common/chatSessionsService.js';
 import { IChatAgentImplementation, IChatAgentRequest, IChatAgentService } from '../../../../../chat/common/participants/chatAgents.js';
@@ -32,19 +35,22 @@ suite('Cloud automation task conversations', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const resource = URI.from({ scheme: SessionType.CopilotCloud, path: '/task/original' });
 	const date = '2026-01-01T00:00:00Z';
-	const user = (id: string, type: string, content: string): TaskEvent => ({ id, parentId: null, timestamp: date, type, data: { content } });
+	const event = (id: string, type: string, data: TaskEvent['data']): TaskEvent => ({ id, parentId: null, timestamp: date, type, data });
+	const user = (id: string, type: string, content: string): TaskEvent => event(id, type, { content });
+	const start = (sessionId: string): TaskEvent => event(`start-${sessionId}`, 'session.start', { sessionId });
 	const original: GetTaskResponse = { id: 'original', automation_id: 'automation', created_at: date, remote_steerable: true, state: 'completed', sessions: [{ id: 'first', created_at: date, state: 'completed', prompt: 'Execution instructions', event_content: 'Review' }] };
 	type Tasks = Pick<ITasksClient, 'get' | 'getEvents' | 'steer'>;
 	const request = upcastPartial<IChatAgentRequest>({ sessionResource: resource, message: 'Continue', variables: { variables: [] } });
 	function setup(tasks: Tasks, getAutomationPrompt: ICloudAutomationTaskAccess['getAutomationPrompt'] = async () => assert.fail('Event content should not require a prompt lookup')) {
 		const access: ICloudAutomationTaskAccess = { isKnownRun: () => false, getAutomationPrompt, withTasks: async (token, operation) => { CancellationToken.throwIfCanceled(token); return operation(tasks, token); } };
-		return { access, controller: disposables.add(new CloudAutomationTaskConversations(access, new NullLogService())) };
+		const telemetry = new TestDataTelemetryService();
+		return { access, telemetry, controller: disposables.add(new CloudAutomationTaskConversations(access, new NullLogService(), telemetry)) };
 	}
 
 	test('reopens the original task, deduplicates paged history, and steers it only on an explicit reply', async () => {
 		const calls: string[] = [];
 		let replied = false;
-		const responses = [user('request', 'user.message', 'Review'), user('answer', 'assistant.message', 'Done')];
+		const responses = [start('first'), user('request', 'user.message', 'Review'), user('answer', 'assistant.message', 'Done')];
 		const { controller } = setup({
 			get: async id => {
 				calls.push(`read:${id}`);
@@ -114,7 +120,7 @@ suite('Cloud automation task conversations', () => {
 
 	test('a pending user message does not take output from the confirmed turn', async () => {
 		const pending = { ...user('queued', 'user.message', 'Next'), pending: true };
-		const events = [user('first', 'user.message', 'First'), pending, user('answer', 'assistant.message', 'Still answering First')];
+		const events = [start('first'), user('first', 'user.message', 'First'), pending, user('answer', 'assistant.message', 'Still answering First')];
 		const { controller } = setup({
 			get: async () => ({ ...original, sessions: [{ ...original.sessions![0], event_content: 'First' }] }), getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Unexpected write'),
 		});
@@ -155,6 +161,59 @@ suite('Cloud automation task conversations', () => {
 			{ lookups: 1, turns: [['', true], ['Done'], ['Explain', false], []] },
 			{ lookups: 1, turns: [['Recorded revision', false], []] },
 		]);
+	});
+
+	test('the recorded opening never takes a follow-up from a partial log, even one repeating the execution prompt', async () => {
+		const repeated = user('repeated', 'user.message', 'Execution instructions');
+		const setupOutput: TaskEvent = { ...user('setup', 'assistant.message', 'Cloning'), data: { content: 'Cloning', toolRequests: [{ toolCallId: 'clone', name: 'clone' }] } };
+		const rendered = async (events: TaskEvent[], laterSession = false) => {
+			const { controller } = setup({
+				get: async () => laterSession ? { ...original, sessions: [original.sessions![0], { id: 'second', created_at: date, state: 'completed' }] } : original,
+				getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Opening must not steer'),
+			});
+			const { history } = disposables.add(await controller.provideChatSessionContent(resource, CancellationToken.None));
+			return history.map(turn => turn.type === 'request' ? turn.prompt : turn.parts.map(part => part.kind === 'markdownContent' && part.content.value));
+		};
+		assert.deepStrictEqual([
+			await rendered([start('second'), repeated, user('answer', 'assistant.message', 'Follow-up answer')], true),
+			await rendered([repeated, user('answer', 'assistant.message', 'Follow-up answer')], true),
+			await rendered([{ ...repeated, id: 'input', data: { content: 'Execution instructions', source: 'automation' } }, user('opening', 'assistant.message', 'Opening'), repeated, user('next', 'assistant.message', 'Next')]),
+			await rendered([start('first'), user('opening', 'assistant.message', 'Opening'), event('end', 'assistant.turn_end', { turnId: 'opening' }), user('reply', 'user.message', 'Continue'), user('next', 'assistant.message', 'Next')]),
+			await rendered([start('first'), user('opening', 'assistant.message', 'Opening'), event('reply', 'user.message', { source: 'user', content: 'Continue', transformedContent: 'Continue' }), user('next', 'assistant.message', 'Next')]),
+			await rendered([start('first'), setupOutput, repeated, user('answer', 'assistant.message', 'Done')]),
+		], [
+			['Review', [], 'Execution instructions', ['Follow-up answer']],
+			['Review', [], 'Execution instructions', ['Follow-up answer']],
+			['Review', ['Opening'], 'Execution instructions', ['Next']],
+			['Review', ['Opening'], 'Continue', ['Next']],
+			['Review', ['Opening'], 'Continue', ['Next']],
+			['Review', ['Done']],
+		]);
+	});
+
+	for (const verbatim of [false, true]) {
+		test(`plain-text setup does not end the opening turn (verbatim: ${verbatim})`, async () => {
+			const events = [
+				start('first'), user('setup', 'assistant.message', 'Cloning repo…'),
+				event('input', 'user.message', { content: 'Execution instructions', transformedContent: verbatim ? 'Execution instructions' : 'Expanded execution instructions' }),
+				user('answer', 'assistant.message', 'Done'),
+			];
+			const { controller } = setup({
+				get: async () => original, getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Unexpected write'),
+			});
+			const { history } = disposables.add(await controller.provideChatSessionContent(resource, CancellationToken.None));
+			assert.deepStrictEqual(history.map(turn => turn.type === 'request' ? turn.prompt : turn.parts.map(part => part.kind === 'markdownContent' && part.content.value)), ['Review', ['Done']]);
+		});
+	}
+
+	test('uses recorded follow-ups when the log contains only lifecycle events', async () => {
+		const events = [start('first'), event('idle', 'session.idle', {}), event('requested', 'session.requested', {})];
+		const { controller } = setup({
+			get: async () => ({ ...original, sessions: [...original.sessions!, { id: 'second', prompt: 'Continue', created_at: date, state: 'completed' }] }),
+			getEvents: async () => ({ data: { events, total: events.length } }), steer: async () => assert.fail('Unexpected write'),
+		});
+		const { history } = disposables.add(await controller.provideChatSessionContent(resource, CancellationToken.None));
+		assert.deepStrictEqual(history.map(turn => turn.type === 'request' ? [turn.id, turn.prompt] : turn.parts), [['first', 'Review'], [], ['second', 'Continue'], []]);
 	});
 
 	test('steering an active task waits past prior completion for the confirmed reply and only streams its output', () => runWithFakedTimers({}, async () => {
@@ -275,6 +334,62 @@ suite('Cloud automation task conversations', () => {
 		assert.deepStrictEqual({ rows: controller.items, writes }, { rows: [], writes: 1 });
 	});
 
+	for (const [quality, optIn, useCore] of [['stable', true, false], ['insider', false, false], ['insider', true, true]] as const) {
+		test(`History routing on ${quality} with opt-in ${optIn} preserves the extension owner of other resources`, async () => {
+			const writes: string[] = [];
+			const { access } = setup({
+				get: async () => original,
+				getEvents: async () => {
+					const events = writes.length ? [user('echo', 'user.message', request.message), user('answer', 'assistant.message', 'Done')] : [];
+					return { data: { events, total: events.length } };
+				},
+				steer: async id => { writes.push(id); },
+			});
+			const account = observableValue<ICloudAutomationTaskAccess | undefined>('access', { ...access, isKnownRun: id => id === original.id });
+			const owner = upcastPartial<IExtensionDescription>({ contributes: { chatSessions: [{ type: SessionType.CopilotCloud }] } });
+			const extensions = upcastPartial<IExtensionService>({ whenInstalledExtensionsRegistered: async () => true, extensions: [owner], onDidChangeExtensions: Event.None });
+			const config = new TestConfigurationService({ chat: { automations: { cloud: { useCoreHistory: optIn } } } });
+			disposables.add(config.onDidChangeConfigurationEmitter);
+			const handlers = new Map<string, IChatSessionContentProvider>();
+			const participants = new Map<string, IChatAgentImplementation>();
+			const telemetry = new TestDataTelemetryService();
+			const registration = disposables.add(new CloudAutomationTaskRegistration(
+				upcastPartial<CloudAutomationStore>({ taskAccess: account }), extensions, config,
+				upcastPartial<IChatSessionsService>({
+					getChatSessionContribution: () => undefined, registerChatSessionContribution: () => Disposable.None, registerChatSessionItemController: () => Disposable.None,
+					registerChatSessionContentProvider: (type, provider) => { handlers.set(type, provider); return toDisposable(() => handlers.delete(type)); },
+					getOrCreateChatSession: async (uri, token) => disposables.add(await handlers.get(uri.scheme)!.provideChatSessionContent(uri, token)),
+				}),
+				upcastPartial<IChatAgentService>({
+					getAgent: () => undefined, registerDynamicAgent: (data, impl) => { participants.set(data.id, impl); return toDisposable(() => participants.delete(data.id)); },
+				}),
+				new NullLogService(), upcastPartial<IProductService>({ quality }), telemetry,
+			));
+			const ordinary = resource.with({ path: '/task/not-a-known-run' });
+			assert.deepStrictEqual([
+				(await registration.resourceForHistory(ordinary, false)).toString(), (await registration.resourceForHistory(resource, true)).scheme,
+				await registration.resolve(resource), [...handlers.keys()], telemetry.events.length,
+			], [ordinary.toString(), SessionType.CopilotCloud, undefined, [], 0]);
+
+			const chosen = await registration.resourceForHistory(resource, false);
+			assert.deepStrictEqual({
+				scheme: chosen.scheme, path: chosen.path, handlers: [...handlers.keys()], writes,
+				triggers: telemetry.events.filter(event => event.name === 'experimentTrigger').length,
+			}, { scheme: useCore ? SessionType.CloudAutomationRun : SessionType.CopilotCloud, path: resource.path, handlers: useCore ? [SessionType.CloudAutomationRun] : [], writes: [], triggers: quality === 'insider' ? 1 : 0 });
+			if (useCore) {
+				assert.strictEqual(await registration.resolve(chosen), true);
+				const impl = participants.get(chosen.scheme)!;
+				await impl.invoke({ ...request, sessionResource: chosen }, () => { }, [], CancellationToken.None);
+				assert.deepStrictEqual({ writes, outcomes: telemetry.events.filter(event => event.name === 'copilotcloud.chat.taskOperation').map(event => [event.data.operation, event.data.outcome, event.data.entryPoint, event.data.taskOrigin]) }, {
+					writes: [original.id], outcomes: [['open', 'attempted', 'automationHistory', 'automation'], ['open', 'loaded', 'automationHistory', 'automation'], ['reply', 'attempted', 'automationHistory', 'automation'], ['reply', 'accepted', 'automationHistory', 'automation']],
+				});
+				account.set(undefined, undefined);
+				assert.strictEqual(handlers.size, 0);
+				await assert.rejects(impl.invoke({ ...request, sessionResource: chosen }, () => { }, [], CancellationToken.None), /Open an existing/);
+			}
+		});
+	}
+
 	test('an absent contribution allows fallback; an installed contribution or explicit opt-out does not', async () => {
 		const writes: string[] = [];
 		const { access } = setup({
@@ -302,7 +417,7 @@ suite('Cloud automation task conversations', () => {
 		const agents = upcastPartial<IChatAgentService>({
 			getAgent: () => undefined, registerDynamicAgent: (_data, impl) => { participant = impl; return toDisposable(() => participant = undefined); },
 		});
-		const registration = disposables.add(new CloudAutomationTaskRegistration(upcastPartial<CloudAutomationStore>({ taskAccess: observableValue<ICloudAutomationTaskAccess | undefined>('access', access) }), extensions, config, sessions, agents, new NullLogService()));
+		const registration = disposables.add(new CloudAutomationTaskRegistration(upcastPartial<CloudAutomationStore>({ taskAccess: observableValue<ICloudAutomationTaskAccess | undefined>('access', access) }), extensions, config, sessions, agents, new NullLogService(), upcastPartial<IProductService>({ quality: 'stable' }), NullTelemetryService));
 		const state = async () => ({ resolved: await registration.resolve(resource), registrations });
 		const disabled = await state();
 		await config.setUserConfiguration('github.copilot.chat.cloudAgent.enabled', true);

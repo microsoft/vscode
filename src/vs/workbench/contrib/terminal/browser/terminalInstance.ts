@@ -706,8 +706,8 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 	}
 
 	private _getColor(): string | undefined {
-		if (this.shellLaunchConfig.color) {
-			return this.shellLaunchConfig.color;
+		if (this.shellLaunchConfig.color !== undefined) {
+			return this.shellLaunchConfig.color || undefined;
 		}
 		if (this.shellLaunchConfig?.attachPersistentProcess?.color) {
 			return this.shellLaunchConfig.attachPersistentProcess.color;
@@ -2501,6 +2501,12 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 		if (icon === undefined) {
 			return undefined;
 		}
+		if (icon === null) {
+			this.shellLaunchConfig.icon = undefined;
+			if (this.shellLaunchConfig.attachPersistentProcess) {
+				this.shellLaunchConfig.attachPersistentProcess.icon = undefined;
+			}
+		}
 		this._icon = icon ?? undefined;
 		this._onIconChanged.fire({ instance: this, userInitiated: true });
 		return icon;
@@ -2522,7 +2528,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
 			return;
 		}
 		const colorTheme = this._themeService.getColorTheme();
-		const standardColors: string[] = getStandardColors(colorTheme);
+		const standardColors: string[] = getStandardColors(colorTheme, false);
 		const colorStyleDisposable = createColorStyleElement(colorTheme);
 		const items: QuickPickItem[] = [];
 		for (const colorKey of standardColors) {

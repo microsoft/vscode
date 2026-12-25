@@ -1307,6 +1307,7 @@ suite('SessionChatInputToolbar', () => {
 			headRef: 'feature/rich-hover',
 			headSha: 'abc123',
 			baseRef: 'main',
+			baseSha: 'base123',
 			isDraft: false,
 			createdAt: '2026-09-03T09:00:00Z',
 			updatedAt: '2026-09-03T10:00:00Z',
@@ -1718,7 +1719,7 @@ suite('SessionChatInputToolbar', () => {
 		};
 		const pullRequest: IGitHubPullRequest = {
 			number: 1, title: 'Original title', body: 'Description', state: GitHubPullRequestState.Open,
-			author: { login: 'octocat', avatarUrl: '' }, headRef: 'feature', headSha: 'head', baseRef: 'main',
+			author: { login: 'octocat', avatarUrl: '' }, headRef: 'feature', headSha: 'head', baseRef: 'main', baseSha: 'base',
 			isDraft: false, createdAt: '', updatedAt: '', mergedAt: undefined, mergeable: true, mergeableState: 'clean',
 		};
 		const copied: string[] = [];

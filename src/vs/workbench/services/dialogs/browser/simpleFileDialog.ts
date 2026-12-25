@@ -364,7 +364,9 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		return new Promise<URI[] | URI | undefined>((resolve) => {
 			this.filePickBox = this._register(this.quickInputService.createQuickPick<FileQuickPickItem>());
 			this.busy = true;
-			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany;
+			// In a multi-select quick pick, clicking a selectable folder toggles it instead of navigating into it,
+			// so folder pickers stay single-select until there is a mouse-friendly way to do both.
+			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany && !this.allowFolderSelection;
 			this.filePickBox.matchOnLabel = false;
 			this.filePickBox.sortByLabel = false;
 			this.filePickBox.ignoreFocusOut = true;
@@ -898,8 +900,10 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		prompt.customLabel = nls.localize('remoteFileDialog.cancel', 'Cancel');
 		prompt.customButtonSecondary = true;
 		prompt.value = this.pathFromUri(uri);
+		prompt.valueSelection = [prompt.value.length, prompt.value.length];
 
 		let isResolving = false;
+		let editedValue: { value: string; selection: Readonly<[number, number]> | undefined } | undefined;
 		return new Promise<boolean>(resolve => {
 			disposableStore.add(prompt.onDidAccept(() => {
 				isResolving = true;
@@ -915,11 +919,17 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 					// the items so they are rendered again when the file picker is shown.
 					const currentItems = this.filePickBox.items;
 					this.filePickBox.items = currentItems;
+					if (editedValue) {
+						// The user started editing the path in the prompt: continue the edit in the file picker.
+						this.filePickBox.value = editedValue.value;
+						this.filePickBox.valueSelection = editedValue.selection;
+					}
 				}
 				this.hidden = false;
 				disposableStore.dispose();
 			}));
-			disposableStore.add(prompt.onDidChangeValue(() => {
+			disposableStore.add(prompt.onDidChangeValue(value => {
+				editedValue = { value, selection: prompt.valueSelection };
 				prompt.hide();
 			}));
 			disposableStore.add(prompt.onDidCustom(() => {

@@ -333,6 +333,37 @@ suite('ChatTurnPills', () => {
 			options: {
 				fromUserGesture: true,
 				editorOptions: {
+					pinned: true,
+					initialMode: 'edit',
+					override: 'vscode.markdown.editor',
+				},
+			},
+		});
+	});
+
+	test('opens non-created Markdown turn files pinned without forcing edit mode', async () => {
+		const resource = URI.file('/workspace/README.md');
+		let opened: { resource: string; options: OpenInternalOptions | OpenExternalOptions | undefined } | undefined;
+		const openerService = new class extends mock<IOpenerService>() {
+			override async open(resource: string | URI, options?: OpenInternalOptions | OpenExternalOptions): Promise<boolean> {
+				opened = { resource: resource.toString(), options };
+				return true;
+			}
+		};
+		const configurationService = new TestConfigurationService({
+			[ChatConfiguration.EditorAssociations]: {
+				'*.md': 'vscode.markdown.editor',
+			},
+		});
+
+		await openChatTurnFile({ uri: resource, kind: 'markdown', created: false }, openerService, configurationService);
+
+		assert.deepStrictEqual(opened, {
+			resource: resource.toString(),
+			options: {
+				fromUserGesture: true,
+				editorOptions: {
+					pinned: true,
 					override: 'vscode.markdown.editor',
 				},
 			},
@@ -376,6 +407,8 @@ suite('ChatTurnPills', () => {
 			options: {
 				fromUserGesture: true,
 				editorOptions: {
+					pinned: true,
+					initialMode: 'edit',
 					override: BrowserViewEditorId,
 				},
 			},
@@ -404,6 +437,8 @@ suite('ChatTurnPills', () => {
 			options: {
 				fromUserGesture: true,
 				editorOptions: {
+					pinned: true,
+					initialMode: 'edit',
 					override: 'default',
 				},
 			},

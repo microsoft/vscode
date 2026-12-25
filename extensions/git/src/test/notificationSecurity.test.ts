@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { getSafeNotificationMessage } from '../notification';
 
 suite('Notification security', () => {

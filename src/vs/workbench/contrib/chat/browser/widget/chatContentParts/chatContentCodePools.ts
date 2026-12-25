@@ -38,11 +38,14 @@ export class EditorPool extends Disposable {
 		let stale = false;
 		return {
 			object: codeBlock,
-			isStale: () => stale,
+			isStale: () => stale || this._store.isDisposed,
 			dispose: createSingleCallFunction(() => {
-				codeBlock.reset();
 				stale = true;
-				this._pool.release(codeBlock, key);
+				// The pool disposes in-use editors too, and a template can outlive it.
+				if (!this._store.isDisposed) {
+					codeBlock.reset();
+					this._pool.release(codeBlock, key);
+				}
 			})
 		};
 	}
@@ -78,11 +81,13 @@ export class DiffEditorPool extends Disposable {
 		let stale = false;
 		return {
 			object: codeBlock,
-			isStale: () => stale,
+			isStale: () => stale || this._store.isDisposed,
 			dispose: createSingleCallFunction(() => {
-				codeBlock.reset();
 				stale = true;
-				this._pool.release(codeBlock);
+				if (!this._store.isDisposed) {
+					codeBlock.reset();
+					this._pool.release(codeBlock);
+				}
 			})
 		};
 	}

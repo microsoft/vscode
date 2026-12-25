@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { $, EventType } from '../../../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
@@ -15,6 +16,7 @@ import { registerTestIframe } from '../../../../../../../base/test/browser/testW
 
 suite('ChatActivityLabelTransition', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	teardown(() => sinon.restore());
 
 	function createLabel(options: { readonly motionReduced?: () => boolean; readonly onDidChangeReducedMotion?: Event<void>; readonly targetDocument?: Document } = {}) {
 		const targetDocument = options.targetDocument ?? mainWindow.document;
@@ -79,6 +81,17 @@ suite('ChatActivityLabelTransition', () => {
 			settled: { text: 'Running tests', wipe: undefined },
 			shown: ['Editing', 'Running tests'],
 		});
+	});
+
+	test('does not force style or layout while swapping activity labels', () => {
+		const { label, request, endWipe } = createLabel();
+		const width = sinon.spy(label, 'offsetWidth', ['get']);
+		const animations = sinon.spy(label, 'getAnimations');
+		request('Searching');
+		endWipe();
+		endWipe();
+
+		assert.deepStrictEqual({ layouts: width.get.callCount, styleQueries: animations.callCount }, { layouts: 0, styleQueries: 0 });
 	});
 
 	test('subscribes to reduced motion only while an animation is running', () => {

@@ -45,6 +45,34 @@ function rememberRenderedHeight(block: Element, mermaidContainer: HTMLElement): 
 	renderedHeights.set(block, rendered.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom));
 }
 
+/**
+ * Returns rendered diagrams to their source text in place, so that they can be rendered again without a content update.
+ */
+function restoreMermaidSources(): void {
+	for (const mermaidContainer of document.querySelectorAll<HTMLElement>('.mermaid')) {
+		// Remove the pan and zoom wrapper so that setting up the diagram again does not nest another one.
+		const content = mermaidContainer.parentElement;
+		const wrapper = content?.parentElement;
+		if (content?.classList.contains('mermaid-content') && wrapper?.classList.contains('mermaid-wrapper')) {
+			wrapper.replaceWith(mermaidContainer);
+		}
+
+		let context: unknown;
+		try {
+			context = JSON.parse(mermaidContainer.dataset.vscodeContext ?? '{}');
+		} catch {
+			continue;
+		}
+
+		const mermaidSource: unknown = typeof context === 'object' && context !== null
+			? Object.getOwnPropertyDescriptor(context, 'mermaidSource')?.value
+			: undefined;
+		if (typeof mermaidSource === 'string') {
+			mermaidContainer.textContent = mermaidSource;
+		}
+	}
+}
+
 async function init() {
 	for (const disposable of currentDisposables) {
 		disposable.dispose();
@@ -56,10 +84,6 @@ async function init() {
 	currentAbortController?.abort();
 	currentAbortController = new AbortController();
 	const signal = currentAbortController.signal;
-
-	// `vscode.markdown.updateContent` fires after theme switches refresh the preview, so resolve
-	// the theme variables from the live CSS variables before rebuilding mermaid's config.
-	themeTracker.refresh();
 
 	const extConfig = loadExtensionConfig();
 	diagramManager.updateConfig(extConfig);
@@ -93,4 +117,9 @@ async function init() {
 }
 
 window.addEventListener('vscode.markdown.updateContent', init);
+themeTracker.onDidChange(() => {
+	restoreMermaidSources();
+	init();
+});
+themeTracker.observeDomChanges();
 init();

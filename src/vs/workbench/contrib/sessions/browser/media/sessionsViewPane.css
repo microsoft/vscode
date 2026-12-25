@@ -34,16 +34,6 @@
 		overflow: hidden;
 	}
 
-	.agent-sessions-sidebar-splitview-container .monaco-split-view2.separator-border.vertical > .monaco-scrollable-element > .split-view-container > .split-view-view:not(:first-child)::before {
-		left: var(--vscode-spacing-size40, 4px);
-		width: calc(100% - (2 * var(--vscode-spacing-size40, 4px)));
-	}
-
-	.agent-sessions-sidebar-splitview-container .monaco-split-view2.vertical > .sash-container > .monaco-sash.horizontal {
-		left: var(--vscode-spacing-size40, 4px) !important;
-		width: calc(100% - (2 * var(--vscode-spacing-size40, 4px))) !important;
-	}
-
 	/* Section headers - more prominent than time-based groupings */
 	.agent-sessions-header {
 		font-size: var(--vscode-fontSize-body2);
@@ -65,7 +55,7 @@
 		opacity: 0.7;
 	}
 
-	/* Sessions section - fills remaining space above customizations */
+	/* Sessions section - fills the remaining space */
 	.agent-sessions-section {
 		display: flex;
 		flex-direction: column;
@@ -153,7 +143,12 @@
 	}
 
 	.agent-sessions-header-actions .actions-container {
-		gap: 4px;
+		gap: var(--vscode-spacing-size20);
+	}
+
+	/* The gap already leaves room for the focus outline, so the chevron needs no outline margin of its own. */
+	.agent-sessions-header-actions .actions-container .action-item.filled-split-button.new-split-button > .monaco-dropdown .action-label.filled-label {
+		margin-right: 0;
 	}
 
 	/* When the actions don't fit, only the primary part of the New split button gives way: it clips its own content, so every action stays visible and reachable. */
@@ -348,11 +343,6 @@
 		min-width: 0;
 		max-width: 100%;
 		overflow-wrap: anywhere;
-	}
-
-	.agent-sessions-customizations-section {
-		overflow: hidden;
-		min-height: 0;
 	}
 }
 

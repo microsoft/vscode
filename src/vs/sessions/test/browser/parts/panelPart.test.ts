@@ -29,6 +29,9 @@ import { ColorThemeData } from '../../../../workbench/services/themes/common/col
 // eslint-disable-next-line local/code-import-patterns
 import '../../../../workbench/contrib/modernUI/browser/media/tabs.css';
 import { PanelPart } from '../../../browser/parts/panelPart.js';
+import '../../../../workbench/browser/media/part.css';
+import '../../../../workbench/browser/parts/media/compositepart.css';
+import '../../../../workbench/browser/parts/media/paneCompositePart.css';
 
 interface IPanelPartTestHarness {
 	readonly configurationService: {
@@ -188,6 +191,47 @@ suite('Sessions - Panel Part', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	teardown(() => sinon.restore());
+
+	test('long terminal titles yield to panel actions at narrow widths', () => {
+		const root = mainWindow.document.createElement('div');
+		root.className = 'monaco-workbench agent-sessions-workbench modern-ui-tabs';
+		root.style.width = '500px';
+		mainWindow.document.body.appendChild(root);
+		disposables.add({ dispose: () => root.remove() });
+		const { title, titleActions, titleActionItem } = createPanelTab(root);
+		titleActionItem.style.minWidth = '0';
+		const label = mainWindow.document.createElement('a');
+		label.style.cssText = 'display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis';
+		label.textContent = 'developer@local:~/.copilot/session-state/01234567-89ab-cdef-0123-456789abcdef';
+		titleActionItem.appendChild(label);
+		const actions = ['New', 'Split', 'Kill'].map(name => {
+			const action = mainWindow.document.createElement('div');
+			action.className = 'action-item';
+			action.textContent = name;
+			titleActionItem.parentElement!.appendChild(action);
+			return action;
+		});
+		const globalActions = mainWindow.document.createElement('div');
+		globalActions.className = 'global-actions';
+		globalActions.textContent = 'Hide';
+		title.appendChild(globalActions);
+		const widths = actions.map(action => action.getBoundingClientRect().width);
+		const measure = () => ({
+			truncated: label.scrollWidth > label.clientWidth,
+			actionsFit: [...actions, globalActions].every(action => action.getBoundingClientRect().right <= title.getBoundingClientRect().right),
+			actionWidths: actions.map(action => action.getBoundingClientRect().width),
+			toolbarFits: titleActions.getBoundingClientRect().right <= title.getBoundingClientRect().right,
+		});
+		const states = [500, 300, 1000, 300].map(width => {
+			root.style.width = `${width}px`;
+			return measure();
+		});
+		label.textContent = 'zsh';
+		states.push(measure());
+		assert.deepStrictEqual(states, [true, true, false, true, false].map(truncated => ({
+			truncated, actionsFit: true, actionWidths: widths, toolbarFits: true,
+		})));
+	});
 
 	test('relayouts when Sessions visibility changes', () => {
 		const layoutService = disposables.add(new MutableTestLayoutService());

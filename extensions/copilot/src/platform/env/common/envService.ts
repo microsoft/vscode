@@ -37,6 +37,7 @@ export interface IEnvService {
 	readonly machineId: string;
 	readonly devDeviceId: string;
 	readonly vscodeVersion: string;
+	readonly isUsageTelemetryEnabled: boolean;
 	/**
 	 * Whether the current session is considered active
 	 * @see vscode.window.state.active
@@ -80,6 +81,7 @@ export abstract class AbstractEnvService implements IEnvService {
 
 	abstract get sessionId(): string;
 	abstract get vscodeVersion(): string;
+	readonly isUsageTelemetryEnabled: boolean = false;
 	abstract get extensionId(): string;
 	abstract get machineId(): string;
 	abstract get devDeviceId(): string;

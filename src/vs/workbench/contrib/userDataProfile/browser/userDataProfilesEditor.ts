@@ -40,7 +40,7 @@ import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { IHoverService, WorkbenchHoverDelegate } from '../../../../platform/hover/browser/hover.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
-import { IHoverWidget, IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
+import { HoverStyle, IHoverWidget, IManagedHover } from '../../../../base/browser/ui/hover/hover.js';
 import { ISelectOptionItem, SelectBox, SeparatorSelectOption } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
@@ -529,12 +529,17 @@ class ProfileWidget extends Disposable {
 		parent: HTMLElement,
 		@IEditorProgressService private readonly editorProgressService: IEditorProgressService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IHoverService hoverService: IHoverService,
 	) {
 		super();
 
 		const header = append(parent, $('.profile-header'));
 		const title = append(header, $('.profile-title-container'));
 		this.profileTitle = append(title, $('.profile-title'));
+		this._register(hoverService.setupDelayedHover(this.profileTitle, () => ({
+			content: this.profileTitle.scrollWidth > this.profileTitle.clientWidth ? this.profileTitle.textContent ?? '' : '',
+			style: HoverStyle.Pointer,
+		})));
 		this.builtInLabel = append(title, $('.profile-built-in-label', undefined, localize('builtIn', "Built-in")));
 		this.builtInLabel.classList.add('hide');
 

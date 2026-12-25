@@ -20,6 +20,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
@@ -78,6 +79,7 @@ suite('Entry-driven remote provider lifecycle', () => {
 			registerConnectionFactory: () => Disposable.None,
 		});
 		instantiation.stub(IExtensionRemoteAgentHostsService, { connectableEntries: constObservable([]), hosts: constObservable([]), disconnectedAddresses: constObservable(new Set<string>()) });
+		instantiation.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiation.stub(IEnvironmentService, {});
 		instantiation.stub(IAgentHostAdvertisedAuthenticationResolver, {});
 		instantiation.stub(ISessionsProvidersService, {});
@@ -123,6 +125,7 @@ suite('Entry-driven remote provider lifecycle', () => {
 			registerConnectionFactory: () => Disposable.None,
 		});
 		instantiation.stub(IExtensionRemoteAgentHostsService, { connectableEntries: constObservable([]), hosts, disconnectedAddresses });
+		instantiation.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiation.stub(IEnvironmentService, {});
 		instantiation.stub(IAgentHostAdvertisedAuthenticationResolver, {});
 		instantiation.stub(ISessionsProvidersService, {});

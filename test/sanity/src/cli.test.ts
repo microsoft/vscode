@@ -39,12 +39,6 @@ export function setup(context: TestContext) {
 		await testCliApp(entryPoint);
 	});
 
-	context.test('cli-linux-armhf', ['linux', 'arm32'], async () => {
-		const dir = await context.downloadAndUnpack('cli-linux-armhf');
-		const entryPoint = context.getCliEntryPoint(dir);
-		await testCliApp(entryPoint);
-	});
-
 	context.test('cli-linux-x64', ['linux', 'x64'], async () => {
 		const dir = await context.downloadAndUnpack('cli-linux-x64');
 		const entryPoint = context.getCliEntryPoint(dir);

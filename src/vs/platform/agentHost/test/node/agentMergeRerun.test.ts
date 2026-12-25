@@ -40,6 +40,7 @@ import { AgentMergeTools } from '../../node/agentMergeTools.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestGitHubService, createTestWorkflowJob, createTestWorkflowRun } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 const ref: PullRequestRef = { host: 'api.github.com', accountId: '1', owner: 'octo', repo: 'repo', number: 1 };
 const pullRequestUrl = 'https://github.com/octo/repo/pull/1';
@@ -824,7 +825,7 @@ class RerunTestHarness extends Disposable {
 		override async refreshSessionGitState(): Promise<void> { }
 		override async attachSessionGitHubPullRequest(): Promise<void> { }
 	}();
-	readonly gitService: IAgentHostGitService = new class extends mock<IAgentHostGitService>() {
+	readonly gitService: IAgentHostGitService = new class extends TestAgentHostGitService {
 		override async getCurrentBranchName(): Promise<string | undefined> { return 'feature'; }
 		override async getRepositoryRoot(): Promise<URI | undefined> { return undefined; }
 	}();

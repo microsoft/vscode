@@ -112,16 +112,20 @@ export function defineWorkspaceTests(context: IAgentHostE2ETestContext): void {
 		});
 	});
 
-	// Skipped on Windows. The command and the tool name are portable now, but the
-	// host terminal assertion is not, for a reason CI surfaced that is specific
-	// to this test rather than to command portability:
+	// Skipped on Windows for providers that use the host terminal tool. The
+	// command and the tool name are portable now, but the host terminal
+	// assertion is not, for a reason CI surfaced that is specific to this test
+	// rather than to command portability:
 	//
 	//  - The host terminal tool surfaces no `chat/toolCallContentChanged` on
 	//    Windows, so the terminal resource this test subscribes to never appears,
 	//    even though the tool call itself completes.
 	//
-	// Re-enabling on Windows needs the missing terminal resource understood.
-	(config.supportsWorktreeIsolation && !isWindows && portableShellToolReplayEnabled && !config.shellToolResultTextUnreliable ? test : test.skip)('worktree session uses the resolved worktree as working directory', async function () {
+	// Providers that run shell commands inside their own SDK subprocess assert
+	// the worktree path in the tool's text result instead, so this Windows
+	// limitation does not apply to them. Re-enabling the host terminal branch
+	// on Windows needs the missing terminal resource understood.
+	(config.supportsWorktreeIsolation && !(isWindows && config.supportsHostTerminalTool) && portableShellToolReplayEnabled && !config.shellToolResultTextUnreliable ? test : test.skip)('worktree session uses the resolved worktree as working directory', async function () {
 		this.timeout(120_000);
 
 		const tempDir = createTestDirectory(`${tmpdir()}/ahp-wt-test-`);

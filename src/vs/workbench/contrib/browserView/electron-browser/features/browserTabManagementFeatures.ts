@@ -26,7 +26,7 @@ import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agen
 import { BrowserViewCommandId } from '../../../../../platform/browserView/common/browserView.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../common/contributions.js';
 import { BROWSER_FILE_SCHEMES, BrowserRemoteProxyEnabledSettingId, BrowserDimOverlaySettingId, getLocalFileBrowserViewSession, IBrowserViewModel, IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { BrowserNewTabPlacementSettingId, BrowserUserAgentSettingId, getDefaultBrowserUserAgent } from '../browserViewWorkbenchService.js';
+import { BrowserColorSchemeSettingId, BrowserNewTabPlacementSettingId, BrowserUserAgentSettingId, getDefaultBrowserUserAgent } from '../browserViewWorkbenchService.js';
 import { IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { workbenchConfigurationNodeBase } from '../../../../common/configuration.js';
 import { isLocalhostAuthority, isAllInterfacesAuthority } from '../../../../../platform/url/common/trustedDomains.js';
@@ -1032,6 +1032,19 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				{ comment: ['This is the description for a setting.'], key: 'browser.userAgent' },
 				"The user agent used by the Integrated Browser. Device emulation overrides this value."
 			),
+			scope: ConfigurationScope.WINDOW,
+		},
+		[BrowserColorSchemeSettingId]: {
+			type: 'string',
+			enum: ['system', 'theme', 'light', 'dark'],
+			enumDescriptions: [
+				localize('browser.colorScheme.system', "Follow the system color scheme used by VS Code."),
+				localize('browser.colorScheme.theme', "Follow the active VS Code color theme."),
+				localize('browser.colorScheme.light', "Prefer a light color scheme."),
+				localize('browser.colorScheme.dark', "Prefer a dark color scheme."),
+			],
+			default: 'system',
+			markdownDescription: localize('browser.colorScheme', "Controls the default `prefers-color-scheme` preference reported to pages in the Integrated Browser. Individual tabs can override this preference. It does not force pages to change their appearance."),
 			scope: ConfigurationScope.WINDOW,
 		},
 		[BrowserDimOverlaySettingId]: {

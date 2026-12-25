@@ -13,7 +13,7 @@ import { AgentHostGitService, canRestageOntoIndexCopy, formatGitError, getWorktr
 import { buildGitBlobUri } from '../../node/gitDiffContent.js';
 import { URI } from '../../../../base/common/uri.js';
 import { isWindows } from '../../../../base/common/platform.js';
-import { Branch, EMPTY_TREE_OBJECT, getBaseBranchLabel, getBranchCompletions, GitRefType, IRefQuery, parseBaseBranchRef } from '../../common/agentHostGitService.js';
+import { Branch, getBaseBranchLabel, getBranchCompletions, GitRefType, IRefQuery, parseBaseBranchRef } from '../../common/agentHostGitService.js';
 import { needsSessionGitStateRefresh } from '../../common/state/sessionState.js';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -705,10 +705,6 @@ suite('AgentHostGitService', () => {
 				},
 			]);
 		});
-	});
-
-	test('exports the well-known empty-tree object SHA', () => {
-		assert.strictEqual(EMPTY_TREE_OBJECT, '4b825dc642cb6eb9a060e54bf8d69288fbee4904');
 	});
 
 	suite('formatGitError', () => {

@@ -71,10 +71,25 @@ export function getUpdateRequestHeaders(productVersion: string): Record<string, 
 	return undefined;
 }
 
+export type UpdateErrorCategory =
+	| 'earlyStagingTimeout'
+	| 'earlyStagingPreparationError'
+	| 'codeSignature'
+	| 'shipItLaunch'
+	| 'network'
+	| 'filesystem'
+	| 'updater';
+
 export type UpdateErrorEvent = {
 	messageHash: string;
 	state?: string;
 	earlyStaging?: boolean;
+	downloadId?: string;
+	errorCategory?: UpdateErrorCategory;
+	errorDomain?: string;
+	errorCode?: number;
+	durationMs?: number;
+	isOverwrite?: boolean;
 };
 
 export type UpdateErrorClassification = {
@@ -82,6 +97,12 @@ export type UpdateErrorClassification = {
 	messageHash: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The hash of the error message.' };
 	state?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The update service state when the error occurred.' };
 	earlyStaging?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether macOS early update staging was enabled for the active update attempt.' };
+	downloadId?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Random, per-download correlation ID matching update:downloadStarted for a macOS download error.' };
+	errorCategory?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted updater error category classifying macOS update failures.' };
+	errorDomain?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted native macOS or Squirrel error domain, or other when unrecognized.' };
+	errorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Numeric native error code paired with errorDomain.' };
+	durationMs?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Monotonic milliseconds elapsed since update:downloadStarted when the error occurred.' };
+	isOverwrite?: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the failed download was overwriting a previously ready update.' };
 	comment: 'This is used to know how often VS Code updates have failed.';
 };
 

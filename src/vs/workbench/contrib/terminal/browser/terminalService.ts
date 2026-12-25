@@ -5,7 +5,7 @@
 
 import * as domStylesheets from '../../../../base/browser/domStylesheets.js';
 import * as cssValue from '../../../../base/browser/cssValue.js';
-import { DeferredPromise, disposableTimeout, timeout, type MaybePromise } from '../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, RunOnceScheduler, timeout, type MaybePromise } from '../../../../base/common/async.js';
 import { debounce, memoize } from '../../../../base/common/decorators.js';
 import { DynamicListEventMultiplexer, Emitter, Event, IDynamicListEventMultiplexer } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -79,6 +79,8 @@ export class TerminalService extends Disposable implements ITerminalService {
 	private _processSupportContextKey: IContextKey<boolean>;
 
 	private _primaryBackend?: ITerminalBackend;
+	private readonly _pendingIconUpdates = new Map<ITerminalInstance, boolean>();
+	private readonly _iconUpdateScheduler = this._register(new RunOnceScheduler(() => this._flushIconUpdates(), 500));
 	private _terminalHasBeenCreated: IContextKey<boolean>;
 	private _terminalCountContextKey: IContextKey<number>;
 	private _nativeDelegate?: ITerminalServiceNativeDelegate;
@@ -756,12 +758,21 @@ export class TerminalService extends Disposable implements ITerminalService {
 		}
 	}
 
-	@debounce(500)
 	private _updateIcon(instance: ITerminalInstance, userInitiated: boolean): void {
-		if (!this._terminalConfigurationService.config.enablePersistentSessions || !instance || instance.shellLaunchConfig.customPtyImplementation || !instance.persistentProcessId || !instance.icon || instance.isDisposed) {
-			return;
+		// A user-initiated change in the window marks the session as interacted, even if a later change was not user-initiated
+		this._pendingIconUpdates.set(instance, userInitiated || this._pendingIconUpdates.get(instance) === true);
+		this._iconUpdateScheduler.schedule();
+	}
+
+	private _flushIconUpdates(): void {
+		const updates = [...this._pendingIconUpdates];
+		this._pendingIconUpdates.clear();
+		for (const [instance, userInitiated] of updates) {
+			if (!this._terminalConfigurationService.config.enablePersistentSessions || !instance || instance.shellLaunchConfig.customPtyImplementation || !instance.persistentProcessId || !instance.icon || instance.isDisposed) {
+				continue;
+			}
+			this._primaryBackend?.updateIcon(instance.persistentProcessId, userInitiated, instance.icon, instance.color);
 		}
-		this._primaryBackend?.updateIcon(instance.persistentProcessId, userInitiated, instance.icon, instance.color);
 	}
 
 	refreshActiveGroup(): void {

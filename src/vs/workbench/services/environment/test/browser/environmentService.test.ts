@@ -4,14 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { parse } from '../../../../../base/common/marshalling.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { LogLevel } from '../../../../../platform/log/common/log.js';
+import { LogLevel, NullLogService } from '../../../../../platform/log/common/log.js';
+import { pathsToEditors } from '../../../../common/editor.js';
 import { BrowserWorkbenchEnvironmentService } from '../../browser/environmentService.js';
-import { TestProductService } from '../../../../test/common/workbenchTestServices.js';
+import { TestFileService, TestProductService } from '../../../../test/common/workbenchTestServices.js';
 
 suite('BrowserWorkbenchEnvironmentService', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('gets enabled extension proposed API from workbench options', () => {
 		const empty = new BrowserWorkbenchEnvironmentService('', URI.file('logs'), { enabledExtensionProposedApi: [] }, TestProductService);
@@ -24,6 +26,60 @@ suite('BrowserWorkbenchEnvironmentService', () => {
 			empty: [],
 			populated: ['publisher.extension']
 		});
+	});
+
+	test('does not open a remote file from a URL payload while preserving local files', async () => {
+		const payload: [string, string][] = parse(new URLSearchParams('?payload=%5B%5B%22openFile%22%2C%20%22http%3A//127.0.0.1%3A8888%2Fsample.txt%22%5D%5D').get('payload')!);
+		const filesToOpen = (payload: [string, string][]) => new BrowserWorkbenchEnvironmentService('', URI.file('/logs'), {
+			workspaceProvider: {
+				workspace: undefined,
+				trusted: true,
+				payload,
+				open: async () => true
+			}
+		}, { ...TestProductService, commit: 'built' }).filesToOpenOrCreate;
+		const fileService = disposables.add(new class extends TestFileService {
+			readonly statCalls: URI[] = [];
+
+			override hasProvider(_resource: URI): boolean { return true; }
+
+			override stat(resource: URI) {
+				this.statCalls.push(resource);
+				return super.stat(resource);
+			}
+		}());
+		const logService = disposables.add(new NullLogService());
+		const remoteFile = filesToOpen(payload);
+		const localFile = filesToOpen([['openFile', 'file:///workspace/notes.txt']]);
+
+		await pathsToEditors(remoteFile, fileService, logService);
+		await pathsToEditors(localFile, fileService, logService);
+
+		assert.deepStrictEqual({
+			parsedPayload: payload,
+			remoteFile,
+			localFile,
+			statCalls: fileService.statCalls
+		}, {
+			parsedPayload: [['openFile', 'http://127.0.0.1:8888/sample.txt']],
+			remoteFile: undefined,
+			localFile: [{ fileUri: URI.parse('file:///workspace/notes.txt') }],
+			statCalls: [URI.parse('file:///workspace/notes.txt')]
+		});
+	});
+
+	test('ignores HTTPS and mixed-case HTTP openFile URL payloads', () => {
+		const urls = ['https://127.0.0.1:8888/sample.txt', 'HTTP://127.0.0.1:8888/sample.txt'];
+		const filesToOpen = urls.map(url => new BrowserWorkbenchEnvironmentService('', URI.file('/logs'), {
+			workspaceProvider: {
+				workspace: undefined,
+				trusted: true,
+				payload: [['openFile', url]],
+				open: async () => true
+			}
+		}, { ...TestProductService, commit: 'built' }).filesToOpenOrCreate);
+
+		assert.deepStrictEqual(filesToOpen, [undefined, undefined]);
 	});
 
 	const privilegedPayload: [string, string][] = [

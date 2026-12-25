@@ -23,7 +23,7 @@ import { IDefaultAccountService } from '../../../../../../../../platform/default
 import { MockContextKeyService, MockKeybindingService } from '../../../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestInstantiationService } from '../../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IOpenerService } from '../../../../../../../../platform/opener/common/opener.js';
-import { IManagedSettingsService, NullManagedSettingsService } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData, NullManagedSettingsService } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IProductService } from '../../../../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../../../platform/telemetry/common/telemetry.js';
@@ -72,7 +72,7 @@ suite('ModelPickerActionItem', () => {
 	 * name followed by its thinking effort / context size readout. By default the
 	 * name has no icon, so it keeps its label even when the picker is compact.
 	 */
-	function renderPicker(model: ILanguageModelChatMetadataAndIdentifier, options: { readonly compact?: boolean; readonly minimal?: boolean; readonly comparison?: IModelPickerComparison; readonly comparisonBusy?: IObservable<boolean>; readonly comparisonKeybindingLabel?: string; readonly itemWidth?: number; readonly models?: readonly ILanguageModelChatMetadataAndIdentifier[]; readonly showModelIcon?: boolean; readonly configurationService?: TestConfigurationService; readonly showPicker?: IModelPickerDelegate['showPicker'] } = {}) {
+	function renderPicker(model: ILanguageModelChatMetadataAndIdentifier, options: { readonly compact?: boolean; readonly minimal?: boolean; readonly comparison?: IModelPickerComparison; readonly comparisonBusy?: IObservable<boolean>; readonly comparisonKeybindingLabel?: string; readonly itemWidth?: number; readonly models?: readonly ILanguageModelChatMetadataAndIdentifier[]; readonly showModelIcon?: boolean; readonly configurationService?: TestConfigurationService; readonly managedSettings?: ManagedSettingsData; readonly showPicker?: IModelPickerDelegate['showPicker'] } = {}) {
 		const models = options.models ? [...options.models] : [model];
 		let modelReads = 0;
 		const modelsChanged = disposables.add(new Emitter<string>());
@@ -93,7 +93,9 @@ suite('ModelPickerActionItem', () => {
 		instantiationService.stub(IUpdateService, {});
 		instantiationService.stub(IUriIdentityService, {});
 		instantiationService.stub(IDefaultAccountService, {});
-		instantiationService.stub(IManagedSettingsService, new NullManagedSettingsService());
+		instantiationService.stub(IManagedSettingsService, new class extends NullManagedSettingsService {
+			override getManagedSettings(): ManagedSettingsData { return options.managedSettings ?? {}; }
+		}());
 		instantiationService.stub(IWorkspaceTrustManagementService, disposables.add(new TestWorkspaceTrustManagementService()));
 		instantiationService.stub(IWorkspaceTrustRequestService, {});
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
@@ -286,6 +288,28 @@ suite('ModelPickerActionItem', () => {
 			saved: 'Second',
 		});
 	});
+
+	for (const mode of ['soft', 'last-used']) {
+		test(`explains a ${mode} organization default only while it is the selected model`, () => {
+			const first = createModel('First');
+			const second = createModel('Second');
+			const { getHoverContents, domNode, currentModel } = renderPicker(second, {
+				models: [first, second],
+				managedSettings: { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'First', [COPILOT_MODEL_DEFAULT_MODE_KEY]: mode },
+			});
+			const button = domNode.querySelector<HTMLElement>('.model-picker-name')!;
+			const read = () => ({ description: button.ariaDescription, hover: getHoverContents() });
+			const differentChoice = read();
+			currentModel.set(first, undefined);
+			const description = mode === 'soft'
+				? 'Your organization sets First as the default for new chats. If you set your own default model, new chats start on it instead.'
+				: 'Your organization sets First as the default for new chats. New chats start on your own default model or the model you last chose, if you have one.';
+			assert.deepStrictEqual({ differentChoice, sameChoice: read() }, {
+				differentChoice: { description: '', hover: 'Models • Second' },
+				sameChoice: { description, hover: `Models • First\n\n${description}` },
+			});
+		});
+	}
 
 	test('refreshes the closed picker explanation when policy arrives, changes and is removed', async () => {
 		const first = createModel('First');

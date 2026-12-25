@@ -94,7 +94,7 @@ suite('AbstractTaskService', () => {
 
 	for (const settlement of ['reject', 'resolve'] as const) {
 		test(`counts a timed-out provider only once when it later ${settlement}s`, async () => {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			try {
 				const folder = new WorkspaceFolder({ uri: URI.file('/workspace'), name: 'workspace', index: 0 });
 				const createTask = (id: string) => new ContributedTask(id, {

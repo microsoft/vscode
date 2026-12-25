@@ -40,7 +40,7 @@ export function parseGitHubRepositoryFromGitConfig(content: string, supportedHos
 	let sectionRemote: string | undefined;
 	for (const line of content.split(/\r?\n/)) {
 		// Read as git does with a remoteName: a header can end with a comment
-		const section = (remoteName === undefined ? /^\s*\[\s*remote\s+"([^"]+)"\s*\]\s*$/i : /^\s*\[\s*remote\s+"([^"]+)"\s*\]\s*(?:[#;].*)?$/i).exec(line);
+		const section = (remoteName === undefined ? /^\s*\[\s*remote\s*"([^"]+)"\s*\]\s*$/i : /^\s*\[\s*remote\s*"([^"]+)"\s*\]\s*(?:[#;].*)?$/i).exec(line);
 		if (section) {
 			sectionRemote = section[1];
 			continue;

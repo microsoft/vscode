@@ -28,7 +28,7 @@ import { AgentsWorkspaceContextService } from '../../workbench/services/configur
 import { AgentsConfigurationService } from '../../workbench/services/configuration/browser/agents/agentsConfigurationService.js';
 import { ConfigurationCache } from '../../workbench/services/configuration/common/configurationCache.js';
 import { Schemas } from '../../base/common/network.js';
-import { createSessionsWorkbench, SessionsWorkbenchFactory } from './workbenchFactory.js';
+import type { SessionsWorkbenchFactory } from './workbenchFactory.js';
 import { IWorkbenchConstructionOptions } from '../../workbench/browser/web.api.js';
 
 export class SessionsBrowserMain extends BrowserMain {
@@ -37,7 +37,7 @@ export class SessionsBrowserMain extends BrowserMain {
 	constructor(
 		domElement: HTMLElement,
 		configuration: IWorkbenchConstructionOptions,
-		private readonly workbenchFactory: SessionsWorkbenchFactory = createSessionsWorkbench,
+		private readonly workbenchFactory: SessionsWorkbenchFactory,
 	) {
 		super(domElement, configuration);
 	}

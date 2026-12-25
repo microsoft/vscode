@@ -1,11 +1,11 @@
 ---
 name: sessions
-description: Core principles and workflow router for changes to the Agents Window under src/vs/sessions.
+description: Core principles and workflow router for the Agents Window and the shared Sessions list in the workbench.
 ---
 
 # Agents Window development
 
-Use this skill for implementation, review, or design work under `src/vs/sessions/**`.
+Use this skill for implementation, review, or design work under `src/vs/sessions/**` and for the shared Sessions list in `src/vs/workbench`. The list runs in both the Agents window and editor windows.
 
 ## 1. Apply the core principles
 
@@ -29,7 +29,7 @@ Start with `src/vs/sessions/README.md`, then read only the specifications releva
 | Workbench parts, grid, title bar, editor presentation | `src/vs/sessions/LAYOUT.md` |
 | Session-aware layout state and restoration | `src/vs/sessions/LAYOUT_CONTROLLER.md` |
 | Desktop layout scenarios and expected compositions | `src/vs/sessions/DESKTOP.md` |
-| Sessions sidebar list, grouping, filtering, and persistence | `src/vs/sessions/SESSIONS_LIST.md` |
+| Shared Sessions list (`workbench/contrib/sessions/browser/views`), grouping, filtering, and persistence | `src/vs/sessions/SESSIONS_LIST.md` |
 | Phone layout and mobile components | `src/vs/sessions/MOBILE.md` |
 | AI customizations | `src/vs/sessions/AI_CUSTOMIZATIONS.md` |
 | Copilot customizations | `src/vs/sessions/copilot-customizations-spec.md` |

@@ -132,15 +132,15 @@ class ModelRoutersAccessibility implements IAccessibleViewImplementation {
 		// The form for a router has its own help, and its fields read as they are.
 		const routers = editor.getAccessibilityContent();
 		if (editor.isShowingForm) {
-			return this.type === AccessibleViewType.Help ? this.provide(editor, localize('modelRouters.help.form', "Give the router a name and say what it is for, then for each route choose its model and say when to use it. Use Tab and Shift+Tab to move between the fields. Add Route adds a route, and a route's Remove button takes it out. Create or Save writes the router's file, and Cancel goes back to the routers without writing it. Once a field has changed, Escape does not close the editor, so that nothing entered is lost. What is wrong with the router is said above those buttons.")) : undefined;
+			return this.type === AccessibleViewType.Help ? this.provide(editor, localize('modelRouters.help.form', "Give the router a name and say what it is for, then for each route choose its model and say when to use it. A route's effort and context are in its model's details: open the route's Model field and press Right Arrow on the model. Use Tab and Shift+Tab to move between the fields. Add Route adds a route, and a route's Remove button takes it out. Create or Save writes the router's file, and Cancel goes back to the routers without writing it. Once a field has changed, Escape does not close the editor, so that nothing entered is lost. What is wrong with the router is said above those buttons.")) : undefined;
 		}
 		if (!routers) {
 			return undefined;
 		}
 		const content = this.type === AccessibleViewType.Help ? [
-			localize('modelRouters.help.overview', "A model router sends each chat to the route that best matches your request. The tree lists each router with its routes as children: a route's name, its model and settings, and when it is used. The first route is used when no route clearly fits."),
-			localize('modelRouters.help.navigation', "Use Tab and Shift+Tab to move between search, Add Router, the tree, and the actions of the focused router. Use the Up Arrow, Down Arrow, Home, and End keys to navigate, and the Left Arrow and Right Arrow keys to collapse or expand a router. Press Enter on a router or a route to edit the router in a form."),
-			localize('modelRouters.help.actions', "On a router, Tab to the Route Switching switch and press Space to change whether a chat can move to another route after its first message, or to More Actions to edit the router, open its file, or edit it with AI. Press Enter on Add Router to enter a new router in a form."),
+			localize('modelRouters.help.overview', "A model router sends each chat to the route that best matches your request. The tree lists each router with its routes as children: a route's name, its model and settings, and when it is used. The route marked as the fallback is used when no route clearly fits."),
+			localize('modelRouters.help.navigation', "Use Tab and Shift+Tab to move between the buttons that start a router, search when there are routers to search, the tree, and the actions of the focused router. Use the Up Arrow, Down Arrow, Home, and End keys to navigate, and the Left Arrow and Right Arrow keys to collapse or expand a router. Press Enter on a router or a route to edit the router in a form."),
+			localize('modelRouters.help.actions', "On a router, Tab to Edit to change the router in a form, where Route Switching says whether a chat can move to another route and model after its first message, to the arrow beside it to edit the router with AI, or to More Actions for those and to open its file or delete it. Under Create a Router, From Your Recent Chats and Describe It open a new chat with the model router skill filled in for you to send, and Start Blank, for routers on this machine, enters a new router in a form."),
 		].join('\n\n') : routers;
 		return this.provide(editor, content);
 	}

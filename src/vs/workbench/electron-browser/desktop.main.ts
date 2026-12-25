@@ -56,6 +56,7 @@ import { IUtilityProcessWorkerWorkbenchService, UtilityProcessWorkerWorkbenchSer
 import { isCI, isMacintosh, isTahoeOrNewer } from '../../base/common/platform.js';
 import { Schemas } from '../../base/common/network.js';
 import { DiskFileSystemProvider } from '../services/files/electron-browser/diskFileSystemProvider.js';
+import { NativeWorkingCopyBackupService } from '../services/workingCopy/electron-browser/workingCopyBackupService.js';
 import { FileUserDataProvider } from '../../platform/userData/common/fileUserDataProvider.js';
 import { IUserDataProfilesService, reviveProfile } from '../../platform/userDataProfile/common/userDataProfile.js';
 import { UserDataProfilesService } from '../../platform/userDataProfile/common/userDataProfileIpc.js';
@@ -291,6 +292,9 @@ export class DesktopMain extends Disposable {
 		// enable atomic read / write operations.
 		fileService.registerProvider(Schemas.vscodeUserData, this._register(new FileUserDataProvider(Schemas.file, diskFileSystemProvider, Schemas.vscodeUserData, userDataProfilesService, uriIdentityService, logService)));
 
+		// Start backup discovery alongside configuration and storage, before editors need it.
+		NativeWorkingCopyBackupService.preload(environmentService, fileService);
+
 		// Remote Agent
 		const remoteSocketFactoryService = new RemoteSocketFactoryService();
 		remoteSocketFactoryService.register(RemoteConnectionType.WebSocket, new BrowserSocketFactory(null));
@@ -313,7 +317,7 @@ export class DesktopMain extends Disposable {
 		// Create services that require resolving in parallel
 		const workspace = this.resolveWorkspaceIdentifier(environmentService);
 		const [{ configurationService, agentsModeService }, storageService] = await Promise.all([
-			this.createWorkspaceService(workspace, environmentService, productService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(services => {
+			this.createWorkspaceService(workspace, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, logService, policyService).then(services => {
 
 				// Workspace
 				serviceCollection.set(IWorkspaceContextService, services.configurationService);
@@ -416,7 +420,6 @@ export class DesktopMain extends Disposable {
 	private async createWorkspaceService(
 		workspace: IAnyWorkspaceIdentifier,
 		environmentService: INativeWorkbenchEnvironmentService,
-		productService: IProductService,
 		userDataProfileService: IUserDataProfileService,
 		userDataProfilesService: IUserDataProfilesService,
 		fileService: FileService,
@@ -435,7 +438,7 @@ export class DesktopMain extends Disposable {
 		}
 
 		// Local editor windows can switch in place into Agents mode
-		const agentsModeService = supportsAgentsMode(productService, environmentService, !!this.configuration.backupPath)
+		const agentsModeService = supportsAgentsMode(environmentService, !!this.configuration.backupPath)
 			? this._register(new AgentsModeService(workspaceService, fileService, uriIdentityService, environmentService, logService))
 			: undefined;
 

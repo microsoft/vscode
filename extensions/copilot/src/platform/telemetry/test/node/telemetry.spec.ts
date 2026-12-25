@@ -198,7 +198,8 @@ suite('GitHub Telemetry Sender', function () {
 		accessor = createPlatformServices().createTestingAccessor();
 
 		mockToken = new CopilotToken(createTestExtendedTokenInfo({
-			token: 'rt=1;tid=test',
+			token: 'tid=test',
+			restricted_telemetry: true,
 			sku: 'testSku',
 			expires_at: 9999999999,
 			refresh_in: 180000,
@@ -370,7 +371,7 @@ suite('GitHub Telemetry Sender', function () {
 		expect(mockEnhancedLogger.logError).toHaveBeenCalledOnce();
 	});
 
-	test.each(internalOrganizations)('should not create restricted loggers for $name members at startup', ({ organization }) => {
+	test.each(internalOrganizations)('should not create restricted loggers for $name without discovery opt-in', ({ organization }) => {
 		sender.dispose();
 		mockTokenStore.copilotToken = createInternalToken(organization);
 		vi.clearAllMocks();
@@ -415,7 +416,7 @@ suite('GitHub Telemetry Sender', function () {
 		expect(vi.mocked(mockEnhancedLogger.logError).mock.calls.map(([name]) => name)).toEqual(['externalError']);
 	});
 
-	test.each(['rt=0;tid=external', 'tid=external', undefined])('should stop restricted telemetry without opt-in or a token (%s)', token => {
+	test.each(['rt=1;tid=external', 'tid=external', undefined])('should stop restricted telemetry without opt-in or a token (%s)', token => {
 		mockTokenStore.copilotToken = token ? new CopilotToken(createTestExtendedTokenInfo({ token, organization_list: [] })) : undefined;
 		sender.sendEnhancedTelemetryEvent('restrictedEvent', { prompt: 'user code' });
 		sender.sendEnhancedTelemetryErrorEvent('restrictedError', { prompt: 'user code' });
@@ -427,15 +428,16 @@ suite('GitHub Telemetry Sender', function () {
 		expect(mockLogger.logUsage).toHaveBeenCalledOnce();
 	});
 
-	test('should not send restricted telemetry for VS Code team members', () => {
-		mockTokenStore.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'rt=1;tid=vscodeTeam', organization_list: [], isVscodeTeamMember: true }));
-		sender.sendEnhancedTelemetryEvent('restrictedEvent', { prompt: 'user code' });
-		sender.sendEnhancedTelemetryErrorEvent('restrictedError', { prompt: 'user code' });
-		sender.sendExceptionTelemetry(new Error('user code'), 'testOrigin');
+	test('should follow discovery refreshes for a staff account with an unchanged bearer token', () => {
+		const info = createTestExtendedTokenInfo({ token: 'tid=vscodeTeam', isVscodeTeamMember: true });
+		for (const enabled of [false, true, false]) {
+			mockTokenStore.copilotToken = new CopilotToken({ ...info, restricted_telemetry: enabled });
+			sender.sendEnhancedTelemetryEvent(`restrictedEvent:${enabled}`);
+			sender.sendEnhancedTelemetryErrorEvent(`restrictedError:${enabled}`);
+		}
 
-		expect(mockEnhancedLogger.dispose).toHaveBeenCalledOnce();
-		expect(mockEnhancedLogger.logUsage).not.toHaveBeenCalled();
-		expect(mockEnhancedLogger.logError).not.toHaveBeenCalled();
+		expect(vi.mocked(mockEnhancedLogger.logUsage).mock.calls.map(([name]) => name)).toEqual(['restrictedEvent:true']);
+		expect(vi.mocked(mockEnhancedLogger.logError).mock.calls.map(([name]) => name)).toEqual(['restrictedError:true']);
 	});
 
 	test('should explain in the exception placeholder why the real error was not sent', () => {
@@ -454,7 +456,7 @@ suite('GitHub Telemetry Sender', function () {
 
 		expect({ optedIn, internal, optedOut }).toEqual({
 			optedIn: 'Exception logged to enhanced telemetry',
-			internal: 'Exception, not logged for internal user',
+			internal: 'Exception, not logged due to opt-out',
 			optedOut: 'Exception, not logged due to opt-out',
 		});
 	});

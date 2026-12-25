@@ -5,12 +5,13 @@
 
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { derived, IObservable, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { derived, IObservable, observableFromEvent, observableSignalFromEvent } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
 import { ISession } from '../../../services/sessions/common/session.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
+import type { IChatAgentAttachmentCapabilities } from '../../chat/common/participants/chatAgents.js';
 
 export const ISessionsProvidersService = createDecorator<ISessionsProvidersService>('sessionsProvidersService');
 
@@ -50,6 +51,20 @@ export function observeSessionSandboxToggle(session: IObservable<ISession | unde
 		return providers.getProvider(current.providerId, current.sessionId)?.getSandboxToggleChecked?.(current, resource);
 	});
 	return derived(reader => checked.read(reader)?.read(reader) === true);
+}
+
+export function observeDraftAttachmentCapabilities(session: IObservable<ISession | undefined>, creationProviderId: IObservable<string | undefined> | undefined, providers: ISessionsProvidersService): IObservable<IChatAgentAttachmentCapabilities | undefined> {
+	const providersChanged = observableSignalFromEvent('draftAttachments.providers', providers.onDidChangeProviders);
+	const capabilities = derived(reader => {
+		const draft = session.read(reader);
+		const providerId = draft?.providerId ?? creationProviderId?.read(reader);
+		providersChanged.read(reader);
+		const provider = providerId ? providers.getProvider(providerId) : undefined;
+		return provider?.getDraftAttachmentCapabilities
+			? observableFromEvent(provider.onDidChangeCapabilities ?? Event.None, () => provider.getDraftAttachmentCapabilities?.(draft?.sessionId))
+			: undefined;
+	});
+	return derived(reader => capabilities.read(reader)?.read(reader));
 }
 
 export class SessionsProvidersService extends Disposable implements ISessionsProvidersService {

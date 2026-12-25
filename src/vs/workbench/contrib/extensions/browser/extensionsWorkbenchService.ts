@@ -81,6 +81,7 @@ import { fromNow } from '../../../../base/common/date.js';
 import { hash } from '../../../../base/common/hash.js';
 import { IUserDataProfilesService } from '../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IMeteredConnectionService } from '../../../../platform/meteredConnection/common/meteredConnection.js';
+import { PromptExtensionInstallFailureAction } from './extensionsActions.js';
 
 interface IExtensionStateProvider<T> {
 	(extension: Extension): T;
@@ -2814,6 +2815,21 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		return extension;
 	}
 
+	async promptInstallFailure(extension: IExtension, options: InstallExtensionOptions, error: Error): Promise<void> {
+		const prompt = this.instantiationService.createInstance(PromptExtensionInstallFailureAction, extension, options, extension.latestVersion, InstallOperation.Install, error);
+		try {
+			prompt.opensExtensionEditor = false;
+			prompt.enablesExtension = !!options.enable;
+			await prompt.run();
+		} catch (promptError) {
+			// Looking up the manual download can fail on the same network error as the install.
+			this.logService.error(promptError);
+			this.notificationService.error(error);
+		} finally {
+			prompt.dispose();
+		}
+	}
+
 	private async _install(arg: string | URI | IExtension, installOptions: InstallExtensionOptions = {}, progressLocation?: ProgressLocation | string): Promise<IExtension | undefined> {
 		let installable: URI | IGalleryExtension | IResourceExtension | undefined;
 		let extension: IExtension | undefined;
@@ -3298,7 +3314,7 @@ export class ExtensionsWorkbenchService extends Disposable implements IExtension
 		if (this.extensionService.extensions.find(e => ExtensionIdentifier.equals(e.identifier, extension.identifier.id))) {
 			return;
 		}
-		if (!extension.local || !this.extensionService.canAddExtension(toExtensionDescription(extension.local))) {
+		if (!extension.local || !this.extensionEnablementService.isEnabled(extension.local) || !this.extensionService.canAddExtension(toExtensionDescription(extension.local))) {
 			return;
 		}
 		await new Promise<void>((c, e) => {

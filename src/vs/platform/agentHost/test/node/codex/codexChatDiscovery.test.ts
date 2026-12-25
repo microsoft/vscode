@@ -43,8 +43,7 @@ import { CodexAgent } from '../../../node/codex/codexAgent.js';
 import { codexRetainedCommandOutputContent } from '../../../node/codex/codexTerminalOutput.js';
 import { ICodexAppServerClient, ClientRequestMethod, ClientRequestParams } from '../../../node/codex/codexAppServerClient.js';
 import { ICodexProxyHandle, ICodexProxyService } from '../../../node/codex/codexProxyService.js';
-import { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
-import type { Turn as CodexTurn } from '../../../node/codex/protocol/generated/v2/Turn.js';
+import type { Thread, Turn as CodexTurn } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { ICopilotApiService } from '../../../node/shared/copilotApiService.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../../node/shared/worktreeIsolation.js';
 import { createSessionDataService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
@@ -84,7 +83,7 @@ function thread(id: string, updatedAt = 1, name = id): Thread {
 		id, sessionId: id, extra: null, forkedFromId: null, parentThreadId: null, attachedToThreadId: null,
 		preview: id, ephemeral: false, section: null, sectionEnteredAt: null,
 		projectId: null, historyMode: 'paginated', modelProvider: 'openai', model: null,
-		environments: null, originator: null, daybreakEnabled: null,
+		environments: null, originator: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 		reasoningEffort: null, createdAt: 1, updatedAt, recencyAt: null,
 		status: { type: 'notLoaded' }, path: URI.joinPath(codexHome, 'sessions/2026/09/22', `${id}.jsonl`).fsPath,
 		cwd: '/project', cliVersion: '0.153.0', source: 'appServer', canAcceptDirectInput: null,

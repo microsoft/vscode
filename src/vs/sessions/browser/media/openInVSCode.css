@@ -9,7 +9,7 @@
 	align-items: center;
 	height: 22px;
 	padding: 0 4px;
-	margin: 0 4px 0 2px;
+	margin: 0 4px 0 0;
 	border-radius: var(--vscode-cornerRadius-small);
 	cursor: pointer;
 	color: var(--vscode-titleBar-activeForeground);

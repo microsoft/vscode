@@ -403,15 +403,17 @@ function renderText(outputInfo: OutputItem, outputElement: HTMLElement, ctx: IRi
 	const outputScrolling = scrollingEnabled(outputInfo, ctx.settings);
 	const outputOptions = { linesLimit: ctx.settings.lineLimit, scrollable: outputScrolling, trustHtml: false, linkifyFilePaths: ctx.settings.linkifyFilePaths };
 	const content = createOutputContent(outputInfo.id, text, outputOptions);
-	content.classList.add('output-plaintext');
-	content.classList.toggle('word-wrap', ctx.settings.outputWordWrap);
+	const contentParent = document.createElement('div');
+	contentParent.classList.add('output-plaintext');
+	contentParent.classList.toggle('word-wrap', ctx.settings.outputWordWrap);
 	disposableStore.push(ctx.onDidChangeSettings(e => {
-		content.classList.toggle('word-wrap', e.outputWordWrap);
+		contentParent.classList.toggle('word-wrap', e.outputWordWrap);
 	}));
 
-	content.classList.toggle('scrollable', outputScrolling);
-	outputElement.appendChild(content);
-	initializeScroll(content, disposableStore);
+	contentParent.classList.toggle('scrollable', outputScrolling);
+	contentParent.appendChild(content);
+	outputElement.appendChild(contentParent);
+	initializeScroll(contentParent, disposableStore);
 
 	return disposableStore;
 }
@@ -464,6 +466,8 @@ export const activate: ActivationFunction<void> = (ctx) => {
 	#container div.output .scrollable {
 		overflow-y: auto;
 		max-height: var(--notebook-cell-output-max-height);
+		padding-left: 0;
+		padding-right: 0;
 	}
 	#container div.output .scrollable.scrollbar-visible {
 		border-color: var(--vscode-editorWidget-border);
@@ -475,6 +479,11 @@ export const activate: ActivationFunction<void> = (ctx) => {
 		font-style: italic;
 		font-family: var(--theme-font-family);
 		padding-top: 4px;
+	}
+	#container div.output .scrollable > div {
+		padding-left: var(--notebook-output-node-left-padding);
+		padding-right: var(--notebook-output-node-padding);
+		box-sizing: border-box;
 	}
 	#container div.output .scrollable div {
 		cursor: text;

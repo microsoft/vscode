@@ -21,9 +21,10 @@ const standaloneEndpoint = { type: 'standalone', pid: 222, instanceId: 'standalo
 interface IPreferenceServiceFixture {
 	readonly service: IRemoteAgentHostLocationPreferenceService;
 	readonly setCalls: { hostKey: string; preference: RemoteAgentHostLocationPreference }[];
+	readonly editorBound: Set<string>;
 }
 
-function stubLocationPreferenceService(initial?: RemoteAgentHostLocationPreference): IPreferenceServiceFixture {
+function stubLocationPreferenceService(initial?: RemoteAgentHostLocationPreference, editorBound = new Set<string>()): IPreferenceServiceFixture {
 	const store = new Map<string, RemoteAgentHostLocationPreference>();
 	if (initial) {
 		store.set('tunnel:abc', initial);
@@ -37,8 +38,11 @@ function stubLocationPreferenceService(initial?: RemoteAgentHostLocationPreferen
 			store.set(hostKey, preference);
 			setCalls.push({ hostKey, preference });
 		},
+		onDidChangeEditorBound: Event.None,
+		isEditorBound: hostKey => editorBound.has(hostKey),
+		setEditorBound: (hostKey, bound) => { if (bound) { editorBound.add(hostKey); } else { editorBound.delete(hostKey); } },
 	};
-	return { service, setCalls };
+	return { service, setCalls, editorBound };
 }
 
 interface IDialogServiceFixture {
@@ -60,8 +64,26 @@ function stubDialogService(result: RemoteAgentHostLocationPreference | undefined
 suite('resolveGatewaySelection', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('a delegated instance short-circuits saved preferences and prompts', async () => {
-		const { service, setCalls } = stubLocationPreferenceService('dedicated');
+	test('a delegated instance short-circuits saved preferences and prompts, and marks the host editor-bound', async () => {
+		const { service, setCalls, editorBound } = stubLocationPreferenceService('dedicated');
+		const { dialogService, promptCalls } = stubDialogService(undefined);
+
+		const selection = await resolveGatewaySelection(service, dialogService, {
+			hostKey: 'tunnel:abc', hostLabel: 'My Tunnel', productName: 'Test Product',
+			inventory: { userDataPath: '/data', delegatedInstanceId: 'editor-1', endpoints: [editorEndpoint] },
+			userInitiated: true,
+		});
+
+		assert.deepStrictEqual({ selection, promptCalls, setCalls, editorBound: [...editorBound] }, {
+			selection: { instanceId: 'editor-1' },
+			promptCalls: [],
+			setCalls: [],
+			editorBound: ['tunnel:abc'],
+		});
+	});
+
+	test('a first user-initiated delegated connection does not record a preference', async () => {
+		const { service, setCalls } = stubLocationPreferenceService();
 		const { dialogService, promptCalls } = stubDialogService(undefined);
 
 		const selection = await resolveGatewaySelection(service, dialogService, {
@@ -77,21 +99,15 @@ suite('resolveGatewaySelection', () => {
 		});
 	});
 
-	test('a first user-initiated delegated connection persists its editor location for future auto-connect', async () => {
-		const { service, setCalls } = stubLocationPreferenceService();
-		const { dialogService, promptCalls } = stubDialogService(undefined);
+	test('an undelegated inventory clears a previously editor-bound host', async () => {
+		const { service, editorBound } = stubLocationPreferenceService('dedicated', new Set(['tunnel:abc']));
+		const { dialogService } = stubDialogService(undefined);
 
 		const selection = await resolveGatewaySelection(service, dialogService, {
-			hostKey: 'tunnel:abc', hostLabel: 'My Tunnel', productName: 'Test Product',
-			inventory: { userDataPath: '/data', delegatedInstanceId: 'editor-1', endpoints: [editorEndpoint] },
-			userInitiated: true,
+			hostKey: 'tunnel:abc', hostLabel: 'My Tunnel', productName: 'Test Product', inventory: inventory([editorEndpoint, standaloneEndpoint]), userInitiated: false,
 		});
 
-		assert.deepStrictEqual({ selection, promptCalls, setCalls }, {
-			selection: { instanceId: 'editor-1' },
-			promptCalls: [],
-			setCalls: [{ hostKey: 'tunnel:abc', preference: 'editor' }],
-		});
+		assert.deepStrictEqual({ selection, editorBound: [...editorBound] }, { selection: { instanceId: 'standalone-2' }, editorBound: [] });
 	});
 
 	test('saved "editor" preference + a live editor selects that editor without prompting or re-persisting', async () => {

@@ -28,12 +28,11 @@ import { ThemeIcon } from '../../../base/common/themables.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
 import { ICommandActionTitle } from '../../../platform/action/common/action.js';
-import { mainWindow } from '../../../base/browser/window.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { TitlebarStyle } from '../../../platform/window/common/window.js';
 import { IPreferencesService } from '../../services/preferences/common/preferences.js';
 import { QuickInputAlignmentContextKey } from '../../../platform/quickinput/browser/quickInput.js';
-import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
+import { GroupDirection, IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 
 // Register Icons
 const menubarIcon = registerIcon('menuBar', Codicon.layoutMenubar, localize('menuBarIcon', "Represents the menu bar"));
@@ -180,7 +179,8 @@ MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, {
 	group: '1_workbench_layout',
 	when: ContextKeyExpr.and(
 		IsAuxiliaryWindowContext.negate(),
-		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu')
+		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu'),
+		ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 	)
 });
 
@@ -423,7 +423,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 0
 		}
@@ -442,7 +443,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 2
 		}
@@ -478,13 +480,9 @@ export class ToggleStatusbarVisibilityAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): Promise<void> {
-		const layoutService = accessor.get(IWorkbenchLayoutService);
 		const configurationService = accessor.get(IConfigurationService);
-
-		const visibility = layoutService.isVisible(Parts.STATUSBAR_PART, mainWindow);
-		const newVisibilityValue = !visibility;
-
-		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
+		const visible = configurationService.getValue<boolean>(ToggleStatusbarVisibilityAction.statusbarVisibleKey);
+		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, !visible);
 	}
 }
 
@@ -1334,6 +1332,49 @@ registerAction2(DecreaseViewSizeAction);
 registerAction2(DecreaseViewWidthAction);
 registerAction2(DecreaseViewHeightAction);
 
+// Directional resizing leaves the opposite edge of the editor group in place.
+for (const { id, title, direction } of [
+	{ id: 'workbench.action.resizeEditorLeft', title: localize2('resizeEditorLeft', "Resize Editor Left"), direction: GroupDirection.LEFT },
+	{ id: 'workbench.action.resizeEditorRight', title: localize2('resizeEditorRight', "Resize Editor Right"), direction: GroupDirection.RIGHT },
+	{ id: 'workbench.action.resizeEditorUp', title: localize2('resizeEditorUp', "Resize Editor Up"), direction: GroupDirection.UP },
+	{ id: 'workbench.action.resizeEditorDown', title: localize2('resizeEditorDown', "Resize Editor Down"), direction: GroupDirection.DOWN }
+]) {
+	registerAction2(class extends BaseResizeViewAction {
+		constructor() {
+			super({
+				id,
+				title,
+				f1: true,
+				metadata: {
+					description: title,
+					args: [{
+						name: 'args',
+						schema: {
+							type: 'object',
+							properties: {
+								increment: {
+									type: 'number',
+									default: BaseResizeViewAction.RESIZE_INCREMENT,
+									description: localize('resizeEditorIncrement', "Amount in CSS pixels. Positive values grow the selected edge; negative values shrink it.")
+								}
+							}
+						}
+					}]
+				}
+			});
+		}
+
+		run(accessor: ServicesAccessor, args?: { increment?: number }): void {
+			const increment = args?.increment ?? BaseResizeViewAction.RESIZE_INCREMENT;
+			if (typeof increment !== 'number' || !Number.isFinite(increment)) {
+				return;
+			}
+			const editorGroupsService = accessor.get(IEditorGroupsService);
+			editorGroupsService.resizeGroup(editorGroupsService.activeGroup, direction, increment);
+		}
+	});
+}
+
 //#region Quick Input Alignment Actions
 
 registerAction2(class AlignQuickInputTopAction extends Action2 {
@@ -1501,7 +1542,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar.negate()
+						EditorActionsInTitleBar.negate(),
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: 'navigation'
 				},
@@ -1510,7 +1552,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar
+						EditorActionsInTitleBar,
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: '1_layout'
 				}

@@ -15,7 +15,9 @@ import Severity from '../../../../../../../base/common/severity.js';
 import { isObject, isDefined } from '../../../../../../../base/common/types.js';
 import { ILanguageService } from '../../../../../../../editor/common/languages/language.js';
 import { localize } from '../../../../../../../nls.js';
+import { parsePermissionGrantOptionId } from '../../../../../../../platform/agentHost/common/permissionRules.js';
 import { ConfirmationOption } from '../../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { isShellRule } from '../../../../../../../platform/agentHost/common/terminalPermissionRules.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../../../platform/dialogs/common/dialogs.js';
@@ -23,11 +25,13 @@ import { IInstantiationService } from '../../../../../../../platform/instantiati
 import { IKeybindingService } from '../../../../../../../platform/keybinding/common/keybinding.js';
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
+import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { IPreferencesService } from '../../../../../../services/preferences/common/preferences.js';
 import { ITerminalChatService } from '../../../../../terminal/browser/terminal.js';
 import { TerminalContribCommandId, TerminalContribSettingId } from '../../../../../terminal/terminalContribExports.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage, migrateLegacyTerminalToolSpecificData } from '../../../../common/chat.js';
+import { isLocalAgentHostTarget } from '../../../../common/chatSessionsService.js';
 import { isResponseVM } from '../../../../common/model/chatViewModel.js';
 import { IChatToolInvocation, ToolConfirmKind, type IChatTerminalToolInvocationData, type ILegacyChatTerminalToolInvocationData } from '../../../../common/chatService/chatService.js';
 import { ILanguageModelToolsService } from '../../../../common/tools/languageModelToolsService.js';
@@ -94,6 +98,7 @@ export class ChatTerminalToolConfirmationSubPart extends BaseChatToolInvocationS
 		@ITerminalChatService private readonly terminalChatService: ITerminalChatService,
 		@ILanguageModelToolsService private readonly languageModelToolsService: ILanguageModelToolsService,
 		@IChatToolRiskAssessmentService private readonly riskAssessmentService: IChatToolRiskAssessmentService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super(toolInvocation);
 
@@ -128,12 +133,16 @@ export class ChatTerminalToolConfirmationSubPart extends BaseChatToolInvocationS
 		// A producer that cannot apply an edited command opts out the same way.
 		const isReadOnly = !!terminalData.presentationOverrides || terminalData.editable === false;
 
-		const hasCustomOptions = !!state.confirmationMessages.customOptions?.length;
-		const autoApproveEnabled = this.configurationService.getValue(TerminalContribSettingId.EnableAutoApprove) === true
-			&& !hasCustomOptions;
+		const customOptions = state.confirmationMessages.customOptions;
+		const hasCustomOptions = !!customOptions?.length;
+		const autoApproveSettingEnabled = this.configurationService.getValue(TerminalContribSettingId.EnableAutoApprove) === true;
+		const autoApproveEnabled = autoApproveSettingEnabled && !hasCustomOptions;
 		const buildMoreActions = (): (IChatConfirmationButton<TerminalNewAutoApproveButtonData> | Separator)[] | undefined => {
 			if (!autoApproveEnabled) {
-				return undefined;
+				// A host that supplies its own options saves the rules itself, so only the way to the setting is added.
+				return autoApproveSettingEnabled && this._usesAutoApproveSetting(customOptions)
+					? [{ label: localize('autoApprove.configure', "Configure Auto Approve..."), data: { type: 'configure' } }]
+					: undefined;
 			}
 			const autoApproveWarningAccepted = this.storageService.getBoolean(TerminalToolConfirmationStorageKeys.TerminalAutoApproveWarningAccepted, StorageScope.APPLICATION, false);
 			const moreActions: (IChatConfirmationButton<TerminalNewAutoApproveButtonData> | Separator)[] = [];
@@ -543,7 +552,13 @@ export class ChatTerminalToolConfirmationSubPart extends BaseChatToolInvocationS
 		const state = this.toolInvocation.state.get();
 		const customOptions = state.type === IChatToolInvocation.StateKind.WaitingForConfirmation ? state.confirmationMessages?.customOptions : undefined;
 		if (customOptions?.length) {
-			return buildCustomOptionButtons<TerminalConfirmationButtonData>(customOptions, option => ({ type: 'custom', option }));
+			const buttons = buildCustomOptionButtons<TerminalConfirmationButtonData>(customOptions, option => ({ type: 'custom', option }));
+			if (moreActions?.length) {
+				// Settings stay a group of their own, after everything that answers the confirmation.
+				const answers = buttons[0].moreActions ?? [];
+				buttons[0].moreActions = answers.length ? [...answers, new Separator(), ...moreActions] : moreActions;
+			}
+			return buttons;
 		}
 
 		const getLabelAndTooltip = (label: string, actionId: string, tooltipDetail: string = label): { label: string; tooltip: string } => {
@@ -563,6 +578,16 @@ export class ChatTerminalToolConfirmationSubPart extends BaseChatToolInvocationS
 				isSecondary: true,
 			},
 		];
+	}
+
+	/**
+	 * Whether the host offers to save terminal rules, and this window's auto approve setting configures that host's rules.
+	 * The setting is mirrored only into the local agent host; another host keeps its rules in its own configuration.
+	 */
+	private _usesAutoApproveSetting(options: readonly ConfirmationOption[] | undefined): boolean {
+		return !this.environmentService.remoteAuthority
+			&& isLocalAgentHostTarget(this.context.element.sessionResource.scheme)
+			&& !!options?.some(option => parsePermissionGrantOptionId(option.id)?.rules.some(isShellRule));
 	}
 
 	private async _showAutoApproveWarning(): Promise<boolean> {

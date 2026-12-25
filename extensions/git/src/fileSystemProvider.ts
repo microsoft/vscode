@@ -6,7 +6,7 @@
 import * as path from 'path';
 import { workspace, Uri, Disposable, Event, EventEmitter, window, FileSystemProvider, FileChangeEvent, FileStat, FileType, FileChangeType, FileSystemError, LogOutputChannel } from 'vscode';
 import { debounce, throttle } from './decorators';
-import { fromGitUri, toGitUri } from './uri';
+import { fromGitUri, GitUriParams, toGitUri } from './uri';
 import { Model, ModelChangeEvent, OriginalResourceChangeEvent } from './model';
 import { filterEvent, eventToPromise, isDescendant, pathEquals, EmptyDisposable } from './util';
 import { Repository } from './repository';
@@ -183,6 +183,26 @@ export class GitFileSystemProvider implements FileSystemProvider {
 		return this.model.getRepositoryForSubmodule(Uri.file(fromGitUri(uri).path));
 	}
 
+	private getBlobPath(uri: Uri, { path, ref, submoduleOf }: GitUriParams, repository: Repository): string {
+		if (ref !== '' || submoduleOf) {
+			return path;
+		}
+
+		// Relative links change the URI path but retain the source's index query.
+		// Quick diff deliberately appends '.git' without changing the underlying file.
+		const target = uri.with({ scheme: 'file' });
+		if (pathEquals(target.fsPath, path) || pathEquals(target.fsPath, `${path}.git`)) {
+			return path;
+		}
+
+		if (this.model.getRepository(target) !== repository) {
+			this.logger.warn(`[GitFileSystemProvider][getBlobPath] Target outside repository - ${uri.toString()}`);
+			throw FileSystemError.FileNotFound(uri);
+		}
+
+		return target.fsPath;
+	}
+
 	private async readSubmoduleCommit(repository: Repository, ref: string, path: string): Promise<Uint8Array | undefined> {
 		try {
 			// Submodule (gitlink) entries have no content of their own, so render
@@ -201,7 +221,8 @@ export class GitFileSystemProvider implements FileSystemProvider {
 	async stat(uri: Uri): Promise<FileStat> {
 		await this.model.isInitialized;
 
-		const { submoduleOf, path, ref } = fromGitUri(uri);
+		const params = fromGitUri(uri);
+		const { submoduleOf, ref } = params;
 
 		const repository = submoduleOf
 			? await this.getOrOpenRepository(submoduleOf)
@@ -212,6 +233,7 @@ export class GitFileSystemProvider implements FileSystemProvider {
 			throw FileSystemError.FileNotFound();
 		}
 
+		const path = this.getBlobPath(uri, params, repository);
 		try {
 			const details = await repository.getObjectDetails(sanitizeRef(ref, path, submoduleOf, repository), path);
 			return { type: FileType.File, size: details.size, mtime: this.mtime, ctime: 0 };
@@ -239,7 +261,8 @@ export class GitFileSystemProvider implements FileSystemProvider {
 	async readFile(uri: Uri): Promise<Uint8Array> {
 		await this.model.isInitialized;
 
-		const { path, ref, submoduleOf } = fromGitUri(uri);
+		const params = fromGitUri(uri);
+		const { ref, submoduleOf } = params;
 
 		if (submoduleOf) {
 			const repository = await this.getOrOpenRepository(submoduleOf);
@@ -251,9 +274,9 @@ export class GitFileSystemProvider implements FileSystemProvider {
 			const encoder = new TextEncoder();
 
 			if (ref === 'index') {
-				return encoder.encode(await repository.diffIndexWithHEAD(path));
+				return encoder.encode(await repository.diffIndexWithHEAD(params.path));
 			} else {
-				return encoder.encode(await repository.diffWithHEAD(path));
+				return encoder.encode(await repository.diffWithHEAD(params.path));
 			}
 		}
 
@@ -265,6 +288,7 @@ export class GitFileSystemProvider implements FileSystemProvider {
 			throw FileSystemError.FileNotFound();
 		}
 
+		const path = this.getBlobPath(uri, params, repository);
 		const timestamp = new Date().getTime();
 		const cacheValue: CacheRow = { uri, timestamp };
 

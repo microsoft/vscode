@@ -8,9 +8,14 @@ import { createHash } from 'crypto';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelSource, IAgentModelSourceDescription } from '../../common/agent.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, readByokEndpointsDefinition, type IByokEndpointModel } from '../../common/byokModelSource.js';
+import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../common/modelRouter.js';
+import { readRegisteredModelRouter } from './copilotModelRouterCatalog.js';
 import type { ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 
-/** The definition formats the Copilot agent reads registered model sources in. */
+/**
+ * The definition formats the Copilot agent always reads registered model sources in. It also reads
+ * {@link MODEL_ROUTER_MODEL_SOURCE_FORMAT} while model routers are turned on.
+ */
 export const COPILOT_MODEL_SOURCE_FORMATS: readonly string[] = [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT];
 
 const MODEL_SOURCE_PROVIDER_PREFIX = 'modelsource~';
@@ -66,6 +71,19 @@ export function omitsReasoningSummary(modelId: string | undefined, config: { rea
 	return !!model && config.providers?.find(candidate => candidate.name === model.provider)?.wireApi === 'responses';
 }
 
+/**
+ * The reasoning effort a session on `modelId` asks for when the user chose none: `high` for a registered model
+ * source's model in `config` that thinks adaptively and offers no efforts to choose from, as VS Code's BYOK
+ * provider asks it for. The runtime would otherwise use its own default for a model ID it knows.
+ */
+export function getModelSourceDefaultReasoningEffort(modelId: string | undefined, config: { readonly models?: readonly ProviderModelConfig[] }): 'high' | undefined {
+	if (!modelId || !isModelSourceModelId(modelId)) {
+		return undefined;
+	}
+	const supports = config.models?.find(candidate => `${candidate.provider}/${candidate.id}` === modelId)?.capabilities?.supports;
+	return supports?.adaptive_thinking === 'required' && !supports.reasoningEffort ? 'high' : undefined;
+}
+
 /** One model of a registered model source, as the Copilot agent lists it and the runtime calls it. */
 export interface ICopilotModelSourceModel {
 	/** The registration's `id`. */
@@ -88,7 +106,12 @@ export interface ICopilotModelSourceModel {
 }
 
 /** Reads a registered model source's definition. Throws, with a message for the user, when the agent can't serve it. */
-export function describeCopilotModelSource(source: Pick<IAgentModelSource, 'format' | 'definition'>): IAgentModelSourceDescription {
+export function describeCopilotModelSource(source: Pick<IAgentModelSource, 'id' | 'format' | 'definition'>): IAgentModelSourceDescription {
+	if (source.format === MODEL_ROUTER_MODEL_SOURCE_FORMAT) {
+		// A router takes no credential: it routes between the models the agent already has.
+		readRegisteredModelRouter(source);
+		return {};
+	}
 	if (source.format !== BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT) {
 		throw new Error(localize('copilotModelSource.unsupportedFormat', "Copilot can't read model sources in the format {0}.", source.format));
 	}
@@ -115,6 +138,8 @@ export function getCopilotModelSourceModels(source: IAgentModelSource): readonly
 			...(model.vision !== undefined ? { vision: model.vision } : {}),
 			...(model.toolCalling !== undefined ? { toolCalls: model.toolCalling } : {}),
 			...(model.reasoningEfforts?.length ? { reasoningEffort: true } : {}),
+			// `required` rather than `optional`, so the runtime thinks adaptively even for an id it knows with a fixed budget.
+			...(model.adaptiveThinking ? { adaptive_thinking: 'required' as const } : {}),
 		};
 		return {
 			modelSourceId: source.id,

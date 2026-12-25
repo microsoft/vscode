@@ -12,6 +12,7 @@ import { autorun, derived, derivedOpts, IObservable, IReader, observableSignal, 
 import { extUriBiasedIgnorePathCase, IExtUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionFolder } from '../../../services/sessions/common/session.js';
+import { matchesWindowWorkspaceFile } from '../../chat/common/sessionWorkspaceFile.js';
 import { ISessionChangeEvent, ISessionsListingScope } from '../common/sessionsProvider.js';
 
 /** Whether `uri` is on GitHub (`github-remote-file://github/<owner>/<repo>/<branch>/...`) in one of `repositories`. */
@@ -69,6 +70,8 @@ export class SessionScopeMatcher {
 		private readonly scopeFolders: readonly URI[],
 		scopeGitHubRepositories: readonly string[],
 		private readonly extUri: IExtUri = extUriBiasedIgnorePathCase,
+		private readonly scopeWorkspaceFile?: URI,
+		private readonly scopePreviousWorkspaceFiles: readonly URI[] = [],
 	) {
 		this.gitHubRepositories = new Set(scopeGitHubRepositories.map(repository => repository.toLowerCase()));
 		this.work = new SessionWorkScope(scopeFolders, this.gitHubRepositories, extUri);
@@ -76,7 +79,19 @@ export class SessionScopeMatcher {
 
 	/** The `sessions` in the scope. */
 	getSessionsInScope(sessions: readonly ISession[], reader: IReader | undefined): ReadonlySet<ISession> {
-		return new Set(sessions.filter(session => this.getScopingFolders(session, reader).some(folder => this.isFolderInScope(folder))));
+		return new Set(sessions.filter(session => this.isSessionInScope(session, reader)));
+	}
+
+	/**
+	 * By the workspace file the session records, then by its folders: a scope of a `.code-workspace` file has only the
+	 * sessions of that file, a scope of single folders none of a workspace file (see {@link matchesWindowWorkspaceFile}).
+	 */
+	private isSessionInScope(session: ISession, reader: IReader | undefined): boolean {
+		const recorded = session.workspace.read(reader)?.workspaceConfig?.uri;
+		// A session recorded in a former location of the scope's workspace file, such as before a rename, is of that file
+		const workspaceFile = recorded && this.scopeWorkspaceFile && this.scopePreviousWorkspaceFiles.some(previous => this.extUri.isEqual(previous, recorded)) ? this.scopeWorkspaceFile : recorded;
+		return matchesWindowWorkspaceFile(this.scopeWorkspaceFile, workspaceFile, this.extUri)
+			?? this.getScopingFolders(session, reader).some(folder => this.isFolderInScope(folder));
 	}
 
 	/**
@@ -145,6 +160,8 @@ export class SessionsInScope {
 		getSessions: () => readonly ISession[],
 		onDidChangeSessions: Event<unknown>,
 		extUri: IExtUri,
+		workspaceFile?: IObservable<URI | undefined>,
+		previousWorkspaceFiles?: IObservable<readonly URI[]>,
 	) {
 		const sessionsChanged = observableSignalFromEvent(this, onDidChangeSessions);
 		const scope = derived(this, reader => {
@@ -153,7 +170,7 @@ export class SessionsInScope {
 				return undefined;
 			}
 			sessionsChanged.read(reader);
-			const matcher = new SessionScopeMatcher(scopeFolders, gitHubRepositories.read(reader), extUri);
+			const matcher = new SessionScopeMatcher(scopeFolders, gitHubRepositories.read(reader), extUri, workspaceFile?.read(reader), previousWorkspaceFiles?.read(reader));
 			const sessions = [...matcher.getSessionsInScope(getSessions(), reader)];
 			return { sessionIds: new Set(sessions.map(session => session.sessionId)), work: matcher.withWorkingDirectoriesOf(sessions, reader) };
 		});
@@ -208,7 +225,7 @@ export class SessionsListingScopeFilter extends Disposable {
 			const gitHubRepositories = scope.gitHubRepositories?.read(reader) ?? [];
 			const sessions = getAllSessions();
 			this._known = new Map(sessions.map(session => [session.sessionId, session]));
-			const inScope = folders.length ? new SessionScopeMatcher(folders, gitHubRepositories).getSessionsInScope(sessions, reader) : undefined;
+			const inScope = folders.length ? new SessionScopeMatcher(folders, gitHubRepositories, undefined, scope.workspaceFile?.read(reader), scope.previousWorkspaceFiles?.read(reader)).getSessionsInScope(sessions, reader) : undefined;
 			const listed = new Map<string, ISession>();
 			for (const session of sessions) {
 				if (!inScope || inScope.has(session)) {

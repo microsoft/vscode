@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { once } from 'events';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import type * as httpType from 'http';
 import * as os from 'os';
+import { sha256OfFile } from '../../../../base/node/fileHash.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -28,6 +30,7 @@ import { ClaudeSdkPackage } from '../../node/claude/claudeAgentSdkService.js';
 import { AgentHostClaudeSdkRootEnvVar } from '../../common/agentService.js';
 import type { INativeEnvironmentService } from '../../../environment/common/environment.js';
 import type { IProductService } from '../../../product/common/productService.js';
+import type { IAgentSdkProductConfig } from '../../../../base/common/product.js';
 
 class RecordingTelemetryService extends NullTelemetryServiceShape {
 	readonly events: { name: string; data: Record<string, unknown> }[] = [];
@@ -41,6 +44,7 @@ interface ITestSdkDownloadFixture {
 	tarballPath: string;
 	innerFile: string; // path that should exist inside the extracted root
 	innerContents: string;
+	archiveSha256: string;
 	cleanup: () => Promise<void>;
 }
 
@@ -53,10 +57,12 @@ async function buildFixtureTarball(): Promise<ITestSdkDownloadFixture> {
 	await fsp.writeFile(path.join(stagingDir, innerRel), innerContents);
 	const tarballPath = path.join(stagingDir, 'fixture.tgz');
 	await tar.c({ file: tarballPath, cwd: stagingDir, gzip: true }, ['node_modules']);
+	const archiveSha256 = await sha256OfFile(tarballPath);
 	return {
 		tarballPath,
 		innerFile: innerRel,
 		innerContents,
+		archiveSha256,
 		cleanup: async () => fsp.rm(stagingDir, { recursive: true, force: true }),
 	};
 }
@@ -83,11 +89,15 @@ async function startServer(body: Buffer): Promise<ITestServer> {
 		server.listen(0, '127.0.0.1', () => {
 			const addr = server.address();
 			const port = typeof addr === 'object' && addr ? addr.port : 0;
+			let closePromise: Promise<void> | undefined;
 			resolve({
 				get port() { return port; },
 				get requestCount() { return state.count; },
 				get lastPath() { return state.lastPath; },
-				close: () => new Promise(res => server.close(() => res())),
+				close: () => closePromise ??= new Promise<void>((resolve, reject) => {
+					server.close(error => error ? reject(error) : resolve());
+					server.closeAllConnections();
+				}),
 			});
 		});
 	});
@@ -101,7 +111,7 @@ function makeEnvService(userDataPath: string): INativeEnvironmentService {
 	return { userDataPath, args: { 'force-disable-user-env': true } as never } as unknown as INativeEnvironmentService;
 }
 
-function makeProductService(config: { version: string; urlTemplate: string } | undefined): IProductService {
+function makeProductService(config: IAgentSdkProductConfig | undefined): IProductService {
 	return {
 		agentSdks: config ? { claude: config } : undefined,
 	} as unknown as IProductService;
@@ -247,13 +257,16 @@ suite('AgentSdkDownloader', () => {
 	 * entirely (the "no product config" case).
 	 */
 	function makeDownloader(
-		productConfig?: { version?: string; urlTemplate?: string } | null,
+		productConfig?: { version?: string; urlTemplate?: string; integrityByTarget?: IAgentSdkProductConfig['integrityByTarget'] } | null,
 		telemetryService: ITelemetryService = NullTelemetryService,
 		storageService?: IAgentHostStorageService,
 	) {
 		const config = productConfig === null ? undefined : {
 			version: productConfig?.version ?? '1.0.0',
 			urlTemplate: productConfig?.urlTemplate ?? `http://127.0.0.1:${server.port}/sdk-{sdkTarget}.tgz`,
+			integrityByTarget: productConfig?.integrityByTarget ?? {
+				[hostSdkTarget]: fixture.archiveSha256,
+			},
 		};
 		const storage = storageService ?? disposables.add(new AgentHostStorageService(undefined, new NullLogService()));
 		return disposables.add(new AgentSdkDownloader(
@@ -266,6 +279,30 @@ suite('AgentSdkDownloader', () => {
 			storage,
 		));
 	}
+
+	test('test server closes an active connection', async () => {
+		const net = await import('net');
+		const socket = net.createConnection(server.port, '127.0.0.1');
+		try {
+			await once(socket, 'connect');
+			socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\nx');
+			await once(socket, 'data');
+
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await Promise.race([
+					server.close(),
+					new Promise<never>((_, reject) => {
+						timer = setTimeout(() => reject(new Error('Server did not close the active connection')), 1000);
+					}),
+				]);
+			} finally {
+				clearTimeout(timer);
+			}
+		} finally {
+			socket.destroy();
+		}
+	});
 
 	test('isAvailable: false when no env override and no product config', () => {
 		assert.strictEqual(makeDownloader(null).isAvailable(ClaudeSdkPackage), false);
@@ -294,8 +331,10 @@ suite('AgentSdkDownloader', () => {
 		const cached = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
 		await fsp.unlink(path.join(installed, '.complete'));
 		const removed = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
-		assert.deepStrictEqual({ cold, coldRequests, cached, removed, requests: server.requestCount }, {
-			cold: undefined, coldRequests: 0, cached: installed, removed: undefined, requests: 1,
+		await fsp.mkdir(path.join(installed, '.complete'));
+		const invalid = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		assert.deepStrictEqual({ cold, coldRequests, cached, removed, invalid, requests: server.requestCount }, {
+			cold: undefined, coldRequests: 0, cached: installed, removed: undefined, invalid: undefined, requests: 1,
 		});
 	});
 
@@ -315,7 +354,7 @@ suite('AgentSdkDownloader', () => {
 		assert.strictEqual(server.requestCount, 1);
 		const extracted = await fsp.readFile(path.join(root, fixture.innerFile), 'utf8');
 		assert.strictEqual(extracted, fixture.innerContents);
-		assert.ok(fs.existsSync(path.join(root, '.complete')));
+		assert.strictEqual(await fsp.readFile(path.join(root, '.complete'), 'utf8'), `v1:${fixture.archiveSha256}\n`);
 	});
 
 	test('loadSdkRoot: reports monotonic download progress ending at totalBytes', async () => {
@@ -429,6 +468,153 @@ suite('AgentSdkDownloader', () => {
 		});
 	});
 
+	test('loadSdkRoot: replaces a legacy cache without an archive receipt', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.writeFile(path.join(root, '.complete'), '');
+		await fsp.writeFile(path.join(root, fixture.innerFile), 'unverified');
+
+		const downloader = makeDownloader();
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			repaired,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			repaired: root,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: a changed pin does not reuse a cache verified against another archive', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
+		const downloader = makeDownloader({ integrityByTarget: { [hostSdkTarget]: '0'.repeat(64) } });
+
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /archive SHA-256/);
+		assert.deepStrictEqual({
+			missing,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(root, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: rejects a substituted archive before extraction', async () => {
+		const downloader = makeDownloader({
+			integrityByTarget: {
+				[hostSdkTarget]: '0'.repeat(64),
+			},
+		});
+		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /archive SHA-256/);
+		const cacheDir = path.join(userDataPath, 'agent-host', 'sdk-cache', 'claude', '1.0.0', hostSdkTarget);
+		assert.deepStrictEqual({ requests: server.requestCount, cached: fs.existsSync(cacheDir) }, { requests: 1, cached: false });
+	});
+
+	test('loadSdkRoot: missing integrity data fails before fetching', async () => {
+		const downloader = makeDownloader({ integrityByTarget: {} });
+		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /missing or invalid SHA-256 integrity data/);
+		assert.strictEqual(server.requestCount, 0);
+	});
+
+	test('loadSdkRoot: a completed cache does not rehash files on reuse', async () => {
+		const downloader = makeDownloader();
+		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.writeFile(path.join(root, fixture.innerFile), 'changed');
+		assert.deepStrictEqual({
+			resolved: await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage),
+			cached: await downloader.loadSdkRoot(ClaudeSdkPackage, newToken()),
+			requests: server.requestCount,
+		}, {
+			resolved: root,
+			cached: root,
+			requests: 1,
+		});
+	});
+
+	test('loadSdkRoot: repairs a cache missing node_modules despite its completion marker', async () => {
+		const downloader = makeDownloader();
+		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.rm(path.join(root, 'node_modules'), { recursive: true });
+
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			repaired,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			repaired: root,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: repairs an SDK directory replaced by a file', async () => {
+		const downloader = makeDownloader();
+		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.rm(root, { recursive: true });
+		await fsp.writeFile(root, 'not a directory');
+
+		const missing = await downloader.resolveInstalledSdkRoot(ClaudeSdkPackage);
+		const repaired = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());
+		assert.deepStrictEqual({
+			missing,
+			repaired,
+			requests: server.requestCount,
+			contents: await fsp.readFile(path.join(repaired, fixture.innerFile), 'utf8'),
+		}, {
+			missing: undefined,
+			repaired: root,
+			requests: 2,
+			contents: fixture.innerContents,
+		});
+	});
+
+	test('loadSdkRoot: concurrent repair restores a missing SDK directory', async () => {
+		const root = await makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken());
+		await fsp.rm(path.join(root, 'node_modules'), { recursive: true });
+		const [first, second] = await Promise.all([
+			makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken()),
+			makeDownloader().loadSdkRoot(ClaudeSdkPackage, newToken()),
+		]);
+		assert.deepStrictEqual({
+			sameRoot: first === second,
+			contents: await fsp.readFile(path.join(first, fixture.innerFile), 'utf8'),
+			completed: await makeDownloader().resolveInstalledSdkRoot(ClaudeSdkPackage) === first,
+		}, {
+			sameRoot: true,
+			contents: fixture.innerContents,
+			completed: true,
+		});
+	});
+
+	test('loadSdkRoot: rejects a pinned archive without node_modules', async () => {
+		const source = path.join(userDataPath, 'invalid-sdk');
+		await fsp.mkdir(source);
+		await fsp.writeFile(path.join(source, 'other.txt'), 'not an SDK');
+		const tarball = path.join(userDataPath, 'invalid-sdk.tgz');
+		const tar = await import('tar');
+		await tar.c({ file: tarball, cwd: source, gzip: true }, ['other.txt']);
+		await server.close();
+		server = await startServer(await fsp.readFile(tarball));
+		const downloader = makeDownloader({
+			integrityByTarget: { [hostSdkTarget]: await sha256OfFile(tarball) },
+		});
+
+		await assert.rejects(() => downloader.loadSdkRoot(ClaudeSdkPackage, newToken()), /missing a node_modules directory/);
+		const cacheDir = path.join(userDataPath, 'agent-host', 'sdk-cache', 'claude', '1.0.0', hostSdkTarget);
+		assert.strictEqual(fs.existsSync(cacheDir), false);
+	});
+
 	test('download consent persists in host storage without an SDK cache', async () => {
 		const storageResource = URI.file(path.join(userDataPath, 'agent-host-storage.json'));
 		const firstStorage = disposables.add(new AgentHostStorageService(storageResource, new NullLogService()));
@@ -507,7 +693,7 @@ suite('AgentSdkDownloader', () => {
 			cts.cancel();
 			await assert.rejects(() => promise, /Cancel|cancel|Failed to download/);
 			// No half-extracted dir left around. The scratch dir lands at
-			// <userDataPath>/agent-host/sdk-cache/claude/1.0.0/<target>.tmp.<pid>
+			// <userDataPath>/agent-host/sdk-cache/claude/1.0.0/<target>.tmp.<pid>.<uuid>
 			// — a sibling of the resolved target dir under the version dir.
 			const versionDir = path.join(userDataPath, 'agent-host', 'sdk-cache', 'claude', '1.0.0');
 			const leftover = fs.existsSync(versionDir)
@@ -545,7 +731,7 @@ suite('AgentSdkDownloader', () => {
 		await fsp.mkdir(target, { recursive: true });
 		await fsp.mkdir(path.dirname(path.join(target, fixture.innerFile)), { recursive: true });
 		await fsp.writeFile(path.join(target, fixture.innerFile), fixture.innerContents);
-		await fsp.writeFile(path.join(target, '.complete'), '');
+		await fsp.writeFile(path.join(target, '.complete'), `v1:${fixture.archiveSha256}\n`);
 
 		// loadSdkRoot should hit the cache first and never invoke the server.
 		const root = await downloader.loadSdkRoot(ClaudeSdkPackage, newToken());

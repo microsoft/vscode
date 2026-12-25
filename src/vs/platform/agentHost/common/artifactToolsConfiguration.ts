@@ -18,6 +18,7 @@ export const artifactToolsConfigurationProperties = {
 		default: product.quality === 'insider',
 		scope: ConfigurationScope.APPLICATION,
 		tags: ['experimental'],
+		experiment: { mode: 'startup' },
 		agentHost: { key: AgentHostArtifactIntegrationsConfigKey },
 	},
 	[ArtifactToolsSettingId]: {

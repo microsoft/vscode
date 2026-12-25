@@ -100,7 +100,8 @@ suite('SessionCanvasService', () => {
 			source: URI.parse('https://example.test/preview'),
 		};
 		const canvases = observableValue<readonly ISessionCanvas[] | undefined>('canvases', initialCanvases ?? [canvas]);
-		const chat = upcastPartial<IChat>({ resource: chatResource, canvases });
+		const canvasDefinitionsChanged = store.add(new Emitter<void>());
+		const chat = upcastPartial<IChat>({ resource: chatResource, canvases, onDidChangeCanvasDefinitions: canvasDefinitionsChanged.event });
 		const activeChat = observableValue<IChat>('activeChat', chat);
 		const chats = observableValue<readonly IChat[]>('chats', [chat]);
 		const capabilities = observableValue<ISessionCapabilities>('capabilities', { supportsCanvases: true, supportsMultipleChats: false });
@@ -181,6 +182,7 @@ suite('SessionCanvasService', () => {
 			getGroup: id => id === editorGroup.id ? editorGroup : undefined,
 		});
 		const pinnedCanvases = createPinnedCanvases();
+		const chatModels = observableValue<readonly never[]>('chatModels', []);
 		const contextService = store.add(new SessionCanvasContextService(
 			sessionHostServiceOf(store, { mainWindowActiveSession: activeSession, gridShown: constObservable([]), windowSessions: constObservable([]) }),
 			focusedSessionHostServiceOf(activeSession),
@@ -188,7 +190,7 @@ suite('SessionCanvasService', () => {
 			editorGroupsService,
 			editorWorkingSetService,
 			upcastPartial<IAgentWorkbenchLayoutService>({ suppressEditorPartAutoVisibility: () => Disposable.None }),
-			upcastPartial<IChatService>({ chatModels: constObservable([]), getSession: () => undefined }),
+			upcastPartial<IChatService>({ chatModels, getSession: () => undefined }),
 			upcastPartial<ICustomViewService>({ activeCustomView }),
 			pinnedCanvases.service,
 			upcastPartial<IChatWindowService>({ getWindow: () => undefined, windows: constObservable([]) }),
@@ -227,7 +229,7 @@ suite('SessionCanvasService', () => {
 			activeCustomView.set(reference ? upcastPartial<ICustomViewDescriptor>({ id: PINNED_CANVAS_PAGE_ID }) : undefined, tx);
 			pinnedCanvases.show(reference);
 		});
-		return { activeChat, activeCustomView, activeSession, canvas, canvasService, canvases, chat, chatDeleted, chats, closeSettled, contextService, definition, definitionOpens, draftDiscarded, draftReplaced, editorWorkingSetService, isArchived, opened, openOptions, openSettled, pinnedCanvases, session, sessionChanges, get closeCount() { return closeCount; }, setAcquireNetworkHandler, setCanvasesEnabled, setCloseEditorsHandler, setCreateBrowserModelHandler, setFindEditorsHandler, setOpenEditorHandler, showPinnedCanvasPage };
+		return { activeChat, activeCustomView, activeSession, canvas, canvasDefinitionsChanged, canvasService, canvases, capabilities, chat, chatDeleted, chatModels, chats, closeSettled, contextService, definition, definitionOpens, draftDiscarded, draftReplaced, editorWorkingSetService, isArchived, opened, openOptions, openSettled, pinnedCanvases, session, sessionChanges, get closeCount() { return closeCount; }, setAcquireNetworkHandler, setCanvasesEnabled, setCloseEditorsHandler, setCreateBrowserModelHandler, setFindEditorsHandler, setOpenEditorHandler, showPinnedCanvasPage };
 	}
 
 	function owner(session: ITestSessionWithChat, chatResource?: URI): ISessionEditorWorkingSetOwner {
@@ -286,17 +288,22 @@ suite('SessionCanvasService', () => {
 		await context.definitionProvider.openCanvas(definitions[0], 'preview-instance');
 		const beforeChange = changeCount;
 		harness.canvases.set([], undefined);
+		const afterMembershipChange = changeCount - beforeChange;
+		harness.canvasDefinitionsChanged.fire();
+		const afterRegistrySignal = changeCount - beforeChange;
 
 		assert.deepStrictEqual({
 			frontendSessionResource: harness.contextService.getFrontendSessionResource(context.owner)?.toString(),
 			definitions,
 			definitionOpens: harness.definitionOpens,
-			definitionsChanged: changeCount > beforeChange,
+			afterMembershipChange,
+			afterRegistrySignal,
 		}, {
 			frontendSessionResource: harness.session.resource.toString(),
 			definitions: [harness.definition],
 			definitionOpens: [{ canvas: harness.definition, instanceId: 'preview-instance' }],
-			definitionsChanged: true,
+			afterMembershipChange: 0,
+			afterRegistrySignal: 1,
 		});
 	});
 
@@ -1832,6 +1839,38 @@ suite('SessionCanvasService', () => {
 			const replacementCanvases = constObservable<readonly ICanvas[]>([]);
 			sessionBChats.set([upcastPartial<IChat>({ resource: chatB.resource, canvases: replacementCanvases })], undefined);
 			assert.strictEqual(observed?.canvases, replacementCanvases);
+		});
+
+		test('contexts does not re-emit on unrelated session or chat model changes, but emits on real context changes', () => {
+			const harness = createHarness();
+			let notifications = 0;
+			let latest: readonly ICanvasContext[] = [];
+			store.add(autorun(reader => {
+				latest = harness.contextService.contexts.read(reader);
+				notifications++;
+			}));
+			const initialNotifications = notifications;
+			const initialProvider = latest[0]?.definitionProvider;
+
+			// Unrelated session and chat-model updates leave the resolved context unchanged.
+			harness.sessionChanges.fire({ added: [], removed: [], changed: [] });
+			harness.sessionChanges.fire({ added: [], removed: [], changed: [harness.session] });
+			harness.chatModels.set([], undefined);
+			assert.strictEqual(notifications, initialNotifications);
+			assert.strictEqual(latest[0]?.definitionProvider, initialProvider);
+
+			// Replacing the chat object under the same resource updates the context and its definition provider.
+			const replacementChat = upcastPartial<IChat>({ resource: harness.chat.resource, canvases: harness.canvases });
+			harness.activeChat.set(replacementChat, undefined);
+			assert.strictEqual(notifications, initialNotifications + 1);
+			assert.notStrictEqual(latest[0]?.definitionProvider, initialProvider);
+
+			// Disabling canvas capability updates the context; subsequent unrelated session events stay deduplicated.
+			harness.capabilities.set({ supportsCanvases: false, supportsMultipleChats: false }, undefined);
+			assert.strictEqual(notifications, initialNotifications + 2);
+			assert.strictEqual(latest[0]?.definitionProvider, undefined);
+			harness.sessionChanges.fire({ added: [], removed: [], changed: [harness.session] });
+			assert.strictEqual(notifications, initialNotifications + 2);
 		});
 	});
 

@@ -82,6 +82,29 @@ function handlePermission(call: string): object | number | undefined {
 
 suite('Issue Triage', () => {
 
+	test('keeps activation limited to contents read for this non-reusable workflow', () => {
+		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
+			on: Record<string, object>;
+			env?: Record<string, string>;
+			jobs: Record<string, { permissions: Record<string, string>; env?: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;
+		};
+		const activation = workflow.jobs.activation;
+		const env = (id: string) => ({ ...workflow.env, ...activation.env, ...activation.steps.find(step => step.id === id)?.env });
+		assert.deepStrictEqual({
+			permissions: activation.permissions,
+			triggers: Object.keys(workflow.on).sort(),
+			lockFile: env('check-lock-file').GH_AW_WORKFLOW_FILE,
+			workflowRef: env('check-lock-file').GH_AW_CONTEXT_WORKFLOW_REF,
+			fetchRunCreatedAt: env('generate_aw_info').GH_AW_INFO_FETCH_RUN_CREATED_AT === 'true',
+		}, {
+			permissions: { contents: 'read' },
+			triggers: ['issues', 'workflow_dispatch'],
+			lockFile: 'issue-triage.lock.yml',
+			workflowRef: '${{ github.workflow_ref }}',
+			fetchRunCreatedAt: false,
+		});
+	});
+
 	test('keeps the conclusion job unprivileged while issue reporting is disabled', () => {
 		const workflow = load(readFileSync(new URL('../../../.github/workflows/issue-triage.lock.yml', import.meta.url), 'utf8')) as {
 			jobs: Record<string, { permissions: Record<string, string>; steps: { id?: string; env?: Record<string, string> }[] }>;

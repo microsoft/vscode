@@ -128,7 +128,7 @@ export class ScreenshotWindowToolContribution extends Disposable implements IWor
 	) {
 		super();
 		const tool = instantiationService.createInstance(ScreenshotWindowTool);
-		const enabled = observableConfigValue(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, false, configurationService);
+		const enabled = observableConfigValue(AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, true, configurationService);
 		this._register(autorun(reader => {
 			if (enabled.read(reader)) {
 				reader.store.add(toolsService.registerTool(tool.getToolData(), tool));

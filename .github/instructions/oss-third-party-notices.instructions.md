@@ -57,7 +57,7 @@ How it works, per desktop platform compile template (`build/azure-pipelines/{win
 1. **Pull CG NOTICE (background)** — at compile start, `deemon --detach` launches `downloadNotice.ts` as a detached poller. It polls the parallel Quality stage's `notice_output` artifact while compilation runs, so the wait overlaps work already happening.
 2. **Apply CG NOTICE** — right before gulp packages the app, `deemon --attach` blocks on that poller. It downloads, extracts, validates the merged notice, and **overwrites the repo-root `ThirdPartyNotices.txt`**. `build/gulpfile.vscode.ts` then packages whatever file is at that path → the CG notice ships.
 
-Only the 7 desktop targets that bundle a notice run these steps (win32 x64/arm64, darwin universal, linux x64/arm64/armhf). REH/server/web/alpine are unaffected.
+Only the 6 desktop targets that bundle a notice run these steps (win32 x64/arm64, darwin universal, linux x64/arm64). REH/server/web/alpine are unaffected.
 
 ### Fallback chain (never fail the build)
 
@@ -263,7 +263,7 @@ Important functions and constants:
 
 - `ARCH_SUFFIX_RE` and `isArchPackageName()` identify arch-bearing npm package names.
 - `VSCODE_SHIPPED_PLATFORMS` is currently `darwin`, `linux`, `linuxmusl`, and `win32`.
-- `VSCODE_SHIPPED_ARCHS` is currently `x64`, `arm64`, and `arm`.
+- `VSCODE_SHIPPED_ARCHS` is currently `x64` and `arm64`.
 - `isShippedArch()` strips ABI suffixes like `-gnu`, `-musl`, `-msvc`, `-glibc`, `-gnueabihf`, `-eabihf`, and `-androideabi`, then checks the static shipped sets.
 - `npmLicenseId()` reads npm license shapes: string, `{ type }`, `licenses: [{ type }]`, and `licenses: [string]`.
 - `fetchNpmRegistryJson()` fetches a package packument when an arch child is not installed on disk.

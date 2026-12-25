@@ -281,6 +281,21 @@ suite('Workbench - TerminalService', () => {
 			strictEqual(backend.lastTitle, 'terminal title');
 			strictEqual(backend.lastIconUserInitiated, true);
 		}));
+
+		test('should update pty host icon metadata for every terminal in the debounce window', () => runWithFakedTimers({}, async () => {
+			const first = createTerminalInstance({ persistentProcessId: 13, icon: { id: 'book' }, color: 'ansiBlue' });
+			const second = createTerminalInstance({ persistentProcessId: 14, icon: { id: 'terminal' }, color: 'ansiRed' });
+
+			updateIcon(terminalService, first, true);
+			updateIcon(terminalService, second, false);
+			updateIcon(terminalService, first, false);
+			await timeout(500);
+
+			deepStrictEqual(backend.iconUpdates, [
+				{ id: 13, userInitiated: true, icon: { id: 'book' }, color: 'ansiBlue' },
+				{ id: 14, userInitiated: false, icon: { id: 'terminal' }, color: 'ansiRed' },
+			]);
+		}));
 	});
 });
 
@@ -297,26 +312,28 @@ class TestPersistentTerminalBackend implements Partial<ITerminalBackend> {
 	iconUpdateCount = 0;
 	lastTitle: string | undefined;
 	lastIconUserInitiated: boolean | undefined;
+	iconUpdates: { id: number; userInitiated: boolean; icon: TerminalIcon; color?: string }[] = [];
 
 	async updateTitle(_id: number, title: string, _titleSource: TitleEventSource): Promise<void> {
 		this.titleUpdateCount++;
 		this.lastTitle = title;
 	}
 
-	async updateIcon(_id: number, userInitiated: boolean, _icon: TerminalIcon, _color?: string): Promise<void> {
+	async updateIcon(id: number, userInitiated: boolean, icon: TerminalIcon, color?: string): Promise<void> {
 		this.iconUpdateCount++;
 		this.lastIconUserInitiated = userInitiated;
+		this.iconUpdates.push({ id, userInitiated, icon, color });
 	}
 }
 
-function createTerminalInstance(options?: { customPtyImplementation?: boolean }): ITerminalInstance {
+function createTerminalInstance(options?: { customPtyImplementation?: boolean; persistentProcessId?: number; icon?: TerminalIcon; color?: string }): ITerminalInstance {
 	return {
-		persistentProcessId: 13,
+		persistentProcessId: options?.persistentProcessId ?? 13,
 		title: 'terminal title',
 		titleSource: TitleEventSource.Process,
 		staticTitle: undefined,
-		icon: { id: 'remote' },
-		color: undefined,
+		icon: options?.icon ?? { id: 'remote' },
+		color: options?.color,
 		isDisposed: false,
 		shellLaunchConfig: options?.customPtyImplementation
 			? { customPtyImplementation: () => { throw new Error('should not be called'); } }

@@ -5,11 +5,9 @@
 
 import { URI } from '../../../../base/common/uri.js';
 import { IAgentHostConnectionsService, isDefaultChatLinkId } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IChatWindow, IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { ISession } from '../../../../workbench/services/sessions/common/session.js';
 import { isChatWindowChatGone } from '../../../../workbench/contrib/sessions/browser/chatEditor/sessionChatOpening.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../chatWindow/common/chatWindows.js';
 
 /** The chat window a link was activated in, and the chat of it the user activated it in. */
 export interface IChatWindowLinkSource {
@@ -18,11 +16,11 @@ export interface IChatWindowLinkSource {
 }
 
 /**
- * The link source of the chat window a link was activated in, while chat windows are on. The window's active chat is the
- * one the link was activated in: read it as the link is activated, as it can change while the link resolves.
+ * The link source of the chat window a link was activated in. The window's active chat is the one the link was activated
+ * in: read it as the link is activated, as it can change while the link resolves.
  */
-export function getChatWindowLinkSource(window: IChatWindow | undefined, configurationService: IConfigurationService): IChatWindowLinkSource | undefined {
-	if (!window || !configurationService.getValue<boolean>(CHAT_WINDOWS_ENABLED_SETTING)) {
+export function getChatWindowLinkSource(window: IChatWindow | undefined): IChatWindowLinkSource | undefined {
+	if (!window) {
 		return undefined;
 	}
 	return { window, chat: window.chat.get() };

@@ -340,9 +340,14 @@ export function toISCMHistoryItemViewModelArray(
 			if (i === 0) {
 				colorIdentifier = getLabelColorIdentifier(historyItem, colorMap);
 			} else {
-				const historyItemParent = historyItems
-					.find(h => h.id === historyItem.parentIds[i]);
-				colorIdentifier = historyItemParent ? getLabelColorIdentifier(historyItemParent, colorMap) : undefined;
+				// Parent is already in a swimlane - use the color of that swimlane
+				colorIdentifier = outputSwimlanes.find(node => node.id === historyItem.parentIds[i])?.color;
+
+				if (!colorIdentifier) {
+					const historyItemParent = historyItems
+						.find(h => h.id === historyItem.parentIds[i]);
+					colorIdentifier = historyItemParent ? getLabelColorIdentifier(historyItemParent, colorMap) : undefined;
+				}
 			}
 
 			if (!colorIdentifier) {

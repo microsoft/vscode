@@ -6,7 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { $ } from '../../../../../../../base/browser/dom.js';
-import { retry, timeout } from '../../../../../../../base/common/async.js';
+import { DeferredPromise, retry, timeout } from '../../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
@@ -22,10 +22,15 @@ import { IHoverService } from '../../../../../../../platform/hover/browser/hover
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
+import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../../../../../../platform/agentHost/common/streamingToolCallDisplay.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { createFileStat } from '../../../../../../test/common/workbenchTestServices.js';
+import { ExplorerFolderContext } from '../../../../../files/common/files.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatProgressContentPart } from '../../../../browser/widget/chatContentParts/chatProgressContentPart.js';
@@ -235,6 +240,7 @@ suite('ChatToolProgressSubPart', () => {
 
 	teardown(() => {
 		disposables.dispose();
+		sinon.restore();
 	});
 
 	function renderToolInvocation(toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized, renderer = mockMarkdownRenderer): ChatToolInvocationPart {
@@ -277,7 +283,7 @@ suite('ChatToolProgressSubPart', () => {
 		const part = renderToolInvocation(invocation);
 		(invocation as { toolSpecificData: IChatToolInvocation['toolSpecificData'] }).toolSpecificData = { kind: 'subagent' };
 
-		assert.strictEqual(part.hasSameContent(invocation, [], {} as never), false);
+		assert.strictEqual(part.hasSameContent(invocation, [invocation], createRenderContext().element, 0), false);
 	});
 
 	test('confirmation carousel reports the active subagent title and invokes its reference action', () => {
@@ -400,7 +406,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const link = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link');
+		const link = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link');
 
 		assert.deepStrictEqual({
 			title: link?.querySelector('.chat-rich-link-title')?.textContent,
@@ -450,7 +456,7 @@ suite('ChatToolProgressSubPart', () => {
 			createRenderContext(),
 			mockMarkdownRenderer,
 		));
-		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.monaco-link')!;
+		const pill = part.domNode.querySelector<HTMLAnchorElement>('a.chat-rich-link')!;
 
 		pill.dispatchEvent(new mainWindow.MouseEvent('click', { bubbles: true, cancelable: true }));
 		pill.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -468,6 +474,7 @@ suite('ChatToolProgressSubPart', () => {
 	});
 
 	test('renders codicon syntax in an automation name as literal text', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
 		const render = (automationName: string) => {
 			const part = disposables.add(instantiationService.createInstance(
 				ChatAutomationConfiguredResultSubPart,
@@ -507,6 +514,22 @@ suite('ChatToolProgressSubPart', () => {
 				injectedIcons: ['codicon-calendar'],
 			},
 		]);
+	});
+
+	test('renders configured automations as literal text without navigation in the editor window', () => {
+		instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+		const part = disposables.add(instantiationService.createInstance(
+			ChatAutomationConfiguredResultSubPart,
+			createSerializedToolInvocation({ isComplete: true }),
+			{ kind: 'automationConfigured', automationId: 'automation-1', automationName: '$(error)', operation: 'updated' } satisfies IChatAutomationConfiguredData,
+			createRenderContext(),
+			mockMarkdownRenderer,
+		));
+		assert.deepStrictEqual({
+			text: part.domNode.textContent,
+			button: part.domNode.querySelector('.chat-open-session-button'),
+			icon: part.domNode.querySelector('.codicon'),
+		}, { text: 'Edited an automation: $(error)', button: null, icon: null });
 	});
 
 	test('rerenders when terminal metadata changes without changing data kind', () => {
@@ -656,6 +679,24 @@ suite('ChatToolProgressSubPart', () => {
 		return calls;
 	}
 
+	test('progress lookahead ignores earlier markdown and detects a new spinner or later markdown', () => {
+		const context = createRenderContext();
+		const markdown = { kind: 'markdownContent' as const, content: new MarkdownString('Earlier') };
+		const progress = { kind: 'progressMessage' as const, content: new MarkdownString('Reading') };
+		const next = { kind: 'progressMessage' as const, content: new MarkdownString('Searching') };
+		const content = [markdown, progress, next];
+		const part = disposables.add(instantiationService.createInstance(
+			ChatProgressContentPart, progress, mockMarkdownRenderer, { ...context, content, contentIndex: 1 },
+			undefined, undefined, undefined, undefined, undefined, undefined,
+		));
+
+		assert.deepStrictEqual({
+			stillFollowedByProgress: part.hasSameContent(progress, content, context.element, 1, 0),
+			nowLast: part.hasSameContent(progress, [markdown, progress], context.element, 1, 0),
+			nowHidden: part.hasSameContent(progress, [...content, markdown], context.element, 1, 3),
+		}, { stillFollowedByProgress: true, nowLast: false, nowHidden: false });
+	});
+
 	test('renders read and write recipients through the agent host adapter as navigable pills', async () => {
 		const calls = stubSubagentNavigation();
 		const context = createRenderContext();
@@ -772,6 +813,91 @@ suite('ChatToolProgressSubPart', () => {
 		));
 
 		assert.strictEqual(part.domNode.querySelector('.shimmer-progress'), null);
+	});
+
+	function renderStreamingPatch() {
+		const tool = ChatToolInvocation.createStreaming({
+			toolCallId: 'patch',
+			toolId: 'apply_patch',
+			toolData: { id: 'apply_patch', source: ToolDataSource.Internal, displayName: 'Apply Patch', modelDescription: 'Apply Patch' },
+		});
+		const update = (path: string) => tool.updateStreamingMessage(rawMarkdownToString(`Editing [a](file:///src/a.ts), [b](file:///src/${path})`, 'remote-host'));
+		update('b');
+		const part = disposables.add(instantiationService.createInstance(
+			ChatToolStreamingSubPart, tool, createRenderContext(), instantiationService.createInstance(ChatContentMarkdownRenderer)
+		));
+		return { part, update };
+	}
+
+	test('only resolves surviving agent host links when a streaming patch pauses', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const stat = sinon.spy(instantiationService.get(IFileService), 'stat');
+		const { part, update } = renderStreamingPatch();
+		clock.tick(STREAMING_TOOL_DISPLAY_INTERVAL_MS);
+		update('b.ts');
+		const labels = Array.from(part.domNode.querySelectorAll('.icon-label'), node => node.textContent);
+		clock.tick(1000);
+		update('c');
+		clock.tick(STREAMING_TOOL_DISPLAY_INTERVAL_MS);
+		update('c.ts');
+		clock.tick(1000);
+		update('d');
+		part.dispose();
+		clock.tick(1000);
+
+		assert.deepStrictEqual({ labels, paths: stat.args.map(([uri]) => uri.path) }, {
+			labels: ['a.ts', 'b.ts'],
+			paths: ['/src/a.ts', '/src/b.ts', '/src/a.ts', '/src/c.ts'],
+		});
+	});
+
+	test('streaming link menus open immediately and use folder metadata once available', async () => {
+		const resolved = new DeferredPromise<void>();
+		sinon.stub(instantiationService.get(IFileService), 'stat').callsFake(async uri => {
+			if (uri.path === '/src/b') {
+				resolved.complete();
+			}
+			return createFileStat(uri, false, false, true);
+		});
+		const folders: (boolean | undefined)[] = [];
+		instantiationService.stub(IContextMenuService, {
+			showContextMenu: (delegate: IContextMenuMenuDelegate) => folders.push(delegate.contextKeyService?.getContextKeyValue<boolean>(ExplorerFolderContext.key))
+		});
+		const { part } = renderStreamingPatch();
+		const anchor = part.domNode.querySelectorAll('a')[1];
+		const openMenu = () => anchor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		openMenu();
+		const immediate = folders.length;
+		await resolved.p;
+		await timeout(0);
+		openMenu();
+
+		assert.deepStrictEqual({ immediate, folders, fileIcon: !!anchor.querySelector('.file-icon') }, {
+			immediate: 1, folders: [false, true], fileIcon: false,
+		});
+	});
+
+	test('replacing a streaming row does not swallow a menu request or update the old icon', async () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const reply = new DeferredPromise<ReturnType<typeof createFileStat>>();
+		const stat = sinon.stub(instantiationService.get(IFileService), 'stat').returns(reply.p);
+		const showContextMenu = sinon.stub(instantiationService.get(IContextMenuService), 'showContextMenu');
+		const { part, update } = renderStreamingPatch();
+		const anchor = part.domNode.querySelector('a')!;
+		const icon = anchor.querySelector('.icon')!;
+		const initialIcon = icon.className;
+		clock.tick(1000);
+		anchor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		update('b.ts');
+		const menusBeforeReply = showContextMenu.callCount;
+		part.dispose();
+		clock.restore();
+		await reply.complete(createFileStat(stat.firstCall.args[0], false, false, true));
+		await timeout(0);
+
+		assert.deepStrictEqual({ menusBeforeReply, menus: showContextMenu.callCount, icon: icon.className }, {
+			menusBeforeReply: 1, menus: 1, icon: initialIcon,
+		});
 	});
 
 	test('shimmers only the leading verb of standalone streaming progress, but not inside a thinking part', async () => {

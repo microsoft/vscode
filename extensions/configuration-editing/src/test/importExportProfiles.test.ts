@@ -5,7 +5,6 @@
 
 import * as vscode from 'vscode';
 import * as assert from 'assert';
-import 'mocha';
 import { GitHubError, type GitHubGist, type GitHubGistFile } from '@vscode/internal-github';
 import { GitHubGistProfileContentHandler } from '../importExportProfiles';
 

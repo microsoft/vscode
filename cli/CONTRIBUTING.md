@@ -13,18 +13,18 @@ rustup toolchain install 1.97.0 --profile minimal
 cargo +1.97.0 build --release --locked
 ```
 
-On Windows, follow the native dependency setup below before building. Keep the MSFT `channel` and upstream `rustupChannel` parameters in the POSIX and Windows Rust installer templates under `build/azure-pipelines` aligned with each other, and keep `rustupChannel` in sync with the Linux Rust test input in `.github/workflows/pr.yml`.
+The Dev Tunnels SSH transport requires OpenSSL 3.0 or later. Set `OPENSSL_DIR` to the OpenSSL installation if Cargo does not find it. On Windows, follow the native dependency setup below before building.
+
+Keep the MSFT `channel` and upstream `rustupChannel` parameters in the POSIX and Windows Rust installer templates under `build/azure-pipelines` aligned with each other, and keep `rustupChannel` in sync with the Linux Rust test input in `.github/workflows/pr.yml`.
 
 ## Building the CLI on Windows
 
-For the moment, we require OpenSSL on Windows, where it is not usually installed by default. To install it:
+OpenSSL is not usually installed by default on Windows. To install it:
 
 1. Follow steps 1 and 2 of [Set up vcpkg](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started-msbuild?pivots=shell-powershell#1---set-up-vcpkg) to obtain the executable.
 1. Add the location of the `vcpkg` directory to your system or user PATH.
 1. Run`vcpkg install openssl:x64-windows-static-md` (after restarting your terminal for PATH changes to apply)
 1. You should be able to then `cargo build` successfully
-
-OpenSSL is needed for the key exchange we do when forwarding Basis tunnels. When all interested Basis clients support ED25519, we would be able to solely use libsodium. At the time of writing however, there is [no active development](https://chromestatus.com/feature/4913922408710144) on this in Chromium.
 
 # Debug
 

@@ -387,6 +387,20 @@ suite('ChatSessionWorkingSet', () => {
 		});
 	});
 
+	test('keeps the remaining selection when Keep removes one of several selected files', () => {
+		const { workingSet, rows, fileAction } = createWorkingSet(['first', 'second', 'third'].map(name =>
+			emptySessionEntryDiff(URI.file(`/before/${name}.ts`), URI.file(`/${name}.ts`))));
+		rows()[0].click();
+		rows()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+		const selected = () => workingSet.selectedResources.map(resource => resource.path);
+		const before = selected();
+		const keep = fileAction(rows()[1], 'Keep');
+		keep.focus();
+		keep.click();
+
+		assert.deepStrictEqual({ before, after: selected() }, { before: ['/first.ts', '/second.ts'], after: ['/first.ts'] });
+	});
+
 	test('keeps keyboard focus on a file\'s Undo when its undo is cancelled', async () => {
 		let undoCalls = 0;
 		const { rows, fileAction } = createWorkingSet([
@@ -530,6 +544,28 @@ suite('ChatSessionWorkingSet', () => {
 			]);
 		});
 	}
+
+	test('opens modified files in a diff editor when chat.editing.reviewInDiffEditor is enabled while deleted files open their original resource', async () => {
+		const { rows, opened, configurationService } = createWorkingSet([{
+			...emptySessionEntryDiff(URI.parse('snapshot:/before/changed.ts'), URI.file('/changed.ts')),
+			modifiedSnapshotURI: URI.parse('snapshot:/after/changed.ts'),
+		}, {
+			...emptySessionEntryDiff(URI.parse('snapshot:/before/deleted.ts'), URI.file('/deleted.ts')),
+			isDeleted: true,
+		}], false);
+		await configurationService.setUserConfiguration(ChatConfiguration.ReviewInDiffEditor, true);
+		for (const row of rows()) {
+			row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+		}
+		await timeout(0);
+
+		assert.deepStrictEqual(opened.map(input => isResourceDiffEditorInput(input)
+			? { original: input.original.resource?.toString(), modified: input.modified.resource?.toString() }
+			: isResourceEditorInput(input) ? { resource: input.resource.toString() } : undefined), [
+			{ original: 'snapshot:/before/changed.ts', modified: 'snapshot:/after/changed.ts' },
+			{ resource: 'snapshot:/before/deleted.ts' },
+		]);
+	});
 
 	test('reveals the first edit after opening a working set file', async () => {
 		const file = URI.file('/changed.ts');

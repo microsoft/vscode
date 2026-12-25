@@ -9,6 +9,7 @@
 	"configuration.preview": "Preview",
 	"configuration.editor": "Language Features",
 	"configuration.markdown.editor.highlightActiveBlock": "Controls whether the active block in the rich Markdown editor is highlighted. Does not affect source markers or editing behavior.",
+	"configuration.markdown.editor.insertActions.enabled": "Controls whether the rich Markdown editor shows a gutter insert menu on empty lines, available using the + button or Alt+Insert.",
 	"configuration.markdown.editor.zoom": "Controls the default zoom percentage (25–400) for the rich Markdown editor.",
 	"configuration.markdown.editor.initialMode": "Controls whether the Markdown Editor opens files in read or edit mode until you switch modes yourself. After that, the editor remembers your last mode. Empty and untitled files always open in edit mode.",
 	"configuration.markdown.editor.initialMode.read": "Open files in read mode.",
@@ -378,6 +379,34 @@
 		],
 		"$generated": true
 	},
+	"markdown.editor.toggleBold.title": {
+		"message": "Toggle Bold",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleItalic.title": {
+		"message": "Toggle Italic",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleInlineCode.title": {
+		"message": "Toggle Inline Code",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleLink.title": {
+		"message": "Toggle Link",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
 	"markdown.editor.toggleLocked.title": {
 		"message": "Toggle Markdown Read-only",
 		"comment": [
@@ -436,6 +465,13 @@
 	},
 	"markdown.editor.insertParagraph.title": {
 		"message": "Insert Paragraph Without Continuing Markup",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.openInsertMenu.title": {
+		"message": "Insert Block",
 		"comment": [
 			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
 		],

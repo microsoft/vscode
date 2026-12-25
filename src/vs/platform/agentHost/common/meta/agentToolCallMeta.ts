@@ -40,7 +40,23 @@ export interface IToolCallPresentation {
 	readonly confirmationTitle?: StringOrMarkdown;
 }
 
+const toolCallPresentations = new WeakMap<ToolCallState, IToolCallPresentation>();
+
+/**
+ * Reads how a tool call is presented. Tool call states are immutable and keep their identity while unchanged,
+ * and clients read every call of a turn again on each action, so each state's presentation, and the parse of
+ * its input, is derived once.
+ */
 export function readToolCallPresentation(call: ToolCallState): IToolCallPresentation {
+	let presentation = toolCallPresentations.get(call);
+	if (!presentation) {
+		presentation = computeToolCallPresentation(call);
+		toolCallPresentations.set(call, presentation);
+	}
+	return presentation;
+}
+
+function computeToolCallPresentation(call: ToolCallState): IToolCallPresentation {
 	const metadata = readVSCodeToolCallMeta(call);
 	const fallback = hasVSCodeToolCallMeta(call) ? undefined : readCopilotToolPresentation(call);
 	const permission = hasVSCodeToolCallMeta(call) ? undefined : readCopilotWritePermissionPresentation(call) ?? readCopilotUrlPermissionPresentation(call);

@@ -32,9 +32,10 @@ import { buildTestSession } from '../../common/testSessionBuilder.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { EditorWindowSessionsNavigationHost } from '../../../browser/agentsView/editorWindowSessionsNavigationHost.js';
-import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
-import { IChat, ISession, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspace, ISessionWorkspaceConfig } from '../../../../../services/sessions/common/session.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 
 suite('EditorWindowSessionsRuntime', () => {
 
@@ -424,6 +425,57 @@ suite('EditorWindowSessionsService', () => {
 			'slot /repo',
 			'composer folder=/repo provider=undefined agent=undefined model=undefined mode=undefined devContainer=undefined new=true implicit=undefined',
 		]);
+	});
+
+	test('a draft slot of its own asks in one dialog to trust every folder of the new session with its saved workspace file, as the Agents window does, and creates no draft when the user declines', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const state = { answer: true, requiresWorkspaceTrust: true };
+		const requests: { uris: string[]; workspaceFile: string | undefined; messages: boolean }[] = [];
+		const created: string[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({}));
+		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => toDisposable(() => { }) }));
+		instantiationService.stub(IEditorWindowSessionsPresenterService, disposables.add(instantiationService.createInstance(EditorWindowSessionsPresenterService)));
+		instantiationService.stub(ISessionHost, upcastPartial<ISessionHost>({}));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			resolveWorkspace: () => ({ providerId: 'provider', workspace: { uri: alpha, label: 'alpha', icon: undefined!, requiresWorkspaceTrust: state.requiresWorkspaceTrust, isVirtualWorkspace: false, folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined, gitRepository: undefined }] } }),
+			getRemoteHostLabel: () => undefined,
+		}));
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ untitledWorkspacesHome: URI.file('/untitled-workspaces') }));
+		instantiationService.stub(IWorkspaceTrustRequestService, upcastPartial<IWorkspaceTrustRequestService>({
+			requestResourcesTrust: async (options: ResourceTrustRequestOptions) => {
+				// The trust service asks for those not yet trusted, and its dialog says one message or the other for them
+				requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), workspaceFile: options.workspaceFile?.path, messages: !!options.message && !!options.pluralMessage });
+				return state.answer;
+			},
+		}));
+		const service = disposables.add(instantiationService.createInstance(EditorWindowSessionsService));
+		const draftSlot = upcastPartial<INewSessionDraftSlot>({
+			createNewSession: folderUri => { created.push(folderUri.path); return upcastPartial<ISession>({ sessionId: 'draft', providerId: 'provider' }); },
+		});
+		const open = async (answer: boolean, folders: readonly URI[] | undefined, workspaceConfig?: ISessionWorkspaceConfig, requiresWorkspaceTrust = true) => {
+			Object.assign(state, { answer, requiresWorkspaceTrust });
+			const result = await service.openNewSession({ folderUri: alpha, folders, workspaceConfig, draftSlot });
+			return { requests: requests.splice(0), created: created.splice(0), trustDeclined: result.trustDeclined };
+		};
+
+		assert.deepStrictEqual({
+			folders: await open(true, [alpha, beta]),
+			// As an editor window trusts a workspace: its saved file with its folders, not an untitled one's
+			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			untitledWorkspace: await open(true, undefined, { uri: URI.file('/untitled-workspaces/1/workspace.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			oneFolder: await open(true, undefined),
+			declined: await open(false, [alpha, beta]),
+			noTrustRequired: await open(false, [alpha, beta], undefined, false),
+		}, {
+			folders: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], created: ['/alpha'], trustDeclined: false },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: '/ab.code-workspace', messages: true }], created: ['/alpha'], trustDeclined: false },
+			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], created: ['/alpha'], trustDeclined: false },
+			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], created: ['/alpha'], trustDeclined: false },
+			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], created: [], trustDeclined: true },
+			noTrustRequired: { requests: [], created: ['/alpha'], trustDeclined: false },
+		});
 	});
 
 	test('the navigation host\'s later open supersedes an earlier one that still resolves its session, so the user\'s latest pick shows', async () => {

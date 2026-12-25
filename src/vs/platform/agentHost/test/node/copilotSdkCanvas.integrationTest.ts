@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { CopilotClient, RuntimeConnection, approveAll, type CopilotSession, type PermissionHandler, type PermissionRequest, type PermissionRequestResult, type CreateSessionOptions } from '@microsoft/copilot-sdk';
+import { CopilotClient, RuntimeConnection, approveAll, type CopilotSession, type PermissionHandler, type PermissionRequest, type PermissionRequestResult, type ResumeSessionOptions } from '@microsoft/copilot-sdk';
 import { raceTimeout, retry } from '../../../../base/common/async.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
@@ -61,7 +61,7 @@ suite('Copilot SDK - canvas lifecycle', () => {
 				},
 			},
 		});
-		const config: CreateSessionOptions = {
+		const config: ResumeSessionOptions = {
 			workingDirectory: workDirectory,
 			tools: {
 				availableTools: [],

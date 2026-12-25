@@ -25,6 +25,8 @@ export interface IChatAttachmentWidgetInstance extends IDisposable {
 	readonly element: HTMLElement;
 	readonly onDidDelete: event.Event<Event>;
 	readonly onDidOpen: event.Event<void>;
+	/** Whether activating the chip opens it, when this depends on the rendered widget. */
+	readonly canOpen?: boolean;
 	/** Optional label element, used for applying warning styles on omitted attachments. */
 	readonly label?: { readonly element: HTMLElement };
 	/** Creates the detail preview used by the input editor's keyboard hover. */

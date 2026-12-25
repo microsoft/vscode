@@ -37,6 +37,27 @@ class TestComposite extends Composite {
 		super(TestComposite.ID, telemetryService, themeService, storageService);
 	}
 
+	readonly actionReads: string[] = [];
+	private title = 'Creating';
+
+	override create(parent: HTMLElement): void {
+		super.create(parent);
+		this.updateTitleArea();
+		this.title = 'Ready';
+	}
+
+	override getTitle() { return this.title; }
+
+	override getActions() {
+		this.actionReads.push(this.title);
+		return [];
+	}
+
+	rename(title: string): void {
+		this.title = title;
+		this.updateTitleArea();
+	}
+
 	layout(_dimension: Dimension): void { }
 	setBoundarySashes(_sashes: IBoundarySashes): void { }
 }
@@ -91,7 +112,13 @@ class TestCompositePart extends CompositePart<TestComposite> {
 	}
 
 	createTestComposite(): TestComposite {
-		return this.createComposite(TestComposite.ID);
+		const composite = this.createComposite(TestComposite.ID);
+		assert.ok(composite instanceof TestComposite);
+		return composite;
+	}
+
+	showTestComposite(composite: TestComposite): void {
+		this.showComposite(composite);
 	}
 
 	removeTestComposite(): boolean {
@@ -124,7 +151,7 @@ suite('CompositePart', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('removing a composite disposes its progress scope listeners', () => {
+	function createPart(): TestCompositePart {
 		const storageService = disposables.add(new TestStorageService());
 		const themeService = new TestThemeService();
 		const instantiationService = disposables.add(new TestInstantiationService(new ServiceCollection(
@@ -142,7 +169,19 @@ suite('CompositePart', () => {
 			new TestLayoutService(),
 		));
 		part.create(fixture);
+		return part;
+	}
 
+	test('collects actions once after creation and refreshes them on subsequent title changes', () => {
+		const part = createPart();
+		const composite = part.createTestComposite();
+		part.showTestComposite(composite);
+		composite.rename('Renamed');
+		assert.deepStrictEqual(composite.actionReads, ['Ready', 'Renamed']);
+	});
+
+	test('removing a composite disposes its progress scope listeners', () => {
+		const part = createPart();
 		part.createTestComposite();
 		assert.strictEqual(part.hasCompositeOpenListeners(), true);
 

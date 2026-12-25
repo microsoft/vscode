@@ -40,6 +40,7 @@ export function buildMermaidConfigData() {
 		showControls: config.get('controls.show', ShowControlsMode.OnHoverOrFocus),
 		resizable: config.get('resizable', true),
 		maxHeight: config.get('maxHeight', ''),
+		interactiveEditing: config.get('interactiveEditing.enabled', false),
 	};
 }
 

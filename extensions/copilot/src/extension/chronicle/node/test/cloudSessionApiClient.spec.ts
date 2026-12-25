@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IAuthenticationService } from '../../../../platform/authentication/common/authentication';
 import type { ICopilotTokenManager } from '../../../../platform/authentication/common/copilotTokenManager';
 import type { IFetcherService } from '../../../../platform/networking/common/fetcherService';
+import { CancellationTokenSource } from '../../../../util/vs/base/common/cancellation';
 import { CloudSessionApiClient } from '../cloudSessionApiClient';
 
 function createMockServices() {
@@ -85,6 +86,20 @@ describe('CloudSessionApiClient', () => {
 	});
 
 	describe('submitSessionEvents', () => {
+		it('does not send events if consent is revoked while preparing the request', async () => {
+			const { tokenManager, authService, fetcherService } = createMockServices();
+			const client = new CloudSessionApiClient(tokenManager, authService, fetcherService);
+			const consent = new CancellationTokenSource();
+			try {
+				const result = client.submitSessionEvents('sess-1', [], consent.token);
+				consent.cancel();
+				await result;
+				expect(fetcherService.fetch).not.toHaveBeenCalled();
+			} finally {
+				consent.dispose();
+			}
+		});
+
 		it('returns ok on success', async () => {
 			const { tokenManager, authService, fetcherService } = createMockServices();
 			(fetcherService.fetch as any).mockResolvedValue(makeFetchResponse(200));

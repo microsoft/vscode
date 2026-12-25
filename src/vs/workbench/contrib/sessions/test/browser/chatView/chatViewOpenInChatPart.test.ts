@@ -632,21 +632,23 @@ suite('ChatViewOpenInChatPartContribution', () => {
 		}, { opened: [SessionType.CopilotCloud], errors: [true] });
 	});
 
-	test('Editor Area reports unsupported folders and Dev Containers without opening a draft', async () => {
+	test('Editor Area reports unsupported folders, Dev Containers and chats without a workspace without opening a draft', async () => {
 		const fixture = setup({ chatOpenIn: 'editorArea' });
 		const presenter = fixture.presenters[0];
 		await presenter.openComposer({ folderUri: URI.file('/outside/worktree') });
 		await presenter.openComposer({ folderUri: fixture.composerFolder, requireDevContainer: true });
 		await presenter.openComposer({ folderUri: fixture.composerFolder, sessionTypeId: SessionType.CopilotCloud });
+		// A chat without a workspace, such as New Quick Chat's, which a chat editor cannot start
+		await presenter.openComposer({ noWorkspace: true });
 		assert.deepStrictEqual({
 			opens: fixture.editorOpens,
 			handovers: fixture.handovers,
 			errors: fixture.errors.map((message, index) => [
-				message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
+				index === 3 || message.includes(index === 0 ? '/outside/worktree' : fixture.composerFolder.path),
 				message.includes('Switch Show Chat In to Chat Area'),
-				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder'][index]),
+				message.includes(['not a workspace folder', 'do not support Dev Containers', 'does not accept a folder', 'without a workspace'][index]),
 			]),
-		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true]] });
+		}, { opens: [], handovers: [], errors: [[true, true, true], [true, true, true], [true, true, true], [true, true, true]] });
 	});
 
 	test('editorArea shows the Chat view as chatArea does, only its sessions, and chatPanel keeps its chat', () => {

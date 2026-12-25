@@ -2,9 +2,6 @@
 title: "Iconography"
 kind: "foundation"
 isDraft: true
-order: 14
-presentation: "icons"
-tokenDomain: true
 ---
 
 # Iconography

@@ -58,7 +58,7 @@ Required prerequisites, accessibility obligations, and safety constraints must r
 
 Use a small set of substantial outline destinations, with subordinate detail below them. Prefer familiar sentence-case labels where they fit; retain useful topic-specific differences.
 
-Derive the outline from rendered section order, including conditional sections. Preserve required extraction headings and stable anchors through supported labels and aliases.
+Derive the outline from rendered section order, including conditional sections. Preserve headings a viewer binds; when renaming one, update inbound Markdown links and the viewer configuration.
 
 Pair important visual decisions with useful teaching examples, not just token inventories. Connect each example to its decision, source facts, text equivalent, and observable success criterion.
 
@@ -92,7 +92,7 @@ Repair reading order and hierarchy before polishing sentences. Consolidate repet
 
 ## 5. Deliver the needed artifacts
 
-Follow the existing owners in [authoring conventions](authoring-conventions.md). Write useful standalone Markdown; keep facts in product code and optional presentation choices in specification front matter.
+Follow the existing owners in [authoring conventions](authoring-conventions.md). Write useful standalone Markdown; keep facts in product code and rendering choices in the viewer.
 
 Preserve useful demonstrations or replace them with equally effective explanations. Captions describe the design relationship, independently of sample labels or preview controls.
 

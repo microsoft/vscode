@@ -397,7 +397,7 @@ class EditArcReporter extends Disposable {
 			// A file outside a repository has no branch; running git there fails, and logs a warning, on every sample.
 			return undefined;
 		}
-		return this._gitService.getCurrentBranchName?.(repositoryRoot) ?? this._gitService.getCurrentBranch(repositoryRoot);
+		return this._gitService.getCurrentBranchName(repositoryRoot);
 	}
 }
 

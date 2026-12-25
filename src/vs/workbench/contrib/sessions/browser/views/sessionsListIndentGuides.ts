@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { isHTMLElement } from '../../../../../base/browser/dom.js';
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 
 /** How a Sessions list row steps in below its header. Mirrors the row margins in `sessionsList.css`. */
@@ -26,11 +27,25 @@ export interface ISessionsListIndentGuidesTree<T> {
 	hasElement(element: T): boolean;
 	getNode(element: T | null): ITreeNode<T | null, unknown>;
 	getParentElement(element: T | null): T | null;
+	getSelection(): readonly (T | null)[];
 }
 
 interface IIndentGuidesTemplate<TTemplateData> {
 	readonly row: HTMLElement | null;
+	/** The tree's element of the row that holds the row's guides. */
+	readonly indent: HTMLElement | undefined;
 	readonly templateData: TTemplateData;
+}
+
+interface IRenderedRow<T> {
+	readonly element: T;
+	readonly indent: HTMLElement | undefined;
+}
+
+/** The tree renders the indent, which holds a row's guides, before the twistie and the contents of the row. */
+function getIndentElement(contents: HTMLElement): HTMLElement | undefined {
+	const indent = contents.parentElement?.firstElementChild;
+	return isHTMLElement(indent) && indent.classList.contains('monaco-tl-indent') ? indent : undefined;
 }
 
 /** How many guides a row draws without and with `sessions.list.indentItems`: one for each level it steps in by. */
@@ -40,6 +55,10 @@ interface IGuideCounts {
 }
 
 const NO_GUIDES: IGuideCounts = { guides: 0, indented: 0 };
+
+const COLORED_GUIDE_CLASS = 'session-indent-guide-colored';
+const SELECTED_GUIDE_CLASS = 'session-indent-guide-selected';
+const GUIDE_COLOR_PROPERTY = '--session-indent-guide-color';
 
 function getGuideCounts({ depth, indent }: ISessionRowIndent): IGuideCounts {
 	return {
@@ -66,19 +85,28 @@ function setRowProperty(row: HTMLElement, name: string, value: number): void {
  * last row instead of sticking out below it. The row below comes from the
  * tree. Rows can be added, removed or collapsed below a row without rendering
  * it again, so call {@link refresh} after the tree changes.
+ *
+ * Colored headers draw a subdued guide, except for the closest header of the
+ * selected row. Call {@link refreshSelection} after selection changes, and
+ * {@link refresh} when the tree recreates guides without rendering the row again.
  */
 export class SessionsListIndentGuides<T> {
 
 	/** The rendered rows, including sticky rows, and the element that each shows. */
-	private readonly renderedRows = new Map<HTMLElement, T>();
+	private readonly renderedRows = new Map<HTMLElement, IRenderedRow<T>>();
 
+	/**
+	 * @param getHeaderGuideColor the CSS color of the guide that a header draws beside the rows below it, if it has one
+	 */
 	constructor(
 		private readonly getRowIndent: (element: T) => ISessionRowIndent,
 		private readonly getTree: () => ISessionsListIndentGuidesTree<T>,
+		private readonly getHeaderGuideColor: (header: T) => string | undefined,
+		private readonly isGuideHeader: (element: T) => boolean,
 	) { }
 
 	getElement(row: HTMLElement): T | undefined {
-		return this.renderedRows.get(row);
+		return this.renderedRows.get(row)?.element;
 	}
 
 	/** Wraps a renderer of the tree so that the rows it renders draw their indent guides. */
@@ -87,11 +115,12 @@ export class SessionsListIndentGuides<T> {
 			templateId: renderer.templateId,
 			rowClassName: renderer.rowClassName,
 			onDidChangeTwistieState: renderer.onDidChangeTwistieState,
-			renderTemplate: container => ({ row: container.closest<HTMLElement>('.monaco-list-row'), templateData: renderer.renderTemplate(container) }),
+			renderTemplate: container => ({ row: container.closest<HTMLElement>('.monaco-list-row'), indent: getIndentElement(container), templateData: renderer.renderTemplate(container) }),
 			renderElement: (node, index, template, details) => {
 				if (template.row) {
-					this.renderedRows.set(template.row, node.element);
-					this.updateRow(template.row, node.element);
+					const rendered = { element: node.element, indent: template.indent };
+					this.renderedRows.set(template.row, rendered);
+					this.updateRow(template.row, rendered, this.getSelectedHeader());
 				}
 				renderer.renderElement(node, index, template.templateData, details);
 			},
@@ -106,14 +135,35 @@ export class SessionsListIndentGuides<T> {
 		};
 	}
 
-	/** Updates the guides below the rendered rows, whose next rows may have changed without the rows being rendered again. */
+	/** Updates the geometry and color of guides on rows already rendered. */
 	refresh(): void {
-		for (const [row, element] of this.renderedRows) {
-			this.updateRow(row, element);
+		const selectedHeader = this.getSelectedHeader();
+		for (const [row, rendered] of this.renderedRows) {
+			this.updateRow(row, rendered, selectedHeader);
 		}
 	}
 
-	private updateRow(row: HTMLElement, element: T): void {
+	/** Moves the full-opacity guide to the closest header of the selected row. */
+	refreshSelection(): void {
+		const selectedHeader = this.getSelectedHeader();
+		for (const { element, indent } of this.renderedRows.values()) {
+			if (indent) {
+				this.updateGuideColors(indent, element, selectedHeader);
+			}
+		}
+	}
+
+	private getSelectedHeader(): T | null {
+		const tree = this.getTree();
+		for (let element: T | null = tree.getSelection()[0] ?? null; element !== null && tree.hasElement(element); element = tree.getParentElement(element)) {
+			if (this.isGuideHeader(element)) {
+				return element;
+			}
+		}
+		return null;
+	}
+
+	private updateRow(row: HTMLElement, { element, indent }: IRenderedRow<T>, selectedHeader: T | null): void {
 		const guides = getGuideCounts(this.getRowIndent(element));
 		const next = this.getNextRowElement(element);
 		const nextGuides = next === undefined ? NO_GUIDES : getGuideCounts(this.getRowIndent(next));
@@ -121,6 +171,43 @@ export class SessionsListIndentGuides<T> {
 		setRowProperty(row, '--session-indent-guides-indented', guides.indented);
 		setRowProperty(row, '--session-indent-guides-below', Math.min(guides.guides, nextGuides.guides));
 		setRowProperty(row, '--session-indent-guides-below-indented', Math.min(guides.indented, nextGuides.indented));
+		if (indent) {
+			this.updateGuideColors(indent, element, selectedHeader);
+		}
+	}
+
+	/**
+	 * Keeps each guide with its tree owner, hiding ancestors flattened behind a
+	 * closer owner at the same presentation depth so color and activation agree.
+	 */
+	private updateGuideColors(indent: HTMLElement, element: T, selectedHeader: T | null): void {
+		const guides = indent.children;
+		if (!guides.length) {
+			return;
+		}
+		const tree = this.getTree();
+		if (!tree.hasElement(element)) {
+			return;
+		}
+		const levels = new Set<number>();
+		let header = tree.getParentElement(element);
+		for (let level = guides.length - 1; level >= 0 && header !== null; level--, header = tree.getParentElement(header)) {
+			const guide = guides[level];
+			if (!isHTMLElement(guide)) {
+				continue;
+			}
+			const depth = getGuideCounts(this.getRowIndent(header)).indented;
+			guide.style.display = levels.has(depth) ? 'none' : '';
+			levels.add(depth);
+			const color = this.getHeaderGuideColor(header);
+			guide.classList.toggle(COLORED_GUIDE_CLASS, color !== undefined);
+			guide.classList.toggle(SELECTED_GUIDE_CLASS, color !== undefined && header === selectedHeader);
+			if (color === undefined) {
+				guide.style.removeProperty(GUIDE_COLOR_PROPERTY);
+			} else if (guide.style.getPropertyValue(GUIDE_COLOR_PROPERTY) !== color) {
+				guide.style.setProperty(GUIDE_COLOR_PROPERTY, color);
+			}
+		}
 	}
 
 	/** The element of the row that the list shows below the row of `element`, if any. */

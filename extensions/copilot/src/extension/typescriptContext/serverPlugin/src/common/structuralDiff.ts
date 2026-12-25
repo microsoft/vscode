@@ -6,7 +6,7 @@ import type tt from 'typescript/lib/tsserverlibrary';
 import TS from './typescript';
 const ts = TS();
 
-import { StructuralDiffClassification, StructuralDiffSymbolKind, StructuralDiffTag, type DiffTextChange, type StructuralDiffItem, type StructuralDiffNode, type StructuralDiffRequestArgs, type StructuralDiffResult } from './protocol';
+import { StructuralDiffClassification, StructuralDiffScriptKind, StructuralDiffSymbolKind, StructuralDiffTag, type DiffTextChange, type StructuralDiffItem, type StructuralDiffNode, type StructuralDiffRequestArgs, type StructuralDiffResult } from './protocol';
 import tss from './typescripts';
 
 interface Span {
@@ -93,9 +93,10 @@ type StatementScope = 'module' | 'suite' | 'callable';
  */
 export function computeStructuralDiff(args: StructuralDiffRequestArgs, token: tt.CancellationToken): StructuralDiffResult {
 	const checkCancellation = () => token.throwIfCancellationRequested();
-	const originalFile = ts.createSourceFile(args.fileName, args.originalText, ts.ScriptTarget.Latest, true);
+	const scriptKind = args.scriptKind === StructuralDiffScriptKind.TSX ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+	const originalFile = ts.createSourceFile(args.fileName, args.originalText, ts.ScriptTarget.Latest, true, scriptKind);
 	checkCancellation();
-	const modifiedFile = ts.createSourceFile(args.fileName, args.modifiedText, ts.ScriptTarget.Latest, true);
+	const modifiedFile = ts.createSourceFile(args.fileName, args.modifiedText, ts.ScriptTarget.Latest, true, scriptKind);
 	const original = collectSource(originalFile, checkCancellation);
 	const modified = collectSource(modifiedFile, checkCancellation);
 	const changes = args.changes;

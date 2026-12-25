@@ -18,7 +18,7 @@ import { pathRule, permissionGrantOptionId, PermissionGrantScope } from '../../c
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, platformRootSchema, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { DEFAULT_EDIT_AUTO_APPROVE_PATTERNS, getChatSensitiveEditLocations, mergeChatEditAutoApprovePatterns } from '../../../chat/common/chatSettings.js';
-import { AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { buildChatUri, buildDefaultChatUri, ChatOriginKind, MessageAttachmentKind, MessageKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, type SessionSummary } from '../../common/state/sessionState.js';
 import { ConfirmationOptionKind, type ConfirmationOption } from '../../common/state/protocol/state.js';
@@ -74,6 +74,10 @@ suite('SessionPermissionManager', () => {
 
 	function powershellEvent(commandLine: string): IToolApprovalEvent {
 		return shellEvent(commandLine, 'powershell');
+	}
+
+	function reviewed<T extends IToolApprovalEvent>(event: T): T {
+		return { ...event, approvalRequirement: AgentApprovalRequirement.AssistedReview };
 	}
 
 	function setPermissionRules(allow: readonly string[], deny: readonly string[] = [], ask: readonly string[] = []): void {
@@ -209,8 +213,7 @@ suite('SessionPermissionManager', () => {
 		});
 	});
 
-	test('only saved rules approve a request whose reviewer requires confirmation', async () => {
-		const explicit = { explicitRulesOnly: true };
+	test('only saved rules approve a request whose reviewer requires confirmation, except reads Manual approves silently', async () => {
 		const alias = join(workDir, 'alias');
 		symlinkSync(outsideDir, alias, directoryLinkType);
 		const canonical = join(outsideDir, 'notes.md');
@@ -219,42 +222,47 @@ suite('SessionPermissionManager', () => {
 		const inside = join(workDir, 'file.txt');
 		const protectedFile = join(workDir, '.mcp.json');
 		const implicit = await Promise.all([readEvent(inside), writeEvent(inside), shellEvent('git status', 'bash')].map(event => Promise.all([
-			permissions.getAutoApproval(event, sessionUri), permissions.getAutoApproval(event, sessionUri, explicit),
+			permissions.getAutoApproval(event, sessionUri), permissions.getAutoApproval(reviewed(event), sessionUri),
 		])));
+		setPermissionRules([], [], [pathRule('Read', inside, false)!]);
+		const askedInside = await permissions.getAutoApproval(reviewed(readEvent(inside)), sessionUri);
 
 		setPermissionRules([pathRule('Read', canonical, false)!, pathRule('Edit', workDir, true)!]);
 		const sessionGrants = await Promise.all([
 			readEvent(linked), readEvent(join(alias, 'other.md')), writeEvent(inside), writeEvent(protectedFile),
 			{ ...readEvent(linked), requestSandboxBypass: true },
-		].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 		setPermissionRules([pathRule('Read', canonical, false)!, pathRule('Edit', protectedFile, false)!], [], [pathRule('Read', linked, false)!]);
-		const askAndExact = await Promise.all([readEvent(linked), writeEvent(protectedFile)].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		const askAndExact = await Promise.all([readEvent(linked), writeEvent(protectedFile)].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 
 		setPermissionRules([]);
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [pathRule('Read', outsideDir, true)!], deny: [] } });
-		const hostGrant = await permissions.getAutoApproval(readEvent(linked), sessionUri, explicit);
+		const hostGrant = await permissions.getAutoApproval(reviewed(readEvent(linked)), sessionUri);
 		configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [], deny: [] } });
 
 		const allowAll = [];
+		const managed = [];
 		for (const global of [true, false]) {
 			configService.updateRootConfig({ [AgentHostGlobalAutoApproveEnabledConfigKey]: global });
 			manager.setSessionConfig(sessionUri, { schema: platformSessionSchema.toProtocol(), values: { [SessionConfigKey.AutoApprove]: global ? 'default' : 'autoApprove' } });
-			allowAll.push(await Promise.all([permissions.getAutoApproval(readEvent(linked), sessionUri), permissions.getAutoApproval(readEvent(linked), sessionUri, explicit)]));
+			allowAll.push(await Promise.all([permissions.getAutoApproval(readEvent(linked), sessionUri), permissions.getAutoApproval(reviewed(readEvent(linked)), sessionUri)]));
+			managed.push(await permissions.getAutoApproval({ ...readEvent(inside), approvalRequirement: AgentApprovalRequirement.Managed }, sessionUri));
 		}
 
 		const Setting = ToolCallConfirmationReason.Setting;
 		const NotNeeded = ToolCallConfirmationReason.NotNeeded;
-		assert.deepStrictEqual({ implicit, sessionGrants, askAndExact, hostGrant, allowAll }, {
-			implicit: [[NotNeeded, undefined], [NotNeeded, undefined], [NotNeeded, undefined]],
+		assert.deepStrictEqual({ implicit, askedInside, sessionGrants, askAndExact, hostGrant, allowAll, managed }, {
+			implicit: [[NotNeeded, NotNeeded], [NotNeeded, undefined], [NotNeeded, undefined]],
+			askedInside: undefined,
 			sessionGrants: [Setting, undefined, Setting, undefined, undefined],
 			askAndExact: [undefined, Setting],
 			hostGrant: Setting,
 			allowAll: [[Setting, undefined], [Setting, undefined]],
+			managed: [undefined, undefined],
 		});
 	});
 
 	test('saved shell, URL and tool rules approve reviewer-required requests without implicit defaults', async () => {
-		const explicit = { explicitRulesOnly: true };
 		const url = (permissionUrl: string): IToolApprovalEvent => ({ toolCallId: 'url', session: URI.parse(sessionUri), permissionKind: AgentPermissionKind.Url, permissionUrl });
 		setPermissionRules(['Shell(my-command *)', 'Shell(commandLine:custom-command && rm file.txt)', 'WebFetch(example.com)', 'custom'], [], ['Shell(asked *)']);
 		const results = await Promise.all([
@@ -268,17 +276,17 @@ suite('SessionPermissionManager', () => {
 			url('https://other.test/page'),
 			{ toolCallId: 'custom', toolName: 'custom', session: URI.parse(sessionUri) },
 			{ toolCallId: 'other', toolName: 'other', session: URI.parse(sessionUri) },
-		].map(event => permissions.getAutoApproval(event, sessionUri, explicit)));
+		].map(event => permissions.getAutoApproval(reviewed(event), sessionUri)));
 		const withDefaults = await Promise.all(['my-command --flag && git status', 'my-command --flag > out.txt']
 			.map(command => permissions.getAutoApproval(shellEvent(command, 'bash'), sessionUri)));
 		configService.updateRootConfig({ [AgentHostTerminalAutoApproveEnabledConfigKey]: false });
-		const disabled = await permissions.getAutoApproval(shellEvent('my-command --flag', 'bash'), sessionUri, explicit);
+		const disabled = await permissions.getAutoApproval(reviewed(shellEvent('my-command --flag', 'bash')), sessionUri);
 
 		// A local window mirrors built-in URL defaults into the host's allow rules; they are not saved by the user.
 		const defaultRule = 'WebFetch(default.test)';
 		const defaultUrl = url('https://default.test/page');
 		const mirrorDefault = () => configService.updateRootConfig({ [SessionConfigKey.Permissions]: { allow: [defaultRule], deny: [] }, [AgentHostDefaultUrlAllowRulesConfigKey]: [defaultRule] });
-		const evaluateDefault = async () => [await permissions.getAutoApproval(defaultUrl, sessionUri), await permissions.getAutoApproval(defaultUrl, sessionUri, explicit)];
+		const evaluateDefault = async () => [await permissions.getAutoApproval(defaultUrl, sessionUri), await permissions.getAutoApproval(reviewed(defaultUrl), sessionUri)];
 		mirrorDefault();
 		const mirroredDefault = [];
 		for (const values of [{ [SessionConfigKey.Permissions]: { allow: [], deny: [] } }, {}]) {
@@ -626,6 +634,7 @@ suite('SessionPermissionManager', () => {
 			{ id: 'allow-session-rules:["Shell(grep needle file)","Shell(git log)"]', label: 'Allow Exact Command in this Session', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(grep *)","Shell(git log *)"]', label: 'Always Allow Commands `grep …`, `git log …`', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(grep needle file)","Shell(git log)"]', label: 'Always Allow Exact Command', kind: 'approve', group: 1 },
+			{ id: 'allow-session-rules:["Shell"]', label: 'Allow All Commands in this Session', kind: 'approve', group: 3 },
 			{ id: 'skip', label: 'Skip', kind: 'deny', group: 2 },
 		]);
 	});
@@ -639,15 +648,15 @@ suite('SessionPermissionManager', () => {
 			{ id: 'allow-session-rules:["Shell(My-Cmdlet -Flag)"]', label: 'Allow Exact Command in this Session', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(My-Cmdlet *)"]', label: 'Always Allow `My-Cmdlet …`', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(My-Cmdlet -Flag)"]', label: 'Always Allow Exact Command', kind: 'approve', group: 1 },
+			{ id: 'allow-session-rules:["Shell"]', label: 'Allow All Commands in this Session', kind: 'approve', group: 3 },
 			{ id: 'skip', label: 'Skip', kind: 'deny', group: 2 },
 		]);
 	});
 
 	test('reviewer-required shell confirmations offer grants that also cover sub-commands implicit defaults approve', async () => {
-		const explicit = { explicitRulesOnly: true };
 		const command = 'my-command --flag && git status';
 		const manual = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: command, shellLanguage: 'bash' });
-		const required: IAgentToolPendingConfirmationSignal = { ...manual, requiresUserConfirmation: true };
+		const required: IAgentToolPendingConfirmationSignal = { ...manual, approvalRequirement: AgentApprovalRequirement.AssistedReview };
 		const chat = required.chat.toString();
 		const event = { ...shellEvent(command, 'bash'), toolCallId: required.state.toolCallId };
 		const optionIds = (signal: IAgentToolPendingConfirmationSignal) => permissions.createToolReadyAction(signal, chat, 'turn').options?.map(option => option.id);
@@ -659,22 +668,22 @@ suite('SessionPermissionManager', () => {
 			requiredLabels: permissions.createToolReadyAction(required, chat, 'turn').options?.map(option => option.label),
 			// A sub-command that defaults approve gets an exact rule only: a prefix rule would also allow the forms defaults deny, such as `find -delete`.
 			defaultsOnly: optionIds({ ...required, shellCommand: 'find . -name x' }),
-			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name *.log' }),
+			withoutExactRule: optionIds({ ...required, shellCommand: 'find . -name "*.log"' }),
 			// Only the redirect keeps this command from approval, and no saved shell rule can change that.
 			redirected: optionIds({ ...required, shellCommand: 'echo hello > out.txt' }),
 		};
 		startConfirmation(required);
-		const before = await permissions.getAutoApproval(event, chat, explicit);
+		const before = await permissions.getAutoApproval(reviewed(event), chat);
 		confirmToolCall(chat, required.state.toolCallId, grant);
-		const after = await permissions.getAutoApproval(event, chat, explicit);
+		const after = await permissions.getAutoApproval(reviewed(event), chat);
 		setPermissionRules(['Shell(find . -name x)']);
 		const exactOnly = await Promise.all(['find . -name x', 'find . -name x -delete']
-			.map(variant => permissions.getAutoApproval(shellEvent(variant, 'bash'), sessionUri, explicit)));
+			.map(variant => permissions.getAutoApproval(reviewed(shellEvent(variant, 'bash')), sessionUri)));
 		assert.deepStrictEqual({ offered, before, after, exactOnly }, {
 			offered: {
 				manual: [
 					'allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-session-rules:["Shell(my-command --flag)"]',
-					'allow-always-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command --flag)"]', 'skip',
+					'allow-always-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command --flag)"]', 'allow-session-rules:["Shell"]', 'skip',
 				],
 				required: [
 					'allow-once', grant, 'allow-session-rules:["Shell(my-command --flag)","Shell(git status)"]',
@@ -709,7 +718,7 @@ suite('SessionPermissionManager', () => {
 	test('exact shell grants are omitted when a sub-command contains a wildcard', () => {
 		configService.updateRootConfig({ [AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey]: true });
 		const action = permissions.createToolReadyAction(confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command *.txt', shellLanguage: 'bash' }), sessionUri, 'turn');
-		assert.deepStrictEqual(action.options?.map(option => option.id), ['allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command *)"]', 'skip']);
+		assert.deepStrictEqual(action.options?.map(option => option.id), ['allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command *)"]', 'allow-session-rules:["Shell"]', 'skip']);
 	});
 
 	test('asked shell sub-commands and command lines offer only one-time approval', () => {
@@ -720,6 +729,31 @@ suite('SessionPermissionManager', () => {
 			return permissions.createToolReadyAction(confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand, shellLanguage: 'bash' }), sessionUri, 'turn').options?.map(option => option.id);
 		});
 		assert.deepStrictEqual(options, [['allow-once', 'skip'], ['allow-once', 'skip']]);
+	});
+
+	test('Allow All Commands in this Session approves later shell commands, except asked, unsafe and disabled ones', async () => {
+		const allowAll = 'allow-session-rules:["Shell"]';
+		setPermissionRules([], [], ['Shell(asked *)']);
+		const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command --flag', shellLanguage: 'bash' });
+		const offers = (fields: Partial<IAgentToolPendingConfirmationSignal>) => permissions.createToolReadyAction({ ...signal, ...fields }, sessionUri, 'turn').options?.some(option => option.id === allowAll);
+		const offered = { manual: offers({}), reviewerRequired: offers({ approvalRequirement: AgentApprovalRequirement.AssistedReview }) };
+		const commands = ['my-command --flag', 'rm file.txt && other --test', 'asked now', 'FOO=bar my-command'];
+		const evaluate = () => Promise.all(commands.map(command => permissions.getAutoApproval(shellEvent(command, 'bash'), sessionUri)));
+		const before = await evaluate();
+		startConfirmation(signal);
+		confirmToolCall(signal.chat.toString(), signal.state.toolCallId, allowAll);
+		const after = await evaluate();
+		configService.updateRootConfig({ [AgentHostTerminalAutoApproveEnabledConfigKey]: false });
+		const disabled = await permissions.getAutoApproval(shellEvent('my-command --flag', 'bash'), sessionUri);
+
+		const Setting = ToolCallConfirmationReason.Setting;
+		assert.deepStrictEqual({ offered, before, after, disabled, session: manager.getSessionState(sessionUri)?.config?.values[SessionConfigKey.Permissions] }, {
+			offered: { manual: true, reviewerRequired: false },
+			before: [undefined, undefined, undefined, undefined],
+			after: [Setting, Setting, undefined, undefined],
+			disabled: undefined,
+			session: { allow: ['Shell'], deny: [], ask: ['Shell(asked *)'] },
+		});
 	});
 
 	test('Always shell prefix and exact grants write root permissions and preserve ask rules', async () => {
@@ -1053,7 +1087,7 @@ suite('SessionPermissionManager', () => {
 
 	test('managed and sandbox file confirmations offer no reusable session or host grants', async () => {
 		const gates: Partial<IAgentToolPendingConfirmationSignal>[] = [
-			{ managedApprovalRequired: true }, { requestSandboxBypass: true }, { requestSandboxPermissive: true },
+			{ approvalRequirement: AgentApprovalRequirement.Managed }, { requestSandboxBypass: true }, { requestSandboxPermissive: true },
 		];
 		const results = [];
 		for (const permissionKind of [AgentPermissionKind.Read, AgentPermissionKind.Write]) {
@@ -1326,7 +1360,7 @@ suite('SessionPermissionManager', () => {
 		const agentSignal = confirmationSignal({ permissionKind: AgentPermissionKind.CustomTool });
 		assert.deepStrictEqual([
 			{ ...agentSignal, state: { ...agentSignal.state, options: agentOptions } },
-			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, managedApprovalRequired: true }),
+			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, approvalRequirement: AgentApprovalRequirement.Managed }),
 			confirmationSignal({ permissionKind: AgentPermissionKind.Url, requestSandboxBypass: true }),
 			confirmationSignal({ permissionKind: AgentPermissionKind.Shell, requestSandboxPermissive: true }),
 		].map(signal => permissions.createToolReadyAction(signal, sessionUri, 'turn').options?.map(option => option.id)), [
@@ -1608,12 +1642,22 @@ suite('SessionPermissionManager', () => {
 			join('.codex', 'agents', 'dev-helper.md'),
 			join('.codex', 'config.toml'),
 			join('.codex', 'hooks.json'),
+			join('.agents', 'skills', 'helper', 'SKILL.md'),
+			join('.github', 'skills', 'helper', 'SKILL.md'),
+			join('.claude', 'skills', 'helper', 'scripts', 'run.sh'),
+			join('.codex', 'skills', 'helper', 'SKILL.md'),
 		];
 		const results: (ToolCallConfirmationReason | undefined)[] = [];
 		for (const file of files) {
 			results.push(await permissions.getAutoApproval(writeEvent(join(workDir, file)), sessionUri));
 		}
-		assert.deepStrictEqual(results, files.map(() => undefined));
+		assert.deepStrictEqual({
+			protectedFiles: results,
+			ordinaryFile: await permissions.getAutoApproval(writeEvent(join(workDir, 'docs', 'skills', 'SKILL.md')), sessionUri),
+		}, {
+			protectedFiles: files.map(() => undefined),
+			ordinaryFile: ToolCallConfirmationReason.NotNeeded,
+		});
 	});
 
 	test('requires confirmation for Copilot hook settings and MCP files despite explicit edit approval', async () => {
@@ -1676,6 +1720,9 @@ suite('SessionPermissionManager', () => {
 		}, {
 			'custom-agents': true,
 			'disabled-agents': false,
+		}, {
+			'custom-skills': true,
+			'disabled-skills': false,
 		});
 		manager.setSessionConfig(sessionUri, {
 			schema: platformSessionSchema.toProtocol(),
@@ -1691,8 +1738,10 @@ suite('SessionPermissionManager', () => {
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-hooks', 'other.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-hook-dir', 'nested', 'hook.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-agents', 'reviewer.agent.md')), sessionUri),
+				permissions.getAutoApproval(writeEvent(join(workDir, 'custom-skills', 'helper', 'SKILL.md')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-hooks', 'hook.json')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-agents', 'reviewer.agent.md')), sessionUri),
+				permissions.getAutoApproval(writeEvent(join(workDir, 'disabled-skills', 'helper', 'SKILL.md')), sessionUri),
 				permissions.getAutoApproval(writeEvent(join(workDir, 'src', 'app.ts')), sessionUri),
 			]),
 		}, {
@@ -1700,12 +1749,15 @@ suite('SessionPermissionManager', () => {
 				{ path: 'custom-agents', isDirectory: true },
 				{ path: 'custom-hook-dir', isDirectory: true },
 				{ path: 'custom-hooks/hooks.json', isDirectory: true },
+				{ path: 'custom-skills', isDirectory: true },
 			],
 			approvals: [
 				undefined,
 				ToolCallConfirmationReason.NotNeeded,
 				undefined,
 				undefined,
+				undefined,
+				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
 				ToolCallConfirmationReason.NotNeeded,
@@ -2060,7 +2112,7 @@ suite('SessionPermissionManager', () => {
 
 	test('CMD delayed-expansion redirect destinations require confirmation', async () => {
 		const delayedExpansion = shellEvent('echo hi >!APPDATA!\\outside.txt', 'bash');
-		const literalExclamation = shellEvent('echo hi >important!.txt', 'bash');
+		const literalExclamation = shellEvent('echo hi >important!', 'bash');
 		assert.deepStrictEqual({
 			delayedApproval: await permissions.getAutoApproval(delayedExpansion, sessionUri),
 			literalApproval: await permissions.getAutoApproval(literalExclamation, sessionUri),
@@ -2413,7 +2465,7 @@ suite('SessionPermissionManager', () => {
 
 		test('a reviewer-required shell confirmation offers no grant for a command that defaults approve, since every shell command is confirmed here', () => {
 			createInlineSession(URI.file(join(workDir, 'src', 'inline.ts')).toString());
-			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'git status', shellLanguage: 'bash', requiresUserConfirmation: true });
+			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'git status', shellLanguage: 'bash', approvalRequirement: AgentApprovalRequirement.AssistedReview });
 			assert.deepStrictEqual({
 				inline: permissions.createToolReadyAction(signal, inlineSessionUri, 'turn').options?.map(option => option.id),
 				unscoped: permissions.createToolReadyAction(signal, sessionUri, 'turn').options?.map(option => option.id),
@@ -2421,6 +2473,13 @@ suite('SessionPermissionManager', () => {
 				inline: ['allow-once', 'skip'],
 				unscoped: ['allow-once', 'allow-session-rules:["Shell(git status)"]', 'allow-always-rules:["Shell(git status)"]', 'skip'],
 			});
+		});
+
+		test('does not offer Allow All Commands in this Session, since every shell command is confirmed here', () => {
+			createInlineSession(URI.file(join(workDir, 'src', 'inline.ts')).toString());
+			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command --flag', shellLanguage: 'bash' });
+			const offers = (session: string) => permissions.createToolReadyAction(signal, session, 'turn').options?.some(option => option.id === 'allow-session-rules:["Shell"]');
+			assert.deepStrictEqual({ inline: offers(inlineSessionUri), unscoped: offers(sessionUri) }, { inline: false, unscoped: true });
 		});
 
 		test('requires confirmation for shell commands that would otherwise auto-approve', async () => {

@@ -228,6 +228,23 @@ suite('EmbeddedMcpServerDetail', () => {
 		});
 	});
 
+	test('shows the marketplace icon in the header only when the server has one', () => {
+		const { detail, input } = createDetail();
+		const icon = detail.element.querySelector<HTMLElement>('.editor-item-icon')!;
+		const marketplaceIcon = { light: URI.parse('https://example.com/light.png'), dark: URI.parse('https://example.com/dark.png') };
+
+		// The stylesheet hides `.editor-item-icon` by default, so showing it needs an explicit display value.
+		detail.setInput({ ...input, icon: marketplaceIcon });
+		const withIcon = { display: icon.style.display, image: !!icon.querySelector('img') };
+		detail.setInput(input);
+		const withoutIcon = { display: icon.style.display };
+
+		assert.deepStrictEqual({ withIcon, withoutIcon }, {
+			withIcon: { display: 'flex', image: true },
+			withoutIcon: { display: 'none' },
+		});
+	});
+
 	test('explains a missing definition and links to the setting that controls the server', () => {
 		const { detail, input, snapshot, executedCommands } = createDetail();
 		const empty = detail.element.querySelector<HTMLElement>('.mcp-detail-definition-empty')!;

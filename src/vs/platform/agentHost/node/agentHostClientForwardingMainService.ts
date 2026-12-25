@@ -34,7 +34,7 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 	private _host: Promise<IClientForwardingHost> | undefined;
 	/** The agents last logged, so a change is logged once. */
 	private _loggedAgents: string | undefined;
-	/** Why connecting to each agent or getting a Git credential last failed, so each reason is logged once until it succeeds. */
+	/** Why starting or connecting to each agent or getting a Git credential last failed, so each reason is logged once until it succeeds. */
 	private readonly _failures = new Map<ClientForwardingSocket | 'git-credential', string>();
 
 	constructor(
@@ -71,10 +71,34 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		const [sshAgent, gpgAgent] = await Promise.all([findHostSshAgent(host), findHostGpgAgent(host)]);
 		this._logAgents(host, sshAgent, gpgAgent);
 		if (gpgAgent) {
-			// Updates the terminal the agent shows its passphrase prompt in, like Dev Containers.
-			await host.run('gpg-connect-agent', ['updatestartuptty', '/bye']).catch(() => undefined);
+			await Promise.all([
+				// Updates the terminal the agent shows its passphrase prompt in, like Dev Containers.
+				host.run('gpg-connect-agent', ['updatestartuptty', '/bye']).catch(() => undefined),
+				gpgAgent.usesKeyboxd && this._startKeyboxd(host),
+			]);
 		}
 		return { sshAgent: !!sshAgent, gpgAgent: !!gpgAgent, keyboxd: !!gpgAgent?.usesKeyboxd };
+	}
+
+	/**
+	 * Starts keyboxd, which forwarded connections cannot start on demand, before its socket is forwarded, like Dev
+	 * Containers. Otherwise GnuPG where it is forwarded finds none of this machine's public keys.
+	 */
+	private async _startKeyboxd(host: IClientForwardingHost): Promise<void> {
+		let failure: string | undefined;
+		try {
+			// What `gpgconf --launch keyboxd` runs after its configuration check.
+			const result = await host.run('gpg-connect-agent', ['--keyboxd', '/bye']);
+			const stderr = result?.stderr.toString().trim();
+			failure = !result ? 'gpg-connect-agent is not installed'
+				: result.code !== 0 ? `gpg-connect-agent --keyboxd failed with exit code ${result.code}${stderr ? `: ${stderr}` : ''}`
+					: undefined;
+		} catch (error) {
+			failure = getErrorMessage(error);
+		}
+		if (failure) {
+			this._logFailure('keyboxd', `Failed to start the keyboxd to forward: ${failure}`);
+		}
 	}
 
 	/** Logs the agents this machine forwards when they change, as a missing one only shows as missing keys where it is forwarded. */
@@ -90,7 +114,7 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		}
 	}
 
-	/** Logs why connecting to an agent or getting a Git credential failed, once until the reason changes or it succeeds. */
+	/** Logs why starting or connecting to an agent or getting a Git credential failed, once until the reason changes or it succeeds. */
 	private _logFailure(kind: ClientForwardingSocket | 'git-credential', reason: string, level: 'info' | 'warn' = 'warn'): void {
 		if (this._failures.get(kind) !== reason) {
 			this._failures.set(kind, reason);
@@ -108,7 +132,8 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 				: (await findHostGpgAgent(host))?.keyboxdSocket;
 		if (!path) {
 			this._logFailure(name, `No ${name} on this machine to connect to.`);
-			throw new Error(`No ${name} on this machine`);
+			// Named like Node.js's errors, as only the message reaches the agent host, which reports why connecting failed.
+			throw new Error(`ENOENT: no ${name} on this machine`);
 		}
 		let connection: IClientForwardingHostConnection;
 		try {
@@ -173,7 +198,7 @@ export class AgentHostClientForwardingMainService extends Disposable implements 
 		const message = result ? `git credential ${command} failed with exit code ${result.code}` : 'Git is not installed';
 		this._logFailure('git-credential', `${message}${stderr ? `: ${stderr}` : ''}`);
 		// Without Git's output, which may name the repository. The agent host's Git asks its other helpers or the user.
-		throw new Error(message);
+		throw new Error(result ? message : `ENOENT: ${message}`);
 	}
 
 	async gpgKeys(): Promise<ClientGpgKeys> {

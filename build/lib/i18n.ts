@@ -14,8 +14,6 @@ import ansiColors from 'ansi-colors';
 import { type l10nJsonFormat, getL10nXlf, type l10nJsonDetails, getL10nFilesFromXlf, getL10nJson } from '@vscode/l10n-dev';
 import { serializeNlsData } from './nlsMessages.ts';
 
-const REPO_ROOT_PATH = path.join(import.meta.dirname, '../..');
-
 function log(message: any, ...rest: unknown[]): void {
 	fancyLog(ansiColors.green('[i18n]'), message, ...rest);
 }
@@ -40,7 +38,7 @@ export const defaultLanguages: Language[] = [
 
 // languages requested by the community
 export const extraLanguages: Language[] = [
-	{ id: 'pt-br', folderName: 'ptb' },
+	{ id: 'pt-br', folderName: 'ptb', translationId: 'pt-BR' },
 	{ id: 'tr', folderName: 'trk' },
 	{ id: 'cs' },
 	{ id: 'pl' }
@@ -329,9 +327,15 @@ function stripComments(content: string): string {
 	return result;
 }
 
-function processCoreBundleFormat(base: string, fileHeader: string, languages: Language[], json: NLSKeysFormat, emitter: ThroughStream) {
-	const languageDirectory = path.join(REPO_ROOT_PATH, '..', 'vscode-loc', 'i18n');
-	if (!fs.existsSync(languageDirectory)) {
+interface NLSBundleOptions {
+	languageDirectory: string;
+	fileHeader: string;
+	languages: Language[];
+}
+
+function processCoreBundleFormat(base: string, { languageDirectory, fileHeader, languages }: NLSBundleOptions, json: NLSKeysFormat, emitter: ThroughStream) {
+	const hasLanguageDirectory = fs.existsSync(languageDirectory);
+	if (!hasLanguageDirectory) {
 		log(`No VS Code localization repository found. Looking at ${languageDirectory}`);
 		log(`To bundle translations please check out the vscode-loc repository as a sibling of the vscode repository.`);
 	}
@@ -347,6 +351,8 @@ function processCoreBundleFormat(base: string, fileHeader: string, languages: La
 		if (fs.existsSync(i18nFile)) {
 			const content = stripComments(fs.readFileSync(i18nFile, 'utf8'));
 			allMessages = JSON.parse(content);
+		} else if (hasLanguageDirectory) {
+			fancyLog.warn(ansiColors.green('[i18n]'), `No translations found for ${language.id}. Looking at ${i18nFile}`);
 		}
 
 		let nlsIndex = 0;
@@ -369,7 +375,7 @@ globalThis._VSCODE_NLS_LANGUAGE=${serializeNlsData(language.id)};`),
 	});
 }
 
-export function processNlsFiles(opts: { out: string; fileHeader: string; languages: Language[] }): ThroughStream {
+export function processNlsFiles(opts: NLSBundleOptions): ThroughStream {
 	return through(function (this: ThroughStream, file: File) {
 		const fileName = path.basename(file.path);
 		if (fileName === 'nls.keys.json') {
@@ -377,7 +383,7 @@ export function processNlsFiles(opts: { out: string; fileHeader: string; languag
 				const contents = file.contents!.toString('utf8');
 				const json = JSON.parse(contents);
 				if (isNLSKeysFormat(json)) {
-					processCoreBundleFormat(file.base, opts.fileHeader, opts.languages, json, this);
+					processCoreBundleFormat(file.base, opts, json, this);
 				}
 			} catch (error) {
 				this.emit('error', `Failed to read component file: ${error}`);

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions } from 'vscode';
+import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions, ConfigurationChangeEvent } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
@@ -45,7 +45,11 @@ class RepositoryPick implements QuickPickItem {
 		}
 	}
 
-	constructor(public readonly repository: Repository, public readonly index: number) { }
+	readonly workspaceFolderIndex: number;
+
+	constructor(public readonly repository: Repository) {
+		this.workspaceFolderIndex = workspace.getWorkspaceFolder(Uri.file(repository.root))?.index ?? Number.MAX_SAFE_INTEGER;
+	}
 }
 
 export interface ModelChangeEvent {
@@ -223,6 +227,9 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	private _onDidChangeRepository = new EventEmitter<ModelChangeEvent>();
 	readonly onDidChangeRepository: Event<ModelChangeEvent> = this._onDidChangeRepository.event;
 
+	private readonly _onDidChangeIgnoreRules = new EventEmitter<void>();
+	readonly onDidChangeIgnoreRules = this._onDidChangeIgnoreRules.event;
+
 	private _onDidChangeOriginalResource = new EventEmitter<OriginalResourceChangeEvent>();
 	readonly onDidChangeOriginalResource: Event<OriginalResourceChangeEvent> = this._onDidChangeOriginalResource.event;
 
@@ -332,6 +339,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	private disposables: Disposable[] = [];
 
 	constructor(readonly git: Git, private readonly askpass: Askpass, private globalState: Memento, readonly workspaceState: Memento, private logger: LogOutputChannel, private readonly telemetryReporter: TelemetryReporter) {
+		this.disposables.push(this._onDidChangeIgnoreRules);
+
 		// Repositories managers
 		this._closedRepositoriesManager = new ClosedRepositoriesManager(workspaceState);
 		this._parentRepositoriesManager = new ParentRepositoriesManager(globalState);
@@ -581,7 +590,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 	}
 
-	private onDidChangeConfiguration(): void {
+	private onDidChangeConfiguration(e: ConfigurationChangeEvent): void {
+		// Opening the repositories runs git for each workspace folder that has none, so only git settings trigger it
+		if (!e.affectsConfiguration('git')) {
+			return;
+		}
+
 		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
@@ -858,6 +872,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		const disappearListener = onDidDisappearRepository(() => openRepository.dispose());
 		const disposeParentListener = repository.sourceControl.sourceControl.onDidDisposeParent(() => openRepository.dispose());
 		const changeListener = repository.onDidChangeRepository(uri => this._onDidChangeRepository.fire({ repository, uri }));
+		const ignoreRulesListener = repository.onDidChangeIgnoreRules(() => this._onDidChangeIgnoreRules.fire());
 		const originalResourceChangeListener = repository.onDidChangeOriginalResource(uri => this._onDidChangeOriginalResource.fire({ repository, uri }));
 
 		const shouldDetectSubmodules = workspace
@@ -961,6 +976,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			disappearListener.dispose();
 			disposeParentListener.dispose();
 			changeListener.dispose();
+			ignoreRulesListener.dispose();
 			originalResourceChangeListener.dispose();
 			statusListener.dispose();
 			operationListener.dispose();
@@ -1037,7 +1053,9 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		const active = window.activeTextEditor;
-		const picks = repositories.map((e, index) => new RepositoryPick(e.repository, index));
+		const picks = repositories
+			.map(r => new RepositoryPick(r.repository))
+			.sort((a, b) => a.workspaceFolderIndex - b.workspaceFolderIndex);
 		const repository = active && this.getRepository(active.document.fileName);
 		const index = picks.findIndex(pick => pick.repository === repository);
 
@@ -1074,7 +1092,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			return openRepositoryRealPath?.repository;
 		} catch (err) {
-			this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			// A path that does not exist (ex: a folder that was renamed or deleted) is not the path of any repository
+			if (err.code === 'ENOENT') {
+				this.logger.trace(`[Model][getRepositoryExact] Path does not exist: "${repoPath}"`);
+			} else {
+				this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			}
 			return undefined;
 		}
 	}

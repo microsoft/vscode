@@ -3,8 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { basename, IExtUri } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { ISessionChangesetFolderFailure, ISessionGitRepository, SessionRepositoryKind } from '../../../services/sessions/common/session.js';
+import { ISessionChangesetFolderFailure, ISessionFolder, ISessionGitRepository, ISessionRepository, SessionRepositoryKind } from '../../../services/sessions/common/session.js';
+
+/**
+ * The name of `repository`, found in `folder`: the folder's name when the repository is the folder's own and its root
+ * is the folder, else the name of its root. The Changes and the new-session pickers name repositories by it.
+ */
+export function getSessionRepositoryName(repository: ISessionRepository, folder: ISessionFolder, extUri: IExtUri): string {
+	return repository.kind === SessionRepositoryKind.Folder && extUri.isEqual(repository.root, folder.workingDirectory)
+		? folder.name
+		: basename(repository.root);
+}
 
 /** A repository the Changes of a session of several repositories are grouped by, or a folder that is in none. */
 export interface IChangesRepository {

@@ -17,7 +17,7 @@ suite('BYOK endpoints model source definition', () => {
 		const definition: IByokEndpointsDefinition = {
 			models: [
 				{ ...model, name: 'GPT X', toolCalling: true, maxInputTokens: 100, reasoningEfforts: ['low'], aliases: ['customendpoint/G/gpt-x'] },
-				{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' } },
+				{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, adaptiveThinking: true },
 				{ id: 'router-claude', endpoint: { type: 'anthropic', baseUrl: 'https://openrouter.ai/api', auth: 'bearer' } },
 				{ id: 'gemini', endpoint: { type: 'google', baseUrl: 'https://generativelanguage.googleapis.com/v1beta' } },
 				{ id: 'azure', endpoint: { type: 'azure', wireApi: 'responses', baseUrl: 'https://res.openai.azure.com/openai', azureApiVersion: '2025-04-01-preview', auth: 'bearer', headers: { 'x-ms-tenant': 'a', 'X-Org': 'acme' } } },
@@ -58,6 +58,9 @@ suite('BYOK endpoints model source definition', () => {
 			bearerOnOpenAI: { models: [{ ...model, endpoint: { ...model.endpoint, auth: 'bearer' } }], requiresCredential: false },
 			unknownAuth: { models: [{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://a.test', auth: 'basic' } }], requiresCredential: false },
 			badTokenCount: { models: [{ ...model, maxInputTokens: -1 }], requiresCredential: false },
+			// Only the Messages API has adaptive thinking.
+			adaptiveThinkingOnOpenAI: { models: [{ ...model, adaptiveThinking: true }], requiresCredential: false },
+			adaptiveThinkingNotBoolean: { models: [{ id: 'claude', endpoint: { type: 'anthropic', baseUrl: 'https://a.test' }, adaptiveThinking: 'yes' }], requiresCredential: false },
 			unknownType: { models: [{ ...model, endpoint: { ...model.endpoint, type: 'gemini' } }], requiresCredential: false },
 			anthropicWireApi: { models: [{ ...model, endpoint: { type: 'anthropic', wireApi: 'responses', baseUrl: 'https://a.test' } }], requiresCredential: false },
 			googleWireApi: { models: [{ ...model, endpoint: { type: 'google', wireApi: 'completions', baseUrl: 'https://g.test/v1beta' } }], requiresCredential: false },

@@ -9,9 +9,10 @@ import { ApiPaginationOptions, ApiRequestOptions } from '../client/request.js';
 import { pathSegment, withQuery } from '../client/routing.js';
 import { parse } from '../client/schema.js';
 import { PageOptions } from '../client/types.js';
+import { RequestError } from '../types.js';
 import { Account } from './core.js';
 import { CoreClient, parseAccount, parseTeam, teamSchema } from './coreClient.js';
-import { IOrganizationsClient, ListTeamMembersOptions, Organization, OrganizationMembership, OrganizationSummary, TeamDetails, UserTeam } from './organizations.js';
+import { CopilotSeatOrganization, CopilotSeatRequests, IOrganizationsClient, ListTeamMembersOptions, Organization, OrganizationMembership, OrganizationSummary, TeamDetails, UserTeam } from './organizations.js';
 
 export class OrganizationsClient implements IOrganizationsClient {
 	constructor(private readonly _client: CoreClient) { }
@@ -37,6 +38,45 @@ export class OrganizationsClient implements IOrganizationsClient {
 			expectedStatus: 200,
 			options: requestOptions
 		}, cancellationToken, parseOrganizations, mergeArrayPages);
+	}
+
+	async listCopilotSeatRequests(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<CopilotSeatRequests> {
+		const { query, ...requestOptions } = options ?? {};
+		return this._client.requestPages({
+			domain: 'organizations',
+			method: 'GET',
+			path: withQuery('/user/copilot/seat_requests', { ...query }),
+			authentication: 'required',
+			expectedStatus: 200,
+			policy: { retry: false },
+			options: requestOptions,
+		}, cancellationToken, parseCopilotSeatRequests, pages => ({
+			total_count: pages[pages.length - 1].total_count,
+			organizations: pages.flatMap(page => page.organizations),
+		}));
+	}
+
+	async requestCopilotSeat(org: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<'created' | 'alreadyPending'> {
+		try {
+			await this._client.request({
+				domain: 'organizations',
+				method: 'POST',
+				path: `/orgs/${pathSegment(org)}/copilot/seat_requests`,
+				body: { source: 'vscode' },
+				authentication: 'required',
+				redirect: 'manual',
+				expectedStatus: 201,
+				responseBody: 'none',
+				options,
+			}, cancellationToken);
+			return 'created';
+		} catch (error) {
+			// The transport rejects non-2xx statuses. A 303 points to an already pending request.
+			if (error instanceof RequestError && error.statusCode === 303) {
+				return 'alreadyPending';
+			}
+			throw error;
+		}
 	}
 
 	async listForUser(username: string, cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]> {
@@ -136,6 +176,17 @@ const summarySchema: parse.ObjectSchema<OrganizationSummary> = {
 
 const parseOrganizationSummary = parse.object<OrganizationSummary>(summarySchema);
 const parseOrganizations = parse.arrayOf(parseOrganizationSummary);
+
+const parseCopilotSeatRequests = parse.object<CopilotSeatRequests>({
+	total_count: parse.nonNegativeInteger,
+	organizations: parse.arrayOf(parse.object<CopilotSeatOrganization>({
+		id: parse.positiveInteger,
+		login: parse.nonEmptyString,
+		name: parse.string,
+		copilot_seat_status: parse.oneOf('has_seat', 'requested', 'denied', 'requestable', 'no_copilot', 'cannot_request'),
+		requested_at: parse.nullable(parse.dateTime),
+	})),
+});
 
 const parseOrganization = parse.object<Organization>({
 	...summarySchema,

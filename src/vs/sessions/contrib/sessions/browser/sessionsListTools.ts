@@ -10,6 +10,7 @@ import { Disposable } from '../../../../base/common/lifecycle.js';
 import { isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
+import { SessionsListClientToolName } from '../../../../platform/agentHost/common/vscodeClientToolNames.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -117,7 +118,7 @@ export class ReadSessionsListTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: ReadSessionsListToolId,
-			toolReferenceName: 'readSessionsList',
+			toolReferenceName: SessionsListClientToolName.Read,
 			canBeReferencedInPrompt: false,
 			icon: Codicon.listTree,
 			displayName: localize('sessionsList.tool.read.displayName', "Read Sessions List"),
@@ -206,7 +207,7 @@ export class OrganizeSessionsListTool implements IToolImpl {
 	getToolData(): IToolData {
 		return {
 			id: OrganizeSessionsListToolId,
-			toolReferenceName: 'organizeSessionsList',
+			toolReferenceName: SessionsListClientToolName.Organize,
 			canBeReferencedInPrompt: false,
 			icon: Codicon.listTree,
 			displayName: localize('sessionsList.tool.organize.displayName', "Organize Sessions List"),

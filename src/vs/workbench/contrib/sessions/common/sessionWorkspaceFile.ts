@@ -62,7 +62,7 @@ export class SessionWorkspaceFile {
 
 	/** A file name for an owned workspace file, so that VS Code names its window after the workspace. */
 	toFileName(name: string, isWindowsOS: boolean = isWindows): string {
-		const sanitized = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim();
+		const sanitized = name.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^[.\s]+/, '').trim();
 		const fileName = `${sanitized}${WORKSPACE_SUFFIX}`;
 		// Names that the file system reserves, such as `CON` on Windows
 		return sanitized && isValidBasename(fileName, isWindowsOS) ? fileName : `workspace${WORKSPACE_SUFFIX}`;
@@ -98,18 +98,28 @@ export class SessionWorkspaceFile {
 			const names = new Map<string, string>();
 			for (const folder of existing ? toWorkspaceFolders(existing.folders, uri, this.extUri) : []) {
 				if (folder.raw?.name) {
-					names.set(this.extUri.getComparisonKey(folder.uri), folder.raw.name);
+					const key = this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder.uri));
+					if (!names.has(key)) {
+						names.set(key, folder.raw.name);
+					}
 				}
 			}
-			const folders: unknown[] = [
-				...edit.folders.map(folder => {
-					const name = names.get(this.extUri.getComparisonKey(folder));
-					return existing?.remotePaths || (!existing && uri.scheme === Schemas.file && options?.remoteAuthority)
-						? { ...(name ? { name } : {}), uri: folder.toString(true) }
-						: getStoredWorkspaceFolder(folder, !!options?.forceAbsolute, name, configFolder, this.extUri);
-				}),
-				...existing?.skipped ?? [],
-			];
+			const seen = new Set<string>();
+			const folders: unknown[] = [];
+			for (const folder of edit.folders) {
+				const key = this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder));
+				if (seen.has(key)) {
+					continue;
+				}
+				seen.add(key);
+				const name = names.get(key);
+				folders.push(existing?.remotePaths || (!existing && uri.scheme === Schemas.file && options?.remoteAuthority)
+					? { ...(name ? { name } : {}), uri: folder.toString(true) }
+					: getStoredWorkspaceFolder(folder, !!options?.forceAbsolute, name, configFolder, this.extUri));
+			}
+			if (existing) {
+				folders.push(...existing.skipped);
+			}
 			content = applyEdits(content, setProperty(content, [FOLDERS_PROPERTY], folders, formattingOptions));
 		}
 		if (edit.name !== undefined) {

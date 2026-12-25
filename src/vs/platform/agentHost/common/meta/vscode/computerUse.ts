@@ -11,11 +11,13 @@ import {
 	COMPUTER_USE_ACTIVATION_REASON_MAX_LENGTH,
 	COMPUTER_USE_SETUP_META_KEY,
 	computerUseActions,
+	computerUseAvailabilityStates,
 	computerUsePermissionActions,
 	computerUsePermissions,
 	computerUsePermissionStates,
 	computerUseSetupStates,
 	type ComputerUseActivationChoice,
+	type ComputerUseAvailabilityState,
 	type IComputerUseActivationCard,
 	type IComputerUseErrorV1,
 	type IComputerUseHelperAppV1,
@@ -146,6 +148,15 @@ export function readComputerUseStatus(value: unknown): IComputerUseStatusV1 | un
 		setups,
 		...(helperApp ? { helperApp } : {}),
 	};
+}
+
+/**
+ * Reads a published {@link IComputerUseAvailabilityV1}; `undefined` when absent, not schema version 1, or a state this
+ * client doesn't know, so a newer host's states are never promoted.
+ */
+export function readComputerUseAvailability(value: unknown): ComputerUseAvailabilityState | undefined {
+	const bag = asBag(value);
+	return bag?.schemaVersion === 1 ? oneOf(computerUseAvailabilityStates, bag.state) : undefined;
 }
 
 /** The setup a chat input request stands for. */

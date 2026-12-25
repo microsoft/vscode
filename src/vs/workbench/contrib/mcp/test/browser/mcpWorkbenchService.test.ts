@@ -355,6 +355,12 @@ suite('McpWorkbenchService', () => {
 		const errors: Parameters<INotificationService['error']>[0][] = [];
 		const logService = store.add(new TestLogService());
 		const workspaceService = new TestContextService();
+		const telemetryEvents: Array<{ eventName: string; data: unknown }> = [];
+		const telemetryService = upcastPartial<ITelemetryService>({
+			publicLog2: (eventName: string, data?: unknown) => {
+				telemetryEvents.push({ eventName, data });
+			},
+		});
 		const services = new ServiceCollection(
 			[IMcpGalleryManifestService, manifestService],
 			[IMcpGalleryService, galleryService],
@@ -379,7 +385,7 @@ suite('McpWorkbenchService', () => {
 			})],
 			[IRemoteAgentService, upcastPartial<IRemoteAgentService>({ getEnvironment: async () => null })],
 			[IConfigurationService, configurationService],
-			[ITelemetryService, NullTelemetryService],
+			[ITelemetryService, telemetryService],
 			[ILogService, logService],
 			[ICommandService, new class extends mock<ICommandService>() {
 				override async executeCommand<T>(id: string, target: IAICustomizationMarketplaceOpenTarget): Promise<T | undefined> {
@@ -398,7 +404,7 @@ suite('McpWorkbenchService', () => {
 		);
 		const instantiationService = store.add(new TestInstantiationService(services));
 		const service = store.add(instantiationService.createInstance(McpWorkbenchService));
-		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService };
+		return { service, galleryService, manifestService, managementService, openedEditors, marketplaceTargets, extensionSearches, warnings, errors, logService, workspaceService, configurationService, telemetryEvents };
 	}
 
 	async function complete(request: IResolveRequest, result: Map<string, IMcpGalleryServerResolveResult>): Promise<void> {
@@ -1884,5 +1890,41 @@ suite('McpWorkbenchService', () => {
 			collectionId: collection.id,
 			servers: collection.serverDefinitions.get().map(server => ({ id: server.id, gallery: server.gallery, version: server.version })),
 		}, { collectionId: 'mcp.config.ws0', servers: [{ id: legacy.id, gallery: false, version: '1.0.0' }] });
+	});
+
+	test('mcp/serverInstall telemetry preserves gallery names, hashes local names, categorizes errors, and flips install state synchronously', async () => {
+		const { service, galleryService, managementService, openedEditors, telemetryEvents } = await createFixture([]);
+		const gallery = createGallery('io.example/public-server');
+		galleryService.queryItems = [gallery];
+		managementService.installFromGalleryResult = createLocal(gallery.name);
+
+		const galleryServer = (await service.getMcpServerFromGallery(gallery.name))!;
+		await service.install(galleryServer);
+
+		const localName = 'acme-private-local';
+		const installUri = URI.parse(`vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name: localName, command: 'node', args: ['server.js'] }))}`);
+		await service.handleURL(installUri);
+		const localCandidate = openedEditors.at(-1)!.mcpServer;
+		managementService.installResult = createLocal(localName);
+		const localInstallPromise = service.install(localCandidate);
+		// Local install must enter the Installing state synchronously before telemetry hashing resolves.
+		assert.strictEqual(localCandidate.installState, McpServerInstallState.Installing);
+		await localInstallPromise;
+
+		await service.handleURL(installUri);
+		const failingLocal = openedEditors.at(-1)!.mcpServer;
+		const thrownError = new Error(`Failed to install MCP server: ${localName}`);
+		const installStub = sinon.stub(managementService, 'install').rejects(thrownError);
+		store.add(toDisposable(() => installStub.restore()));
+		await assert.rejects(service.install(failingLocal), /Failed to install MCP server: acme-private-local/);
+
+		const hashedLocal = 'sha256:fbe2d31726a779f7fe959e6bb8f17475fbdb907bcdaded4f75943da67447127a';
+		const installEvents = telemetryEvents.filter(e => e.eventName === 'mcp/serverInstall').map(e => e.data);
+		assert.strictEqual(JSON.stringify(installEvents).includes(localName), false);
+		assert.deepStrictEqual(installEvents, [
+			{ serverName: gallery.name, source: 'gallery', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: LocalMcpServerScope.User, success: true, hasInputs: false },
+			{ serverName: hashedLocal, source: 'local', scope: 'unknown', success: false, error: 'installFailed', hasInputs: false },
+		]);
 	});
 });

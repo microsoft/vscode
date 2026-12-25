@@ -11,10 +11,11 @@ import { SyncDescriptor } from '../../../../platform/instantiation/common/descri
 import { TestInstantiationService } from '../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../platform/notification/test/common/testNotificationService.js';
+import { INotification, INotificationHandle } from '../../../../platform/notification/common/notification.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { NullTelemetryService } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { MainThreadTreeViews } from '../../browser/mainThreadTreeViews.js';
-import { DataTransferDTO, ExtHostTreeViewsShape } from '../../common/extHost.protocol.js';
+import { DataTransferDTO, ExtHostTreeViewsShape, TreeChildrenGroupDto } from '../../common/extHost.protocol.js';
 import { CustomTreeView, CustomTreeViewDragAndDrop } from '../../../browser/parts/views/treeView.js';
 import { Extensions, ITreeItem, ITreeView, ITreeViewDescriptor, IViewContainersRegistry, IViewDescriptorService, IViewsRegistry, TreeItemCollapsibleState, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
 import { IExtHostContext } from '../../../services/extensions/common/extHostCustomers.js';
@@ -42,6 +43,7 @@ suite('MainThreadHostTreeView', function () {
 	class MockExtHostTreeViewsShape extends mock<ExtHostTreeViewsShape>() {
 		readonly releasedDragOperations: string[] = [];
 		readonly dragTokens: CancellationToken[] = [];
+		children: TreeChildrenGroupDto[] = [[0, <CustomTreeItem>{ handle: 'testItem1', collapsibleState: TreeItemCollapsibleState.Expanded, customProp: customValue }]];
 
 		override async $handleDrag(_treeViewId: string, _handles: string[], _uuid: string, token: CancellationToken): Promise<DataTransferDTO | undefined> {
 			this.dragTokens.push(token);
@@ -51,8 +53,8 @@ suite('MainThreadHostTreeView', function () {
 		override $releaseDragOperation(operationUuid: string): void {
 			this.releasedDragOperations.push(operationUuid);
 		}
-		override async $getChildren(treeViewId: string, treeItemHandle?: string[]): Promise<(number | ITreeItem)[][]> {
-			return [[0, <CustomTreeItem>{ handle: 'testItem1', collapsibleState: TreeItemCollapsibleState.Expanded, customProp: customValue }]];
+		override async $getChildren(treeViewId: string, treeItemHandle?: string[]): Promise<TreeChildrenGroupDto[]> {
+			return this.children;
 		}
 
 		override async $hasResolve(): Promise<boolean> {
@@ -62,9 +64,19 @@ suite('MainThreadHostTreeView', function () {
 		override $setVisible(): void { }
 	}
 
+	class RecordingNotificationService extends TestNotificationService {
+		readonly notifications: INotification[] = [];
+
+		override notify(notification: INotification): INotificationHandle {
+			this.notifications.push(notification);
+			return super.notify(notification);
+		}
+	}
+
 	let container: ViewContainer;
 	let mainThreadTreeViews: MainThreadTreeViews;
 	let extHostTreeViewsShape: MockExtHostTreeViewsShape;
+	let notificationService: RecordingNotificationService;
 	let instantiationService: TestInstantiationService;
 	let dragService: TreeViewsDnDService<VSDataTransfer>;
 
@@ -92,6 +104,7 @@ suite('MainThreadHostTreeView', function () {
 
 		const testExtensionService = new TestExtensionService();
 		extHostTreeViewsShape = new MockExtHostTreeViewsShape();
+		notificationService = new RecordingNotificationService();
 		mainThreadTreeViews = disposables.add(new MainThreadTreeViews(
 			new class implements IExtHostContext {
 				remoteAuthority = '';
@@ -103,7 +116,7 @@ suite('MainThreadHostTreeView', function () {
 					return extHostTreeViewsShape;
 				}
 				drain(): any { return null; }
-			}, new TestViewsService(), new TestNotificationService(), testExtensionService, new NullLogService(), NullTelemetryService));
+			}, new TestViewsService(), notificationService, testExtensionService, new NullLogService(), NullTelemetryService));
 		mainThreadTreeViews.$registerTreeViewDataProvider(testTreeViewId, { showCollapseAll: false, canSelectMany: false, dropMimeTypes: [], dragMimeTypes: [], hasHandleDrag: true, hasHandleDrop: false, manuallyManageCheckboxes: false });
 		await testExtensionService.whenInstalledExtensionsRegistered();
 	});
@@ -113,6 +126,21 @@ suite('MainThreadHostTreeView', function () {
 		const children = await treeView.dataProvider?.getChildren({ handle: 'root', collapsibleState: TreeItemCollapsibleState.Expanded });
 		assert(children!.length === 1, 'Exactly one child should be returned');
 		assert((<CustomTreeItem>children![0]).customProp === customValue, 'Tree Items should keep custom properties');
+	});
+
+	test('getChildrenBatch only fails the parents whose children could not be fetched', async () => {
+		const treeView: ITreeView = (<ITreeViewDescriptor>ViewsRegistry.getView(testTreeViewId)).treeView;
+		extHostTreeViewsShape.children = [
+			[0, { handle: 'child1', collapsibleState: TreeItemCollapsibleState.None }],
+			{ index: 1, message: 'Expected failure' },
+			[2, { handle: 'child3', collapsibleState: TreeItemCollapsibleState.None }]
+		];
+		const parents = ['parent1', 'parent2', 'parent3'].map(handle => ({ handle, collapsibleState: TreeItemCollapsibleState.Expanded }));
+		const children = await treeView.dataProvider?.getChildrenBatch?.(parents);
+		assert.deepStrictEqual({
+			children: children?.map(group => group.map(child => child.handle)),
+			notifications: notificationService.notifications.map(notification => notification.message)
+		}, { children: [['child1'], [], ['child3']], notifications: ['Expected failure'] });
 	});
 
 	test('forwards canceled drag release to the extension host', () => {

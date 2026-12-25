@@ -384,7 +384,7 @@ class QuickDiffWidget extends PeekViewWidget {
 
 	protected _fillBody(container: HTMLElement): void {
 		const options: IDiffEditorOptions = {
-			diffAlgorithm: 'advanced',
+			diffAlgorithm: 'advanced-wasm',
 			fixedOverflowWidgets: true,
 			ignoreTrimWhitespace: false,
 			minimap: { enabled: false },

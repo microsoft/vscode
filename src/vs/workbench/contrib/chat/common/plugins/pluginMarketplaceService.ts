@@ -5,7 +5,7 @@
 
 import { equals } from '../../../../../base/common/arrays.js';
 import { ThrottledDelayer, runWhenGlobalIdle } from '../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { parse as parseJSONC } from '../../../../../base/common/json.js';
@@ -23,6 +23,7 @@ import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/co
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../../platform/git/common/gitObjectId.js';
 import { toRepositoryRef } from '../../../../../platform/github/common/client/routing.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
 import { RequestError, RequestPriority } from '../../../../../platform/github/common/types.js';
@@ -30,6 +31,7 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IMeteredConnectionService } from '../../../../../platform/meteredConnection/common/meteredConnection.js';
 import { ObservableMemento, observableMemento } from '../../../../../platform/observable/common/observableMemento.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { COPILOT_STRICT_MARKETPLACES_KEY, IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
@@ -37,7 +39,7 @@ import type { Dto } from '../../../../services/extensions/common/proxyIdentifier
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { AutoUpdateConfigurationKey, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { customizationSearchMatchesAny } from '../aiCustomizationSearch.js';
-import { ChatConfiguration } from '../constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../constants.js';
 import { IAgentPluginRepositoryService } from './agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from './agentPluginService.js';
 import { FileBackedInstalledPluginsStore, IStoredInstalledPlugin } from './fileBackedInstalledPluginsStore.js';
@@ -61,6 +63,7 @@ export const enum PluginSourceKind {
 	GitUrl = 'url',
 	Npm = 'npm',
 	Pip = 'pip',
+	Archive = 'archive',
 }
 
 export interface IRelativePathPluginSource {
@@ -101,12 +104,31 @@ export interface IPipPluginSource {
 	readonly registry?: string;
 }
 
+interface IArchivePluginSource {
+	readonly kind: PluginSourceKind.Archive;
+}
+
 export type IPluginSourceDescriptor =
 	| IRelativePathPluginSource
 	| IGitHubPluginSource
 	| IGitUrlPluginSource
 	| INpmPluginSource
-	| IPipPluginSource;
+	| IPipPluginSource
+	| IArchivePluginSource;
+
+/**
+ * Whether the workbench can install plugins of the given source kind. Archive
+ * entries are only retained so that install attempts can explain why they fail.
+ */
+export function isPluginSourceSupported(kind: PluginSourceKind): boolean {
+	return kind !== PluginSourceKind.Archive;
+}
+
+export function checkPluginSourceSupported(kind: PluginSourceKind): void {
+	if (!isPluginSourceSupported(kind)) {
+		throw new Error(localize('archivePluginNotSupported', "Archive-based plugins cannot be installed by the Local harness. Switch to the Copilot harness to install this plugin."));
+	}
+}
 
 export interface IMarketplacePlugin {
 	readonly name: string;
@@ -127,6 +149,16 @@ export interface IMarketplacePlugin {
 	readonly readmeUri?: URI;
 }
 
+/**
+ * Whether the recommendation keys of a workspace's `enabledPlugins` name `plugin`. A key is `plugin@marketplace`,
+ * where `marketplace` is the marketplace's label, or the name its manifest declares, which is what the Copilot CLI
+ * and Claude Code write.
+ */
+export function isMarketplacePluginRecommended(recommended: ReadonlySet<string>, plugin: Pick<IMarketplacePlugin, 'name' | 'marketplace' | 'marketplaceName'>): boolean {
+	return recommended.has(`${plugin.name}@${plugin.marketplace}`)
+		|| (!!plugin.marketplaceName && recommended.has(`${plugin.name}@${plugin.marketplaceName}`));
+}
+
 export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
 	switch (plugin.sourceDescriptor.kind) {
 		case PluginSourceKind.GitHub:
@@ -137,23 +169,7 @@ export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugi
 			return getGitHubRepositoryUri(plugin.marketplaceReference.githubRepo);
 		case PluginSourceKind.Npm:
 		case PluginSourceKind.Pip:
-			return undefined;
-	}
-}
-
-export function getMarketplacePluginSourceUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
-	const repository = getMarketplacePluginRepositoryUri(plugin);
-	if (!repository) {
-		return undefined;
-	}
-	switch (plugin.sourceDescriptor.kind) {
-		case PluginSourceKind.GitHub:
-		case PluginSourceKind.GitUrl:
-			return getGitHubRepositorySourceUri(repository, plugin.sourceDescriptor.sha ?? plugin.sourceDescriptor.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.RelativePath:
-			return getGitHubRepositorySourceUri(repository, plugin.marketplaceReference.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.Npm:
-		case PluginSourceKind.Pip:
+		case PluginSourceKind.Archive:
 			return undefined;
 	}
 }
@@ -182,19 +198,6 @@ export function getGitHubRepositoryUri(repository: string | URI | undefined): UR
 		return undefined;
 	}
 	return URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${segments[0]}/${segments[1]}` });
-}
-
-export function getGitHubRepositorySourceUri(repository: string | URI | undefined, ref: string | undefined, path: string | undefined): URI | undefined {
-	const repositoryUri = getGitHubRepositoryUri(repository);
-	if (!repositoryUri) {
-		return undefined;
-	}
-	const sourceRef = ref?.trim();
-	const sourcePath = path?.replace(/^\/+|\/+$/g, '');
-	if (!sourceRef && !sourcePath) {
-		return repositoryUri;
-	}
-	return repositoryUri.with({ path: `${repositoryUri.path}/tree/${sourceRef || 'HEAD'}${sourcePath ? `/${sourcePath}` : ''}` });
 }
 
 /** Raw JSON shape of a remote plugin source object in marketplace.json. */
@@ -269,6 +272,8 @@ export interface IPluginMarketplaceService {
 	readonly installedPlugins: IObservable<readonly IMarketplaceInstalledPlugin[]>;
 	/** Canonical IDs of marketplaces with updates detected by the periodic check. */
 	readonly marketplacesWithUpdates: IObservable<ReadonlySet<string>>;
+	/** Cancelled when AI is disabled, and unavailable until it is re-enabled. */
+	readonly autoUpdateToken: CancellationToken | undefined;
 	/**
 	 * Observable snapshot of the last {@link fetchMarketplacePlugins} result.
 	 * Empty until the first fetch completes. Views should use this for
@@ -399,6 +404,11 @@ const trustedMarketplacesMemento = observableMemento<readonly string[]>({
 	},
 });
 
+function getMarketplaceTrustId(ref: IMarketplaceReference): string {
+	// Legacy Git IDs lost path case and cannot safely identify the repository the user trusted.
+	return ref.kind === MarketplaceReferenceKind.GitUri && !ref.githubRepo ? `case-sensitive:${ref.canonicalId}` : ref.canonicalId;
+}
+
 interface IStoredLastFetchedPlugins {
 	readonly plugins: readonly IMarketplacePlugin[];
 	readonly fetchedAt: number;
@@ -441,9 +451,11 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	private readonly _lastFetchedPluginsStore: ObservableMemento<IStoredLastFetchedPlugins>;
 	private readonly _marketplacesWithUpdates = observableValue<ReadonlySet<string>>('marketplacesWithUpdates', new Set());
 	private readonly _updateCheckDelayer = this._register(new ThrottledDelayer<void>(PLUGIN_UPDATE_CHECK_INTERVAL_MS));
+	private readonly _marketplaceToken: IObservable<CancellationToken | undefined>;
 	private readonly _queryContinuations = new LRUCache<string, IPluginMarketplaceContinuation>(maxPluginMarketplaceContinuations);
 	private _updateChecksInitialized = false;
 	private _updateCheckRunning = false;
+	private _updateCheckPendingHydration = false;
 	private _queryGeneration = 0;
 
 	readonly onDidChangeMarketplaces: Event<void>;
@@ -469,6 +481,11 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 	) {
 		super();
+
+		// Each enabled period owns its requests, even if AI is turned back on before a response arrives.
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, _configurationService);
+		this._marketplaceToken = derived(this, reader => aiFeaturesDisabled.read(reader) ? undefined : cancelOnDispose(reader.store))
+			.recomputeInitiallyAndOnChange(this._store);
 
 		// File-backed store for installed plugins. The old cache location
 		// is passed so the store can rebase URIs during migration.
@@ -514,7 +531,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		// Only expose recommendations when the workspace is trusted.
 		const workspaceTrusted = observableFromEvent(this, this._workspaceTrustService.onDidChangeTrust, () => this._workspaceTrustService.isWorkspaceTrusted());
 		this.recommendedPlugins = derived(reader => {
-			if (!workspaceTrusted.read(reader)) {
+			if (!this._marketplaceToken.read(reader) || !workspaceTrusted.read(reader)) {
 				return new Set<string>();
 			}
 			const enabledMap = this._workspacePluginSettingsService.enabledPlugins.read(reader);
@@ -536,6 +553,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 					e.affectsConfiguration(ChatConfiguration.PluginMarketplaces) ||
 					e.affectsConfiguration(ChatConfiguration.ExtraMarketplaces),
 			) as Event<unknown> as Event<void>,
+			Event.fromObservableLight(this._marketplaceToken),
 			Event.fromObservableLight(this._workspacePluginSettingsService.extraMarketplaces),
 			Event.map(this._workspaceTrustService.onDidChangeTrust, () => { }),
 			Event.fromObservableLight(strictMarketplaces),
@@ -551,6 +569,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 					e => e.affectsConfiguration(AutoUpdateConfigurationKey)
 						|| e.affectsConfiguration(ChatConfiguration.ExtraMarketplaces),
 				),
+				Event.fromObservableLight(this._marketplaceToken),
 				Event.fromObservableLight(strictMarketplaces),
 			)(() => {
 				this._marketplacesWithUpdates.set(new Set(), undefined);
@@ -570,12 +589,19 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		// but the metadata map is empty). Modern entries match by plugin name;
 		// older entries without names fall back to matching by install URI.
 		this._register(autorun(reader => {
+			if (!this._marketplaceToken.read(reader)) {
+				return;
+			}
 			const entries = this._installedPluginsStore.value.read(reader);
 			const unhydrated = entries.filter(e => !this._pluginMetadata.has(e.pluginUri.toString()));
 			if (unhydrated.length > 0) {
-				this._hydratePluginMetadata(unhydrated);
+				this._hydratePluginMetadata(unhydrated, cancelOnDispose(reader.store));
 			}
 		}));
+	}
+
+	get autoUpdateToken(): CancellationToken | undefined {
+		return this._marketplaceToken.get();
 	}
 
 	clearUpdatesAvailable(marketplaceIds?: ReadonlySet<string>): void {
@@ -654,10 +680,20 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	}
 
 	async fetchMarketplacePlugins(token: CancellationToken, marketplaceIds?: ReadonlySet<string>, options?: IFetchMarketplacePluginsOptions): Promise<IMarketplacePlugin[]> {
-		if (!this._configurationService.getValue<boolean>(ChatConfiguration.PluginsEnabled)) {
+		const marketplaceToken = this._marketplaceToken.get();
+		if (!marketplaceToken || !this._configurationService.getValue<boolean>(ChatConfiguration.PluginsEnabled)) {
 			return [];
 		}
 
+		const lifetime = new DisposableStore();
+		try {
+			return await this._fetchMarketplacePlugins(CancellationToken.any([token, marketplaceToken], lifetime), marketplaceIds, options);
+		} finally {
+			lifetime.dispose();
+		}
+	}
+
+	private async _fetchMarketplacePlugins(token: CancellationToken, marketplaceIds?: ReadonlySet<string>, options?: IFetchMarketplacePluginsOptions): Promise<IMarketplacePlugin[]> {
 		// Effective set: user-facing `chat.plugins.marketplaces` (default + user)
 		// unioned with the enterprise policy-only `chat.plugins.extraMarketplaces`.
 		// `parseMarketplaceReferences` dedupes by canonical id.
@@ -681,14 +717,12 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 				return this._fetchFromClonedRepo(ref, token, options);
 			})
 		);
-		const plugins = results.flat();
-
-		// A cancelled fetch yields empty/partial results — committing those
-		// would wipe the observable list and blank out the marketplace UI.
+		// Do not publish or install partial results from a cancelled fetch.
 		if (token.isCancellationRequested) {
-			return plugins;
+			return [];
 		}
 
+		const plugins = results.flat();
 		const storedPlugins = marketplaceIds
 			? [...this.lastFetchedPlugins.get().filter(plugin => !marketplaceIds.has(plugin.marketplaceReference.canonicalId)), ...plugins]
 			: plugins;
@@ -940,7 +974,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		if (allowlist !== undefined) {
 			return isMarketplaceReferenceAllowed(allowlist, ref);
 		}
-		return this._trustedMarketplacesStore.get().includes(ref.canonicalId);
+		return this._trustedMarketplacesStore.get().includes(getMarketplaceTrustId(ref));
 	}
 
 	isStrictMarketplacePolicyActive(): boolean {
@@ -985,8 +1019,8 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	 * that the derived {@link installedPlugins} observable re-evaluates with
 	 * the newly available metadata.
 	 */
-	private async _hydratePluginMetadata(entries: readonly IStoredInstalledPlugin[]): Promise<void> {
-		let hydrated = 0;
+	private async _hydratePluginMetadata(entries: readonly IStoredInstalledPlugin[], token: CancellationToken): Promise<void> {
+		const hydrated = new Map<string, IMarketplacePlugin>();
 
 		for (const entry of entries) {
 			const key = entry.pluginUri.toString();
@@ -1001,32 +1035,41 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 			}
 
 			try {
-				const plugins = await this._readPluginsForInstalledEntry(reference, CancellationToken.None);
-				// A marketplace that resolves but no longer lists the entry (a renamed or
-				// removed plugin) must not fall back: marketplace plugin directories
-				// usually hold a manifest too, and reading it would reclassify the entry
-				// as a direct source rooted at the marketplace repository, sending later
-				// updates to the wrong place. Only an absent marketplace index means the
-				// entry came from a single-plugin repo installed via
-				// `installPluginFromSource`, whose descriptor lives in the recorded
-				// install directory.
-				const match = plugins.length === 0
+				const plugins = await this._readPluginsForInstalledEntry(reference, token);
+				if (token.isCancellationRequested) {
+					return;
+				}
+				// Preserve the manifest fallback for single-plugin sources without reclassifying removed or renamed entries.
+				const onlyPlugin = plugins.length === 1 ? plugins[0] : undefined;
+				const useInstalledManifest = plugins.length === 0 || (onlyPlugin?.sourceDescriptor.kind === PluginSourceKind.Archive && (!entry.name || onlyPlugin.name === entry.name));
+				const match = useInstalledManifest
 					? await this.readSinglePluginManifest(entry.pluginUri, reference)
-					: plugins.find(p => entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri));
+					: plugins.find(p => isPluginSourceSupported(p.sourceDescriptor.kind) && (entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri)));
+				if (token.isCancellationRequested) {
+					return;
+				}
 				if (match) {
-					this._pluginMetadata.set(key, match);
-					hydrated++;
+					hydrated.set(key, match);
 				}
 			} catch (err) {
+				if (token.isCancellationRequested) {
+					return;
+				}
 				this._logService.debug(`[PluginMarketplaceService] Failed to hydrate metadata for ${key}:`, err);
 			}
 		}
 
-		if (hydrated > 0) {
+		if (hydrated.size > 0) {
+			for (const [key, plugin] of hydrated) {
+				this._pluginMetadata.set(key, plugin);
+			}
 			// Touch the store to trigger the derived observable to re-evaluate
 			// now that _pluginMetadata has new entries.
 			const current = this._installedPluginsStore.get();
 			this._installedPluginsStore.set([...current], undefined);
+			if (this._updateCheckPendingHydration) {
+				this._scheduleUpdateCheck(0);
+			}
 		}
 	}
 
@@ -1080,8 +1123,9 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 	trustMarketplace(ref: IMarketplaceReference): void {
 		const current = this._trustedMarketplacesStore.get();
-		if (!current.includes(ref.canonicalId)) {
-			this._trustedMarketplacesStore.set([...current, ref.canonicalId], undefined);
+		const trustId = getMarketplaceTrustId(ref);
+		if (!current.includes(trustId)) {
+			this._trustedMarketplacesStore.set([...current, trustId], undefined);
 		}
 	}
 
@@ -1103,6 +1147,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		this._updateCheckDelayer.cancel();
 
 		if (this._store.isDisposed
+			|| !this._marketplaceToken.get()
 			|| this._meteredConnectionService.isConnectionMetered
 			|| this._marketplacesWithUpdates.get().size > 0
 			|| !this._hasAutoUpdateEnabledMarketplace()) {
@@ -1135,13 +1180,16 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	}
 
 	private async _doRunUpdateCheck(): Promise<void> {
-		if (this._meteredConnectionService.isConnectionMetered) {
+		const token = this._marketplaceToken.get();
+		if (!token || this._meteredConnectionService.isConnectionMetered) {
 			return;
 		}
 
 		try {
 			const installed = this.installedPlugins.get();
-			if (installed.length === 0) {
+			// A due check can run before the installed plugin metadata is available.
+			this._updateCheckPendingHydration = installed.length === 0;
+			if (this._updateCheckPendingHydration) {
 				return;
 			}
 
@@ -1158,12 +1206,15 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 				seenMarketplaces.add(ref.canonicalId);
 
 				try {
-					const behind = await this._pluginRepositoryService.fetchRepository(ref);
+					const behind = await this._pluginRepositoryService.fetchRepository(ref, token);
 					if (behind) {
 						marketplacesWithUpdates.add(ref.canonicalId);
 					}
 				} catch (err) {
 					this._logService.debug(`[PluginMarketplaceService] Update check failed for ${ref.displayLabel}:`, err);
+				}
+				if (token.isCancellationRequested) {
+					return;
 				}
 			}
 
@@ -1378,6 +1429,9 @@ export function parsePluginSource(
 	}
 
 	switch (rawSource.source) {
+		case 'archive':
+			// Retain unsupported entries so installation can explain why they cannot be installed.
+			return { kind: PluginSourceKind.Archive };
 		case 'github': {
 			if (typeof rawSource.repo !== 'string' || !rawSource.repo) {
 				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source is missing required 'repo' field`);
@@ -1392,7 +1446,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (!isOptionalString(rawSource.path)) {
@@ -1428,7 +1482,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (rawSource.source === 'git-subdir') {
@@ -1498,7 +1552,7 @@ function isOptionalString(value: unknown): value is string | undefined {
 }
 
 function isOptionalGitSha(value: unknown): value is string | undefined {
-	return value === undefined || (typeof value === 'string' && /^[0-9a-fA-F]{40}$/.test(value));
+	return value === undefined || (typeof value === 'string' && isGitObjectId(value));
 }
 
 function isValidGitHubRepo(repo: string): boolean {
@@ -1533,6 +1587,10 @@ export function hasSourceChanged(installed: IPluginSourceDescriptor, marketplace
 }
 
 function getMarketplaceReadmeUri(sourceDescriptor: IPluginSourceDescriptor, reference: IMarketplaceReference, source: string, repoDir?: URI): URI | undefined {
+	if (sourceDescriptor.kind === PluginSourceKind.Archive) {
+		return undefined;
+	}
+
 	if (sourceDescriptor.kind === PluginSourceKind.GitHub) {
 		const ref = sourceDescriptor.sha ?? sourceDescriptor.ref ?? 'main';
 		const normalizedPath = sourceDescriptor.path?.trim().replace(/^\.?\/+|\/+$/g, '');

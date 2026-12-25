@@ -21,7 +21,7 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { ICommandService } from '../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
 import { extractChatReferenceDropData } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -35,7 +35,7 @@ import { ChatCompositeBar, IChatCompositeBarDelegate } from '../../../workbench/
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { getSessionChatDragData, isSessionChatDrag, registerSessionChatDragEndHandler } from '../../../workbench/contrib/sessions/browser/dnd.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
-import { ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, ARCHIVE_CHAT_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { SESSIONS_LIST_MARK_UNREAD_COMMAND_ID } from '../../../workbench/common/chatSessionCommands.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsListModelService } from '../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -1227,7 +1227,7 @@ suite('Sessions - ChatCompositeBar', () => {
 				const label = tab.querySelector<HTMLElement>('.chat-composite-bar-tab-label')!;
 				assert.deepStrictEqual({ progress, needsInput, unread, active, lockDisplay: mainWindow.getComputedStyle(lock).display, leadingOrder: indicator.nextElementSibling === lock && lock.nextElementSibling === label, decorative: indicator.getAttribute('aria-hidden') }, {
 					progress: { indicatorBeforeTitle: true, pixelSpinner: 1, rotatingSpinner: 0, indicatorDisplay: 'flex', closeAction: true, ariaLabel: 'Parent Session / Secondary Chat, State: In Progress' },
-					needsInput: { indicatorBeforeTitle: true, pixelSpinner: 0, rotatingSpinner: 0, indicatorDisplay: 'flex', closeAction: true, ariaLabel: 'Parent Session / Secondary Chat, State: Attention Needed' },
+					needsInput: { indicatorBeforeTitle: true, pixelSpinner: 0, rotatingSpinner: 0, indicatorDisplay: 'flex', closeAction: true, ariaLabel: 'Parent Session / Secondary Chat, State: Needs input' },
 					unread: { indicatorBeforeTitle: true, pixelSpinner: 0, rotatingSpinner: 0, indicatorDisplay: 'flex', closeAction: true, ariaLabel: 'Parent Session / Secondary Chat, State: Completed, unread' },
 					active: { indicatorBeforeTitle: false, pixelSpinner: 0, rotatingSpinner: 0, indicatorDisplay: 'none', closeAction: true, ariaLabel: 'Parent Session / Secondary Chat, State: Completed, unread' },
 					lockDisplay: readOnly ? 'flex' : 'none',
@@ -1357,7 +1357,7 @@ suite('Sessions - ChatCompositeBar', () => {
 			labels: actions.map(action => action instanceof Separator ? 'separator' : action.label),
 			commandCalls: commandService.calls,
 		}, {
-			labels: ['Mark as Unread', 'separator', 'Rename...'],
+			labels: ['Close Others', 'separator', 'Mark as Unread', 'separator', 'Rename...'],
 			commandCalls: [{ commandId: RENAME_SESSION_COMMAND_ID, args: [session] }],
 		});
 	});
@@ -1394,8 +1394,43 @@ suite('Sessions - ChatCompositeBar', () => {
 			main: menuLabels(tabs[0]),
 			secondary: menuLabels(tabs[1]),
 		}, {
-			main: ['Mark as Unread'],
-			secondary: ['Close', 'separator', 'Rename...', 'Delete...'],
+			main: ['Close Others', 'separator', 'Mark as Unread'],
+			secondary: ['Close', 'Close Others', 'separator', 'Rename...', 'Delete...'],
+		});
+	});
+
+	test('offers Close Others on a chat tab while another tab of the strip can be closed, the main chat included', async () => {
+		const { chats, commandService, container, contextMenuService, session } = createHarness(disposables);
+		mainWindow.document.body.appendChild(container);
+
+		disposables.add(toDisposable(() => container.remove()));
+		const [mainChat, secondaryChat] = chats.get();
+		const thirdChat = createChat('third', 'Third Chat');
+		const tabsOf = () => Array.from(container.querySelectorAll<HTMLElement>('.chat-composite-bar-tab'));
+		const closeOthersOf = (tab: HTMLElement) => {
+			tab.dispatchEvent(new MouseEvent(EventType.CONTEXT_MENU, { bubbles: true, cancelable: true, button: 2 }));
+			return contextMenuService.delegate?.getActions().find(action => action.id === CLOSE_OTHER_CHATS_COMMAND_ID);
+		};
+
+		const offeredWithTwoTabs = tabsOf().map(tab => closeOthersOf(tab)?.label);
+		chats.set([mainChat, secondaryChat, thirdChat], undefined);
+		const offeredWithThreeTabs = tabsOf().map(tab => closeOthersOf(tab)?.label);
+		for (const tab of tabsOf()) {
+			await closeOthersOf(tab)?.run();
+		}
+		// Nothing is left to close on a lone tab.
+		chats.set([secondaryChat], undefined);
+		const offeredOnLoneTab = tabsOf().map(tab => closeOthersOf(tab)?.label);
+
+		assert.deepStrictEqual({ offeredWithTwoTabs, offeredWithThreeTabs, offeredOnLoneTab, commandCalls: commandService.calls }, {
+			offeredWithTwoTabs: ['Close Others', 'Close Others'],
+			offeredWithThreeTabs: ['Close Others', 'Close Others', 'Close Others'],
+			offeredOnLoneTab: [undefined],
+			commandCalls: [
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, mainChat, testPaneContext, [secondaryChat, thirdChat]] },
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, secondaryChat, testPaneContext, [mainChat, thirdChat]] },
+				{ commandId: CLOSE_OTHER_CHATS_COMMAND_ID, args: [session, thirdChat, testPaneContext, [mainChat, secondaryChat]] },
+			],
 		});
 	});
 
@@ -1408,6 +1443,7 @@ suite('Sessions - ChatCompositeBar', () => {
 
 		assert.deepStrictEqual(contextMenuService.delegate?.getActions().map(action => action instanceof Separator ? 'separator' : action.label), [
 			'Close',
+			'Close Others',
 			'separator',
 			'Copy Link',
 			'separator',
@@ -1442,13 +1478,13 @@ suite('Sessions - ChatCompositeBar', () => {
 			{
 				archived: false,
 				actionId: ARCHIVE_CHAT_COMMAND_ID,
-				menuIds: [CLOSE_CHAT_COMMAND_ID, 'separator', ARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
+				menuIds: [CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, 'separator', ARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
 				commandIds: [ARCHIVE_CHAT_COMMAND_ID],
 			},
 			{
 				archived: true,
 				actionId: UNARCHIVE_CHAT_COMMAND_ID,
-				menuIds: [CLOSE_CHAT_COMMAND_ID, 'separator', UNARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
+				menuIds: [CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, 'separator', UNARCHIVE_CHAT_COMMAND_ID, 'separator', RENAME_CHAT_COMMAND_ID, 'sessionCompositeBar.deleteChat'],
 				commandIds: [UNARCHIVE_CHAT_COMMAND_ID],
 			},
 		]);
@@ -1681,6 +1717,32 @@ suite('Sessions - ChatCompositeBar', () => {
 			middleMouseUp: isLinux,
 		});
 	});
+
+	for (const standaloneChat of [false, true]) {
+		test(`double-clicking the empty space of the tab row adds a chat to the session from its pane, but not on tabs or actions (detached: ${standaloneChat})`, () => {
+			disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
+			const { bar, commandService, session, tabs } = createHarness(disposables, { standaloneChat });
+			const dblclick = (selector: string) => bar.element.querySelector<HTMLElement>(selector)!.dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+
+			dblclick('.chat-composite-bar-tabs-row');
+			dblclick('.chat-composite-bar-tabs');
+			dblclick('.session-chat-tabs-actions');
+			tabs[0].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+			tabs[1].dispatchEvent(new MouseEvent(EventType.DBLCLICK, { bubbles: true, button: 0, cancelable: true }));
+
+			// The pane's host context lets the new chat open in the pane, such as beside a detached pane whose session's slot is closed.
+			assert.deepStrictEqual({
+				calls: commandService.calls,
+				renaming: tabs.map(tab => tab.classList.contains('editing')),
+			}, {
+				calls: [
+					{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session, undefined, testPaneContext] },
+					{ commandId: ADD_CHAT_TO_SESSION_COMMAND_ID, args: [session, undefined, testPaneContext] },
+				],
+				renaming: [false, true],
+			});
+		});
+	}
 
 	test('middle-click in the rename input does not close the chat', () => {
 		const { commandService, tabs } = createHarness(disposables);

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { asPromise, disposeAll, poll } from '../utils';
 import { Kernel, saveAllFilesAndCloseAll } from './notebook.api.test';

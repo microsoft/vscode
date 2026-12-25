@@ -79,7 +79,7 @@ export class NullAgentHostService implements IAgentHostService {
 	async reconcileDetachedWorktrees(_scope: string, _activeHandles: readonly string[]): Promise<void> { return notSupported(); }
 	async resolveSessionConfig(_params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> { return notSupported(); }
 	async sessionConfigCompletions(_params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult> { return notSupported(); }
-	async completions(_params: CompletionsParams): Promise<CompletionsResult> { return { items: [] }; }
+	async completions(_chat: URI, _params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> { return { items: [] }; }
 	async listAutomationTriggerDefinitions(_params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> { return notSupported(); }
 	async runAutomation(_params: RunAutomationParams): Promise<RunAutomationResult> { return notSupported(); }
 	async deleteAutomation(_resource: string, _deleteHistory: boolean, _legacySessions?: readonly URI[], _requestId?: string): Promise<readonly string[]> { return notSupported(); }

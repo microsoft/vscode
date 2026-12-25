@@ -5,6 +5,7 @@
 
 import * as dom from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
+import { BaseActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { DropdownMenuActionViewItem } from '../../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -46,7 +47,7 @@ import { localize } from '../../../../../nls.js';
 import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
 import { IEditorOpenContext } from '../../../../common/editor.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
-import { ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ISession, SESSION_WORKSPACE_GROUP_REMOTE, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ChatConfiguration } from '../../../chat/common/constants.js';
 import { SessionWorktreeCleanupEditorFocusedContext } from '../../common/contextkeys.js';
 import { ISessionsService } from '../sessionsService.js';
@@ -106,6 +107,15 @@ function getWorktreeWorkspace(worktree: ISessionWorktree): { uri: URI; label: st
 	}
 	const uri = URI.parse(worktree.unlinkedWorktree.repository);
 	return { uri, label: basename(uri) };
+}
+
+function getWorktreeWorkspaceDisplayLabel(worktree: ISessionWorktree): string | undefined {
+	const workspace = worktree.session?.workspace.get();
+	const folderName = workspace?.folders[0]?.name;
+	if (workspace?.group === SESSION_WORKSPACE_GROUP_REMOTE && folderName && workspace.label.startsWith(`${folderName} [`) && workspace.label.endsWith(']')) {
+		return folderName;
+	}
+	return getWorktreeWorkspace(worktree)?.label;
 }
 
 interface IWorktreeCellTemplate {
@@ -291,6 +301,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.controls = dom.append(summaryRow, dom.$('.session-worktree-cleanup-controls'));
 		this.controlsToolbar = this.editorDisposables.add(this.instantiationService.createInstance(WorkbenchToolBar, this.controls, {
 			ariaLabel: localize('sessionWorktreeCleanup.controlsLabel', "Worktree Filters and Sorting"),
+			focusOnlyEnabledItems: true,
 			actionViewItemProvider: (action, options) => action === this.refreshAction ? undefined : new DropdownMenuActionViewItem(action, {
 				getActions: () => action === this.ageFilterAction ? this.getAgeActions() : action === this.workspaceFilterAction ? this.getWorkspaceActions() : action === this.machineFilterAction ? this.getMachineActions() : this.getSortActions(),
 			}, this.contextMenuService, { ...options, classNames: action.class }),
@@ -300,7 +311,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.cleanupButton = this.editorDisposables.add(new Button(summaryRow, defaultButtonStyles));
 		this.cleanupButton.label = localize('sessionWorktreeCleanup.cleanupButton', "Clean Up Worktrees");
 		this.cleanupButton.element.classList.add('session-worktree-cleanup-action');
-		this.cleanupButton.enabled = false;
+		this.setCleanupButtonEnabled(false);
 		this.editorDisposables.add(this.cleanupButton.onDidClick(() => void this.cleanupSelected()));
 
 		this.batchSummaryRow = dom.append(controlsContent, dom.$('.session-worktree-cleanup-summary-row.session-worktree-cleanup-batch.hidden'));
@@ -563,9 +574,8 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		this.updateMeasuredWorktrees = scheduleUpdate;
 		this.ageFilterAction.enabled = false;
 		this.workspaceFilterAction.enabled = false;
-		if (this.cleanupButton) {
-			this.cleanupButton.enabled = false;
-		}
+		this.updateControlsTabStop();
+		this.setCleanupButtonEnabled(false);
 		this.summaryRow?.classList.remove('hidden');
 		this.list?.classList.remove('hidden');
 		if (!preserveDisplayOrder && this.displayedSessionIds.length === 0) {
@@ -785,9 +795,11 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 
 	private getWorktreeAriaLabel(worktree: ISessionWorktree): string {
 		const updatedAt = getWorktreeCleanupLastActivity(worktree);
-		return localize('sessionWorktreeCleanup.rowDiskUsageAndMachineLabel', "{0}, workspace {1}, last used {2}, disk usage {3}. {4}. {5} {6} Machine: {7}.",
-			localize('sessionWorktreeCleanup.titleAndPath', "{0}, worktree path {1}", getWorktreeCleanupTitle(worktree), getWorktreePath(worktree, this.labelService)),
-			getWorktreeWorkspace(worktree)?.label ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace"),
+		return localize('sessionWorktreeCleanup.rowMachineAndDiskUsageLabel', "{0}, Machine: {1}, worktree path {2}, workspace {3}, last used {4}, disk usage {5}. {6}. {7} {8}",
+			getWorktreeCleanupTitle(worktree),
+			getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label,
+			getWorktreePath(worktree, this.labelService),
+			getWorktreeWorkspaceDisplayLabel(worktree) ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace"),
 			updatedAt ? fromNow(updatedAt, true, true) : localize('sessionWorktreeCleanup.noActivity', "No session activity available"),
 			this.getWorktreeStorageLabel(worktree, true),
 			getWorktreeSessionLabel(worktree),
@@ -797,7 +809,6 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 					? localize('sessionWorktreeCleanup.selected', "Selected for cleanup.")
 					: localize('sessionWorktreeCleanup.notSelected', "Not selected for cleanup.")
 				: '',
-			getWorktreeCleanupEnvironment(worktree, this.sessionsProvidersService).label,
 		);
 	}
 
@@ -876,11 +887,15 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			return { key, label };
 		});
 		if (this.hasWorkspaceFilter !== (workspaces.size > 1)) {
-			const hadFocus = this.controls?.contains(dom.getActiveElement());
+			const activeElement = dom.getActiveElement();
+			const hadFocus = this.controls?.contains(activeElement);
+			const focusedAction = dom.isHTMLElement(activeElement) ? this.controlsToolbar?.getItemAction(activeElement) : undefined;
 			this.hasWorkspaceFilter = workspaces.size > 1;
-			this.controlsToolbar?.setActions([this.ageFilterAction, ...(this.hasWorkspaceFilter ? [this.workspaceFilterAction] : []), this.machineFilterAction, this.sortAction, this.refreshAction]);
+			const actions = [this.ageFilterAction, ...(this.hasWorkspaceFilter ? [this.workspaceFilterAction] : []), this.machineFilterAction, this.sortAction, this.refreshAction];
+			this.controlsToolbar?.setActions(actions);
 			if (hadFocus) {
-				this.controlsToolbar?.focus();
+				const focusedIndex = actions.findIndex(action => action === focusedAction && action.enabled);
+				this.controlsToolbar?.focus(focusedIndex >= 0 ? focusedIndex : actions.findIndex(action => action.enabled));
 			}
 		}
 		this.updateFilterLabels();
@@ -1098,7 +1113,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 				dynamicDisposables.clear();
 				if (column === 'workspace') {
 					const workspace = getWorktreeWorkspace(worktree);
-					container.textContent = workspace?.label ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace");
+					container.textContent = getWorktreeWorkspaceDisplayLabel(worktree) ?? localize('sessionWorktreeCleanup.unknownWorkspace', "Unknown workspace");
 					if (workspace) {
 						dynamicDisposables.add(this.hoverService.setupDelayedHoverAtMouse(container, {
 							content: localize('sessionWorktreeCleanup.workspacePath', "Repository: {0}", this.labelService.getUriLabel(workspace.uri)),
@@ -1210,6 +1225,7 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			getWorktreeCleanupTitle(worktree),
 			getWorktreeCleanupLastActivity(worktree)?.getTime(),
 			workspace?.label,
+			getWorktreeWorkspaceDisplayLabel(worktree),
 			workspace?.description,
 			workspace?.uri.toString(),
 			worktree.sizeBytes === undefined,
@@ -1316,6 +1332,44 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 		checkbox.domNode.setAttribute('aria-checked', String(state));
 	}
 
+	private setCleanupButtonEnabled(enabled: boolean): void {
+		if (this.cleanupButton) {
+			this.cleanupButton.enabled = enabled;
+			this.cleanupButton.element.tabIndex = enabled ? 0 : -1;
+		}
+	}
+
+	private updateControlsTabStop(): void {
+		const toolbar = this.controlsToolbar;
+		if (!toolbar) {
+			return;
+		}
+		const activeElement = dom.getActiveElement();
+		const focusedAction = dom.isHTMLElement(activeElement) ? toolbar.getItemAction(activeElement) : undefined;
+		// eslint-disable-next-line eslint-js/no-restricted-syntax -- ToolBar does not expose its current tab stop.
+		const tabStop = this.controls?.querySelector<HTMLElement>('[tabindex="0"]');
+		const tabStopAction = focusedAction ?? (tabStop ? toolbar.getItemAction(tabStop) : undefined);
+		if (tabStopAction?.enabled) {
+			for (let index = 0; index < toolbar.getItemsLength(); index++) {
+				const item = toolbar.getItemViewItem(index);
+				if (item instanceof BaseActionViewItem) {
+					item.setFocusable(item.action === tabStopAction);
+				}
+			}
+			return;
+		}
+		toolbar.setFocusable(false);
+		toolbar.setFocusable(true);
+		if (focusedAction) {
+			for (let index = 0; index < toolbar.getItemsLength(); index++) {
+				if (toolbar.getItemAction(index)?.enabled) {
+					toolbar.focus(index);
+					break;
+				}
+			}
+		}
+	}
+
 	private updateCleanupButton(): void {
 		if (this.selectAllCheckbox) {
 			this.updateSelectAllCheckbox(this.selectAllCheckbox, this.getVisibleWorktrees().filter(worktree => this.isManuallySelectable(worktree)), this.selectedSessionIds);
@@ -1337,8 +1391,11 @@ export class SessionWorktreeCleanupEditor extends EditorPane {
 			: selectedWorktrees === 1
 				? localize('sessionWorktreeCleanup.cleanupSelectionDiskUsageOneAccessible', "Clean Up 1 Worktree, estimated disk usage {0}", selectedSize)
 				: localize('sessionWorktreeCleanup.cleanupSelectionDiskUsageAccessible', "Clean Up {0} Worktrees, estimated disk usage {1}", selectedWorktrees, selectedSize));
-		this.cleanupButton.enabled = !this.isSchedulingCleanup && selected.length > 0;
-		this.refreshAction.enabled = !this.isSchedulingCleanup;
+		this.setCleanupButtonEnabled(!this.isSchedulingCleanup && selected.length > 0);
+		if (this.refreshAction.enabled === this.isSchedulingCleanup) {
+			this.refreshAction.enabled = !this.isSchedulingCleanup;
+			this.updateControlsTabStop();
+		}
 	}
 
 	private getSelected(): ISessionWorktreeCleanupCandidate[] {

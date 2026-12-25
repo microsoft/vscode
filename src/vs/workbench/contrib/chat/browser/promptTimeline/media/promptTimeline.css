@@ -55,6 +55,13 @@
 	padding-left: var(--vscode-spacing-size240);
 }
 
+/* Working progress pinned above the input lines up with the rows it left. It is laid out in the input
+ * part, so it takes what the input part's margin leaves of the widened gutter. A session chat insets
+ * its input part itself, and its more specific rule for the pinned progress outranks this one. */
+.prompt-timeline-with-gutter.interactive-session .chat-input-persistent-content > .chat-sticky-progress {
+	padding-left: var(--vscode-spacing-size120);
+}
+
 .prompt-timeline-rail.hidden {
 	display: none;
 }
@@ -142,7 +149,7 @@
  * prompt text aligns with the title and the prompts below. */
 .agent-sessions-workbench .prompt-timeline-sticky-content,
 .sessions-chat .prompt-timeline-sticky-content {
-	max-width: var(--session-view-centered-content-max-width, 950px);
+	max-width: var(--session-view-centered-content-max-width, var(--chat-max-content-width, 950px));
 	padding: 0 10px;
 }
 

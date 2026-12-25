@@ -12,7 +12,8 @@ import { HorizontalDirection, Menu, unthemedMenuStyles, VerticalDirection } from
 import { MenuBar } from '../../../../../base/browser/ui/menu/menubar.js';
 import { Orientation } from '../../../../../base/browser/ui/sash/sash.js';
 import { DEFAULT_PANE_HEADER_SIZE, Pane, setGlobalPaneHeaderSize } from '../../../../../base/browser/ui/splitview/paneview.js';
-import { DEFAULT_SCROLLBAR_SIZE, setGlobalDefaultScrollbarSize } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { DEFAULT_SCROLLBAR_SIZE, ScrollableElement, setGlobalDefaultScrollbarSize } from '../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Action, Separator } from '../../../../../base/common/actions.js';
 import { Color } from '../../../../../base/common/color.js';
@@ -33,6 +34,7 @@ import { Extensions as ThemeServiceExtensions, IThemingRegistry } from '../../..
 import { EDITOR_BORDER, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, EDITOR_GROUP_HEADER_TABS_BACKGROUND, MODERN_ACTIVITY_BAR_BACKGROUND, MODERN_ACTIVITY_BAR_BORDER, MODERN_ACTIVITY_BAR_INACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_FOREGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_ACTIVE_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_ACTION_BACKGROUND, MODERN_EDITOR_TAB_HOVER_BACKGROUND, MODERN_EDITOR_TAB_HOVER_FOREGROUND, MODERN_EDITOR_TAB_INACTIVE_BACKGROUND, MODERN_EDITOR_TAB_SELECTED_ACTION_BACKGROUND, MODERN_PANEL_BORDER, MODERN_SASH_GRIP_FOREGROUND, MODERN_SIDE_BAR_BACKGROUND, MODERN_SIDE_BAR_BORDER, MODERN_SIDE_BAR_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND, MODERN_TAB_HOVER_FOREGROUND, MODERN_UI_INACTIVE_SHELL_BACKGROUND, MODERN_UI_SHELL_BACKGROUND, PANEL_SECTION_BORDER, PANEL_SECTION_HEADER_BORDER, PANEL_TITLE_CONNECTED_TABS_BORDER, SIDE_BAR_SECTION_HEADER_BORDER, SURFACE_BORDER, TAB_ACTIVE_BACKGROUND, TAB_ACTIVE_BORDER, TAB_ACTIVE_BORDER_TOP, TAB_ACTIVE_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_HOVER_BACKGROUND, TAB_HOVER_BORDER, TAB_HOVER_FOREGROUND, TAB_INACTIVE_BACKGROUND, TAB_INACTIVE_FOREGROUND, TAB_LAST_PINNED_BORDER, TAB_SELECTED_BACKGROUND, TAB_UNFOCUSED_ACTIVE_BACKGROUND, TAB_UNFOCUSED_HOVER_BACKGROUND, TAB_UNFOCUSED_INACTIVE_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../../common/theme.js';
 import { TestEnvironmentService, TestLayoutService, TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ActivityBarPosition, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle } from '../../../../services/layout/browser/layoutService.js';
+import { TitleBarVisibleContext } from '../../../../common/contextkeys.js';
 import { MainStatusbarPart } from '../../../../browser/parts/statusbar/statusbarPart.js';
 import { StatusbarAlignment } from '../../../../services/statusbar/browser/statusbar.js';
 import { PRESERVE_MERGED_WORKSPACE_NAME_CASE_CLASS, PRESERVE_WORKSPACE_NAME_CASE_CLASS, shouldPreserveWorkspaceNameCase } from '../../../files/browser/views/explorerView.js';
@@ -52,6 +54,9 @@ import '../../../../browser/parts/media/paneCompositePart.css';
 import '../../../../browser/parts/sidebar/media/sidebarpart.css';
 import '../../../../browser/parts/auxiliarybar/media/auxiliaryBarPart.css';
 import '../../../chat/browser/widget/media/chatViewWelcome.css';
+import '../../../chat/browser/widget/media/chat.css';
+import '../../../chat/browser/widget/input/media/chatInputStack.css';
+import '../../../sessions/browser/chat/media/chatView.css';
 import '../../browser/media/sidebarColors.css';
 import '../../../../browser/parts/statusbar/media/statusbarpart.css';
 import '../../../../browser/parts/titlebar/media/menubarControl.css';
@@ -182,16 +187,19 @@ suite('ModernUIContribution', () => {
 	const colorRegistry = Registry.as<IColorRegistry>(ColorRegistryExtensions.ColorContribution);
 	const themingRegistry = Registry.as<IThemingRegistry>(ThemeServiceExtensions.ThemingContribution);
 
-	test('shows layout density options in the Settings menu only when Modern UI is enabled', () => {
+	test('shows layout density options in the Settings menu only when Modern UI is enabled, and while named layouts are enabled only without the layout control in the title bar, whose layouts menu has them', () => {
 		const parent = MenuRegistry.getMenuItems(MenuId.GlobalActivity)
 			.filter(isISubmenuItem)
 			.find(item => (typeof item.title === 'string' ? item.title : item.title.value) === 'Layout Density');
 		const options = parent ? MenuRegistry.getMenuItems(parent.submenu).filter(isIMenuItem) : [];
-		const context = (modernUI: boolean, density: ModernUIDensity) => ({
+		const context = (modernUI: boolean, density: ModernUIDensity, namedLayouts = false, layoutControl = true, titleBarVisible = true) => ({
 			getValue: <T extends ContextKeyValue = ContextKeyValue>(key: string) => (
 				key === `config.${LayoutSettings.MODERN_UI}` ? modernUI
 					: key === `config.${LayoutSettings.MODERN_UI_DENSITY}` ? density
-						: undefined
+						: key === `config.${LayoutSettings.NAMED_LAYOUTS}` ? namedLayouts
+							: key === `config.${LayoutSettings.LAYOUT_ACTIONS}` ? layoutControl
+								: key === TitleBarVisibleContext.key ? titleBarVisible
+									: undefined
 			) as T,
 		});
 
@@ -201,6 +209,9 @@ suite('ModernUIContribution', () => {
 				order: parent.order,
 				visibleWhenEnabled: parent.when?.evaluate(context(true, ModernUIDensity.Default)),
 				visibleWhenDisabled: parent.when?.evaluate(context(false, ModernUIDensity.Default)),
+				visibleWithNamedLayouts: parent.when?.evaluate(context(true, ModernUIDensity.Default, true)),
+				visibleWithNamedLayoutsWithoutLayoutControl: parent.when?.evaluate(context(true, ModernUIDensity.Default, true, false)),
+				visibleWithNamedLayoutsWithoutTitleBar: parent.when?.evaluate(context(true, ModernUIDensity.Default, true, true, false)),
 			},
 			options: options.map(item => ({
 				title: typeof item.command.title === 'string' ? item.command.title : item.command.title.value,
@@ -213,6 +224,9 @@ suite('ModernUIContribution', () => {
 				order: 8,
 				visibleWhenEnabled: true,
 				visibleWhenDisabled: false,
+				visibleWithNamedLayouts: false,
+				visibleWithNamedLayoutsWithoutLayoutControl: true,
+				visibleWithNamedLayoutsWithoutTitleBar: true,
 			},
 			options: [
 				{ title: 'Default', checkedForDefault: true, checkedForCompact: false },
@@ -291,8 +305,35 @@ suite('ModernUIContribution', () => {
 		store.add(toDisposable(() => layoutService.mainContainer.remove()));
 
 		const auxiliaryContainer = document.createElement('div');
+		auxiliaryContainer.classList.add('floating-panels');
+		auxiliaryContainer.style.cssText = 'position: fixed; left: 10px; top: 10px; width: 400px; height: 200px;';
+		document.body.appendChild(auxiliaryContainer);
+		store.add(toDisposable(() => auxiliaryContainer.remove()));
 		const auxiliaryDisposables = store.add(new DisposableStore());
 		layoutService.addContainer(auxiliaryContainer, auxiliaryDisposables);
+
+		const cell = document.createElement('div');
+		cell.className = 'split-view-view';
+		cell.style.cssText = 'position: relative; width: 100%; height: 100%;';
+		auxiliaryContainer.appendChild(cell);
+		const part = document.createElement('div');
+		part.className = 'part editor floating-editor-outer-right';
+		part.style.cssText = 'position: relative; width: calc(100% - 4px); height: 100%; border: 1px solid black;';
+		cell.appendChild(part);
+		const scrollableContent = document.createElement('div');
+		scrollableContent.style.cssText = 'width: 100%; height: 100%;';
+		const scrollable = store.add(new ScrollableElement(scrollableContent, { vertical: ScrollbarVisibility.Auto }));
+		const scrollableNode = scrollable.getDomNode();
+		scrollableNode.style.cssText = 'position: relative; width: 100%; height: 100%; overflow: hidden;';
+		part.appendChild(scrollableNode);
+		scrollable.setScrollDimensions({ width: 394, height: 198, scrollWidth: 394, scrollHeight: 1000 });
+		const edgeX = auxiliaryContainer.getBoundingClientRect().right - 0.5;
+		const edgeY = auxiliaryContainer.getBoundingClientRect().top + 20;
+		const edgeTarget = document.elementFromPoint(edgeX, edgeY);
+		assert.ok(edgeTarget);
+		const edgePointerDown = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: edgeX, clientY: edgeY });
+		edgeTarget.dispatchEvent(edgePointerDown);
+		edgeTarget.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons: 0, clientX: edgeX, clientY: edgeY }));
 
 		const startupState = {
 			mainEnabled: layoutService.mainContainer.classList.contains('modern-ui'),
@@ -305,6 +346,7 @@ suite('ModernUIContribution', () => {
 			auxiliaryTabsEnabled: auxiliaryContainer.classList.contains('modern-ui-tabs'),
 			auxiliaryNotificationsDialogsEnabled: auxiliaryContainer.classList.contains('modern-ui-notifications-dialogs'),
 			auxiliaryUppercaseViewHeaders: auxiliaryContainer.classList.contains('modern-ui-uppercase-view-headers'),
+			auxiliaryEdgeScrollbarHandled: edgePointerDown.defaultPrevented,
 			paneHeaderSize: pane.minimumSize,
 			paneHeaderLineHeight: getWindow(pane.draggableElement!).getComputedStyle(pane.draggableElement!).lineHeight,
 			paneHeaderInlineLineHeight: pane.draggableElement!.style.lineHeight,
@@ -366,6 +408,7 @@ suite('ModernUIContribution', () => {
 				auxiliaryTabsEnabled: true,
 				auxiliaryNotificationsDialogsEnabled: true,
 				auxiliaryUppercaseViewHeaders: true,
+				auxiliaryEdgeScrollbarHandled: true,
 				paneHeaderSize: 28,
 				paneHeaderLineHeight: '28px',
 				paneHeaderInlineLineHeight: '',
@@ -3304,6 +3347,61 @@ suite('ModernUIContribution', () => {
 			const getStyle = (element: HTMLElement) => getWindow(element).getComputedStyle(element);
 			return [getStyle(title).backgroundColor, getStyle(title).color, getStyle(header).backgroundColor, getStyle(header).color, getStyle(sticky).backgroundColor];
 		}), Array.from({ length: 2 }, () => ['rgb(238, 238, 238)', 'rgb(34, 34, 34)', 'rgb(238, 238, 238)', 'rgb(51, 51, 51)', 'rgb(221, 221, 221)']));
+	});
+
+	test('matches Agents window chat input bottom spacing in both densities', () => {
+		const root = appendElement(document.body, 'monaco-workbench modern-ui');
+		root.style.setProperty('--vscode-spacing-size40', '4px');
+		store.add(toDisposable(() => root.remove()));
+
+		const agentsRoot = appendElement(document.body, 'monaco-workbench agent-sessions-workbench modern-ui');
+		agentsRoot.style.setProperty('--vscode-spacing-size40', '4px');
+		agentsRoot.style.setProperty('--vscode-spacing-size240', '24px');
+		store.add(toDisposable(() => agentsRoot.remove()));
+
+		const createInput = (session: HTMLElement) => {
+			const input = appendElement(session, 'interactive-input-part chat-input-surface-stack');
+			const stack = appendElement(input, 'chat-input-stack');
+			appendElement(stack, 'chat-input-container').style.height = '100px';
+			const toolbar = appendElement(input, 'chat-secondary-toolbar');
+			appendElement(toolbar, 'chat-responsive-picker-container').style.height = '22px';
+			return { input, toolbar };
+		};
+		const inputs = ['chat-editor-relative', 'part auxiliarybar'].map(className =>
+			createInput(appendElement(appendElement(root, className), 'interactive-session'))
+		);
+		const agentsSession = appendElement(appendElement(agentsRoot, 'part sessionspart'), 'interactive-session');
+		inputs.push(createInput(agentsSession));
+		const inlineContainer = appendElement(appendElement(appendElement(inputs[0].input.parentElement!, 'interactive-list'), 'interactive-request'), 'chat-edit-input-container');
+		inputs.push(createInput(inlineContainer));
+		const read = () => inputs.map(({ input, toolbar }) => ({
+			paddingBottom: getWindow(input).getComputedStyle(input).paddingBottom,
+			bottomGap: input.getBoundingClientRect().bottom - toolbar.getBoundingClientRect().bottom,
+		}));
+		const defaultDensity = read();
+		root.classList.add('modern-ui-compact');
+		const compactDensity = read();
+		root.classList.remove('modern-ui-compact');
+		const restoredDefaultDensity = read();
+		root.classList.remove('modern-ui');
+
+		const expectedModern = [
+			{ paddingBottom: '4px', bottomGap: 4 },
+			{ paddingBottom: '0px', bottomGap: 0 },
+			{ paddingBottom: '4px', bottomGap: 4 },
+			{ paddingBottom: '0px', bottomGap: 0 },
+		];
+		assert.deepStrictEqual({ defaultDensity, compactDensity, restoredDefaultDensity, classic: read() }, {
+			defaultDensity: expectedModern,
+			compactDensity: expectedModern,
+			restoredDefaultDensity: expectedModern,
+			classic: [
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+				{ paddingBottom: '4px', bottomGap: 4 },
+			],
+		});
 	});
 
 	test('preserves inherited header colors and themes chat welcome titles in side bars', () => {

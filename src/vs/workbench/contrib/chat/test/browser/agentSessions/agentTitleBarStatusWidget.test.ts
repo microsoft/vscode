@@ -31,6 +31,7 @@ import { IAgentSessionsService } from '../../../browser/agentSessions/agentSessi
 import { IAgentTitleBarStatusService } from '../../../browser/agentSessions/experiments/agentTitleBarStatusService.js';
 import { AgentTitleBarStatusWidget } from '../../../browser/agentSessions/experiments/agentTitleBarStatusWidget.js';
 import { WindowTitle } from '../../../../../browser/parts/titlebar/windowTitle.js';
+import { ISessionWorkspaceTitle } from '../../../../../services/sessions/browser/sessionWorkspaceTitle.js';
 
 suite('AgentTitleBarStatusWidget', () => {
 
@@ -51,13 +52,13 @@ suite('AgentTitleBarStatusWidget', () => {
 		}) as T;
 	}
 
-	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode = { isEmptyWindowInAgentsMode: false }) {
+	function renderWidget(location: { current: IFolderLocation | undefined }, store: DisposableStore, mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined } = { sessionWorkspaceTitle: undefined }) {
 		const instantiationService = store.add(new TestInstantiationService());
 		const windowTitle = inert<WindowTitle>({
 			workspaceName: 'repo-tasks',
 			getCommandCenterLabel: () => 'repo-tasks',
 			get folderLocationInfo() { return location.current; },
-			get isEmptyWindowInAgentsMode() { return mode.isEmptyWindowInAgentsMode; },
+			get sessionWorkspaceTitle() { return mode.sessionWorkspaceTitle; },
 			getTitleDecorations: () => ({ prefix: undefined, suffix: undefined }),
 			isCustomTitleFormat: () => false,
 			onDidChange: new Emitter<void>().event
@@ -125,23 +126,26 @@ suite('AgentTitleBarStatusWidget', () => {
 		]);
 	});
 
-	test('in an empty window in Agents mode, the label shows the Agents window icon and the button is named with the empty window', () => {
-		const mode = { isEmptyWindowInAgentsMode: false };
+	test('in an empty window in Agents mode, the label shows the session workspace title and the button is named with it', () => {
+		const mode: { sessionWorkspaceTitle: ISessionWorkspaceTitle | undefined } = { sessionWorkspaceTitle: undefined };
 		const { container, widget } = renderWidget({ current: undefined }, disposables.add(new DisposableStore()), mode);
-		const inputArea = () => container.querySelector('.agent-status-input-area')!;
-		const state = () => ({ name: inputArea().getAttribute('aria-label'), icon: !!container.querySelector('.agent-status-label > .agents-window-icon') });
+		const state = () => ({
+			name: container.querySelector('.agent-status-input-area')?.getAttribute('aria-label'),
+			label: container.querySelector('.agent-status-label')?.textContent,
+			branch: !!container.querySelector('.agent-status-label .agent-sessions-titlebar-branch-icon'),
+		});
 
 		const outside = state();
-		mode.isEmptyWindowInAgentsMode = true;
+		mode.sessionWorkspaceTitle = { label: 'agent-host-protocol', icon: Codicon.repo, branch: 'agents/isolate-the-workspace' };
 		(widget as unknown as { _render(): void })._render();
 		const inside = state();
-		mode.isEmptyWindowInAgentsMode = false;
+		mode.sessionWorkspaceTitle = undefined;
 		(widget as unknown as { _render(): void })._render();
 
 		assert.deepStrictEqual({ outside, inside, left: state() }, {
-			outside: { name: 'Open Quick Access', icon: false },
-			inside: { name: 'Open Quick Access, Empty Window, repo-tasks', icon: true },
-			left: { name: 'Open Quick Access', icon: false },
+			outside: { name: 'Open Quick Access', label: 'repo-tasks', branch: false },
+			inside: { name: 'Open Quick Access, agent-host-protocol, branch agents/isolate-the-workspace', label: 'agent-host-protocol·agents/isolate-the-workspace', branch: true },
+			left: { name: 'Open Quick Access', label: 'repo-tasks', branch: false },
 		});
 	});
 });

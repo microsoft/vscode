@@ -38,7 +38,6 @@ import { RemoteAgentHostHandoffResult } from '../../../../common/remoteWorkspace
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IChatWindow, IChatWindowOpenOptions } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
-import { CHAT_WINDOWS_ENABLED_SETTING } from '../../../chatWindow/common/chatWindows.js';
 import { IAgentHostSessionResolution } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import type { IAgentSessionMetadata } from '../../../../../platform/agentHost/common/agent.js';
@@ -559,7 +558,7 @@ suite('Agents Window workspace handoff telemetry', () => {
 	test('a session link that arrives while a chat window has focus, such as from its canvas, opens in that window as a click there does', async () => {
 		const lifecycleService = disposables.add(new TestLifecycleService());
 		lifecycleService.usePhases = true;
-		const configurationService = new TestConfigurationService({ [CHAT_WINDOWS_ENABLED_SETTING]: true });
+		const configurationService = new TestConfigurationService();
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		const sessionResource = URI.parse('agent-host-copilotcli:/session-1');
 		const chatResource = sessionResource.with({ fragment: 'chat-2' });
@@ -630,9 +629,6 @@ suite('Agents Window workspace handoff telemetry', () => {
 		await pendingWindowOpen.complete(undefined);
 		await opening;
 		pendingWindowOpen = undefined;
-		// Chat windows are off
-		await configurationService.setUserConfiguration(CHAT_WINDOWS_ENABLED_SETTING, false);
-		await openExistingSession.call(harness, link, CancellationToken.None);
 
 		assert.deepStrictEqual(log, [
 			`window:${chatResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
@@ -641,7 +637,6 @@ suite('Agents Window workspace handoff telemetry', () => {
 			`main:${chatResource}`,
 			`window:${sessionResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
 			`window:${chatResource}:tabOf=${activatedChat}:beside=undefined:in=true:exact=true`,
-			`main:${chatResource}`,
 		]);
 	});
 });

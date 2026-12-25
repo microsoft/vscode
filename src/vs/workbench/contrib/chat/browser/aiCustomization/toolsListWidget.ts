@@ -45,14 +45,13 @@ import { AICustomizationScopes, AICustomizationSources } from '../../common/aiCu
 import { getAgentHostCustomizationSource } from '../../common/agentHostSessionCustomizations.js';
 import { IAgentPluginService } from '../../common/plugins/agentPluginService.js';
 import { matchesCustomizationSearchQuery } from '../../common/aiCustomizationSearch.js';
-import { IAgentPluginItem } from '../agentPluginEditor/agentPluginItems.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { countEnabledCustomizationTools, getToolSetTriState, IAgentHostToolSetEnablementService, isToolEnabledInSet, IToolEnablementState } from '../agentSessions/agentHost/agentHostToolSetEnablementService.js';
 import { COPILOT_CLI_BUILTIN_TOOL_SET_ID, getCustomizationToolSets } from '../agentSessions/agentHost/copilotCliBuiltinToolSet.js';
 import { IMcpService, IMcpWorkbenchService } from '../../../mcp/common/mcpTypes.js';
 import { IMcpRegistry } from '../../../mcp/common/mcpRegistryTypes.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
-import { authenticateMcpServer, createAgentHostMcpServerDetailInput, createInstalledPluginItem, getAgentHostMcpServerGroup, getActiveSessionServerPresentation, getAgentHostMcpServerSource, getClientBundledMcpServerEntry, getClientBundledMcpServerSource, getMcpEntryGroup, getMcpEntrySourceUri, getMcpErrorMessage, getMcpStatusPresentation, isPrimaryMcpServerEnabled, type McpEntryGroup, renderMcpServerStatusActions, setPrimaryMcpServerEnablement } from './mcpListWidget.js';
+import { authenticateMcpServer, createAgentHostMcpServerDetailInput, getAgentHostMcpServerGroup, getActiveSessionServerPresentation, getAgentHostMcpServerSource, getClientBundledMcpServerEntry, getClientBundledMcpServerSource, getMcpEntryGroup, getMcpEntrySourceUri, getMcpErrorMessage, getMcpStatusPresentation, isPrimaryMcpServerEnabled, type McpEntryGroup, renderMcpServerStatusActions, setPrimaryMcpServerEnablement } from './mcpListWidget.js';
 import { findAICustomizationWorkspaceGroupContaining, getAICustomizationWorkspaceGroups } from './aiCustomizationWorkspaceGroups.js';
 import { IMcpServerDetailInput } from './embeddedMcpServerDetail.js';
 import { type AgentHostMcpServer } from './mcpServerCount.js';
@@ -536,7 +535,8 @@ export class ToolsListWidget extends Disposable {
 	private readonly _onDidSelectServer = this._register(new Emitter<IMcpServerDetailInput>());
 	readonly onDidSelectServer = this._onDidSelectServer.event;
 
-	private readonly _onDidRequestShowPlugin = this._register(new Emitter<IAgentPluginItem>());
+	/** Fires with the content URI and name of a plugin whose detail page to show. */
+	private readonly _onDidRequestShowPlugin = this._register(new Emitter<{ readonly uri: URI; readonly name: string }>());
 	readonly onDidRequestShowPlugin = this._onDidRequestShowPlugin.event;
 
 	private readonly _searchQuery = observableValue<string>('toolsSearchQuery', '');
@@ -1053,7 +1053,7 @@ export class ToolsListWidget extends Disposable {
 					this._labelService,
 					this._agentPluginService,
 					this._extensionsWorkbenchService,
-					plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),
+					plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),
 					uri => void this._editorService.openEditor({ resource: uri, options: { pinned: true } }),
 				);
 				add(bundled ? getMcpEntryGroup(bundled) : 'user', bundled && getMcpEntrySourceUri(bundled), this._computeConnectedServerEntries(server, source, 0, query, !query));
@@ -1070,7 +1070,7 @@ export class ToolsListWidget extends Disposable {
 			plugin,
 			this._labelService,
 			this._agentPluginService,
-			plugin => this._onDidRequestShowPlugin.fire(createInstalledPluginItem(plugin)),
+			plugin => this._onDidRequestShowPlugin.fire({ uri: plugin.uri, name: plugin.label }),
 			file => void this._editorService.openEditor({ resource: file.uri, options: { selection: file.range, pinned: true } }),
 			plugin ? this._agentHostCustomizationService.getClientPluginUri(this._harnessService.activeSessionResource.get(), plugin) : undefined,
 		);

@@ -17,6 +17,13 @@ import { packErrorForTelemetry } from '../../telemetry/common/errorTelemetry.js'
 export const AgentHostRestartRequestedExitCode = 75;
 
 /**
+ * Exit code of an agent host that kept running only for scheduled Automations
+ * and shut down because another VS Code Server took over that work. Launchers
+ * that see it do not restart the host, so the schedules don't run twice.
+ */
+export const AgentHostReplacedExitCode = 76;
+
+/**
  * Electron's classification of an agent host termination, or `none` when
  * Electron reported no crash or kill for the process.
  */

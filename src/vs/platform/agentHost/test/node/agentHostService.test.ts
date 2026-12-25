@@ -41,6 +41,8 @@ class TestAgentHostStarter implements IAgentHostStarter {
 	readonly connectionStores: DisposableStore[] = [];
 	startCount = 0;
 	shutdownCount = 0;
+	/** Whether each graceful shutdown was followed by a start right away. */
+	readonly shutdownRestarts: boolean[] = [];
 	isDisposed = false;
 	private _startError: Error | undefined;
 	private _startBarrier: DeferredPromise<void> | undefined;
@@ -73,8 +75,9 @@ class TestAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: exitEmitter.event,
-			shutdown: async () => {
+			shutdown: async options => {
 				this.shutdownCount++;
+				this.shutdownRestarts.push(options?.restart === true);
 				await this._shutdownBarrier?.p;
 			},
 		};
@@ -120,9 +123,10 @@ class TestAgentHostStarter implements IAgentHostStarter {
 		return this._shutdownBarrier;
 	}
 
-	requestShutdown(): Promise<void> {
+	requestShutdown(restart = false): Promise<void> {
 		let shutdownPromise: Promise<void> | undefined;
 		this._onWillShutdown.fire({
+			restart,
 			join: promise => shutdownPromise = promise,
 		});
 		if (!shutdownPromise) {
@@ -542,6 +546,25 @@ suite('AgentHostProcessManager', () => {
 		}, {
 			shutdownCount: 1,
 			connectionDisposed: true,
+		});
+	});
+
+	test('tells the host whether it starts again right after shutting down', async () => {
+		const quit = await createManager();
+		await quit.starter.requestShutdown();
+		const restartToUpdate = await createManager();
+		await restartToUpdate.starter.requestShutdown(true);
+		const hostRestart = await createManager();
+		await hostRestart.manager.restart();
+
+		assert.deepStrictEqual({
+			quit: quit.starter.shutdownRestarts,
+			restartToUpdate: restartToUpdate.starter.shutdownRestarts,
+			hostRestart: hostRestart.starter.shutdownRestarts,
+		}, {
+			quit: [false],
+			restartToUpdate: [true],
+			hostRestart: [true],
 		});
 	});
 

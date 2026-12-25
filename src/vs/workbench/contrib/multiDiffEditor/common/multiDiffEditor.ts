@@ -25,7 +25,7 @@ export const MULTI_DIFF_EDITOR_ID = 'multiDiffEditor';
 export const TOGGLE_MULTI_DIFF_EDITOR_FILE_LIST_COMMAND_ID = 'multiDiffEditor.toggleFileList';
 
 export const multiDiffEditorExperimentalVariantSetting = 'multiDiffEditor.experimental.variant';
-export const defaultMultiDiffEditorExperimentalVariant = 'noCards';
+export const defaultMultiDiffEditorExperimentalVariant = 'cards';
 
 export type MultiDiffEditorExperimentalVariant = 'cards' | 'noCards';
 
@@ -197,7 +197,6 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 			],
 			default: defaultMultiDiffEditorExperimentalVariant,
 			description: localize('multiDiffEditor.experimental.variant', "Controls the experimental variant of the multi diff editor."),
-			agentsWindow: { default: 'cards' },
 			scope: ConfigurationScope.WINDOW,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },

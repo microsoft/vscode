@@ -73,6 +73,10 @@ const troubleshooting: Record<string, { readonly remote: ICustomizationRemote; r
 		remote: { id: 'wsl:Ubuntu', kind: 'wsl', name: 'Ubuntu', detail: 'Ubuntu-24.04', canRemove: false, availability: 'online', lastConnectionError: 'Failed to download the VS Code server: getaddrinfo ENOTFOUND update.code.visualstudio.com', connectionStatus: RemoteAgentHostConnectionStatus.disconnected },
 		info: { canRestartDistribution: true },
 	},
+	WSLOutdatedLibraries: {
+		remote: { id: 'wsl:Alpine', kind: 'wsl', name: 'Alpine', detail: 'Alpine', canRemove: false, availability: 'online', lastConnectionError: 'The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.', connectionStatus: RemoteAgentHostConnectionStatus.disconnected },
+		info: { canRestartDistribution: true },
+	},
 	TunnelNotShared: {
 		remote: { id: 'tunnel:laptop', kind: 'tunnel', name: 'Work laptop', detail: 'work-laptop-europe', canRemove: true, canDelete: true, availability: 'offline', unavailableReason: 'No computer is sharing this tunnel.', connectionStatus: RemoteAgentHostConnectionStatus.disconnected },
 		info: { tunnel: { authProvider: 'github', inLastDiscovery: true, hostConnectionCount: 0 } },
@@ -344,6 +348,10 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 	TroubleshootWSLDownloadFailed: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: context => render(context, 900, OperatingSystem.Windows, false, [], false, undefined, false, { height: 900, troubleshoot: troubleshooting.WSLDownloadFailed }),
+	}),
+	TroubleshootWSLOutdatedLibraries: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: context => render(context, 900, OperatingSystem.Windows, false, [], false, undefined, false, { height: 900, troubleshoot: troubleshooting.WSLOutdatedLibraries }),
 	}),
 	TroubleshootTunnelNotShared: defineComponentFixture({
 		labels: { kind: 'screenshot' },

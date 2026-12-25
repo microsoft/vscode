@@ -65,7 +65,8 @@ export interface ISessionView {
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult;
 	/**
 	 * Identifies the workspace selection of the new chat the view shows, changing with each selection from any source, or
-	 * `undefined` without a new chat. See {@link ISelectWorkspaceOptions.expectedSelectionId}.
+	 * `undefined` without a new chat. No other new chat's selection has the same ID. See
+	 * {@link ISelectWorkspaceOptions.expectedSelectionId}.
 	 */
 	getWorkspaceSelectionId(): number | undefined;
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult>;
@@ -104,6 +105,9 @@ export interface ISessionsPartService {
 
 	/** Number of chat surfaces currently shown across all visible session views. */
 	readonly shownChatCount: IObservable<number>;
+
+	/** Whether a pane is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. */
+	readonly isPaneMaximized: IObservable<boolean>;
 
 	/**
 	 * Reconciles the part's grid so it renders exactly the given visible

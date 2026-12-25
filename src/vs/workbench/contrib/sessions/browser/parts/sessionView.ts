@@ -27,7 +27,7 @@ import { autorun, derived, disposableObservableValue, IObservable, observableVal
 import { ISessionGridPane, paneShownOfSession } from '../../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionsService } from '../sessionsService.js';
 import { SessionHasSplitChatsContext, SessionIsMaximizedContext } from '../../common/contextkeys.js';
-import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../common/layoutConstants.js';
+import { IChatLayoutService, toCssMaxContentWidth } from '../../../chat/common/widget/chatLayoutService.js';
 import { setHostSessionContextKeys } from '../../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
 import { applySessionViewThemeColors } from './sessionBarStyles.js';
@@ -55,7 +55,6 @@ export interface ISessionViewOptions extends IChatViewOptions { }
 export class SessionView extends Disposable implements ISerializableView, ISessionGridView, ISessionView {
 
 	static readonly TYPE = 'sessions.sessionView';
-	private static readonly CENTERED_CONTENT_MAX_WIDTH = AGENTS_CENTERED_CONTENT_MAX_WIDTH;
 
 	readonly element: HTMLElement = $('.session-view.modern-ui-editor-tab-group');
 
@@ -149,6 +148,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		@ISessionHost parentHost: ISessionHost,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@ISessionsService private readonly _sessionsService: ISessionsService,
+		@IChatLayoutService chatLayoutService: IChatLayoutService,
 	) {
 		super();
 
@@ -179,7 +179,9 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._scopedInstantiationService = this._scopedServices.add(instantiationService.createChild(createSessionHostServices(scopedContextKeyService, this.host)));
 
 		// Expose the content cap so aligned chat surfaces do not duplicate it.
-		this.element.style.setProperty('--session-view-centered-content-max-width', `${SessionView.CENTERED_CONTENT_MAX_WIDTH}px`);
+		this._register(autorun(reader => {
+			this.element.style.setProperty('--session-view-centered-content-max-width', toCssMaxContentWidth(chatLayoutService.maxContentWidth.read(reader)));
+		}));
 
 		// The full-width host backs the session while CSS caps its inner content.
 		this._centeredContentContainer = $('.session-view-centered-content');
@@ -261,6 +263,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 	}
 
 	private _bind(pane: ISessionGridPane | undefined, session: ISession | undefined, chat: IObservable<IChat | undefined> | undefined, state: IPaneViewState | undefined, options: ISessionViewOptions): void {
+		const previous = this._bound?.session;
 		const bound = this._bound = { pane, session };
 		options = { ...options, hostVisible: this._isVisibleObs, session: this._sessionObs, chat: this._paneChat };
 		// Closing closes this view's pane of the grid, while the view still shows this content: a content kept past a rebind,
@@ -287,10 +290,13 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		this._openSessionDisposables.add(this._handleContextKeys(content));
 
 		this._header.setSession(content);
+		// The composer that sends the previous draft's first request stays with that request, which goes on when its pane
+		// shows another draft, or none, and gives the prompt back if it fails: the pane gets a composer of its own.
+		const previousSending = !!previous && previous !== session && !isSessionCreated(previous) && !!previous.isNewSessionRequestInProgress?.get();
 		if (session && content && !isSessionCreated(session)) {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view || view.kind !== 'newSession') {
+			if (!view || view.kind !== 'newSession' || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}
@@ -348,7 +354,7 @@ export class SessionView extends Disposable implements ISerializableView, ISessi
 		} else {
 			this._groupsView.setSession(undefined, options);
 			let view = this._standaloneView.get();
-			if (!view?.preserveOnSessionClear) {
+			if (!view?.preserveOnSessionClear || previousSending) {
 				view = this._chatViewFactory.createNewChatView(false, options, this._scopedInstantiationService);
 				this._standaloneView.set(view, undefined);
 			}

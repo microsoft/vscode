@@ -11,7 +11,7 @@ import type { IDiffComputeService } from '../common/diffComputeService.js';
 import { FileEditKind, type ISessionFileDiff } from '../common/state/sessionState.js';
 import { buildSessionDbUri } from '../common/sessionDbUri.js';
 import { isFileEditAcceptRecord } from './fileEditAccept.js';
-import { getFileEditPathKey, getFileEditResourceKey, isSameFileEditPath, toFileEditResource } from './fileEditPath.js';
+import { getFileEditPathKey, getFileEditResourceKey, isFileEditPath, isSameFileEditPath, toFileEditResource } from './fileEditPath.js';
 import { computeWorkingSetSources, findWorkingSetEnds, getFileEditKey, getWorkingSetNonce } from './workingSetSources.js';
 
 /** The recorded changes among `records`, leaving out rows that record accepting changes. */
@@ -71,9 +71,7 @@ function createSessionFileDiff(beforeSessionUri: string, afterSessionUri: string
 				content: { uri: buildSessionDbUri(afterSessionUri, identity.lastToolCallId, identity.lastFilePath, 'after') },
 			},
 		} : {}),
-		// A created file has no lines before and a deleted one none after, as the file-edit tracker and Git count them;
-		// a line diff against empty content would count its single empty line.
-		diff: { added: hasAfter ? added : 0, removed: hasBefore ? removed : 0 },
+		diff: { added, removed },
 	};
 }
 
@@ -416,18 +414,32 @@ export interface IWorkingSetFileDiff {
 	readonly nonce: string;
 }
 
-/** Like {@link computeWorkingSetDiffs}, with the nonce of each file's changes. */
+interface IIncrementalWorkingSetOptions {
+	readonly resource: URI;
+	readonly previousFiles: readonly IWorkingSetFileDiff[];
+}
+
+/** Like {@link computeWorkingSetDiffs}, with nonces; a single-file acceptance reuses other files' diffs. */
 export async function computeWorkingSetFiles(
 	sources: readonly ISessionDiffSource[],
 	diffService: IDiffComputeService,
 	folderScope?: readonly URI[],
+	incremental?: IIncrementalWorkingSetOptions,
 ): Promise<IWorkingSetFileDiff[]> {
 	const databases = sources.map(source => source.db);
-	const results: IWorkingSetFileDiff[] = [];
+	const identities = await collectFileIdentities(sources, true);
+	const resource = incremental?.resource;
+	// A rename in another chat can make this resource affect a different path in the aggregate.
+	const resourceKey = resource && !identities.some(identity => identity.sourceRows?.some(rows => rows.some(row =>
+		row.kind === FileEditKind.Rename && (isFileEditPath(row.filePath, resource) || isFileEditPath(row.originalPath, resource))
+	))) ? getFileEditResourceKey(resource) : undefined;
+	const results = resourceKey === undefined || !incremental ? [] : incremental.previousFiles.filter(file =>
+		getFileDiffKey(file.diff) !== resourceKey && (!folderScope || isFileDiffWithinFolderScope(file.diff, folderScope)));
 	const diffPromises: Promise<void>[] = [];
 
-	for (const identity of await collectFileIdentities(sources, true)) {
-		if (folderScope && !isPathWithinFolderScope(identity.terminalPath, folderScope)) {
+	for (const identity of identities) {
+		if ((resourceKey !== undefined && getFileEditPathKey(identity.terminalPath) !== resourceKey)
+			|| (folderScope && !isPathWithinFolderScope(identity.terminalPath, folderScope))) {
 			continue;
 		}
 		diffPromises.push((async () => {
@@ -461,7 +473,7 @@ export async function computeWorkingSetFiles(
 							content: { uri: buildSessionDbUri(lastSessionUri, last.record.toolCallId, last.record.filePath, 'after') },
 						},
 					} : {}),
-					diff: { added: hasAfter ? counts.added : 0, removed: hasBefore ? counts.removed : 0 },
+					diff: { added: counts.added, removed: counts.removed },
 				},
 			});
 		})());

@@ -40,8 +40,14 @@ import { AgentHostArtifactIntegrationsCapabilityMetaKey, AgentHostArtifactNotice
 import type { ArtifactIntegrationRequest, ArtifactIntegrationResponse, ArtifactIntegrationUpdate } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostCopilotExtensionsCapabilityMetaKey } from './meta/agentHostCopilotExtensionsMeta.js';
+import { SetSessionMcpServerEnabledMethod, type IAgentHostCustomizationManagementCommandMap, type setSessionMcpServerEnabledParamsValidator } from './agentHostCustomizationManagement.js';
+import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
+import { AgentHostPluginManagementCapability, AgentHostSessionMcpEnablementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
+import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
+import { AgentHostSecondaryAssignmentContextMetaKey, SecondaryAssignmentContextChangedNotification, type ISecondaryAssignmentContextChangedParams } from './meta/agentHostSecondaryAssignmentContextMeta.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
 export { supportsAgentHostArtifactRemoval } from './meta/agentHostArtifactRemovalMeta.js';
 export { StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, supportsAgentHostCreateSessionImport };
@@ -68,7 +74,7 @@ export const DevContainerUserStateNotification = 'vscode/devContainers/userState
 export const DevContainerConnectFailureNotification = 'vscode/devContainers/connectFailure';
 
 export const devContainerConnectionParamsValidator = vObj({ connectionId: vString() });
-const devContainerEngineValidator = vEnum('docker', 'wslc');
+const devContainerEngineValidator = vEnum('docker', 'wslc', 'appleContainer');
 export const devContainerConnectParamsValidator = vObj({ connectionId: vString(), workspaceFolder: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), requireRunning: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 export const devContainerConnectEnvironmentParamsValidator = vObj({ connectionId: vString(), environmentId: vString(), image: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 /** Selects the workspace or the environment whose existing engine to report; without either, only the available engines are reported. */
@@ -116,6 +122,9 @@ export const devContainerConnectFailureValidator = vObj({
 	stage: vEnum('readConfig', 'prepare', 'mount', 'up', 'link', 'userCommands', 'agentHostStart', 'connect', 'timeout', 'host'),
 	// Unknown causes from newer hosts are reported as `other` rather than dropping the stage.
 	cause: vOptionalProp(vString()),
+	configCause: vOptionalProp(vString()),
+	engineErrorCode: vOptionalProp(vString()),
+	cliInstallStep: vOptionalProp(vString()),
 });
 export const devContainerConnectResultValidator = vObj({
 	connectionId: vString(),
@@ -137,10 +146,22 @@ export const ReadAgentHostDebugLogsChunkExtensionMethod = 'vscode/readAgentHostD
 export const SetAgentHostDetachedWorktreeArchivedExtensionMethod = 'vscode/setAgentHostDetachedWorktreeArchived';
 export const RequestAgentHostWorkspaceTrustExtensionMethod = 'vscode/requestWorkspaceTrust';
 export const RequestAgentHostMcpAuthenticationExtensionMethod = 'vscode/requestMcpAuthentication';
+/**
+ * Host → client: the folders on this host the client recently used, most recent first, as absolute `file:` URIs in
+ * host space. Sent only to clients advertising `vscode.recentFolders`.
+ */
+export const ListClientRecentFoldersExtensionMethod = 'vscode/listRecentFolders';
+export const listClientRecentFoldersResultValidator = vObj({ folders: vArray(vString()) });
 export const RemoveSessionArtifactExtensionMethod = 'vscode/removeSessionArtifact';
 export const StopBackgroundWorkExtensionMethod = 'vscode/stopBackgroundWork';
 export const DetachSessionsFromWorkspaceExtensionMethod = 'vscode/detachSessionsFromWorkspace';
 export const AnswerShellAuthenticationExtensionMethod = 'vscode/answerShellAuthentication';
+/**
+ * Asks a decision model one-off questions with the host's Copilot account (see `agentDecisions.ts`). Advertised by
+ * {@link AgentHostDecisionsCapabilityMetaKey} to direct clients of a host whose agent supports decisions.
+ */
+export const AskDecisionsExtensionMethod = 'vscode/askDecisions';
+export const AgentHostDecisionsCapabilityMetaKey = 'vscode.askDecisions';
 export const MeasureWorktreeDiskUsageExtensionMethod = 'vscode/measureWorktreeDiskUsage';
 export const CancelWorktreeDiskUsageExtensionMethod = 'vscode/cancelWorktreeDiskUsage';
 export const measureWorktreeDiskUsageParamsValidator = vObj({ uri: vString(), requestId: vString(), session: vOptionalProp(vString()) });
@@ -163,6 +184,27 @@ export const UnregisterGitHubEnvironmentExtensionMethod = 'vscode/unregisterGitH
 export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/changed';
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
+/**
+ * Asks a host reached through its GitHub environment to also share itself through a Dev Tunnel, with the host's own
+ * Dev Tunnels sign-in for the environment's GitHub account, so that editor windows can connect to it. Resolves to the
+ * tunnel, also when the host already shares one. Gated by `vscode.devTunnel`; only authenticated relay clients may
+ * call it.
+ */
+export const ShareDevTunnelExtensionMethod = 'vscode/shareDevTunnel';
+/** Stops a Dev Tunnel shared with {@link ShareDevTunnelExtensionMethod}; the GitHub environment stays shared. */
+export const StopDevTunnelExtensionMethod = 'vscode/stopDevTunnel';
+/**
+ * Asks the user of the host's application to sign in to Dev Tunnels with the environment's GitHub account, after
+ * {@link ShareDevTunnelExtensionMethod} failed because the host has no usable sign-in and the error's data set
+ * `canRequestSignIn`. Resolves once a window of the host's application shows the request, without waiting for the
+ * user. Gated like {@link ShareDevTunnelExtensionMethod}.
+ */
+export const RequestDevTunnelSignInExtensionMethod = 'vscode/requestDevTunnelSignIn';
+/**
+ * Host → client: the Dev Tunnel the host is shared through next to its GitHub environment changed. Params are an
+ * `IAgentHostDevTunnelStatus`.
+ */
+export const DevTunnelChangedNotification = 'vscode/devTunnel/changed';
 /**
  * Moves a single-chat session under another session (Block 4); advertised by `vscode.sessionMove` whether or not moving
  * chats is enabled, which can change after a client connected. A move while it is off is refused with `disabled`.
@@ -191,6 +233,13 @@ export const ListAgentExtensionsExtensionMethod = 'vscode/listAgentExtensions';
 export const SetAgentExtensionEnabledExtensionMethod = 'vscode/setAgentExtensionEnabled';
 export const AgentHostChatStateFileCapabilityMetaKey = 'vscode.getAgentHostSessionStateFile.chat';
 const AgentHostDetachedWorktreeCapabilityMetaKey = 'vscode.detachedWorktrees';
+/**
+ * Declares that the host starts a draft from a pull request picked after it was created: it takes the pull request's
+ * URL with the draft's first request, and its Checkout changeset operation checks out the head branch of a pull request
+ * given in its request metadata.
+ */
+const AgentHostPullRequestCheckoutCapabilityMetaKey = 'vscode.checkoutPullRequest';
+const AgentHostCreateBranchCapabilityMetaKey = 'vscode.createBranch';
 
 /** Namespaced VS Code implementation capabilities carried alongside standardized AHP initialize capabilities. */
 export interface IAgentHostExtensionInitializeResultMeta extends Record<string, unknown> {
@@ -204,6 +253,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostNativeImplementationMetaKey]?: true;
 	readonly [AgentHostChatStateFileCapabilityMetaKey]?: true;
 	readonly [AgentHostDetachedWorktreeCapabilityMetaKey]?: true;
+	readonly [AgentHostPullRequestCheckoutCapabilityMetaKey]?: true;
+	readonly [AgentHostCreateBranchCapabilityMetaKey]?: true;
 	/** Present when `createChat` honors a requested chat workspace (folder, worktree or scratch folder). */
 	readonly [AgentHostCreateChatWorkspaceCapabilityMetaKey]?: true;
 	/** Present when side chats can retain their origin without inheriting source context. */
@@ -229,8 +280,12 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	/** Present when the host forwards the client's agents and Git credentials to the processes it runs. */
 	readonly [AgentHostClientForwardingCapabilityMetaKey]?: true;
 	readonly [AgentHostCopilotExtensionsCapabilityMetaKey]?: true;
+	readonly [AgentHostPluginManagementCapability]?: true;
+	readonly [AgentHostSessionMcpEnablementCapability]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
+	/** Present when this relay client may ask the host to also share itself through a Dev Tunnel; the host's current status. */
+	readonly [AgentHostDevTunnelCapabilityMetaKey]?: IAgentHostDevTunnelStatus;
 	/** Present when a managing VS Code CLI can update this server; the method to request it. */
 	readonly [AgentHostUpgradeMethodCapabilityMetaKey]?: string;
 	/** Present with the upgrade method when this server knows its build. */
@@ -243,6 +298,10 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]?: true;
 	/** Present when scheduled chats can target an existing chat. */
 	readonly [AgentHostScheduledChatExistingConversationCapabilityMetaKey]?: true;
+	/** Present when this direct client may ask the host's decision model with {@link AskDecisionsExtensionMethod}. */
+	readonly [AgentHostDecisionsCapabilityMetaKey]?: true;
+	/** Present when the host has observed a valid CAPI secondary experiment assignment context. */
+	readonly [AgentHostSecondaryAssignmentContextMetaKey]?: string;
 }
 
 /** Standard AHP initialize response with typed VS Code-specific capability metadata. */
@@ -258,6 +317,8 @@ export function getAgentHostExtensionInitializeResultMeta(artifactRemoval = true
 		[AgentHostNativeImplementationMetaKey]: true,
 		[AgentHostChatStateFileCapabilityMetaKey]: true,
 		[AgentHostDetachedWorktreeCapabilityMetaKey]: true,
+		[AgentHostPullRequestCheckoutCapabilityMetaKey]: true,
+		[AgentHostCreateBranchCapabilityMetaKey]: true,
 		[AgentHostCreateChatWorkspaceCapabilityMetaKey]: true,
 		[AgentHostSideChatWithoutContextMetaKey]: true,
 		[AgentHostCreateSessionImportCapabilityMetaKey]: true,
@@ -290,10 +351,31 @@ export function supportsAgentHostDetachedWorktrees(result: IAgentHostExtensionIn
 	return meta?.[AgentHostDetachedWorktreeCapabilityMetaKey] === true;
 }
 
+/**
+ * Whether the host starts a draft from a pull request picked after it was created, taking the pull request with the
+ * draft's first request, and checks one out with its Checkout changeset operation.
+ */
+export function supportsAgentHostPullRequestCheckout(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostPullRequestCheckoutCapabilityMetaKey] === true;
+}
+
+/** Whether Checkout accepts a new branch name and starting ref. */
+export function supportsAgentHostCreateBranch(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostCreateBranchCapabilityMetaKey] === true;
+}
+
 /** Whether the host honors a workspace requested for a new peer chat on `createChat`. */
 export function supportsAgentHostCreateChatWorkspace(result: IAgentHostExtensionInitializeResult | undefined): boolean {
 	const meta = result?._meta;
 	return meta?.[AgentHostCreateChatWorkspaceCapabilityMetaKey] === true;
+}
+
+/** Whether the host answers {@link AskDecisionsExtensionMethod} for this connection. */
+export function supportsAgentHostDecisions(result: IAgentHostExtensionInitializeResult | undefined): boolean {
+	const meta = result?._meta;
+	return meta?.[AgentHostDecisionsCapabilityMetaKey] === true;
 }
 
 export const collectAgentHostDebugLogsParamsValidator = vObj({
@@ -397,7 +479,8 @@ export interface IAgentHostGitHubEnvironmentRegistration {
 	readonly name: string;
 }
 
-export interface IAgentHostExtensionCommandMap {
+export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationManagementCommandMap, IAgentHostCatalogManagementCommandMap {
+	[SetSessionMcpServerEnabledMethod]: { params: ValidatorType<typeof setSessionMcpServerEnabledParamsValidator>; result: void };
 	[ListManagedWorktreesExtensionMethod]: {
 		params: ValidatorType<typeof listManagedWorktreesParamsValidator>;
 		result: IAgentHostManagedWorktree[];
@@ -431,6 +514,9 @@ export interface IAgentHostExtensionCommandMap {
 		params: ValidatorType<typeof unregisterGitHubEnvironmentParamsValidator>;
 		result: void;
 	};
+	[ShareDevTunnelExtensionMethod]: { params: Record<string, never>; result: IAgentHostDevTunnel };
+	[StopDevTunnelExtensionMethod]: { params: Record<string, never>; result: void };
+	[RequestDevTunnelSignInExtensionMethod]: { params: Record<string, never>; result: void };
 	[InstallSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
@@ -487,6 +573,12 @@ export interface IAgentHostExtensionCommandMap {
 		/** `delivered` is false when the prompt had already ended, for example because its command finished. */
 		result: { delivered: boolean };
 	};
+	[AskDecisionsExtensionMethod]: {
+		/** Validated with `agentDecisionsRequestValidator`. */
+		params: IAgentDecisionsRequest;
+		/** Rejects with the runtime's typed failure in the error's `data.kind`; see `agentDecisionErrorData`. */
+		result: IAgentDecisionsResult;
+	};
 	'shutdown': { params: undefined; result: void };
 	'getNetworkDiagnosticsInfo': { params: undefined; result: IAgentHostNetworkDiagnosticsInfo };
 	'getManagedSettingsDiagnostics': { params: undefined; result: readonly IAgentHostManagedSettingsDiagnostics[] };
@@ -533,6 +625,7 @@ export interface IAgentHostExtensionCommandMap {
 export interface IAgentHostExtensionNotificationMap {
 	[ArtifactIntegrationUpdateNotification]: ArtifactIntegrationUpdate;
 	[GitHubEnvironmentChangedNotification]: IAgentHostGitHubEnvironmentStatus;
+	[DevTunnelChangedNotification]: IAgentHostDevTunnelStatus;
 	[DevContainerRelayMessageNotification]: ValidatorType<typeof devContainerRelayMessageValidator>;
 	[DevContainerRelayCloseNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
 	[DevContainerCloseConnectionNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
@@ -542,6 +635,7 @@ export interface IAgentHostExtensionNotificationMap {
 	[DevContainerConnectFailureNotification]: ValidatorType<typeof devContainerConnectFailureValidator>;
 	[ClientForwardingDataNotification]: ValidatorType<typeof clientForwardingDataParamsValidator>;
 	[ClientForwardingCloseNotification]: ValidatorType<typeof clientForwardingCloseParamsValidator>;
+	[SecondaryAssignmentContextChangedNotification]: ISecondaryAssignmentContextChangedParams;
 }
 
 export interface IAgentHostWorkspaceTrustRequest {
@@ -585,6 +679,7 @@ export interface IAgentHostExtensionServerCommandMap {
 		params: IAgentHostMcpAuthenticationRequest;
 		result: { authenticated: boolean };
 	};
+	[ListClientRecentFoldersExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof listClientRecentFoldersResultValidator> };
 	[DescribeClientForwardingExtensionMethod]: { params: Record<string, never>; result: ValidatorType<typeof describeClientForwardingResultValidator> };
 	[OpenClientForwardingExtensionMethod]: { params: ValidatorType<typeof openClientForwardingParamsValidator>; result: Record<string, never> };
 	[ClientGitCredentialExtensionMethod]: { params: ValidatorType<typeof clientGitCredentialParamsValidator>; result: ValidatorType<typeof clientGitCredentialResultValidator> };

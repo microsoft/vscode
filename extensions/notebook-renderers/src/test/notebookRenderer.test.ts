@@ -277,6 +277,22 @@ suite('Notebook builtin output renderer', () => {
 		assert.ok(inserted.innerHTML.indexOf('shouldBeTruncated') === -1, `Beginning content should be truncated`);
 	});
 
+	test('Render stdout with the sentence-ending period outside the file link', async () => {
+		const path = '/workspace/vscode-jupyter/src/interactive-window/commands/commandRegistry.ts';
+		const text = `The following file exists in your file system, but does not open in VS Code ${path}.\n`;
+		for (const linkifyFilePaths of [true, false]) {
+			const renderer = await activate(createContext({ linkifyFilePaths }));
+			assert.ok(renderer);
+			const outputElement = new OutputHtml().getFirstOuputElement();
+			await renderer.renderOutputItem(createOutputItem(text, stdoutMimeType), outputElement);
+
+			const link = outputElement.querySelector('a');
+			assert.strictEqual(link?.getAttribute('href'), linkifyFilePaths ? path : undefined);
+			assert.strictEqual(link?.textContent, linkifyFilePaths ? path : undefined);
+			assert.strictEqual(outputElement.textContent, text);
+		}
+	});
+
 	test(`Render filepath links in text output when enabled`, async () => {
 		LinkDetector.injectedHtmlCreator = (value: string) => value;
 		const context = createContext({ outputWordWrap: true, outputScrolling: true, linkifyFilePaths: true });
@@ -509,6 +525,32 @@ suite('Notebook builtin output renderer', () => {
 		const inserted = outputElement.firstChild as HTMLElement;
 		assert.ok(inserted, `nothing appended to output element: ${outputElement.innerHTML}`);
 		assert.ok(outputElement.innerHTML.indexOf('class="code-background-colored"') === -1, `inner HTML:\n ${outputElement.innerHTML}`);
+	});
+
+	test(`Scrollable outputs wrap content in a child div so padding stays inside the text-cursor area`, async () => {
+		const context = createContext({ outputWordWrap: false, outputScrolling: true });
+		const renderer = await activate(context);
+		assert.ok(renderer, 'Renderer not created');
+
+		const results: Record<string, { hasScrollable: boolean; childTag: string | undefined }> = {};
+		for (const mimeType of [...textLikeMimeTypes, errorMimeType]) {
+			const outputElement = new OutputHtml().getFirstOuputElement();
+			const value = mimeType === errorMimeType ? JSON.stringify(rawIPythonError) : 'line 1\nline 2';
+			await renderer!.renderOutputItem(createOutputItem(value, mimeType), outputElement);
+			const scrollable = outputElement.firstChild as HTMLElement;
+			const innerChild = scrollable.firstElementChild;
+			results[mimeType] = {
+				hasScrollable: scrollable.classList.contains('scrollable'),
+				childTag: innerChild?.tagName.toLowerCase()
+			};
+		}
+
+		assert.deepStrictEqual(results, {
+			'text/plain': { hasScrollable: true, childTag: 'div' },
+			[stdoutMimeType]: { hasScrollable: true, childTag: 'div' },
+			[stderrMimeType]: { hasScrollable: true, childTag: 'div' },
+			[errorMimeType]: { hasScrollable: true, childTag: 'div' },
+		});
 	});
 
 });

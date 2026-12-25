@@ -5,20 +5,19 @@
 
 import type WebSocket from 'ws';
 import * as cp from 'child_process';
-import { raceCancellationError } from '../../../base/common/async.js';
-import { streamToBuffer, type VSBuffer } from '../../../base/common/buffer.js';
-import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import type { IncomingMessage } from 'http';
+import type { VSBuffer } from '../../../base/common/buffer.js';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { autorun } from '../../../base/common/observable.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { removeAnsiEscapeCodes } from '../../../base/common/strings.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import type { IRequestContext } from '../../../base/parts/request/common/request.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import { IProductService } from '../../product/common/productService.js';
-import { IRequestService, isSuccess } from '../../request/common/request.js';
+import { IRequestService } from '../../request/common/request.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { telemetryLevelToAgentHostValue } from '../common/agentHostTelemetry.js';
 import { redactToken, RemoteAgentHostBootstrapProgressReporter } from '../common/remoteAgentHostBootstrapProgress.js';
@@ -32,12 +31,14 @@ import {
 	WSL_INSTALL_SERVER_LIBRARIES_COMMAND,
 } from '../common/wslRemoteAgentHost.js';
 import { buildCLIDownloadUrl, getRemoteCLIBin, resolveRemotePlatform } from './sshRemoteAgentHostHelpers.js';
+import { downloadRemoteAgentHostCliArchive } from './remoteAgentHostCliInstaller.js';
 import {
 	composeAgentHostBootstrapScript,
 	composeCLIInstallScript,
 	composeDistroProbeScript,
 	decodeWslOutput,
 	extractAgentHostWebSocketURL,
+	getAgentHostResponseErrorMessage,
 	getWslExePath,
 	getWslLoginShellArgs,
 	isWSLSupported,
@@ -51,9 +52,6 @@ import {
 } from './wslRemoteAgentHostHelpers.js';
 
 const LOG_PREFIX = '[WSLRemoteAgentHost]';
-
-/** Max time to download the CLI archive on this computer. */
-const CLI_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 /** Max time to extract the CLI archive inside the distro and verify it runs. */
 const CLI_INSTALL_TIMEOUT_MS = 2 * 60_000;
@@ -77,6 +75,9 @@ const WEBSOCKET_OPEN_TIMEOUT_MS = 30_000;
 
 /** Max stdout/stderr lines kept buffered for diagnostic context on failure. */
 const OUTPUT_BUFFER_LINES = 50;
+
+/** Max bytes read from the body of a response other than the WebSocket upgrade. */
+const MAX_RESPONSE_BODY_BYTES = 16 * 1024;
 
 interface IWSLSession {
 	readonly distro: string;
@@ -166,6 +167,11 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 			this._nativeRequire = nodeModule.createRequire(import.meta.url);
 		}
 		return this._nativeRequire;
+	}
+
+	protected async _loadWebSocket(): Promise<typeof WebSocket> {
+		const nativeRequire = await this._getNativeRequire();
+		return nativeRequire('ws') as typeof WebSocket;
 	}
 
 	async isWSLAvailable(): Promise<boolean> {
@@ -526,7 +532,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		let ws: WebSocket;
 		let connection: IWSLRelayLease | undefined;
 		try {
-			ws = await this._openWebSocket(session.url);
+			ws = await this._openWebSocket(session.url, session.distro);
 			if (this._sessions.get(session.distro) !== session) {
 				ws.close();
 				throw new Error(`${LOG_PREFIX} Agent host session for '${session.distro}' was closed while acquiring a relay.`);
@@ -775,27 +781,10 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	}
 
 	protected async _downloadCLI(url: string): Promise<VSBuffer> {
-		const cts = new CancellationTokenSource();
-		const timer = setTimeout(() => cts.cancel(), CLI_DOWNLOAD_TIMEOUT_MS);
 		try {
-			const context = await this._requestService.request({ type: 'GET', url, callSite: 'wslRemoteAgentHost.downloadCLI' }, cts.token);
-			if (!isSuccess(context)) {
-				abortResponse(context);
-				throw new Error(`HTTP ${context.res.statusCode}`);
-			}
-			// The request service stops cancelling once headers arrive, so a body that stalls must be aborted here.
-			const cancellation = cts.token.onCancellationRequested(() => abortResponse(context));
-			try {
-				return await raceCancellationError(streamToBuffer(context.stream), cts.token);
-			} finally {
-				cancellation.dispose();
-			}
+			return await downloadRemoteAgentHostCliArchive(this._requestService, url, 'wslRemoteAgentHost.downloadCLI', CancellationToken.None);
 		} catch (error) {
-			const reason = cts.token.isCancellationRequested ? `timed out after ${CLI_DOWNLOAD_TIMEOUT_MS / 1000}s` : toErrorMessage(error);
-			throw new Error(localize('wslCliDownloadFailed', "Failed to download the VS Code CLI on this computer from {0}: {1}", url, reason));
-		} finally {
-			clearTimeout(timer);
-			cts.dispose();
+			throw new Error(localize('wslCliDownloadFailed', "Failed to download the VS Code CLI on this computer from {0}: {1}", url, toErrorMessage(error)));
 		}
 	}
 
@@ -807,9 +796,8 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		}
 	}
 
-	protected async _openWebSocket(url: string): Promise<WebSocket> {
-		const nativeRequire = await this._getNativeRequire();
-		const WS = nativeRequire('ws') as typeof WebSocket;
+	protected async _openWebSocket(url: string, distro: string): Promise<WebSocket> {
+		const WS = await this._loadWebSocket();
 		const deadline = Date.now() + WEBSOCKET_OPEN_TIMEOUT_MS;
 		let lastError: unknown;
 		// On the first connect to a freshly-booted distro, the agent host
@@ -826,7 +814,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 				throw new Error(`${LOG_PREFIX} Timed out opening WebSocket to ${redactToken(url)} after ${WEBSOCKET_OPEN_TIMEOUT_MS}ms${lastError ? `: ${lastError instanceof Error ? lastError.message : String(lastError)}` : ''}`);
 			}
 			try {
-				return await this._tryOpenWebSocket(new WS(url), url, remaining);
+				return await this._tryOpenWebSocket(new WS(url), url, distro, remaining);
 			} catch (err) {
 				lastError = err;
 				if (!isConnectionRefused(err)) {
@@ -840,7 +828,7 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 		}
 	}
 
-	private _tryOpenWebSocket(ws: WebSocket, url: string, timeoutMs: number): Promise<WebSocket> {
+	private _tryOpenWebSocket(ws: WebSocket, url: string, distro: string, timeoutMs: number): Promise<WebSocket> {
 		return new Promise<WebSocket>((resolve, reject) => {
 			const timeoutHandle = setTimeout(() => {
 				try {
@@ -851,6 +839,20 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 			ws.once('open', () => {
 				clearTimeout(timeoutHandle);
 				resolve(ws);
+			});
+			// Without this listener, `ws` fails with just the status code. The agent
+			// host's body explains it, such as the error output of a server that
+			// couldn't start. Closing the WebSocket afterwards aborts the request.
+			ws.once('unexpected-response', (_request, response) => {
+				void readResponseBody(response).then(rawBody => {
+					clearTimeout(timeoutHandle);
+					const body = redactToken(rawBody);
+					this._logService.warn(`${LOG_PREFIX} Agent host in '${distro}' responded with HTTP ${response.statusCode}: ${body}`);
+					reject(new Error(getAgentHostResponseErrorMessage(distro, response.statusCode, body)));
+					try {
+						ws.close();
+					} catch { /* ignore */ }
+				});
 			});
 			ws.once('error', err => {
 				clearTimeout(timeoutHandle);
@@ -863,14 +865,23 @@ export class WSLRemoteAgentHostMainService extends Disposable implements IWSLRem
 	}
 }
 
-/**
- * Stops reading a response and closes it. Destroying the body stream alone
- * leaves Node's underlying response downloading, so it is destroyed too.
- */
-function abortResponse(context: IRequestContext): void {
-	context.stream.destroy();
-	const response: IRequestContext['res'] & { readonly destroy?: () => void } = context.res;
-	response.destroy?.();
+/** Reads up to {@link MAX_RESPONSE_BODY_BYTES} of a response's body, or what arrived before it failed. */
+function readResponseBody(response: IncomingMessage): Promise<string> {
+	return new Promise(resolve => {
+		const chunks: Buffer[] = [];
+		let length = 0;
+		const done = () => resolve(Buffer.concat(chunks).subarray(0, MAX_RESPONSE_BODY_BYTES).toString('utf8'));
+		response.on('data', (chunk: Buffer) => {
+			chunks.push(chunk);
+			length += chunk.length;
+			if (length >= MAX_RESPONSE_BODY_BYTES) {
+				response.destroy();
+			}
+		});
+		response.once('end', done);
+		response.once('error', done);
+		response.once('close', done);
+	});
 }
 
 /**

@@ -18,6 +18,7 @@ import { AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExte
 import { AHP_CANVAS_SCHEME } from './canvasUri.js';
 import { ClientForwardingDataNotification, ClientGitCredentialExtensionMethod } from './clientForwardingProtocol.js';
 import { redactAgentPermissionFeedback } from './meta/agentPermissionResponseMeta.js';
+import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod } from './agentHostCatalogManagement.js';
 
 export type AhpLogDirection = 'c2s' | 's2c';
 
@@ -448,7 +449,16 @@ function redactAuthenticationRequest(message: Record<string, unknown>): Record<s
  * would otherwise be required to find every URI in a message payload.
  */
 function _ahpReplacer(this: unknown, _key: string, value: unknown): unknown {
+	if (_key === 'ownershipToken') {
+		return '<redacted>';
+	}
 	if (isRecord(value)) {
+		if ((value.method === AddMcpServerConfigurationMethod || value.method === ApplyCustomizationInstallationMethod) && isRecord(value.params)) {
+			return { ...value, params: { provider: value.params.provider, content: '<redacted customization mutation>' } };
+		}
+		if ((value.kind === 'review' || value.kind === 'configuration') && typeof value.hostGeneration === 'string' && typeof value.ownershipToken === 'string') {
+			return { kind: value.kind, hostGeneration: value.hostGeneration, content: '<redacted customization preparation>' };
+		}
 		if (typeof value.authorization === 'string') {
 			return { ...value, authorization: '<redacted>' };
 		}

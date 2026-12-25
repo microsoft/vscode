@@ -328,23 +328,16 @@ export function fromVsix(vsixPath: string, { name: extensionName, version, sha25
 }
 
 
-export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string }; latest?: boolean }): Stream {
+export function fromGithub({ name, version, repo, sha256, metadata }: IExtensionDefinition, options?: { asset?: { assetName: string; sha256: string } }): Stream {
 	const asset = options?.asset;
-	const latest = options?.latest ?? false;
-	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${latest ? 'latest' : version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
-	if (latest) {
-		fancyLog(ansiColors.yellow(`Warning: skipping checksum validation for ${name} (downloading latest release, no pinned checksum available)`));
-	}
+	fancyLog('Downloading extension from GH:', ansiColors.yellow(`${name}@${version}`), asset ? ansiColors.gray(`(${asset.assetName})`) : '', '...');
 
 	const packageJsonFilter = filter('package.json', { restore: true });
 
 	return fetchGithub(new URL(repo).pathname, {
 		version,
 		name: asset ? asset.assetName : name => name.endsWith('.vsix'),
-		// The checksum is tied to a specific version; when resolving the latest release the
-		// downloaded asset differs, so it cannot be validated against the pinned checksum.
-		checksumSha256: latest ? undefined : (asset ? asset.sha256 : sha256),
-		latest
+		checksumSha256: asset ? asset.sha256 : sha256,
 	})
 		.pipe(buffer())
 		.pipe(vinylZip.src())

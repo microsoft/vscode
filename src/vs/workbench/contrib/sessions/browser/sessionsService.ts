@@ -18,10 +18,9 @@ import { createDecorator, IInstantiationService } from '../../../../platform/ins
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
-import { localize } from '../../../../nls.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
 import { IChatMovedEvent } from '../common/sessionsProvider.js';
@@ -31,7 +30,7 @@ import { requestSessionWorkspaceTrust } from '../../../services/sessions/browser
 import { ClosedItemHistory } from './closedItemHistory.js';
 import { SessionNavigationIntent, SessionsNavigation } from './sessionNavigation.js';
 import { SessionsRecencyHistory } from '../../../services/sessions/browser/sessionsRecencyHistory.js';
-import { VisibleSessions } from '../../../services/sessions/browser/visibleSessions.js';
+import { IVisibleChatCloseOptions, VisibleSessions } from '../../../services/sessions/browser/visibleSessions.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ISessionsPartService, SessionGridRequest } from '../../../services/sessions/browser/sessionsPartService.js';
 import { IChatHostClosedChat, IChatHostOpener, IChatHostOpenerService } from '../../../services/sessions/browser/chatHostOpener.js';
@@ -42,6 +41,7 @@ import { setHostSessionContextKeys } from '../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { ISessionOpenTelemetryAttempt, ISessionOpenTelemetryService, SessionOpenSource } from './sessionOpenTelemetryService.js';
 import { isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ISessionGridState, evenSessionGrid, isSessionGridState, projectSessionGrid } from '../../../browser/parts/sessions/sessionGridState.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
@@ -119,6 +119,13 @@ export interface IOpenNewSessionOptions extends ICreateNewSessionOptions {
 	/** Require the created draft to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
 	/**
+	 * Whether to prompt the user when the workspace requires trust that has not
+	 * yet been granted. Defaults to `true`. When `false`, an untrusted workspace
+	 * returns `{ session: undefined, trustDeclined: false, trustRequired: true }`
+	 * without showing a trust dialog.
+	 */
+	readonly promptForTrust?: boolean;
+	/**
 	 * Create the draft in this slot instead of the main composer's. Like {@link preserveCustomView}, the Sessions grid,
 	 * navigation and custom view are left alone; the result is the slot's draft.
 	 */
@@ -140,6 +147,8 @@ export interface IOpenNewComposerOptions {
 	readonly modeId?: string;
 	/** Require the composer's drafts to start in a Dev Container rather than falling back to host execution. */
 	readonly requireDevContainer?: boolean;
+	/** Aims the composer at a chat without a workspace, a quick chat, rather than at the window's folder ({@link INewSessionTarget.noWorkspace}). */
+	readonly noWorkspace?: boolean;
 	/** Opens the composer to the side. */
 	readonly toSide?: boolean;
 	readonly draftSlot?: never;
@@ -157,18 +166,40 @@ export interface IOpenNewSessionResult {
 	readonly session: ISession | undefined;
 	readonly trustDeclined: boolean;
 	/**
+	 * `true` when `promptForTrust: false` was passed and the folder or workspace
+	 * required trust that has not yet been granted (so no dialog was shown).
+	 */
+	readonly trustRequired?: boolean;
+	/**
 	 * Whether {@link session} is a draft created for this request. Otherwise it is a draft shown before, such as when
 	 * creating one fails.
 	 */
 	readonly created?: boolean;
 }
 
+/**
+ * The trust request for a new session in `folderUri`, made before the session is created. The agent works in every
+ * folder of the session, not only its first, so it lists all of them. It also lists the session's saved workspace file,
+ * as an editor window trusts a workspace with its folders, unless the Agents window wrote that file itself (see
+ * {@link isSessionWorkspaceFileTrustRequired}); an untitled workspace's file is left out too. The dialog asks for those
+ * not yet trusted, all together, and its message fits how many it shows.
+ */
+export function getNewSessionTrustRequest(folderUri: URI, options: Pick<IOpenNewSessionOptions, 'folders' | 'workspaceConfig'> | undefined, environmentService: IWorkbenchEnvironmentService): ResourceTrustRequestOptions & { readonly uris: readonly URI[] } {
+	const workspaceFile = options?.workspaceConfig?.uri;
+	return {
+		uri: folderUri,
+		uris: getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders),
+		workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, environmentService) ? workspaceFile : undefined,
+		...getSessionFoldersTrustMessages(),
+	};
+}
+
 /** Options for {@link ISessionsService.closeChat}. */
-export interface ICloseChatOptions {
+export interface ICloseChatOptions extends IVisibleChatCloseOptions {
 	/**
 	 * Do not remember the chat as the most recently closed item. Used by batch
-	 * closes (e.g. "Close All Chats"), where remembering just the final chat of
-	 * the batch would make one arbitrary member of it reopenable.
+	 * closes (e.g. "Close All Chats" and "Close Others"), where remembering just
+	 * the final chat of the batch would make one arbitrary member of it reopenable.
 	 */
 	readonly skipHistory?: boolean;
 	/**
@@ -370,7 +401,8 @@ export interface ISessionsService extends ISessionGridPanes {
 
 	/**
 	 * Close a chat from the session view. The chat is hidden from the tab strip
-	 * and can be reopened from the session header's chats dropdown.
+	 * and can be reopened from the session header's chats dropdown. The main chat
+	 * only closes with {@link ICloseChatOptions.allowMainChat}.
 	 */
 	closeChat(session: ISession, chat: IChat, options?: ICloseChatOptions): Promise<void>;
 
@@ -689,10 +721,14 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._register(this.sessionsManagementService.onDidDeleteSession(session => this._recencyHistory.remove(entry => entry.kind === 'session' && this.uriIdentityService.extUri.isEqual(entry.sessionResource, session.resource))));
 
 		this._register(autorun(reader => {
-			if (this.customViewService.activeCustomViewOpen.read(reader)) {
+			const customViewOpen = this.customViewService.activeCustomViewOpen.read(reader);
+			if (customViewOpen) {
 				this._openSessionCts.value?.cancel();
 				this.windowCanvasService.deactivateCanvas();
-				this._recordNavigation();
+				// Like a restored canvas, a restored view is not the user's navigation.
+				if (customViewOpen.source !== 'restore') {
+					this._recordNavigation();
+				}
 			}
 		}));
 		this._register(autorun(reader => {
@@ -952,6 +988,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 					const gridChat = this._gridChatFor(activeSession, chat);
 					this._visibility.openChat(activeSession, gridChat);
 					this._visibility.setActiveChat(activeSession, gridChat);
+					this._hideRestoredMainChat(activeSession, gridChat);
 				}
 			}));
 		}
@@ -962,6 +999,8 @@ export class SessionsService extends Disposable implements ISessionsService {
 		// active chat so reopening the session restores its selected chat. The
 		// chat visibility is persisted deterministically in `closeChat`/`openChat`
 		// instead, so it never depends on chats being loaded or on autorun timing.
+		// The main chat also shows again by itself once it is the chat shown, such
+		// as when the last other chat is deleted, so that is persisted here too.
 		disposables.add(autorun(reader => {
 			const chat = paneChat.read(reader);
 			if (chat && chat.status.read(undefined) !== SessionStatus.Untitled) {
@@ -977,6 +1016,9 @@ export class SessionsService extends Disposable implements ISessionsService {
 					activeChatResource: chat.resource.toString(),
 					activeChatOrigin: chat.origin?.kind,
 				});
+				if (this.uriIdentityService.extUri.isEqual(chat.resource, activeSession.mainChat.read(undefined).resource)) {
+					this._setMainChatHidden(activeSession, false);
+				}
 			}
 		}));
 
@@ -1488,7 +1530,7 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		// Closing hides the chat from the tab strip; it stays reopenable from the
 		// session header's chats dropdown.
-		this._visibility.closeChat(session, chat);
+		this._visibility.closeChat(session, chat, options);
 		this._setChatVisibilityState(session, chat, false);
 		if (!options?.skipHistory) {
 			this._closedItems.recordClosedChat(session, chat.resource);
@@ -1594,10 +1636,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 	 * it survives switching the session out of the grid (which disposes its
 	 * slot state) and reloads. Done synchronously on the close/open action rather
 	 * than reactively from `closedChats`, which would depend on the session's
-	 * chats being loaded. The main chat can never be closed and is ignored.
+	 * chats being loaded. The main chat hides only when the view model agrees, so
+	 * it follows that instead, see {@link _syncMainChatVisibilityState}.
 	 */
 	private _setChatVisibilityState(session: ISession, chat: IChat, visible: boolean): void {
 		if (this.uriIdentityService.extUri.isEqual(chat.resource, session.mainChat.get().resource)) {
+			this._syncMainChatVisibilityState(session);
 			return;
 		}
 		const existing = this._sessionStates.get(session.resource);
@@ -1624,6 +1668,54 @@ export class SessionsService extends Disposable implements ISessionsService {
 			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
 			openedChatResources: openedChatResources.size ? [...openedChatResources] : undefined,
 		});
+		// Closing the last other chat falls back to the main chat, which shows as a tab again.
+		this._syncMainChatVisibilityState(session);
+	}
+
+	/**
+	 * Persist whether the main chat is hidden from the tab strip as the view model has it: it hides
+	 * only when asked to and another chat remains, and shows again once it is the chat shown.
+	 */
+	private _syncMainChatVisibilityState(session: ISession): void {
+		const { extUri } = this.uriIdentityService;
+		const mainResource = session.mainChat.get().resource;
+		const slot = this._slotPaneOf(session.sessionId);
+		// The closed chats the view model reports are those of the chats loaded so far.
+		if (slot && session.chats.get().some(chat => extUri.isEqual(chat.resource, mainResource))) {
+			this._setMainChatHidden(session, slot.tabs.closedChats.get().some(chat => extUri.isEqual(chat.resource, mainResource)));
+		}
+	}
+
+	private _setMainChatHidden(session: ISession, hidden: boolean): void {
+		const existing = this._sessionStates.get(session.resource);
+		const mainResource = session.mainChat.get().resource.toString();
+		const closedChatResources = new Set(existing?.closedChatResources);
+		if (closedChatResources.has(mainResource) === hidden) {
+			return;
+		}
+		if (hidden) {
+			closedChatResources.add(mainResource);
+		} else {
+			closedChatResources.delete(mainResource);
+		}
+		this._sessionStates.set(session.resource, {
+			...existing,
+			sessionResource: session.resource.toString(),
+			closedChatResources: closedChatResources.size ? [...closedChatResources] : undefined,
+		});
+	}
+
+	/**
+	 * The chat a session was left on can load after the session: until then its main chat shows, closed or not, as the only
+	 * chat there is. Once that chat shows, a main chat that was closed hides again, unless it was opened since.
+	 */
+	private _hideRestoredMainChat(session: ISession, shownChat: IChat): void {
+		const mainChat = session.mainChat.get();
+		if (this.uriIdentityService.extUri.isEqual(shownChat.resource, mainChat.resource)
+			|| !this._sessionStates.get(session.resource)?.closedChatResources?.includes(mainChat.resource.toString())) {
+			return;
+		}
+		this._visibility.closeChat(session, mainChat, { allowMainChat: true });
 	}
 
 	private _applyActiveChatSelection(session: ISession, options: IOpenSessionOptions | undefined): void {
@@ -1636,8 +1728,10 @@ export class SessionsService extends Disposable implements ISessionsService {
 		}
 		const mainChat = session.mainChat.get();
 		this._visibility.setActiveChat(session, mainChat);
+		// Selecting the main chat shows it as a tab again, also in a session that is not in the grid yet.
+		this._setMainChatHidden(session, false);
 		this._sessionStates.set(session.resource, {
-			...state,
+			...this._sessionStates.get(session.resource),
 			sessionResource: session.resource.toString(),
 			activeChatResource: mainChat.resource.toString(),
 			activeChatOrigin: mainChat.origin?.kind,
@@ -2205,24 +2299,27 @@ export class SessionsService extends Disposable implements ISessionsService {
 			// reflects the workspace that is actually about to be created.
 			const resolved = this.sessionsManagementService.resolveWorkspace(folderUri, options?.providerId);
 			if (resolved?.workspace.requiresWorkspaceTrust) {
-				// The agent works in every folder of the session, not only its first: those not yet trusted are asked for together
-				const folders = options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri];
-				// As an editor window trusts a workspace: its folders and its saved workspace file, together
-				const workspaceFile = options?.workspaceConfig?.uri;
-				const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
-					uri: folderUri,
-					uris: folders,
-					workspaceFile: workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined,
-					// The dialog says the one it shows: those of the folders not yet trusted as it is shown
-					message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-					pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
-					remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
-				});
-				if (token.isCancellationRequested) {
-					return { session: undefined, trustDeclined: false };
-				}
-				if (!trusted) {
-					return { session: undefined, trustDeclined: true };
+				const trustRequest = getNewSessionTrustRequest(folderUri, options, this.environmentService);
+				if (options?.promptForTrust === false) {
+					const urisToCheck = trustRequest.workspaceFile ? [...trustRequest.uris, trustRequest.workspaceFile] : trustRequest.uris;
+					const trustInfos = await Promise.all(urisToCheck.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri)));
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trustInfos.every(info => info.trusted)) {
+						return { session: undefined, trustDeclined: false, trustRequired: true };
+					}
+				} else {
+					const trusted = await this.workspaceTrustRequestService.requestResourcesTrust({
+						...trustRequest,
+						remoteHostLabel: this.sessionsManagementService.getRemoteHostLabel(resolved.workspace, resolved.providerId),
+					});
+					if (token.isCancellationRequested) {
+						return { session: undefined, trustDeclined: false };
+					}
+					if (!trusted) {
+						return { session: undefined, trustDeclined: true };
+					}
 				}
 			}
 
@@ -2464,11 +2561,12 @@ export class SessionsService extends Disposable implements ISessionsService {
 	}
 
 	hideChatFromGrid(session: ISession, chat: URI): IDisposable {
-		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
-		// The session leaves the grid too when that was the only chat it shows there. Subagent chats it does not show as
+		// The session leaves the grid too when that is the only chat it shows there. Subagent chats it does not show as
 		// tabs do not keep it there: they open on demand. Only its own slot leaves: its chats in panes of their own stay.
+		// Read before the hold: with the chat gone, a closed main chat shows again as the chat left, and would keep the session.
 		const slot = this._slotPaneOf(session.sessionId);
 		const onlyChat = !!slot && slot.tabs.visibleChatTabs.get().every(tab => this.uriIdentityService.extUri.isEqual(tab.resource, chat));
+		const hold = this._visibility.hideChatFromGrid(session.sessionId, chat);
 		if (onlyChat) {
 			this._cancelRestore();
 			this._startOpenSession();

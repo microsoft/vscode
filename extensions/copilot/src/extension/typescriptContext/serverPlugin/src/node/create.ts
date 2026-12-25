@@ -5,7 +5,7 @@
 import type tt from 'typescript/lib/tsserverlibrary';
 import { computeContext, nesRename, prepareNesRename } from '../common/api';
 import { CharacterBudget, ComputeContextSession, ContextResult, RequestContext } from '../common/contextProvider';
-import { ErrorCode, RenameKind, type CachedContextRunnableResult, type ComputeContextRequest, type ComputeContextResponse, type ContextRunnableResultId, type CustomResponse, type NesRenameRequest, type NesRenameResponse, type PingResponse, type PrepareNesRenameRequest, type PrepareNesRenameResponse, type Range, type RegionContextRequest, type RegionContextResponse, type RenameGroup, type StructuralDiffRequest, type StructuralDiffResponse } from '../common/protocol';
+import { ErrorCode, RenameKind, StructuralDiffScriptKind, type CachedContextRunnableResult, type ComputeContextRequest, type ComputeContextResponse, type ContextRunnableResultId, type CustomResponse, type NesRenameRequest, type NesRenameResponse, type PingResponse, type PrepareNesRenameRequest, type PrepareNesRenameResponse, type Range, type RegionContextRequest, type RegionContextResponse, type RenameGroup, type StructuralDiffRequest, type StructuralDiffResponse } from '../common/protocol';
 import { RegionContextProvider } from '../common/regionContextProvider';
 import { computeStructuralDiff } from '../common/structuralDiff';
 import { CancellationTokenWithTimer, Sessions } from '../common/typescripts';
@@ -227,7 +227,8 @@ const structuralDiffHandler = (request: StructuralDiffRequest): StructuralDiffHa
 	if (args === undefined) {
 		return { response: { error: ErrorCode.noArguments, message: 'No arguments provided' }, responseRequired: true };
 	}
-	if (typeof args.fileName !== 'string' || typeof args.originalText !== 'string' || typeof args.modifiedText !== 'string' || !Array.isArray(args.changes)) {
+	if (typeof args.fileName !== 'string' || (args.scriptKind !== StructuralDiffScriptKind.TS && args.scriptKind !== StructuralDiffScriptKind.TSX)
+		|| typeof args.originalText !== 'string' || typeof args.modifiedText !== 'string' || !Array.isArray(args.changes)) {
 		return { response: { error: ErrorCode.invalidArguments, message: 'Invalid structural diff arguments' }, responseRequired: true };
 	}
 

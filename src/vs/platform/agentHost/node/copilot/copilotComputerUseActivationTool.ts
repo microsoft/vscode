@@ -239,7 +239,8 @@ export class CopilotComputerUseActivation {
 	}
 }
 
-function findBuiltinPlugin(plugins: readonly ICopilotRuntimePlugin[]): ICopilotRuntimePlugin | undefined {
+/** Finds the Computer Use plugin the host registered as a trusted built-in among the runtime's plugins. */
+export function findBuiltinPlugin(plugins: readonly ICopilotRuntimePlugin[]): ICopilotRuntimePlugin | undefined {
 	return plugins.find(plugin => plugin.name === COMPUTER_USE_PLUGIN_NAME && plugin.source === 'builtin');
 }
 

@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { IAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { BugIndicatingError } from '../../../../../base/common/errors.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { autorun, IObservable } from '../../../../../base/common/observable.js';
@@ -22,6 +22,7 @@ import { IParsedChatRequest } from '../requestParser/chatParserTypes.js';
 import { IChatModel, IChatProgressRenderableResponseContent, IChatRequestDisablement, IChatRequestModel, IChatResponseModel, IChatTextEditGroup, IResponse } from './chatModel.js';
 import { ChatStreamStatsTracker, IChatStreamStats } from './chatStreamStats.js';
 import { countWords } from './chatWordCounter.js';
+import { IChatSuggestedRequest, IChatSuggestedRequestService } from '../sessionObserver/chatSessionObserver.js';
 
 export function isRequestVM(item: unknown): item is IChatRequestViewModel {
 	return !!item && typeof item === 'object' && 'message' in item;
@@ -39,6 +40,10 @@ export function isScheduledRequestVM(item: unknown): item is IChatScheduledReque
 	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'scheduledRequest';
 }
 
+export function isSuggestedRequestVM(item: unknown): item is IChatSuggestedRequestViewModel {
+	return !!item && typeof item === 'object' && 'kind' in item && item.kind === 'suggestedRequest';
+}
+
 interface IChatViewModelItemWithPendingState {
 	readonly id: string;
 	readonly kind?: string;
@@ -46,7 +51,7 @@ interface IChatViewModelItemWithPendingState {
 }
 
 function isPendingChatViewModelItem(item: IChatViewModelItemWithPendingState): boolean {
-	return item.kind === 'pendingDivider' || item.kind === 'scheduledRequest' || item.pendingKind !== undefined;
+	return item.kind === 'pendingDivider' || item.kind === 'scheduledRequest' || item.kind === 'suggestedRequest' || item.pendingKind !== undefined;
 }
 
 /**
@@ -151,6 +156,7 @@ export interface IChatRequestViewModel {
 	readonly artifactRequest?: IChatRequestModel['artifactRequest'];
 	readonly systemInitiatedLabel?: string;
 	readonly origin?: IChatRequestModel['origin'];
+	readonly agentHostMetadata?: IChatRequestModel['agentHostMetadata'];
 }
 
 export interface IChatResponseRenderData {
@@ -299,7 +305,20 @@ export interface IChatScheduledRequestViewModel extends IChatScheduledRequest {
 	currentRenderedHeight: number | undefined;
 }
 
-export type ChatViewModelItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel | IChatScheduledRequestViewModel;
+/** A suggested message: shown after the pending requests, never one of the model's requests or queued, never sent on its own. */
+export interface IChatSuggestedRequestViewModel {
+	readonly kind: 'suggestedRequest';
+	readonly id: string;
+	readonly sessionResource: URI;
+	readonly dataId: string;
+	readonly isComplete: true;
+	readonly text: string;
+	readonly label: string;
+	readonly warning?: string;
+	currentRenderedHeight: number | undefined;
+}
+
+export type ChatViewModelItem = IChatRequestViewModel | IChatResponseViewModel | IChatPendingDividerViewModel | IChatScheduledRequestViewModel | IChatSuggestedRequestViewModel;
 
 export interface IChatPendingDividerViewModel {
 	readonly kind: 'pendingDivider';
@@ -390,6 +409,7 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			this._onDidDisposeModel.fire();
 		}));
 		this._register(_model.onDidChangePendingRequests(() => this._onDidChange.fire(null)));
+		this._register(this._suggestedRequestListener);
 		this._register(autorun(reader => {
 			_model.pendingRequestHandoffs.read(reader);
 			if (!modelDisposed) {
@@ -468,6 +488,30 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 		this._onDidChange.fire(null);
 	}
 
+	private _suggestedRequestSource: Pick<IChatSuggestedRequestService, 'getSuggestedRequests' | 'onDidChangeSuggestedRequests'> | undefined;
+	private readonly _suggestedRequestListener = new MutableDisposable();
+	private readonly _suggestedRequests = new Map<string, IChatSuggestedRequestViewModel>();
+
+	setSuggestedRequestSource(source: Pick<IChatSuggestedRequestService, 'getSuggestedRequests' | 'onDidChangeSuggestedRequests'> | undefined): void {
+		this._suggestedRequestSource = source;
+		this._suggestedRequestListener.value = source?.onDidChangeSuggestedRequests(uri => {
+			if (uri.toString() === this._model.sessionResource.toString()) {
+				this._onDidChange.fire(null);
+			}
+		});
+		this._onDidChange.fire(null);
+	}
+
+	private suggestedRequest(d: IChatSuggestedRequest): IChatSuggestedRequestViewModel {
+		const dataId = `${d.id}:${JSON.stringify([d.text, d.label, d.warning])}`;
+		let r = this._suggestedRequests.get(d.id);
+		if (r?.dataId !== dataId) {
+			r = { kind: 'suggestedRequest', id: d.id, sessionResource: this._model.sessionResource, dataId, isComplete: true, text: d.text, label: d.label, ...(d.warning ? { warning: d.warning } : {}), currentRenderedHeight: undefined };
+			this._suggestedRequests.set(d.id, r);
+		}
+		return r;
+	}
+
 	getItems(): readonly ChatViewModelItem[] {
 		return this._visibleItemsCache ??= this.computeItems();
 	}
@@ -530,6 +574,17 @@ export class ChatViewModel extends Disposable implements IChatViewModel {
 			items.push({ kind: 'pendingDivider', id: 'pending-divider-scheduled', sessionResource: this._model.sessionResource, isComplete: true, dividerKind: 'scheduled', currentRenderedHeight: undefined });
 			items.push(...this._scheduledRequests);
 		}
+
+		// Drafts last: never part of the model's queue.
+		const drafts = this._options?.latestRequestOnly ? [] : this._suggestedRequestSource?.getSuggestedRequests(this._model.sessionResource) ?? [];
+		const suggestedRequestIds = new Set(drafts.map(d => d.id));
+		for (const id of this._suggestedRequests.keys()) {
+			if (!suggestedRequestIds.has(id)) {
+				this._suggestedRequests.delete(id);
+			}
+		}
+		items.push(...drafts.map(d => this.suggestedRequest(d)));
+
 		return items;
 	}
 
@@ -688,6 +743,10 @@ class ChatRequestViewModel implements IChatRequestViewModel {
 
 	get systemInitiatedLabel() {
 		return this._model.systemInitiatedLabel;
+	}
+
+	get agentHostMetadata() {
+		return this._model.agentHostMetadata;
 	}
 
 	constructor(

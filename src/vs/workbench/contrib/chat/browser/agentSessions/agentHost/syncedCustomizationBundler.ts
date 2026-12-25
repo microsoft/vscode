@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Limiter, SequencerByKey } from '../../../../../../base/common/async.js';
-import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { encodeHex, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { basename, dirname, extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { hash, hashAsync, StringSHA1 } from '../../../../../../base/common/hash.js';
+import { hash, StringSHA1 } from '../../../../../../base/common/hash.js';
 import { FileSystemProviderCapabilities, IFileService, IFileStat, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
@@ -19,9 +19,10 @@ import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
 import { toClientPluginMcpDefaultCwdsMeta, toClientPluginStandaloneMeta, type ClientPluginMcpDefaultCwds } from '../../../../../../platform/agentHost/common/meta/clientPluginCustomizationMeta.js';
 import { withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
 import { customizationId, type ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CustomizationEnablementKind, CustomizationType, type CustomizationEnablement, type URI as ProtocolURI } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
+import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_DISPLAY_NAME, SYNCED_CUSTOMIZATION_SCHEME, SyncedCustomizationFileSystemProvider } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
 import { IgnoreFile } from '../../../../../../workbench/services/search/common/ignoreFile.js';
 
 // Re-export so existing consumers don't need to change their import source.
@@ -331,11 +332,11 @@ export class SyncedCustomizationBundler extends Disposable {
 				}
 			}
 		}
-		const entries: { sourceUri: URI; destUri: URI; hashKey: string; content?: string }[] = [];
+		const entries: { sourceUri: URI; destUri: URI; hashKey: string; content?: string; executable?: boolean }[] = [];
 		const agentPaths: string[] = [];
 		const originByDest = new ResourceMap<ISyncedCustomizationOrigin>();
-		const addEntry = (file: ISyncableFile, sourceUri: URI, destUri: URI, hashKey: string): void => {
-			entries.push({ sourceUri, destUri, hashKey, content: file.content });
+		const addEntry = (file: ISyncableFile, sourceUri: URI, destUri: URI, hashKey: string, executable?: boolean): void => {
+			entries.push({ sourceUri, destUri, hashKey, content: file.content, executable });
 			if (file.source !== undefined) {
 				originByDest.set(destUri, {
 					uri: file.content === undefined ? sourceUri : destUri,
@@ -357,8 +358,9 @@ export class SyncedCustomizationBundler extends Disposable {
 			if (file.type === PromptsType.skill && fileName.toLowerCase() === 'skill.md') {
 				const skillRoot = dirname(file.uri);
 				const skillDirName = basename(skillRoot);
-				addEntry(file, file.uri, URI.joinPath(this._rootUri, dir, skillDirName, fileName), `${dir}/${skillDirName}/${fileName}`);
-				for (const source of await collectDirectoryFiles(this._fileService, this._logService, skillRoot, skillRoot, operation => this._queueFileOperation(operation))) {
+				const sources = await collectDirectoryFiles(this._fileService, this._logService, skillRoot, skillRoot, operation => this._queueFileOperation(operation));
+				addEntry(file, file.uri, URI.joinPath(this._rootUri, dir, skillDirName, fileName), `${dir}/${skillDirName}/${fileName}`, sources.find(source => extUri.isEqual(source.resource, file.uri))?.executable);
+				for (const source of sources) {
 					if (extUri.isEqual(source.resource, file.uri)) {
 						continue;
 					}
@@ -371,6 +373,7 @@ export class SyncedCustomizationBundler extends Disposable {
 						source.resource,
 						URI.joinPath(this._rootUri, dir, skillDirName, relativePath),
 						`${dir}/${skillDirName}/${relativePath}`,
+						source.executable,
 					);
 				}
 			} else if (file.type === PromptsType.agent && (agentFileCounts.get(fileName.toLowerCase()) ?? 0) > 1) {
@@ -406,14 +409,24 @@ export class SyncedCustomizationBundler extends Disposable {
 		}
 
 		// Same-size edits can preserve mtime, so metadata cannot replace a content check.
-		const fileContents = await Promise.all(entries.map(async entry => ({
-			destUri: entry.destUri,
-			hashKey: entry.hashKey,
-			content: entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._queueFileOperation(() => this._fileService.readFile(entry.sourceUri))).value,
+		const provider = this._fileService.getProvider(SYNCED_CUSTOMIZATION_SCHEME);
+		const fileContents = await Promise.all(entries.map(entry => this._queueFileOperation(async () => {
+			// Source providers may return a view of mutable storage. Snapshot it before hashing or sharing.
+			const content = entry.content !== undefined ? VSBuffer.fromString(entry.content) : (await this._fileService.readFile(entry.sourceUri)).value.clone();
+			this._throwIfDisposed();
+			const digest = await crypto.subtle.digest('SHA-256', content.buffer as Uint8Array<ArrayBuffer>);
+			const sha256 = encodeHex(VSBuffer.wrap(new Uint8Array(digest)));
+			return {
+				destUri: entry.destUri,
+				hashPart: `${entry.hashKey}:${sha256}`,
+				content: provider instanceof SyncedCustomizationFileSystemProvider ? provider.shareContent(sha256, content) : content,
+			};
 		})));
 		this._throwIfDisposed();
 
-		const contentHashParts = await Promise.all(fileContents.map(async entry => `${entry.hashKey}:${await hashAsync(entry.content)}`));
+		const contentHashParts = fileContents.map(entry => entry.hashPart);
+		const executableFiles = JSON.stringify(entries.filter(entry => entry.executable).map(entry => entry.hashKey).sort());
+		contentHashParts.push(`${SYNCED_CUSTOMIZATION_EXECUTABLES}:${executableFiles}`);
 		if (mcpContent !== undefined) {
 			contentHashParts.push(`.mcp.json:${mcpContent}`);
 		}
@@ -446,6 +459,7 @@ export class SyncedCustomizationBundler extends Disposable {
 			...(this._standalone ? STANDALONE_MANIFEST : MANIFEST),
 			...(agentPaths.length > 0 ? { agents: agentPaths.sort() } : {}),
 		}, null, '\t')));
+		await this._fileService.writeFile(URI.joinPath(this._rootUri, SYNCED_CUSTOMIZATION_EXECUTABLES), VSBuffer.fromString(executableFiles));
 
 		// Write each source file into the correct plugin directory.
 		for (const entry of fileContents) {

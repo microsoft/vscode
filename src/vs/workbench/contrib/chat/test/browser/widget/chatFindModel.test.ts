@@ -122,6 +122,23 @@ suite('ChatFindModel', () => {
 		model.dispose();
 	});
 
+	test('indexes a model router decision drawn as a card, and no other notification', () => {
+		const decision = { title: 'Sent to Haiku', reason: new MarkdownString('It matches the **quick** route.'), routes: [{ route: 'quick', model: 'Haiku', percent: 100 }, { route: 'write', model: 'Sonnet', percent: 0 }], usedRoute: 'quick', matchDecided: true, commands: [] };
+		const items = [
+			fakeResponse('resp1', [{ kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('Sent to Haiku, and all the rest of the turn\'s text, with Sonnet'), modelRouterDecision: decision }]),
+			fakeResponse('resp2', [{ kind: 'systemNotification', content: new MarkdownString('Haiku finished') }]),
+		];
+		const model = new ChatFindModel(() => items);
+		const count = (query: string) => {
+			model.setQuery(query, { isRegex: false, matchCase: false, wholeWord: false });
+			return model.matches.map(match => match.itemId).join(' ');
+		};
+
+		// The heading and the model of the shown route, and not the route under the fold.
+		assert.deepStrictEqual([count('Haiku'), count('Sonnet')], ['resp1 resp1', '']);
+		model.dispose();
+	});
+
 	test('does not index reasoning or tool invocations', () => {
 		// Where a tool renders is decided during rendering, and reasoning bodies are built on
 		// expansion, so indexing either makes the count depend on how far the transcript has drawn.

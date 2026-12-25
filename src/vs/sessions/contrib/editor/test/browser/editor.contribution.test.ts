@@ -1387,29 +1387,43 @@ suite('Sessions - Editor Contribution', () => {
 		});
 	});
 
-	test('new browser tab action opens a pinned browser editor', async () => {
+	test('new browser tab action opens a pinned browser editor and focuses its URL input', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		const browserInput = new class extends mock<BrowserEditorInput>() { };
+		const browserPane = new class extends mock<ITextDiffEditorPane>() { };
 		const opened: { editor: unknown; options: IEditorOptions | undefined }[] = [];
+		const commands: { id: string; args: unknown[] }[] = [];
 		instantiationService.stub(IBrowserViewWorkbenchService, new class extends mock<IBrowserViewWorkbenchService>() {
 			override getOrCreateLazy(): BrowserEditorInput {
 				return browserInput;
 			}
 		});
 		instantiationService.stub(IEditorService, new class extends mock<IEditorService>() {
-			override async openEditor(...args: unknown[]): Promise<undefined> {
+			override async openEditor(...args: unknown[]): Promise<ITextDiffEditorPane> {
 				opened.push({ editor: args[0], options: args[1] as IEditorOptions | undefined });
-				return undefined;
+				return browserPane;
+			}
+		});
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R> {
+				commands.push({ id, args });
+				return undefined as R;
 			}
 		});
 
 		stubNoChatWindow(instantiationService);
 		await new NewBrowserTabAction().run(instantiationService);
 
-		assert.deepStrictEqual(opened.map(({ editor, options }) => ({
-			isBrowserEditor: editor === browserInput,
-			pinned: options?.pinned,
-		})), [{ isBrowserEditor: true, pinned: true }]);
+		assert.deepStrictEqual({
+			opened: opened.map(({ editor, options }) => ({
+				isBrowserEditor: editor === browserInput,
+				pinned: options?.pinned,
+			})),
+			commands,
+		}, {
+			opened: [{ isBrowserEditor: true, pinned: true }],
+			commands: [{ id: BrowserViewCommandId.FocusUrlInput, args: [browserPane] }],
+		});
 	});
 
 	test('session activity bar browser action activates an existing browser tab or opens a new preview tab', async () => {

@@ -52,7 +52,8 @@ suite('SessionCanvasRegistryService', () => {
 		const sessionResource = URI.parse('agent-host-session:/session');
 		const chatResource = URI.parse('agent-host-chat:/session/main');
 		const canvases = observableValue<readonly ISessionCanvas[] | undefined>('canvases', []);
-		const chat = upcastPartial<IChat>({ resource: chatResource, canvases });
+		const canvasDefinitionsChanged = store.add(new Emitter<void>());
+		const chat = upcastPartial<IChat>({ resource: chatResource, canvases, onDidChangeCanvasDefinitions: canvasDefinitionsChanged.event });
 		const activeChat = observableValue<IChat>('activeChat', chat);
 		const capabilities = observableValue<ISessionCapabilities>('capabilities', { supportsCanvases: true, supportsMultipleChats: true });
 		const session = upcastPartial<ITestSessionWithChat>({
@@ -114,6 +115,7 @@ suite('SessionCanvasRegistryService', () => {
 			activeChat,
 			activeSession,
 			capabilities,
+			canvasDefinitionsChanged,
 			canvases,
 			enabled,
 			canvasService,
@@ -573,8 +575,13 @@ suite('SessionCanvasRegistryService', () => {
 		const callsBeforeRegistryChange = harness.listedChats.length;
 		harness.setDefinitions([second]);
 
-		const registryList = Event.toPromise(Event.once(harness.onDidListCanvases));
+		// Membership-only updates without a registry signal must not trigger definition refreshes.
 		harness.canvases.set([], undefined);
+		await timeout(0);
+		const callsAfterMembershipOnly = harness.listedChats.length - callsBeforeRegistryChange;
+
+		const registryList = Event.toPromise(Event.once(harness.onDidListCanvases));
+		harness.canvasDefinitionsChanged.fire();
 		const registryChat = await registryList;
 		await waitForState(harness.registryService.availableCanvases, canvases => canvases.some(canvas => canvas.canvasId === 'second'));
 
@@ -588,6 +595,7 @@ suite('SessionCanvasRegistryService', () => {
 		await harness.registryService.openCanvas(second);
 
 		assert.deepStrictEqual({
+			callsAfterMembershipOnly,
 			afterRegistryChange: harness.listedChats.slice(callsBeforeRegistryChange, -1).map(resource => resource.toString()),
 			registryChat: registryChat.toString(),
 			available: harness.registryService.availableCanvases.get().map(canvas => canvas.canvasId),
@@ -598,6 +606,7 @@ suite('SessionCanvasRegistryService', () => {
 				instanceId: entry.instanceId,
 			})),
 		}, {
+			callsAfterMembershipOnly: 0,
 			afterRegistryChange: ['agent-host-chat:/session/main'],
 			registryChat: 'agent-host-chat:/session/main',
 			available: ['second'],
@@ -818,13 +827,13 @@ suite('SessionCanvasRegistryService', () => {
 		const [shownCommandId] = getCommandIds();
 		const listCallsBeforeRefresh = harness.listedChats.length;
 
-		// Chat updates keep signalling refreshes while a listing request is still pending.
+		// Registry signals keep arriving while a listing request is still pending.
 		harness.holdListing();
 		const pendingList = Event.toPromise(Event.once(harness.onDidListCanvases));
-		harness.canvases.set([], undefined);
+		harness.canvasDefinitionsChanged.fire();
 		await pendingList;
-		harness.canvases.set([], undefined);
-		harness.canvases.set([], undefined);
+		harness.canvasDefinitionsChanged.fire();
+		harness.canvasDefinitionsChanged.fire();
 		const whileRefreshing = {
 			commandIds: getCommandIds(),
 			available: harness.registryService.availableCanvases.get().map(canvas => canvas.canvasId),
@@ -876,7 +885,7 @@ suite('SessionCanvasRegistryService', () => {
 
 		harness.setDefinitions(undefined);
 		const unsettledList = Event.toPromise(Event.once(harness.onDidListCanvases));
-		harness.canvases.set([], undefined);
+		harness.canvasDefinitionsChanged.fire();
 		await unsettledList;
 		await timeout(0);
 		const whileUnsettled = {
@@ -886,7 +895,7 @@ suite('SessionCanvasRegistryService', () => {
 
 		harness.setDefinitions([]);
 		const stableList = Event.toPromise(Event.once(harness.onDidListCanvases));
-		harness.canvases.set([], undefined);
+		harness.canvasDefinitionsChanged.fire();
 		await stableList;
 		await waitForState(harness.registryService.availableCanvases, canvases => canvases.length === 0);
 		const afterStableEmpty = getCommandIds();

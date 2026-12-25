@@ -64,6 +64,7 @@ suite('ChatModelConfigurationStore', () => {
 		const widget = { viewModel: { sessionResource: URI.parse('agent-host-copilotcli:/owner#peer-one') } };
 		const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
 			agentHostConnectionsService: instantiationService.get(IAgentHostConnectionsService),
+			options: {},
 			_widget: widget,
 		});
 		const delegate = input['_createModelPickerDelegate']();

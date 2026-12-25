@@ -2,20 +2,10 @@
 title: "Motion"
 kind: "foundation"
 isDraft: true
-order: 16
 references:
   - title: "WCAG 2.2: Animation from Interactions"
     url: "https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html"
     description: "Clarifies the AAA essential-motion exception and distinguishes interaction-triggered animation from automatic animation when evaluating reduced-motion behavior."
-  - title: "Fluent 2 motion"
-    url: "https://fluent2.microsoft.design/motion"
-    description: "Functional movement, physical continuity, and transitions in productivity interfaces."
-  - title: "Atlassian: applying motion"
-    url: "https://atlassian.design/foundations/motion/applying-motion"
-    description: "Context-specific timing and asymmetric entrances and exits, moving from fundamentals to decisions."
-  - title: "Carbon motion"
-    url: "https://carbondesignsystem.com/elements/motion/overview/"
-    description: "Productive and expressive styles, usage-led timing, and evaluation against the task. These references inform the decision structure, not VS Code values or a mandate to animate."
 ---
 
 # Motion
@@ -40,7 +30,7 @@ Use one cue per operation, an equivalent reduced response, and lightweight rende
 | Spatial continuity | [Reveal, reflow, and replacement](#transitions) preserve an origin, a destination, or a reading anchor | There is no meaningful spatial relationship, or movement would compete with navigation |
 | Attention and awareness | [A bounded arrival](#attention-and-awareness) or visibility change makes information or contextual chrome noticeable without taking focus | The information is already visible or needs a persistent status, not another emphasis |
 | Ongoing activity | [A restrained cadence](#progress) distinguishes active work from an idle state | A stable label conveys enough, another cue already leads, or motion is reduced |
-| Deliberate expression | [Complete choreography](#expression) gives a meaningful moment character | The action is routine or the effect competes with the work |
+| Deliberate expression | [Complete choreography](#expression-and-delight) gives a meaningful moment character | The action is routine or the effect competes with the work |
 
 ### Choosing no motion
 
@@ -279,17 +269,19 @@ The loop signals activity, not how close the operation is to completion. Keep th
 
 Keep the listening boundary around the input surface rather than moving its contents. The rim communicates an active connection; reduced motion uses a still boundary.
 
-<a id="expression"></a>
-
 ### Expression and delight
 
-Reserve expressive motion for an occasional welcome, a primary working moment, or a deliberate milestone. Use one focal point and a bounded footprint; everyday interaction remains restrained.
+Check [Brand expression](brand-expression.design.md#start-from-the-job) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
-Reuse complete choreography with its existing drawing, timing, and scope. Expression is not an interchangeable loading speed or a source for ordinary transition durations.
+Reuse complete choreography with its existing drawing, timing, and scope. Keep ordinary transitions and loading indicators on their standard timing.
 
-Apply the [design principles](principles.design.md#7-delight-earns-its-keep), including immediate task access and one leading cue. Brand and personality do not create an exception to accessibility.
+Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
 
-Existing examples retain scoped product choreography, not a claim of system-wide consistency. Their visual languages need refinement before broader reuse.
+Make expressive background animations calm and seamless, and stop them when their surface leaves view. For shared gradient and glow treatments, see [Gradients and glows](brand-expression.design.md#gradients-and-glows); for patterns that resolve into a subject, see [Modular pattern](brand-expression.design.md#modular-pattern).
+
+Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
+
+Keep the task immediately accessible and follow the [accessibility rules](#accessibility).
 
 #### Established expressive examples
 
@@ -297,7 +289,7 @@ These product experiences illustrate the scoped expression above, not defaults f
 
 - **Illustrated activity:** Let the [animated working logo](../../../../src/vs/workbench/contrib/chat/browser/widget/chatWorkingLogo.ts) carry the primary working state while its message stays steady. Reuse the complete illustration instead of copying phases, and don't add a competing spinner for the same task.
 - **Creation in progress:** A visual creation task can use an expressive preview while the result is prepared. Keep [the generation effect](../../../../src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatImageGenerationProgressPart.ts) inside the result area; it signals activity, not how close generation is to finishing.
-- **Character animation:** A character can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
+- **Character animation:** [Blobby](brand-expression.design.md#blobby) can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
 - **Completion burst:** Celebrate a deliberate milestone once; the action target stays still and the completed state remains. Reserve [completion confetti](../../../../src/vs/base/browser/ui/animations/animations.ts) for meaningful actions, not routine saves or percentage updates. End it when motion is reduced or its context leaves view, and don't replay an acknowledged milestone.
 
 ## Accessibility

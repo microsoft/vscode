@@ -13,6 +13,9 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
+    default: false
   # Whether a build without the privileged connections still runs the package
   # job, which then publishes the unsigned product artifacts. Only the product
   # build passes true, so that its dev builds can be downloaded.
@@ -57,6 +60,7 @@ jobs:
           VSCODE_CIBUILD: ${{ parameters.VSCODE_CIBUILD }}
           VSCODE_BUILD_ONLY: true
           VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+          VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 
       - script: |
           set -e

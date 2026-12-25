@@ -501,16 +501,37 @@
 	display: block;
 }
 
+.monaco-action-bar .action-item.single-terminal-tab-container {
+	min-width: 0;
+}
+
+.monaco-workbench .part > .title > .title-actions .action-label.single-terminal-tab,
 .monaco-action-bar .action-item .single-terminal-tab {
-	display: flex !important;
+	display: flex;
 	align-items: center;
+}
+
+.monaco-action-bar .action-item .single-terminal-tab .single-terminal-tab-text {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.monaco-action-bar .action-item .single-terminal-tab .codicon {
+	flex-shrink: 0;
+}
+
+.monaco-action-bar .action-item .single-terminal-tab .single-terminal-tab-text .codicon {
+	display: inline-flex;
+	vertical-align: middle;
 }
 
 .monaco-action-bar .action-item .single-terminal-tab .codicon:first-child {
 	margin-right: 4px;
 }
 
-.monaco-action-bar .action-item .single-terminal-tab .codicon:nth-child(2) {
+.monaco-action-bar .action-item .single-terminal-tab > .codicon:last-child:not(:first-child) {
 	margin-left: 4px;
 	color: inherit;
 }

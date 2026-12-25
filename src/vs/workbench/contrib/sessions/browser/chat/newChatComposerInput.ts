@@ -142,6 +142,10 @@ export interface INewChatComposerInputOptions {
 	readonly getWorkspaceSelection?: () => IWorkspaceSelectionSnapshot;
 	readonly onDidChangeWorkspaceSelection?: Event<void>;
 	readonly canApplyWorkspaceDefault?: () => boolean;
+	/**
+	 * Sends the request and resolves whether it went out. A host that does not report a failure of the send itself, such
+	 * as once the composer is gone, rejects with it: the composer reports it as it gives the input back.
+	 */
 	readonly sendRequest: (request: INewChatInputSendRequest) => Promise<boolean>;
 	/**
 	 * Keeps the composer's input for a host outside the main window, instead of the main composer's saved draft: the
@@ -150,11 +154,12 @@ export interface INewChatComposerInputOptions {
 	readonly inputSnapshot?: IComposerInputSnapshot;
 	/**
 	 * Gives back the input of a send that did not go out once the composer is gone, such as when the session of its draft
-	 * was removed because its request did not start it, and returns whether another composer took it. Otherwise the composer
-	 * saves it as the draft that the next composer restores, unless that has input. A host with an {@link inputSnapshot}
-	 * gets the input back from its snapshot instead.
+	 * was removed because its request did not start it: `restored` when the composer that shows took it, `busy` when that
+	 * composer has input of its own or sends, and `gone` when none shows. While none shows, the composer saves it as the
+	 * draft that the next composer restores, unless that has input; otherwise a notification offers to restore or copy
+	 * it. A host with an {@link inputSnapshot} gets the input back from its snapshot instead.
 	 */
-	readonly restoreUnsentInput?: (input: IChatDraft) => boolean;
+	readonly restoreUnsentInput?: (input: IChatDraft) => 'restored' | 'busy' | 'gone';
 	readonly getSavedDraftId?: () => string | undefined;
 	readonly onDidChangeDraft?: (draft: IChatDraft) => void;
 	readonly onWillSendDraft?: (draft: IChatDraft) => void;

@@ -7,7 +7,7 @@ import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
 import { TelemetryTrustedValue } from '../../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { getTelemetryModelIdentifier, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isUserProvidedModel } from '../../../../common/languageModels.js';
-import { MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from './modelPickerModelConfig.js';
+import { MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT } from '../../../languageModels/modelPickerModelConfig.js';
 
 type ChatSessionIds = { readonly chatSessionId?: string; readonly agentSessionId?: string };
 type ChatSessionIdsClassification = {
