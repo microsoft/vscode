@@ -25,7 +25,7 @@ import { CommitCommandsCenter, IPostCommitCommandsProviderRegistry } from './pos
 import { IPushErrorHandlerRegistry } from './pushError';
 import { IRemoteSourcePublisherRegistry } from './remotePublisher';
 import { toGitUri } from './uri';
-import { anyEvent, combinedDisposable, dispose, EmptyDisposable, eventToPromise, filterEvent, find, getCommitShortHash, IDisposable, isDescendant, isLinuxSnap, isRemote, isWindows, Limiter, pathEquals, relativePath } from './util';
+import { anyEvent, combinedDisposable, dispose, EmptyDisposable, eventToPromise, filterEvent, find, getCommitShortHash, IDisposable, isDescendant, isLinuxSnap, isRemote, isWindows, Limiter, pathEquals, PriorityLimiter, relativePath } from './util';
 import { IFileWatcher, watch } from './watch';
 import { ISourceControlHistoryItemDetailsProviderRegistry } from './historyItemDetailsProvider';
 import { RepositoryCache } from './repositoryCache';
@@ -657,14 +657,16 @@ export interface IRepositoryResolver {
 	getRepository(hint: SourceControl | SourceControlResourceGroup | Uri | string): Repository | undefined;
 }
 
+/**
+ * Limit the background work of all repositories.
+ */
+export interface IBackgroundLimiters {
+	readonly backgroundStatusLimiter: PriorityLimiter<Repository>;
+	readonly backgroundFetchLimiter: PriorityLimiter<Repository>;
+}
+
 export class Repository implements Disposable {
 	static readonly WORKTREE_ROOT_STORAGE_KEY = 'worktreeRoot';
-
-	/**
-	 * Limits how many repositories run `git status` in the background at the same time. Many repositories can become
-	 * outdated at once, for example when the window gets the focus after a script updated all of them.
-	 */
-	static readonly backgroundStatusLimiter = new Limiter<void>(5);
 
 	private _onDidChangeRepository = new EventEmitter<Uri>();
 	readonly onDidChangeRepository: Event<Uri> = this._onDidChangeRepository.event;
@@ -927,7 +929,7 @@ export class Repository implements Disposable {
 
 	constructor(
 		private readonly repository: BaseRepository,
-		private readonly repositoryResolver: IRepositoryResolver,
+		private readonly repositoryResolver: IRepositoryResolver & IBackgroundLimiters,
 		private pushErrorHandlerRegistry: IPushErrorHandlerRegistry,
 		private readonly remoteSourcePublisherRegistry: IRemoteSourcePublisherRegistry,
 		postCommitCommandsProviderRegistry: IPostCommitCommandsProviderRegistry,
@@ -3317,22 +3319,34 @@ export class Repository implements Disposable {
 
 	@throttle
 	private async updateWhenIdleAndWait(): Promise<void> {
-		await this.whenIdleAndFocused();
-		await Repository.backgroundStatusLimiter.queue(async () => {
-			// A repository that was detached while it was waiting runs git status when it is attached again
-			if (this.isAttached) {
-				await this.status();
-			}
-		}, this.isActive);
+		await this.runInBackground(this.repositoryResolver.backgroundStatusLimiter, () => this.status());
 		await timeout(5000);
 	}
 
 	/**
-	 * Whether the user works with the repository: it contains the active editor, or is selected in the Source Control view.
+	 * Runs `fetch` once the repository is idle, its window is focused, and not too many other repositories are fetching.
 	 */
-	private get isActive(): boolean {
-		const uri = window.activeTextEditor?.document.uri;
-		return (uri?.scheme === 'file' && isDescendant(this.root, uri.fsPath)) || (this.isAttached && this._sourceControl.sourceControl.selected);
+	runBackgroundFetch(fetch: () => Promise<void>): Promise<void> {
+		return this.runInBackground(this.repositoryResolver.backgroundFetchLimiter, fetch);
+	}
+
+	private async runInBackground(limiter: PriorityLimiter<Repository>, task: () => Promise<void>): Promise<void> {
+		let didRun = false;
+		while (!didRun) {
+			await this.whenIdleAndFocused();
+			await limiter.queue(this, async () => {
+				// This can have changed while other repositories were running. Wait again in that case, without
+				// keeping other repositories from running.
+				if (this.isIdleAndFocused()) {
+					didRun = true;
+					await task();
+				}
+			});
+		}
+	}
+
+	isIdleAndFocused(): boolean {
+		return this.isAttached && this.operations.isIdle() && window.state.focused;
 	}
 
 	/**

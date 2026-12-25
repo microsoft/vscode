@@ -2,23 +2,14 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { EventEmitter, Memento } from 'vscode';
+import { EventEmitter, Memento, Uri, window } from 'vscode';
 import { AutoFetcher } from '../autofetch';
+import { Model } from '../model';
 import { Repository } from '../repository';
-import { Limiter } from '../util';
-
-interface IStatusHarness {
-	readonly root: string;
-	readonly isActive: boolean;
-	isAttached: boolean;
-	whenIdleAndFocused(): Promise<void>;
-	status(): Promise<void>;
-}
-
-const updateWhenIdleAndWait = Reflect.get(Repository.prototype, 'updateWhenIdleAndWait') as (this: IStatusHarness) => Promise<void>;
+import { toGitUri } from '../uri';
+import { PriorityLimiter } from '../util';
 
 suite('git background work of many repositories', () => {
 	/** Work that only completes when told to, and records how it ran. */
@@ -35,59 +26,115 @@ suite('git background work of many repositories', () => {
 			});
 		}
 
+		async completeOne(): Promise<void> {
+			this.running.shift()?.();
+			await flush();
+		}
+
 		async completeAll(): Promise<void> {
 			await flush();
 			while (this.running.length > 0) {
-				this.running.shift()!();
-				await flush();
+				await this.completeOne();
 			}
 		}
+	}
+
+	interface ITestRepository {
+		readonly repository: Repository;
+		updateWhenIdleAndWait(): Promise<void>;
+		setReady(ready: boolean): void;
 	}
 
 	const flush = () => new Promise(resolve => setImmediate(resolve));
 	const names = Array.from({ length: 20 }, (_, i) => `r${i}`);
 	let clock: sinon.SinonFakeTimers;
+	let work: Work;
+	let active: Repository[];
+	let repositories: ITestRepository[];
 
-	setup(() => { clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
-	teardown(() => clock.restore());
+	setup(() => {
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		work = new Work();
+		active = [];
+		const limiters = {
+			backgroundStatusLimiter: new PriorityLimiter<Repository>(5, () => active),
+			backgroundFetchLimiter: new PriorityLimiter<Repository>(5, () => active)
+		};
+		repositories = names.map(name => {
+			let isReady = true;
+			const onDidBecomeReady = new EventEmitter<void>();
+			const repository = Object.assign(Object.create(Repository.prototype), {
+				repositoryResolver: limiters,
+				repository: { root: name },
+				onDidRunGitStatus: new EventEmitter<void>().event,
+				isIdleAndFocused: () => isReady,
+				whenIdleAndFocused: () => isReady ? Promise.resolve() : new Promise<void>(resolve => onDidBecomeReady.event(() => resolve())),
+				status: () => work.run(name),
+				fetchDefault: () => work.run(name)
+			});
+			return {
+				repository,
+				updateWhenIdleAndWait: () => repository.updateWhenIdleAndWait(),
+				setReady: ready => {
+					isReady = ready;
+					if (ready) {
+						onDidBecomeReady.fire();
+					}
+				}
+			};
+		});
+	});
 
-	function createRepository(work: Work, root: string, isActive = false): IStatusHarness {
-		return { root, isActive, isAttached: true, whenIdleAndFocused: () => Promise.resolve(), status: () => work.run(root) };
-	}
+	teardown(() => {
+		clock.restore();
+		sinon.restore();
+	});
 
 	test('runs git status in a few repositories at a time, and in all of them', async () => {
-		const work = new Work();
-		names.forEach(name => updateWhenIdleAndWait.call(createRepository(work, name)));
+		repositories.forEach(repository => repository.updateWhenIdleAndWait());
 		await work.completeAll();
 
 		assert.deepStrictEqual({ peak: work.peak, started: work.started }, { peak: 5, started: names });
 	});
 
-	test('runs git status in the active repository next, and not in one that was detached while waiting', async () => {
-		const work = new Work();
-		const repositories = names.map(name => createRepository(work, name));
-		repositories.forEach(repository => updateWhenIdleAndWait.call(repository));
-		updateWhenIdleAndWait.call(createRepository(work, 'active', true));
+	test('runs git status next in the repository that is active at that time', async () => {
+		active = [repositories[19].repository];
+		repositories.forEach(repository => repository.updateWhenIdleAndWait());
 		await flush();
-		repositories[10].isAttached = false;
-		await work.completeAll();
+		active = [repositories[15].repository];
+		await work.completeOne();
+		active = [repositories[10].repository];
+		await work.completeOne();
+		active = [];
+		await work.completeOne();
 
-		assert.deepStrictEqual(work.started, [...names.slice(0, 5), 'active', ...names.slice(5, 10), ...names.slice(11)]);
+		assert.deepStrictEqual(work.started, ['r0', 'r1', 'r2', 'r3', 'r4', 'r15', 'r10', 'r5']);
 	});
 
-	test('fetches a few repositories at a time, and not one whose auto fetch was disabled while waiting', async () => {
-		const work = new Work();
-		const autoFetchers = names.map(name => new AutoFetcher({
-			root: name, onDidRunGitStatus: new EventEmitter<void>().event,
-			whenIdleAndFocused: () => Promise.resolve(), fetchDefault: () => work.run(name)
-		} as unknown as Repository, {} as Memento));
+	test('waits again, and lets others run, if a repository is not idle or focused when it is its turn', async () => {
+		repositories.forEach(repository => repository.updateWhenIdleAndWait());
+		await flush();
+		repositories[5].setReady(false);
+		await work.completeAll();
+		const startedWhileBusy = [...work.started];
+		repositories[5].setReady(true);
+		await work.completeAll();
+
+		assert.deepStrictEqual({ startedWhileBusy, started: work.started.slice(startedWhileBusy.length) },
+			{ startedWhileBusy: names.filter(name => name !== 'r5'), started: ['r5'] });
+	});
+
+	test('fetches a few repositories at a time, the active one next, and not one whose auto fetch was disabled while waiting', async () => {
+		const autoFetchers = repositories.map(({ repository }) => new AutoFetcher(repository, {} as Memento));
 		try {
 			autoFetchers.forEach(autoFetcher => autoFetcher.enable());
 			await flush();
 			autoFetchers[10].disable();
+			active = [repositories[15].repository];
 			await work.completeAll();
 
-			assert.deepStrictEqual({ peak: work.peak, started: work.started }, { peak: 5, started: names.filter(name => name !== 'r10') });
+			assert.deepStrictEqual({ peak: work.peak, started: work.started },
+				{ peak: 5, started: ['r0', 'r1', 'r2', 'r3', 'r4', 'r15', ...names.slice(5).filter(name => name !== 'r10' && name !== 'r15')] });
 		} finally {
 			autoFetchers.forEach(autoFetcher => autoFetcher.dispose());
 		}
@@ -95,10 +142,10 @@ suite('git background work of many repositories', () => {
 
 	test('a failing fetch does not keep other repositories from fetching', async () => {
 		const fetched: string[] = [];
-		const autoFetchers = names.map(name => new AutoFetcher({
-			root: name, onDidRunGitStatus: new EventEmitter<void>().event,
-			whenIdleAndFocused: () => Promise.resolve(), fetchDefault: async () => { fetched.push(name); throw new Error('offline'); }
-		} as unknown as Repository, {} as Memento));
+		const autoFetchers = repositories.map(({ repository }, i) => {
+			Object.assign(repository, { fetchDefault: async () => { fetched.push(names[i]); throw new Error('offline'); } });
+			return new AutoFetcher(repository, {} as Memento);
+		});
 		try {
 			autoFetchers.forEach(autoFetcher => autoFetcher.enable());
 			await flush();
@@ -110,12 +157,23 @@ suite('git background work of many repositories', () => {
 		}
 	});
 
-	test('a limiter runs prioritized tasks before the ones that are waiting', async () => {
-		const limiter = new Limiter<void>(1);
-		const order: string[] = [];
-		const task = (name: string) => async () => { order.push(name); };
-		await Promise.all([limiter.queue(task('first')), limiter.queue(task('second')), limiter.queue(task('prioritized'), true)]);
+	test('the active repositories are the innermost one of the active editor, also of a diff, and the selected one', () => {
+		const createOpenRepository = (root: string, selected = false) => ({
+			repository: { root: Uri.file(root).fsPath, submodules: [], sourceControl: { sourceControl: { selected } } }
+		});
+		const model = Object.assign(Object.create(Model.prototype), {
+			openRepositories: [createOpenRepository('/parent'), createOpenRepository('/parent/lib'), createOpenRepository('/other', true)]
+		});
+		const activeTextEditor = sinon.stub(window, 'activeTextEditor');
+		const getActiveRoots = (uri: Uri | undefined) => {
+			activeTextEditor.get(() => uri && { document: { uri } });
+			return model.getActiveRepositories().map((repository: Repository) => repository.root);
+		};
+		const file = Uri.file('/parent/lib/file.txt');
+		const roots = [getActiveRoots(file), getActiveRoots(toGitUri(file, 'HEAD')), getActiveRoots(undefined)];
 
-		assert.deepStrictEqual(order, ['first', 'prioritized', 'second']);
+		const lib = Uri.file('/parent/lib').fsPath;
+		const other = Uri.file('/other').fsPath;
+		assert.deepStrictEqual(roots, [[lib, other], [lib, other], [other]]);
 	});
 });
