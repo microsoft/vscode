@@ -120,7 +120,59 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 	}
 }
 
-class GitDecorationProvider implements FileDecorationProvider {
+/**
+ * Provides the decorations of all repositories. The workbench asks each registered provider about each file that it
+ * shows, so registering providers for each repository does not scale with the number of repositories.
+ */
+export class RepositoryDecorationProvider implements FileDecorationProvider {
+
+	private readonly _onDidChangeDecorations = new EventEmitter<undefined | Uri[]>();
+	readonly onDidChangeFileDecorations: Event<undefined | Uri[]> = this._onDidChangeDecorations.event;
+
+	private readonly decorations = new Map<Repository, Map<string, FileDecoration>>();
+	private readonly disposables: Disposable[] = [];
+
+	constructor() {
+		this.disposables.push(this._onDidChangeDecorations, window.registerFileDecorationProvider(this));
+	}
+
+	set(repository: Repository, decorations: Map<string, FileDecoration>): void {
+		const uris = new Set([...this.decorations.get(repository)?.keys() ?? [], ...decorations.keys()]);
+		this.decorations.set(repository, decorations);
+		this._onDidChangeDecorations.fire([...uris].map(value => Uri.parse(value, true)));
+	}
+
+	delete(repository: Repository): void {
+		const decorations = this.decorations.get(repository);
+		this.decorations.delete(repository);
+
+		if (decorations?.size) {
+			// Refresh everything, as events with many resources are capped and would leave decorations behind
+			this._onDidChangeDecorations.fire(undefined);
+		}
+	}
+
+	provideFileDecoration(uri: Uri): FileDecoration | undefined {
+		// The decoration does not have to come from the repository that contains the resource: the
+		// folder of a submodule is decorated by its parent repository.
+		const key = uri.toString();
+		for (const decorations of this.decorations.values()) {
+			const decoration = decorations.get(key);
+			if (decoration) {
+				return decoration;
+			}
+		}
+
+		return undefined;
+	}
+
+	dispose(): void {
+		dispose(this.disposables);
+		this.decorations.clear();
+	}
+}
+
+class RepositoryStatusDecorations {
 
 	private static SubmoduleDecorationData: FileDecoration = {
 		tooltip: 'Submodule',
@@ -128,15 +180,10 @@ class GitDecorationProvider implements FileDecorationProvider {
 		color: new ThemeColor('gitDecoration.submoduleResourceForeground')
 	};
 
-	private readonly _onDidChangeDecorations = new EventEmitter<Uri[]>();
-	readonly onDidChangeFileDecorations: Event<Uri[]> = this._onDidChangeDecorations.event;
-
 	private disposables: Disposable[] = [];
-	private decorations = new Map<string, FileDecoration>();
 
-	constructor(private repository: Repository) {
+	constructor(private repository: Repository, private readonly provider: RepositoryDecorationProvider) {
 		this.disposables.push(
-			window.registerFileDecorationProvider(this),
 			runAndSubscribeEvent(repository.onDidRunGitStatus, () => this.onDidRunGitStatus())
 		);
 	}
@@ -150,9 +197,7 @@ class GitDecorationProvider implements FileDecorationProvider {
 		this.collectDecorationData(this.repository.mergeChanges, newDecorations);
 		this.collectSubmoduleDecorationData(newDecorations);
 
-		const uris = new Set([...this.decorations.keys()].concat([...newDecorations.keys()]));
-		this.decorations = newDecorations;
-		this._onDidChangeDecorations.fire([...uris.values()].map(value => Uri.parse(value, true)));
+		this.provider.set(this.repository, newDecorations);
 	}
 
 	private collectDecorationData(resources: readonly Resource[], bucket: Map<string, FileDecoration>): void {
@@ -176,33 +221,26 @@ class GitDecorationProvider implements FileDecorationProvider {
 
 	private collectSubmoduleDecorationData(bucket: Map<string, FileDecoration>): void {
 		for (const submodule of this.repository.submodules) {
-			bucket.set(Uri.file(path.join(this.repository.root, submodule.path)).toString(), GitDecorationProvider.SubmoduleDecorationData);
+			bucket.set(Uri.file(path.join(this.repository.root, submodule.path)).toString(), RepositoryStatusDecorations.SubmoduleDecorationData);
 		}
-	}
-
-	provideFileDecoration(uri: Uri): FileDecoration | undefined {
-		return this.decorations.get(uri.toString());
 	}
 
 	dispose(): void {
 		this.disposables.forEach(d => d.dispose());
+		this.provider.delete(this.repository);
 	}
 }
 
-class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider {
-
-	private readonly _onDidChangeDecorations = new EventEmitter<Uri[]>();
-	readonly onDidChangeFileDecorations: Event<Uri[]> = this._onDidChangeDecorations.event;
+class RepositoryIncomingChangesDecorations {
 
 	private _currentHistoryItemRef: SourceControlHistoryItemRef | undefined;
 	private _currentHistoryItemRemoteRef: SourceControlHistoryItemRef | undefined;
 
-	private _decorations = new Map<string, FileDecoration>();
+	private isDisposed = false;
 	private readonly disposables: Disposable[] = [];
 
-	constructor(private readonly repository: Repository) {
+	constructor(private readonly repository: Repository, private readonly provider: RepositoryDecorationProvider) {
 		this.disposables.push(
-			window.registerFileDecorationProvider(this),
 			runAndSubscribeEvent(repository.historyProvider.onDidChangeCurrentHistoryItemRefs, () => this.onDidChangeCurrentHistoryItemRefs())
 		);
 	}
@@ -219,13 +257,14 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 
 		const decorations = new Map<string, FileDecoration>();
 		await this.collectIncomingChangesFileDecorations(decorations);
-		const uris = new Set([...this._decorations.keys()].concat([...decorations.keys()]));
+		if (this.isDisposed) {
+			return;
+		}
 
-		this._decorations = decorations;
 		this._currentHistoryItemRef = currentHistoryItemRef;
 		this._currentHistoryItemRemoteRef = currentHistoryItemRemoteRef;
 
-		this._onDidChangeDecorations.fire([...uris.values()].map(value => Uri.parse(value, true)));
+		this.provider.set(this.repository, decorations);
 	}
 
 	private async collectIncomingChangesFileDecorations(bucket: Map<string, FileDecoration>): Promise<void> {
@@ -288,12 +327,10 @@ class GitIncomingChangesFileDecorationProvider implements FileDecorationProvider
 		}
 	}
 
-	provideFileDecoration(uri: Uri): FileDecoration | undefined {
-		return this._decorations.get(uri.toString());
-	}
-
 	dispose(): void {
+		this.isDisposed = true;
 		dispose(this.disposables);
+		this.provider.delete(this.repository);
 	}
 }
 
@@ -302,7 +339,9 @@ export class GitDecorations {
 	private enabled = false;
 	private disposables: Disposable[] = [];
 	private modelDisposables: Disposable[] = [];
-	private providers = new Map<Repository, Disposable>();
+	private repositories = new Map<Repository, Disposable>();
+	private statusProvider: RepositoryDecorationProvider | undefined;
+	private incomingChangesProvider: RepositoryDecorationProvider | undefined;
 
 	constructor(private model: Model) {
 		this.disposables.push(new GitIgnoreDecorationProvider(model));
@@ -329,33 +368,31 @@ export class GitDecorations {
 	}
 
 	private enable(): void {
+		this.modelDisposables.push(
+			this.statusProvider = new RepositoryDecorationProvider(),
+			this.incomingChangesProvider = new RepositoryDecorationProvider());
 		this.model.onDidOpenRepository(this.onDidOpenRepository, this, this.modelDisposables);
 		this.model.onDidCloseRepository(this.onDidCloseRepository, this, this.modelDisposables);
 		this.model.repositories.forEach(this.onDidOpenRepository, this);
 	}
 
 	private disable(): void {
+		// Unregister the providers first, so that they do not report the decorations of each repository as removed
 		this.modelDisposables = dispose(this.modelDisposables);
-		this.providers.forEach(value => value.dispose());
-		this.providers.clear();
+		this.repositories.forEach(value => value.dispose());
+		this.repositories.clear();
 	}
 
 	private onDidOpenRepository(repository: Repository): void {
-		const providers = combinedDisposable([
-			new GitDecorationProvider(repository),
-			new GitIncomingChangesFileDecorationProvider(repository)
-		]);
-
-		this.providers.set(repository, providers);
+		this.repositories.set(repository, combinedDisposable([
+			new RepositoryStatusDecorations(repository, this.statusProvider!),
+			new RepositoryIncomingChangesDecorations(repository, this.incomingChangesProvider!)
+		]));
 	}
 
 	private onDidCloseRepository(repository: Repository): void {
-		const provider = this.providers.get(repository);
-
-		if (provider) {
-			provider.dispose();
-			this.providers.delete(repository);
-		}
+		this.repositories.get(repository)?.dispose();
+		this.repositories.delete(repository);
 	}
 
 	dispose(): void {
