@@ -39,4 +39,4 @@ class EditorCanvasActionsContribution extends Disposable implements IWorkbenchCo
 	}
 }
 
-registerWorkbenchContribution2(EditorCanvasActionsContribution.ID, EditorCanvasActionsContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(EditorCanvasActionsContribution.ID, EditorCanvasActionsContribution, WorkbenchPhase.AfterRestored);
