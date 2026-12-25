@@ -120,14 +120,24 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 	}
 }
 
+function equalFileDecorations(decoration1: FileDecoration | undefined, decoration2: FileDecoration | undefined): boolean {
+	return decoration1?.badge === decoration2?.badge &&
+		decoration1?.tooltip === decoration2?.tooltip &&
+		decoration1?.color?.id === decoration2?.color?.id &&
+		decoration1?.propagate === decoration2?.propagate;
+}
+
 /**
  * Provides the decorations of all repositories. The workbench asks each registered provider about each file that it
  * shows, so registering providers for each repository does not scale with the number of repositories.
  */
 export class RepositoryDecorationProvider implements FileDecorationProvider {
 
-	private readonly _onDidChangeDecorations = new EventEmitter<undefined | Uri[]>();
-	readonly onDidChangeFileDecorations: Event<undefined | Uri[]> = this._onDidChangeDecorations.event;
+	/** Events with more resources are capped, and the decorations of the other resources would not be updated. */
+	private static readonly MaxEventSize = 250;
+
+	private readonly _onDidChangeDecorations = new EventEmitter<Uri[]>();
+	readonly onDidChangeFileDecorations: Event<Uri[]> = this._onDidChangeDecorations.event;
 
 	private readonly decorations = new Map<Repository, Map<string, FileDecoration>>();
 	private readonly disposables: Disposable[] = [];
@@ -137,18 +147,26 @@ export class RepositoryDecorationProvider implements FileDecorationProvider {
 	}
 
 	set(repository: Repository, decorations: Map<string, FileDecoration>): void {
-		const uris = new Set([...this.decorations.get(repository)?.keys() ?? [], ...decorations.keys()]);
+		const previous = this.decorations.get(repository) ?? new Map<string, FileDecoration>();
 		this.decorations.set(repository, decorations);
-		this._onDidChangeDecorations.fire([...uris].map(value => Uri.parse(value, true)));
+
+		// This runs after each `git status`, so only report what changed
+		const changed = [...decorations].filter(([uri, decoration]) => !equalFileDecorations(previous.get(uri), decoration)).map(([uri]) => uri);
+		const removed = [...previous.keys()].filter(uri => !decorations.has(uri));
+		this.fireDidChange([...changed, ...removed]);
 	}
 
 	delete(repository: Repository): void {
 		const decorations = this.decorations.get(repository);
 		this.decorations.delete(repository);
+		this.fireDidChange([...decorations?.keys() ?? []]);
+	}
 
-		if (decorations?.size) {
-			// Refresh everything, as events with many resources are capped and would leave decorations behind
-			this._onDidChangeDecorations.fire(undefined);
+	private fireDidChange(uris: string[]): void {
+		// Do not fire `undefined` instead: it drops the decorations of all repositories, and the ones of files that are
+		// not visible, which decorate their folders, would only come back with the next change.
+		for (let i = 0; i < uris.length; i += RepositoryDecorationProvider.MaxEventSize) {
+			this._onDidChangeDecorations.fire(uris.slice(i, i + RepositoryDecorationProvider.MaxEventSize).map(value => Uri.parse(value, true)));
 		}
 	}
 

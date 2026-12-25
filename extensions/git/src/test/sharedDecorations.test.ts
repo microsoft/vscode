@@ -57,6 +57,13 @@ suite('git decorations of many repositories', () => {
 		.map(provider => (provider.provideFileDecoration(Uri.file(file), undefined!) as FileDecoration | undefined)?.badge)
 		.filter(badge => badge !== undefined);
 
+	// The workbench drops all decorations for `undefined`, and events with more than 250 resources are capped
+	function recordEvents(): (string[] | undefined)[] {
+		const events: (string[] | undefined)[] = [];
+		providers[1].onDidChangeFileDecorations!(e => events.push((e as Uri[] | undefined)?.map(uri => uri.path)));
+		return events;
+	}
+
 	test('registers the same number of providers for any number of repositories', () => {
 		const before = providers.length;
 		for (let i = 0; i < 20; i++) {
@@ -77,10 +84,10 @@ suite('git decorations of many repositories', () => {
 	test('reports changed decorations, and removes the ones of a closed repository', () => {
 		const { repository, onDidRunGitStatus } = openRepository('/a');
 		openRepository('/b');
-		const events: (string[] | undefined)[] = [];
-		providers[1].onDidChangeFileDecorations!(e => events.push((e as Uri[] | undefined)?.map(uri => uri.path)));
+		const events = recordEvents();
 
 		Object.assign(repository, { workingTreeChanges: [] });
+		onDidRunGitStatus.fire();
 		onDidRunGitStatus.fire();
 		const afterStatus = getBadges('/a/changed.txt');
 		Object.assign(repository, { untrackedChanges: [{ type: Status.UNTRACKED, original: Uri.file('/a/new.txt'), resourceUri: Uri.file('/a/new.txt'), resourceDecoration: decoration }] });
@@ -88,6 +95,26 @@ suite('git decorations of many repositories', () => {
 		onDidCloseRepository.fire(repository);
 
 		assert.deepStrictEqual({ events, afterStatus, closed: getBadges('/a/new.txt'), open: getBadges('/b/changed.txt') },
-			{ events: [['/a/changed.txt'], ['/a/new.txt'], undefined], afterStatus: [], closed: [], open: ['M'] });
+			{ events: [['/a/changed.txt'], ['/a/new.txt'], ['/a/new.txt']], afterStatus: [], closed: [], open: ['M'] });
+	});
+
+	test('reports all resources of a repository with many changes, in events that are not capped', () => {
+		const { repository, onDidRunGitStatus } = openRepository('/a');
+		const events = recordEvents();
+
+		Object.assign(repository, {
+			workingTreeChanges: Array.from({ length: 600 }, (_, i) => {
+				const uri = Uri.file(`/a/${i}.txt`);
+				return { type: Status.MODIFIED, original: uri, resourceUri: uri, resourceDecoration: decoration };
+			})
+		});
+		onDidRunGitStatus.fire();
+		const opened = events.splice(0);
+		onDidCloseRepository.fire(repository);
+
+		const summarize = (events: (string[] | undefined)[]) => ({ sizes: events.map(e => e?.length), distinct: new Set(events.flat()).size });
+		// 600 new ones, and changed.txt that is not changed anymore
+		assert.deepStrictEqual({ opened: summarize(opened), closed: summarize(events) },
+			{ opened: { sizes: [250, 250, 101], distinct: 601 }, closed: { sizes: [250, 250, 100], distinct: 600 } });
 	});
 });
