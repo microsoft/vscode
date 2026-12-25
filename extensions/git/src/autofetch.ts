@@ -5,12 +5,18 @@
 
 import { workspace, Disposable, EventEmitter, Memento, window, MessageItem, ConfigurationTarget, Uri, ConfigurationChangeEvent, l10n, env } from 'vscode';
 import { Repository } from './repository';
-import { eventToPromise, filterEvent, onceEvent } from './util';
+import { eventToPromise, filterEvent, Limiter, onceEvent } from './util';
 import { GitErrorCodes } from './api/git.constants';
 
 export class AutoFetcher {
 
 	private static DidInformUser = 'autofetch.didInformUser';
+
+	/**
+	 * Limits how many repositories fetch in the background at the same time. It is not shared with `git status`, so
+	 * that slow remotes do not delay it.
+	 */
+	private static readonly fetchLimiter = new Limiter<void>(5);
 
 	private _onDidChange = new EventEmitter<boolean>();
 	private onDidChange = this._onDidChange.event;
@@ -124,11 +130,18 @@ export class AutoFetcher {
 			}
 
 			try {
-				if (this._fetchAll) {
-					await this.repository.fetchAll({ silent: true });
-				} else {
-					await this.repository.fetchDefault({ silent: true });
-				}
+				await AutoFetcher.fetchLimiter.queue(async () => {
+					// Auto fetch can be disabled while waiting for other repositories
+					if (!this.enabled) {
+						return;
+					}
+
+					if (this._fetchAll) {
+						await this.repository.fetchAll({ silent: true });
+					} else {
+						await this.repository.fetchDefault({ silent: true });
+					}
+				});
 			} catch (err) {
 				if (err.gitErrorCode === GitErrorCodes.AuthenticationFailed) {
 					this.disable();

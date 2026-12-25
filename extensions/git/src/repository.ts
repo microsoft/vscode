@@ -660,6 +660,12 @@ export interface IRepositoryResolver {
 export class Repository implements Disposable {
 	static readonly WORKTREE_ROOT_STORAGE_KEY = 'worktreeRoot';
 
+	/**
+	 * Limits how many repositories run `git status` in the background at the same time. Many repositories can become
+	 * outdated at once, for example when the window gets the focus after a script updated all of them.
+	 */
+	static readonly backgroundStatusLimiter = new Limiter<void>(5);
+
 	private _onDidChangeRepository = new EventEmitter<Uri>();
 	readonly onDidChangeRepository: Event<Uri> = this._onDidChangeRepository.event;
 
@@ -3312,8 +3318,21 @@ export class Repository implements Disposable {
 	@throttle
 	private async updateWhenIdleAndWait(): Promise<void> {
 		await this.whenIdleAndFocused();
-		await this.status();
+		await Repository.backgroundStatusLimiter.queue(async () => {
+			// A repository that was detached while it was waiting runs git status when it is attached again
+			if (this.isAttached) {
+				await this.status();
+			}
+		}, this.isActive);
 		await timeout(5000);
+	}
+
+	/**
+	 * Whether the user works with the repository: it contains the active editor, or is selected in the Source Control view.
+	 */
+	private get isActive(): boolean {
+		const uri = window.activeTextEditor?.document.uri;
+		return (uri?.scheme === 'file' && isDescendant(this.root, uri.fsPath)) || (this.isAttached && this._sourceControl.sourceControl.selected);
 	}
 
 	/**

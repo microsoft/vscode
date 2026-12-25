@@ -432,9 +432,16 @@ export class Limiter<T> {
 		this.runningPromises = 0;
 	}
 
-	queue(factory: () => Promise<T>): Promise<T> {
+	/**
+	 * @param prioritize Whether to run the task before the ones that are waiting already.
+	 */
+	queue(factory: () => Promise<T>, prioritize = false): Promise<T> {
 		return new Promise<T>((c, e) => {
-			this.outstandingPromises.push({ factory, c, e });
+			if (prioritize) {
+				this.outstandingPromises.unshift({ factory, c, e });
+			} else {
+				this.outstandingPromises.push({ factory, c, e });
+			}
 			this.consume();
 		});
 	}
