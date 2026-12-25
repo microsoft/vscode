@@ -127,6 +127,8 @@ async function startConnectorFixture(connectors: readonly string[]): Promise<ICo
 				json(response, { login: 'connector-test', copilot_plan: 'individual_pro', is_mcp_enabled: true, endpoints: { api: apiUrl } });
 			} else if (path === '/user') {
 				json(response, { login: 'connector-test', id: 1 });
+			} else if (path === '/copilot-connectors/api/v1/connectors') {
+				json(response, { connectors: [] });
 			} else if (path === '/copilot-connectors/api/v1/plugins') {
 				json(response, {
 					plugins: connectors.map(name => ({
