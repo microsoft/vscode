@@ -161,6 +161,9 @@ export interface IAgentHostResourceService {
 	 */
 	grantImplicitRead(identity: AgentHostResourceIdentity, uri: URI): IDisposable;
 
+	/** Keep an existing client-served bundle available without granting read access. */
+	retainSyncedCustomization(root: URI): IDisposable | undefined;
+
 	/** Drops grants and pending requests owned by a closed connection. */
 	connectionClosed(identity: AgentHostResourceIdentity): void;
 }

@@ -7,6 +7,7 @@
 
 import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, SetSessionMcpServerEnabledMethod, UninstallPluginExtensionMethod, pluginInstallationsResultValidator, pluginMarketplaceItemsResultValidator, pluginMarketplaceResultValidator, pluginMarketplacesResultValidator, refreshPluginMarketplacesResultValidator, removePluginMarketplaceResultValidator, type IAgentHostCustomizationManagementCommandMap, type IAgentHostCustomizationManagementService } from '../common/agentHostCustomizationManagement.js';
 import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement, supportsSessionMcpEnablement } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../common/agentHostCustomizationUri.js';
 import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, applyCatalogResultValidator, catalogInstallationsResultValidator, prepareCatalogResultValidator, searchCatalogResultValidator, type IAgentHostCatalogManagementCommandMap, type IAgentHostCatalogManagementService } from '../common/agentHostCatalogManagement.js';
 import { supportsSandboxCertificateInstallation, supportsSandboxCertificateRefresh, supportsSandboxCertificateRemoval, supportsSandboxCertificateRotation } from '../common/meta/agentSandboxCertificate.js';
 import { InstallSandboxCertificateExtensionMethod, RefreshSandboxCertificateExtensionMethod, RemoveSandboxCertificateExtensionMethod, RotateSandboxCertificateExtensionMethod } from '../common/sandboxCertificateProtocol.js';
@@ -622,6 +623,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	 */
 	private readonly _grantedImplicitReadUris = new ResourceSet();
 	private readonly _implicitReadGrants = this._register(new DisposableStore());
+	// The host can retry a published path after the local scope closes, including across a transport reconnect.
+	private readonly _publishedBundles = this._register(new DisposableMap<string>());
+	private readonly _outboxBundles = this._register(new DisposableMap<string>());
 
 	get clientId(): string {
 		return this._clientId;
@@ -885,6 +889,10 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._connectionOperation = 'recover';
 		}
 		this._state = next;
+		if (next.kind !== AgentHostClientState.Reconnecting) {
+			// Sent messages have transferred their holds; the remaining queued publications were discarded.
+			this._outboxBundles.clearAndDisposeAll();
+		}
 		if (next.kind === AgentHostClientState.Connected) {
 			this._firstSessionRequestPending = true;
 			this._firstSessionOpenPending = true;
@@ -2158,6 +2166,11 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._subscriptionManager.trackSessionCreate(resource, promise);
 	}
 
+	/** Local management IPC can seed a session or chat without sending its creation through this client. */
+	retainManagementCustomizations(customizations: readonly ClientPluginCustomization[]): void {
+		this._retainBundles(customizations, this._publishedBundles);
+	}
+
 	getActiveSubscriptions(): readonly IActiveSubscriptionInfo[] {
 		return this._subscriptionManager.getActiveSubscriptions();
 	}
@@ -2613,28 +2626,38 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 		const root = this.rootState.value;
 		const session = config?.session ?? newAgentHostSessionUri(provider, generateUuid(), this.initializeResult.get(), root instanceof Error ? undefined : root);
-		if (config?.activeClient?.customizations) {
-			this._grantImplicitReadsForCustomizations(config.activeClient.customizations);
+		const customizations = config.activeClient?.customizations;
+		if (customizations) {
+			this._grantImplicitReadsForCustomizations(customizations);
 		}
-		const sendCreateSession = (meta: Record<string, unknown> | undefined) => this._traceConnection('session.create', () => this._sendRequest('createSession', {
-			channel: session.toString(),
-			_meta: meta,
-			provider,
-			workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
-			config: config?.config,
-			activeClient: config?.activeClient,
-			progressToken: config?.progressToken,
-		}), session).then(() => session);
+		const sendCreateSession = (meta: Record<string, unknown> | undefined) => {
+			this._retainBundles(customizations, this._publishedBundles);
+			return this._traceConnection('session.create', () => this._sendRequest('createSession', {
+				channel: session.toString(),
+				_meta: meta,
+				provider,
+				workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
+				config: config?.config,
+				activeClient: config?.activeClient,
+				progressToken: config?.progressToken,
+			}), session).then(() => session);
+		};
 		if (config?.importConversation) {
 			const serialized = JSON.stringify(serializeCreateSessionImport(config.importConversation));
 			if (serialized.length > AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS) {
 				const chunks = splitCreateSessionImportChunks(serialized);
 				const transferId = generateUuid();
 				const promise = (async () => {
-					for (const chunk of chunks) {
-						await this._sendExtensionRequest(StageCreateSessionImportChunkExtensionMethod, { transferId, chunk });
+					const staging = new DisposableMap<string>();
+					try {
+						this._retainBundles(customizations, staging);
+						for (const chunk of chunks) {
+							await this._sendExtensionRequest(StageCreateSessionImportChunkExtensionMethod, { transferId, chunk });
+						}
+						return sendCreateSession(withStagedCreateSessionImportMeta(config._meta, transferId));
+					} finally {
+						staging.dispose();
 					}
-					return sendCreateSession(withStagedCreateSessionImportMeta(config._meta, transferId));
 				})();
 				this._subscriptionManager.trackSessionCreate(session, promise);
 				return promise;
@@ -3823,13 +3846,42 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
-	/**
-	 * Register implicit read grants for each customization URI that we are
-	 * about to send to the host. The host needs to read these to materialize
-	 * the customization, but should not need to write them. Grants are
-	 * deduped per connection and revoked when the connection closes.
-	 */
-	private _grantImplicitReadsForCustomizations(refs: readonly ClientPluginCustomization[]): void {
+	private _retainActionBundles(message: ProtocolMessage, target: DisposableMap<string>): void {
+		if (!hasKey(message, { method: true }) || message.method !== 'dispatchAction') {
+			return;
+		}
+		const { action } = message.params;
+		switch (action.type) {
+			case ActionType.SessionActiveClientSet:
+				this._retainBundles(action.activeClient.customizations, target);
+				break;
+			case ActionType.AutomationCreateRequested:
+				this._retainBundles(action.definition.session.customizations, target);
+				break;
+			case ActionType.AutomationUpdateRequested:
+				this._retainBundles(action.changes.session?.customizations, target);
+				break;
+		}
+	}
+
+	/** Retaining bytes does not grant access to them. */
+	private _retainBundles(refs: readonly ClientPluginCustomization[] | undefined, target: DisposableMap<string>): void {
+		if (!refs?.length || this._state.kind === AgentHostClientState.Closed || this._state.kind === AgentHostClientState.Incompatible) {
+			return;
+		}
+		for (const uri of this._customizationUris(refs)) {
+			if (uri.scheme !== SYNCED_CUSTOMIZATION_SCHEME || this._publishedBundles.has(uri.path) || target.has(uri.path)) {
+				continue;
+			}
+			const queued = target === this._publishedBundles ? this._outboxBundles.deleteAndLeak(uri.path) : undefined;
+			const bundle = queued ?? this._resourceService.retainSyncedCustomization(uri);
+			if (bundle) {
+				target.set(uri.path, bundle);
+			}
+		}
+	}
+
+	private *_customizationUris(refs: readonly ClientPluginCustomization[]): Iterable<URI> {
 		for (const ref of refs) {
 			let uri: URI;
 			try {
@@ -3837,6 +3889,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			} catch {
 				continue;
 			}
+			yield uri;
+		}
+	}
+
+	/** Grant the host read access to materialize the customizations, deduplicated for this connection. */
+	private _grantImplicitReadsForCustomizations(refs: readonly ClientPluginCustomization[]): void {
+		for (const uri of this._customizationUris(refs)) {
 			this._grantImplicitRead(uri);
 		}
 	}
@@ -4124,6 +4183,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		this._rejectPendingRequests(error);
 		this._grantedImplicitReadUris.clear();
 		this._implicitReadGrants.clear();
+		this._publishedBundles.clearAndDisposeAll();
 		this._resourceService.connectionClosed(this._resourceIdentity);
 		this._transitionTo({ kind: AgentHostClientState.Closed, error });
 		this._onDidClose.fire(reason);
@@ -4489,6 +4549,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		// eslint-disable-next-line local/code-no-dangerous-type-assertions
 		const message = { jsonrpc: '2.0' as const, method, params } as ProtocolMessage;
 		if (isClientTransport(this._transport) && this._state.kind === AgentHostClientState.Connecting && !sendDuringSetup) {
+			this._retainActionBundles(message, this._outboxBundles);
 			this._state.outbox.push(message);
 			return;
 		}
@@ -4497,6 +4558,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			// once the soft-reconnect handshake completes. The outbox persists
 			// across failed attempts so a message rides through retry cycles
 			// rather than being silently dropped.
+			this._retainActionBundles(message, this._outboxBundles);
 			this._state.reconnect.outbox.push(message);
 			return;
 		}
@@ -4504,6 +4566,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _sendMessage(message: ProtocolMessage, bypassSubscribeQueue = false): void {
+		this._retainActionBundles(message, this._publishedBundles);
 		if (isJsonRpcNotification(message) && countsAgainstWindow(message.method)) {
 			const pending = this._pendingChannelSubscriptions.get(message.params.channel);
 			if (pending?.windowed && !bypassSubscribeQueue) {
