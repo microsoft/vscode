@@ -584,12 +584,18 @@ export class FindModelBoundToEditorModel {
 				let start = match.index;
 				let end = start + match[0].length;
 				if (strings.isHighSurrogate(line.charCodeAt(start - 1)) || strings.isHighSurrogate(line.charCodeAt(end - 1))) {
-					// Like an edit of the match, never split a surrogate pair (a lookahead can match inside one)
+					// Like an edit of the match, never split a surrogate pair (a lookahead can match inside one).
+					// With /u, a non-empty match cannot end inside a valid surrogate pair, only after a lone high
+					// surrogate; if validateRange then pulls an adjacent match's start below copiedLength, still
+					// emitting its replacement matches ReplaceAllCommand merging touching raw ranges first.
 					const range = model.validateRange(new Range(i + 1, start + 1, i + 1, end + 1));
 					start = range.startColumn - 1;
 					end = range.endColumn - 1;
 				}
-				result += line.slice(copiedLength, start) + (staticReplaceString ?? replacePattern.buildReplaceString(match, preserveCase));
+				if (start > copiedLength) {
+					result += line.slice(copiedLength, start);
+				}
+				result += staticReplaceString ?? replacePattern.buildReplaceString(match, preserveCase);
 				copiedLength = Math.max(copiedLength, end);
 			}
 			lines[i] = result + line.slice(copiedLength);

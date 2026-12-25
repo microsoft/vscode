@@ -2133,6 +2133,12 @@ suite('FindModel', () => {
 			change: { searchString: '\\uD800|(?=a)', replaceString: 'X', isRegex: true },
 			expected: ['XX']
 		},
+		{
+			name: 'adjacent match after a lone surrogate keeps both replacements',
+			lines: ['\uD800a'],
+			change: { searchString: '\\uD800|a', replaceString: '[$&]', isRegex: true },
+			expected: ['[\uD800][a]']
+		},
 	]) {
 		test(`issue #237975 replaceAll over the matches limit: ${name}`, () => {
 			withTestCodeEditor(Array(MATCHES_LIMIT).fill(lines).flat(), {}, (_editor) => {
