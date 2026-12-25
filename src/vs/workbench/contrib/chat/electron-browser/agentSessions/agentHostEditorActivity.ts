@@ -71,19 +71,25 @@ export class AgentHostEditorActivity extends Disposable implements IAgentHostEdi
 				this.update({ kind: 'delete', resources: event.sessionResources.map(resource => resource.toJSON()) });
 			}
 		}));
-		const sessionsChanged = observableSignalFromEvent(this, agentSessionsService.model.onDidChangeSessions);
+		// Reading the catalog starts resolution of all providers, so defer it until the first subscription.
+		const sessionsChanged = observableSignalFromEvent(this, listener => agentSessionsService.model.onDidChangeSessions(listener));
 		this._register(autorun(reader => {
-			sessionsChanged.read(reader);
-			const state = this.state.read(reader);
+			const ownedSessions = this.state.read(reader)?.sessions.filter(session => session.windowId === nativeHostService.windowId);
+			if (!ownedSessions?.length) {
+				return;
+			}
 			const models = new ResourceMap<IChatModel>([...chatService.chatModels.read(reader)].map((model): [URI, IChatModel] => [model.sessionResource, model]));
-			const ownedSessions = state?.sessions.filter(session => session.windowId === nativeHostService.windowId) ?? [];
 			const sessions = ownedSessions.map(session => {
 				const resource = URI.revive(session.resource);
 				const model = models.get(resource);
-				const item = agentSessionsService.model.getSession(resource);
-				const needsInput = model ? !!model.requestNeedsInput.read(reader) : item?.status === AgentSessionStatus.NeedsInput;
-				const inProgress = !needsInput && (model ? model.requestInProgress.read(reader) : item?.status === AgentSessionStatus.InProgress);
-				return { resource: session.resource, inProgress, needsInput };
+				if (model) {
+					const needsInput = !!model.requestNeedsInput.read(reader);
+					return { resource: session.resource, inProgress: !needsInput && model.requestInProgress.read(reader), needsInput };
+				}
+
+				sessionsChanged.read(reader);
+				const status = agentSessionsService.model.getSession(resource)?.status;
+				return { resource: session.resource, inProgress: status === AgentSessionStatus.InProgress, needsInput: status === AgentSessionStatus.NeedsInput };
 			});
 			if (sessions.some((session, index) => session.inProgress !== ownedSessions[index].inProgress || session.needsInput !== ownedSessions[index].needsInput)) {
 				this.update({ kind: 'sessions', sessions });
