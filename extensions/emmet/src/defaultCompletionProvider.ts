@@ -237,69 +237,146 @@ function isInModulePath(text: string, offset: number, languageId: string): boole
 		return false;
 	}
 
+	let prefix = text.slice(0, offset);
+	if (languageId === 'typescriptreact') {
+		prefix = maskTsxTypeParameters(prefix);
+	}
+
 	let end = 0;
-	while (end < offset) {
-		let previous: string | undefined;
-		let groupDepth = 0;
-		let optionalRequire = false;
-		let inDeclaration = false;
-		let expectsPath = false;
-		const prefix = text.slice(end, offset);
-		const tokens = languageId === 'typescript' ? jsTokens(prefix) : jsTokens(prefix, { jsx: true });
-		for (const token of tokens) {
-			end += token.value.length;
-			if (end === offset) {
-				return expectsPath && token.type === 'StringLiteral' && !token.closed;
-			}
-
-			if (token.type === 'WhiteSpace' || token.type === 'LineTerminatorSequence'
-				|| token.type === 'SingleLineComment' || token.type === 'MultiLineComment') {
-				continue;
-			}
-
-			// TSX disambiguates <T,> and <T extends U> before the parameter list.
-			// An extends attribute followed by =, / or > still belongs to a JSX tag.
-			if (languageId === 'typescriptreact' && token.type === 'JSXIdentifier' && previous === '<'
-				&& /^\s*(?:,|extends\b\s*[^\s=/>-])/.test(text.slice(end, offset))) {
-				break;
-			}
-
-			// Recover from other type arguments misread as JSX, such as <List<T> />.
-			if (token.type === 'JSXInvalid' && (token.value === ';' || text.endsWith('=>', end) || text.endsWith('/>', end))) {
-				break;
-			}
-
-			// Exclude property names such as obj.require and obj?.import.
-			const isMember = previous === '.' || previous === '?.';
-			const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
-			if (value === 'import' || value === 'export') {
-				inDeclaration = true;
-			} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
-				inDeclaration = false;
-			}
-
-			// Unwrap grouping parentheses around require. A call such as f(require) must keep its own callee.
-			if (value === ')' && previous === 'require' && groupDepth > 0) {
-				groupDepth--;
-				continue;
-			}
-
-			if (value === '(') {
-				const isGroup = previous === undefined || /[([{=,:;?&|+*/%~^-]$/.test(previous)
-					|| /^(?:=>|return|await|yield|void|typeof|throw|case|default)$/.test(previous);
-				groupDepth = isGroup ? groupDepth + 1 : 0;
-				expectsPath = previous === 'import' || previous === 'require' || optionalRequire || (previous === '(' && expectsPath);
-			} else {
-				if (value !== 'require') {
-					groupDepth = 0;
-				}
-				expectsPath = value === 'import' || (value === 'from' && inDeclaration);
-			}
-			optionalRequire = previous === 'require' && value === '?.';
-			previous = value;
+	let previous: string | undefined;
+	let groupDepth = 0;
+	let optionalRequire = false;
+	let inDeclaration = false;
+	let expectsPath = false;
+	const tokens = languageId === 'typescript' ? jsTokens(prefix) : jsTokens(prefix, { jsx: true });
+	for (const token of tokens) {
+		end += token.value.length;
+		if (end === offset) {
+			return expectsPath && token.type === 'StringLiteral' && !token.closed;
 		}
+
+		if (isTrivia(token.type)) {
+			continue;
+		}
+
+		// Exclude property names such as obj.require and obj?.import.
+		const isMember = previous === '.' || previous === '?.';
+		const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
+		if (value === 'import' || value === 'export') {
+			inDeclaration = true;
+		} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
+			inDeclaration = false;
+		}
+
+		// Unwrap grouping parentheses around require. A call such as f(require) must keep its own callee.
+		if (value === ')' && previous === 'require' && groupDepth > 0) {
+			groupDepth--;
+			continue;
+		}
+
+		if (value === '(') {
+			const isGroup = previous === undefined || /[([{=,:;?&|+*/%~^-]$/.test(previous)
+				|| /^(?:=>|return|await|yield|void|typeof|throw|case|default)$/.test(previous);
+			groupDepth = isGroup ? groupDepth + 1 : 0;
+			expectsPath = previous === 'import' || previous === 'require' || optionalRequire || (previous === '(' && expectsPath);
+		} else {
+			if (value !== 'require') {
+				groupDepth = 0;
+			}
+			expectsPath = value === 'import' || (value === 'from' && inDeclaration);
+		}
+		optionalRequire = previous === 'require' && value === '?.';
+		previous = value;
 	}
 	return false;
+}
+
+function isTrivia(type: string): boolean {
+	return type === 'WhiteSpace' || type === 'LineTerminatorSequence' || type === 'SingleLineComment' || type === 'MultiLineComment';
+}
+
+// Limit the extra work per ambiguous '<' while typing.
+const maxTypeLookahead = 500;
+
+/** Mask type delimiters without losing the tokenizer's enclosing JSX or template context. */
+function maskTsxTypeParameters(prefix: string): string {
+	// Match <List< for a component or the start of <T,>, <T = U> or <T extends U>.
+	const candidates = /<[$.\p{ID_Continue}-]+\s*<|<\s*(?:const\s+)?[$_\p{ID_Start}][$\p{ID_Continue}]*(?:\s*[,=]|\s+extends\b(?!\s*[=>-]))/gu;
+	let result = '';
+	let start = 0;
+	for (const match of prefix.matchAll(candidates)) {
+		if (match.index < start) {
+			continue;
+		}
+		const head = match[0];
+		const component = head.endsWith('<');
+		const open = component ? match.index + head.length - 1 : match.index;
+		let end = open + 1;
+		if (component) {
+			const close = findTypeListEnd(prefix, open);
+			if (close === -1) {
+				continue;
+			}
+			end = close + 1;
+		} else if (head.endsWith('extends')) {
+			// A constraint can look like JSX boolean attributes (<div extends hidden>).
+			const close = findTypeListEnd(prefix, open);
+			if (close === -1) {
+				// Only assume an unfinished constraint if we scanned all the way to the cursor.
+				if (prefix.length - end > maxTypeLookahead) {
+					continue;
+				}
+			} else if (!startsArrowParameters(prefix, close + 1)) {
+				continue;
+			}
+		}
+
+		// Keep offsets and the contents of strings, comments and expressions intact.
+		result += prefix.slice(start, open) + prefix.slice(open, end).replace(/[<>]/g, ' ');
+		start = end;
+	}
+	return result + prefix.slice(start);
+}
+
+/** Skip strings, comments and function arrows when matching nested type arguments. */
+function findTypeListEnd(text: string, open: number): number {
+	let depth = 1;
+	let position = open + 1;
+	for (const { type, value } of jsTokens(text.slice(position, position + maxTypeLookahead))) {
+		if (type === 'Punctuator' && value !== '=>') {
+			for (let i = 0; i < value.length; i++) {
+				if (value[i] === '<') {
+					depth++;
+				} else if (value[i] === '>' && --depth === 0) {
+					return position + i;
+				}
+			}
+		}
+		position += value.length;
+	}
+	return -1;
+}
+
+/** Recognize a binding even when the cursor is still in its type or default value. */
+function startsArrowParameters(text: string, start: number): boolean {
+	const tokens: string[] = [];
+	for (const token of jsTokens(text.slice(start, start + maxTypeLookahead))) {
+		if (!isTrivia(token.type)) {
+			tokens.push(token.value);
+			if (tokens.length === 4) {
+				break;
+			}
+		}
+	}
+	const [open, first, next, after] = tokens;
+	if (open !== '(') {
+		return false;
+	}
+	if (first === ')' || next === ')') {
+		const following = first === ')' ? next : after;
+		return following === '=>' || following === ':';
+	}
+	return ['...', '{', '['].includes(first) || ['?', ':', '=', ','].includes(next);
 }
 
 function toRange(lsRange: LSRange) {
