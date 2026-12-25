@@ -20,6 +20,7 @@ import type { IResolvedNativePlugin } from './scan/claudeNativePluginScan.js';
 import { CLAUDE_BUILTIN_AGENTS, buildClaudeBuiltinSkillsContainer, buildSdkBuiltinSkillsContainer } from './claudeBuiltinCommands.js';
 import { distinctClaudeWorkingDirectories } from './claudeMultiRootCustomizationDiscovery.js';
 import { findMostSpecificClaudeWorkspaceRoot } from './claudeCustomizationPolicy.js';
+import { CLAUDE_WORKTREES_DIRECTORY } from '../../shared/customizationWatcher.js';
 
 /**
  * The Claude SDK's built-in default agent. Hidden from the picker:
@@ -464,11 +465,11 @@ const CLAUDE_CUSTOMIZATION_SUBPATHS: readonly string[] = Object.freeze([
  *  - `<cwd>` (non-recursive) — watched to catch the sibling `.mcp.json` and
  *    the root `CLAUDE.md` / `CLAUDE.local.md` memory files.
  *
- * The recursive `.claude` watches keep OS-level watcher count low, but the
- * change *triggers* are narrowed to {@link CLAUDE_CUSTOMIZATION_SUBPATHS} (and
- * the specific memory / `.mcp.json` files) so the SDK's high-frequency runtime
- * writes elsewhere under `.claude` (and unrelated edits in the workspace root)
- * don't force a re-scan.
+ * The recursive `.claude` watches skip Claude Code's `.claude/worktrees` (see
+ * {@link CLAUDE_WORKTREES_DIRECTORY}), and the change *triggers* are narrowed to
+ * {@link CLAUDE_CUSTOMIZATION_SUBPATHS} (and the specific memory / `.mcp.json`
+ * files) so the SDK's high-frequency runtime writes elsewhere under `.claude`
+ * (and unrelated edits in the workspace root) don't force a re-scan.
  */
 export class ClaudeCustomizationWatcher extends Disposable {
 
@@ -496,7 +497,7 @@ export class ClaudeCustomizationWatcher extends Disposable {
 			}
 			watched.add(key);
 			try {
-				this._register(fileService.watch(uri, { recursive, excludes: [] }));
+				this._register(fileService.watch(uri, { recursive, excludes: recursive ? [CLAUDE_WORKTREES_DIRECTORY] : [] }));
 			} catch (err) {
 				logService.warn(`[ClaudeCustomizationWatcher] failed to watch '${uri.toString()}': ${err instanceof Error ? err.message : String(err)}`);
 			}

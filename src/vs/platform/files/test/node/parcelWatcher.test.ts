@@ -128,6 +128,42 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
+	test('uncorrelated requests preserve explicit watches below relative literal directory excludes', async () => {
+		// realcase cannot resolve Windows short names such as RUNNER~1 in the CI temp path.
+		const root = getRandomTestPath(await promises.realpath(tmpdir()), 'vsctests', 'parcelwatcher');
+		const child = join(root, 'worktrees', 'x', '.claude');
+		await promises.mkdir(child, { recursive: true });
+		try {
+			const alias = join(root, 'alias');
+			await promises.symlink(join(root, 'worktrees'), alias, isWindows ? 'junction' : 'dir');
+			const watcher = store.add(new TestParcelWatcher());
+			const watch = async (exclude: string, path = child, parent = root) => (await watcher.deduplicateRequests([
+				{ path, excludes: [], recursive: true },
+				{ path: parent, excludes: [exclude], recursive: true }
+			])).map(request => request.path).sort();
+
+			assert.deepStrictEqual({
+				relative: await watch('worktrees'),
+				absoluteViaAlias: await watch(join(alias, 'x'), join(alias, 'x'), alias),
+				relativeViaAlias: await watch('x', join(alias, 'x'), alias),
+				prefix: await watch('work'),
+				questionMark: await watch('worktrees/?'),
+				excludeInOtherCase: await watch('Worktrees'),
+				childInOtherCase: await watch('worktrees', join(root, 'Worktrees')),
+			}, {
+				relative: [root, child],
+				absoluteViaAlias: [alias],
+				relativeViaAlias: [alias, join(alias, 'x')],
+				prefix: [root],
+				questionMark: [root],
+				excludeInOtherCase: [root],
+				childInOtherCase: isLinux ? [root] : [root, join(root, 'Worktrees')],
+			});
+		} finally {
+			await Promises.rm(root);
+		}
+	});
+
 	(!isWindows ? test.skip : test)('normalizes Windows backslash excludes while preserving glob escapes and literal bracket paths', () => {
 		const watcher = store.add(new TestParcelWatcher());
 		const excludes = watcher.testAddPredefinedExcludes([
@@ -825,6 +861,47 @@ suite.skip('File Watcher (parcel)', function () {
 	test('should ignore when everything excluded', async () => {
 		assert.deepStrictEqual(await watcher.testRemoveDuplicateRequests(['/foo/bar', '/bar'], ['**', 'something']), []);
 	});
+
+	test('watching a folder that an overlapping uncorrelated request excludes', async function () {
+		const excludedPath = join(testDir, 'deep');
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep'], recursive: true },
+			{ path: excludedPath, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 2);
+		await basicCrudTest(join(excludedPath, 'newFile.txt'));
+		await assertAddedOnce(join(excludedPath, 'otherNewFile.txt'));
+	});
+
+	test('watching a folder that an overlapping uncorrelated request covers reports each change once', async function () {
+		const folder = join(testDir, 'deep', 'x');
+		await promises.mkdir(folder);
+		await watcher.watch([
+			{ path: testDir, excludes: ['deep/?'], recursive: true },
+			{ path: folder, excludes: [], recursive: true }
+		]);
+
+		assert.strictEqual(Array.from(watcher.watchers).length, 1);
+		await assertAddedOnce(join(folder, 'newFile.txt'));
+	});
+
+	async function assertAddedOnce(filePath: string): Promise<void> {
+		let added = 0;
+		const listener = watcher.onDidChangeFile(events => {
+			added += events.filter(event => event.type === FileChangeType.ADDED && extUriBiasedIgnorePathCase.isEqual(event.resource, URI.file(filePath))).length;
+		});
+		try {
+			const changeFuture = awaitEvent(watcher, filePath, FileChangeType.ADDED);
+			await Promises.writeFile(filePath, 'Hello World');
+			await changeFuture;
+			await timeout(500);
+		} finally {
+			listener.dispose();
+		}
+
+		assert.strictEqual(added, 1);
+	}
 
 	test('watching same or overlapping paths supported when correlation is applied', async () => {
 		await watcher.watch([
