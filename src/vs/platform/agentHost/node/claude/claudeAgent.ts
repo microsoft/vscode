@@ -51,7 +51,7 @@ import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { ClaudeSdkPackage, IClaudeAgentSdkService } from './claudeAgentSdkService.js';
 import { buildModelEnumerationOptions } from './claudeSdkOptions.js';
 import { isClaudeAccountSetUp, resolveClaudeTransportMode, type ClaudeTransportMode } from './claudeTransportMode.js';
-import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport } from './claudeModelSelection.js';
+import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport, SDK_DEFAULT_MODEL_VALUE } from './claudeModelSelection.js';
 import { mapSessionMessagesToTurns, resolveForkAnchorUuid } from './claudeReplayMapper.js';
 import { getSubagentTranscript } from './claudeSubagentResolver.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -143,13 +143,6 @@ function toAgentModelInfo(m: CCAModel, provider: AgentProvider): IAgentModelInfo
 		_meta: createPricingMetaFromBilling(billing, priceCategory),
 	};
 }
-
-/**
- * The SDK's synthetic "use whatever the CLI is configured to use" row:
- * `supportedModels()` projects the CLI's `null`-valued default option to
- * `value: 'default'`, displayed as "Default (recommended)".
- */
-const SDK_DEFAULT_MODEL_VALUE = 'default';
 
 /**
  * Whether `m` is the SDK's {@link SDK_DEFAULT_MODEL_VALUE} alias rather than a
@@ -1724,15 +1717,18 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// Resume when the SDK already has a transcript for this chat
 		// (forked or restored); otherwise materialize a fresh one.
 		const sdkInfo = await this._sdkService.getSessionInfo(chatSession.sessionId);
-		// Fail fast on a signed-out proxy before materializing, keeping the throw at
-		// this pre-`try` site so the freshly-built chat is left registered for a
-		// retry rather than disposed. The resolved transport is passed into materialize
-		// as a value; a per-session provider switch is pushed in later at send time.
-		const transport = this._ensureAuthenticated(chatSession.provisionalModel);
-		const canUseTool = this._makeCanUseTool(chatSession.sessionId, owner);
-		const onElicitation = this._makeOnElicitation(chatSession.sessionId);
-		this._recordChatScope(chat, owner, resource);
 		try {
+			// Fail fast on a signed-out proxy before materializing. Unlike a first
+			// launch, whose provisional entry holds creation settings stored nowhere
+			// else, this entry is rebuilt from the chat's backing, so an auth failure
+			// drops it: the retry re-reads the SDK transcript and resumes it rather
+			// than launching a fresh conversation. The resolved transport is passed
+			// into materialize as a value; a per-session provider switch is pushed
+			// in later at send time.
+			const transport = this._ensureAuthenticated(chatSession.provisionalModel);
+			const canUseTool = this._makeCanUseTool(chatSession.sessionId, owner);
+			const onElicitation = this._makeOnElicitation(chatSession.sessionId);
+			this._recordChatScope(chat, owner, resource);
 			await chatSession.materialize({
 				transport,
 				canUseTool,
@@ -1745,6 +1741,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 				serverToolHost: this._serverToolHost,
 			});
 			await this._persistSessionOverlay(resource, owner.get(), chatSession, transport.kind);
+			if (chatSession.abortController.signal.aborted) {
+				throw new CancellationError();
+			}
 		} catch (err) {
 			this._deleteLiveChat(chatKey);
 			throw err;

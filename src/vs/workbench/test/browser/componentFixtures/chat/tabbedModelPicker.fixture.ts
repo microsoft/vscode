@@ -44,14 +44,16 @@ import { ITerminalService } from '../../../../contrib/terminal/browser/terminal.
 import { ChatContextKeys } from '../../../../contrib/chat/common/actions/chatContextKeys.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelControlEntry } from '../../../../contrib/chat/common/languageModels.js';
 import { ChatConfiguration } from '../../../../contrib/chat/common/constants.js';
-import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../contrib/chat/browser/languageModels/modelPickerModelConfig.js';
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
-import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerCard.js';
-import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/widget/input/modelPicker/languageModelPicker.js';
-import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
+import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/languageModels/modelPickerCard.js';
+import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/languageModels/languageModelPicker.js';
+import { getAgentModelPickerInput } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerAgentModels.js';
+import { LocalModelPickerTab } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelTab.js';
+import { createLocalModelPickerPresentation, isLocalModelDirectRow } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
-import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerTabs.js';
+import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/languageModels/modelPickerTabs.js';
 import { IAgentModelPreferences } from '../../../../contrib/chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { NullLanguageModelsService } from '../../../../contrib/chat/test/common/languageModels.js';
 import { TestChatEntitlementService } from '../../../common/workbenchTestServices.js';
@@ -59,7 +61,7 @@ import { TestEditorService } from '../../workbenchTestServices.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 
 import '../../../../contrib/chat/browser/widget/media/chat.css';
-import '../../../../contrib/chat/browser/widget/input/modelPicker/media/modelPicker.css';
+import '../../../../contrib/chat/browser/languageModels/media/modelPicker.css';
 
 const EXTENSION = new ExtensionIdentifier('fixture.models');
 const RETIRING_MESSAGE = 'This model is retiring soon.';
@@ -600,9 +602,10 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	for (const [modelId, values] of Object.entries(options.configured ?? {})) {
 		void configurationAccess.setModelConfiguration(modelId, values);
 	}
+	const localModels = options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops));
 	let pickerContext: ILanguageModelPickerContext = {
 		comparison: options.comparison,
-		agentModelPreferences: options.agentModelPreferences,
+		...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
 		models: [...options.models ?? ALL_MODELS, ...options.localModels?.families.map(family => createOnDeviceModel(family, options.onDeviceThinking?.[family.familyId])).filter(isDefined) ?? []],
 		selectedModelId: options.selectedModelId ?? 'copilot/gpt-5-5',
 		pinnedModelIds: options.pinnedModelIds ?? ['copilot/claude-sonnet-5'],
@@ -631,9 +634,10 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 		},
 		onUnavailableLinkClick: () => { },
 		providerPlaceholders: options.providerPlaceholders ?? [],
-		cacheBreakHint: options.cacheWarm ? { text: 'Switching models mid-session resets the prompt cache and may increase cost.', link: undefined, dismiss: () => { } } : undefined,
-		configurationCacheBreakHint: options.cacheWarm ? { text: 'Changing these options mid-session resets the prompt cache and may increase cost.', link: undefined, dismiss: () => { } } : undefined,
-		localModels: options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops)),
+		listNotice: options.cacheWarm ? { text: 'Switching models mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
+		detailsNotice: options.cacheWarm ? { text: 'Changing these options mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
+		hostTab: localModels && instantiationService.createInstance(LocalModelPickerTab, localModels),
+		isHostTabModel: isLocalModelDirectRow,
 	};
 	if (options.anchored) {
 		disposableStore.add(addDisposableListener(anchor, EventType.CLICK, event => {
@@ -679,7 +683,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 
 	if (options.openLocalModelDetails) {
-		picker.openWithFilter({ localModelFamilyId: options.openLocalModelDetails });
+		picker.openWithFilter({ hostTabDetailsId: options.openLocalModelDetails });
 		if (!container.querySelector('.chat-local-model-card')) {
 			throw new Error(`On-device model details not found: ${options.openLocalModelDetails}`);
 		}

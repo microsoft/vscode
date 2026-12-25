@@ -41,8 +41,8 @@ import { IWorkbenchEnvironmentService } from '../../../../services/environment/c
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.js';
 import { IChatWidgetService } from '../chat.js';
-import { getRouteSettingsLabel } from '../widget/input/modelPicker/modelPickerRouterDetails.js';
-import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
+import { getRouteSettingsLabel } from '../languageModels/modelPickerRouterDetails.js';
+import { getModelRouterIcon } from '../languageModels/modelProviderIcons.js';
 import { ModelRouterForm } from './modelRouterForm.js';
 import type { ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';

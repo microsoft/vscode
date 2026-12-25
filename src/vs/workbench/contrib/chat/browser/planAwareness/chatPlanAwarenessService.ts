@@ -41,7 +41,7 @@ import { IChatSessionsService } from '../../common/chatSessionsService.js';
 import { getConfiguredSessionTypePickerAvailability } from '../widget/input/sessionTargetPickerActionItem.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
 import { ChatViewId, IChatWidget, IChatWidgetService } from '../chat.js';
-import { requiresNewerVSCode } from '../widget/input/modelPicker/modelPickerItemPrimitives.js';
+import { requiresNewerVSCode } from '../languageModels/modelPickerItemPrimitives.js';
 
 export const ChatPlanAwarenessDeveloperModeSettingId = 'chat.planAwareness.developerMode';
 

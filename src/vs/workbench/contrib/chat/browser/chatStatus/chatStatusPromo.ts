@@ -34,7 +34,7 @@ import { getChatSessionType, getNewChatSessionResource } from '../../common/mode
 import { ChatViewId, IChatWidgetService, isIChatViewViewContext } from '../chat.js';
 import { DISMISSED_PROMOS_STORAGE_KEY, SEEN_PROMOS_STORAGE_KEY } from '../chatPromoNotification.js';
 import { addDismissedNotificationId, readDismissedNotificationIds } from '../widget/input/chatInputNotificationService.js';
-import { getModelProviderIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
+import { getModelProviderIcon } from '../languageModels/modelProviderIcons.js';
 import type { ChatViewPane } from '../widgetHosts/viewPane/chatViewPane.js';
 import { ILocalChatAvailabilityService } from '../../common/localChatAvailability.js';
 

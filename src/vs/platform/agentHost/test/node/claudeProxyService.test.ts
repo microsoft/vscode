@@ -142,6 +142,7 @@ class FakeCopilotApiService implements ICopilotApiService {
 		return this.modelsResult.value;
 	}
 
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(): Promise<Response> {
 		throw new Error('responses not used by Claude proxy tests');
 	}
@@ -1137,6 +1138,7 @@ suite('ClaudeProxyService', () => {
 				}) as ICopilotApiService['messages'],
 				countTokens: () => Promise.reject(new Error('not used')),
 				models: () => Promise.resolve([]),
+				embeddings: async () => { throw new Error('not used'); },
 				responses: () => Promise.reject(new Error('not used')),
 				resolveRestrictedTelemetryContext: () => Promise.resolve({ restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }),
 				resolveApiEndpoint: () => Promise.resolve(undefined),
@@ -1204,6 +1206,7 @@ suite('ClaudeProxyService', () => {
 				}) as ICopilotApiService['messages'],
 				countTokens: fake.countTokens.bind(fake),
 				models: fake.models.bind(fake),
+				embeddings: async () => { throw new Error('not used'); },
 				responses: fake.responses.bind(fake),
 				resolveRestrictedTelemetryContext: fake.resolveRestrictedTelemetryContext.bind(fake),
 				resolveApiEndpoint: fake.resolveApiEndpoint.bind(fake),
