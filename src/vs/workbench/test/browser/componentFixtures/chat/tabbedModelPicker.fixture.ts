@@ -49,7 +49,8 @@ import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/i
 import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/languageModels/modelPickerCard.js';
 import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/languageModels/languageModelPicker.js';
 import { getAgentModelPickerInput } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerAgentModels.js';
-import { createLocalModelPickerPresentation } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
+import { LocalModelPickerTab } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelTab.js';
+import { createLocalModelPickerPresentation, isLocalModelDirectRow } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../contrib/chat/common/chatSessionsService.js';
 import { IModelPickerComparison } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { IModelPickerProviderPlaceholder } from '../../../../contrib/chat/browser/languageModels/modelPickerTabs.js';
@@ -601,6 +602,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	for (const [modelId, values] of Object.entries(options.configured ?? {})) {
 		void configurationAccess.setModelConfiguration(modelId, values);
 	}
+	const localModels = options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops));
 	let pickerContext: ILanguageModelPickerContext = {
 		comparison: options.comparison,
 		...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
@@ -634,7 +636,8 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 		providerPlaceholders: options.providerPlaceholders ?? [],
 		listNotice: options.cacheWarm ? { text: 'Switching models mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
 		detailsNotice: options.cacheWarm ? { text: 'Changing these options mid-session resets the prompt cache and may increase cost.', dismiss: () => { } } : undefined,
-		localModels: options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops)),
+		hostTab: localModels && instantiationService.createInstance(LocalModelPickerTab, localModels),
+		isHostTabModel: isLocalModelDirectRow,
 	};
 	if (options.anchored) {
 		disposableStore.add(addDisposableListener(anchor, EventType.CLICK, event => {
@@ -680,7 +683,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 
 	if (options.openLocalModelDetails) {
-		picker.openWithFilter({ localModelFamilyId: options.openLocalModelDetails });
+		picker.openWithFilter({ hostTabDetailsId: options.openLocalModelDetails });
 		if (!container.querySelector('.chat-local-model-card')) {
 			throw new Error(`On-device model details not found: ${options.openLocalModelDetails}`);
 		}
