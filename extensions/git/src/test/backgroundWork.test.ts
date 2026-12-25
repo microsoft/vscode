@@ -162,7 +162,8 @@ suite('git background work of many repositories', () => {
 			repository: { root: Uri.file(root).fsPath, submodules: [], sourceControl: { sourceControl: { selected } } }
 		});
 		const model = Object.assign(Object.create(Model.prototype), {
-			openRepositories: [createOpenRepository('/parent'), createOpenRepository('/parent/lib'), createOpenRepository('/other', true)]
+			// The longest root first, which is the order that lookups depend on
+			openRepositories: [createOpenRepository('/parent/lib'), createOpenRepository('/parent'), createOpenRepository('/other', true)]
 		});
 		const activeTextEditor = sinon.stub(window, 'activeTextEditor');
 		const getActiveRoots = (uri: Uri | undefined) => {
