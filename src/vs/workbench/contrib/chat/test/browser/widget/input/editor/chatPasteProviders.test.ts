@@ -26,7 +26,7 @@ import { IExtensionService } from '../../../../../../../services/extensions/comm
 import { IChatPasteTarget, IChatPasteTargetService } from '../../../../../browser/chat.js';
 import { IChatUserImageAttachmentEvent, IChatUserImageAttachmentService } from '../../../../../browser/attachments/chatUserImageAttachments.js';
 import { IChatSessionsService } from '../../../../../common/chatSessionsService.js';
-import { CHAT_ATTACHMENT_MIME_TYPE, createPastedTextArtifact, getGitHubIssueOrPullRequestAttachments, getPastedImageName, PasteImageProvider, pastedTextArtifactDefaultMinLength, PasteTextProvider } from '../../../../../browser/widget/input/editor/chatPasteProviders.js';
+import { CHAT_ATTACHMENT_MIME_TYPE, createPastedTextArtifact, getGitHubIssueOrPullRequestAttachments, getPastedImageName, PasteHtmlProvider, PasteImageProvider, pastedTextArtifactDefaultMinLength, PasteTextProvider } from '../../../../../browser/widget/input/editor/chatPasteProviders.js';
 import { ChatPasteAttachmentMetadata, IChatRequestVariableEntry } from '../../../../../common/attachments/chatVariableEntries.js';
 import { isSupportedChatFileScheme } from '../../../../../common/constants.js';
 import { ChatResponseResource } from '../../../../../common/model/chatModel.js';
@@ -296,6 +296,21 @@ suite('Chat Paste Providers', () => {
 		});
 	});
 
+	for (const scheme of [Schemas.vscodeChatInput, Schemas.sessionsChatInput]) {
+		test(`automatic paste in ${scheme} converts external preformatted HTML but not editor selections`, async () => {
+			const model = upcastPartial<ITextModel>({ uri: URI.from({ scheme, path: 'paste-test' }) });
+			const transfer = new VSDataTransfer();
+			transfer.append(Mimes.text, createStringDataTransferItem('a  + b'));
+			transfer.append(Mimes.html, createStringDataTransferItem('<pre><span>a  + b</span></pre>'));
+			const provider = new PasteHtmlProvider();
+			const paste = () => provider.provideDocumentPasteEdits(model, [new Range(1, 1, 1, 1)], transfer, { triggerKind: DocumentPasteTriggerKind.Automatic }, CancellationToken.None);
+			const external = await paste();
+			transfer.append('vscode-editor-data', createStringDataTransferItem('{"version":1,"mode":"javascript"}'));
+			const editor = await paste();
+			assert.deepStrictEqual({ external: external?.edits[0].insertText, editor }, { external: '```\na  + b\n```', editor: undefined });
+		});
+	}
+
 	test('replaces a long single-line plain-text paste with an inline attachment reference', async () => {
 		const attachments: IChatRequestVariableEntry[] = [];
 		const inlineAttachments: { entry: IChatRequestVariableEntry; text: string; range: IRange }[] = [];
@@ -356,6 +371,12 @@ suite('Chat Paste Providers', () => {
 		await customEdit?.redo();
 
 		const htmlSession = await pasteInto(transferOf({ [Mimes.text]: longText, [Mimes.html]: `<strong>${longText}</strong>` }));
+		const editorText = `\t${longText}\n\n\n  next`;
+		const editorSession = await pasteInto(transferOf({
+			[Mimes.text]: editorText,
+			[Mimes.html]: `<pre>    ${longText}\n\n\n  next</pre>`,
+			'vscode-editor-data': '{"version":1,"mode":"javascript"}',
+		}));
 		const shortHtmlSession = await pasteInto(transferOf({ [Mimes.text]: 'hi', [Mimes.html]: '<strong>hi</strong>' }));
 		const attachmentSession = await pasteInto(transferOf({ [Mimes.text]: longText, [CHAT_ATTACHMENT_MIME_TYPE]: '{}' }));
 		const multiCursorSession = await pasteInto(plainText, [new Range(1, 1, 1, 1), new Range(1, 2, 1, 2)]);
@@ -403,5 +424,10 @@ suite('Chat Paste Providers', () => {
 				range: new Range(1, 8, 1, 34),
 			}],
 		});
+
+		await customEdit?.undo();
+		const editorEdit = editorSession?.edits[0]?.additionalEdit?.edits[0] as ICustomEdit | undefined;
+		await editorEdit?.redo();
+		assert.deepStrictEqual(attachments.map(attachment => attachment.value), [editorText]);
 	});
 });

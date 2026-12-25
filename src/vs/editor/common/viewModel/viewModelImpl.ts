@@ -1137,8 +1137,17 @@ export class ViewModel extends Disposable implements IViewModel {
 			}
 		}
 
+		if (!platform.isLinux) {
+			return lines.join('');
+		}
+
+		// Copying a blank line without a selection leaves the expanded range empty.
+		if (modelRange.isEmpty()) {
+			lines.push('');
+		}
+
 		// Some rich-text importers ignore CSS white-space; <pre> preserves spaces without inserting non-breaking characters.
-		return platform.isLinux ? `<pre style="margin: 0; font: inherit;">${lines.join('\n')}</pre>` : lines.join('');
+		return `<pre style="margin: 0; font: inherit;">${lines.join('\n')}</pre>`;
 	}
 
 	private _getColorMap(): string[] {

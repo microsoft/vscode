@@ -338,6 +338,23 @@ suite('ViewModel', () => {
 		assert.strictEqual(copiedText, lines.join('\n').replace('\t', '    '));
 	});
 
+	(isLinux ? test : test.skip)('rich copy preserves a single blank line with and without a selection', () => {
+		const copied: Record<string, string | null> = {};
+		testViewModel(['one', '', 'two'], {}, (viewModel, model) => {
+			model.setLanguage('javascript');
+			const copy = (range: Range, emptySelectionClipboard: boolean) => {
+				const richText = viewModel.getRichTextToCopy([range], emptySelectionClipboard);
+				return richText && new DOMParser().parseFromString(richText.html, 'text/html').body.textContent;
+			};
+			const cursor = new Range(2, 1, 2, 1);
+			copied.blankLine = copy(cursor, true);
+			copied.disabled = copy(cursor, false);
+			copied.selectedBreak = copy(new Range(2, 1, 3, 1), true);
+			copied.partialLine = copy(new Range(3, 2, 3, 4), true);
+		});
+		assert.deepStrictEqual(copied, { blankLine: '\n', disabled: null, selectedBreak: '\n', partialLine: 'wo' });
+	});
+
 	test('issue #40926: Incorrect spacing when inserting new line after multiple folded blocks of code', () => {
 		testViewModel(
 			[

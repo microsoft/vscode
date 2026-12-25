@@ -39,6 +39,7 @@ import { getAddedImageIds, IChatUserImageAttachmentService } from '../../../atta
 import { chatInputSchemes, isChatInputModel, ChatConfiguration } from '../../../../common/constants.js';
 import { cleanupOldImages, createFileForMedia, resizeImage } from '../../../chatImageUtils.js';
 
+const EDITOR_DATA_MIME_TYPE = 'vscode-editor-data';
 const COPY_MIME_TYPES = 'application/vnd.code.additional-editor-data';
 export const pastedTextArtifactDefaultMinLength = 10000;
 export const CHAT_ATTACHMENT_MIME_TYPE = 'application/vnd.chat.attachment+json';
@@ -420,7 +421,7 @@ export class PasteTextProvider implements DocumentPasteEditProvider {
 			return;
 		}
 		const text = dataTransfer.get(Mimes.text);
-		const editorData = dataTransfer.get('vscode-editor-data');
+		const editorData = dataTransfer.get(EDITOR_DATA_MIME_TYPE);
 		const additionalEditorData = dataTransfer.get(COPY_MIME_TYPES);
 
 		if (!text) {
@@ -487,7 +488,7 @@ export class PasteTextProvider implements DocumentPasteEditProvider {
 		const hasRicherPaste = !!copiedContext
 			|| dataTransfer.has(CHAT_ATTACHMENT_MIME_TYPE)
 			|| dataTransfer.matches('image/*');
-		const markdown = hasRicherPaste ? undefined : await getMeaningfulMarkdown(dataTransfer);
+		const markdown = hasRicherPaste ? undefined : await getMeaningfulMarkdown(dataTransfer, token);
 		if (token.isCancellationRequested) {
 			return;
 		}
@@ -893,7 +894,7 @@ class PasteSymbolProvider implements DocumentPasteEditProvider {
 	}
 }
 
-class PasteHtmlProvider implements DocumentPasteEditProvider {
+export class PasteHtmlProvider implements DocumentPasteEditProvider {
 
 	public readonly kind = new HierarchicalKind('chat.paste.html');
 	public readonly providedPasteEditKinds = [this.kind];
@@ -912,21 +913,8 @@ class PasteHtmlProvider implements DocumentPasteEditProvider {
 			return;
 		}
 
-		const entry = dataTransfer.get(Mimes.html);
-		const htmlText = await entry?.asString();
-		if (!htmlText || token.isCancellationRequested) {
-			return;
-		}
-
-		// Skip if the HTML is trivially plain text (no meaningful tags)
-		if (!isMeaningfulHtml(htmlText)) {
-			return;
-		}
-
-		const markdown = convertHtmlToMarkdown(htmlText);
-
-		// If conversion produced nothing useful, fall back
-		if (!markdown) {
+		const markdown = await getMeaningfulMarkdown(dataTransfer, token);
+		if (!markdown || token.isCancellationRequested) {
 			return;
 		}
 
@@ -944,9 +932,14 @@ class PasteHtmlProvider implements DocumentPasteEditProvider {
 }
 
 /** The Markdown form of pasted HTML, when the HTML carries real formatting. */
-async function getMeaningfulMarkdown(dataTransfer: IReadonlyVSDataTransfer): Promise<string | undefined> {
+async function getMeaningfulMarkdown(dataTransfer: IReadonlyVSDataTransfer, token: CancellationToken): Promise<string | undefined> {
+	// Editor HTML is for syntax highlighting. The plain text is the original source.
+	if (dataTransfer.has(EDITOR_DATA_MIME_TYPE)) {
+		return undefined;
+	}
+
 	const htmlText = await dataTransfer.get(Mimes.html)?.asString();
-	if (!htmlText || !isMeaningfulHtml(htmlText)) {
+	if (!htmlText || token.isCancellationRequested || !isMeaningfulHtml(htmlText)) {
 		return undefined;
 	}
 	return convertHtmlToMarkdown(htmlText) || undefined;
