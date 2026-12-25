@@ -51,7 +51,10 @@ class DecorationRule {
 
 	private _refCounter: number = 0;
 
-	constructor(readonly themeService: IThemeService, data: IDecorationData | IDecorationData[], key: string) {
+	/**
+	 * @param bubblePrefix Letters of the resource itself, shown in front of the bubble badge.
+	 */
+	constructor(readonly themeService: IThemeService, data: IDecorationData | IDecorationData[], key: string, private readonly bubblePrefix?: string) {
 		this.data = data;
 		const suffix = hash(key).toString(36);
 		this.itemColorClassName = `${DecorationRule._classNamesPrefix}-itemColor-${suffix}`;
@@ -115,12 +118,17 @@ class DecorationRule {
 			}
 
 			// bubble badge
-			// TODO @misolori update bubble badge to adopt letter: ThemeIcon instead of unicode
-			createCSSRule(
-				`.${this.bubbleBadgeClassName}::after`,
-				`content: "\uea71"; color: ${color}; font-family: codicon; font-size: 14px; margin-right: 14px; opacity: 0.4;`,
-				element
-			);
+			if (this.bubblePrefix) {
+				this.badgeText = `${this.bubblePrefix} \u2022`;
+				createCSSRule(`.${this.bubbleBadgeClassName}::after`, `content: "${this.badgeText}"; color: ${color};`, element);
+			} else {
+				// TODO @misolori update bubble badge to adopt letter: ThemeIcon instead of unicode
+				createCSSRule(
+					`.${this.bubbleBadgeClassName}::after`,
+					`content: "\uea71"; color: ${color}; font-family: codicon; font-size: 14px; margin-right: 14px; opacity: 0.4;`,
+					element
+				);
+			}
 		}
 	}
 
@@ -173,17 +181,31 @@ class DecorationStyles {
 		this._dispoables.dispose();
 	}
 
-	asDecoration(data: IDecorationData[], onlyChildren: boolean): IDecoration {
+	/**
+	 * @param own Decorations of the resource itself.
+	 * @param children Decorations that bubble up from its children.
+	 */
+	asDecoration(own: IDecorationData[], children: IDecorationData[]): IDecoration {
 
 		// sort by weight
-		data.sort((a, b) => (b.weight || 0) - (a.weight || 0));
+		const byWeight = (a: IDecorationData, b: IDecorationData) => (b.weight || 0) - (a.weight || 0);
+		own.sort(byWeight);
+		const data = [...own, ...children].sort(byWeight);
 
-		const key = DecorationRule.keyOf(data);
+		const hasIcon = data.some(d => ThemeIcon.isThemeIcon(d.letter));
+		const ownLetters = hasIcon ? '' : own.map(d => d.letter).filter(letter => !!letter).join(', ');
+		const bubblePrefix = children.length > 0 ? ownLetters : '';
+
+		let key = DecorationRule.keyOf(data);
+		if (bubblePrefix) {
+			// the same data can also be shown without the bubble badge
+			key = `${key}|${bubblePrefix}`;
+		}
 		let rule = this._decorationRules.get(key);
 
 		if (!rule) {
 			// new css rule
-			rule = new DecorationRule(this._themeService, data, key);
+			rule = new DecorationRule(this._themeService, data, key, bubblePrefix);
 			this._decorationRules.set(key, rule);
 			rule.appendCSSRules(this._styleElement);
 		}
@@ -193,16 +215,14 @@ class DecorationStyles {
 		const labelClassName = rule.itemColorClassName;
 		let badgeClassName = rule.itemBadgeClassName;
 		const iconClassName = rule.iconBadgeClassName;
-		let tooltip = distinct(data.filter(d => !isFalsyOrWhitespace(d.tooltip)).map(d => d.tooltip)).join(' • ');
+		const tooltips = distinct(own.filter(d => !isFalsyOrWhitespace(d.tooltip)).map(d => d.tooltip));
 		const strikethrough = data.some(d => d.strikethrough);
-		const isTextBadge = !onlyChildren
-			&& !data.some(decoration => ThemeIcon.isThemeIcon(decoration.letter))
-			&& data.some(decoration => typeof decoration.letter === 'string' && decoration.letter.length > 0);
+		const isTextBadge = ownLetters.length > 0;
 
-		if (onlyChildren) {
-			// show items from its children only
+		if (children.length > 0) {
+			// show that there are items in its children, after what the resource itself shows
 			badgeClassName = rule.bubbleBadgeClassName;
-			tooltip = localize('bubbleTitle', "Contains emphasized items");
+			tooltips.push(localize('bubbleTitle', "Contains emphasized items"));
 		}
 
 		return {
@@ -210,10 +230,10 @@ class DecorationStyles {
 			badgeClassName,
 			iconClassName,
 			strikethrough,
-			ariaLabel: onlyChildren ? data.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel : data.find(d => d.ariaLabel)?.ariaLabel,
+			ariaLabel: children.length > 0 ? data.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel : data.find(d => d.ariaLabel)?.ariaLabel,
 			isTextBadge,
 			badgeText: isTextBadge ? rule.badgeText : undefined,
-			tooltip,
+			tooltip: tooltips.join(' • '),
 			dispose: () => {
 				if (rule?.release()) {
 					this._decorationRules.delete(key);
@@ -334,8 +354,8 @@ export class DecorationsService implements IDecorationsService {
 
 	getDecoration(uri: URI, includeChildren: boolean): IDecoration | undefined {
 
-		const all: IDecorationData[] = [];
-		let containsChildren: boolean = false;
+		const own: IDecorationData[] = [];
+		const children: IDecorationData[] = [];
 
 		const map = this._ensureEntry(uri);
 
@@ -349,7 +369,7 @@ export class DecorationsService implements IDecorationsService {
 
 			if (data && !(data instanceof DecorationDataRequest)) {
 				// having data
-				all.push(data);
+				own.push(data);
 			}
 		}
 
@@ -361,8 +381,7 @@ export class DecorationsService implements IDecorationsService {
 					for (const data of tuple[1].values()) {
 						if (data && !(data instanceof DecorationDataRequest)) {
 							if (data.bubble) {
-								all.push(data);
-								containsChildren = true;
+								children.push(data);
 							}
 						}
 					}
@@ -370,9 +389,9 @@ export class DecorationsService implements IDecorationsService {
 			}
 		}
 
-		return all.length === 0
+		return own.length === 0 && children.length === 0
 			? undefined
-			: this._decorationStyles.asDecoration(all, containsChildren);
+			: this._decorationStyles.asDecoration(own, children);
 	}
 
 	private _fetchData(map: DecorationEntry, uri: URI, provider: IDecorationsProvider): IDecorationData | null {
