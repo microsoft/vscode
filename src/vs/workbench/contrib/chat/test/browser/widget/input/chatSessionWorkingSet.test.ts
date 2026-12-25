@@ -493,6 +493,7 @@ suite('ChatSessionWorkingSet', () => {
 
 		assert.deepStrictEqual({
 			collapsedState,
+			expandedHeader: heading.getAttribute('aria-label'),
 			expanded: heading.getAttribute('aria-expanded'),
 			rows: workingSet.domNode.querySelectorAll('.monaco-list-row').length,
 		}, {
@@ -501,6 +502,7 @@ suite('ChatSessionWorkingSet', () => {
 				expanded: 'false',
 				collapsed: true,
 			},
+			expandedHeader: 'Pending chat changes, 2 files changed, 3 lines added, 0 lines removed',
 			expanded: 'true',
 			rows: 2,
 		});

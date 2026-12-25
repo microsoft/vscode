@@ -142,11 +142,7 @@ export class ChatSessionWorkingSet extends Disposable {
 
 		const overview = dom.append(this.domNode, dom.$('.chat-editing-session-overview'));
 		const title = dom.append(overview, dom.$('.working-set-title'));
-		const button = this._register(new ButtonWithIcon(title, {
-			secondary: true,
-			supportIcons: true,
-			title: localize('chat.sessionWorkingSet.scope', "Changes still pending in this chat. Source Control can also include changes you kept or made elsewhere."),
-		}));
+		const button = this._register(new ButtonWithIcon(title, { secondary: true, supportIcons: true }));
 		const counts = dom.append(button.element, dom.$('.working-set-line-counts', { 'aria-hidden': 'true' }));
 		const addedLabel = dom.append(counts, dom.$('.working-set-lines-added'));
 		const removedLabel = dom.append(counts, dom.$('.working-set-lines-removed'));
@@ -297,7 +293,8 @@ export class ChatSessionWorkingSet extends Disposable {
 			const added = changes.reduce((total, diff) => total + diff.added, 0);
 			const removed = changes.reduce((total, diff) => total + diff.removed, 0);
 			button.label = label;
-			button.element.setAttribute('aria-label', localize('chat.sessionWorkingSet.summary', "Pending chat changes, {0}, {1}", label, getChatFileChangeLineCounts(added, removed)));
+			button.setTitle(localize('chat.sessionWorkingSet.scope', "Changes still pending in this chat. Source Control can also include changes you kept or made elsewhere."));
+			button.setAriaLabel(localize('chat.sessionWorkingSet.summary', "Pending chat changes, {0}, {1}", label, getChatFileChangeLineCounts(added, removed)));
 			addedLabel.textContent = `+${added}`;
 			removedLabel.textContent = `-${removed}`;
 		}));
