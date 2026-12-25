@@ -1,0 +1,241 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Copied and adapted from @vscode/markdown-editor's src/view/editor.css rich-link styles. */
+
+/* Every kind of rich link shares this pill. Kind-specific rules below only choose which parts are shown. */
+.chat-rich-link {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	box-sizing: border-box;
+	gap: var(--vscode-spacing-size40);
+	padding: 0 var(--vscode-spacing-size60) 0 var(--vscode-spacing-size40);
+	border-radius: var(--vscode-cornerRadius-small);
+	font-size: var(--vscode-chat-font-size-body-xs);
+	font-weight: var(--vscode-fontWeight-regular);
+	line-height: var(--chat-pill-height);
+	text-decoration: none;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+/* Takes the color of the surrounding text, like attachment pills. Outranks the workbench link color. */
+.monaco-workbench .chat-rich-link {
+	color: inherit;
+}
+
+/* Outranks `.monaco-workbench a:active`, which resets the background of a pressed link. */
+.monaco-workbench .chat-rich-link:is(:hover, :active) {
+	background: var(--vscode-list-hoverBackground);
+	text-decoration: none;
+}
+
+.chat-rich-link:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 1px;
+}
+
+.chat-rich-link.chat-rich-link-loading {
+	border-color: var(--vscode-progressBar-background);
+	animation: chat-rich-link-loading-border 1.5s ease-in-out infinite alternate;
+}
+
+.monaco-workbench.monaco-reduce-motion .chat-rich-link.chat-rich-link-loading {
+	animation: none;
+	border-color: var(--vscode-progressBar-background);
+}
+
+/* Outrank the workbench codicon defaults, which set a 16px size and the icon foreground. */
+.monaco-workbench .chat-rich-link .codicon:is(.chat-rich-link-icon, .chat-rich-link-status-icon) {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+/* Status icons take the semantic color of their status. */
+.monaco-workbench .chat-rich-link .chat-rich-link-status-icon {
+	color: inherit;
+}
+
+.chat-rich-link .monaco-pixel-spinner {
+	width: var(--vscode-codiconFontSize-compact);
+	height: var(--vscode-codiconFontSize-compact);
+}
+
+.chat-rich-link-icon {
+	flex: none;
+}
+
+.chat-rich-link-label,
+.chat-rich-link-title,
+.chat-rich-link-detail {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* The label sets the baseline of the pill, so it lines up with the text around it. */
+.chat-rich-link-label,
+.chat-rich-link-title {
+	flex: 0 1 auto;
+	align-self: baseline;
+	min-width: 0;
+	max-width: 200px;
+}
+
+.chat-rich-link-label[hidden],
+.chat-rich-link-title[hidden],
+.chat-rich-link-reference[hidden] {
+	display: none;
+}
+
+.chat-rich-link-reference {
+	flex: none;
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-rich-link-detail {
+	flex: 1 1 auto;
+	min-width: 1.5em;
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-rich-link-detail::before {
+	content: '·';
+	margin-right: var(--vscode-spacing-size40);
+}
+
+.chat-rich-link-status {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-rich-link-detail[hidden],
+.chat-rich-link-changes[hidden],
+.chat-rich-link-status[hidden] {
+	display: none;
+}
+
+.chat-rich-link-changes {
+	flex: none;
+	display: inline-flex;
+	gap: var(--vscode-spacing-size40);
+}
+
+.chat-rich-link-changes::before,
+.chat-rich-link:not(
+	[data-chat-rich-link-kind='issue'],
+	[data-chat-rich-link-kind='pullRequest'],
+	[data-chat-rich-link-kind='session']
+) .chat-rich-link-primary-status::before,
+.chat-rich-link-secondary-status::before {
+	content: '·';
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-rich-link-insertions {
+	color: var(--vscode-charts-green);
+}
+
+.chat-rich-link-deletions {
+	color: var(--vscode-charts-red);
+}
+
+.chat-rich-link[data-chat-rich-link-status='success'] .chat-rich-link-primary-status {
+	color: var(--vscode-charts-green);
+}
+
+.chat-rich-link[data-chat-rich-link-secondary-status='success'] .chat-rich-link-secondary-status {
+	color: var(--vscode-charts-green);
+}
+
+.chat-rich-link[data-chat-rich-link-status='warning'] .chat-rich-link-primary-status,
+.chat-rich-link[data-chat-rich-link-secondary-status='warning'] .chat-rich-link-secondary-status,
+.chat-rich-link[data-chat-rich-link-status='pending'] .chat-rich-link-primary-status,
+.chat-rich-link[data-chat-rich-link-secondary-status='pending'] .chat-rich-link-secondary-status {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.chat-rich-link[data-chat-rich-link-status='error'] .chat-rich-link-primary-status,
+.chat-rich-link[data-chat-rich-link-secondary-status='error'] .chat-rich-link-secondary-status {
+	color: var(--vscode-errorForeground);
+}
+
+.chat-rich-link[data-chat-rich-link-status='open'] .chat-rich-link-primary-status {
+	color: var(--vscode-charts-green);
+}
+
+.chat-rich-link[data-chat-rich-link-kind='issue'][data-chat-rich-link-status='closed'] .chat-rich-link-primary-status,
+.chat-rich-link[data-chat-rich-link-status='merged'] .chat-rich-link-primary-status {
+	color: var(--vscode-charts-purple);
+}
+
+.chat-rich-link[data-chat-rich-link-kind='pullRequest'][data-chat-rich-link-status='closed'] .chat-rich-link-primary-status {
+	color: var(--vscode-charts-red);
+}
+
+.chat-rich-link[data-chat-rich-link-status='draft'] .chat-rich-link-primary-status,
+.chat-rich-link[data-chat-rich-link-status='notPlanned'] .chat-rich-link-primary-status {
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-rich-link[data-chat-rich-link-kind='pullRequest'][data-chat-rich-link-secondary-status='error'] .chat-rich-link-secondary-status {
+	color: var(--vscode-charts-red);
+}
+
+.chat-rich-link:is(
+	[data-chat-rich-link-kind='issue'],
+	[data-chat-rich-link-kind='pullRequest']
+) .chat-rich-link-reference,
+.chat-rich-link[data-chat-rich-link-kind='issue'] .chat-rich-link-primary-status .chat-rich-link-status-label,
+.chat-rich-link[data-chat-rich-link-kind='pullRequest'] .chat-rich-link-status .chat-rich-link-status-label {
+	display: none;
+}
+
+.chat-rich-link:is(
+	[data-chat-rich-link-kind='session'],
+	[data-chat-rich-link-kind='chat']
+) :is(
+	.chat-rich-link-detail,
+	.chat-rich-link-reference,
+	.chat-rich-link-changes,
+	.chat-rich-link-secondary-status,
+	.chat-rich-link-primary-status,
+	.chat-rich-link-status-label
+) {
+	display: none;
+}
+
+.chat-rich-link:is(
+	[data-chat-rich-link-kind='session'],
+	[data-chat-rich-link-kind='chat']
+):is(
+	[data-chat-rich-link-status='pending'],
+	[data-chat-rich-link-status='warning'],
+	[data-chat-rich-link-status='error']
+) .chat-rich-link-primary-status {
+	display: inline-flex;
+}
+
+.hc-black .chat-rich-link,
+.hc-light .chat-rich-link {
+	border-color: var(--vscode-contrastBorder);
+}
+
+.hc-black .chat-rich-link.chat-rich-link-loading,
+.hc-light .chat-rich-link.chat-rich-link-loading {
+	animation: none;
+}
+
+@keyframes chat-rich-link-loading-border {
+	from {
+		border-color: color-mix(in srgb, var(--vscode-progressBar-background) 35%, transparent);
+	}
+
+	to {
+		border-color: var(--vscode-progressBar-background);
+	}
+}

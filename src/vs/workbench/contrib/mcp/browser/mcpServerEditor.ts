@@ -270,7 +270,8 @@ export class McpServerEditor extends EditorPane {
 							icon: true,
 							label: true,
 							menuActionsOrProvider: { getActions: () => action.menuActions },
-							menuActionClassNames: action.menuActionClassNames
+							menuActionClassNames: action.menuActionClassNames,
+							filledSplitButton: true,
 						},
 						this.contextMenuService);
 				}
@@ -737,6 +738,35 @@ export class McpServerEditor extends EditorPane {
 				const argsValue = append(argsSection, $('code.config-value'));
 				argsValue.textContent = config.args.join(' ');
 			}
+
+			// Working directory (if present)
+			if (config.cwd) {
+				const cwdSection = append(container, $('.config-section'));
+				const cwdLabel = append(cwdSection, $('.config-label'));
+				cwdLabel.textContent = localize('workingDirectory', "Working Directory:");
+				const cwdValue = append(cwdSection, $('code.config-value'));
+				cwdValue.textContent = config.cwd;
+			}
+
+			// Environment variables (if present)
+			if (config.env && Object.keys(config.env).length > 0) {
+				const envSection = append(container, $('.config-section'));
+				const envLabel = append(envSection, $('.config-label'));
+				envLabel.textContent = localize('environment', "Environment:");
+				const envValue = append(envSection, $('.config-value'));
+				for (const [key, value] of Object.entries(config.env)) {
+					append(envValue, $('code.env-entry', undefined, `${key}=${value ?? ''}`));
+				}
+			}
+
+			// Env file (if present)
+			if (config.envFile) {
+				const envFileSection = append(container, $('.config-section'));
+				const envFileLabel = append(envFileSection, $('.config-label'));
+				envFileLabel.textContent = localize('envFile', "Environment File:");
+				const envFileValue = append(envFileSection, $('code.config-value'));
+				envFileValue.textContent = config.envFile;
+			}
 		} else if (config.type === McpServerType.REMOTE) {
 			// URL
 			const urlSection = append(container, $('.config-section'));
@@ -744,6 +774,28 @@ export class McpServerEditor extends EditorPane {
 			urlLabel.textContent = localize('url', "URL:");
 			const urlValue = append(urlSection, $('code.config-value'));
 			urlValue.textContent = config.url;
+
+			// Headers (if present)
+			if (config.headers && Object.keys(config.headers).length > 0) {
+				const headersSection = append(container, $('.config-section'));
+				const headersLabel = append(headersSection, $('.config-label'));
+				headersLabel.textContent = localize('headers', "Headers:");
+				const headersValue = append(headersSection, $('.config-value'));
+				for (const [key, value] of Object.entries(config.headers)) {
+					append(headersValue, $('code.env-entry', undefined, `${key}: ${value ?? ''}`));
+				}
+			}
+		}
+
+		const inputs = mcpServer.installable?.inputs;
+		if (inputs?.length) {
+			const inputsSection = append(container, $('.config-section'));
+			const inputsLabel = append(inputsSection, $('.config-label'));
+			inputsLabel.textContent = localize('inputs', "Inputs:");
+			const inputsValue = append(inputsSection, $('.config-value'));
+			for (const input of inputs) {
+				append(inputsValue, $('code.env-entry', undefined, JSON.stringify(input)));
+			}
 		}
 	}
 

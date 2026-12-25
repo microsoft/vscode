@@ -78,7 +78,19 @@ export abstract class PaneComposite<MementoType extends object = object> extends
 	}
 
 	override getContextMenuActions(): readonly IAction[] {
-		return this.viewPaneContainer?.menuActions?.getContextMenuActions() ?? [];
+		const menuActions = this.viewPaneContainer?.menuActions?.getContextMenuActions() ?? [];
+		if (!this.viewPaneContainer?.isViewMergedWithContainer()) {
+			return menuActions;
+		}
+
+		// The title area represents the merged view too, so include its context actions (e.g. Reset Location).
+		// Skip duplicates and disabled actions: the merged view is the only visible one, so it can't be hidden from here.
+		// Like the activity bar, prefer resetting a moved container over resetting its view, as both are labelled "Reset Location".
+		const menuActionIds = new Set(menuActions.map(action => action.id));
+		const viewPane = this.viewPaneContainer.panes[0];
+		const viewResetActionId = menuActionIds.has(`${this.viewPaneContainer.viewContainer.id}.resetViewContainerLocation`) ? `${viewPane.id}.resetViewLocation` : undefined;
+		const viewPaneActions = viewPane.menuActions.getContextMenuActions().filter(action => action instanceof Separator || (action.enabled && !menuActionIds.has(action.id) && action.id !== viewResetActionId));
+		return Separator.clean(Separator.join([...menuActions], viewPaneActions));
 	}
 
 	override getMenuIds(): MenuId[] {
@@ -193,7 +205,6 @@ export const Extensions = {
 	Viewlets: 'workbench.contributions.viewlets',
 	Panels: 'workbench.contributions.panels',
 	Auxiliary: 'workbench.contributions.auxiliary',
-	ChatBar: 'workbench.contributions.chatbar',
 };
 
 export class PaneCompositeRegistry extends CompositeRegistry<PaneComposite> {
@@ -230,4 +241,3 @@ export class PaneCompositeRegistry extends CompositeRegistry<PaneComposite> {
 Registry.add(Extensions.Viewlets, new PaneCompositeRegistry());
 Registry.add(Extensions.Panels, new PaneCompositeRegistry());
 Registry.add(Extensions.Auxiliary, new PaneCompositeRegistry());
-Registry.add(Extensions.ChatBar, new PaneCompositeRegistry());

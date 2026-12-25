@@ -22,15 +22,13 @@ import product from '../../product.json' with { type: 'json' };
 // are valid, are in dep-lists.ts
 const FAIL_BUILD_FOR_NEW_DEPENDENCIES: boolean = true;
 
-// Based on https://source.chromium.org/chromium/chromium/src/+/refs/tags/142.0.7444.265:chrome/installer/linux/BUILD.gn;l=64-80
+// Based on https://source.chromium.org/chromium/chromium/src/+/refs/tags/156.0.8078.159:chrome/installer/linux/BUILD.gn;l=64-80
 // and the Linux Archive build
 // Shared library dependencies that we already bundle.
 const bundledDeps = [
-	'libEGL.so',
-	'libGLESv2.so',
 	'libvulkan.so.1',
 	'libvk_swiftshader.so',
-	'libffmpeg.so'
+	'libffmpeg.so',
 ];
 
 export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: string, applicationName: string, arch: string): Promise<string[]> {
@@ -44,8 +42,8 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 	}
 
 	// Get the files for which we want to find dependencies.
-	const canAsar = false; // TODO@esm ASAR disabled in ESM
-	const nativeModulesPath = path.join(buildDir, 'resources', 'app', canAsar ? 'node_modules.asar.unpacked' : 'node_modules');
+	// Native modules are unpacked next to the ASAR archive in `node_modules.asar.unpacked`.
+	const nativeModulesPath = path.join(buildDir, 'resources', 'app', 'node_modules.asar.unpacked');
 	const findResult = spawnSync('find', [nativeModulesPath, '-name', '*.node']);
 	if (findResult.status) {
 		console.error('Error finding files:');
@@ -71,7 +69,7 @@ export async function getDependencies(packageType: 'deb' | 'rpm', buildDir: stri
 		const vscodeSysroot = await getVSCodeSysroot(arch as DebianArchString);
 		dependencies = generatePackageDepsDebian(files, arch as DebianArchString, chromiumSysroot, vscodeSysroot);
 	} else {
-		dependencies = generatePackageDepsRpm(files);
+		dependencies = generatePackageDepsRpm(files, arch as RpmArchString);
 	}
 
 	// Merge all the dependencies.

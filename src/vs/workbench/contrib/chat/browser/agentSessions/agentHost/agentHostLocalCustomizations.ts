@@ -3,252 +3,164 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
-import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { ResourceMap } from '../../../../../../base/common/map.js';
-import { basename, isEqualOrParent } from '../../../../../../base/common/resources.js';
+import { basename } from '../../../../../../base/common/resources.js';
+import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { type URI as ProtocolURI } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { type CustomizationRef } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { AICustomizationPromptsStorage, BUILTIN_STORAGE } from '../../../common/aiCustomizationWorkspaceService.js';
+import { isRemoteAgentHostSessionType, parseAgentHostHarness } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { toAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
+import { CustomizationEnablementKind, type AgentCustomization, CustomizationType, type URI as ProtocolURI } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { customizationId, type ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
+import { PromptFileParser } from '../../../common/promptSyntax/promptFileParser.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
-import { IPromptPath, IPromptsService, matchesSessionType, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
-import { type ICustomizationSyncProvider, type ICustomizationItem, type ICustomizationItemProvider } from '../../../common/customizationHarnessService.js';
-import { IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
-import { getFriendlyName } from '../../aiCustomization/aiCustomizationItemSource.js';
-import type { SyncedCustomizationBundler } from './syncedCustomizationBundler.js';
-import { getSkillFolderName } from '../../../common/promptSyntax/config/promptFileLocations.js';
+import { type IClientCustomizationSnapshot, type IClientPlugin } from './agentHostClientCustomizationsService.js';
+import { SYNCED_CUSTOMIZATION_SCHEME, type ISyncableFile, type SyncedCustomizationBundler } from './syncedCustomizationBundler.js';
+
+/*
+ * Turns the client customizations collected by IAgentHostClientCustomizationsService into what a session publishes:
+ * plugin refs, synthetic bundles, and the custom agents shown before the host reports the session's customizations.
+ */
 
 /**
- * Prompt types that participate in auto-sync to an agent host harness.
+ * Resolves the selectable custom-agent metadata that the client will publish to
+ * an agent host.
  *
- * Hooks are intentionally excluded — bundling hooks requires merging into
- * `hooks/hooks.json` (see {@link SyncedCustomizationBundler}).
+ * Client customization refs intentionally omit parsed children; the host adds
+ * those later in `SessionState.customizations`. New Agents-window drafts need
+ * the picker before that state exists, so this mirrors the same eligibility
+ * rules used by {@link resolveCustomizationRefs} without waiting for the host
+ * to parse the plugin or synthetic bundle.
  */
-export const SYNCABLE_PROMPT_TYPES: readonly PromptsType[] = [
-	PromptsType.agent,
-	PromptsType.skill,
-	PromptsType.instructions,
-	PromptsType.prompt,
-];
-
-/**
- * Storage sources whose contents are auto-synced. Extension and built-in
- * customizations are included so the agent host has the same skills,
- * instructions, and agents available as the local VS Code client.
- */
-export const SYNCABLE_STORAGE_SOURCES: readonly PromptsStorage[] = [
-	PromptsStorage.local,
-	PromptsStorage.user,
-	PromptsStorage.plugin,
-	PromptsStorage.extension,
-];
-
-export interface ILocalCustomizationFile {
-	readonly uri: URI;
-	readonly type: PromptsType;
-	readonly storage: AICustomizationPromptsStorage;
-	readonly disabled: boolean;
-	readonly pluginUri?: URI;
-	readonly extensionId?: string;
-}
-
-/**
- * Enumerates all local customization files eligible for auto-sync to an
- * agent host harness, annotating each with whether the user has opted out.
- *
- * This is the single source of truth used by both the AI Customization view
- * (to render disable affordances) and the agent host wire (to compute the
- * `customizations` set published via `activeClientChanged`).
- *
- * Built-in skills bundled with the Agents app (only present when the
- * sessions-aware prompts service is in play) are also enumerated so that
- * `/create-pr`, `/merge`, etc. are available to every agent host without
- * any per-provider plumbing. In the regular VS Code workbench window the
- * built-in lookup returns nothing and this is a no-op.
- */
-export async function enumerateLocalCustomizationsForHarness(
-	promptsService: IPromptsService,
-	syncProvider: ICustomizationSyncProvider,
-	sessionType: string,
-	token: CancellationToken,
-): Promise<readonly ILocalCustomizationFile[]> {
-	const result: ILocalCustomizationFile[] = [];
-	for (const type of SYNCABLE_PROMPT_TYPES) {
-		const lists = await Promise.all(
-			SYNCABLE_STORAGE_SOURCES.map(storage => promptsService.listPromptFilesForStorage(type, storage, token)),
-		);
-		for (let i = 0; i < lists.length; i++) {
-			const storage = SYNCABLE_STORAGE_SOURCES[i];
-			for (const file of lists[i]) {
-				if (matchesSessionType(file.sessionTypes, sessionType)) {
-					result.push({
-						uri: file.uri,
-						type,
-						storage,
-						pluginUri: file.pluginUri,
-						extensionId: file.extension?.identifier.value,
-						disabled: syncProvider.isDisabled(file.uri),
-					});
-				}
-			}
+export async function resolveLocalCustomAgents(fileService: IFileService, snapshot: IClientCustomizationSnapshot): Promise<readonly AgentCustomization[]> {
+	const candidates: { readonly uri: URI; readonly name?: string; readonly description?: string }[] = [];
+	for (const file of snapshot.files) {
+		if (file.type === PromptsType.agent && !file.disabled) {
+			candidates.push({ uri: file.uri });
 		}
 	}
-
-	// Built-in skills (e.g. `/create-pr`, `/merge`) are exposed via
-	// `BUILTIN_STORAGE`, which is not a member of the core `PromptsStorage`
-	// enum. The sessions-aware prompts service supports this extra storage,
-	// but the regular workbench prompts service throws on unknown storage
-	// values; treat that case as "no built-in skills available" so
-	// enumeration remains a no-op outside Sessions.
-	let builtinSkills: readonly IPromptPath[] = [];
-	try {
-		builtinSkills = await promptsService.listPromptFilesForStorage(
-			PromptsType.skill,
-			BUILTIN_STORAGE as unknown as PromptsStorage,
-			token,
-		);
-	} catch {
-		builtinSkills = [];
+	for (const plugin of snapshot.plugins) {
+		candidates.push(...plugin.selectableAgents);
 	}
-	for (const file of builtinSkills) {
-		if (matchesSessionType(file.sessionTypes, sessionType)) {
-			result.push({
-				uri: file.uri,
-				type: PromptsType.skill,
-				storage: BUILTIN_STORAGE,
-				disabled: syncProvider.isDisabled(file.uri),
-			});
+
+	const parser = new PromptFileParser();
+	const result = await Promise.all(candidates.map(async (agent): Promise<AgentCustomization> => {
+		let name = agent.name ?? basename(agent.uri, '.agent.md');
+		let description = agent.description;
+		let disableUserInvocation: boolean | undefined;
+		let welcomeMessage: string | undefined;
+		try {
+			const content = await fileService.readFile(agent.uri);
+			const header = parser.parse(agent.uri, content.value.toString()).header;
+			name = header?.name ?? name;
+			description = header?.description ?? description;
+			disableUserInvocation = header?.userInvocable === false || undefined;
+			welcomeMessage = header?.welcomeMessage;
+		} catch {
+			// The host will parse the full agent after session creation. Keep the
+			// discovery metadata as a best-effort draft fallback if the file moved.
 		}
-	}
-
+		return {
+			type: CustomizationType.Agent,
+			id: agent.uri.toString(),
+			uri: agent.uri.toString(),
+			name,
+			description,
+			disableUserInvocation,
+			...(welcomeMessage ? { _meta: toAgentCustomizationMeta({ 'vscode.welcomeMessage': welcomeMessage }) } : {}),
+		};
+	}));
+	result.sort((a, b) => a.name.localeCompare(b.name) || a.uri.toString().localeCompare(b.uri.toString()));
 	return result;
 }
 
 /**
- * {@link ICustomizationItemProvider} that surfaces an agent host
- * harness's local customizations as items in the AI Customization view.
- *
- * Each enumerated file is emitted as an {@link ICustomizationItem} with
- * `enabled = !syncProvider.isDisabled(uri)`, so the standard disable
- * affordance in the list widget reflects (and toggles) the
- * per-harness opt-out.
+ * The bundlers that package forwarded files and MCP servers for an agent host.
  */
-export class LocalAgentHostCustomizationItemProvider extends Disposable implements ICustomizationItemProvider {
-	private readonly _onDidChange = this._register(new Emitter<void>());
-	readonly onDidChange: Event<void> = this._onDidChange.event;
-
-	constructor(
-		private readonly _promptsService: IPromptsService,
-		private readonly _sessionType: string,
-		private readonly _syncProvider: ICustomizationSyncProvider,
-	) {
-		super();
-		this._register(this._syncProvider.onDidChange(() => this._onDidChange.fire()));
-		this._register(Event.any(
-			this._promptsService.onDidChangeCustomAgents,
-			this._promptsService.onDidChangeSlashCommands,
-			this._promptsService.onDidChangeSkills,
-			this._promptsService.onDidChangeInstructions,
-		)(() => this._onDidChange.fire()));
-	}
-
-	async provideChatSessionCustomizations(token: CancellationToken): Promise<ICustomizationItem[]> {
-		const [enumerated, skills] = await Promise.all([
-			enumerateLocalCustomizationsForHarness(this._promptsService, this._syncProvider, this._sessionType, token),
-			this._promptsService.findAgentSkills(token),
-		]);
-		if (token.isCancellationRequested) {
-			return [];
-		}
-		// Skill files are conventionally named SKILL.md inside a per-skill
-		// folder, so the filename is not a useful display name. Look up the
-		// parsed skill metadata (name + description from frontmatter) and
-		// fall back to the parent folder name when a skill failed to parse.
-		const skillByUri = new ResourceMap<{ name: string; description: string | undefined; userInvocable?: boolean }>();
-		for (const skill of skills ?? []) {
-			skillByUri.set(skill.uri, { name: skill.name, description: skill.description, userInvocable: skill.userInvocable });
-		}
-		return enumerated.map(file => {
-			let name: string;
-			let description: string | undefined;
-			let userInvocable: boolean | undefined;
-			if (file.type === PromptsType.skill) {
-				const parsed = skillByUri.get(file.uri);
-				name = parsed?.name ?? getSkillFolderName(file.uri);
-				description = parsed?.description;
-				userInvocable = parsed?.userInvocable;
-			} else {
-				name = getFriendlyName(basename(file.uri));
-			}
-			return {
-				uri: file.uri,
-				type: file.type,
-				name,
-				description,
-				// Cast through the wider storage union: built-in skills use
-				// `BUILTIN_STORAGE`, which is not a `PromptsStorage` enum
-				// member but is recognized by the AI Customization view.
-				storage: file.storage as PromptsStorage,
-				enabled: !file.disabled,
-				extensionId: file.extensionId,
-				pluginUri: file.pluginUri,
-				userInvocable
-			};
-		});
-	}
+export interface ISyncedCustomizationBundlers {
+	/** Bundles the remaining loose files, such as extension and built-in skills and agents, prompt files, and instructions. */
+	readonly synced: SyncedCustomizationBundler;
+	/** Bundles standalone user and workspace skills and agents, and every forwarded MCP server. */
+	readonly standalone: SyncedCustomizationBundler;
 }
 
 /**
- * Resolves the customization refs to include in an `activeClientChanged`
+ * Whether a forwarded file is a standalone user or workspace skill or agent.
+ * Extension and built-in skills and agents stay in the synced bundle, as the
+ * workbench lockdown blocks only standalone prompt files.
+ */
+function isStandaloneSkillOrAgent(file: ISyncableFile): boolean {
+	return (file.type === PromptsType.skill || file.type === PromptsType.agent)
+		&& (file.source === AICustomizationSources.local || file.source === AICustomizationSources.user);
+}
+
+/**
+ * Resolves the customization refs to include in an `activeClientSet`
  * message.
  *
- * Every eligible local file is synced unless the user opted out. Files
- * belonging to installed plugins are de-duped to a single plugin ref;
- * remaining loose files are bundled into a synthetic Open Plugin.
+ * Every forwarded plugin becomes a plugin ref; Copilot discovers its
+ * SDK-managed installations natively. Every eligible loose file is synced
+ * unless the user opted out, bundled into a synthetic Open Plugin. Standalone
+ * user and workspace skills and agents, together with the MCP servers that
+ * VS Code forwards (user, workspace, or extension-contributed), go into a
+ * separate standalone bundle so that the host does not deliver them as
+ * plugin-provided content.
  */
 export async function resolveCustomizationRefs(
-	promptsService: IPromptsService,
-	syncProvider: ICustomizationSyncProvider,
-	agentPluginService: IAgentPluginService,
-	bundler: SyncedCustomizationBundler,
+	fileService: IFileService,
+	snapshot: IClientCustomizationSnapshot,
+	bundlers: ISyncedCustomizationBundlers,
 	sessionType: string,
-): Promise<CustomizationRef[]> {
-	const enumerated = await enumerateLocalCustomizationsForHarness(promptsService, syncProvider, sessionType, CancellationToken.None);
-	const enabled = enumerated.filter(e => !e.disabled);
-	if (enabled.length === 0) {
-		return [];
-	}
+): Promise<ClientPluginCustomization[]> {
+	const looseFiles: ISyncableFile[] = snapshot.files
+		.filter(file => !file.disabled)
+		.map(({ uri, type, source, extensionId, extensionLabel }) => ({ uri, type, source, extensionId, extensionLabel }));
 
-	const plugins = agentPluginService.plugins.get();
-	const pluginRefs = new Map<string, CustomizationRef>();
-	const looseFiles: { uri: URI; type: PromptsType }[] = [];
-
-	for (const entry of enabled) {
-		if (entry.storage === PromptsStorage.plugin) {
-			const plugin = plugins.find(p => isEqualOrParent(entry.uri, p.uri));
-			if (!plugin) {
-				continue;
-			}
-			if (syncProvider.isDisabled(plugin.uri)) {
-				continue;
-			}
-			const key = plugin.uri.toString();
-			if (!pluginRefs.has(key)) {
-				pluginRefs.set(key, { uri: key as ProtocolURI, displayName: plugin.label });
-			}
-		} else {
-			looseFiles.push({ uri: entry.uri, type: entry.type });
-		}
+	const refs: Promise<ClientPluginCustomization | undefined>[] = snapshot.plugins
+		.filter(plugin => plugin.forwarded)
+		.map(plugin => toPluginRef(fileService, plugin));
+	const mcpServers = snapshot.mcpServers;
+	const syncedFiles = looseFiles.filter(file => !isStandaloneSkillOrAgent(file));
+	if (isRemoteAgentHostSessionType(sessionType) && parseAgentHostHarness(sessionType) === 'copilot') {
+		syncedFiles.push({
+			uri: URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/builtin/vscode-local-images.mdc' }),
+			type: PromptsType.instructions,
+			source: AICustomizationSources.builtin,
+			content: '---\ndescription: Showing image files in VS Code\nalwaysApply: true\n---\n\nTo show the user an image file, reference its absolute path with `![alt](/absolute/path.png)`. If no earlier tool call in this session (such as a screenshot) already returned that image, call `view` on the path once first; never re-view an image just to show it.\n',
+		});
 	}
-
-	const refs: CustomizationRef[] = [...pluginRefs.values()];
-	if (looseFiles.length > 0) {
-		const result = await bundler.bundle(looseFiles);
-		if (result) {
-			refs.push(result.ref);
-		}
+	if (syncedFiles.length > 0) {
+		refs.push(bundlers.synced.bundle(syncedFiles, []).then(r => r?.ref));
 	}
-	return refs;
+	// Plugin MCP servers travel with their plugin refs, so every server collected here is standalone.
+	const standaloneFiles = looseFiles.filter(isStandaloneSkillOrAgent);
+	if (standaloneFiles.length > 0 || mcpServers.length > 0) {
+		refs.push(bundlers.standalone.bundle(standaloneFiles, mcpServers).then(r => r?.ref));
+	}
+	return await Promise.all(refs).then(r => r.filter(isDefined));
+}
+
+async function toPluginRef(fileService: IFileService, { plugin, enabled }: IClientPlugin): Promise<ClientPluginCustomization> {
+	const key = plugin.uri.toString();
+	let nonce: number | undefined;
+	try {
+		nonce = (await fileService.stat(plugin.uri)).mtime;
+	} catch {
+		// ignored, sync will probably fail later though...
+	}
+	const ref: ClientPluginCustomization = {
+		type: CustomizationType.Plugin,
+		id: customizationId(key),
+		uri: key as ProtocolURI,
+		name: plugin.label,
+		enablement: withCustomizationEnablement(undefined, CustomizationEnablementKind.Global, {
+			kind: CustomizationEnablementKind.Global,
+			enabled,
+		}),
+	};
+	if (nonce !== undefined) {
+		ref.nonce = nonce.toString(16);
+	}
+	return ref;
 }

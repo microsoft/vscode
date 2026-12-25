@@ -104,6 +104,32 @@ suite('NotebookViewModel', () => {
 		);
 	});
 
+	test('deleted cells are removed from the disposable store', async function () {
+		const getDisposeCallCount = await withTestNotebook(
+			[
+				['var a = 1;', 'javascript', CellKind.Code, [], {}],
+				['var b = 2;', 'javascript', CellKind.Code, [], {}]
+			],
+			(editor, viewModel) => {
+				const cell = insertCellAtIndex(viewModel, 1, 'var c = 3', 'javascript', CellKind.Code, {}, [], true, true);
+				const originalDispose = cell.dispose.bind(cell);
+				let disposeCallCount = 0;
+				cell.dispose = () => {
+					disposeCallCount++;
+					originalDispose();
+				};
+
+				runDeleteAction(editor, cell);
+				assert.strictEqual(disposeCallCount, 1);
+				cell.model.dispose();
+
+				return () => disposeCallCount;
+			}
+		);
+
+		assert.strictEqual(getDisposeCallCount(), 1);
+	});
+
 	test('index', async function () {
 		await withTestNotebook(
 			[
@@ -131,6 +157,25 @@ suite('NotebookViewModel', () => {
 				cell.model.dispose();
 				cell2.dispose();
 				cell2.model.dispose();
+			}
+		);
+	});
+
+	test('hasCell is false for a cell of another view model with the same handle', async function () {
+		await withTestNotebook(
+			[['var a = 1;', 'javascript', CellKind.Code, [], {}]],
+			async (_editor, viewModel) => {
+				const cell = viewModel.cellAt(0)!;
+				await withTestNotebook(
+					[['var b = 2;', 'javascript', CellKind.Code, [], {}]],
+					(_otherEditor, otherViewModel) => {
+						const otherCell = otherViewModel.cellAt(0)!;
+						assert.deepStrictEqual(
+							{ sameHandle: otherCell.handle === cell.handle, own: otherViewModel.hasCell(otherCell), foreign: otherViewModel.hasCell(cell) },
+							{ sameHandle: true, own: true, foreign: false }
+						);
+					}
+				);
 			}
 		);
 	});

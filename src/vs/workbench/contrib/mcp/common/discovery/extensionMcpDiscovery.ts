@@ -15,7 +15,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import * as extensionsRegistry from '../../../../services/extensions/common/extensionsRegistry.js';
 import { mcpActivationEvent, mcpContributionPoint } from '../mcpConfiguration.js';
 import { IMcpRegistry } from '../mcpRegistryTypes.js';
-import { extensionPrefixedIdentifier, McpCollectionSortOrder, McpServerDefinition, McpServerTrust } from '../mcpTypes.js';
+import { extensionPrefixedIdentifier, McpCollectionProvenance, McpCollectionSortOrder, McpServerDefinition, McpServerTrust } from '../mcpTypes.js';
 import { IMcpDiscovery } from './mcpDiscovery.js';
 
 const cacheKey = 'mcp.extCachedServers';
@@ -75,10 +75,13 @@ export class ExtensionMcpDiscovery extends Disposable implements IMcpDiscovery {
 
 	public start(): void {
 		const extensionCollections = this._register(new DisposableMap<string>());
-		this._register(_mcpExtensionPoint.setHandler((_extensions, delta) => {
-			const { added, removed } = delta;
+		let initial = true;
+		this._register(_mcpExtensionPoint.setHandler((extensions, delta) => {
+			// The extension point may have received several deltas while discovery was disabled.
+			const added = initial ? extensions : delta.added;
+			initial = false;
 
-			for (const collections of removed) {
+			for (const collections of delta.removed) {
 				for (const coll of collections.value) {
 					const id = extensionPrefixedIdentifier(collections.description.identifier, coll.id);
 					extensionCollections.deleteAndDispose(id);
@@ -117,6 +120,7 @@ export class ExtensionMcpDiscovery extends Disposable implements IMcpDiscovery {
 		const serverDefs = this.cachedServers.hasOwnProperty(id) ? this.cachedServers[id].servers : undefined;
 		const dispo = this._mcpRegistry.registerCollection({
 			id,
+			provenance: McpCollectionProvenance.Extension,
 			label: coll.label,
 			remoteAuthority: null,
 			trustBehavior: McpServerTrust.Kind.Trusted,

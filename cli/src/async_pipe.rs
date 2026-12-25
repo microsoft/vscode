@@ -47,12 +47,10 @@ cfg_if::cfg_if! {
 		use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions, NamedPipeClient, NamedPipeServer};
 		use std::task::{Context, Poll};
 		use std::{time::Duration, io};
-		use pin_project::pin_project;
 
-		#[pin_project(project = AsyncPipeProj)]
 		pub enum AsyncPipe {
-			PipeClient(#[pin] NamedPipeClient),
-			PipeServer(#[pin] NamedPipeServer),
+			PipeClient(NamedPipeClient),
+			PipeServer(NamedPipeServer),
 		}
 
 		impl AsyncRead for AsyncPipe {
@@ -61,9 +59,9 @@ cfg_if::cfg_if! {
 				cx: &mut Context<'_>,
 				buf: &mut ReadBuf<'_>,
 			) -> Poll<io::Result<()>> {
-				match self.project() {
-					AsyncPipeProj::PipeClient(c) => c.poll_read(cx, buf),
-					AsyncPipeProj::PipeServer(c) => c.poll_read(cx, buf),
+				match self.get_mut() {
+					Self::PipeClient(c) => Pin::new(c).poll_read(cx, buf),
+					Self::PipeServer(c) => Pin::new(c).poll_read(cx, buf),
 				}
 			}
 		}
@@ -74,9 +72,9 @@ cfg_if::cfg_if! {
 				cx: &mut Context<'_>,
 				buf: &[u8],
 			) -> Poll<io::Result<usize>> {
-				match self.project() {
-					AsyncPipeProj::PipeClient(c) => c.poll_write(cx, buf),
-					AsyncPipeProj::PipeServer(c) => c.poll_write(cx, buf),
+				match self.get_mut() {
+					Self::PipeClient(c) => Pin::new(c).poll_write(cx, buf),
+					Self::PipeServer(c) => Pin::new(c).poll_write(cx, buf),
 				}
 			}
 
@@ -85,16 +83,16 @@ cfg_if::cfg_if! {
 				cx: &mut Context<'_>,
 				bufs: &[io::IoSlice<'_>],
 			) -> Poll<Result<usize, io::Error>> {
-				match self.project() {
-					AsyncPipeProj::PipeClient(c) => c.poll_write_vectored(cx, bufs),
-					AsyncPipeProj::PipeServer(c) => c.poll_write_vectored(cx, bufs),
+				match self.get_mut() {
+					Self::PipeClient(c) => Pin::new(c).poll_write_vectored(cx, bufs),
+					Self::PipeServer(c) => Pin::new(c).poll_write_vectored(cx, bufs),
 				}
 			}
 
 			fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-				match self.project() {
-					AsyncPipeProj::PipeClient(c) => c.poll_flush(cx),
-					AsyncPipeProj::PipeServer(c) => c.poll_flush(cx),
+				match self.get_mut() {
+					Self::PipeClient(c) => Pin::new(c).poll_flush(cx),
+					Self::PipeServer(c) => Pin::new(c).poll_flush(cx),
 				}
 			}
 
@@ -106,9 +104,9 @@ cfg_if::cfg_if! {
 			}
 
 			fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
-				match self.project() {
-					AsyncPipeProj::PipeClient(c) => c.poll_shutdown(cx),
-					AsyncPipeProj::PipeServer(c) => c.poll_shutdown(cx),
+				match self.get_mut() {
+					Self::PipeClient(c) => Pin::new(c).poll_shutdown(cx),
+					Self::PipeServer(c) => Pin::new(c).poll_shutdown(cx),
 				}
 			}
 		}

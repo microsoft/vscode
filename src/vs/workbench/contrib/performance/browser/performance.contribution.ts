@@ -5,6 +5,7 @@
 
 import { EventProfiling } from '../../../../base/common/event.js';
 import { GCBasedDisposableTracker, setDisposableTracker } from '../../../../base/common/lifecycle.js';
+import { env } from '../../../../base/common/process.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -13,10 +14,9 @@ import { IEnvironmentService } from '../../../../platform/environment/common/env
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationService, Trace } from '../../../../platform/instantiation/common/instantiationService.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
-import { Extensions, IWorkbenchContributionsRegistry, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { InputLatencyContrib } from './inputLatencyContrib.js';
 import { PerfviewContrib, PerfviewInput } from './perfviewEditor.js';
 
@@ -135,10 +135,7 @@ registerAction2(class PrintEventProfiling extends Action2 {
 
 // -- input latency
 
-Registry.as<IWorkbenchContributionsRegistry>(Extensions.Workbench).registerWorkbenchContribution(
-	InputLatencyContrib,
-	LifecyclePhase.Eventually
-);
+registerWorkbenchContribution2(InputLatencyContrib.ID, InputLatencyContrib, WorkbenchPhase.Eventually);
 
 
 Registry.as<IConfigurationRegistry>(ConfigExt.Configuration).registerConfiguration({
@@ -167,7 +164,7 @@ Registry.as<IConfigurationRegistry>(ConfigExt.Configuration).registerConfigurati
 class DisposableTracking {
 	static readonly Id = 'perf.disposableTracking';
 	constructor(@IEnvironmentService envService: IEnvironmentService) {
-		if (!envService.isBuilt && !envService.extensionTestsLocationURI) {
+		if (!envService.isBuilt && !envService.extensionTestsLocationURI && !env['VSCODE_DEV_DISABLE_DISPOSABLE_TRACKING']) {
 			setDisposableTracker(new GCBasedDisposableTracker());
 		}
 	}

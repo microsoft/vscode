@@ -15,7 +15,7 @@ import { IExtensionHostDebugService } from '../../../../platform/debug/common/ex
 import { ILabelService } from '../../../../platform/label/common/label.js';
 import { ILogService, ILoggerService } from '../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
-import { IConnectionOptions, IRemoteExtensionHostStartParams, connectRemoteAgentExtensionHost } from '../../../../platform/remote/common/remoteAgentConnection.js';
+import { IConnectionOptions, IRemoteExtensionHostStartParams, PersistentConnectionEventType, connectRemoteAgentExtensionHost } from '../../../../platform/remote/common/remoteAgentConnection.js';
 import { IRemoteAuthorityResolverService, IRemoteConnectionData } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { IRemoteSocketFactoryService } from '../../../../platform/remote/common/remoteSocketFactoryService.js';
 import { ISignService } from '../../../../platform/sign/common/sign.js';
@@ -30,6 +30,7 @@ import { RemoteRunningLocation } from './extensionRunningLocation.js';
 import { ExtensionHostExtensions, ExtensionHostStartup, IExtensionHost } from './extensions.js';
 
 export interface IRemoteExtensionHostInitData {
+	readonly os: platform.OperatingSystem;
 	readonly connectionData: IRemoteConnectionData | null;
 	readonly pid: number;
 	readonly appRoot: URI;
@@ -48,11 +49,15 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
 
 	public readonly pid = null;
 	public readonly remoteAuthority: string;
+	public remoteOS: platform.OperatingSystem | undefined;
 	public readonly startup = ExtensionHostStartup.EagerAutoStart;
 	public extensions: ExtensionHostExtensions | null = null;
 
 	private _onExit: Emitter<[number, string | null]> = this._register(new Emitter<[number, string | null]>());
 	public readonly onExit: Event<[number, string | null]> = this._onExit.event;
+
+	private readonly _onDidChangeConnection = this._register(new Emitter<boolean>());
+	public readonly onDidChangeConnection: Event<boolean> = this._onDidChangeConnection.event;
 
 	private _protocol: PersistentProtocol | null;
 	private _hasLostConnection: boolean;
@@ -137,6 +142,14 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
 					this._onExtHostConnectionLost(reconnectionToken);
 				});
 
+				this._register(result.onDidStateChange(e => {
+					if (e.type === PersistentConnectionEventType.ConnectionLost) {
+						this._onDidChangeConnection.fire(false);
+					} else if (e.type === PersistentConnectionEventType.ConnectionGain) {
+						this._onDidChangeConnection.fire(true);
+					}
+				}));
+
 				protocol.onSocketClose(() => {
 					if (this._isExtensionDevHost) {
 						this._onExtHostConnectionLost(reconnectionToken);
@@ -205,6 +218,7 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
 
 	private async _createExtHostInitData(isExtensionDevelopmentDebug: boolean): Promise<IExtensionHostInitData> {
 		const remoteInitData = await this._initDataProvider.getInitData();
+		this.remoteOS = remoteInitData.os;
 		this.extensions = remoteInitData.extensions;
 		const workspace = this._contextService.getWorkspace();
 		return {
@@ -232,7 +246,8 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
 				configuration: workspace.configuration,
 				id: workspace.id,
 				name: this._labelService.getWorkspaceLabel(workspace),
-				transient: workspace.transient
+				transient: workspace.transient,
+				mode: this._contextService.getWorkbenchMode()
 			},
 			remote: {
 				isRemote: true,

@@ -127,6 +127,12 @@ suite('InMemory File Service', () => {
 		assert.strictEqual(deep.children.length, 4);
 	});
 
+	test('resolve - enforces maxChildren along resolveTo even if the provider ignores the limit', async () => {
+		const resolved = await service.resolve(joinPath(fixture.root, 'other'), { maxChildren: 2, resolveTo: [fixture.otherDeepDir], resolveMetadata: true });
+		const deep = getByName(resolved, 'deep');
+		assert.deepStrictEqual([deep?.childrenLimitExceeded, deep?.children], [true, undefined]);
+	});
+
 	test('readFile', async () => {
 		const content = await service.readFile(fixture.smallTxt);
 		assert.strictEqual(content.value.toString(), 'Small File');

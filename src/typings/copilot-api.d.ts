@@ -62,11 +62,12 @@ declare module '@vscode/copilot-api' {
 		ChatCompletions = 'ChatCompletions',
 		ChatResponses = 'ChatResponses',
 		ChatMessages = 'ChatMessages',
+		DotcomEmbeddings = 'DotcomEmbeddings',
 		Models = 'Models',
 	}
 
 	export type RequestMetadata =
-		| { type: RequestType.CopilotToken }
+		| { type: RequestType.CopilotToken | RequestType.DotcomEmbeddings }
 		| { type: RequestType.ChatCompletions | RequestType.ChatResponses | RequestType.ChatMessages | RequestType.Models; isModelLab?: boolean };
 
 	export interface IDomainChangeResponse {
@@ -88,10 +89,25 @@ declare module '@vscode/copilot-api' {
 		makeRequest<T>(requestOptions: MakeRequestOptions, requestMetadata: RequestMetadata): Promise<T>;
 	}
 
+	interface CCAModelTokenPriceTier {
+		input_price?: number;
+		cache_price?: number;
+		cache_write_price?: number;
+		output_price?: number;
+		context_max?: number;
+	}
+
+	interface CCAModelTokenPrices {
+		batch_size?: number;
+		default?: CCAModelTokenPriceTier;
+		long_context?: CCAModelTokenPriceTier;
+	}
+
 	interface CCAModelBilling {
 		is_premium: boolean;
 		multiplier: number;
 		restricted_to: string[];
+		token_prices?: CCAModelTokenPrices;
 	}
 
 	interface CCAModelVisionLimits {
@@ -138,6 +154,7 @@ declare module '@vscode/copilot-api' {
 		is_chat_fallback: boolean;
 		model_picker_category: string;
 		model_picker_enabled: boolean;
+		model_picker_price_category?: string;
 		name: string;
 		object: string;
 		policy: CCAModelPolicy;

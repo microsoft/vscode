@@ -19,7 +19,9 @@ import './sessions.common.main.js';
 
 //#region --- workbench parts
 
-import '../workbench/browser/parts/dialogs/dialog.web.contribution.js';
+// Agents window uses a phone-aware dialog handler (bottom sheets on phone)
+// in place of the standard web dialog handler.
+import './browser/parts/dialogs/mobileDialog.web.contribution.js';
 
 //#endregion
 
@@ -27,6 +29,10 @@ import '../workbench/browser/parts/dialogs/dialog.web.contribution.js';
 //#region --- sessions (web main) — sessions-specific web bootstrap
 
 import './browser/web.main.js';
+
+// Per-session layout controller. The web bundle serves both the web desktop and
+// the web phone layouts; the layout contribution registers the correct one at runtime.
+import './contrib/layout/browser/sessions.layout.contribution.js';
 
 //#endregion
 
@@ -38,6 +44,7 @@ import '../workbench/services/search/browser/searchService.js';
 import '../workbench/services/textfile/browser/browserTextFileService.js';
 import '../workbench/services/keybinding/browser/keyboardLayoutService.js';
 import '../workbench/services/extensions/browser/extensionService.js';
+import '../workbench/services/extensions/browser/extensionLockService.js';
 import '../workbench/services/extensionManagement/browser/extensionsProfileScannerService.js';
 import '../workbench/services/extensions/browser/extensionsScannerService.js';
 import '../workbench/services/extensionManagement/browser/webExtensionsScannerService.js';
@@ -70,7 +77,9 @@ import '../workbench/services/configurationResolver/browser/configurationResolve
 import '../platform/extensionResourceLoader/browser/extensionResourceLoaderService.js';
 import '../workbench/services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import '../workbench/services/power/browser/powerService.js';
+import '../workbench/services/localTranscription/browser/localTranscriptionService.js';
 import '../platform/sandbox/browser/sandboxHelperService.js';
+import '../platform/remoteTunnel/browser/remoteTunnelService.js';
 
 import { InstantiationType, registerSingleton } from '../platform/instantiation/common/extensions.js';
 import { IAccessibilityService } from '../platform/accessibility/common/accessibility.js';
@@ -100,11 +109,17 @@ import { IMcpGalleryManifestService } from '../platform/mcp/common/mcpGalleryMan
 import { WorkbenchMcpGalleryManifestService } from '../workbench/services/mcp/browser/mcpGalleryManifestService.js';
 import { UserDataSyncResourceProviderService } from '../platform/userDataSync/common/userDataSyncResourceProvider.js';
 import { IRemoteAgentHostService } from '../platform/agentHost/common/remoteAgentHostService.js';
-import { RemoteAgentHostService } from '../platform/agentHost/browser/remoteAgentHostServiceImpl.js';
+import { AgentsWindowRemoteAgentHostService } from '../platform/agentHost/browser/remoteAgentHostServiceImpl.js';
 import { ISSHRemoteAgentHostService } from '../platform/agentHost/common/sshRemoteAgentHost.js';
 import { NullSSHRemoteAgentHostService } from '../platform/agentHost/browser/nullSshRemoteAgentHostService.js';
+import { IWSLRemoteAgentHostService } from '../platform/agentHost/common/wslRemoteAgentHost.js';
+import { NullWSLRemoteAgentHostService } from '../platform/agentHost/browser/nullWslRemoteAgentHostService.js';
+import { ILocalGitService, NullLocalGitService } from '../platform/git/common/localGitService.js';
 import { IAgentHostService } from '../platform/agentHost/common/agentService.js';
-import { NullAgentHostService } from '../platform/agentHost/browser/nullAgentHostService.js';
+import { EditorRemoteAgentHostServiceClient } from '../workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.js';
+import '../workbench/services/agentHost/browser/webAgentHostEnablementService.js';
+import { BrowserAgentHostDebugLogsExportService, IAgentHostDebugLogsExportService } from '../workbench/contrib/chat/browser/actions/exportAgentHostDebugLogsAction.js';
+import { ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IWorkbenchExtensionManagementService, ExtensionManagementService, InstantiationType.Delayed);
 registerSingleton(IAccessibilityService, AccessibilityService, InstantiationType.Delayed);
@@ -124,9 +139,13 @@ registerSingleton(ILanguagePackService, WebLanguagePacksService, InstantiationTy
 registerSingleton(IWebContentExtractorService, NullWebContentExtractorService, InstantiationType.Delayed);
 registerSingleton(ISharedWebContentExtractorService, NullSharedWebContentExtractorService, InstantiationType.Delayed);
 registerSingleton(IMcpGalleryManifestService, WorkbenchMcpGalleryManifestService, InstantiationType.Delayed);
-registerSingleton(IRemoteAgentHostService, RemoteAgentHostService, InstantiationType.Delayed);
+registerSingleton(IRemoteAgentHostService, AgentsWindowRemoteAgentHostService, InstantiationType.Delayed);
 registerSingleton(ISSHRemoteAgentHostService, NullSSHRemoteAgentHostService, InstantiationType.Delayed);
-registerSingleton(IAgentHostService, NullAgentHostService, InstantiationType.Delayed);
+registerSingleton(IWSLRemoteAgentHostService, NullWSLRemoteAgentHostService, InstantiationType.Delayed);
+registerSingleton(ILocalGitService, NullLocalGitService, InstantiationType.Delayed);
+registerSingleton(IAgentHostService, EditorRemoteAgentHostServiceClient, InstantiationType.Delayed);
+registerSingleton(IAgentHostDebugLogsExportService, BrowserAgentHostDebugLogsExportService, InstantiationType.Delayed);
+registerSingleton(ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService, InstantiationType.Delayed);
 
 //#endregion
 
@@ -141,43 +160,50 @@ import '../workbench/contrib/debug/browser/extensionHostDebugService.js';
 import '../workbench/contrib/welcomeBanner/browser/welcomeBanner.contribution.js';
 
 // Web tunnel agent host — discovers tunnels via Dev Tunnels REST API and connects via relay
-import './contrib/remoteAgentHost/browser/webTunnelAgentHostService.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/webTunnelAgentHostService.contribution.js';
 
 // Tunnel agent host — reconciles discovered tunnels into session providers
-import './contrib/remoteAgentHost/browser/tunnelAgentHost.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/tunnelAgentHost.contribution.js';
+
+// WSL agent host — reconciles cached WSL distros into session providers
+import './contrib/providers/remoteAgentHost/browser/wslAgentHost.contribution.js';
+
+// WebSocket agent host — reconciles configured WebSocket hosts into session providers
+import './contrib/providers/remoteAgentHost/browser/webSocketAgentHost.contribution.js';
 
 // Remote agent host terminal profiles — registers terminal profiles for connected agent hosts
-import './contrib/remoteAgentHost/browser/remoteAgentHostTerminal.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/remoteAgentHostTerminal.contribution.js';
 
 // Remote agent host session provider — discovers agents and registers sessions
-import './contrib/remoteAgentHost/browser/remoteAgentHost.contribution.js';
-import './contrib/remoteAgentHost/browser/remoteAgentHostActions.js';
-import './contrib/agentHost/browser/agentSessionSettings.contribution.js';
-import './contrib/agentHost/browser/agentHostSettings.contribution.js';
-import './contrib/agentHost/browser/agentHostSessionBranchActions.js';
-import './contrib/agentHost/browser/agentHostSkillButtons.js';
+import './contrib/providers/remoteAgentHost/browser/remoteAgentHost.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/remoteAgentHostActions.js';
+// Copilot cloud sandbox connections (copilot-developer-cli) over a Web PubSub AHP relay
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxAgentHost.contribution.js';
+// Ports panel of the session, and the forwarded ports of cloud sandboxes
+import './contrib/sessionPorts/browser/sessionPorts.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxPorts.contribution.js';
+import './contrib/providers/agentHost/browser/agentSessionSettings.contribution.js';
+import './contrib/providers/agentHost/browser/agentHostSettings.contribution.js';
+import './contrib/providers/agentHost/browser/agentHostSessionBranchActions.js';
+import './contrib/providers/agentHost/browser/agentMergeActions.js';
+import './contrib/providers/agentHost/browser/agentHostSkillButtons.contribution.js';
+import './contrib/providers/agentHost/browser/openSubagentChat.contribution.js';
 
 // Host filter dropdown in the titlebar (scopes the sessions list to a host)
-import './contrib/remoteAgentHost/browser/hostFilter.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/hostFilter.contribution.js';
 
 // Mobile chat-input config picker (combined mode + model bottom sheet
 // on phone). Web-only because phones never run on the Electron desktop
 // build. The desktop mode + model pickers are gated off on phone via
 // `when: IsPhoneLayoutContext.negate()`, so the two registrations are
 // mutually exclusive at the action-menu level.
-import './contrib/chat/browser/mobile/mobileChatInputConfigPicker.js';
+import './contrib/providers/agentHost/browser/mobile/mobileChatInputConfigPicker.contribution.js';
 
 // Phone-only presenter for the workbench `ChatInputPart`'s Mode + Model
 // pickers. Replaces the desktop popups with the same bottom-sheet
 // experience used by the empty new-chat input, applied to the
 // already-opened chat input. Web-only for the same reason as above.
-import './contrib/chat/browser/mobile/mobileChatPhoneInputPresenter.js';
-
-// Mobile-aware Copilot permission picker. Replaces the desktop
-// permission picker registration (which the shared contribution
-// skips when `isWeb`), so we get the bottom-sheet sheet on phone
-// without duplicate-registration conflicts.
-import './contrib/copilotChatSessions/browser/mobilePermissionPicker.contribution.js';
+import './contrib/providers/agentHost/browser/mobile/mobileChatPhoneInputPresenter.contribution.js';
 
 // TODO: support agent feedback in web
 import './contrib/agentFeedback/browser/nullAgentFeedbackService.contribution.js';
@@ -189,10 +215,13 @@ import '../workbench/contrib/terminal/browser/terminalInstanceService.js';
 import '../workbench/contrib/tasks/browser/taskService.js';
 import '../workbench/contrib/tags/browser/workspaceTagsService.js';
 import '../workbench/contrib/issue/browser/issue.contribution.js';
+import '../workbench/contrib/surveys/browser/survey.contribution.js';
 import '../workbench/contrib/splash/browser/splash.contribution.js';
 import '../workbench/contrib/remote/browser/remoteStartEntry.contribution.js';
 import '../workbench/contrib/processExplorer/browser/processExplorer.web.contribution.js';
 import '../workbench/contrib/browserView/browser/browserView.contribution.js';
 import './browser/sessions.web.contribution.js';
+// Agents web links: /agents/cloud, /agents/env/<id> and /agents/tunnel/<name>, with an optional session
+import './contrib/providers/remoteAgentHost/browser/agentsWebLink.contribution.js';
 
 //#endregion

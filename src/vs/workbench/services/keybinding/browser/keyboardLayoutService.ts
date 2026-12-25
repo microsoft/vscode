@@ -114,9 +114,13 @@ export class BrowserKeyboardMapperFactoryBase extends Disposable {
 
 	removeKeyboardLayout(layout: KeymapInfo): void {
 		let index = this._mru.indexOf(layout);
-		this._mru.splice(index, 1);
+		if (index !== -1) {
+			this._mru.splice(index, 1);
+		}
 		index = this._keymapInfos.indexOf(layout);
-		this._keymapInfos.splice(index, 1);
+		if (index !== -1) {
+			this._keymapInfos.splice(index, 1);
+		}
 	}
 
 	getMatchedKeymapInfo(keyMapping: IKeyboardMapping | null): { result: KeymapInfo; score: number } | null {
@@ -623,12 +627,12 @@ export class BrowserKeyboardLayoutService extends Disposable implements IKeyboar
 		return this._factory.activeKeyMapping;
 	}
 
-	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): void {
-		if (this._keyboardLayoutMode !== 'autodetect') {
-			return;
+	public validateCurrentKeyboardMapping(keyboardEvent: IKeyboardEvent): boolean {
+		if (this._keyboardLayoutMode === 'autodetect') {
+			// Switches asynchronously, after the key press is resolved
+			this._factory.validateCurrentKeyboardMapping(keyboardEvent);
 		}
-
-		this._factory.validateCurrentKeyboardMapping(keyboardEvent);
+		return false;
 	}
 }
 

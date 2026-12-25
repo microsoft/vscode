@@ -3,12 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { PermissionMode, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { Disposable, IReference } from '../../../../base/common/lifecycle.js';
+import type { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILogService } from '../../../log/common/log.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
+import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
+import { CLAUDE_AGENT_PROVIDER_ID, type IAgentChatOwnerRef } from '../../common/agent.js';
 import type { ClaudeMapperState } from './claudeMapSessionEvents.js';
 import { getClaudeToolPath, isClaudeFileEditTool } from './claudeToolDisplay.js';
 
@@ -21,7 +24,7 @@ import { getClaudeToolPath, isClaudeFileEditTool } from './claudeToolDisplay.js'
  * after-content when the matching synthetic `tool_result` arrives, and
  * stages a {@link ToolResultFileEditContent} on the session's
  * {@link ClaudeMapperState} so the synchronous mapper can attach it to
- * the `SessionToolCallComplete` action.
+ * the `ChatToolCallComplete` action.
  *
  * Hooks (`Options.hooks.PreToolUse` / `Options.hooks.PostToolUse`) are
  * deliberately NOT used: they are user-bypassable via settings, whereas
@@ -43,34 +46,38 @@ export class ClaudeFileEditObserver extends Disposable {
 	private readonly _editTracker: FileEditTracker;
 
 	/**
-	 * Maps SDK `tool_use_id` → file path captured when the SDK yields
-	 * the assistant `tool_use` block in {@link observeAssistant}. Consumed
-	 * (and removed) by {@link observeUser} when the matching `tool_result`
-	 * arrives. Avoids re-extracting the path from the tool input on the
-	 * post side and lets us cleanly skip `tool_result`s for tools we
-	 * never started tracking (non-edit tools, or edit tools whose input
-	 * was malformed).
+	 * Maps SDK `tool_use_id` → file path + raw tool input + model
+	 * captured when the SDK yields the assistant `tool_use` block in
+	 * {@link observeAssistant}. Consumed (and removed) by
+	 * {@link observeUser} when the matching `tool_result` arrives.
+	 * The raw input is forwarded to
+	 * {@link FileEditTracker.takeCompletedEdit} so it can extract the
+	 * AI-written text chunks for the edit-survival reporter. The
+	 * model is read off the assistant message body and is naturally
+	 * per-subagent: when a subagent emits the `tool_use`, its model
+	 * (not the parent's) is what we record.
 	 */
-	private readonly _editToolPaths = new Map<string, string>();
+	private readonly _editToolPaths = new Map<string, { readonly filePath: string; readonly toolName: string; readonly toolInput: unknown; readonly modelId: string | undefined; readonly isSubagent: boolean; readonly clientContext?: IAgentHostClientTelemetryContext; readonly chatUri?: string; readonly turnId?: string }>();
 
 	constructor(
-		sessionUri: string,
+		storage: URI,
+		chat: URI,
+		/** The session that owns the chat, read when an edit is attributed. */
+		owner: IAgentChatOwnerRef,
 		dbRef: IReference<ISessionDatabase>,
 		@ILogService private readonly _logService: ILogService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
-		// Own the DB reference for this observer's lifetime so
-		// {@link FileEditTracker.takeCompletedEdit}'s `storeFileEdit` write
-		// has a live database. Disposed first — ahead of any owning
-		// session's WarmQuery abort — so any in-flight write completes
-		// against an open DB.
+		// Keep the connection warm; the tracker owns references for its writes.
 		this._register(dbRef);
-		this._editTracker = instantiationService.createInstance(
+		this._editTracker = this._register(instantiationService.createInstance(
 			FileEditTracker,
-			sessionUri,
-			dbRef.object,
-		);
+			{ storage, chat },
+			() => owner.get().toString(),
+			CLAUDE_AGENT_PROVIDER_ID,
+			undefined,
+		));
 	}
 
 	/**
@@ -79,11 +86,12 @@ export class ClaudeFileEditObserver extends Disposable {
 	 * the SDK yields a canonical `'assistant'` message (full
 	 * `tool_use.input` available).
 	 */
-	observeAssistant(message: Extract<SDKMessage, { type: 'assistant' }>): void {
+	observeAssistant(message: Extract<SDKMessage, { type: 'assistant' }>, mode?: PermissionMode, clientContext?: IAgentHostClientTelemetryContext, chat?: { readonly uri: string; readonly turnId: string | undefined }): void {
 		const content = message.message.content;
 		if (!Array.isArray(content)) {
 			return;
 		}
+		const modelId = typeof message.message.model === 'string' ? message.message.model : undefined;
 		for (const block of content) {
 			if (block.type !== 'tool_use' || !isClaudeFileEditTool(block.name)) {
 				continue;
@@ -92,8 +100,8 @@ export class ClaudeFileEditObserver extends Disposable {
 			if (!filePath) {
 				continue;
 			}
-			this._editToolPaths.set(block.id, filePath);
-			void this._editTracker.trackEditStart(filePath).catch(err =>
+			this._editToolPaths.set(block.id, { filePath, toolName: block.name, toolInput: block.input, modelId, clientContext, chatUri: chat?.uri, turnId: chat?.turnId, isSubagent: !!message.parent_tool_use_id });
+			void this._editTracker.trackEditStart(filePath, mode, block.input).catch(err =>
 				this._logService.warn(`[ClaudeFileEditObserver] trackEditStart failed for ${filePath}: ${err}`));
 		}
 	}
@@ -108,31 +116,54 @@ export class ClaudeFileEditObserver extends Disposable {
 	 */
 	async observeUser(
 		message: Extract<SDKMessage, { type: 'user' }>,
-		turnId: string,
-		mapperState: ClaudeMapperState,
+		turnId: string | undefined,
+		mapperState: ClaudeMapperState | undefined,
+		chatUri?: string,
 	): Promise<void> {
 		const content = message.message.content;
 		if (!Array.isArray(content)) {
 			return;
 		}
+		const resultIsSubagent = !!message.parent_tool_use_id;
 		for (const block of content) {
 			if (block.type !== 'tool_result') {
 				continue;
 			}
-			const filePath = this._editToolPaths.get(block.tool_use_id);
-			if (!filePath) {
+			const tracked = this._editToolPaths.get(block.tool_use_id);
+			if (!tracked) {
+				continue;
+			}
+			const isSubagent = tracked.isSubagent || resultIsSubagent;
+			if (turnId === undefined && !isSubagent) {
 				continue;
 			}
 			this._editToolPaths.delete(block.tool_use_id);
 			try {
-				await this._editTracker.completeEdit(filePath);
-				const fileEdit = await this._editTracker.takeCompletedEdit(turnId, block.tool_use_id, filePath);
+				await this._editTracker.completeEdit(tracked.filePath, tracked.toolInput);
+				const editChatUri = resultIsSubagent ? chatUri : tracked.chatUri ?? chatUri;
+				const editTurnId = isSubagent ? tracked.turnId : turnId;
+				if (editTurnId === undefined) {
+					this._logService.trace(`[ClaudeFileEditObserver] Storing edit without root turn attribution for subagent tool ${block.tool_use_id}`);
+				}
+				const fileEdit = await this._editTracker.takeCompletedEdit(editTurnId ?? '', block.tool_use_id, tracked.filePath, tracked.toolName, tracked.toolInput, tracked.modelId, isSubagent, tracked.clientContext, editChatUri);
 				if (fileEdit) {
-					mapperState.cacheFileEdit(block.tool_use_id, fileEdit);
+					mapperState?.cacheFileEdit(block.tool_use_id, fileEdit);
 				}
 			} catch (err) {
-				this._logService.warn(`[ClaudeFileEditObserver] file edit tracking failed for ${filePath}: ${err}`);
+				this._logService.warn(`[ClaudeFileEditObserver] file edit tracking failed for ${tracked.filePath}: ${err}`);
 			}
 		}
+	}
+
+	override dispose(): void {
+		void this._editTracker.flushAttribution().catch(error => {
+			this._logService.warn(`[ClaudeFileEditObserver] Failed to flush edit attribution: ${error}`);
+		});
+		super.dispose();
+	}
+
+	clearPendingEdits(): void {
+		this._editToolPaths.clear();
+		this._editTracker.clearPendingEdits();
 	}
 }

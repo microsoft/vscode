@@ -429,9 +429,12 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 	}
 
 	private handleAndRegisterCustomViews() {
-		viewsExtensionPoint.setHandler((extensions, { added, removed }) => {
+		viewsExtensionPoint.setHandler((extensions, { added, removed, updated }) => {
 			if (removed.length) {
-				this.removeViews(removed);
+				const updatedViewIds = new Set(updated.flatMap(extension => Object.values(extension.value).flatMap(views =>
+					Array.isArray(views) ? views.flatMap(view => typeof view?.id === 'string' ? [view.id] : []) : []
+				)));
+				this.removeViews(removed, updatedViewIds);
 			}
 			if (added.length) {
 				this.addViews(added);
@@ -565,12 +568,12 @@ class ViewsExtensionHandler implements IWorkbenchContribution {
 		return this.viewContainersRegistry.get(EXPLORER)!;
 	}
 
-	private removeViews(extensions: readonly IExtensionPointUser<ViewExtensionPointType>[]): void {
+	private removeViews(extensions: readonly IExtensionPointUser<ViewExtensionPointType>[], preserveViewLocations: ReadonlySet<string>): void {
 		const removedExtensions: ExtensionIdentifierSet = extensions.reduce((result, e) => { result.add(e.description.identifier); return result; }, new ExtensionIdentifierSet());
 		for (const viewContainer of this.viewContainersRegistry.all) {
 			const removedViews = this.viewsRegistry.getViews(viewContainer).filter(v => (v as ICustomViewDescriptor).extensionId && removedExtensions.has((v as ICustomViewDescriptor).extensionId));
 			if (removedViews.length) {
-				this.viewsRegistry.deregisterViews(removedViews, viewContainer);
+				this.viewsRegistry.deregisterViews(removedViews, viewContainer, preserveViewLocations);
 				for (const view of removedViews) {
 					const anyView = view as ICustomViewDescriptor;
 					if (anyView.treeView) {

@@ -9,11 +9,12 @@ import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
-import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { IFileDeleteOptions, IFileService } from '../../../../../../platform/files/common/files.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { StorageValue } from '../../../../../../base/parts/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUserDataProfilesService, toUserDataProfile } from '../../../../../../platform/userDataProfile/common/userDataProfile.js';
@@ -59,11 +60,39 @@ class MockWorkspaceEditingService extends Disposable implements Partial<IWorkspa
 	}
 }
 
+class TestChatSessionFileService extends InMemoryTestFileService {
+	readonly deleteOperations: URI[] = [];
+
+	override async del(resource: URI, options?: IFileDeleteOptions): Promise<void> {
+		this.deleteOperations.push(resource);
+		await super.del(resource, options);
+	}
+}
+
+const chatIndexStorageKey = 'chat.ChatSessionStore.index';
+
+class IndexWriteCountingStorageService extends TestStorageService {
+	indexWrites = 0;
+
+	override store(key: string, value: StorageValue, scope: StorageScope, target: StorageTarget, external = false): void {
+		if (key === chatIndexStorageKey && !external) {
+			this.indexWrites++;
+		}
+		super.store(key, value, scope, target, external);
+	}
+
+	getIndexTitles(scope: StorageScope): Record<string, string> {
+		const index: { entries: Record<string, { title: string }> } = JSON.parse(this.get(chatIndexStorageKey, scope, '{"entries":{}}'));
+		return Object.fromEntries(Object.entries(index.entries).map(([key, entry]) => [key, entry.title]));
+	}
+}
+
 suite('ChatSessionStore', () => {
 	const testDisposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	let instantiationService: TestInstantiationService;
 	let mockWorkspaceEditingService: MockWorkspaceEditingService;
+	let fileService: TestChatSessionFileService;
 
 	function createChatSessionStore(isEmptyWindow: boolean = false): ChatSessionStore {
 		const workspace = isEmptyWindow ? new Workspace('empty-window-id', []) : TestWorkspace;
@@ -76,7 +105,8 @@ suite('ChatSessionStore', () => {
 		instantiationService.stub(IStorageService, testDisposables.add(new TestStorageService()));
 		instantiationService.stub(ILogService, NullLogService);
 		instantiationService.stub(ITelemetryService, NullTelemetryService);
-		instantiationService.stub(IFileService, testDisposables.add(new InMemoryTestFileService()));
+		fileService = testDisposables.add(new TestChatSessionFileService());
+		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(IEnvironmentService, { workspaceStorageHome: URI.file('/test/workspaceStorage') });
 		instantiationService.stub(ILifecycleService, testDisposables.add(new TestLifecycleService()));
 		instantiationService.stub(IUserDataProfilesService, { defaultProfile: toUserDataProfile('default', 'Default', URI.file('/test/userdata'), URI.file('/test/cache')) });
@@ -147,6 +177,21 @@ suite('ChatSessionStore', () => {
 		assert.strictEqual(index['session-1'].sessionId, 'session-1');
 	});
 
+	test('storeSessions rejects session IDs that escape the storage root', async () => {
+		const store = createChatSessionStore();
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('../../../outside')));
+
+		await store.storeSessions([model]);
+
+		assert.deepStrictEqual({
+			hasSessions: store.hasSessions(),
+			writtenResources: fileService.writeOperations.map(operation => operation.resource.toString()),
+		}, {
+			hasSessions: false,
+			writtenResources: [],
+		});
+	});
+
 	test('storeSessions persists custom title', async () => {
 		const store = createChatSessionStore();
 		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1'), { customTitle: 'My Custom Title' }));
@@ -168,6 +213,27 @@ suite('ChatSessionStore', () => {
 		assert.strictEqual((session.value as ISerializableChatData3).sessionId, 'session-1');
 	});
 
+	test('readSession ignores and removes a legacy invalid session ID', async () => {
+		const store = createChatSessionStore();
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
+		await store.storeSessions([model]);
+		const index = await store.getIndex();
+		index['../../../outside'] = { ...index['session-1'], sessionId: '../../../outside' };
+		delete index['session-1'];
+
+		const session = await store.readSession('../../../outside');
+
+		assert.deepStrictEqual({
+			session,
+			index: await store.getIndex(),
+			readOperations: fileService.readOperations,
+		}, {
+			session: undefined,
+			index: {},
+			readOperations: [],
+		});
+	});
+
 	test('deleteSession removes session from index', async () => {
 		const store = createChatSessionStore();
 		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
@@ -182,17 +248,37 @@ suite('ChatSessionStore', () => {
 		assert.strictEqual(index['session-1'], undefined);
 	});
 
-	test('clearAllSessions removes all sessions', async () => {
+	test('deleteSession removes a legacy invalid session ID without deleting files', async () => {
+		const store = createChatSessionStore();
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
+		await store.storeSessions([model]);
+		const index = await store.getIndex();
+		index['../../../outside'] = { ...index['session-1'], sessionId: '../../../outside' };
+		delete index['session-1'];
+
+		await store.deleteSession('../../../outside');
+
+		assert.deepStrictEqual({
+			index: await store.getIndex(),
+			deleteOperations: fileService.deleteOperations,
+		}, {
+			index: {},
+			deleteOperations: [],
+		});
+	});
+
+	test('clearAllSessions removes all sessions including legacy invalid session IDs', async () => {
 		const store = createChatSessionStore();
 		const model1 = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1')));
 		const model2 = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-2')));
 
 		await store.storeSessions([model1, model2]);
-		assert.strictEqual(Object.keys(await store.getIndex()).length, 2);
+		const index = await store.getIndex();
+		index['../../../outside'] = { ...index['session-1'], sessionId: '../../../outside' };
+		assert.strictEqual(Object.keys(index).length, 3);
 
 		await store.clearAllSessions();
 
-		const index = await store.getIndex();
 		assert.deepStrictEqual(index, {});
 	});
 
@@ -215,6 +301,67 @@ suite('ChatSessionStore', () => {
 
 		const index = await store.getIndex();
 		assert.strictEqual(index['non-existent'], undefined);
+	});
+
+	test('writes the index to storage only when it changed', async () => {
+		const storageService = testDisposables.add(new IndexWriteCountingStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const store = createChatSessionStore();
+		const localModel = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('local-1'), { customTitle: 'Local' }));
+		const externalModel = testDisposables.add(new MockChatModel(URI.parse('agent-host-copilot:/external-1')));
+		externalModel.sessionId = 'external-1';
+		externalModel.customTitle = 'External';
+		const external = externalModel as unknown as ChatModel;
+		const writes: number[] = [];
+
+		store.updateAndFlushIndexSync([], [external]);
+		writes.push(storageService.indexWrites);
+		store.updateAndFlushIndexSync([], [external]);
+		await store.storeSessions([]);
+		writes.push(storageService.indexWrites);
+
+		externalModel.customTitle = 'External renamed';
+		store.updateAndFlushIndexSync([], [external]);
+		writes.push(storageService.indexWrites);
+
+		await store.storeSessions([localModel]);
+		writes.push(storageService.indexWrites);
+		await store.storeSessions([localModel]);
+		writes.push(storageService.indexWrites);
+
+		await store.setSessionTitle('local-1', 'Local renamed');
+		await store.storeSessions([]);
+		writes.push(storageService.indexWrites);
+
+		assert.deepStrictEqual({
+			writes,
+			persistedTitles: storageService.getIndexTitles(StorageScope.WORKSPACE),
+		}, {
+			writes: [1, 1, 2, 3, 3, 4],
+			persistedTitles: {
+				'agent-host-copilot:/external-1': 'External renamed',
+				'local-1': 'Local renamed',
+			},
+		});
+	});
+
+	test('writes the index again after another window overwrote it', async () => {
+		const storageService = testDisposables.add(new IndexWriteCountingStorageService());
+		instantiationService.stub(IStorageService, storageService);
+		const store = createChatSessionStore(true);
+		const model = testDisposables.add(createMockChatModel(LocalChatSessionUri.forSession('session-1'), { customTitle: 'Title' }));
+		await store.storeSessions([model]);
+
+		storageService.store(chatIndexStorageKey, { version: 1, entries: {} }, StorageScope.APPLICATION, StorageTarget.MACHINE, true);
+		await store.storeSessions([]);
+
+		assert.deepStrictEqual({
+			writes: storageService.indexWrites,
+			persistedTitles: storageService.getIndexTitles(StorageScope.APPLICATION),
+		}, {
+			writes: 2,
+			persistedTitles: { 'session-1': 'Title' },
+		});
 	});
 
 	test('multiple stores can be created with different workspaces', async () => {

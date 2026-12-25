@@ -49,8 +49,8 @@ export type SchemaEntries = [string, Transform<unknown, unknown>][];
 
 interface TransformBase<TFrom, TTo> {
 	readonly kind: TransformKind;
-	/** Extracts the serializable value from the source object */
-	extract(from: TFrom): TTo;
+	/** Extracts the full value, or a value for incremental comparison when given a previous baseline. */
+	extract(from: TFrom, previous?: TTo): TTo;
 }
 
 /** Transform for primitive values (keys and values) that can be compared for equality */
@@ -110,7 +110,7 @@ export function value<T, R>(comparator?: (a: R, b: R) => boolean): TransformValu
 			// object comparison work with the data we re-hydrate from disk (e.g. if using
 			// objectsEqual, a hydrated URI is not equal to the serialized UriComponents)
 			if (!!value && typeof value === 'object') {
-				value = JSON.parse(JSON.stringify(value));
+				value = deepCloneWithFallback(value);
 			}
 
 			return value;
@@ -119,13 +119,18 @@ export function value<T, R>(comparator?: (a: R, b: R) => boolean): TransformValu
 	};
 }
 
-/** An array that will use the schema to compare items positionally. */
-export function array<T, R>(schema: TransformObject<T, R> | TransformValue<T, R>): TransformArray<readonly T[], R[]> {
+/** During incremental writes, a prefix of sealed items with matching keys can reuse the previous baseline. */
+export function array<T, R>(schema: TransformObject<T, R> | TransformValue<T, R>, canReuseSealed?: (item: T, previous: R) => boolean): TransformArray<readonly T[], R[]> {
 	return {
 		kind: TransformKind.Array,
 		itemSchema: schema,
-		extract: from => from?.map((item, i) => {
+		extract: (from, previous) => from?.map((item, i) => {
 			try {
+				if (previous && i < previous.length && canReuseSealed?.(item, previous[i])) {
+					return previous[i];
+				}
+				// A key change rewrites the entire suffix, including any sealed items in it.
+				previous = undefined;
 				return schema.extract(item);
 			} catch (e) {
 				rethrowWithPathSegment(e, i);
@@ -146,12 +151,12 @@ export interface ObjectOptions<R> {
 /** An object schema. */
 export function object<T, R extends object>(schema: Schema<T, R>, options?: ObjectOptions<R>): TransformObject<T, R> {
 	// Sort entries with key properties first for fast key checking
-	const entries = (Object.entries(schema) as [string, Transform<T, R[keyof R]>][]).sort(([, a], [, b]) => a.kind - b.kind);
+	const entries = (Object.entries(schema) as [keyof R & string, Transform<T, R[keyof R]>][]).sort(([, a], [, b]) => a.kind - b.kind);
 	return {
 		kind: TransformKind.Object,
 		children: entries as SchemaEntries,
 		sealed: options?.sealed,
-		extract: (from: T) => {
+		extract: (from: T, previous?: R) => {
 			if (isUndefinedOrNull(from)) {
 				return from as unknown as R;
 			}
@@ -159,7 +164,7 @@ export function object<T, R extends object>(schema: Schema<T, R>, options?: Obje
 			const result: Record<string, unknown> = Object.create(null);
 			for (const [key, transform] of entries) {
 				try {
-					result[key] = transform.extract(from);
+					result[key] = transform.extract(from, previous?.[key]);
 				} catch (e) {
 					rethrowWithPathSegment(e, key);
 				}
@@ -176,7 +181,7 @@ export function object<T, R extends object>(schema: Schema<T, R>, options?: Obje
 export function t<T, O, R>(getter: (obj: T) => O, schema: Transform<O, R>): Transform<T, R> {
 	return {
 		...schema,
-		extract: (from: T) => schema.extract(getter(from)),
+		extract: (from: T, previous?: R) => schema.extract(getter(from), previous),
 	};
 }
 
@@ -217,6 +222,87 @@ type Entry =
 const LF = VSBuffer.fromString('\n');
 
 /**
+ * Per-string cap (in UTF-16 code units, matching `string.length`) applied when
+ * {@link stringifyEntryWithFallback} retries after `JSON.stringify` throws
+ * `RangeError: Invalid string length` (V8's max string length is ~512 MiB on
+ * 64-bit). Any single string longer than this is replaced with a marker on
+ * retry. Generous so it triggers only on outliers.
+ */
+export const PERSIST_ENTRY_MAX_STRING_CHARS = 1 * 1024 * 1024;
+
+/**
+ * Total-size budget (sum of `string.length` for tracked strings, in UTF-16
+ * code units) for the retry of {@link stringifyEntryWithFallback}. Once the
+ * cumulative tracked size during serialization exceeds this, remaining values
+ * are replaced with a marker.
+ *
+ * This is an approximation: JSON escaping, property keys, and non-string
+ * payload are not counted, so the actual output may be moderately larger.
+ * The cap is sized well under V8's max string length to leave ample headroom
+ * for that overhead.
+ */
+export const PERSIST_ENTRY_MAX_TOTAL_CHARS = 100 * 1024 * 1024;
+
+const TRUNCATION_MARKER_PREFIX = '[VS Code: value truncated for persistence';
+const TRUNCATION_MARKER_TOTAL = `${TRUNCATION_MARKER_PREFIX}; entry exceeded size budget]`;
+
+/**
+ * Wraps `JSON.stringify(entry)` with a safety net for the V8 max-string-length
+ * limit. The common path is a single `JSON.stringify` with zero overhead. If
+ * stringification throws `RangeError` (the resulting JSON would exceed V8's
+ * ~512 MiB max string length — see microsoft/vscode#308843), retry with a
+ * replacer that truncates oversized strings. Extensions sometimes put very
+ * large content (browser dumps, command output, …) into chat result metadata;
+ * losing the tail of one such value is dramatically better than losing the
+ * entire chat session.
+ */
+export function stringifyEntryWithFallback(entry: unknown): string {
+	try {
+		return JSON.stringify(entry);
+	} catch (e) {
+		if (!(e instanceof RangeError)) {
+			throw e;
+		}
+		return JSON.stringify(entry, makeTruncatingReplacer(PERSIST_ENTRY_MAX_STRING_CHARS, PERSIST_ENTRY_MAX_TOTAL_CHARS));
+	}
+}
+
+/**
+ * Deep-clones `value` through JSON with the same V8 max-string-length safety net
+ * as {@link stringifyEntryWithFallback}. Exported for testing only.
+ */
+export function deepCloneWithFallback<T>(value: T): T {
+	return JSON.parse(stringifyEntryWithFallback(value)) as T;
+}
+
+/**
+ * Exported for testing only. Builds the stateful `JSON.stringify` replacer
+ * used by {@link stringifyEntryWithFallback} on its retry path.
+ *
+ * Sizes are tracked in UTF-16 code units (`string.length`); JSON escaping,
+ * property keys, and non-string payload are not counted.
+ */
+export function makeTruncatingReplacer(maxStringChars: number, maxTotalChars: number): (key: string, value: unknown) => unknown {
+	let total = 0;
+	return (_key, val) => {
+		if (typeof val === 'string') {
+			let emitted: string;
+			if (val.length > maxStringChars) {
+				emitted = `${TRUNCATION_MARKER_PREFIX}; original ${val.length} chars]`;
+			} else if (total + val.length + 2 > maxTotalChars) {
+				emitted = TRUNCATION_MARKER_TOTAL;
+			} else {
+				total += val.length + 2;
+				return val;
+			}
+			total += emitted.length + 2;
+			return emitted;
+		}
+		return val;
+	};
+}
+
+/**
  * An implementation of an append-based mutation logger. Given a `Transform`
  * definition of an object, it can recreate it from a file on disk. It is
  * then stateful, and given a `write` call it can update the log in a minimal
@@ -233,6 +319,11 @@ export class ObjectMutationLog<TFrom, TTo> {
 		private readonly _transform: Transform<TFrom, TTo>,
 		private readonly _compactAfterEntries = 512,
 	) { }
+
+	/** Keep only what the next diff needs, without modifying the value being saved or restored. */
+	protected getDiffBaseline(value: TTo): TTo {
+		return value;
+	}
 
 	/**
 	 * Creates an initial log file from the given object.
@@ -251,11 +342,11 @@ export class ObjectMutationLog<TFrom, TTo> {
 	 * incremental entries can be appended to a non-existent file.
 	 */
 	createInitialFromSerialized(value: TTo): VSBuffer {
-		this._previous = value;
+		this._previous = this.getDiffBaseline(value);
 		this._entryCount = 1;
 		this._clearPending();
 		const entry: Entry = { kind: EntryKind.Initial, v: value };
-		return VSBuffer.fromString(JSON.stringify(entry) + '\n');
+		return VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n');
 	}
 
 	/**
@@ -312,7 +403,7 @@ export class ObjectMutationLog<TFrom, TTo> {
 			throw new Error('Empty log file');
 		}
 
-		this._previous = state as TTo;
+		this._previous = this.getDiffBaseline(state as TTo);
 		this._entryCount = lineCount;
 		this._clearPending();
 		return state as TTo;
@@ -327,22 +418,22 @@ export class ObjectMutationLog<TFrom, TTo> {
 	 * corrupted log files when a write fails.
 	 */
 	write(current: TFrom): { op: 'append' | 'replace'; data: VSBuffer } {
-		const currentValue = this._transform.extract(current);
-
-		if (!this._previous || this._entryCount > this._compactAfterEntries) {
+		const previous = this._entryCount > this._compactAfterEntries ? undefined : this._previous;
+		const currentValue = this._transform.extract(current, previous);
+		if (!previous) {
 			// No previous state, create initial
 			this._hasPendingWrite = true;
-			this._pendingPrevious = currentValue;
+			this._pendingPrevious = this.getDiffBaseline(currentValue);
 			this._pendingEntryCount = 1;
 			const entry: Entry = { kind: EntryKind.Initial, v: currentValue };
-			return { op: 'replace', data: VSBuffer.fromString(JSON.stringify(entry) + '\n') };
+			return { op: 'replace', data: VSBuffer.fromString(stringifyEntryWithFallback(entry) + '\n') };
 		}
 
 		// Generate diff entries
 		const entries: Entry[] = [];
 		const path: ObjectPath = [];
 		try {
-			this._diff(this._transform, path, this._previous, currentValue, entries);
+			this._diff(this._transform, path, previous, currentValue, entries);
 		} catch (e) {
 			if (e instanceof Error) {
 				const pathStr = path.map(s => typeof s === 'number' ? `[${s}]` : `.${s}`).join('') || '<root>';
@@ -359,12 +450,12 @@ export class ObjectMutationLog<TFrom, TTo> {
 
 		this._hasPendingWrite = true;
 		this._pendingEntryCount = this._entryCount + entries.length;
-		this._pendingPrevious = currentValue;
+		this._pendingPrevious = this.getDiffBaseline(currentValue);
 
 		// Append entries - build string directly
 		let data = '';
 		for (const e of entries) {
-			data += JSON.stringify(e) + '\n';
+			data += stringifyEntryWithFallback(e) + '\n';
 		}
 		return { op: 'append', data: VSBuffer.fromString(data) };
 	}
@@ -522,9 +613,13 @@ export class ObjectMutationLog<TFrom, TTo> {
 					return;
 				}
 
-				// Keys match, recurse into the object
 				path.push(i);
-				this._diffObject(childEntries, path, prevItem, currItem, entries, itemSchema.sealed);
+				// A sealed array item may have a compact baseline. Replace it in full if it becomes mutable again.
+				if (itemSchema.sealed?.(prevItem, true) && !itemSchema.sealed(currItem, false)) {
+					entries.push({ kind: EntryKind.Set, k: path.slice(), v: currItem });
+				} else {
+					this._diffObject(childEntries, path, prevItem, currItem, entries, itemSchema.sealed);
+				}
 				path.pop();
 			}
 

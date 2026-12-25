@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { templateToSnippet } from '../../languageFeatures/jsDocCompletions';
 import { joinLines } from '../testUtils';

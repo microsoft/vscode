@@ -9,12 +9,15 @@ import { Disposable, DisposableStore } from '../../../../../base/common/lifecycl
 import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { ChatAIDisabledSettingId } from '../constants.js';
 import { CLAUDE_CONFIG_FOLDER } from '../promptSyntax/config/promptFileLocations.js';
-import { IMarketplaceReference, parseMarketplaceReference } from './marketplaceReference.js';
+import { IMarketplaceReference, parseMarketplaceObjectEntry } from './marketplaceReference.js';
 
 const SETTINGS_FILENAME = 'settings.json';
 const SETTINGS_LOCAL_FILENAME = 'settings.local.json';
@@ -50,57 +53,6 @@ export interface IWorkspacePluginSettingsService {
 }
 
 // --- Parsing helpers ---------------------------------------------------------
-
-interface IMarketplaceSourceJson {
-	readonly source?: string;
-	readonly repo?: string;
-	readonly url?: string;
-	readonly path?: string;
-}
-
-interface IExtraMarketplaceJson {
-	readonly source?: string | IMarketplaceSourceJson;
-	readonly repo?: string;
-	readonly url?: string;
-	readonly path?: string;
-}
-
-/**
- * Converts a single `extraKnownMarketplaces` entry into an
- * {@link IMarketplaceReference} by mapping the source format to
- * existing marketplace reference parsing.
- */
-function marketplaceEntryToReference(entry: IExtraMarketplaceJson): IMarketplaceReference | undefined {
-	// Two shapes supported:
-	// 1. { source: "github", repo: "owner/repo" }   →  GitHub shorthand
-	// 2. { source: { source: "github", repo: "owner/repo" } }  →  nested
-	// 3. { source: "git", url: "https://..." }       →  Git URI
-
-	let sourceType: string | undefined;
-	let repo: string | undefined;
-	let url: string | undefined;
-
-	if (typeof entry.source === 'object' && entry.source !== null) {
-		const nested = entry.source;
-		sourceType = nested.source;
-		repo = nested.repo;
-		url = nested.url;
-	} else {
-		sourceType = entry.source as string | undefined;
-		repo = entry.repo;
-		url = entry.url;
-	}
-
-	if (sourceType === 'github' && typeof repo === 'string') {
-		return parseMarketplaceReference(repo);
-	}
-
-	if (sourceType === 'git' && typeof url === 'string') {
-		return parseMarketplaceReference(url);
-	}
-
-	return undefined;
-}
 
 /**
  * Parses `enabledPlugins` from a JSON object.
@@ -139,16 +91,13 @@ function parseExtraMarketplaces(json: unknown, logPrefix: string, logService: IL
 			continue;
 		}
 
-		const reference = marketplaceEntryToReference(value as IExtraMarketplaceJson);
+		const reference = parseMarketplaceObjectEntry({ ...value, name });
 		if (!reference) {
 			logService.debug(`${logPrefix} Could not parse marketplace reference for: ${name}`);
 			continue;
 		}
 
-		// Override displayLabel with the user-chosen marketplace name so that
-		// fetched plugins use this name in their `marketplace` field, which is
-		// what `enabledPlugins` keys reference (e.g. "plugin@claude-settings").
-		entries.push({ name, reference: { ...reference, displayLabel: name } });
+		entries.push({ name, reference });
 	}
 
 	return entries;
@@ -266,27 +215,29 @@ export class WorkspacePluginSettingsService extends Disposable implements IWorks
 		@IFileService fileService: IFileService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@ILogService logService: ILogService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
 
-		const claudeReader = this._register(new WorkspaceSettingsReader(
-			CLAUDE_CONFIG_FOLDER, '[ClaudePluginSettings]',
-			fileService, workspaceContextService, logService,
-		));
-
-		const copilotReader = this._register(new WorkspaceSettingsReader(
-			COPILOT_CONFIG_FOLDER, '[CopilotPluginSettings]',
-			fileService, workspaceContextService, logService,
-		));
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, configurationService);
+		const readers = derived(this, reader => {
+			if (aiFeaturesDisabled.read(reader)) {
+				return [];
+			}
+			return [
+				reader.store.add(new WorkspaceSettingsReader(CLAUDE_CONFIG_FOLDER, '[ClaudePluginSettings]', fileService, workspaceContextService, logService)),
+				reader.store.add(new WorkspaceSettingsReader(COPILOT_CONFIG_FOLDER, '[CopilotPluginSettings]', fileService, workspaceContextService, logService)),
+			];
+		}).recomputeInitiallyAndOnChange(this._store);
 
 		// Merge marketplaces from all readers, deduplicating by canonical ID.
 		this.extraMarketplaces = derived(reader => {
-			const claude = claudeReader.data.read(reader).marketplaces;
-			const copilot = copilotReader.data.read(reader).marketplaces;
 			const byCanonicalId = new Map<string, IWorkspaceMarketplaceEntry>();
-			for (const entry of [...claude, ...copilot]) {
-				if (!byCanonicalId.has(entry.reference.canonicalId)) {
-					byCanonicalId.set(entry.reference.canonicalId, entry);
+			for (const source of readers.read(reader)) {
+				for (const entry of source.data.read(reader).marketplaces) {
+					if (!byCanonicalId.has(entry.reference.canonicalId)) {
+						byCanonicalId.set(entry.reference.canonicalId, entry);
+					}
 				}
 			}
 			return [...byCanonicalId.values()];
@@ -295,15 +246,12 @@ export class WorkspacePluginSettingsService extends Disposable implements IWorks
 		// Merge enabledPlugins from all readers. Claude entries take
 		// precedence for keys that exist in both (first-writer wins).
 		this.enabledPlugins = derived(reader => {
-			const claude = claudeReader.data.read(reader).enabledPlugins;
-			const copilot = copilotReader.data.read(reader).enabledPlugins;
 			const merged = new Map<string, boolean>();
-			for (const [key, value] of claude) {
-				merged.set(key, value);
-			}
-			for (const [key, value] of copilot) {
-				if (!merged.has(key)) {
-					merged.set(key, value);
+			for (const source of readers.read(reader)) {
+				for (const [key, value] of source.data.read(reader).enabledPlugins) {
+					if (!merged.has(key)) {
+						merged.set(key, value);
+					}
 				}
 			}
 			return merged;

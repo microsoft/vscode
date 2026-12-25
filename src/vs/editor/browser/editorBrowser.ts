@@ -559,6 +559,7 @@ export interface PastePayload {
 	pasteOnNewLine: boolean;
 	multicursorText: string[] | null;
 	mode: string | null;
+	isBlock?: boolean;
 	clipboardEvent?: ClipboardEvent;
 }
 
@@ -751,6 +752,12 @@ export interface ICodeEditor extends editorCommon.IEditor {
 	 * @event
 	 */
 	readonly onMouseUp: Event<IEditorMouseEvent>;
+	/**
+	 * Fired when a left-button selection gesture ends on release, including outside the editor.
+	 * @internal
+	 * @event
+	 */
+	readonly onDidEndMouseSelection: Event<void>;
 	/**
 	 * An event emitted on a "mousedown".
 	 * @event
@@ -1441,6 +1448,12 @@ export interface IDiffEditor extends editorCommon.IEditor {
 	 * Update the editor's options after the editor has been created.
 	 */
 	updateOptions(newOptions: IDiffEditorOptions): void;
+
+	/**
+	 * Restores automatic width-based layout after a temporary inline layout.
+	 * @internal
+	 */
+	resetWidthBasedLayout(): void;
 
 	/**
 	 * @internal
