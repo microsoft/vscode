@@ -219,54 +219,65 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 
 /** Only tokenize up to the cursor so an auto-inserted closing quote is ignored. */
 function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
-	// Bound the work per keystroke. Prefer starting on a complete line to avoid
-	// treating the closing quote of an earlier string as its opening quote.
-	const start = Math.max(0, offset - 500);
-	let prefix = text.slice(start, offset);
-	if (start > 0 && text[start - 1] !== '\n') {
-		prefix = prefix.slice(prefix.indexOf('\n') + 1);
+	// A short suffix can rule out a path, but cannot tell us whether it is JSX text.
+	const recent = text.slice(Math.max(0, offset - 500), offset);
+	const quote = Math.max(recent.lastIndexOf('\''), recent.lastIndexOf('"'));
+	if (quote < 0 || !/\b(?:import|from|require)\b/.test(recent.slice(0, quote))) {
+		return false;
 	}
-	const currentLine = prefix.slice(prefix.lastIndexOf('\n') + 1);
-	if (!/['"]/.test(currentLine) || !/\b(?:import|export|require)\b/.test(prefix)) {
+
+	// A string can cross a line break only with a backslash continuation.
+	if (recent.lastIndexOf('\n') > quote && !recent.includes('\\', quote)) {
+		return false;
+	}
+
+	// Start in a known lexical context. If the prefix is too large to tokenize on
+	// a keystroke, keep completions available instead of guessing at a boundary.
+	if (offset > 100_000) {
 		return false;
 	}
 
 	let end = 0;
-	let previous = '';
-	let inDeclaration = false;
-	let expectsPath = false;
-	const tokens = jsx ? jsTokens(prefix, { jsx: true }) : jsTokens(prefix);
-	for (const token of tokens) {
-		end += token.value.length;
-		if (end === prefix.length) {
-			// JSX text, attributes, regexes and template text are distinct from JS strings.
-			return expectsPath && token.type === 'StringLiteral' && !token.closed;
-		}
+	while (end < offset) {
+		let previous = '';
+		let inDeclaration = false;
+		let expectsPath = false;
+		const prefix = text.slice(end, offset);
+		const tokens = jsx ? jsTokens(prefix, { jsx: true }) : jsTokens(prefix);
+		for (const token of tokens) {
+			end += token.value.length;
+			if (end === offset) {
+				return expectsPath && token.type === 'StringLiteral' && !token.closed;
+			}
 
-		if (token.type === 'WhiteSpace' || token.type === 'LineTerminatorSequence'
-			|| token.type === 'SingleLineComment' || token.type === 'MultiLineComment') {
-			continue;
-		}
+			if (token.type === 'WhiteSpace' || token.type === 'LineTerminatorSequence'
+				|| token.type === 'SingleLineComment' || token.type === 'MultiLineComment') {
+				continue;
+			}
 
-		// Type parameters in <T,>() => or <List<T> /> can look like JSX tags.
-		// If the tokenizer loses track, resume at the next expression or statement.
-		if (token.type === 'JSXInvalid' && (token.value === ';' || prefix.endsWith('=>', end) || prefix.endsWith('/>', end))) {
-			return isInModulePath(prefix.slice(end), prefix.length - end, jsx);
-		}
+			// Type parameters in <T,>() => or <List<T> /> can look like JSX tags.
+			// Restart the tokenizer at the next expression or statement.
+			if (token.type === 'JSXInvalid' && (token.value === ';' || text.endsWith('=>', end) || text.endsWith('/>', end))) {
+				break;
+			}
 
-		// Exclude property names such as obj.require and obj?.import.
-		const isMember = previous === '.' || previous === '?.';
-		const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
-		if (value === 'import' || value === 'export') {
-			inDeclaration = true;
-		} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
-			inDeclaration = false;
-		}
+			// Exclude property names such as obj.require and obj?.import.
+			const isMember = previous === '.' || previous === '?.';
+			const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
+			if (value === 'import' || value === 'export') {
+				inDeclaration = true;
+			} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
+				inDeclaration = false;
+			}
 
-		expectsPath = value === 'import'
-			|| (value === 'from' && inDeclaration)
-			|| (value === '(' && (previous === 'import' || previous === 'require'));
-		previous = value;
+			if (value === '(') {
+				// The first argument may be wrapped in grouping parentheses.
+				expectsPath = previous === 'import' || previous === 'require' || (previous === '(' && expectsPath);
+			} else {
+				expectsPath = value === 'import' || (value === 'from' && inDeclaration);
+			}
+			previous = value;
+		}
 	}
 	return false;
 }
