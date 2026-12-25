@@ -1311,6 +1311,7 @@ export interface BlameInformation {
 	readonly authorName?: string;
 	readonly authorEmail?: string;
 	readonly authorDate?: number;
+	readonly committerDate?: number;
 	readonly ranges: {
 		readonly startLineNumber: number;
 		readonly endLineNumber: number;
@@ -1327,6 +1328,7 @@ function parseGitBlame(data: string): BlameInformation[] {
 	let authorName: string | undefined = undefined;
 	let authorEmail: string | undefined = undefined;
 	let authorTime: number | undefined = undefined;
+	let committerTime: number | undefined = undefined;
 	let message: string | undefined = undefined;
 	let startLineNumber: number | undefined = undefined;
 	let endLineNumber: number | undefined = undefined;
@@ -1352,6 +1354,9 @@ function parseGitBlame(data: string): BlameInformation[] {
 		if (commitHash && line.startsWith('author-time ')) {
 			authorTime = Number(line.substring('author-time '.length)) * 1000;
 		}
+		if (commitHash && line.startsWith('committer-time ')) {
+			committerTime = Number(line.substring('committer-time '.length)) * 1000;
+		}
 		if (commitHash && line.startsWith('summary ')) {
 			message = line.substring('summary '.length);
 		}
@@ -1364,11 +1369,11 @@ function parseGitBlame(data: string): BlameInformation[] {
 				blameInformation.set(commitHash, existingCommit);
 			} else {
 				blameInformation.set(commitHash, {
-					hash: commitHash, authorName, authorEmail, authorDate: authorTime, subject: message, ranges: [{ startLineNumber, endLineNumber }]
+					hash: commitHash, authorName, authorEmail, authorDate: authorTime, committerDate: committerTime, subject: message, ranges: [{ startLineNumber, endLineNumber }]
 				});
 			}
 
-			commitHash = authorName = authorEmail = authorTime = message = startLineNumber = endLineNumber = undefined;
+			commitHash = authorName = authorEmail = authorTime = committerTime = message = startLineNumber = endLineNumber = undefined;
 		}
 	}
 

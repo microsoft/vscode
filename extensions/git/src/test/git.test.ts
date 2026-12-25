@@ -900,12 +900,12 @@ suite('git', () => {
 
 		test('parses blame information', async () => {
 			const repository = repositoryWithOutput([
-				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
+				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'committer-time 1767398400', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
 				`${root} 1 1 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767225600', 'summary Add file', 'filename f.txt'
 			].join('\n'));
-			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(b => ({ hash: b.hash, ranges: b.ranges })), [
-				{ hash: head, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
-				{ hash: root, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
+			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(({ hash, authorDate, committerDate, ranges }) => ({ hash, authorDate, committerDate, ranges })), [
+				{ hash: head, authorDate: 1767312000000, committerDate: 1767398400000, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
+				{ hash: root, authorDate: 1767225600000, committerDate: undefined, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
 			]);
 		});
 	});
