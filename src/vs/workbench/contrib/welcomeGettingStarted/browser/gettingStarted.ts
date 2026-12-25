@@ -12,7 +12,7 @@ import { renderLabelWithIcons } from '../../../../base/browser/ui/iconLabel/icon
 import { DomScrollableElement } from '../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Toggle } from '../../../../base/browser/ui/toggle/toggle.js';
 import { coalesce, equals } from '../../../../base/common/arrays.js';
-import { Delayer, Throttler } from '../../../../base/common/async.js';
+import { RunOnceScheduler, Throttler } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
@@ -145,9 +145,9 @@ export class GettingStartedPage extends EditorPane {
 	private inProgressScroll = Promise.resolve();
 
 	private readonly dispatchListeners: DisposableStore = new DisposableStore();
-	private readonly stepDisposables: DisposableStore = new DisposableStore();
-	private readonly detailsPageDisposables: DisposableStore = new DisposableStore();
-	private readonly mediaDisposables: DisposableStore = new DisposableStore();
+	private readonly stepDisposables = this._register(new DisposableStore());
+	private readonly detailsPageDisposables = this._register(new DisposableStore());
+	private readonly mediaDisposables = this._register(new DisposableStore());
 
 	// Ensure that the these are initialized before use.
 	// Currently initialized before use in buildCategoriesSlide and scrollToCategory
@@ -176,7 +176,7 @@ export class GettingStartedPage extends EditorPane {
 	private categoriesSlide!: HTMLElement;
 	private stepsContent!: HTMLElement;
 	private stepMediaComponent!: HTMLElement;
-	private webview!: IWebviewElement;
+	private webview: IWebviewElement | undefined;
 
 	private layoutMarkdown: (() => void) | undefined;
 
@@ -597,32 +597,42 @@ export class GettingStartedPage extends EditorPane {
 			StorageTarget.USER);
 	}
 
-	private currentMediaComponent: string | undefined = undefined;
-	private currentMediaType: string | undefined = undefined;
-	private async buildMediaComponent(stepId: string, forceRebuild: boolean = false) {
-		if (!this.currentWalkthrough) {
-			throw Error('no walkthrough selected');
-		}
-		const stepToExpand = assertReturnsDefined(this.currentWalkthrough.steps.find(step => step.id === stepId));
+	private mediaVisible = false;
+	private mediaStep: IResolvedWalkthroughStep | undefined;
+	private currentMediaType: IResolvedWalkthroughStep['media']['type'] | undefined;
 
-		if (!forceRebuild && this.currentMediaComponent === stepId) { return; }
-		this.currentMediaComponent = stepId;
+	private clearMedia(): void {
+		this.mediaStep = undefined;
+		this.stepDisposables.clear();
+		this.mediaDisposables.clear();
+		clearNode(this.stepMediaComponent);
+	}
 
+	private async buildMediaComponent(stepToExpand: IResolvedWalkthroughStep) {
+		this.mediaStep = stepToExpand;
 		this.stepDisposables.clear();
 
-		this.stepDisposables.add({
-			dispose: () => {
-				this.currentMediaComponent = undefined;
-			}
-		});
+		// The narrow layout still uses the media type to give the steps the full height.
+		const type = stepToExpand.media.type;
+		this.stepsContent.classList.toggle('image', type === 'image' || type === 'svg');
+		this.stepsContent.classList.toggle('markdown', type === 'markdown');
+		this.stepsContent.classList.toggle('video', type === 'video');
+		if (!this.mediaVisible) {
+			this.mediaDisposables.clear();
+			clearNode(this.stepMediaComponent);
+			return;
+		}
 
-		if (this.currentMediaType !== stepToExpand.media.type) {
+		let isDisposed = false;
+		this.stepDisposables.add(toDisposable(() => { isDisposed = true; }));
+		if (this.currentMediaType !== type) {
 			this.mediaDisposables.clear();
 
-			this.currentMediaType = stepToExpand.media.type;
+			this.currentMediaType = type;
 
 			this.mediaDisposables.add(toDisposable(() => {
 				this.currentMediaType = undefined;
+				this.webview = undefined;
 			}));
 
 			clearNode(this.stepMediaComponent);
@@ -640,11 +650,6 @@ export class GettingStartedPage extends EditorPane {
 		}
 
 		if (stepToExpand.media.type === 'image') {
-
-			this.stepsContent.classList.add('image');
-			this.stepsContent.classList.remove('markdown');
-			this.stepsContent.classList.remove('video');
-
 			const media = stepToExpand.media;
 			const mediaElement = $<HTMLImageElement>('img');
 			clearNode(this.stepMediaComponent);
@@ -667,21 +672,19 @@ export class GettingStartedPage extends EditorPane {
 
 		}
 		else if (stepToExpand.media.type === 'svg') {
-			this.stepsContent.classList.add('image');
-			this.stepsContent.classList.remove('markdown');
-			this.stepsContent.classList.remove('video');
-
 			const media = stepToExpand.media;
-			this.webview.setHtml(await this.detailsRenderer.renderSVG(media.path));
-
-			let isDisposed = false;
-			this.stepDisposables.add(toDisposable(() => { isDisposed = true; }));
+			const webview = assertReturnsDefined(this.webview);
+			const rawHTML = await this.detailsRenderer.renderSVG(media.path);
+			if (isDisposed) {
+				return;
+			}
+			webview.setHtml(rawHTML);
 
 			this.stepDisposables.add(this.themeService.onDidColorThemeChange(async () => {
 				// Render again since color vars change
 				const body = await this.detailsRenderer.renderSVG(media.path);
 				if (!isDisposed) { // Make sure we weren't disposed of in the meantime
-					this.webview.setHtml(body);
+					webview.setHtml(body);
 				}
 			}));
 
@@ -696,7 +699,7 @@ export class GettingStartedPage extends EditorPane {
 				}
 			}));
 
-			this.stepDisposables.add(this.webview.onDidClickLink(link => {
+			this.stepDisposables.add(webview.onDidClickLink(link => {
 				if (matchesScheme(link, Schemas.https) || matchesScheme(link, Schemas.http) || (matchesScheme(link, Schemas.command))) {
 					this.openerService.open(link, { allowCommands: true });
 				}
@@ -704,15 +707,13 @@ export class GettingStartedPage extends EditorPane {
 
 		}
 		else if (stepToExpand.media.type === 'markdown') {
-
-			this.stepsContent.classList.remove('image');
-			this.stepsContent.classList.add('markdown');
-			this.stepsContent.classList.remove('video');
-
 			const media = stepToExpand.media;
-
+			const webview = assertReturnsDefined(this.webview);
 			const rawHTML = await this.detailsRenderer.renderMarkdown(media.path, media.base);
-			this.webview.setHtml(rawHTML);
+			if (isDisposed) {
+				return;
+			}
+			webview.setHtml(rawHTML);
 
 			const serializedContextKeyExprs = rawHTML.match(/checked-on=\"([^'][^"]*)\"/g)?.map(attr => attr.slice('checked-on="'.length, -1)
 				.replace(/&#39;/g, '\'')
@@ -721,7 +722,7 @@ export class GettingStartedPage extends EditorPane {
 			const postTrueKeysMessage = () => {
 				const enabledContextKeys = serializedContextKeyExprs?.filter(expr => this.contextService.contextMatchesRules(ContextKeyExpr.deserialize(expr)));
 				if (enabledContextKeys) {
-					this.webview.postMessage({
+					webview.postMessage({
 						enabledContextKeys
 					});
 				}
@@ -736,10 +737,7 @@ export class GettingStartedPage extends EditorPane {
 				}));
 			}
 
-			let isDisposed = false;
-			this.stepDisposables.add(toDisposable(() => { isDisposed = true; }));
-
-			this.stepDisposables.add(this.webview.onDidClickLink(link => {
+			this.stepDisposables.add(webview.onDidClickLink(link => {
 				if (matchesScheme(link, Schemas.https) || matchesScheme(link, Schemas.http) || (matchesScheme(link, Schemas.command))) {
 					const toSide = link.startsWith('command:toSide:');
 					if (toSide) {
@@ -755,26 +753,19 @@ export class GettingStartedPage extends EditorPane {
 				this.stepDisposables.add(this.themeService.onDidColorThemeChange(async () => {
 					const body = await this.detailsRenderer.renderMarkdown(media.path, media.base);
 					if (!isDisposed) { // Make sure we weren't disposed of in the meantime
-						this.webview.setHtml(body);
+						webview.setHtml(body);
 						postTrueKeysMessage();
 					}
 				}));
 			}
 
-			const layoutDelayer = new Delayer(50);
-
-			this.layoutMarkdown = () => {
-				layoutDelayer.trigger(() => {
-					this.webview.postMessage({ layoutMeNow: true });
-				});
-			};
-
-			this.stepDisposables.add(layoutDelayer);
-			this.stepDisposables.add({ dispose: () => this.layoutMarkdown = undefined });
+			const layoutScheduler = this.stepDisposables.add(new RunOnceScheduler(() => webview.postMessage({ layoutMeNow: true }), 50));
+			this.layoutMarkdown = () => layoutScheduler.schedule();
+			this.stepDisposables.add(toDisposable(() => this.layoutMarkdown = undefined));
 
 			postTrueKeysMessage();
 
-			this.stepDisposables.add(this.webview.onMessage(async e => {
+			this.stepDisposables.add(webview.onMessage(async e => {
 				const message: string = e.message as string;
 				if (message.startsWith('command:')) {
 					this.openerService.open(message, { allowCommands: true });
@@ -790,21 +781,17 @@ export class GettingStartedPage extends EditorPane {
 			}));
 		}
 		else if (stepToExpand.media.type === 'video') {
-			this.stepsContent.classList.add('video');
-			this.stepsContent.classList.remove('markdown');
-			this.stepsContent.classList.remove('image');
-
 			const media = stepToExpand.media;
-
+			const webview = assertReturnsDefined(this.webview);
 			const themeType = this.themeService.getColorTheme().type;
 			const videoPath = media.path[themeType];
 			const videoPoster = media.poster ? media.poster[themeType] : undefined;
 			const altText = media.altText ? media.altText : localize('videoAltText', "Video for {0}", stepToExpand.title);
 			const rawHTML = await this.detailsRenderer.renderVideo(videoPath, videoPoster, altText);
-			this.webview.setHtml(rawHTML);
-
-			let isDisposed = false;
-			this.stepDisposables.add(toDisposable(() => { isDisposed = true; }));
+			if (isDisposed) {
+				return;
+			}
+			webview.setHtml(rawHTML);
 
 			this.stepDisposables.add(this.themeService.onDidColorThemeChange(async () => {
 				// Render again since color vars change
@@ -814,7 +801,7 @@ export class GettingStartedPage extends EditorPane {
 				const body = await this.detailsRenderer.renderVideo(videoPath, videoPoster, altText);
 
 				if (!isDisposed) { // Make sure we weren't disposed of in the meantime
-					this.webview.setHtml(body);
+					webview.setHtml(body);
 				}
 			}));
 		}
@@ -878,17 +865,15 @@ export class GettingStartedPage extends EditorPane {
 
 			stepElement.classList.add('expanded');
 			stepElement.setAttribute('aria-expanded', 'true');
-			this.buildMediaComponent(id, true);
+			const step = assertReturnsDefined(this.currentWalkthrough?.steps.find(step => step.id === id));
+			this.buildMediaComponent(step).catch(onUnexpectedError);
 			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const codiconElement = stepElement.querySelector('.codicon');
 			if (codiconElement) {
 				codiconElement.setAttribute('tabindex', '0');
 			}
 			this.gettingStartedService.progressByEvent('stepSelected:' + id);
-			const step = this.currentWalkthrough?.steps?.find(step => step.id === id);
-			if (step) {
-				stepElement.setAttribute('aria-label', `${this.provideScreenReaderUpdate()} ${step.title}`);
-			}
+			stepElement.setAttribute('aria-label', `${this.provideScreenReaderUpdate()} ${step.title}`);
 		} else {
 			this.editorInput.selectedStep = undefined;
 		}
@@ -1386,17 +1371,16 @@ export class GettingStartedPage extends EditorPane {
 		this.gettingStartedList.value?.layout(size);
 		this.recentlyOpenedList.value?.layout(size);
 
-		if (this.editorInput?.selectedStep && this.currentMediaType) {
-			this.mediaDisposables.clear();
-			this.stepDisposables.clear();
-			this.buildMediaComponent(this.editorInput.selectedStep);
-		}
-
-		this.layoutMarkdown?.();
-
 		this.container.classList.toggle('height-constrained', size.height <= 600);
 		this.container.classList.toggle('width-constrained', size.width <= 400);
-		this.container.classList.toggle('width-semi-constrained', size.width <= 950);
+		this.mediaVisible = size.width > 950;
+		this.container.classList.toggle('width-semi-constrained', !this.mediaVisible);
+		if (this.mediaStep && (this.mediaVisible || this.currentMediaType)) {
+			// A grid change can reparent a still-wide editor and destroy its iframe contents.
+			this.mediaDisposables.clear();
+			this.buildMediaComponent(this.mediaStep).catch(onUnexpectedError);
+		}
+		this.layoutMarkdown?.();
 		this.layoutAgentsWindowGraphic?.();
 		this.focusOutline.update();
 
@@ -1633,7 +1617,7 @@ export class GettingStartedPage extends EditorPane {
 	}
 
 	override clearInput() {
-		this.stepDisposables.clear();
+		this.clearMedia();
 		super.clearInput();
 	}
 
@@ -1649,7 +1633,7 @@ export class GettingStartedPage extends EditorPane {
 		});
 
 		this.detailsPageDisposables.clear();
-		this.mediaDisposables.clear();
+		this.clearMedia();
 
 		const category = this.gettingStartedCategories.find(category => category.id === categoryID);
 		if (!category) {
@@ -1869,6 +1853,9 @@ export class GettingStartedPage extends EditorPane {
 		this.categoriesSlide.inert = toEnable === 'details';
 		this.stepsSlide.inert = toEnable === 'categories';
 		if (toEnable === 'categories') {
+			if (this.mediaStep) {
+				this.clearMedia();
+			}
 			slideManager.classList.remove('showDetails');
 			slideManager.classList.add('showCategories');
 			// eslint-disable-next-line eslint-js/no-restricted-syntax

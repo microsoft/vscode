@@ -10,10 +10,33 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { LogOutputChannel, window } from 'vscode';
-import { getGitErrorHint } from '../notification';
+import { getGitErrorHint, isGitHubFileSizeLimitError } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
+	suite('isGitHubFileSizeLimitError', () => {
+		test('recognizes GitHub large file rejections with or without GH001', () => {
+			const errors = [
+				'remote: error: Trace: abc123\r\nremote: \x1b[31merror:\x1b[0m GH001: Large files detected. You may want to try Git Large File Storage.',
+				'remote: error: File my archive.zip is 125.00 MB; this exceeds GitHub\'s file size limit of 100.00 MB'
+			];
+			for (const error of errors) {
+				assert.ok(isGitHubFileSizeLimitError(`${error}\n ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs to origin`), error);
+			}
+		});
+
+		test('ignores divergence, other hook rejections and large file warnings', () => {
+			const errors = [
+				' ! [rejected] main -> main (non-fast-forward)',
+				'remote: error: GH006: Protected branch update failed for refs/heads/main.',
+				'remote: warning: File data.bin is 60.00 MB; this is larger than GitHub\'s recommended maximum file size of 50.00 MB\n ! [rejected] main -> main (fetch first)'
+			];
+			for (const error of errors) {
+				assert.strictEqual(isGitHubFileSizeLimitError(`${error}\nerror: failed to push some refs to origin`), false, error);
+			}
+		});
+	});
+
 	suite('getGitErrorHint', () => {
 		test('reports the failing check even when Git options precede the commit command', () => {
 			const error = { gitCommand: '-c', stdout: '', stderr: 'Passed: lint\nFailed: tests\n' };
@@ -877,12 +900,12 @@ suite('git', () => {
 
 		test('parses blame information', async () => {
 			const repository = repositoryWithOutput([
-				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
+				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'committer-time 1767398400', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
 				`${root} 1 1 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767225600', 'summary Add file', 'filename f.txt'
 			].join('\n'));
-			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(b => ({ hash: b.hash, ranges: b.ranges })), [
-				{ hash: head, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
-				{ hash: root, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
+			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(({ hash, authorDate, committerDate, ranges }) => ({ hash, authorDate, committerDate, ranges })), [
+				{ hash: head, authorDate: 1767312000000, committerDate: 1767398400000, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
+				{ hash: root, authorDate: 1767225600000, committerDate: undefined, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
 			]);
 		});
 	});

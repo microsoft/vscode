@@ -104,6 +104,12 @@
 	min-width: 0;
 }
 
+/* The router's icon, in line with its name. */
+.model-routers-widget .model-router-row-icon {
+	flex-shrink: 0;
+	align-self: center;
+}
+
 .model-routers-widget .model-router-row-label {
 	overflow: hidden;
 	font-size: var(--vscode-fontSize-body1);
@@ -346,7 +352,7 @@
 
 .model-routers-widget .model-router-form-route-settings {
 	display: grid;
-	grid-template-columns: minmax(0, 3fr) minmax(0, 4fr) minmax(0, 2fr) minmax(0, 2fr);
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 	gap: var(--vscode-spacing-size80);
 }
 
@@ -362,8 +368,42 @@
 	font-size: var(--vscode-fontSize-body2);
 }
 
-.model-routers-widget .model-router-form-route-select .monaco-select-box {
-	width: 100%;
-	min-height: 26px;
-	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size240) var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+/* The router's name: its icon's button, then the name, in one field with the input's border, focus ring and error border. */
+.model-routers-widget .monaco-inputbox.model-router-form-name-field {
+	display: flex;
+}
+
+.model-routers-widget .monaco-inputbox.model-router-form-name-field > .ibwrapper {
+	flex: 1;
+	min-width: 0;
+}
+
+/* A square at the start of the field, a text field's height inside its border, with a line after it. */
+.model-routers-widget .model-router-form-icon {
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	align-self: stretch;
+	box-sizing: border-box;
+	width: calc(var(--vscode-spacing-size240) + var(--vscode-strokeThickness));
+	min-height: var(--vscode-spacing-size240);
+	border-inline-end: var(--vscode-strokeThickness) solid var(--vscode-input-border, var(--vscode-widget-border, transparent));
+	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+	cursor: pointer;
+}
+
+.model-routers-widget .model-router-form-icon:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+}
+
+.model-routers-widget .model-router-form-icon:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .model-routers-widget .model-router-form-icon:not(:focus-visible):hover {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-contrastActiveBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }

@@ -191,9 +191,8 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 
 						await createDecoder();
 
-						// resume stream now that decoder is ready but
-						// outside of this stack to reduce recursion
-						setTimeout(() => source.resume());
+						// The await already unwound the data listener. A timer would put buffered input behind unrelated work.
+						source.resume();
 					}
 				}
 			},

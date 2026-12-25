@@ -25,8 +25,23 @@ suite('findKeyboardLayoutOfKeyPress', () => {
 			return (found?.keyboardLayoutInfo as ILinuxKeyboardLayoutInfo | undefined)?.layout ?? 'keep';
 		};
 		const usRu = [layout('us', us), layout('ru', ru)];
+		const ua: ILinuxKeyboardMapping = {
+			Slash: { value: '.', withShift: ',', withAltGr: '/', withShiftAltGr: '…' }
+		};
+		// Without a Level5 modifier, native-keymap repeats the unshifted value.
+		const usUa = [layout('us', { ...us, Slash: { ...us.Slash, withLevel5: '/' } }), layout('ua', ua)];
+		const level5 = layout('level5', {
+			Slash: { value: 'j', withShift: 'J', withAltGr: ';', withShiftAltGr: ':', withLevel5: '/' }
+		});
+		const usVariant = layout('us-variant', { ...us, Slash: { ...us.Slash, withLevel5: 'x' } });
 
 		assert.deepStrictEqual({
+			'ua, Slash types / without AltGr': find(ua, usUa, 'Slash', '/'),
+			'ua, AltGr+Slash': find(ua, usUa, 'Slash', '/', { altGraphKey: true }),
+			'Slash can also come from Level5': find({ Slash: { ...ua.Slash, withLevel5: '/' } }, usUa, 'Slash', '/'),
+			'ua, a third layout can type / with Level5': find(ua, [...usUa, level5], 'Slash', '/'),
+			'ua, only Level5 can type /': find(ua, [layout('ua', ua), level5], 'Slash', '/'),
+			'ua, two candidates differ only on Level5': find(ua, [...usUa, usVariant], 'Slash', '/'),
 			'ru, Slash types /': find(ru, usRu, 'Slash', '/'),
 			'ru, Slash types .': find(ru, usRu, 'Slash', '.'),
 			'ru, KeyA types a': find(ru, usRu, 'KeyA', 'a'),
@@ -42,6 +57,12 @@ suite('findKeyboardLayoutOfKeyPress', () => {
 			'ru, us and uk, Digit3 types £': find(ru, [layout('us', us), layout('uk', uk)], 'Digit3', '£'),
 			'ru, us twice, KeyA types a': find(ru, [layout('us', us), layout('us', us)], 'KeyA', 'a'),
 		}, {
+			'ua, Slash types / without AltGr': 'us',
+			'ua, AltGr+Slash': 'keep',
+			'Slash can also come from Level5': 'keep',
+			'ua, a third layout can type / with Level5': 'keep',
+			'ua, only Level5 can type /': 'keep',
+			'ua, two candidates differ only on Level5': 'keep',
 			'ru, Slash types /': 'us',
 			'ru, Slash types .': 'keep',
 			'ru, KeyA types a': 'us',
