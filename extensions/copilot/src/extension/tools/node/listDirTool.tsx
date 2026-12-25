@@ -11,13 +11,14 @@ import { FileType } from '../../../platform/filesystem/common/fileTypes';
 import { IPromptPathRepresentationService } from '../../../platform/prompts/common/promptPathRepresentationService';
 import { IWorkspaceService } from '../../../platform/workspace/common/workspaceService';
 import { CancellationToken } from '../../../util/vs/base/common/cancellation';
+import { isEqual } from '../../../util/vs/base/common/resources';
 import { IInstantiationService, ServicesAccessor } from '../../../util/vs/platform/instantiation/common/instantiation';
 import { LanguageModelPromptTsxPart, LanguageModelToolResult, MarkdownString } from '../../../vscodeTypes';
 import { renderPromptElementJSON } from '../../prompts/node/base/promptRenderer';
 import { ToolName } from '../common/toolNames';
 import { ToolRegistry } from '../common/toolsRegistry';
 import { formatUriForFileWidget } from '../common/toolUtils';
-import { checkCancellation, isDirExternalAndNeedsConfirmation, resolveToolInputPath } from './toolUtils';
+import { checkCancellation, getApprovedReadPath, isDirExternalAndNeedsConfirmation, resolveExternalReadTarget, resolveToolInputPath } from './toolUtils';
 import { IBuildPromptContext } from '../../prompt/common/intents';
 
 interface IListDirParams {
@@ -38,7 +39,9 @@ class ListDirTool implements vscode.LanguageModelTool<IListDirParams> {
 	) { }
 
 	async invoke(options: vscode.LanguageModelToolInvocationOptions<IListDirParams>, token: CancellationToken) {
-		const uri = resolveToolInputPath(options.input.path, this.promptPathRepresentationService);
+		const uri = options.resolvedReadPath
+			? await getApprovedReadPath(this.fsService, options.resolvedReadPath)
+			: resolveToolInputPath(options.input.path, this.promptPathRepresentationService);
 
 		checkCancellation(token);
 		const contents = await this.fsService.readDirectory(uri);
@@ -58,11 +61,16 @@ class ListDirTool implements vscode.LanguageModelTool<IListDirParams> {
 		);
 
 		if (isExternal) {
-			const message = this.workspaceService.getWorkspaceFolders().length === 1
-				? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current folder.`)
-				: new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current workspace.`);
+			const externalReadTarget = await resolveExternalReadTarget(this.fsService, uri, true);
+			const resolved = externalReadTarget?.resolved;
+			const message = resolved && !isEqual(uri, resolved)
+				? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} resolves to ${formatUriForFileWidget(resolved)}.`)
+				: this.workspaceService.getWorkspaceFolders().length === 1
+					? new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current folder.`)
+					: new MarkdownString(l10n.t`${formatUriForFileWidget(uri)} is outside of the current workspace.`);
 
 			return {
+				externalReadTarget,
 				invocationMessage: new MarkdownString(l10n.t`Reading ${formatUriForFileWidget(uri)}`),
 				pastTenseMessage: new MarkdownString(l10n.t`Read ${formatUriForFileWidget(uri)}`),
 				confirmationMessages: {

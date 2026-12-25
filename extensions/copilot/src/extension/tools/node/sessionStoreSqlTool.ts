@@ -16,6 +16,7 @@ import { CloudSessionStoreClient } from '../../chronicle/node/cloudSessionStoreC
 import { reindexSessions } from '../../chronicle/node/sessionReindexer';
 import { IRunCommandExecutionService } from '../../../platform/commands/common/runCommandExecutionService';
 import { IConfigurationService } from '../../../platform/configuration/common/configurationService';
+import { IEnvService } from '../../../platform/env/common/envService';
 import { IFetcherService } from '../../../platform/networking/common/fetcherService';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry';
 import { ToolName } from '../common/toolNames';
@@ -84,8 +85,9 @@ class SessionStoreSqlTool implements ICopilotTool<SessionStoreSqlParams> {
 		@IFetcherService private readonly _fetcherService: IFetcherService,
 		@IChatDebugFileLoggerService private readonly _debugLogService: IChatDebugFileLoggerService,
 		@IRunCommandExecutionService private readonly _runCommandService: IRunCommandExecutionService,
+		@IEnvService envService: IEnvService,
 	) {
-		this._indexingPreference = new SessionIndexingPreference(configService);
+		this._indexingPreference = new SessionIndexingPreference(configService, () => envService.isUsageTelemetryEnabled);
 	}
 
 	async invoke(

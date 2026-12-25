@@ -4,14 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
-import { ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry } from '../../node/localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts, registerAgentHostYieldRoute, setAgentHostAutomationOnly } from '../../node/localAgentHostMetadata.js';
+import { WebSocketProtocolServer } from '../../node/webSocketTransport.js';
+import { NullLogService } from '../../../log/common/log.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 
 suite('Local Agent Host Endpoint Metadata', () => {
@@ -143,6 +145,49 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		});
 	});
 
+	test('discovers compatible standalone hosts in deterministic order when publication times tie and removes only their own entries', async () => {
+		const editor = createLocalAgentHostEndpointMetadata(userDataPath);
+		const stable = { ...makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'a' }, 'stable-token'), quality: 'stable' };
+		const first = { ...makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'b' }, 'first-token'), quality: 'insider' };
+		const second = { ...makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'c' }, 'second-token'), quality: 'insider' };
+		await Promise.all([second, editor, stable, first].map(entry => publishLocalAgentHostEndpointMetadata(userDataPath, entry)));
+		await Promise.all([second, editor, stable, first].map(entry => fs.promises.utimes(join(entriesDirectory, entryFileName(entry)), 1000, 1000)));
+
+		const preferredEditor = await readLocalAgentHostEndpoint(userDataPath, 'insider', 'editor');
+		const selected = await readLocalAgentHostEndpoint(userDataPath, 'insider');
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, first);
+		const replacement = await readLocalAgentHostEndpoint(userDataPath, 'insider');
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, second);
+		const unavailable = await readLocalAgentHostEndpoint(userDataPath, 'insider');
+
+		assert.deepStrictEqual({
+			preferredEditor: preferredEditor?.instanceId,
+			selected: selected?.instanceId,
+			replacement: replacement?.instanceId,
+			unavailable,
+			remaining: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId),
+		}, {
+			preferredEditor: editor.instanceId,
+			selected: first.instanceId,
+			replacement: second.instanceId,
+			unavailable: undefined,
+			remaining: [stable.instanceId, editor.instanceId],
+		});
+	});
+
+	test('orders entries by newest publication time, including legacy metadata', async () => {
+		const older = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'a' }, 'older-token');
+		const newer = makeEntry({ type: 'editor', pid: process.pid, instanceId: 'z' }, 'newer-token');
+		const legacy = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'legacy' }, 'legacy-token');
+		await Promise.all([older, newer].map(entry => publishLocalAgentHostEndpointMetadata(userDataPath, entry)));
+		await fs.promises.writeFile(legacyMetadataPath, JSON.stringify([legacy]), 'utf8');
+		await fs.promises.utimes(join(entriesDirectory, entryFileName(older)), 1000, 1000);
+		await fs.promises.utimes(legacyMetadataPath, 2000, 2000);
+		await fs.promises.utimes(join(entriesDirectory, entryFileName(newer)), 3000, 3000);
+
+		assert.deepStrictEqual((await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId), ['z', 'legacy', 'a']);
+	});
+
 	test('concurrent writers preserve every entry (no lost updates, no lock)', async () => {
 		const writers = Array.from({ length: 5 }, () => createLocalAgentHostEndpointMetadata(userDataPath));
 
@@ -221,6 +266,162 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		});
 	});
 
+	suite('isPidAlive', () => {
+		test('returns true for the current process', () => {
+			assert.strictEqual(isPidAlive(process.pid), true);
+		});
+
+		test('returns false for invalid PIDs', () => {
+			assert.strictEqual(isPidAlive(0), false);
+			assert.strictEqual(isPidAlive(-1), false);
+			assert.strictEqual(isPidAlive(Number.NaN), false);
+		});
+
+		test('returns false for a clearly nonexistent PID', () => {
+			// 2^31 - 1 is a valid signed 32-bit int but vanishingly unlikely
+			// to be a live PID on any real machine.
+			assert.strictEqual(isPidAlive(2147483646), false);
+		});
+	});
+
+	test('advertises the automation-only marker only while the host is alone in the registry', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		const other = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'other' }, 'other-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const ownMarker = async () => (await readLocalAgentHostEndpointRegistry(userDataPath)).find(entry => entry.instanceId === own.instanceId)?.automationOnly;
+		const steps: { marked: boolean; published: true | undefined }[] = [];
+		const record = async (marked: boolean) => { steps.push({ marked, published: await ownMarker() }); };
+
+		await record(await marker.set(true));
+		await record(await marker.set(false));
+		await publishLocalAgentHostEndpointMetadata(userDataPath, other);
+		await record(await marker.set(true));
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, other);
+		await record(await marker.set(true));
+
+		assert.deepStrictEqual(steps, [
+			{ marked: true, published: true },
+			{ marked: false, published: undefined },
+			{ marked: false, published: undefined },
+			{ marked: true, published: true },
+		]);
+	});
+
+	test('applies automation-only requests only through a live published marker', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const published = async () => (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.automationOnly);
+
+		const withoutEndpoint = await setAgentHostAutomationOnly(Promise.resolve(undefined), true);
+		const failedStart = await setAgentHostAutomationOnly(Promise.reject(new Error('listen failed')), true);
+		const forwarded = await setAgentHostAutomationOnly(Promise.resolve(marker), true);
+		const forwardedEntries = await published();
+		marker.dispose();
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, own);
+		const afterShutdown = await setAgentHostAutomationOnly(Promise.resolve(marker), false);
+
+		assert.deepStrictEqual({ withoutEndpoint, failedStart, forwarded, forwardedEntries, afterShutdown, afterShutdownEntries: await published() }, {
+			withoutEndpoint: false,
+			failedStart: false,
+			forwarded: true,
+			forwardedEntries: [true],
+			afterShutdown: false,
+			// A late request must not recreate the entry that shutdown removed.
+			afterShutdownEntries: [],
+		});
+	});
+
+	async function startAutomationOnlyHost(canYield: () => boolean): Promise<{ readonly entry: IAgentHostEndpointMetadata; readonly yields: number[]; readonly exited: Promise<void>; readonly alive: () => boolean; readonly dispose: () => void }> {
+		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+		const server = await WebSocketProtocolServer.create({ port: 0, connectionTokenValidate: token => token === 'other-server-token' }, new NullLogService());
+		await server.whenListening;
+		const entry = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'automation-only' }, 'other-server-token'), endpoint: { type: 'tcp' as const, host: '127.0.0.1', port: server.boundPort! } };
+		await publishLocalAgentHostEndpointMetadata(userDataPath, entry);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, entry, new NullLogService());
+		await marker.set(true);
+		const yields: number[] = [];
+		const route = registerAgentHostYieldRoute(server, marker, canYield, () => {
+			yields.push(child.pid!);
+			child.kill();
+		});
+		return {
+			entry: { ...entry, automationOnly: true },
+			yields,
+			exited,
+			alive: () => isPidAlive(child.pid!),
+			dispose: () => {
+				route.dispose();
+				marker.dispose();
+				server.dispose();
+				child.kill();
+			},
+		};
+	}
+
+	test('asks an automation-only host of another server to yield when no other host can be shared', async () => {
+		const host = await startAutomationOnlyHost(() => true);
+		try {
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+			await host.exited;
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, yields: host.yields.length, alive: host.alive() }, { selected: undefined, yields: 1, alive: false });
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('shares an automation-only host that declines to yield', async () => {
+		// A client connected after the registry was read, so the host is no longer only kept alive for Automations.
+		const host = await startAutomationOnlyHost(() => false);
+		try {
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, yields: host.yields.length, alive: host.alive() }, { selected: host.entry.instanceId, yields: 0, alive: true });
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('a host that already agreed to yield keeps agreeing and stops publishing its marker', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const unmarked = await marker.yield(() => true);
+		await marker.set(true);
+		const first = await marker.yield(() => true);
+		const again = await marker.yield(() => false);
+		const setAfterYield = await marker.set(false);
+
+		assert.deepStrictEqual({ unmarked, first, again, setAfterYield, published: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.automationOnly) }, {
+			unmarked: false,
+			first: true,
+			again: true,
+			setAfterYield: false,
+			// A host on its way out stays marked, so no one shares it.
+			published: [true],
+		});
+	});
+
+	test('shares another live host instead of asking an automation-only host to yield', async () => {
+		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		try {
+			const automationOnly = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'automation-only' }, 'other-server-token'), automationOnly: true as const };
+			const shared = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'shared' }, 'shared-token');
+			await publishLocalAgentHostEndpointMetadata(userDataPath, shared);
+			await fs.promises.utimes(join(entriesDirectory, entryFileName(shared)), 1000, 1000);
+			await publishLocalAgentHostEndpointMetadata(userDataPath, automationOnly);
+
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, automationOnlyAlive: isPidAlive(child.pid!) }, { selected: shared.instanceId, automationOnlyAlive: true });
+		} finally {
+			child.kill();
+		}
+	});
+
 	test('merges legacy metadata.json read-only and prefers the new entry on identity collision', async () => {
 		const sharedIdentity: IAgentHostEndpointIdentity = { type: 'editor', pid: process.pid, instanceId: 'shared-instance' };
 		const legacyOnly = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'legacy-only' }, 'legacy-only-token');
@@ -237,6 +438,8 @@ suite('Local Agent Host Endpoint Metadata', () => {
 			endpoint: { type: 'socket', path: join(userDataPath, 'ignored.sock') },
 		};
 		await publishLocalAgentHostEndpointMetadata(userDataPath, winningEntry);
+		await fs.promises.utimes(join(entriesDirectory, entryFileName(winningEntry)), 1000, 1000);
+		await fs.promises.utimes(legacyMetadataPath, 2000, 2000);
 
 		const registry = await readLocalAgentHostEndpointRegistry(userDataPath);
 		assert.deepStrictEqual({

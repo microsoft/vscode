@@ -6,13 +6,14 @@
 import assert from 'assert';
 import { autorun, constObservable, derived, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Direction } from '../../../../../base/browser/ui/grid/grid.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { VisibleSessions } from '../../browser/visibleSessions.js';
+import { IVisibleChatCloseOptions, VisibleSessions } from '../../browser/visibleSessions.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../browser/sessionGridPane.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../common/session.js';
@@ -90,7 +91,7 @@ function slotOf(disposables: Pick<DisposableStore, 'add'>, session: ISession, se
 		visibleChatTabs: pane.tabs.visibleChatTabs,
 		shouldShowChatTabs: pane.tabs.shouldShowChatTabs,
 		openChat: (chat: IChat) => model.openChat(session, chat),
-		closeChat: (chat: IChat) => model.closeChat(session, chat),
+		closeChat: (chat: IChat, options?: IVisibleChatCloseOptions) => model.closeChat(session, chat, options),
 		setActiveChat: (chat: IChat) => model.setActiveChat(session, chat),
 	};
 }
@@ -436,6 +437,24 @@ suite('VisibleSessions', () => {
 			});
 		});
 
+		test('the main chat shows again in the slot when the only chat that stood in for it moves to a pane of its own', () => {
+			const model = createModel();
+			const { session, child } = parentWithChild();
+			model.restoreGrid([{ session, sticky: false }], 0);
+			const [slotId] = model.getGridSlots().map(slot => slot.id);
+			model.setActiveChat(session, child);
+			model.closeChat(session, stubChat, { allowMainChat: true });
+			const whileHidden = describe(model.panes.get()[0]);
+
+			model.moveChatToGrid(session, child, slotId, Direction.Right);
+			const [slot] = model.panes.get();
+
+			assert.deepStrictEqual({ whileHidden, afterMove: describe(slot) }, {
+				whileHidden: { id: slotId, kind: SessionGridPaneKind.Slot, session: 'parent', chat: '/child', sticky: false, tabs: ['/child'], showsTabs: false },
+				afterMove: { id: slotId, kind: SessionGridPaneKind.Slot, session: 'parent', chat: '/chat', sticky: false, tabs: ['/chat'], showsTabs: true },
+			});
+		});
+
 		for (const sameId of [true, false]) {
 			for (const activeReplaced of [true, false]) {
 				test(`a replacement of the session (${sameId ? 'same' : 'different'} id, ${activeReplaced ? 'its pane active' : 'another pane active'}) keeps the panes and their ids, and publishes their session and chat together with the grid and the active session`, () => {
@@ -485,6 +504,43 @@ suite('VisibleSessions', () => {
 				});
 			}
 		}
+
+		test('a replacement whose chats have other resources keeps the detached pane of a chat it maps, and keeps it active', () => {
+			const model = createModel();
+			const { session, child } = parentWithChild();
+			model.restoreGrid([{ session, sticky: false }], 0);
+			model.moveChatToGrid(session, child, model.getGridSlots()[0].id, Direction.Right);
+			const ids = model.panes.get().map(pane => pane.id);
+			const main: IChat = { ...stubChat, resource: URI.parse('other:///chat') };
+			const movedChild: IChat = { ...child, resource: URI.parse('other:///child') };
+			const replacement = { ...session, sessionId: 'replaced', resource: URI.parse('other:///replaced'), mainChat: constObservable(main), chats: constObservable([main, movedChild]) };
+			model.updateSession(session, replacement, false, new ResourceMap<URI>([[stubChat.resource, main.resource], [child.resource, movedChild.resource]]));
+
+			assert.deepStrictEqual({ panes: model.panes.get().map(describe), active: model.activePane.get()?.id }, {
+				panes: [
+					{ id: ids[0], kind: SessionGridPaneKind.Slot, session: 'replaced', chat: '/chat', sticky: false, tabs: ['/chat'], showsTabs: true },
+					{ id: ids[1], kind: SessionGridPaneKind.Detached, session: 'replaced', chat: '/child', sticky: false, tabs: ['/child'], showsTabs: true },
+				],
+				active: ids[1],
+			});
+		});
+
+		test('a replacement whose chats have other resources shows, in the session\'s slot, the chat it maps the chat the slot showed to, rather than its initial chat', () => {
+			const model = createModel();
+			const peer: IChat = { ...stubChat, resource: URI.parse('test:///peer') };
+			const session = { ...stubSession('parent'), chats: constObservable([stubChat, peer]) };
+			model.restoreGrid([{ session, sticky: false }], 0);
+			model.setActiveChat(session, peer);
+			const ids = model.panes.get().map(pane => pane.id);
+			const main: IChat = { ...stubChat, resource: URI.parse('other:///chat') };
+			const movedPeer: IChat = { ...peer, resource: URI.parse('other:///peer') };
+			const replacement = { ...session, sessionId: 'replaced', resource: URI.parse('other:///replaced'), mainChat: constObservable(main), chats: constObservable([main, movedPeer]) };
+			model.updateSession(session, replacement, false, new ResourceMap<URI>([[stubChat.resource, main.resource], [peer.resource, movedPeer.resource]]));
+
+			assert.deepStrictEqual(model.panes.get().map(describe), [
+				{ id: ids[0], kind: SessionGridPaneKind.Slot, session: 'replaced', chat: '/peer', sticky: false, tabs: ['/chat', '/peer'], showsTabs: true },
+			]);
+		});
 
 		test('a replacement of the session seeds the pane\'s tabs from the persisted session state again, rather than carrying over the closed tabs of the replaced session', () => {
 			const peer: IChat = { ...stubChat, resource: URI.parse('test:///peer') };
@@ -1044,6 +1100,72 @@ suite('VisibleSessions', () => {
 		});
 	});
 
+	suite('openInSlot', () => {
+
+		type Replaced = { readonly session: string; readonly index: number; readonly sticky: boolean; readonly by: string | undefined };
+
+		test('opens a session in place of the session of a slot, which keeps its place, and reports the replaced session with its pin', () => {
+			const replaced: Replaced[] = [];
+			const model = createModel((session, index, sticky, by) => replaced.push({ session: session.sessionId, index, sticky, by }));
+			const A = stubSession('A');
+			const B = stubSession('B');
+			const C = stubSession('C');
+			model.restoreGrid([{ session: A, sticky: true }, { session: B, sticky: false }], 1);
+			const slotOfA = model.getGridSlots()[0].id;
+
+			model.openInSlot(C, 'A');
+
+			assert.deepStrictEqual({ ...snapshot(model), keepsSlot: model.getGridSlots()[0].id === slotOfA, replaced }, {
+				visible: ['C', 'B'],
+				active: 'C',
+				sticky: [],
+				keepsSlot: true,
+				replaced: [{ session: 'A', index: 0, sticky: true, by: 'C' }],
+			});
+		});
+
+		test('moves a session the grid shows elsewhere into the slot, keeping its own pin', () => {
+			const replaced: Replaced[] = [];
+			const model = createModel((session, index, sticky, by) => replaced.push({ session: session.sessionId, index, sticky, by }));
+			const A = stubSession('A');
+			const B = stubSession('B');
+			const C = stubSession('C');
+			model.restoreGrid([{ session: A, sticky: false }, { session: B, sticky: false }, { session: C, sticky: true }], 0);
+			const slotOfA = model.getGridSlots()[0].id;
+
+			model.openInSlot(C, 'A');
+
+			assert.deepStrictEqual({ ...snapshot(model), keepsSlot: model.getGridSlots()[0].id === slotOfA, replaced }, {
+				visible: ['C', 'B'],
+				active: 'C',
+				sticky: ['C'],
+				keepsSlot: true,
+				replaced: [{ session: 'A', index: 0, sticky: false, by: 'C' }],
+			});
+		});
+	});
+
+	test('swapSlots swaps the places of two slots, each keeping its session, pane and pin, and activates the first; anything but two distinct slots changes nothing', () => {
+		const replaced: string[] = [];
+		const model = createModel(session => replaced.push(session.sessionId));
+		const [A, B, C] = ['A', 'B', 'C'].map(id => stubSession(id));
+		model.restoreGrid([{ session: A, sticky: true }, { session: B, sticky: false }, { session: C, sticky: false }], 1);
+		const [paneOfA, paneOfB, paneOfC] = model.slotPanes.get();
+
+		const swapped = model.swapSlots('C', 'A');
+		const rejected = [model.swapSlots('A', 'A'), model.swapSlots('A', 'X'), model.swapSlots(undefined, 'A')];
+
+		assert.deepStrictEqual({ swapped, rejected, ...snapshot(model), panes: model.slotPanes.get(), replaced }, {
+			swapped: true,
+			rejected: [false, false, false],
+			visible: ['C', 'B', 'A'],
+			active: 'C',
+			sticky: ['A'],
+			panes: [paneOfC, paneOfB, paneOfA],
+			replaced: [],
+		});
+	});
+
 	suite('restoreGrid', () => {
 
 		test('builds the grid in order with the correct active and sticky slots', () => {
@@ -1461,7 +1583,7 @@ suite('VisibleSessions - slot open/close chats', () => {
 		});
 	});
 
-	test('the main chat cannot be closed', () => {
+	test('the main chat does not close unless asked to', () => {
 		const [main, b] = [makeChat('main'), makeChat('b')];
 		const { visible, ids } = createSession([main, b]);
 
@@ -1471,6 +1593,110 @@ suite('VisibleSessions - slot open/close chats', () => {
 			open: ['main', 'b'],
 			closed: [],
 			active: 'main',
+		});
+	});
+
+	test('the main chat closes when asked to, and the chat shown falls back to a tab that stays', () => {
+		const [main, b, c] = [makeChat('main'), makeChat('b'), makeChat('c')];
+		const { visible, ids } = createSession([main, b, c]);
+
+		visible.closeChat(main, { allowMainChat: true });
+
+		assert.deepStrictEqual(snapshot(visible, ids), {
+			open: ['b', 'c'],
+			closed: ['main'],
+			active: 'c',
+		});
+	});
+
+	test('closing the main chat while another chat is shown keeps that chat shown, and the lone tab left hides the strip', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		const { visible, ids } = createSession([main, b]);
+		visible.setActiveChat(b);
+
+		visible.closeChat(main, { allowMainChat: true });
+
+		assert.deepStrictEqual({ ...snapshot(visible, ids), showsTabs: visible.shouldShowChatTabs.get() }, {
+			open: ['b'],
+			closed: ['main'],
+			active: 'b',
+			showsTabs: false,
+		});
+	});
+
+	test('the main chat stays open when no other chat would show as a tab', () => {
+		const main = makeChat('main');
+		const closed = makeChat('closed');
+		const subagent = { ...makeChat('subagent'), origin: { kind: ChatOriginKind.Tool } };
+		const internal = makeChatWith('internal', ChatInteractivity.Hidden);
+		const { visible, ids } = createSession([main, closed, subagent, internal]);
+		visible.closeChat(closed);
+
+		visible.closeChat(main, { allowMainChat: true });
+
+		assert.deepStrictEqual({ tabs: ids(visible.visibleChatTabs.get()), closed: ids(visible.closedChats.get()) }, {
+			tabs: ['main'],
+			closed: ['closed'],
+		});
+	});
+
+	test('a closed main chat shows again when it is opened, without becoming the chat shown', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		const { visible, ids } = createSession([main, b]);
+		visible.setActiveChat(b);
+		visible.closeChat(main, { allowMainChat: true });
+		const closed = snapshot(visible, ids);
+
+		visible.openChat(main);
+
+		assert.deepStrictEqual({ closed, opened: { ...snapshot(visible, ids), lastClosed: visible.lastClosedChat } }, {
+			closed: { open: ['b'], closed: ['main'], active: 'b' },
+			opened: { open: ['main', 'b'], closed: [], active: 'b', lastClosed: undefined },
+		});
+	});
+
+	test('a closed main chat shows again when it becomes the chat shown', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		const { visible, ids } = createSession([main, b]);
+		visible.setActiveChat(b);
+		visible.closeChat(main, { allowMainChat: true });
+		const closed = snapshot(visible, ids);
+
+		visible.setActiveChat(main);
+
+		assert.deepStrictEqual({ closed, shown: snapshot(visible, ids) }, {
+			closed: { open: ['b'], closed: ['main'], active: 'b' },
+			shown: { open: ['main', 'b'], closed: [], active: 'main' },
+		});
+	});
+
+	test('closing the last other chat falls back to the main chat, which shows again', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		const { visible, ids } = createSession([main, b]);
+		visible.setActiveChat(b);
+		visible.closeChat(main, { allowMainChat: true });
+		const closed = snapshot(visible, ids);
+
+		visible.closeChat(b);
+
+		assert.deepStrictEqual({ closed, fallenBack: { ...snapshot(visible, ids), lastClosed: visible.lastClosedChat?.title.get() } }, {
+			closed: { open: ['b'], closed: ['main'], active: 'b' },
+			fallenBack: { open: ['main'], closed: ['b'], active: 'main', lastClosed: 'b' },
+		});
+	});
+
+	test('the main chat shows again when the chats that stood in for it are deleted', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		const { visible, chatsObs, ids } = createSession([main, b]);
+		visible.setActiveChat(b);
+		visible.closeChat(main, { allowMainChat: true });
+		const closed = snapshot(visible, ids);
+
+		chatsObs.set([main], undefined);
+
+		assert.deepStrictEqual({ closed, deleted: snapshot(visible, ids) }, {
+			closed: { open: ['b'], closed: ['main'], active: 'b' },
+			deleted: { open: ['main'], closed: [], active: 'main' },
 		});
 	});
 
@@ -1526,10 +1752,21 @@ suite('VisibleSessions - slot open/close chats', () => {
 		});
 	});
 
-	test('a seeded main chat is never hidden even if persisted as closed', () => {
+	test('a seeded main chat stays hidden while another chat is the restored active chat', () => {
 		const [main, b] = [makeChat('main'), makeChat('b')];
-		// The main chat can never be closed, so a corrupt/legacy closed set that
-		// contains the main chat URI must not hide it from the tab strip.
+		const { visible, ids } = createSession([main, b], [main.resource.toString()], b);
+
+		assert.deepStrictEqual(snapshot(visible, ids), {
+			open: ['b'],
+			closed: ['main'],
+			active: 'b',
+		});
+	});
+
+	test('a seeded main chat that is the restored active chat stays open', () => {
+		const [main, b] = [makeChat('main'), makeChat('b')];
+		// The chat shown is never hidden, so the session cannot open without a chat
+		// when the persisted closed set holds every chat.
 		const { visible, ids } = createSession([main, b], [main.resource.toString(), b.resource.toString()]);
 
 		assert.deepStrictEqual(snapshot(visible, ids), {
@@ -1931,6 +2168,54 @@ suite('VisibleSessions - active chat removal fallback', () => {
 			inWindow: ['main'],
 			back: ['main', 'second'],
 		});
+	});
+
+	test('an active chat that another surface takes from the grid falls back to the last tab, or to the nearest chat it came from when asked', () => {
+		const main = makeChat('main');
+		const source = makeChat('source');
+		const last = makeChat('last');
+		const side: IChat = { ...makeChat('side'), origin: { kind: ChatOriginKind.SideChat, parentChat: source.resource } };
+		const nested: IChat = { ...makeChat('nested'), origin: { kind: ChatOriginKind.SideChat, parentChat: side.resource } };
+		const { session } = createSession([main, source, side, nested, last]);
+		const model = createModel();
+		model.setActive(session);
+		const visible = model.activePane.get()!;
+		const fallbackWhenHidden = (chat: IChat, options?: { readonly showAncestorInstead?: boolean }) => {
+			model.setActiveChat(session, chat);
+			const hold = model.hideChatFromGrid(session.sessionId, chat.resource, options);
+			const fallback = visible.chat.get()?.title.get();
+			hold.dispose();
+			return fallback;
+		};
+
+		const fallbacks = {
+			byDefault: fallbackWhenHidden(side),
+			ancestor: fallbackWhenHidden(side, { showAncestorInstead: true }),
+		};
+		const sideHold = model.hideChatFromGrid(session.sessionId, side.resource, { showAncestorInstead: true });
+		const nestedFallback = fallbackWhenHidden(nested, { showAncestorInstead: true });
+		sideHold.dispose();
+
+		assert.deepStrictEqual({ ...fallbacks, nested: nestedFallback }, { byDefault: 'last', ancestor: 'source', nested: 'source' });
+	});
+
+	test('a closed main chat reopens when a side chat moves out of the grid', () => {
+		const main = makeChat('main');
+		const side: IChat = { ...makeChat('side'), origin: { kind: ChatOriginKind.SideChat, parentChat: main.resource } };
+		const { session } = createSession([main, side]);
+		const model = createModel();
+		model.setActive(session);
+		const visible = model.activePane.get()!;
+		model.setActiveChat(session, side);
+		model.closeChat(session, main, { allowMainChat: true });
+
+		const hold = model.hideChatFromGrid(session.sessionId, side.resource, { showAncestorInstead: true });
+		assert.deepStrictEqual({
+			active: visible.chat.get()?.title.get(),
+			tabs: visible.tabs.visibleChatTabs.get().map(c => c.title.get()),
+			closed: visible.tabs.closedChats.get().map(c => c.title.get()),
+		}, { active: 'main', tabs: ['main'], closed: [] });
+		hold.dispose();
 	});
 });
 

@@ -7,15 +7,26 @@ import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/
 import { ISplashStorageService } from './splash.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { PartsSplash } from './partsSplash.js';
-import { IPartsSplash } from '../../../../platform/theme/common/themeService.js';
+import { getPartsSplashToStore, IPartsSplash } from '../../../../platform/theme/common/themeService.js';
+
+const SPLASH_STORAGE_KEY = 'monaco-parts-splash';
 
 registerSingleton(ISplashStorageService, class SplashStorageService implements ISplashStorageService {
 
 	declare readonly _serviceBrand: undefined;
 
 	async saveWindowSplash(splash: IPartsSplash): Promise<void> {
-		const raw = JSON.stringify(splash);
-		localStorage.setItem('monaco-parts-splash', raw);
+		const raw = JSON.stringify(getPartsSplashToStore(splash, splash.preserveLayoutInfo ? this.getStoredSplash() : undefined));
+		localStorage.setItem(SPLASH_STORAGE_KEY, raw);
+	}
+
+	private getStoredSplash(): IPartsSplash | undefined {
+		try {
+			const raw = localStorage.getItem(SPLASH_STORAGE_KEY);
+			return raw ? JSON.parse(raw) : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
 }, InstantiationType.Delayed);

@@ -167,8 +167,12 @@ The caption band is added **above** the recorded frame rather than drawn over it
 
 ## What makes evidence trustworthy
 
+- Record exact prerequisites: build, window kind, theme, density, settings, layout, commands and reproducible sample content. Identify the screenshot target and expected result; name unavailable providers or feature flags as blockers.
 - Assert on DOM state, accessibility, focus, or text — screenshots support a claim, they do not establish one.
 - Validate through a signal separate from the action. An automation call returning successfully is not a result.
+- Exercise initial fallback and settled UI, including interaction before asynchronous state resolves. Follow the [experiments skill](../experiments/SKILL.md) when validating exposure and trigger semantics.
+- Match evidence to the claim: rendered/native-window checks for clipping, real pointer down/drag/up/hover for capture, and real consumers rather than asset galleries for integration. Include auxiliary windows when affected.
+- Preserve uncertainty when a regression does not reproduce. Compare identical content and layout before and after the trigger; isolate delayed provider or semantic-token updates from focus changes.
 - Beware virtualized lists. The settings tree and long lists render only the rows near the viewport, so scroll the whole list before concluding that something is absent.
 - If the bug is a race, make the timing explicit — a forced delay or a repeated loop — so the recording shows the window in which it occurs rather than relying on luck.
 - Record the failing behavior before the fix when you can. A passing run alone does not show that the scenario would have caught the bug.

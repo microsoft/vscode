@@ -1,0 +1,67 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.binary-editor-recommendation {
+	width: min(100%, 420px);
+	margin-top: var(--vscode-spacing-size120);
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
+.binary-editor-recommendation .viewer-extension {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size120);
+	margin-bottom: var(--vscode-spacing-size80);
+	text-align: left;
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, var(--vscode-editorWidget-border));
+	border-radius: var(--vscode-cornerRadius-large);
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-editorWidget-foreground);
+}
+
+.binary-editor-recommendation img {
+	width: 36px;
+	height: 36px;
+	object-fit: contain;
+}
+
+.binary-editor-recommendation .viewer-details {
+	flex: 1 1 150px;
+	min-width: 0;
+}
+
+.binary-editor-recommendation .viewer-details .monaco-link {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.binary-editor-recommendation .viewer-publisher,
+.binary-editor-recommendation .viewer-stats {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	margin-top: var(--vscode-spacing-size40);
+	font-size: var(--vscode-fontSize-label1);
+	color: var(--vscode-descriptionForeground);
+}
+
+.binary-editor-recommendation .viewer-stats {
+	flex-wrap: wrap;
+	column-gap: var(--vscode-spacing-size80);
+}
+
+.binary-editor-recommendation .extension-ratings {
+	display: flex;
+}
+
+.binary-editor-recommendation .viewer-details .codicon {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.binary-editor-recommendation .monaco-button {
+	width: fit-content;
+}

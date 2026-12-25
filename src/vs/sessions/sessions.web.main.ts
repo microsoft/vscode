@@ -44,6 +44,7 @@ import '../workbench/services/search/browser/searchService.js';
 import '../workbench/services/textfile/browser/browserTextFileService.js';
 import '../workbench/services/keybinding/browser/keyboardLayoutService.js';
 import '../workbench/services/extensions/browser/extensionService.js';
+import '../workbench/services/extensions/browser/extensionLockService.js';
 import '../workbench/services/extensionManagement/browser/extensionsProfileScannerService.js';
 import '../workbench/services/extensions/browser/extensionsScannerService.js';
 import '../workbench/services/extensionManagement/browser/webExtensionsScannerService.js';
@@ -109,16 +110,16 @@ import { WorkbenchMcpGalleryManifestService } from '../workbench/services/mcp/br
 import { UserDataSyncResourceProviderService } from '../platform/userDataSync/common/userDataSyncResourceProvider.js';
 import { IRemoteAgentHostService } from '../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentsWindowRemoteAgentHostService } from '../platform/agentHost/browser/remoteAgentHostServiceImpl.js';
-import { IRemoteAgentHostLocationPreferenceService } from '../platform/agentHost/common/remoteAgentHostLocationPreference.js';
-import { RemoteAgentHostLocationPreferenceService } from '../platform/agentHost/browser/remoteAgentHostLocationPreferenceService.js';
 import { ISSHRemoteAgentHostService } from '../platform/agentHost/common/sshRemoteAgentHost.js';
 import { NullSSHRemoteAgentHostService } from '../platform/agentHost/browser/nullSshRemoteAgentHostService.js';
 import { IWSLRemoteAgentHostService } from '../platform/agentHost/common/wslRemoteAgentHost.js';
 import { NullWSLRemoteAgentHostService } from '../platform/agentHost/browser/nullWslRemoteAgentHostService.js';
+import { ILocalGitService, NullLocalGitService } from '../platform/git/common/localGitService.js';
 import { IAgentHostService } from '../platform/agentHost/common/agentService.js';
 import { EditorRemoteAgentHostServiceClient } from '../workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.js';
 import '../workbench/services/agentHost/browser/webAgentHostEnablementService.js';
 import { BrowserAgentHostDebugLogsExportService, IAgentHostDebugLogsExportService } from '../workbench/contrib/chat/browser/actions/exportAgentHostDebugLogsAction.js';
+import { ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IWorkbenchExtensionManagementService, ExtensionManagementService, InstantiationType.Delayed);
 registerSingleton(IAccessibilityService, AccessibilityService, InstantiationType.Delayed);
@@ -139,11 +140,12 @@ registerSingleton(IWebContentExtractorService, NullWebContentExtractorService, I
 registerSingleton(ISharedWebContentExtractorService, NullSharedWebContentExtractorService, InstantiationType.Delayed);
 registerSingleton(IMcpGalleryManifestService, WorkbenchMcpGalleryManifestService, InstantiationType.Delayed);
 registerSingleton(IRemoteAgentHostService, AgentsWindowRemoteAgentHostService, InstantiationType.Delayed);
-registerSingleton(IRemoteAgentHostLocationPreferenceService, RemoteAgentHostLocationPreferenceService, InstantiationType.Delayed);
 registerSingleton(ISSHRemoteAgentHostService, NullSSHRemoteAgentHostService, InstantiationType.Delayed);
 registerSingleton(IWSLRemoteAgentHostService, NullWSLRemoteAgentHostService, InstantiationType.Delayed);
+registerSingleton(ILocalGitService, NullLocalGitService, InstantiationType.Delayed);
 registerSingleton(IAgentHostService, EditorRemoteAgentHostServiceClient, InstantiationType.Delayed);
 registerSingleton(IAgentHostDebugLogsExportService, BrowserAgentHostDebugLogsExportService, InstantiationType.Delayed);
+registerSingleton(ICloudSandboxPortRelayService, NullCloudSandboxPortRelayService, InstantiationType.Delayed);
 
 //#endregion
 
@@ -177,6 +179,9 @@ import './contrib/providers/remoteAgentHost/browser/remoteAgentHost.contribution
 import './contrib/providers/remoteAgentHost/browser/remoteAgentHostActions.js';
 // Copilot cloud sandbox connections (copilot-developer-cli) over a Web PubSub AHP relay
 import './contrib/providers/remoteAgentHost/browser/cloudSandboxAgentHost.contribution.js';
+// Ports panel of the session, and the forwarded ports of cloud sandboxes
+import './contrib/sessionPorts/browser/sessionPorts.contribution.js';
+import './contrib/providers/remoteAgentHost/browser/cloudSandboxPorts.contribution.js';
 import './contrib/providers/agentHost/browser/agentSessionSettings.contribution.js';
 import './contrib/providers/agentHost/browser/agentHostSettings.contribution.js';
 import './contrib/providers/agentHost/browser/agentHostSessionBranchActions.js';
@@ -216,5 +221,7 @@ import '../workbench/contrib/remote/browser/remoteStartEntry.contribution.js';
 import '../workbench/contrib/processExplorer/browser/processExplorer.web.contribution.js';
 import '../workbench/contrib/browserView/browser/browserView.contribution.js';
 import './browser/sessions.web.contribution.js';
+// Agents web links: /agents/cloud, /agents/env/<id> and /agents/tunnel/<name>, with an optional session
+import './contrib/providers/remoteAgentHost/browser/agentsWebLink.contribution.js';
 
 //#endregion

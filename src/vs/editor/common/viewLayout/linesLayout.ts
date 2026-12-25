@@ -5,7 +5,7 @@
 
 import { IEditorWhitespace, IPartialViewLinesViewportData, ILineHeightChangeAccessor, IViewWhitespaceViewportData, IWhitespaceChangeAccessor } from '../viewModel.js';
 import * as strings from '../../../base/common/strings.js';
-import { CustomLineHeightData, LineHeightsManager } from './lineHeights.js';
+import { CustomLineHeightData, ICustomLineHeight, LineHeightsManager } from './lineHeights.js';
 
 interface IPendingChange { id: string; newAfterLineNumber: number; newHeight: number }
 interface IPendingRemove { id: string }
@@ -500,6 +500,14 @@ export class LinesLayout {
 
 	public getLineHeightForLineNumber(lineNumber: number): number {
 		return this._lineHeightsManager.heightForLineNumber(lineNumber);
+	}
+
+	/**
+	 * The lines with a custom height, in order. The same array is returned
+	 * until the heights change.
+	 */
+	public getCustomLineHeights(): readonly ICustomLineHeight[] {
+		return this._lineHeightsManager.getCustomLineHeights();
 	}
 
 	/**

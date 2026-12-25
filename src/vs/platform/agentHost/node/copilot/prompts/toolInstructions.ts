@@ -3,12 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { SectionOverride } from '@github/copilot-sdk';
+import type { SectionOverride } from '@microsoft/copilot-sdk';
 import { coalesce } from '../../../../../base/common/arrays.js';
 import { BrowserChatToolReferenceName, browserChatToolReferenceNames } from '../../../../browserView/common/browserChatToolReferenceNames.js';
 import type { SchemaValue } from '../../../common/agentHostSchema.js';
 import { copilotCliConfigSchema } from '../../../common/copilotCliConfig.js';
-import { CLIENT_TOOL_SEARCH_REFERENCE_NAME } from '../../../common/toolSearchConstants.js';
+import { CopilotConnectorToolName } from '../../../common/copilotConnectorToolNames.js';
 
 /**
  * Model-agnostic guidance for the `tool_instructions` system-prompt section.
@@ -85,18 +85,24 @@ const browserToolInstructions: ToolInstructionLine = ({ hasTool }) => {
 };
 
 /**
- * The registered tool-instruction lines, in render order.
+ * Tells the agent when offering a Copilot connector helps, emitted only when the client offers
+ * `suggestConnector`, so the agent recognizes requests for a service it cannot reach yet.
  */
-const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions];
-
-/** Tool-search guidance mirrored from the Copilot extension prompt. */
-const toolSearchToolInstructions: ToolInstructionLine = ({ hasTool }) =>
-	hasTool(CLIENT_TOOL_SEARCH_REFERENCE_NAME)
-		? `Most tools are deferred and hidden until you search for them. Before calling a tool that has not already been loaded, ALWAYS use tool search first with a short description of the capability you need, then call the specific tool it returns; tools it returns are immediately available and must not be searched for again.`
+const connectorSuggestionToolInstructions: ToolInstructionLine = ({ hasTool }) =>
+	hasTool(CopilotConnectorToolName.Suggest)
+		? `If a request needs an external service you have no tools for, such as Slack or email, do what you can, then offer to connect it with ${CopilotConnectorToolName.Suggest}.`
 		: undefined;
 
+/**
+ * The registered tool-instruction lines, in render order.
+ */
+const TOOL_INSTRUCTION_LINES: readonly ToolInstructionLine[] = [largeOutputToolInstructions, subagentToolInstructions, browserToolInstructions, connectorSuggestionToolInstructions];
+
+/** Tool-search guidance mirrored from the Copilot extension prompt. */
+export const COPILOT_AGENT_HOST_TOOL_SEARCH_INSTRUCTION = 'Most tools are deferred and hidden until you search for them. Before calling a tool that has not already been loaded, ALWAYS use tool search first with a short description of the capability you need, then call the specific tool it returns; tools it returns are immediately available and must not be searched for again.';
+
 export function toolSearchInstructionLines(toolSearchActive: boolean): readonly ToolInstructionLine[] {
-	return toolSearchActive ? [...TOOL_INSTRUCTION_LINES, toolSearchToolInstructions] : TOOL_INSTRUCTION_LINES;
+	return toolSearchActive ? [...TOOL_INSTRUCTION_LINES, () => COPILOT_AGENT_HOST_TOOL_SEARCH_INSTRUCTION] : TOOL_INSTRUCTION_LINES;
 }
 
 /**

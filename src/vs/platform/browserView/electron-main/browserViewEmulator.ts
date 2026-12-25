@@ -5,10 +5,15 @@
 
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { IBrowserDeviceProfile } from '../common/browserView.js';
+import { BrowserViewColorScheme, IBrowserDeviceProfile, resolveBrowserViewColorScheme } from '../common/browserView.js';
 import { ILogService } from '../../log/common/log.js';
 import type { BrowserView } from './browserView.js';
 import { ICDPConnection } from '../common/cdp/types.js';
+
+interface IEmulatedMedia {
+	readonly media?: string;
+	readonly features?: ReadonlyArray<{ name: string; value: string }>;
+}
 
 /**
  * Manages device emulation for a browser view. The renderer is authoritative
@@ -21,33 +26,68 @@ import { ICDPConnection } from '../common/cdp/types.js';
 export class BrowserViewEmulator extends Disposable {
 
 	private _device: IBrowserDeviceProfile | undefined;
+	private _windowColorScheme: BrowserViewColorScheme | undefined;
+	private _isDarkColorTheme = false;
+	private _colorSchemeOverride: 'light' | 'dark' | undefined;
+	private _externalMedia: IEmulatedMedia = {};
+	private _hasEmulatedMedia = false;
+	private _elementSelectionActive = false;
 	private readonly _defaultUserAgent: string;
+	private _baseUserAgent: string;
 	private _lastLayout = { containerWidth: 1024, containerHeight: 768, scale: 1, hostZoom: 1 };
 	private _lastApplied: { viewportWidth: number; viewportHeight: number; scale: number; hostZoom: number; mobile: boolean } | undefined;
 
 	private readonly _onDidChange = this._register(new Emitter<IBrowserDeviceProfile | undefined>());
 	readonly onDidChange: Event<IBrowserDeviceProfile | undefined> = this._onDidChange.event;
 
+	private readonly _onDidChangeColorScheme = this._register(new Emitter<'light' | 'dark' | undefined>());
+	readonly onDidChangeColorScheme = this._onDidChangeColorScheme.event;
+
 	constructor(
 		private readonly browser: BrowserView,
-		@ILogService private readonly logService: ILogService,
+		private readonly logService: ILogService,
+		/** Replaces the window's color scheme for this view. */
+		private readonly _viewColorScheme: BrowserViewColorScheme | undefined,
+		private readonly _nativeColorScheme: { readonly shouldUseDarkColors: boolean; readonly onDidChange: Event<void> },
 	) {
 		super();
 		this._defaultUserAgent = this.browser.webContents.getUserAgent();
+		this._baseUserAgent = this._defaultUserAgent;
 
 		// Chromium may reset emulation on cross-process navigation.
-		const onNavigate = () => {
+		this._register(Event.fromNodeEventEmitter<void>(this.browser.webContents, 'did-navigate')(() => {
 			this._lastApplied = undefined;
-			void this._reapply();
-		};
-		this.browser.webContents.on('did-navigate', onNavigate);
+			this._reapply();
+			this._refreshMedia();
+		}));
+		this._register(this._nativeColorScheme.onDidChange(() => this._refreshMedia()));
 
-		// Intercept external CDP emulation commands and fold them into the device profile so there is a single source of truth.
+		// Intercept external CDP emulation commands and fold them into the device profile and color scheme so there is a single source of truth.
 		this._register(this.browser.debugger.registerCommandInterceptor((method, params, session) => this._intercept(method, params, session)));
 	}
 
 	get device(): IBrowserDeviceProfile | undefined {
 		return this._device;
+	}
+
+	get colorScheme(): 'light' | 'dark' | undefined {
+		return this._colorSchemeOverride;
+	}
+
+	/** Sets the window's color scheme and whether its color theme is dark, which the view follows unless it has its own scheme or an override. */
+	setWindowColorScheme(scheme: BrowserViewColorScheme | undefined, isDarkColorTheme: boolean): void {
+		this._windowColorScheme = scheme;
+		this._isDarkColorTheme = isDarkColorTheme;
+		this._refreshMedia();
+	}
+
+	/** Overrides this view's default color scheme, or follows it again when `undefined`. */
+	async setColorScheme(scheme: 'light' | 'dark' | undefined): Promise<void> {
+		if (scheme !== this._colorSchemeOverride) {
+			this._colorSchemeOverride = scheme;
+			this._onDidChangeColorScheme.fire(scheme);
+		}
+		await this._applyMedia();
 	}
 
 	get emulatedScaleFactor(): number {
@@ -57,26 +97,52 @@ export class BrowserViewEmulator extends Disposable {
 		return this._lastLayout.scale * this._lastLayout.hostZoom;
 	}
 
+	/**
+	 * Sets the user agent used when no device profile overrides it.
+	 * Pass `undefined` to restore the default Electron user agent.
+	 */
+	setBaseUserAgent(userAgent: string | undefined): void {
+		this._baseUserAgent = userAgent || this._defaultUserAgent;
+		if (!this._device?.userAgent && this.browser.webContents.getUserAgent() !== this._baseUserAgent) {
+			this.browser.webContents.setUserAgent(this._baseUserAgent);
+		}
+	}
+
 	async setDevice(device: IBrowserDeviceProfile | undefined): Promise<void> {
 		const prev = this._device;
 		this._device = device;
 
 		const nextUA = device?.userAgent;
 		if (prev?.userAgent !== nextUA) {
-			this.browser.webContents.setUserAgent(nextUA ?? this._defaultUserAgent);
+			this.browser.webContents.setUserAgent(nextUA ?? this._baseUserAgent);
 		}
 
 		if (prev && !device && this.isSafeToApplyEmulation()) {
 			this.browser.webContents.disableDeviceEmulation();
-			void this._applyTouchAndMedia();
+			void this._applyTouch();
 		}
 
 		this._lastApplied = undefined;
 		if (device && this.isSafeToApplyEmulation()) {
 			this._reapply();
 		}
+		if (!!prev !== !!device || !!prev?.mobile !== !!device?.mobile) {
+			this._refreshMedia();
+		}
 
 		this._onDidChange.fire(device);
+	}
+
+	async setElementSelectionActive(active: boolean): Promise<void> {
+		if (this._elementSelectionActive === active) {
+			return;
+		}
+		this._elementSelectionActive = active;
+		await this._applyTouch();
+	}
+
+	private get _shouldEmitTouchEventsForMouse(): boolean {
+		return !!this._device?.mobile && !this._elementSelectionActive;
 	}
 
 	/**
@@ -131,7 +197,7 @@ export class BrowserViewEmulator extends Disposable {
 		this.browser.webContents.enableDeviceEmulation(params);
 
 		if (mobile !== last?.mobile) {
-			void this._applyTouchAndMedia();
+			void this._applyTouch();
 		}
 	}
 
@@ -139,28 +205,69 @@ export class BrowserViewEmulator extends Disposable {
 		return !this.browser.webContents.isDestroyed() && !!this.browser.webContents.getURL();
 	}
 
-	private async _applyTouchAndMedia(): Promise<void> {
+	private async _applyTouch(): Promise<void> {
 		if (!this.isSafeToApplyEmulation()) {
 			return;
 		}
 		const device = this._device;
 		const mobile = !!this._device?.mobile;
+		const emitTouchEventsForMouse = this._shouldEmitTouchEventsForMouse;
 		try {
 			await this.browser.debugger.sendCommandRaw('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
-			if (this.device !== device) { return; } // Bail if device changed while we were awaiting
+			if (this.device !== device || emitTouchEventsForMouse !== this._shouldEmitTouchEventsForMouse) { return; } // Bail if emulation changed while we were awaiting
 
-			await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', { features: this._device ? [{ name: 'pointer', value: mobile ? 'coarse' : 'fine' }] : [] });
-			if (this.device !== device) { return; } // Bail if device changed while we were awaiting
-
-			await this.browser.debugger.sendCommandRaw('Emulation.setEmitTouchEventsForMouse', { enabled: mobile });
+			await this.browser.debugger.sendCommandRaw('Emulation.setEmitTouchEventsForMouse', { enabled: emitTouchEventsForMouse });
 		} catch (err) {
-			this.logService.error('[BrowserViewEmulator] _applyTouchAndMedia failed', err);
+			this.logService.error('[BrowserViewEmulator] _applyTouch failed', err);
 		}
+	}
+
+	private _refreshMedia(): void {
+		void this._applyMedia().catch(err => this.logService.error('[BrowserViewEmulator] _applyMedia failed', err));
+	}
+
+	private async _applyMedia(): Promise<void> {
+		if (!this.isSafeToApplyEmulation()) {
+			return;
+		}
+		const features = new Map<string, string>();
+		if (this._device) {
+			features.set('pointer', this._device.mobile ? 'coarse' : 'fine');
+		}
+		const scheme = this._colorSchemeOverride ?? resolveBrowserViewColorScheme(this._viewColorScheme ?? this._windowColorScheme, this._isDarkColorTheme);
+		if (scheme && (scheme === 'dark') !== this._nativeColorScheme.shouldUseDarkColors) {
+			features.set('prefers-color-scheme', scheme);
+		}
+		for (const { name, value } of this._externalMedia.features ?? []) {
+			features.set(name, value);
+		}
+		const media = this._externalMedia.media ?? '';
+		const hasEmulatedMedia = !!media || features.size > 0;
+		if (!hasEmulatedMedia && !this._hasEmulatedMedia) {
+			return;
+		}
+		// Set before sending, so a call made while this send is in flight still clears it.
+		this._hasEmulatedMedia = hasEmulatedMedia;
+		await this.browser.debugger.sendCommandRaw('Emulation.setEmulatedMedia', {
+			media,
+			features: Array.from(features, ([name, value]) => ({ name, value })),
+		});
+	}
+
+	private async _setExternalMedia(params: IEmulatedMedia): Promise<object> {
+		const features = params.features ?? [];
+		const scheme = features.find(feature => feature.name === 'prefers-color-scheme')?.value;
+		this._externalMedia = {
+			media: params.media,
+			features: features.filter(({ name, value }) => name !== 'prefers-color-scheme' && value !== ''),
+		};
+		await this.setColorScheme(scheme === 'light' || scheme === 'dark' ? scheme : undefined);
+		return {};
 	}
 
 	/**
 	 * Intercept incoming CDP emulation commands and fold the ones that map onto
-	 * {@link IBrowserDeviceProfile} into the device. Anything we don't model
+	 * {@link IBrowserDeviceProfile} into the device and media overrides into the view. Anything else
 	 * (geolocation, timezone, CPU throttling, locale, vision deficiency, …)
 	 * falls through to raw CDP. Only the root session is intercepted — worker
 	 * and iframe sub-sessions get pass-through behavior.
@@ -201,6 +308,8 @@ export class BrowserViewEmulator extends Disposable {
 				const ua = p.userAgent || undefined;
 				return this.setDevice({ ...this._device, userAgent: ua }).then(() => ({}));
 			}
+			case 'Emulation.setEmulatedMedia':
+				return this._setExternalMedia((params ?? {}) as IEmulatedMedia);
 			case 'Input.dispatchMouseEvent':
 			case 'Input.dispatchDragEvent':
 			case 'Input.synthesizeScrollGesture':

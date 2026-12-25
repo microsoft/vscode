@@ -98,6 +98,8 @@ export interface IAICustomizationMarketplaceOpenTarget {
 	readonly searchQuery?: string;
 	readonly connectorName?: string;
 	readonly connectorDisplayName?: string;
+	/** Starts connecting the connector named by {@link connectorName}, as its Connect button does. */
+	readonly connect?: boolean;
 	readonly preserveFocus?: boolean;
 	/** Exact registry identity for legacy MCP detail links, not a display-name search. */
 	readonly mcpServer?: { readonly name: string; readonly registryUrl?: string };
@@ -131,6 +133,12 @@ export interface IWelcomePageFeatures {
 	readonly showGettingStartedBanner: boolean;
 }
 
+export interface IAICustomizationTargetLabels {
+	readonly harness?: string;
+	readonly workspace?: string;
+	readonly environment?: string;
+}
+
 /**
  * Provides workspace context for AI Customization views.
  */
@@ -146,6 +154,20 @@ export interface IAICustomizationWorkspaceService {
 	 * Display label for the active project.
 	 */
 	readonly activeProjectLabel: IObservable<string | undefined>;
+
+	/**
+	 * Display labels for the active customization target.
+	 */
+	readonly activeTargetLabels?: IObservable<IAICustomizationTargetLabels>;
+
+	/**
+	 * Targets customization management at a specific session or chat resource.
+	 * Pass `undefined` to follow the window's focused session, new-session composer, or workspace.
+	 */
+	setActiveSessionResource?(resource: URI | undefined): void;
+
+	/** Returns false after explaining why management has no bound target. An explicit resource must resolve to its own session. */
+	ensureCustomizationTarget?(resource?: URI): boolean;
 
 	/**
 	 * Returns the current active project root, if any.

@@ -6,6 +6,7 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { DisposableStore, IReference } from '../../../../base/common/lifecycle.js';
@@ -22,9 +23,10 @@ import { AgentSignal, fixedChatOwnerRef, type IAgentChatOwnerRef } from '../../c
 import { mintDefaultChatUri, subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { IDiffComputeService } from '../../common/diffComputeService.js';
 import { IAgentEditAttribution, IAgentEditAttributionService, NullAgentEditAttributionService } from '../../common/fileEditAttribution.js';
+import { withMessageRequestHiddenFromTranscript } from '../../common/meta/agentMessageMeta.js';
 import { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ToolDefinition } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, MessageKind, SessionStatus, ToolCallContributorKind, ToolResultContentType, type ToolDefinition } from '../../common/state/sessionState.js';
 import { createAgentChatContext } from '../../node/agentChatContext.js';
 import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
@@ -32,8 +34,10 @@ import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { ClaudeSdkMessageRouter } from '../../node/claude/claudeSdkMessageRouter.js';
 import { SessionClientToolsModel } from '../../node/claude/clientTools/claudeSessionClientToolsModel.js';
 import { SubagentRegistry } from '../../node/claude/claudeSubagentRegistry.js';
+import { computeSessionDiffs } from '../../node/sessionDiffAggregator.js';
 import { IEditArcReporterService, NullEditArcReporterService } from '../../node/shared/editArcReporter.js';
 import { IEditSurvivalReporterFactory, NullEditSurvivalReporterFactory } from '../../node/shared/editSurvivalReporter.js';
+import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { createSessionDataService, createZeroDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { isMintedTestDefaultChat } from '../common/mintedChatUri.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
@@ -43,6 +47,7 @@ import {
 	makeContentBlockStop,
 	makeMessageStart,
 	makeMessageStop,
+	makeResultSuccess,
 	makeStreamEvent,
 	makeTextDelta,
 } from './claudeMapSessionEventsTestUtils.js';
@@ -53,6 +58,8 @@ interface IRouterHarness {
 	readonly fileService: FileService;
 	readonly database: TestSessionDatabase;
 	readonly clientTools: SessionClientToolsModel;
+	readonly stateManager: AgentHostStateManager;
+	readonly fileEditCoordinator: AgentHostFileEditCoordinator;
 }
 
 class RecordingAgentEditAttributionService extends NullAgentEditAttributionService {
@@ -84,11 +91,13 @@ function createRouter(
 	disposables.add(fileService.registerProvider('file', fs));
 
 	const dbRef: IReference<ISessionDatabase> = { object: db, dispose: () => { } };
+	const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+	const fileEditCoordinator = disposables.add(new AgentHostFileEditCoordinator());
 
 	const services = new ServiceCollection(
 		[ILogService, new NullLogService()],
 		[IFileService, fileService],
-		[IAgentHostFileEditCoordinator, disposables.add(new AgentHostFileEditCoordinator())],
+		[IAgentHostFileEditCoordinator, fileEditCoordinator],
 		[IDiffComputeService, createZeroDiffComputeService()],
 		[IAgentEditAttributionService, attributionService],
 		[IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory()],
@@ -109,7 +118,7 @@ function createRouter(
 	));
 	const signals: AgentSignal[] = [];
 	disposables.add(router.onDidProduceSignal(s => signals.push(s)));
-	return { router, signals, fileService, database: db, clientTools };
+	return { router, signals, fileService, database: db, clientTools, stateManager, fileEditCoordinator };
 }
 
 function assistantMessage(content: unknown, parentToolUseId: string | null = null): Extract<SDKMessage, { type: 'assistant' }> {
@@ -489,6 +498,122 @@ suite('ClaudeSdkMessageRouter', () => {
 		}, {
 			sessionUris: [chatChannelUri.toString(), chatChannelUri.toString(), chatChannelUri.toString()],
 			chatUris: ['task-1', 'nested-task', 'result-task'].map(toolCallId => buildSubagentChatUri(sessionUri, toolCallId)),
+		});
+	});
+
+	test('background subagent edits join the owning chat changeset under the turn active when each edit starts', async () => {
+		const session = 'claude:/sess-1';
+		const chat = buildDefaultChatUri(session);
+		const { router, stateManager, fileService, database, fileEditCoordinator } = createRouter(disposables);
+		stateManager.createSession({
+			resource: session,
+			defaultChat: chat,
+			provider: 'claude',
+			title: 'Background edits',
+			status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(),
+			modifiedAt: new Date(0).toISOString(),
+		});
+		const stored: { chat: string; turnId: string }[] = [];
+		disposables.add(fileEditCoordinator.onDidStoreFileEdit(edit => stored.push({ chat: edit.chat.toString(), turnId: edit.turnId })));
+
+		async function startEdit(toolUseId: string, turnId: string | undefined, parentToolUseId: string | null) {
+			const file = URI.file(`/work/${toolUseId}.txt`);
+			await fileService.writeFile(file, VSBuffer.fromString('before\n'));
+			await router.handle(assistantMessage([
+				{ type: 'tool_use', id: toolUseId, name: 'Write', input: { file_path: file.fsPath, content: 'after\n' } },
+			], parentToolUseId), turnId);
+			await fileService.writeFile(file, VSBuffer.fromString('after\n'));
+		}
+
+		function finishEdit(toolUseId: string, turnId: string | undefined, parentToolUseId: string | null) {
+			return router.handle(userMessage([
+				{ type: 'tool_result', tool_use_id: toolUseId, content: 'ok' },
+			], parentToolUseId), turnId);
+		}
+
+		stateManager.dispatchServerAction(chat, chatTurnStarted('first-turn', 'Delegate an edit'));
+		await startEdit('first', 'first-turn', 'task');
+		await router.handle(makeResultSuccess('sess-1'), 'first-turn');
+		stateManager.dispatchServerAction(chat, chatTurnComplete('first-turn', 0));
+		stateManager.dispatchServerAction(chat, chatTurnStarted('next-turn', 'Check the result'));
+		await finishEdit('first', 'next-turn', 'task');
+		await router.handle(makeResultSuccess('sess-1'), 'next-turn');
+		stateManager.dispatchServerAction(chat, chatTurnComplete('next-turn', 0));
+		stateManager.dispatchServerAction(chat, chatTurnStarted('rename-turn', '/rename New title'));
+		stateManager.dispatchServerAction(chat, chatTurnComplete('rename-turn', 0));
+		stateManager.dispatchServerAction(chat, {
+			...chatTurnStarted('host-notice', 'Status update'),
+			message: withMessageRequestHiddenFromTranscript({ text: 'Status update', origin: { kind: MessageKind.SystemNotification } }, true),
+		});
+		await startEdit('idle', undefined, 'nested-task');
+		stateManager.dispatchServerAction(chat, chatTurnComplete('host-notice', 0));
+		await finishEdit('idle', undefined, null);
+
+		const diffs = await computeSessionDiffs(session, database, createZeroDiffComputeService());
+		assert.deepStrictEqual({
+			files: diffs.map(diff => diff.after?.uri).sort(),
+			stored,
+		}, {
+			files: ['file:///work/first.txt', 'file:///work/idle.txt'],
+			stored: [{ chat, turnId: 'first-turn' }, { chat, turnId: 'next-turn' }],
+		});
+	});
+
+	test('checkpoint restore drains in-flight edits and drops pending snapshots from the old query', async () => {
+		const writeStarted = new DeferredPromise<void>();
+		const releaseWrite = new DeferredPromise<void>();
+		const order: string[] = [];
+		const db = new class extends TestSessionDatabase {
+			override async storeFileEdit(edit: Parameters<ISessionDatabase['storeFileEdit']>[0]): Promise<void> {
+				if (edit.toolCallId === 'in-flight') {
+					writeStarted.complete();
+					await releaseWrite.p;
+				}
+				await super.storeFileEdit(edit);
+				order.push(edit.toolCallId);
+			}
+
+			override async deleteTurnsAfter(turnId: string): Promise<void> {
+				await super.deleteTurnsAfter(turnId);
+				order.push('pruned');
+			}
+		}();
+		const { router, fileService, fileEditCoordinator } = createRouter(disposables, undefined, undefined, db);
+		await db.createTurn('kept');
+		await db.createTurn('pruned');
+
+		async function startEdit(id: string, turnId: string): Promise<URI> {
+			const file = URI.file(`/work/${id}.txt`);
+			await fileService.writeFile(file, VSBuffer.fromString('before\n'));
+			await router.handle(assistantMessage([
+				{ type: 'tool_use', id, name: 'Write', input: { file_path: file.fsPath, content: 'after\n' } },
+			], 'task'), turnId);
+			await fileService.writeFile(file, VSBuffer.fromString('after\n'));
+			return file;
+		}
+
+		function finishEdit(id: string, turnId?: string): Promise<void> {
+			return router.handle(userMessage([{ type: 'tool_result', tool_use_id: id, content: 'ok' }], 'task'), turnId);
+		}
+
+		await startEdit('in-flight', 'pruned');
+		const pendingFile = await startEdit('pending', 'pruned');
+		const finishing = finishEdit('in-flight');
+		await writeStarted.p;
+		const pruning = router.pruneTurnsAfter(db, 'kept');
+		const lateResult = finishEdit('pending');
+		releaseWrite.complete();
+		await Promise.all([finishing, pruning, lateResult]);
+		const stillEditing = fileEditCoordinator.isEditing(pendingFile);
+
+		router.resumeEditObservation();
+		await startEdit('new-edit', 'new-turn');
+		await finishEdit('new-edit');
+		assert.deepStrictEqual({ order, stillEditing, edits: (await db.getAllFileEdits()).map(edit => edit.toolCallId) }, {
+			order: ['in-flight', 'pruned', 'new-edit'],
+			stillEditing: false,
+			edits: ['new-edit'],
 		});
 	});
 });

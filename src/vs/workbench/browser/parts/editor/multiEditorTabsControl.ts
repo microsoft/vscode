@@ -1794,7 +1794,7 @@ export class MultiEditorTabsControl extends EditorTabsControl {
 			}
 
 			// Close Others has no real keybinding to look up; hint at the gesture that triggers it instead.
-			const keybinding = tabAction === this.closeOtherEditorTabsInGroupAction ? (isMacintosh ? localize('altClickMac', "⌥+Click") : localize('altClick', "Alt+Click")) : this.getKeybindingLabel(tabAction);
+			const keybinding = tabAction === this.closeOtherEditorTabsInGroupAction ? (isMacintosh ? localize('altClickMac', "ÔîÑ+Click") : localize('altClick', "Alt+Click")) : this.getKeybindingLabel(tabAction);
 			tabActionBar.push(tabAction, { icon: true, label: false, keybinding });
 		}
 

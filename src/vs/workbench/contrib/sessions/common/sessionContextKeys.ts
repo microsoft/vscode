@@ -24,6 +24,7 @@ import {
 	SessionSupportsForkContext,
 	SessionSupportsSideChatContext,
 	SessionSupportsRenameContext,
+	SessionHasWebUrlContext,
 	SessionTypeContext,
 	SessionWorkspaceIsVirtualContext,
 	SessionIdContext,
@@ -39,10 +40,11 @@ import {
 	SessionActiveChatCanvasReferenceKeysContext,
 	SessionHasGitRepositoryContext,
 } from './contextkeys.js';
-import { ChatOriginKind, getChatCapabilities, IChat, isActiveSessionStatus, isSessionCreated, isSideChatOf, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
+import { ChatOriginKind, getChatCapabilities, IChat, isActiveSessionStatus, isSessionCreated, isSideChatOf, ISession, isWorkspacelessQuickChat, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionChangesStatsCache, readChatChangesStats, readSessionChangesStats } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { getCanvasReferenceKey } from '../../../common/canvasReference.js';
 import { IPaneViewState } from '../../../services/sessions/common/sessionPane.js';
+import { getSessionPullRequests } from './github/sessionGitHubReferences.js';
 
 /**
  * The set of session context keys bound to a single {@link IContextKeyService}.
@@ -59,6 +61,7 @@ interface ISessionContextKeys {
 	readonly supportsSideChat: IContextKey<boolean>;
 	readonly supportsRename: IContextKey<boolean>;
 	readonly supportsDelete: IContextKey<boolean>;
+	readonly hasWebUrl: IContextKey<boolean>;
 	readonly workspaceIsVirtual: IContextKey<boolean>;
 	readonly hasGitRepository: IContextKey<boolean>;
 	readonly hasChanges: IContextKey<boolean>;
@@ -106,6 +109,7 @@ function getBoundKeys(contextKeyService: IContextKeyService): ISessionContextKey
 			supportsSideChat: SessionSupportsSideChatContext.bindTo(contextKeyService),
 			supportsRename: SessionSupportsRenameContext.bindTo(contextKeyService),
 			supportsDelete: SessionSupportsDeleteContext.bindTo(contextKeyService),
+			hasWebUrl: SessionHasWebUrlContext.bindTo(contextKeyService),
 			workspaceIsVirtual: SessionWorkspaceIsVirtualContext.bindTo(contextKeyService),
 			hasGitRepository: SessionHasGitRepositoryContext.bindTo(contextKeyService),
 			hasChanges: SessionHasChangesContext.bindTo(contextKeyService),
@@ -169,6 +173,7 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 	keys.supportsSideChat.set(capabilities?.supportsSideChat ?? false);
 	keys.supportsRename.set(capabilities?.supportsRename ?? false);
 	keys.supportsDelete.set(capabilities?.supportsDelete ?? false);
+	keys.hasWebUrl.set(session?.webUrl?.read(reader) !== undefined);
 	const workspace = session?.workspace.read(reader);
 	keys.workspaceIsVirtual.set(workspace?.isVirtualWorkspace ?? true);
 	keys.hasGitRepository.set(session?.hasGitRepository?.read(reader) ?? workspace?.folders.some(folder => folder.gitRepository !== undefined) ?? false);
@@ -184,8 +189,7 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 	const cachedFiles = !changesReported && session ? changesStatsCache?.get(session.sessionId, reader)?.files ?? 0 : 0;
 	keys.hasCachedChanges.set(!worktreePending && cachedFiles > 0);
 
-	const pullRequest = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.pullRequest;
-	keys.hasPullRequest.set(!!pullRequest);
+	keys.hasPullRequest.set(getSessionPullRequests(session, reader).length > 0);
 
 	const issues = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader)?.issues;
 	keys.hasIssues.set(!!issues?.length);
@@ -202,7 +206,8 @@ function setSessionContextKeysUnbuffered(session: ISession | undefined, contextK
 /**
  * Sets every context key of the session a host shows: the keys of {@link setSessionContextKeys}, and the keys of the chat
  * it shows of it, which the session does not select for every place that shows it, and of the state of the pane that
- * shows it. Without a pane, as for a chat window or a composer, the session is not pinned and shows no tab strip.
+ * shows it. Without a pane, as for a chat window or a composer, the session is not pinned and shows no tab strip. Its
+ * workspace is that of the chat it shows, or of the session while it shows no chat of it, such as a composer's draft.
  *
  * See {@link setSessionContextKeys} for the `reader` and `undefined` semantics.
  */
@@ -218,7 +223,7 @@ export function setHostSessionContextKeys(session: ISession | undefined, chat: I
 		keys.hasChanges.set(!worktreePending && !!activeChatStats && (activeChatStats.insertions > 0 || activeChatStats.deletions > 0));
 		const mainChat = session?.mainChat?.read(reader);
 		const isMainChat = mainChat && focusedChat && isEqual(mainChat.resource, focusedChat.resource);
-		const cachedFiles = activeChatStats === undefined && isMainChat && session ? changesStatsCache?.get(session.sessionId, reader)?.files ?? 0 : 0;
+		const cachedFiles = activeChatStats === undefined && isMainChat && session && !isWorkspacelessQuickChat(session, focusedChat, reader) ? changesStatsCache?.get(session.sessionId, reader)?.files ?? 0 : 0;
 		keys.hasCachedChanges.set(!worktreePending && cachedFiles > 0);
 
 		// Count committed (non-draft) chats: untitled in-composer drafts are excluded
@@ -258,9 +263,10 @@ export function setHostSessionContextKeys(session: ISession | undefined, chat: I
 		// so they are closeable but not deletable.
 		keys.activeChatIsDeletable.set(!!activeChat && getChatCapabilities(activeChat, session, reader).canDelete);
 		keys.activeChatIsUntitled.set(activeChat?.status.read(reader) === SessionStatus.Untitled);
-		const workspace = activeChat?.workspace.read(reader);
+		const workspace = activeChat ? activeChat.workspace.read(reader) : session?.workspace.read(reader);
 		keys.workspaceIsVirtual.set(workspace?.isVirtualWorkspace ?? true);
 		keys.hasWorkspace.set(!!workspace?.label);
+		keys.isQuickChat.set(!!session && isWorkspacelessQuickChat(session, activeChat, reader));
 
 		const allChats = session?.chats.read(reader) ?? [];
 		keys.activeChatHasSideChats.set(!!activeChat && allChats.some(chat => isSideChatOf(chat, activeChat.resource)));

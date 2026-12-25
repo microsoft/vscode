@@ -132,10 +132,15 @@ function tokenStubBody(): string {
 	});
 }
 
+/** The model the agent host's utility sessions run on: the first utility model the stub catalog lists. */
+const UTILITY_MODEL = 'gpt-4o-mini';
+
+/** A streamed Chat Completions response with the utility text. */
 function utilityChatCompletionStubBody(): string {
-	return JSON.stringify({
-		choices: [{ message: { role: 'assistant', content: 'Generated utility response' }, finish_reason: 'stop', index: 0 }],
-	});
+	const chunk = (delta: Record<string, unknown>, finishReason: string | null, extra: Record<string, unknown> = {}) => `data: ${JSON.stringify({ id: 'chatcmpl-utility', object: 'chat.completion.chunk', created: 0, model: UTILITY_MODEL, choices: [{ index: 0, delta, finish_reason: finishReason }], ...extra })}\n\n`;
+	return chunk({ role: 'assistant', content: 'Generated utility response' }, null)
+		+ chunk({}, 'stop', { usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 } })
+		+ 'data: [DONE]\n\n';
 }
 
 const JSON_HEADERS: Readonly<Record<string, string>> = { 'content-type': 'application/json' };
@@ -145,9 +150,11 @@ const JSON_HEADERS: Readonly<Record<string, string>> = { 'content-type': 'applic
  * the path is a model endpoint that should be recorded/replayed normally.
  */
 export function getAncillaryStub(method: string, path: string, body?: string): IStubResponse | undefined {
-	if (path === '/chat/completions' && method === 'POST' && isNonStreamingChatCompletion(body)) {
+	// The agent host's utility requests (titles, branch names, commit messages) run in sessions on the utility model,
+	// which no scenario records. Only commit messages get a response; the others fall back as they would offline.
+	if (path === '/chat/completions' && method === 'POST' && isUtilityModelRequest(body)) {
 		return isCommitMessageCompletion(body)
-			? { status: 200, headers: JSON_HEADERS, body: utilityChatCompletionStubBody() }
+			? { status: 200, headers: { 'content-type': 'text/event-stream' }, body: utilityChatCompletionStubBody() }
 			: { status: 403, headers: JSON_HEADERS, body: 'Forbidden' };
 	}
 	if ((path === '/models' || path === '/meta') && method === 'GET') {
@@ -224,12 +231,12 @@ export function getAncillaryStub(method: string, path: string, body?: string): I
 	return undefined;
 }
 
-function isNonStreamingChatCompletion(body: string | undefined): boolean {
+function isUtilityModelRequest(body: string | undefined): boolean {
 	if (!body) {
 		return false;
 	}
 	try {
-		return JSON.parse(body).stream === false;
+		return JSON.parse(body).model === UTILITY_MODEL;
 	} catch {
 		return false;
 	}
@@ -241,10 +248,11 @@ function isCommitMessageCompletion(body: string | undefined): boolean {
 	}
 	try {
 		const messages = JSON.parse(body).messages;
+		// The session sends the replaced system prompt as a system or developer message, as text or text parts.
 		return Array.isArray(messages) && messages.some(message =>
-			message?.role === 'system'
-			&& typeof message.content === 'string'
-			&& message.content.includes('You generate concise Git commit messages.')
+			(message?.role === 'system' || message?.role === 'developer')
+			&& (typeof message.content === 'string' ? [message.content] : Array.isArray(message.content) ? message.content.map((part: { text?: unknown }) => part?.text) : [])
+				.some((text: unknown) => typeof text === 'string' && text.includes('You generate concise Git commit messages.'))
 		);
 	} catch {
 		return false;

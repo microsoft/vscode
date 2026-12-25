@@ -80,9 +80,11 @@ export class BannerPart extends Part implements IBannerService {
 		this.element = parent;
 		this.element.tabIndex = 0;
 
-		// Restore focused action if needed
-		this._register(addDisposableListener(this.element, EventType.FOCUS, () => {
-			if (this.focusedActionIndex !== -1) {
+		// Restore the last action only when focus enters from outside the banner.
+		this._register(addDisposableListener(this.element, EventType.FOCUS, event => {
+			if (isHTMLElement(event.relatedTarget) && this.element.contains(event.relatedTarget)) {
+				this.focusedActionIndex = -1;
+			} else if (this.focusedActionIndex !== -1) {
 				this.focusActionLink();
 			}
 		}));

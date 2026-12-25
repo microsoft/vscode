@@ -40,6 +40,7 @@ use windows_sys::Win32::System::Threading::{
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 // ConPTY may render the prompt's trailing space as a cursor movement, so the marker omits it.
 const INSTALL_PROMPT: &[u8] = b"Install GitHub Copilot CLI? [y/N]";
+const WAIT_ON_ERROR_PROMPT: &[u8] = b"Press Enter to close this terminal.";
 
 struct OwnedHandle(HANDLE);
 
@@ -324,6 +325,17 @@ impl ConPtyProcess {
 		}
 	}
 
+	fn is_running(&self) -> bool {
+		match unsafe { WaitForSingleObject(self.process.raw(), 0) } {
+			WAIT_TIMEOUT => true,
+			WAIT_OBJECT_0 => false,
+			_ => self.fail(&format!(
+				"check ConPTY process failed: {}",
+				io::Error::last_os_error()
+			)),
+		}
+	}
+
 	fn wait_for_exit(&mut self) -> i32 {
 		let milliseconds = IO_TIMEOUT.as_millis().min(u32::MAX as u128) as u32;
 		match unsafe { WaitForSingleObject(self.process.raw(), milliseconds) } {
@@ -343,6 +355,28 @@ impl ConPtyProcess {
 		}
 		self.reaped = true;
 		code as i32
+	}
+
+	/// Waits for the process to exit, then closes the pseudoconsole and reads its remaining output, so the transcript
+	/// also has what the process printed after the last [`Self::wait_for`].
+	fn wait_for_exit_and_output(&mut self) -> i32 {
+		let code = self.wait_for_exit();
+		self.input.take();
+		self.pseudo_console.take();
+		let deadline = Instant::now() + IO_TIMEOUT;
+		loop {
+			let remaining = deadline.saturating_duration_since(Instant::now());
+			match self.receiver.recv_timeout(remaining) {
+				Ok(ReaderEvent::Data(bytes)) => self.transcript.extend(bytes),
+				Ok(ReaderEvent::Closed) | Err(RecvTimeoutError::Disconnected) => return code,
+				Ok(ReaderEvent::Failed(error)) => {
+					self.fail(&format!("read ConPTY output failed: {error}"))
+				}
+				Err(RecvTimeoutError::Timeout) => {
+					self.fail("ConPTY output did not close after the process exited")
+				}
+			}
+		}
 	}
 
 	fn transcript(&self) -> &[u8] {
@@ -514,6 +548,85 @@ fn windows_conpty_ctrl_c_cancels_without_fallback() {
 			contains_bytes(process.transcript(), b"couldn't be installed"),
 		),
 		(130, 1, false),
+		"ConPTY transcript:\n{}",
+		String::from_utf8_lossy(process.transcript())
+	);
+}
+
+#[test]
+fn windows_conpty_waits_for_enter_after_a_failure_only_when_vs_code_asks() {
+	let root = tempfile::tempdir().expect("create wait-on-error test directory");
+	let cli_path = root.path().join("cli-path");
+	let working_directory = root.path().join("working");
+	for directory in [&cli_path, &working_directory] {
+		fs::create_dir_all(directory).expect("create wait-on-error test directory");
+	}
+	// A copilot earlier on PATH that fails without printing anything.
+	fs::write(cli_path.join("copilot.cmd"), b"@exit /b 1\r\n").expect("write failing copilot");
+
+	let mut waiting = ConPtyProcess::spawn(
+		&[],
+		cli_path.as_os_str(),
+		&working_directory,
+		&[("VSCODE_COPILOT_SHIM_WAIT_ON_ERROR", OsStr::new("1"))],
+	);
+	waiting.wait_for(WAIT_ON_ERROR_PROMPT);
+	thread::sleep(Duration::from_millis(200));
+	let still_waiting = waiting.is_running();
+	waiting.write(b"\r");
+	let waiting_exit = waiting.wait_for_exit();
+
+	// Without the variable the shim exits on its own; if it waited for Enter, this would time out.
+	let mut quiet = ConPtyProcess::spawn(&[], cli_path.as_os_str(), &working_directory, &[]);
+	let quiet_exit = quiet.wait_for_exit_and_output();
+
+	assert_eq!(
+		(
+			contains_bytes(waiting.transcript(), b"exited with code 1."),
+			still_waiting,
+			waiting_exit,
+			contains_bytes(quiet.transcript(), WAIT_ON_ERROR_PROMPT),
+			quiet_exit,
+		),
+		(true, true, 1, false, 1),
+		"waiting transcript:\n{}\nquiet transcript:\n{}",
+		String::from_utf8_lossy(waiting.transcript()),
+		String::from_utf8_lossy(quiet.transcript())
+	);
+}
+
+#[test]
+fn windows_conpty_ctrl_c_in_the_cli_closes_without_waiting() {
+	let root = tempfile::tempdir().expect("create Ctrl+C wait test directory");
+	let cli_path = root.path().join("cli-path");
+	let working_directory = root.path().join("working");
+	for directory in [&cli_path, &working_directory] {
+		fs::create_dir_all(directory).expect("create Ctrl+C wait test directory");
+	}
+	build_native_helper(&cli_path.join("copilot.exe"), ctrl_c_helper_source());
+	// A test runner started in a new process group ignores Ctrl+C, and the shim would inherit that. Restore the default
+	// that interactive terminals give it.
+	unsafe { SetConsoleCtrlHandler(None, 0) };
+
+	let mut process = ConPtyProcess::spawn(
+		&[],
+		cli_path.as_os_str(),
+		&working_directory,
+		&[("VSCODE_COPILOT_SHIM_WAIT_ON_ERROR", OsStr::new("1"))],
+	);
+	process.wait_for(b"CLI_READY");
+	process.write(&[3]);
+	// The shim exits on its own; if it waited for Enter, this would time out. Reading the output after it exits also
+	// catches a prompt that the shim shows without waiting.
+	let exit_code = process.wait_for_exit_and_output();
+
+	assert_eq!(
+		(
+			exit_code,
+			contains_bytes(process.transcript(), WAIT_ON_ERROR_PROMPT),
+		),
+		// STATUS_CONTROL_C_EXIT: Ctrl+C ended the CLI through the default console handler.
+		(0xC000013A_u32 as i32, false),
 		"ConPTY transcript:\n{}",
 		String::from_utf8_lossy(process.transcript())
 	);
@@ -1150,6 +1263,25 @@ fn main() {
 	println!("CLI_STDOUT_EXACT");
 	eprintln!("CLI_STDERR_EXACT");
 	std::process::exit(301);
+}
+"#
+}
+
+/// A Copilot CLI that runs until Ctrl+C ends it. It exits on its own after a while, so a failed test doesn't leave it
+/// running.
+fn ctrl_c_helper_source() -> &'static str {
+	r#"use std::io::{self, Write};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+	if std::env::args().nth(1).as_deref() == Some("--version") {
+		println!("1.0.82");
+		return;
+	}
+	println!("CLI_READY");
+	io::stdout().flush().unwrap();
+	thread::sleep(Duration::from_secs(30));
 }
 "#
 }

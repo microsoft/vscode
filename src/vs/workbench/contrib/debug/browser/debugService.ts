@@ -25,12 +25,13 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IExtensionHostDebugService } from '../../../../platform/debug/common/extensionHostDebug.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
-import { FileChangeType, FileChangesEvent, IFileService } from '../../../../platform/files/common/files.js';
+import { FileChangeType, FileChangesEvent, FileOperation, IFileService } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceEditingService } from '../../../services/workspaces/common/workspaceEditing.js';
 import { IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { EditorsOrder } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -50,7 +51,7 @@ import { Breakpoint, DataBreakpoint, DebugModel, FunctionBreakpoint, IDataBreakp
 import { Source } from '../common/debugSource.js';
 import { DebugStorage, IChosenEnvironment } from '../common/debugStorage.js';
 import { DebugTelemetry } from '../common/debugTelemetry.js';
-import { getExtensionHostDebugSession, saveAllBeforeDebugStart } from '../common/debugUtils.js';
+import { getExtensionHostDebugSession, saveAllBeforeDebugStart, stopSessionsAndWaitForEnd } from '../common/debugUtils.js';
 import { ViewModel } from '../common/debugViewModel.js';
 import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import { AdapterManager } from './debugAdapterManager.js';
@@ -67,6 +68,7 @@ export class DebugService implements IDebugService {
 	private readonly _onDidNewSession: Emitter<IDebugSession>;
 	private readonly _onWillNewSession: Emitter<IDebugSession>;
 	private readonly _onDidEndSession: Emitter<{ session: IDebugSession; restart: boolean }>;
+	private readonly endedSessions = new WeakSet<IDebugSession>();
 	private readonly restartingSessions = new Set<IDebugSession>();
 	private debugStorage: DebugStorage;
 	private model: DebugModel;
@@ -114,6 +116,7 @@ export class DebugService implements IDebugService {
 		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@ITestService private readonly testService: ITestService,
+		@IWorkspaceEditingService workspaceEditingService: IWorkspaceEditingService,
 	) {
 		this.breakpointsToSendOnResourceSaved = new Set<URI>();
 
@@ -140,6 +143,20 @@ export class DebugService implements IDebugService {
 		this.taskRunner = this.instantiationService.createInstance(DebugTaskRunner);
 
 		this.disposables.add(this.fileService.onDidFilesChange(e => this.onFileChanges(e)));
+		this.disposables.add(this.fileService.onDidRunOperation(async e => {
+			if (e.isOperation(FileOperation.MOVE) && !this.uriIdentityService.extUri.isEqual(e.resource, e.target.resource)) {
+				const sourceUris = distinct(
+					this.model.getBreakpoints()
+						.filter(bp => this.uriIdentityService.extUri.isEqualOrParent(bp.originalUri, e.resource))
+						.map(bp => bp.originalUri),
+					uri => uri.toString()
+				);
+				this.model.moveBreakpoints(e.resource, e.target.resource);
+				this.debugStorage.storeBreakpoints(this.model);
+				await Promise.all(sourceUris.map(uri => this.sendBreakpoints(uri)));
+				await this.sendAllBreakpoints();
+			}
+		}));
 		this.disposables.add(this.lifecycleService.onWillShutdown(this.dispose, this));
 
 		this.disposables.add(this.extensionHostDebugService.onAttachSession(event => {
@@ -211,6 +228,24 @@ export class DebugService implements IDebugService {
 				this.model.getSessions().length > 0,
 				nls.localize('active debug session', 'A debug session is still running that would terminate.'),
 			);
+		}));
+
+		this.disposables.add(this.onDidEndSession(e => {
+			if (e.restart) {
+				this.endedSessions.delete(e.session);
+			} else {
+				this.endedSessions.add(e.session);
+			}
+		}));
+
+		this.disposables.add(workspaceEditingService.onWillRemoveFolders(evt => {
+			const sessions = this.model.getSessions().filter(session => session.root && evt.folders.some(folder => this.uriIdentityService.extUri.isEqual(folder, session.root!.uri)));
+			if (sessions.length > 0) {
+				evt.veto(nls.localize('active debug session removing folder', 'A debug session is running.'), async () => {
+					// Terminating resolves before the sessions end, so wait for them, including their post-debug tasks
+					await stopSessionsAndWaitForEnd(sessions, session => this.stopSession(session), this.onDidEndSession, session => this.endedSessions.has(session));
+				});
+			}
 		}));
 
 		this.initContextKeys(contextKeyService);
@@ -645,7 +680,7 @@ export class DebugService implements IDebugService {
 		// Open debug viewlet based on the visibility of the side bar and openDebug setting. Do not open for 'run without debug'.
 		// Note: 'openOnDebugBreak' is intentionally excluded here - that case is handled in debugSession when a breakpoint is hit.
 		if (!configuration.resolved.noDebug && (openDebug === 'openOnSessionStart' || (openDebug === 'openOnFirstSessionStart' && this.viewModel.firstSessionStart)) && !session.suppressDebugView) {
-			await this.paneCompositeService.openPaneComposite(VIEWLET_ID, ViewContainerLocation.Sidebar);
+			await this.viewsService.openViewContainer(VIEWLET_ID);
 		}
 
 		try {
@@ -889,7 +924,7 @@ export class DebugService implements IDebugService {
 				// we previously may have issued an onDidEndSession with restart: true,
 				// assuming the adapter exited (in `registerSessionListeners`). But the
 				// restart failed, so emit the final termination now.
-				if (!didRestart) {
+				if (!didRestart && session.state === State.Inactive) {
 					this._onDidEndSession.fire({ session, restart: false });
 				}
 			}
@@ -958,9 +993,9 @@ export class DebugService implements IDebugService {
 		});
 	}
 
-	async stopSession(session: IDebugSession | undefined, disconnect = false, suspend = false): Promise<any> {
+	async stopSession(session: IDebugSession | undefined, disconnect = false, suspend = false, stopCompound = true): Promise<any> {
 		if (session) {
-			return disconnect ? session.disconnect(undefined, suspend) : session.terminate();
+			return disconnect ? session.disconnect(undefined, suspend, stopCompound) : session.terminate();
 		}
 
 		const sessions = this.model.getSessions();
@@ -1019,7 +1054,8 @@ export class DebugService implements IDebugService {
 	//---- focus management
 
 	async focusStackFrame(_stackFrame: IStackFrame | undefined, _thread?: IThread, _session?: IDebugSession, options?: { explicit?: boolean; preserveFocus?: boolean; sideBySide?: boolean; pinned?: boolean }): Promise<void> {
-		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session);
+		const preferDisassembly = this.editorService.activeEditor instanceof DisassemblyViewInput;
+		const { stackFrame, thread, session } = getStackFrameThreadAndSessionToFocus(this.model, _stackFrame, _thread, _session, undefined, preferDisassembly);
 
 		if (stackFrame) {
 			const editor = await stackFrame.openInEditor(this.editorService, options?.preserveFocus ?? true, options?.sideBySide, options?.pinned);
@@ -1106,14 +1142,15 @@ export class DebugService implements IDebugService {
 
 	async addBreakpoints(uri: uri, rawBreakpoints: IBreakpointData[], ariaAnnounce = true): Promise<IBreakpoint[]> {
 		const breakpoints = this.model.addBreakpoints(uri, rawBreakpoints);
+		const breakpointUri = breakpoints[0]?.originalUri ?? uri;
 		if (ariaAnnounce) {
-			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, uri.fsPath)));
+			breakpoints.forEach(bp => aria.status(nls.localize('breakpointAdded', "Added breakpoint, line {0}, file {1}", bp.lineNumber, bp.originalUri.fsPath)));
 		}
 
 		// In some cases we need to store breakpoints before we send them because sending them can take a long time
 		// And after sending them because the debug adapter can attach adapter data to a breakpoint
 		this.debugStorage.storeBreakpoints(this.model);
-		await this.sendBreakpoints(uri);
+		await this.sendBreakpoints(breakpointUri);
 		this.debugStorage.storeBreakpoints(this.model);
 		return breakpoints;
 	}
@@ -1487,7 +1524,7 @@ export class DebugService implements IDebugService {
 	}
 }
 
-export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
+export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFrame: IStackFrame | undefined, thread?: IThread, session?: IDebugSession, avoidSession?: IDebugSession, preferDisassembly = false): { stackFrame: IStackFrame | undefined; thread: IThread | undefined; session: IDebugSession | undefined } {
 	if (!session) {
 		if (stackFrame || thread) {
 			session = stackFrame ? stackFrame.thread.session : thread!.session;
@@ -1510,7 +1547,7 @@ export function getStackFrameThreadAndSessionToFocus(model: IDebugModel, stackFr
 	}
 
 	if (!stackFrame && thread) {
-		stackFrame = thread.getTopStackFrame();
+		stackFrame = thread.getTopStackFrame(preferDisassembly);
 	}
 
 	return { session, thread, stackFrame };

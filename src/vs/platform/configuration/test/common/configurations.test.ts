@@ -142,6 +142,22 @@ suite('DefaultConfiguration', () => {
 		assert.deepStrictEqual(properties, ['defaultConfiguration.testSetting1']);
 	});
 
+	test('Test initializing again does not notify more than once', async () => {
+		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
+		await testObject.initialize();
+		await testObject.initialize();
+		let changes = 0;
+		disposables.add(testObject.onDidChangeConfiguration(() => changes++));
+		configurationRegistry.registerConfiguration({
+			'id': 'a',
+			'type': 'object',
+			'properties': {
+				'defaultConfiguration.testSetting1': { 'type': 'boolean', 'default': false }
+			}
+		});
+		assert.strictEqual(changes, 1);
+	});
+
 	test('Test registering nested properties', async () => {
 		const testObject = disposables.add(new DefaultConfiguration(new NullLogService()));
 		configurationRegistry.registerConfiguration({

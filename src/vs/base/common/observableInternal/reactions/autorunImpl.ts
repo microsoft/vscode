@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IObservable, IObservableWithChange, IObserver, IReaderWithStore } from '../base.js';
+import { IObservable, IObservableWithChange, IObserver, IReaderWithStore, subscribeAndGet } from '../base.js';
 import { DebugNameData } from '../debugName.js';
 import { assertFn, BugIndicatingError, DisposableStore, IDisposable, markAsDisposed, onBugIndicatingError, trackDisposable } from '../commonFacade/deps.js';
 import { getLogger } from '../logging/logging.js';
@@ -221,9 +221,12 @@ export class AutorunObserver<TChangeSummary = any> implements IObserver, IReader
 			return observable.get(); // warning: external call!
 		}
 
-		observable.addObserver(this); // warning: external call!
-		const value = observable.get(); // warning: external call!
-		this._dependencies.add(observable);
+		const value = subscribeAndGet(observable, this, this._dependencies, this._dependenciesToBeRemoved);
+		if (this._disposed) {
+			observable.removeObserver(this);
+		} else {
+			this._dependencies.add(observable);
+		}
 		this._dependenciesToBeRemoved.delete(observable);
 		return value;
 	}

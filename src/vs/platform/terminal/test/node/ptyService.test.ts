@@ -3,11 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { deepStrictEqual, rejects } from 'assert';
+import { deepStrictEqual, rejects, strictEqual } from 'assert';
 import { SerializeAddon } from '@xterm/addon-serialize';
 import pkg from '@xterm/headless';
 import { createSandbox } from 'sinon';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
+import { isLinux } from '../../../../base/common/platform.js';
+import { findExecutable } from '../../../../base/node/processes.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -68,6 +70,15 @@ suite('XtermSerializer', () => {
 
 suite('PtyService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('preserves the original drive path when wslpath is unavailable', async function () {
+		if (!isLinux || await findExecutable('wslpath')) {
+			this.skip();
+		}
+		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));
+		const original = 'c:/two words.txt';
+		strictEqual(await service.getWslPath(original, 'win-to-unix'), original);
+	});
 
 	test('attachToProcess only attaches when the expected pid matches', async () => {
 		const service = store.add(new PtyService(new NullLogService(), upcastPartial<IProductService>({}), { graceTime: 60000, shortGraceTime: 6000, scrollback: 100 }, 0));

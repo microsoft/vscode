@@ -69,22 +69,6 @@
 		overflow: hidden;
 	}
 
-	.chat-viewpane-container .chat-customizations-action-item {
-		position: relative;
-	}
-
-	.chat-viewpane-container .chat-customizations-action-item.migration-available::after {
-		content: '';
-		position: absolute;
-		top: var(--vscode-spacing-size20);
-		right: var(--vscode-spacing-size20);
-		width: var(--vscode-spacing-size60);
-		height: var(--vscode-spacing-size60);
-		border-radius: var(--vscode-cornerRadius-circle);
-		background-color: var(--vscode-activityWarningBadge-background, var(--vscode-editorWarning-foreground));
-		pointer-events: none;
-	}
-
 	.chat-controls-container {
 		display: flex;
 		flex-direction: column;
@@ -145,7 +129,7 @@
 
 	.agent-sessions-container {
 		/* center it above the chat which has this max-width restriction */
-		max-width: 950px;
+		max-width: var(--chat-max-content-width, 950px);
 		margin: 0 auto;
 		width: 100%;
 	}
@@ -250,4 +234,9 @@
 			}
 		}
 	}
+}
+
+/* Only the sessions show, of a list that a provider gives the Chat view, without its chat */
+.chat-viewpane.sessions-only .chat-controls-container {
+	display: none;
 }

@@ -20,6 +20,8 @@ const nullViewModel: IViewModel = {
 	getSelectedExpression(): undefined { return undefined; },
 	setSelectedExpression(): void { },
 	updateViews(): void { },
+	valueFormat: undefined,
+	toggleHexValueFormat(): void { },
 	isMultiSessionView(): boolean { return false; },
 	onDidFocusSession: Event.None,
 	onDidFocusThread: Event.None,
@@ -77,6 +79,7 @@ const nullConfigurationManager: IConfigurationManager = {
 
 const nullAdapterManager: IAdapterManager = {
 	onDidRegisterDebugger: Event.None,
+	onDidChangeBreakpointSupport: Event.None,
 	hasEnabledDebuggers(): boolean { return false; },
 	async getDebugAdapterDescriptor() { return undefined; },
 	getDebuggerLabel() { return undefined; },

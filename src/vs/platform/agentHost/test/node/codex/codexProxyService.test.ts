@@ -55,6 +55,7 @@ class FakeCopilotApiService implements ICopilotApiService {
 		return this.modelsResult;
 	}
 
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(githubToken: string, body: string, options?: ICopilotApiServiceRequestOptions): Promise<Response> {
 		this.responsesCalls.push({ githubToken, body, options });
 		if (this.responsesError) {
@@ -73,10 +74,6 @@ class FakeCopilotApiService implements ICopilotApiService {
 			},
 		}, { highWaterMark: 0 });
 		return new Response(stream, { status: 200, headers: { 'content-type': this.responseContentType } });
-	}
-
-	async utilityChatCompletion(): Promise<never> {
-		throw new Error('utilityChatCompletion not used by Codex proxy tests');
 	}
 }
 

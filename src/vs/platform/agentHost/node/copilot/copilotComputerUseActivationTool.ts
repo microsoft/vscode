@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Tool, ToolResultObject } from '@github/copilot-sdk';
+import type { Tool, ToolResultObject } from '@microsoft/copilot-sdk';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
@@ -239,7 +239,8 @@ export class CopilotComputerUseActivation {
 	}
 }
 
-function findBuiltinPlugin(plugins: readonly ICopilotRuntimePlugin[]): ICopilotRuntimePlugin | undefined {
+/** Finds the Computer Use plugin the host registered as a trusted built-in among the runtime's plugins. */
+export function findBuiltinPlugin(plugins: readonly ICopilotRuntimePlugin[]): ICopilotRuntimePlugin | undefined {
 	return plugins.find(plugin => plugin.name === COMPUTER_USE_PLUGIN_NAME && plugin.source === 'builtin');
 }
 

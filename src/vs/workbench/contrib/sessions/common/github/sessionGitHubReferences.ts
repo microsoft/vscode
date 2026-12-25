@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ResourceSet } from '../../../../../base/common/map.js';
 import { IReader } from '../../../../../base/common/observable.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -41,6 +42,54 @@ function dedupeByLink<T extends { readonly uri: URI }>(refs: readonly T[]): read
 	});
 }
 
+function parseRecordedPullRequest(artifact: ISessionArtifact): ReturnType<typeof parseGitHubArtifactLink> {
+	return artifact.kind === SessionArtifactKind.PullRequest && artifact.isArtifact ? parseGitHubArtifactLink(artifact) : undefined;
+}
+
+/** GitHub pull requests recorded as artifacts, in recording order. */
+export function getSessionRecordedPullRequests(session: ISession | undefined, reader: IReader | undefined): readonly IGitHubPullRequestRef[] {
+	const pullRequests: IGitHubPullRequestRef[] = [];
+	for (const artifact of session?.artifacts?.read(reader) ?? []) {
+		const parsed = parseRecordedPullRequest(artifact);
+		if (parsed && artifact.link) {
+			pullRequests.push({ ...parsed, uri: artifact.link, ...(artifact.label ? { title: artifact.label } : {}), recordedReferenceId: artifact.id, createdByThisSession: true });
+		}
+	}
+	return dedupeByLink(pullRequests);
+}
+
+/** Every chat that recorded one of the given PRs; a folder PR with no recording belongs to the main chat. */
+export function getSessionPullRequestChatOwners(session: ISession, pullRequestKeys: ReadonlySet<string>, reader: IReader): ReadonlySet<URI> {
+	const main = session.mainChat.read(reader).resource;
+	const owners = new ResourceSet();
+	const unrecorded = new Set(pullRequestKeys);
+	for (const artifact of session.artifacts?.read(reader) ?? []) {
+		const key = artifact.link && linkKey(artifact.link.toString());
+		if (key && pullRequestKeys.has(key) && parseRecordedPullRequest(artifact)) {
+			unrecorded.delete(key);
+			owners.add(artifact.chat ?? main);
+		}
+	}
+	if (unrecorded.size) {
+		owners.add(main);
+	}
+	return owners;
+}
+
+/**
+ * The pull requests `session` produced: the session folder's primary pull request, then those
+ * {@link getSessionRecordedPullRequests recorded as its artifacts}. A folder's GitHub info keeps only pull requests of
+ * its own repository, so only the recorded ones include pull requests of other repositories.
+ */
+export function getSessionPullRequests(session: ISession | undefined, reader: IReader | undefined): readonly IGitHubPullRequestRef[] {
+	const gitHubInfo = session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader);
+	const primary = gitHubInfo?.pullRequest;
+	return dedupeByLink([
+		...(primary ? [{ owner: gitHubInfo.owner, repo: gitHubInfo.repo, number: primary.number, uri: primary.uri, icon: primary.icon, state: primary.state, liveState: primary.liveState, title: primary.title }] : []),
+		...getSessionRecordedPullRequests(session, reader),
+	]);
+}
+
 function mergeGitHubReferences<T extends IGitHubIssueRef>(recorded: readonly T[], associated: readonly T[], merge: (recorded: T, associated: T) => T): readonly T[] {
 	const uniqueRecorded = dedupeByLink(recorded);
 	const recordedLinks = new Set(uniqueRecorded.map(ref => linkKey(ref.uri.toString())));
@@ -68,7 +117,7 @@ export function getSessionGitHubReferences(session: ISession | undefined, reader
 	const gitHubInfo = chatWorkspace ? folderGitHubInfos[0] : session?.workspace.read(reader)?.folders[0]?.gitRepository?.gitHubInfo.read(reader);
 	const artifacts = getChatSessionArtifacts(session, chat, reader);
 	const restrictPullRequestsToChat = !!chat && !autoAssociatePullRequests;
-	const chatPullRequestArtifacts = artifacts.filter(artifact => artifact.kind === SessionArtifactKind.PullRequest && artifact.isArtifact && parseGitHubArtifactLink(artifact));
+	const chatPullRequestArtifacts = artifacts.filter(parseRecordedPullRequest);
 	const chatPullRequestLinks = new Set(chatPullRequestArtifacts.flatMap(artifact => artifact.link ? [linkKey(artifact.link.toString())] : []));
 	// Providers echo every chat's records into their associations; only the chat that recorded one shows it.
 	const shownRecordIds = new Set(artifacts.map(artifact => artifact.id));

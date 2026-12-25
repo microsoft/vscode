@@ -57,7 +57,7 @@ How it works, per desktop platform compile template (`build/azure-pipelines/{win
 1. **Pull CG NOTICE (background)** — at compile start, `deemon --detach` launches `downloadNotice.ts` as a detached poller. It polls the parallel Quality stage's `notice_output` artifact while compilation runs, so the wait overlaps work already happening.
 2. **Apply CG NOTICE** — right before gulp packages the app, `deemon --attach` blocks on that poller. It downloads, extracts, validates the merged notice, and **overwrites the repo-root `ThirdPartyNotices.txt`**. `build/gulpfile.vscode.ts` then packages whatever file is at that path → the CG notice ships.
 
-Only the 7 desktop targets that bundle a notice run these steps (win32 x64/arm64, darwin universal, linux x64/arm64/armhf). REH/server/web/alpine are unaffected.
+Only the 6 desktop targets that bundle a notice run these steps (win32 x64/arm64, darwin universal, linux x64/arm64). REH/server/web/alpine are unaffected.
 
 ### Fallback chain (never fail the build)
 
@@ -119,6 +119,7 @@ Scanner sections:
 - Section 1 scans built-in extension dependencies. CG skips npm packages with `engines.vscode`, but VS Code ships built-in extensions, so their bundled dependencies are scanned from extension `node_modules` folders.
 - Section 2 scans root `node_modules` for packages whose LICENSE files exist on disk but whose ClearlyDefined coverage did not produce CG NOTICE text.
 - Sections 1 and 2 read a package's `LICENSE`/`LICENCE` file (`.md`, `.txt`, …), or else a `LICENSE-<name>` file such as `LICENSE-MIT.txt` (`punycode`) or `LICENSE-MIT` (`ignore`); with several (dual licenses), the MIT one first (`pickLicenseFileName()`, covered by `license-file.test.ts`).
+- Sections 1, 2 and 5 list the packages of a `node_modules` folder with `collectInstalledPackages()` (covered by `installed-packages.test.ts`): its top level, then, for pnpm's isolated linker, its virtual store (`.pnpm`), which holds the packages that aren't direct dependencies of the install root. The built-in extensions are members of the root workspace, whose store is in the root `node_modules`: their `node_modules` folders list the store packages that their links reach. With the hoisted linker `.pnpm` holds no packages, so only the top level counts. The scanner keeps the first version that it finds of each package, so for a package installed in several versions the linker decides which version it reports.
 - Section 3 reads `licenseDetail` from `cgmanifest.json`, and for uncovered git components without inline text it tries `fetchLicenseFromGitRepo()` at the pinned `commitHash`.
 - Section 4 harvests Rust crate licenses from `Cargo.lock`; details below.
 - Section 5 enumerates platform-specific npm binary packages; details below.
@@ -262,7 +263,7 @@ Important functions and constants:
 
 - `ARCH_SUFFIX_RE` and `isArchPackageName()` identify arch-bearing npm package names.
 - `VSCODE_SHIPPED_PLATFORMS` is currently `darwin`, `linux`, `linuxmusl`, and `win32`.
-- `VSCODE_SHIPPED_ARCHS` is currently `x64`, `arm64`, and `arm`.
+- `VSCODE_SHIPPED_ARCHS` is currently `x64` and `arm64`.
 - `isShippedArch()` strips ABI suffixes like `-gnu`, `-musl`, `-msvc`, `-glibc`, `-gnueabihf`, `-eabihf`, and `-androideabi`, then checks the static shipped sets.
 - `npmLicenseId()` reads npm license shapes: string, `{ type }`, `licenses: [{ type }]`, and `licenses: [string]`.
 - `fetchNpmRegistryJson()` fetches a package packument when an arch child is not installed on disk.
@@ -319,6 +320,7 @@ Run from `build/azure-pipelines/oss`:
 pnpm dlx tsx cargo-section4.test.ts
 pnpm dlx tsx platform-binary.test.ts
 pnpm dlx tsx license-file.test.ts
+pnpm dlx tsx installed-packages.test.ts
 ```
 
 Optional live Cargo check:

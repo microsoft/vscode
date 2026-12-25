@@ -1,3 +1,11 @@
+parameters:
+  # Keep self checkout credentials in .git/config only for jobs that need to
+  # query origin (e.g. checkDistroCommit.ts on release/*) and erase them
+  # immediately afterward via common/check-distro-commit.yml.
+  - name: persistCredentials
+    type: boolean
+    default: false
+
 steps:
   # Pin self to the default sources directory (`s`) so that adding a second
   # checkout (e.g. the distro repository in download-distro.yml) does not relocate
@@ -7,5 +15,7 @@ steps:
     path: s
     fetchDepth: 1
     fetchTags: false
+    ${{ if eq(parameters.persistCredentials, true) }}:
+      persistCredentials: true
     retryCountOnTaskFailure: 3
     displayName: Checkout microsoft/vscode

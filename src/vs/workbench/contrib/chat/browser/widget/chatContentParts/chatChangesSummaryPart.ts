@@ -28,7 +28,7 @@ import { IEditorService, SIDE_GROUP, ACTIVE_GROUP } from '../../../../../service
 import { createFileIconThemableTreeContainerScope } from '../../../../files/browser/views/explorerView.js';
 import { MultiDiffEditorInput } from '../../../../multiDiffEditor/browser/multiDiffEditorInput.js';
 import { MultiDiffEditorItem } from '../../../../multiDiffEditor/browser/multiDiffSourceResolverService.js';
-import { IChatEditingSession, IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
+import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
 import { ChatEditingSnapshotTextModelContentProvider } from '../../chatEditing/chatEditingTextModelContentProviders.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -124,8 +124,6 @@ export class ChatCheckpointFileChangesSummaryContentPart extends Disposable impl
 
 	public readonly domNode: HTMLElement;
 
-	private readonly diffsBetweenRequests = new Map<string, IObservable<IEditSessionEntryDiff | undefined>>();
-
 	private fileChangesDiffsObservable: IObservable<readonly IEditSessionEntryDiff[]>;
 	private readonly detailsElement: HTMLDetailsElement;
 
@@ -178,16 +176,6 @@ export class ChatCheckpointFileChangesSummaryContentPart extends Disposable impl
 			.map(models => Iterable.find(models, m => isEqual(m.sessionResource, sessionResource)))
 			.map(model => model?.editingSession?.getDiffsForFilesInRequest(requestId))
 			.map((diffs, r) => diffs?.read(r) || Iterable.empty());
-	}
-
-	public getCachedEntryDiffBetweenRequests(editSession: IChatEditingSession, uri: URI, startRequestId: string, stopRequestId: string): IObservable<IEditSessionEntryDiff | undefined> | undefined {
-		const key = `${uri}\0${startRequestId}\0${stopRequestId}`;
-		let observable = this.diffsBetweenRequests.get(key);
-		if (!observable) {
-			observable = editSession.getEntryDiffBetweenRequests(uri, startRequestId, stopRequestId);
-			this.diffsBetweenRequests.set(key, observable);
-		}
-		return observable;
 	}
 
 	private renderHeader(container: HTMLElement): IDisposable {
@@ -372,6 +360,7 @@ export class ChangesSummaryFileListPool extends Disposable {
 			const hadFocus = !!this.options?.getRowActions && dom.isAncestorOfActiveElement(listNode);
 			const focusedAction = hadFocus ? renderer.getFocusedRowAction() : undefined;
 			const focusedIndex = focusedAction ? list.indexOf(focusedAction.diff) : list.getFocus().at(0);
+			const focusedFileWasSelected = hadFocus && focusedIndex !== undefined && list.getSelection().includes(focusedIndex);
 			let insertionsColumnCharacters = 2;
 			let deletionsColumnCharacters = 2;
 			// Widths are shared by the list so each row uses the same count columns.
@@ -402,6 +391,9 @@ export class ChangesSummaryFileListPool extends Disposable {
 					// When the focused file leaves the list, keyboard focus moves to the file taking its place.
 					const index = Math.min(focusedIndex, list.length - 1);
 					list.setFocus([index]);
+					if (focusedFileWasSelected && list.getSelection().length === 0) {
+						list.setSelection([index]);
+					}
 					list.reveal(index);
 				}
 				if (!dom.isAncestorOfActiveElement(listNode) && !(sameFile && focusedAction && renderer.focusRowAction(sameFile, focusedAction.index))) {

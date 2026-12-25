@@ -53,6 +53,8 @@ export const enum AgentSandboxSettingId {
 	AgentSandboxLinuxFileSystem = 'chat.agent.sandbox.fileSystem.linux',
 	AgentSandboxMacFileSystem = 'chat.agent.sandbox.fileSystem.mac',
 	AgentSandboxAdvancedRuntime = 'chat.agent.sandbox.advanced.runtime',
+	AgentSandboxProfilesEnabled = 'chat.agent.sandbox.profiles.enabled',
+	AgentSandboxRepairEnabled = 'chat.agent.sandbox.repair.enabled',
 }
 
 export const enum AgentSandboxEnabledValue {

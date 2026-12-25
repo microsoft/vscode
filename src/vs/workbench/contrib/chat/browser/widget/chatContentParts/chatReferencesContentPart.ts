@@ -151,8 +151,8 @@ export class ChatCollapsibleListContentPart extends ChatCollapsibleContentPart {
 		return list.getHTMLElement().parentElement!;
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-		return other.kind === 'references' && other.references.length === this.data.length && (!!followingContent.length === this.hasFollowingContent);
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], _element: ChatTreeItem, contentIndex: number): boolean {
+		return other.kind === 'references' && other.references.length === this.data.length && (contentIndex + 1 < content.length) === this.hasFollowingContent;
 	}
 }
 
@@ -431,7 +431,7 @@ class CollapsibleListRenderer implements IListRenderer<IChatCollapsibleListItem,
 		}
 
 		for (const selector of ['.monaco-icon-suffix-container', '.monaco-icon-name-container']) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			const element = templateData.label.element.querySelector(selector);
 			if (element) {
 				if (data.options?.status?.kind === ChatResponseReferencePartStatusKind.Omitted || data.options?.status?.kind === ChatResponseReferencePartStatusKind.Partial) {
@@ -453,7 +453,7 @@ class CollapsibleListRenderer implements IListRenderer<IChatCollapsibleListItem,
 					templateData.removedSpan.textContent = `-${diffMeta.removed}`;
 					templateData.fileDiffsContainer.setAttribute('aria-label', localize('chatEditingSession.fileCounts', '{0} lines added, {1} lines removed', diffMeta.added, diffMeta.removed));
 				}
-				// eslint-disable-next-line no-restricted-syntax
+				// eslint-disable-next-line eslint-js/no-restricted-syntax
 				templateData.label.element.querySelector('.monaco-icon-name-container')?.classList.add('modified');
 			}
 			if (templateData.toolbar) {

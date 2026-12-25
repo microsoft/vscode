@@ -22,6 +22,7 @@ export class ViewUserInputEvents {
 	public onMouseLeave: EventCallback<IPartialEditorMouseEvent> | null = null;
 	public onMouseDown: EventCallback<IEditorMouseEvent> | null = null;
 	public onMouseUp: EventCallback<IEditorMouseEvent> | null = null;
+	public onMouseSelectionEnd: EventCallback<void> | null = null;
 	public onMouseDrag: EventCallback<IEditorMouseEvent> | null = null;
 	public onMouseDrop: EventCallback<IPartialEditorMouseEvent> | null = null;
 	public onMouseDropCanceled: EventCallback<void> | null = null;
@@ -59,6 +60,10 @@ export class ViewUserInputEvents {
 
 	public emitMouseUp(e: IEditorMouseEvent): void {
 		this.onMouseUp?.(this._convertViewToModelMouseEvent(e));
+	}
+
+	public emitMouseSelectionEnd(): void {
+		this.onMouseSelectionEnd?.();
 	}
 
 	public emitMouseDrag(e: IEditorMouseEvent): void {

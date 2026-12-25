@@ -1,0 +1,37 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.continue-on-phone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	max-width: 320px;
+	margin-bottom: var(--vscode-spacing-size120);
+	text-align: center;
+}
+
+/* The modal closes with its close action, Escape or a click outside, so it has no buttons. */
+.monaco-dialog-box.continue-on-phone-dialog > .dialog-buttons-row {
+	display: none;
+}
+
+/* Without buttons, the modal itself takes focus, which only keyboard users need to see. */
+.monaco-workbench .monaco-dialog-box.continue-on-phone-dialog:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.continue-on-phone-description,
+.continue-on-phone-hint {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.continue-on-phone-qr svg {
+	display: block;
+	width: 200px;
+	height: 200px;
+	border-radius: var(--vscode-cornerRadius-medium);
+}

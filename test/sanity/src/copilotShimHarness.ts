@@ -663,9 +663,6 @@ vscode_copilot_link remove ${shellQuote(applicationName)}
 			case 'arm64':
 				expectedArchitecture = this.format === 'deb' ? 'arm64' : 'aarch64';
 				break;
-			case 'arm':
-				expectedArchitecture = this.format === 'deb' ? 'armhf' : 'armv7hl';
-				break;
 			default:
 				throw new Error(`Unsupported Node architecture for ${this.format} fixtures: ${process.arch}.`);
 		}

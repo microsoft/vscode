@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { constObservable } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { buildAgentSessionLinkPresentation } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { ILinkPresentation, ILinkPresentationRule, ILinkPresentationService, ILinkPresentationWatcher } from '../../../../../platform/dataChannel/common/dataChannel.js';
@@ -39,14 +40,17 @@ function renderRichLinks(context: ComponentFixtureContext, links: readonly RichL
 	}
 }
 
-function createLinkPresentationService(presentation: ILinkPresentation): ILinkPresentationService {
+/**
+ * @param resolves Whether the presentation of a link resolves, otherwise the link keeps loading.
+ */
+function createLinkPresentationService(presentation: ILinkPresentation, resolves: (resource: URI) => boolean = () => true): ILinkPresentationService {
 	return new class extends mock<ILinkPresentationService>() {
 		override getLinkPresentationRule(): ILinkPresentationRule {
 			return { id: 'fixture', uriPattern: /.*/, kind: presentation.kind };
 		}
-		override createLinkPresentationWatcher(): ILinkPresentationWatcher {
+		override createLinkPresentationWatcher(_providerId: string, resource: URI): ILinkPresentationWatcher {
 			return {
-				presentation: constObservable(presentation),
+				presentation: constObservable(resolves(resource) ? presentation : undefined),
 				dispose() { },
 			};
 		}
@@ -61,6 +65,28 @@ const githubPullRequestPresentation = buildGitHubPullRequestPresentation({
 	status: { kind: 'draft', label: 'Draft' },
 	checksStatus: { kind: 'success', label: 'Checks passed' },
 });
+
+/** A sent message with a file reference, a resolved session link and an unresolved session link with a long URL. */
+function renderSentSessionLinks(context: ComponentFixtureContext, width: number): Promise<void> {
+	return renderChatWidget(context, {
+		width,
+		height: 320,
+		inputVisible: false,
+		inlineAttachments: true,
+		linkPresentationService: createLinkPresentationService(
+			buildAgentSessionLinkPresentation('Implement rich links', 'Agent session', 'inProgress'),
+			resource => resource.path === '/rich-links',
+		),
+		messages: [{
+			user: 'Compare #file:index.ts with agent-host-session://copilotcli/rich-links and agent-host-session://copilotcli/rich-links-review-of-the-schema-validation-changes-before-merging',
+			variables: [{ kind: 'file', id: 'file:///repo/src/index.ts', name: 'index.ts', value: URI.file('/repo/src/index.ts') }],
+			assistant: [{
+				kind: 'markdown',
+				text: 'I will review the [implementation session](agent-host-session://copilotcli/rich-links).',
+			}],
+		}],
+	});
+}
 
 export default defineThemedFixtureGroup({ path: 'chat/' }, {
 	inChat: defineComponentFixture({
@@ -78,6 +104,8 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			}],
 		}),
 	}),
+	sentSessionLinkInChat: defineComponentFixture({ render: context => renderSentSessionLinks(context, 720) }),
+	sentSessionLinkInNarrowChat: defineComponentFixture({ render: context => renderSentSessionLinks(context, 280) }),
 	githubPullRequestInChat: defineComponentFixture({
 		render: context => renderChatWidget(context, {
 			width: 720,

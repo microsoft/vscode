@@ -6,7 +6,7 @@
 				"git": {
 					"name": "chromium",
 					"repositoryUrl": "https://chromium.googlesource.com/chromium/src",
-					"commitHash": "f916f1b7136907af19d96b95b891533d091d932a"
+					"commitHash": "cabfd9f86d24cac5d80b14fe5922086df8517f4d"
 				}
 			},
 			"licenseDetail": [
@@ -40,7 +40,7 @@
 				"SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
 			],
 			"isOnlyProductionDependency": true,
-			"version": "150.0.7871.250"
+			"version": "156.0.8078.159"
 		},
 		{
 			"component": {
@@ -48,7 +48,7 @@
 				"git": {
 					"name": "ffmpeg",
 					"repositoryUrl": "https://chromium.googlesource.com/chromium/third_party/ffmpeg",
-					"commitHash": "092f84b6141055bfab609b6b2666b724eee2e130"
+					"commitHash": "9db86ce5b5b454dfc96c435f9f0723012980c37f"
 				}
 			},
 			"isOnlyProductionDependency": true,
@@ -516,12 +516,12 @@
 				"git": {
 					"name": "nodejs",
 					"repositoryUrl": "https://github.com/nodejs/node",
-					"commitHash": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
-					"tag": "24.22.1"
+					"commitHash": "5ce7963b998f5e944b6f18def1dbe23e7e2e164d",
+					"tag": "24.24.0"
 				}
 			},
 			"isOnlyProductionDependency": true,
-			"version": "24.22.1"
+			"version": "24.24.0"
 		},
 		{
 			"component": {
@@ -529,13 +529,13 @@
 				"git": {
 					"name": "electron",
 					"repositoryUrl": "https://github.com/electron/electron",
-					"commitHash": "294458de94162d6f71ab2d740cdd5d5643d32aad",
-					"tag": "43.8.6"
+					"commitHash": "829b69e8cb3579771a0412e5ba35f46aabc55de8",
+					"tag": "45.8.2"
 				}
 			},
 			"isOnlyProductionDependency": true,
 			"license": "MIT",
-			"version": "43.8.6"
+			"version": "45.8.2"
 		},
 		{
 			"component": {

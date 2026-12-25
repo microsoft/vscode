@@ -5,8 +5,8 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { readToolCallPresentation } from '../../common/meta/agentToolCallMeta.js';
-import { ToolCallContributorKind, ToolCallStatus, ToolCallConfirmationReason, type ToolCallCompletedState, type ToolCallPendingConfirmationState, type StringOrMarkdown } from '../../common/state/protocol/state.js';
+import { readToolCallPresentation, readToolCallResponseMarkdown } from '../../common/meta/agentToolCallMeta.js';
+import { ToolCallContributorKind, ToolCallStatus, ToolCallConfirmationReason, ToolResultContentType, type ToolCallCompletedState, type ToolCallPendingConfirmationState, type StringOrMarkdown } from '../../common/state/protocol/state.js';
 
 function call(toolName: string, overrides?: Partial<ToolCallCompletedState>): ToolCallCompletedState {
 	return {
@@ -42,14 +42,17 @@ suite('Copilot app tool presentation compatibility', () => {
 		{ names: ['exit_plan_mode'], kind: undefined, completed: 'Finished plan' },
 		{ names: ['respond_to_session_plan'], kind: undefined, completed: 'Responded to plan' },
 		{ names: ['skill'], kind: undefined, completed: 'Read skill' },
+		{ names: ['read_resource'], kind: undefined, completed: 'Read MCP resource' },
 		{ names: ['show_file'], kind: undefined, completed: 'Showed file' },
 		{ names: ['web_search'], kind: undefined, completed: 'Searched the web' },
 		{ names: ['web_fetch'], kind: undefined, completed: 'Fetched webpage' },
-		{ names: ['sql', 'session_store_sql'], kind: undefined, completed: 'Ran SQL' },
+		{ names: ['sql'], kind: undefined, completed: 'Ran SQL' },
+		{ names: ['session_store_sql'], kind: undefined, completed: 'Searched session history' },
 		{ names: ['tool_search_tool_regex'], kind: undefined, completed: 'Searched tools' },
 		{ names: ['update_todo', 'todowrite'], kind: undefined, completed: 'Updated todo list' },
 		{ names: ['update_profile'], kind: undefined, completed: 'Updated profile' },
-		{ names: ['store_memory'], kind: undefined, completed: 'Saved memory' },
+		{ names: ['store_memory'], kind: undefined, completed: 'Saved to Copilot Memory' },
+		{ names: ['vote_memory'], kind: undefined, completed: 'Rated an existing memory' },
 		{ names: ['create_pull_request'], kind: undefined, completed: 'Created pull request' },
 		{ names: ['create_issue'], kind: undefined, completed: 'Created issue' },
 		{ names: ['create_session', 'create_workspace'], kind: undefined, completed: 'Created session' },
@@ -126,6 +129,33 @@ suite('Copilot app tool presentation compatibility', () => {
 		});
 	});
 
+	test('session and memory labels use plain descriptions without exposing queries or facts', () => {
+		const search = call('session_store_sql', { toolInput: '{"description":"Recent work","query":"SELECT * FROM sessions"}' });
+		const save = call('store_memory', { toolInput: '{"subject":"Test runner","fact":"Use the shared fixture runner."}' });
+		const vote = call('vote_memory', { toolInput: '{"direction":"downvote","fact":"Use the shared fixture runner."}' });
+		assert.deepStrictEqual([search, save, vote, { ...save, success: false }].map(value => {
+			const presentation = readToolCallPresentation(value);
+			return [presentation.invocationMessage, presentation.pastTenseMessage];
+		}), [
+			['Searching session history: Recent work', 'Searched session history: Recent work'],
+			['Saving to Copilot Memory: Test runner', 'Saved to Copilot Memory: Test runner'],
+			['Rating an existing memory', 'Rated an existing memory'],
+			['Failed to save to Copilot Memory: Test runner', 'Failed to save to Copilot Memory: Test runner'],
+		]);
+	});
+
+	test('reuses the presentation of an unchanged tool call state', () => {
+		const calls = [call('grep', { toolInput: '{"pattern":"auth"}' }), call('bash', { toolInput: '{"command":"npm test"}' })];
+		const first = calls.map(value => readToolCallPresentation(value));
+		assert.deepStrictEqual({
+			reused: calls.map((value, index) => readToolCallPresentation(value) === first[index]),
+			changed: text(readToolCallPresentation({ ...calls[0], toolInput: '{"pattern":"token"}' }).pastTenseMessage),
+		}, {
+			reused: [true, true],
+			changed: 'Searched `token`',
+		});
+	});
+
 	test('explicit VS Code metadata, permissions, contributors and MCP Apps never acquire a name fallback', () => {
 		const external = [
 			call('grep', { _meta: { toolKind: 'read' } }),
@@ -158,6 +188,30 @@ suite('Copilot app tool presentation compatibility', () => {
 			failed: { toolKind: 'search', invocationMessage: 'Search failed', pastTenseMessage: 'Search failed' },
 			readCommand: 'read', shellInteraction: undefined,
 		});
+	});
+
+	test('a successful task_complete call carries its whole summary as response text', () => {
+		const long = `## Changes\n\n${'- Updated a file\n'.repeat(400)}`;
+		const output = [{ type: ToolResultContentType.Text as const, text: 'Summary from the result.' }];
+		const completed = (overrides?: Partial<ToolCallCompletedState>) => call('task_complete', { toolInput: JSON.stringify({ summary: 'Fixed **the parser**.' }), ...overrides });
+		assert.deepStrictEqual([
+			completed(),
+			completed({ toolInput: JSON.stringify({ summary: long }) }),
+			completed({ toolInput: '{"summary":" "}', content: output }),
+			completed({ toolInput: undefined, content: output }),
+			completed({ toolInput: '{}' }),
+			completed({ success: false }),
+			completed({ _meta: { toolKind: 'read' } }),
+			completed({ _meta: { ui: { resourceUri: 'ui://app' } } }),
+			completed({ contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'server' } }),
+			call('update_todo', { toolInput: JSON.stringify({ summary: 'Fixed **the parser**.' }) }),
+		].map(value => readToolCallResponseMarkdown(value)), [
+			'\n\n**Task completed:**\n\nFixed **the parser**.',
+			`\n\n**Task completed:**\n\n${long}`,
+			'\n\n**Task completed:**\n\nSummary from the result.',
+			'\n\n**Task completed:**\n\nSummary from the result.',
+			undefined, undefined, undefined, undefined, undefined, undefined,
+		]);
 	});
 
 	test('native GitHub code search requires the expected title and no MCP contributor', () => {

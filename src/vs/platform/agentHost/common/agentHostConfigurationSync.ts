@@ -5,11 +5,15 @@
 
 import { Schemas } from '../../../base/common/network.js';
 import { ArtifactIntegrationsSettingId } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
+import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
+import { USER_LOCAL_AND_REMOTE_SETTINGS } from '../../request/common/request.js';
 import { AgentHostResourceIdentity, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from './agentHostResourceService.js';
+import { AgentHostNextActionPredictionEnabledConfigKey } from './agentHostSchema.js';
 import { AgentMergeSettingId } from './agentMerge.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY } from './automationConfig.js';
 
 function getRegistry(): IConfigurationRegistry {
 	return Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -61,9 +65,17 @@ function matchesSchemaType(value: unknown, type: IConfigurationPropertySchema['t
  * that fail schema validation on the host side.
  */
 export function getGlobalConfigurationValue<T>(configurationService: IConfigurationService, settingId: string): T | undefined {
+	return getLayeredConfigurationValue<T>(configurationService, settingId, inspected => [inspected.policyValue, inspected.userValue, inspected.applicationValue]);
+}
+
+/**
+ * Resolves the first of the `layers` values of `settingId` that conforms to the
+ * setting's declared `type`, falling back to its default.
+ */
+function getLayeredConfigurationValue<T>(configurationService: IConfigurationService, settingId: string, layers: (inspected: IConfigurationValue<T>) => readonly (T | undefined)[]): T | undefined {
 	const inspected = configurationService.inspect<T>(settingId);
 	const property = getPropertySchema(settingId);
-	for (const value of [inspected.policyValue, inspected.userValue, inspected.applicationValue]) {
+	for (const value of layers(inspected)) {
 		if (value !== undefined && matchesSchemaType(value, property?.type)) {
 			return value;
 		}
@@ -72,6 +84,19 @@ export function getGlobalConfigurationValue<T>(configurationService: IConfigurat
 	// Other settings hidden with `included: false` have no entry there, so fall
 	// back to their declared default.
 	return inspected.defaultValue ?? property?.default as T | undefined;
+}
+
+const UseLocalProxyConfigurationSettingId = 'http.useLocalProxyConfiguration';
+
+/**
+ * Whether the remote of a {@link AgentHostConfigurationSyncTarget.RemoteExtensionHost}
+ * target uses this client's proxy configuration. Like for the remote extension
+ * host, that is the remote machine's `http.useLocalProxyConfiguration`, which
+ * defaults to whether the server uses the host's proxy (`--use-host-proxy`).
+ */
+function usesLocalProxyConfiguration(configurationService: IConfigurationService, useHostProxy: boolean): boolean {
+	const { policyValue, userRemoteValue } = configurationService.inspect<boolean>(UseLocalProxyConfigurationSettingId);
+	return [policyValue, userRemoteValue].find(value => typeof value === 'boolean') ?? useHostProxy;
 }
 
 /**
@@ -148,13 +173,36 @@ export function getAgentHostConfigurationSyncEntries(target: AgentHostConfigurat
  * Reads the current globally-scoped value for `entry` and maps it through the
  * entry's transform, producing the single-key patch to merge into the agent
  * host's root config.
+ *
+ * @param useHostProxy For a {@link AgentHostConfigurationSyncTarget.RemoteExtensionHost}
+ * target, whether its server uses the host's proxy (`--use-host-proxy`).
  */
-export function resolveAgentHostConfigurationSyncValue(configurationService: IConfigurationService, entry: IAgentHostConfigurationSyncEntry): unknown {
+export function resolveAgentHostConfigurationSyncValue(configurationService: IConfigurationService, entry: IAgentHostConfigurationSyncEntry, target = AgentHostConfigurationSyncTarget.Local, useHostProxy = false): unknown {
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
 	}
-	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
+	// With AI features disabled, the host predicts nothing for chats it keeps running.
+	if (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && getGlobalConfigurationValue(configurationService, ChatAIDisabledSettingId) === true) {
+		return false;
+	}
+	if (entry.sync.key === AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY) {
+		// Sharing a host's Automations needs this machine's explicit choice. An experiment treatment only changes the default.
+		return inspectValue(configurationService, entry.settingId)?.[0] === true;
+	}
+	const value = target === AgentHostConfigurationSyncTarget.RemoteExtensionHost && USER_LOCAL_AND_REMOTE_SETTINGS.includes(entry.settingId) && !usesLocalProxyConfiguration(configurationService, useHostProxy)
+		// Like the remote extension host, use the remote machine's value. A remote window rescopes these settings to
+		// the remote machine only once it knows the remote environment, so until then the user value is this machine's.
+		? getLayeredConfigurationValue(configurationService, entry.settingId, inspected => [inspected.policyValue, inspected.userRemoteValue])
+		: getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;
+}
+
+/** Whether a configuration change affects the value mirrored for `entry`, also through a setting that value depends on. */
+export function affectsAgentHostConfigurationSyncValue(e: IConfigurationChangeEvent, entry: IAgentHostConfigurationSyncEntry): boolean {
+	return e.affectsConfiguration(entry.settingId)
+		|| (entry.settingId === AgentMergeSettingId.Enabled && e.affectsConfiguration(ArtifactIntegrationsSettingId))
+		|| (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && e.affectsConfiguration(ChatAIDisabledSettingId))
+		|| (USER_LOCAL_AND_REMOTE_SETTINGS.includes(entry.settingId) && e.affectsConfiguration(UseLocalProxyConfigurationSettingId));
 }
 
 /**
@@ -178,16 +226,19 @@ export function formatAgentHostConfigurationSyncValueForLog(settingId: string, v
  * Builds the full root-config patch mirroring every applicable setting. Used on
  * connect and reconnect, where the host may be a freshly restarted process that
  * has none of these values.
+ *
+ * @param useHostProxy For a {@link AgentHostConfigurationSyncTarget.RemoteExtensionHost}
+ * target, whether its server uses the host's proxy (`--use-host-proxy`).
  */
-export function resolveAgentHostConfigurationSyncPatch(configurationService: IConfigurationService, target: AgentHostConfigurationSyncTarget): Record<string, unknown> {
+export function resolveAgentHostConfigurationSyncPatch(configurationService: IConfigurationService, target: AgentHostConfigurationSyncTarget, useHostProxy = false): Record<string, unknown> {
 	const patch: Record<string, unknown> = {};
 	for (const entry of getAgentHostConfigurationSyncEntries(target)) {
-		const value = resolveAgentHostConfigurationSyncValue(configurationService, entry);
+		const value = resolveAgentHostConfigurationSyncValue(configurationService, entry, target, useHostProxy);
 		// A setting with no value in any global layer and no registered default has
 		// nothing to mirror; leave the key absent so a previously stored host value
 		// is preserved rather than clobbered with `undefined`.
 		if (value !== undefined) {
-			addAgentHostConfigurationSyncValue(patch, entry, value);
+			addAgentHostConfigurationSyncValue(configurationService, patch, entry, value);
 		}
 	}
 	return patch;
@@ -197,14 +248,17 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
  * Writes a mirrored `value` for `entry` into `patch`, including any
  * {@link IAgentHostConfigurationSync.derivedKeys}. Returns the keys written.
  */
-export function addAgentHostConfigurationSyncValue(patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
+export function addAgentHostConfigurationSyncValue(configurationService: IConfigurationService, patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
 	patch[entry.sync.key] = value;
 	const keys = [entry.sync.key];
-	for (const [key, derive] of Object.entries(entry.sync.derivedKeys ?? {})) {
-		const derived = derive(value);
-		if (derived !== undefined) {
-			patch[key] = derived;
-			keys.push(key);
+	if (entry.sync.derivedKeys) {
+		const { policyValue } = configurationService.inspect(entry.settingId);
+		for (const [key, derive] of Object.entries(entry.sync.derivedKeys)) {
+			const derived = derive(value, policyValue);
+			if (derived !== undefined) {
+				patch[key] = derived;
+				keys.push(key);
+			}
 		}
 	}
 	return keys;

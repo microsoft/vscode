@@ -223,6 +223,11 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 
 	private _size: number;
 	set size(size: number) {
+		if (size !== this._size) {
+			// Any change of the size is a new size to keep; `SplitView.layout` remembers what it squeezed after resizing the views
+			this.squeezedFromSize = undefined;
+		}
+
 		this._size = size;
 	}
 
@@ -233,6 +238,13 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 	private _cachedVisibleSize: number | undefined = undefined;
 	get cachedVisibleSize(): number | undefined { return this._cachedVisibleSize; }
 
+	/**
+	 * For a {@link LayoutPriority.Low low priority} view that {@link SplitView.layout} squeezed to fit
+	 * a smaller {@link SplitView}: the size it had before. Forgotten as soon as anything else changes
+	 * the size of the view, or the view is hidden or shown.
+	 */
+	squeezedFromSize: number | undefined;
+
 	get visible(): boolean {
 		return typeof this._cachedVisibleSize === 'undefined';
 	}
@@ -241,6 +253,8 @@ abstract class ViewItem<TLayoutContext, TView extends IView<TLayoutContext>> {
 		if (visible === this.visible) {
 			return;
 		}
+
+		this.squeezedFromSize = undefined;
 
 		if (visible) {
 			this.size = clamp(this._cachedVisibleSize!, this.viewMinimumSize, this.viewMaximumSize);
@@ -686,6 +700,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			if (sizing?.type === 'auto') {
 				if (this.areViewsDistributed()) {
 					sizing = { type: 'distribute' };
@@ -735,6 +751,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			const viewItems = this.viewItems.splice(0, this.viewItems.length);
 
 			for (const viewItem of viewItems) {
@@ -855,12 +873,20 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.size = size;
 		this.layoutContext = layoutContext;
 
+		const previousSizes = this.proportions ? undefined : this.viewItems.map(i => i.size);
+		const squeezedFromSizes = this.viewItems.map(i => i.squeezedFromSize);
+
 		if (!this.proportions) {
 			const indexes = range(this.viewItems.length);
 			const lowPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.Low);
 			const highPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.High);
+			let delta = size - previousSize;
 
-			this.resize(this.viewItems.length - 1, size - previousSize, undefined, lowPriorityIndexes, highPriorityIndexes);
+			if (delta > 0) {
+				delta = this.restoreSqueezedViews(delta, lowPriorityIndexes, squeezedFromSizes);
+			}
+
+			this.resize(this.viewItems.length - 1, delta, undefined, lowPriorityIndexes, highPriorityIndexes);
 		} else {
 			let total = 0;
 
@@ -888,7 +914,48 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		}
 
 		this.distributeEmptySpace();
+
+		if (previousSizes) {
+			this.updateSqueezedViews(previousSizes, squeezedFromSizes);
+		}
+
 		this.layoutViews();
+	}
+
+	/**
+	 * Gives the space of a growing {@link SplitView} back to the {@link LayoutPriority.Low low priority}
+	 * views that an earlier {@link SplitView.layout layout} squeezed, in the reverse order of squeezing
+	 * them, so that shrinking and growing the {@link SplitView} again restores the size they keep.
+	 *
+	 * @returns The space that is left for the other views.
+	 */
+	private restoreSqueezedViews(delta: number, lowPriorityIndexes: number[], squeezedFromSizes: (number | undefined)[]): number {
+		for (let i = lowPriorityIndexes.length - 1; i >= 0 && delta > 0; i--) {
+			const item = this.viewItems[lowPriorityIndexes[i]];
+			const squeezedFromSize = squeezedFromSizes[lowPriorityIndexes[i]];
+
+			if (typeof squeezedFromSize === 'number') {
+				const size = Math.max(item.size, Math.min(item.size + delta, clamp(squeezedFromSize, item.minimumSize, item.maximumSize)));
+				delta -= size - item.size;
+				item.size = size;
+			}
+		}
+
+		return delta;
+	}
+
+	/**
+	 * Remembers the size of the {@link LayoutPriority.Low low priority} views that {@link SplitView.layout}
+	 * squeezed, from before the first layout that squeezed them, until they are back to that size.
+	 */
+	private updateSqueezedViews(previousSizes: number[], squeezedFromSizes: (number | undefined)[]): void {
+		for (let i = 0; i < this.viewItems.length; i++) {
+			const item = this.viewItems[i];
+			const fromSize = squeezedFromSizes[i] ?? previousSizes[i];
+
+			// A view can change its priority, such as the chat part filling the editor area
+			item.squeezedFromSize = item.priority === LayoutPriority.Low && item.size < fromSize ? fromSize : undefined;
+		}
 	}
 
 	private saveProportions(): void {
@@ -981,8 +1048,12 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	private onSashChange({ current }: ISashEvent): void {
-		const { index, start, sizes, alt, minDelta, maxDelta, snapBefore, snapAfter } = this.sashDragState!;
-		this.sashDragState!.current = current;
+		if (!this.sashDragState) {
+			return;
+		}
+
+		const { index, start, sizes, alt, minDelta, maxDelta, snapBefore, snapAfter } = this.sashDragState;
+		this.sashDragState.current = current;
 
 		const delta = current - start;
 		const newDelta = this.resize(index, delta, sizes, undefined, undefined, minDelta, maxDelta, snapBefore, snapAfter);
@@ -1004,9 +1075,28 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	private onSashEnd(index: number): void {
+		if (!this.sashDragState) {
+			return;
+		}
+
 		this._onDidSashChange.fire(index);
-		this.sashDragState!.disposable.dispose();
+		this.endSashDrag();
 		this.saveProportions();
+	}
+
+	/**
+	 * Ends an active sash drag: re-enables pointer events on the views and
+	 * disposes the drag state. Called when the drag ends normally and when
+	 * views are added or removed mid-drag, since the drag state refers to the
+	 * old views and the dragged sash may be disposed before it reports the end.
+	 */
+	private endSashDrag(): void {
+		if (!this.sashDragState) {
+			return;
+		}
+
+		this.sashDragState.disposable.dispose();
+		this.sashDragState = undefined;
 
 		for (const item of this.viewItems) {
 			item.enabled = true;
@@ -1075,6 +1165,33 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	/**
+	 * Move a sash, resizing only its two adjacent views within their size constraints.
+	 * A hidden adjacent view keeps the sash in place.
+	 */
+	resizeSash(index: number, delta: number): void {
+		if (index < 0 || index >= this.viewItems.length - 1 || !Number.isFinite(delta)) {
+			return;
+		}
+
+		if (this.state !== State.Idle) {
+			throw new Error('Cant modify splitview');
+		}
+
+		this.state = State.Busy;
+		try {
+			const before = this.viewItems[index];
+			const after = this.viewItems[index + 1];
+			const minDelta = Math.max(before.minimumSize - before.size, after.size - after.maximumSize);
+			const maxDelta = Math.min(before.maximumSize - before.size, after.size - after.minimumSize);
+			this.resize(index, Math.round(delta), undefined, undefined, undefined, minDelta, maxDelta);
+			this.layoutViews();
+			this.saveProportions();
+		} finally {
+			this.state = State.Idle;
+		}
+	}
+
+	/**
 	 * Returns whether all other {@link IView views} are at their minimum size.
 	 */
 	isViewExpanded(index: number): boolean {
@@ -1092,6 +1209,38 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 	}
 
 	/**
+	 * Scrolls the {@link SplitView} so that a {@link IView view} is visible.
+	 * If the view is larger than the {@link SplitView}, its start is revealed.
+	 *
+	 * @param index The {@link IView view} index.
+	 */
+	revealView(index: number): void {
+		if (index < 0 || index >= this.viewItems.length || this.size <= 0) {
+			return;
+		}
+
+		let start = 0;
+		for (let i = 0; i < index; i++) {
+			start += this.viewItems[i].size;
+		}
+
+		const end = start + this.viewItems[index].size;
+		const position = this.scrollableElement.getScrollPosition();
+		const scrollPosition = this.orientation === Orientation.VERTICAL ? position.scrollTop : position.scrollLeft;
+		let newScrollPosition = scrollPosition;
+
+		if (start < scrollPosition || end - start > this.size) {
+			newScrollPosition = start;
+		} else if (end > scrollPosition + this.size) {
+			newScrollPosition = end - this.size;
+		}
+
+		if (newScrollPosition !== scrollPosition) {
+			this.scrollableElement.setScrollPosition(this.orientation === Orientation.VERTICAL ? { scrollTop: newScrollPosition } : { scrollLeft: newScrollPosition });
+		}
+	}
+
+	/**
 	 * Distribute the entire {@link SplitView} size among all {@link IView views}.
 	 */
 	distributeViewSizes(): void {
@@ -1106,9 +1255,25 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		}
 
 		const size = Math.floor(flexibleSize / flexibleViewItems.length);
+		let delta = flexibleSize;
+		let constrained = false;
 
 		for (const item of flexibleViewItems) {
 			item.size = clamp(size, item.minimumSize, item.maximumSize);
+			delta -= item.size;
+			constrained ||= item.size !== size;
+		}
+
+		// Leave rounding alone, but share the cost of a constraint among peers in resize priority order.
+		if (constrained) {
+			for (const priority of [LayoutPriority.High, LayoutPriority.Normal, LayoutPriority.Low]) {
+				if (delta === 0) {
+					break;
+				}
+
+				const peers = flexibleViewItems.filter(item => (item.priority ?? LayoutPriority.Normal) === priority);
+				delta = this.distributeSizeDelta(peers, delta);
+			}
 		}
 
 		const indexes = range(this.viewItems.length);
@@ -1116,6 +1281,31 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		const highPriorityIndexes = indexes.filter(i => this.viewItems[i].priority === LayoutPriority.High);
 
 		this.relayout(lowPriorityIndexes, highPriorityIndexes);
+	}
+
+	private distributeSizeDelta(items: ViewItem<TLayoutContext, TView>[], delta: number): number {
+		while (delta !== 0) {
+			// Each pass pins at least one more view at the limit that prevents it from resizing.
+			items = items.filter(item => delta < 0 ? item.size > item.minimumSize : item.size < item.maximumSize);
+			if (items.length === 0) {
+				break;
+			}
+
+			const total = items.reduce((sum, item) => sum + item.size, delta);
+			const size = Math.floor(total / items.length);
+			let remainder = total - size * items.length;
+			delta = 0;
+			for (let i = items.length - 1; i >= 0; i--) {
+				const item = items[i];
+				const extra = Math.min(1, remainder);
+				remainder -= extra;
+				const share = size + extra;
+				item.size = clamp(share, item.minimumSize, item.maximumSize);
+				delta += share - item.size;
+			}
+		}
+
+		return delta;
 	}
 
 	/**
@@ -1137,6 +1327,8 @@ export class SplitView<TLayoutContext = undefined, TView extends IView<TLayoutCo
 		this.state = State.Busy;
 
 		try {
+			this.endSashDrag();
+
 			// Add view
 			const container = $('.split-view-view');
 

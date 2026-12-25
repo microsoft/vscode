@@ -24,8 +24,8 @@ import { IContextKeyService } from '../../../platform/contextkey/common/contextk
 import { IMenu, IMenuService, MenuId, MenuItemAction } from '../../../platform/actions/common/actions.js';
 import { Menus } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
-import { ICommandService } from '../../../platform/commands/common/commands.js';
-import { UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
+import { ADD_CHAT_TO_SESSION_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, UNARCHIVE_CHAT_COMMAND_ID } from '../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { LocalSelectionTransfer } from '../../../platform/dnd/browser/dnd.js';
 import { TestInstantiationService } from '../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ColorScheme } from '../../../platform/theme/common/theme.js';
@@ -60,7 +60,9 @@ import { ISessionsManagementService } from '../../../workbench/contrib/sessions/
 import { ITestSessionWithChat, LegacyFakePaneState, testPaneContentOf } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISessionsProvider } from '../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import '../../browser/media/workbench.css';
-import { ISessionHost, SessionHostKind } from '../../../workbench/services/sessions/browser/sessionHost.js';
+// eslint-disable-next-line local/code-import-patterns -- Registers the Close Others command the test runs against the real chat groups.
+import '../../contrib/sessions/browser/sessionsActions.js';
+import { ISessionHost, ISessionHostService, SessionHostKind } from '../../../workbench/services/sessions/browser/sessionHost.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ISessionPaneContent } from '../../../workbench/services/sessions/common/sessionPane.js';
 
@@ -84,6 +86,7 @@ class TestChatView extends AbstractChatView {
 	constructor(
 		readonly kind: ChatViewKind,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@ISessionHost readonly host: ISessionHost,
 	) {
 		super();
 		this._register(contextKeyService.createScoped(this.element));
@@ -248,8 +251,11 @@ class TestSessionsService extends mock<ISessionsService>() {
 		this.activeSession.set(session, undefined);
 	}
 
-	override async closeChat(_session: ISession, chat: IChat): Promise<void> {
+	override async closeChat(session: ISession, chat: IChat): Promise<void> {
 		this.closedChats.push(chat.resource.toString());
+		if (session instanceof TestActiveSession) {
+			session.visibleChatTabs.set(session.visibleChatTabs.get().filter(candidate => candidate !== chat), undefined);
+		}
 	}
 
 	override closeSession(session: ISession | undefined): void {
@@ -257,6 +263,17 @@ class TestSessionsService extends mock<ISessionsService>() {
 			this.closedSessions.push(session.sessionId);
 			this.onDidCloseSession?.(session);
 		}
+	}
+}
+
+class TestCommandService extends mock<ICommandService>() {
+	readonly calls: { readonly id: string; readonly args: readonly unknown[] }[] = [];
+	handler: ((id: string, args: readonly unknown[]) => Promise<void>) | undefined;
+
+	override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T | undefined> {
+		this.calls.push({ id, args });
+		await this.handler?.(id, args);
+		return undefined;
 	}
 }
 
@@ -309,6 +326,7 @@ interface IChatGroupsHarness {
 	readonly instantiationService: TestInstantiationService;
 	readonly sessionsService: TestSessionsService;
 	readonly sessionsProvidersService: TestSessionsProvidersService;
+	readonly commandService: TestCommandService;
 	readonly chatViewFactory: TestChatViewFactory;
 	readonly configurationService: TestConfigurationService;
 	readonly chatHostOpenerService: ChatHostOpenerService;
@@ -336,6 +354,7 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, tabsReplaceHea
 		instantiationService.stub(ISessionActivityBarActivityService, store.add(new SessionActivityBarActivityService()));
 	}
 	const sessionsService = new TestSessionsService();
+	const commandService = new TestCommandService();
 	const chatViewFactory = new TestChatViewFactory();
 	const configurationService = new TestConfigurationService({ [SESSIONS_CHAT_TABS_SETTING]: SessionsChatTabsMode.Multiple });
 	instantiationService.stub(IConfigurationService, configurationService);
@@ -348,8 +367,9 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, tabsReplaceHea
 		override readonly partOptions = DEFAULT_EDITOR_PART_OPTIONS;
 	}());
 	instantiationService.stub(ISessionsService, sessionsService);
+	instantiationService.stub(ICommandService, commandService);
 	// The window host shows the active session, as the main window's does.
-	const windowHost = upcastPartial<ISessionHost>({ kind: SessionHostKind.MainWindow, parent: undefined, session: sessionsService.activeSession, chat: derived(reader => sessionsService.activeSession.read(reader)?.activeChat.read(reader)) });
+	const windowHost = upcastPartial<ISessionHost>({ id: 'main-window', kind: SessionHostKind.MainWindow, parent: undefined, session: sessionsService.activeSession, chat: derived(reader => sessionsService.activeSession.read(reader)?.activeChat.read(reader)), commandContext: { sessionHostId: 'main-window' } });
 	instantiationService.stub(ISessionHost, windowHost);
 	const focus = { viewWindow: true };
 	instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
@@ -368,15 +388,15 @@ function createHarness(disposables: Pick<DisposableStore, 'add'>, tabsReplaceHea
 	view.setSingleGroupTabsReplaceHeader(tabsReplaceHeader);
 	mainWindow.document.body.appendChild(view.element);
 	store.add(toDisposable(() => view.element.remove()));
-	return { instantiationService, sessionsService, sessionsProvidersService, chatViewFactory, configurationService, chatHostOpenerService, view, focus };
+	return { instantiationService, sessionsService, sessionsProvidersService, commandService, chatViewFactory, configurationService, chatHostOpenerService, view, focus };
 }
 
 function readBanner(view: ChatGroupsView): { readonly visible: boolean; readonly message: string | undefined; readonly action: string | undefined } {
-	const banner = view.element.querySelector<HTMLElement>('.session-readonly-banner');
+	const banner = view.element.querySelector<HTMLElement>('.chat-readonly-banner');
 	return {
 		visible: !banner?.classList.contains('hidden'),
-		message: banner?.querySelector('.session-readonly-banner-text')?.textContent ?? undefined,
-		action: banner?.querySelector('.session-readonly-banner-action:not([hidden]) .monaco-link')?.textContent ?? undefined,
+		message: banner?.querySelector('.chat-readonly-banner-text')?.textContent ?? undefined,
+		action: banner?.querySelector('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.textContent ?? undefined,
 	};
 }
 
@@ -535,7 +555,7 @@ suite('Sessions - ChatGroupsView', () => {
 	test('renders vertically split chats as independent panels', async () => {
 		const { view } = createHarness(disposables);
 		const workbench = $('.monaco-workbench.agent-sessions-workbench.mac.macos-tahoe.modern-ui-tabs.modern-ui-connected-editor-tabs.nopanel.noeditorpane.nosidebar');
-		workbench.style.cssText = '--agents-floating-panel-gap: 4px; --agents-part-corner-radius: 8px; --vscode-strokeThickness: 1px; --window-corner-radius: 16px; --modern-ui-connected-tab-border: #445566; --session-view-background: #112233; --vscode-inactiveSessionView-background: #112233;';
+		workbench.style.cssText = '--vscode-agents-layout-floatingPanelGap: 4px; --agents-floating-panel-gap: 4px; --agents-part-corner-radius: 8px; --vscode-strokeThickness: 1px; --window-corner-radius: 16px; --modern-ui-connected-tab-border: #445566; --session-view-background: #112233; --vscode-inactiveSessionView-background: #112233;';
 		const card = $('.part.sessionspart.sessions-chat-surface.agents-part-card.agents-card-surface');
 		const sessionView = $('.session-view.independent-chat-groups');
 		sessionView.appendChild(view.element);
@@ -898,6 +918,22 @@ suite('Sessions - ChatGroupsView', () => {
 		});
 	});
 
+	test('each group of a split session gives its chat view its own chat', async () => {
+		const { sessionsService, view, chatViewFactory } = createHarness(disposables);
+		const main = createChat('main');
+		const child = createChat('child', SessionStatus.Completed, main.resource);
+		const session = new TestActiveSession([main, child]);
+		sessionsService.activeSession.set(session, undefined);
+		view.setSession(paneContent(view, session), options);
+		view.layout(800, 600, 0, 0);
+		view.splitChatToSide(child.resource);
+		await timeout(0);
+
+		assert.deepStrictEqual(
+			chatViewFactory.views.filter(v => !v.isDisposed).map(v => v.host.chat.get()?.resource.toString()),
+			[main.resource.toString(), child.resource.toString()]);
+	});
+
 	test('expands a collapsed group when its chat becomes active without taking focus', async () => {
 		const { sessionsService, view } = createHarness(disposables);
 		const main = createChat('main');
@@ -1208,6 +1244,59 @@ suite('Sessions - ChatGroupsView', () => {
 		});
 	});
 
+	test('middle-clicking a chat header closes only that chat group', async () => {
+		const { commandService, configurationService, sessionsService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const secondary = createChat('secondary');
+		const session = new TestActiveSession([main, secondary]);
+		view.setSession(paneContent(view, session), options);
+		view.splitChatToSide(secondary.resource);
+		await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode.Single);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([SESSIONS_CHAT_TABS_SETTING]),
+			change: { keys: [SESSIONS_CHAT_TABS_SETTING], overrides: [] },
+			affectsConfiguration: key => key === SESSIONS_CHAT_TABS_SETTING,
+		});
+		commandService.handler = async (id, args) => {
+			assert.strictEqual(id, CLOSE_CHAT_COMMAND_ID);
+			const chat = args[1] as IChat;
+			await view.closeChatGroup(chat.resource);
+			await sessionsService.closeChat(session, chat);
+		};
+		const headers = view.element.querySelectorAll<HTMLElement>('.chat-composite-bar-session-title');
+		const event = new MouseEvent('auxclick', { bubbles: true, button: 1, cancelable: true });
+
+		headers[1].dispatchEvent(event);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			defaultPrevented: event.defaultPrevented,
+			command: commandService.calls.map(call => ({
+				id: call.id,
+				sessionMatches: call.args[0] === session,
+				chatMatches: call.args[1] === secondary,
+				hostContext: call.args[2],
+			})),
+			groupCount: view.groupCount.get(),
+			closedChats: sessionsService.closedChats,
+			groupChats: view['_groups'][0].resourceIds.get(),
+			visibleChats: session.visibleChatTabs.get().map(chat => chat.resource.toString()),
+		}, {
+			defaultPrevented: true,
+			command: [{
+				id: CLOSE_CHAT_COMMAND_ID,
+				sessionMatches: true,
+				chatMatches: true,
+				hostContext: { sessionHostId: 'main-window' },
+			}],
+			groupCount: 1,
+			closedChats: [secondary.resource.toString()],
+			groupChats: [main.resource.toString()],
+			visibleChats: [main.resource.toString()],
+		});
+	});
+
 	test('single mode replaces the current peer instead of stacking it behind the opened peer', async () => {
 		const { configurationService, sessionsService, view } = createHarness(disposables);
 		const main = createChat('main');
@@ -1467,6 +1556,59 @@ suite('Sessions - ChatGroupsView', () => {
 		});
 	}
 
+	test('dragging the only chat of a group over that group offers no drop, unlike over another group', async () => {
+		const { configurationService, instantiationService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const peer = createChat('peer');
+		const session = new TestActiveSession([main, peer], [main]);
+		view.setSession(paneContent(view, session), options);
+		await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode.Multiple);
+		configurationService.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([SESSIONS_CHAT_TABS_SETTING]),
+			change: { keys: [SESSIONS_CHAT_TABS_SETTING], overrides: [] },
+			affectsConfiguration: key => key === SESSIONS_CHAT_TABS_SETTING,
+		});
+		await view.openChatInNewGroup(peer.resource, main.resource);
+
+		const container = mainWindow.document.createElement('div');
+		disposables.add(toDisposable(() => container.remove()));
+		mainWindow.document.body.appendChild(container);
+		container.appendChild(view.element);
+		view.layout(1200, 600, 0, 0);
+		disposables.add(instantiationService.createInstance(SessionDropTarget, container, {
+			findTargetView: child => container.contains(child) ? { sessionId: session.sessionId, element: container } : undefined,
+		}));
+
+		const dragOverBottomEdge = (resource: string, dataTransfer: DataTransfer) => {
+			const group = view['_groups'].find(group => group.activeResourceId.get() === resource)!.view.element;
+			const bounds = group.getBoundingClientRect();
+			const clientX = bounds.left + bounds.width / 2;
+			const clientY = bounds.bottom - 1;
+			group.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer, clientX, clientY }));
+			const overlay = view.element.querySelector<HTMLElement>('#monaco-workbench-chat-group-drop-overlay');
+			overlay?.dispatchEvent(new DragEvent('dragover', { bubbles: true, dataTransfer, clientX, clientY }));
+			const indicator = overlay?.querySelector<HTMLElement>('.chat-group-drop-overlay-indicator');
+			const shown = indicator ? { opacity: indicator.style.opacity, top: indicator.style.top } : undefined;
+			view.element.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
+			return shown;
+		};
+		const peerDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: peerDrag }), session.sessionId, peer.resource);
+		const mainDrag = new DataTransfer();
+		fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer: mainDrag }), session.sessionId, main.resource);
+
+		assert.deepStrictEqual({
+			peerOverOwnGroup: dragOverBottomEdge(peer.resource.toString(), peerDrag),
+			peerOverMainGroup: dragOverBottomEdge(main.resource.toString(), peerDrag),
+			mainOverOwnGroup: dragOverBottomEdge(main.resource.toString(), mainDrag),
+		}, {
+			peerOverOwnGroup: { opacity: '0', top: '0px' },
+			peerOverMainGroup: { opacity: '1', top: '50%' },
+			mainOverOwnGroup: { opacity: '0', top: '0px' },
+		});
+	});
+
 	for (const mode of [SessionsChatTabsMode.Single, SessionsChatTabsMode.Multiple]) {
 		test(`split child panes show parent context and only multiple mode can merge them (${mode})`, async () => {
 			const { configurationService, view } = createHarness(disposables);
@@ -1557,6 +1699,39 @@ suite('Sessions - ChatGroupsView', () => {
 			parent: main.resource.toString(),
 			activeChat: child.resource.toString(),
 			closedSessions: [],
+		});
+	});
+
+	test('double-clicking the empty tab row of an inactive split group adds the chat to that group', async () => {
+		disposables.add(CommandsRegistry.registerCommand(ADD_CHAT_TO_SESSION_COMMAND_ID, () => { }));
+		const { commandService, sessionsService, view } = createHarness(disposables);
+		const main = createChat('main');
+		const secondary = createChat('secondary');
+		const next = createChat('next');
+		const session = new TestActiveSession([main, secondary, next], [main, secondary]);
+		view.setSession(paneContent(view, session), options);
+		view.splitChatToSide(secondary.resource);
+		await timeout(0);
+		// The command opens the new chat, as New Nested Session does.
+		commandService.handler = async id => {
+			if (id === ADD_CHAT_TO_SESSION_COMMAND_ID) {
+				await sessionsService.openChat(session, next.resource);
+			}
+		};
+		const activeBefore = view['_activeGroup']?.activeResourceId.get();
+
+		view['_groups'][0].view.element.querySelector<HTMLElement>('.chat-composite-bar-tabs-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			activeBefore,
+			groups: view['_groups'].map(group => group.resourceIds.get()),
+		}, {
+			activeBefore: secondary.resource.toString(),
+			groups: [
+				[main.resource.toString(), next.resource.toString()],
+				[secondary.resource.toString()],
+			],
 		});
 	});
 
@@ -2259,6 +2434,31 @@ suite('Sessions - ChatGroupsView', () => {
 				groupActiveChat: main.resource.toString(),
 			});
 		});
+
+		test(`Close Others keeps the chat of the tab selected instead of restoring the owning chat of the closed active ${originKind}`, async () => {
+			const { instantiationService, sessionsService, view } = createHarness(disposables);
+			const main = createChat('main');
+			const child = createChat('child', SessionStatus.Completed, main.resource, originKind);
+			const kept = createChat('kept');
+			const session = new TestActiveSession([main, child, kept]);
+			view.setSession(paneContent(view, session), options);
+			await sessionsService.openChat(session, child.resource);
+			const host = instantiationService.get(ISessionHost);
+			instantiationService.stub(ISessionHostService, upcastPartial<ISessionHostService>({ getHost: id => id === host.id ? host : undefined }));
+
+			await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(CLOSE_OTHER_CHATS_COMMAND_ID)!.handler(accessor, session, kept, host.commandContext, [main, child, kept]));
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				closedChats: sessionsService.closedChats,
+				sessionActiveChat: session.activeChat.get().resource.toString(),
+				groupActiveChat: view['_activeGroup']?.activeResourceId.get(),
+			}, {
+				closedChats: [main.resource.toString(), child.resource.toString()],
+				sessionActiveChat: kept.resource.toString(),
+				groupActiveChat: kept.resource.toString(),
+			});
+		});
 	}
 
 	test('reopening a manually moved subagent preserves its group', async () => {
@@ -2486,8 +2686,8 @@ suite('Sessions - ChatGroupsView', () => {
 		};
 		current.historyStatus.set(failure, undefined);
 		const failed = readBanner(view);
-		const announcement = view.element.querySelector('.session-readonly-banner-announcement')?.textContent;
-		const link = view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!;
+		const announcement = view.element.querySelector('.chat-readonly-banner-announcement')?.textContent;
+		const link = view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!;
 		link.focus();
 		link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 		link.click();
@@ -2499,7 +2699,7 @@ suite('Sessions - ChatGroupsView', () => {
 		assert.deepStrictEqual({
 			quiet, failed, announcement, refreshing,
 			connectionAction: readBanner(view).action !== 'Refresh',
-			bannerCount: view.element.querySelectorAll('.session-readonly-banner:not(.hidden)').length,
+			bannerCount: view.element.querySelectorAll('.chat-readonly-banner:not(.hidden)').length,
 			connectCalls: provider.connectCalls,
 		}, {
 			quiet: false,
@@ -2524,7 +2724,7 @@ suite('Sessions - ChatGroupsView', () => {
 			action: { label: 'Refresh', run: async () => { } },
 		}, undefined);
 		const whileArchived = readBanner(view);
-		const actions = [...view.element.querySelectorAll('.session-readonly-banner-action:not([hidden]) a')].map(link => link.textContent);
+		const actions = [...view.element.querySelectorAll('.chat-readonly-banner-action:not([hidden]) a')].map(link => link.textContent);
 		transaction(tx => {
 			session.isArchived.set(false, tx);
 			chat.interactivity.set(ChatInteractivity.DraftOnly, tx);
@@ -2577,14 +2777,14 @@ suite('Sessions - ChatGroupsView', () => {
 			const quiet = readBanner(view).visible;
 			current.onInput?.();
 			const afterInput = readBanner(view);
-			const link = view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!;
+			const link = view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!;
 			link.focus();
 			link.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
 			link.click();
 			const reopening = {
 				banner: readBanner(view),
-				progressIcon: !!view.element.querySelector('.session-readonly-banner-icon .codicon-sync'),
-				announcement: view.element.querySelector('.session-readonly-banner-announcement')?.textContent,
+				progressIcon: !!view.element.querySelector('.chat-readonly-banner-icon .codicon-sync'),
+				announcement: view.element.querySelector('.chat-readonly-banner-announcement')?.textContent,
 				blocked: current.isInputBlocked.get(),
 			};
 			await pending.complete(false);
@@ -2592,7 +2792,7 @@ suite('Sessions - ChatGroupsView', () => {
 			current.onInput?.();
 			const failedAgain = readBanner(view);
 			pending = new DeferredPromise<boolean>();
-			view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')!.click();
+			view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')!.click();
 			await pending.complete(true);
 			await timeout(0);
 			assert.deepStrictEqual({
@@ -2713,7 +2913,7 @@ suite('Sessions - ChatGroupsView', () => {
 		chatViewFactory.views[chatViewFactory.views.length - 1].hasVisibleTranscriptContent.set(true, undefined);
 		const hostNotRunning = readBanner(view);
 
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 		remoteConnectionStatus.set({ kind: 'disconnected', reason: SessionRemoteConnectionFailureReason.Unknown }, undefined);
 
 		assert.deepStrictEqual({
@@ -3032,7 +3232,7 @@ suite('Sessions - ChatGroupsView', () => {
 			recovery: readRemoteHostUnavailableState(view).visible,
 		};
 		provider.connectGate = undefined;
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 		await timeout(0);
 
 		assert.deepStrictEqual({ failed, connects: provider.connectCalls }, {
@@ -3494,7 +3694,7 @@ suite('Sessions - ChatGroupsView', () => {
 
 		view.setSession(paneContent(view, session), options);
 		const banner = readBanner(view);
-		view.element.querySelector<HTMLElement>('.session-readonly-banner-action .monaco-link')?.click();
+		view.element.querySelector<HTMLElement>('.chat-readonly-banner-action .monaco-link')?.click();
 
 		assert.deepStrictEqual({ banner, commands }, {
 			banner: { visible: true, message: 'Archived sessions are read-only.', action: 'Unarchive' },
@@ -3595,7 +3795,7 @@ suite('Sessions - ChatGroupsView', () => {
 
 			await timeout(5_500);
 			const banner = readBanner(view);
-			view.element.querySelector<HTMLElement>('.session-readonly-banner-action:not([hidden]) .monaco-link')?.click();
+			view.element.querySelector<HTMLElement>('.chat-readonly-banner-action:not([hidden]) .monaco-link')?.click();
 
 			assert.deepStrictEqual({ banner, reconnectNowCalls: provider.reconnectNowCalls }, {
 				banner: { visible: true, message: 'Reconnecting to WSL: Ubuntu in 7s', action: 'Try Now' },

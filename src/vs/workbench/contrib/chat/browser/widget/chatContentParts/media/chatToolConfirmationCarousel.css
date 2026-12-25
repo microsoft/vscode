@@ -11,6 +11,20 @@
 	flex-direction: column;
 }
 
+.chat-request-navigation {
+	.chat-tool-carousel-nav-arrows {
+		display: flex;
+		align-items: center;
+	}
+
+	.chat-tool-carousel-step-indicator {
+		font-size: var(--vscode-chat-font-size-body-s);
+		color: var(--vscode-descriptionForeground);
+		white-space: nowrap;
+		padding: 0 4px;
+	}
+}
+
 /* Card chrome comes from widget/media/chatCard.css. */
 .chat-tool-confirmation-carousel {
 	color: var(--vscode-foreground);
@@ -94,11 +108,6 @@
 	.monaco-button:focus {
 		outline: none !important;
 		box-shadow: none !important;
-	}
-
-	.chat-tool-carousel-nav-arrows {
-		display: flex;
-		align-items: center;
 	}
 
 	&.chat-tool-carousel-content-expanded {
@@ -226,13 +235,6 @@
 			align-items: center;
 			gap: 4px;
 		}
-	}
-
-	.chat-tool-carousel-step-indicator {
-		font-size: var(--vscode-chat-font-size-body-s);
-		color: var(--vscode-descriptionForeground);
-		white-space: nowrap;
-		padding: 0 4px;
 	}
 }
 

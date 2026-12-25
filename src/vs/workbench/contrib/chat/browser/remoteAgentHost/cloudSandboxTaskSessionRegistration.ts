@@ -73,6 +73,7 @@ export class CloudSandboxTaskSessionRegistration extends Disposable {
 			provideChatSessionContent: (resource, token) => routing.open(resource, token),
 			resolveChatResponseUri: (resource, href, kind) => routing.handler(resource)?.resolveChatResponseUri?.(resource, href, kind) ?? href,
 			provideChatInputCompletions: async (resource, params, token) => routing.handler(resource)?.provideChatInputCompletions?.(resource, params, token),
+			requestInputSuggestion: async resource => routing.handler(resource)?.requestInputSuggestion?.(resource),
 			provideChatInputCompletionTriggerCharacters: () => routing.completionTriggerCharacters(),
 			onDidChangeChatInputCompletionTriggerCharacters: routing.onDidChangeCompletionTriggerCharacters,
 			updateChatSessionMetadata: (resource, metadata) => routing.handler(resource)?.updateChatSessionMetadata?.(resource, metadata) ?? false,

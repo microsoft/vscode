@@ -19,24 +19,24 @@ import type { IAgentHostSavedChatReadContext } from '../../../node/agentHostSave
 import { IAgentSdkDownloader } from '../../../node/agentSdkDownloader.js';
 import { encodeCodexChat } from '../../../node/codex/codexChatBacking.js';
 import { CodexSavedChatReader } from '../../../node/codex/codexSavedChatReader.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createSessionDataService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
 
 function savedThread(id: string): Thread {
 	return {
-		id, sessionId: id, environments: null, extra: null, forkedFromId: null, parentThreadId: null,
+		id, sessionId: id, environments: null, extra: null, forkedFromId: null, parentThreadId: null, attachedToThreadId: null,
 		preview: 'Earlier question', ephemeral: false, section: null, sectionEnteredAt: null, projectId: null,
 		historyMode: 'legacy', modelProvider: 'openai', model: null, reasoningEffort: null,
 		createdAt: 1, updatedAt: 2, recencyAt: null, status: { type: 'notLoaded' }, path: null,
 		cwd: '/workspace', cliVersion: '0.157.0', originator: 'vscode_agent_host', source: 'vscode',
 		canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null,
-		name: null, daybreakEnabled: null,
+		name: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 		turns: [{
 			id: 'turn-1', rootTurnId: null, status: 'completed', itemsView: 'full', error: null,
 			startedAt: null, completedAt: null, durationMs: null,
 			items: [
 				{ type: 'userMessage', id: 'message-1', clientId: null, content: [{ type: 'text', text: 'Earlier question', text_elements: [] }] },
-				{ type: 'agentMessage', id: 'message-2', text: 'Saved answer', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null },
+				{ type: 'agentMessage', id: 'message-2', text: 'Saved answer', phase: 'final_answer', memoryCitation: null, delivery: null, questions: null, moderation: null },
 			],
 		}],
 	};

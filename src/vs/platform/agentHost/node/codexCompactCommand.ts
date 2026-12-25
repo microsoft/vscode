@@ -24,8 +24,8 @@ export class CodexCompactCompletionProvider implements IAgentHostCompletionItemP
 		private readonly _providerForSession: (session: URI) => string | undefined = AgentSession.provider,
 	) { }
 
-	async provideCompletionItems(params: CompletionsParams, _context: IAgentHostCompletionContext, _token: CancellationToken): Promise<readonly CompletionItem[]> {
-		if (this._providerForSession(params.channel) !== CODEX_AGENT_PROVIDER_ID || !this._hasHistory(params.channel)) {
+	async provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, _token: CancellationToken): Promise<readonly CompletionItem[]> {
+		if (!context.session || this._providerForSession(context.session) !== CODEX_AGENT_PROVIDER_ID || !this._hasHistory(params.channel)) {
 			return [];
 		}
 		const leading = extractLeadingSlashToken(params.text, params.offset);

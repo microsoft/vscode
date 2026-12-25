@@ -15,8 +15,14 @@ import { IContextMenuMenuDelegate, IContextMenuService } from '../../../contextv
 import { IKeybindingService } from '../../../keybinding/common/keybinding.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { TestTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
-import { IMenuItemHide, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../common/actions.js';
-import { HiddenItemStrategy, IWorkbenchToolBarOptions, WorkbenchToolBar } from '../../browser/toolbar.js';
+import { IMenu, IMenuChangeEvent, IMenuItemHide, IMenuService, MenuId, MenuItemAction, SubmenuItemAction } from '../../common/actions.js';
+import { HiddenItemStrategy, IMenuWorkbenchToolBarOptions, IWorkbenchToolBarOptions, MenuWorkbenchToolBar, WorkbenchToolBar } from '../../browser/toolbar.js';
+import { ActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { DropdownMenuActionViewItem } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
+import { IActionViewItemService } from '../../browser/actionViewItemService.js';
+import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 
 class TestWorkbenchToolBar extends WorkbenchToolBar {
 	async runAction(action: IAction): Promise<void> {
@@ -217,4 +223,197 @@ suite('WorkbenchToolBar', () => {
 			contextMenu: ['Configure Keybinding (disabled)', 'Hide optional1', '---', 'optional1 (checked)', 'optional2'],
 		});
 	});
+
+	test('a submenu marked as always shown cannot be hidden, without being listed in the toolbar options', () => {
+		const hidden = new Set(['fixed']);
+		const createHideActions = (id: string): IMenuItemHide => ({
+			get isHidden() { return hidden.has(id); },
+			get isModifiedFromDefault() { return hidden.has(id); },
+			hide: toAction({ id: `hide/${id}`, label: `Hide ${id}`, run: () => { hidden.add(id); } }),
+			toggle: toAction({ id: `toggle/${id}`, label: id, checked: !hidden.has(id), run: () => { } }),
+		});
+		const fixed = new SubmenuItemAction({ title: 'fixed', submenu: MenuId.CommandPalette, isAlwaysShown: true }, createHideActions('fixed'), [toAction({ id: 'child', label: 'child', run: () => { } })]);
+		const optional = new MenuItemAction({ id: 'optional', title: 'optional' }, undefined, undefined, createHideActions('optional'), undefined, new class extends mock<IContextKeyService>() { }(), new class extends mock<ICommandService>() { }());
+		let contextMenuActions: readonly string[] = [];
+		const toolBar = createToolBar(new TestTelemetryService(), {}, delegate => {
+			contextMenuActions = delegate.getActions().map(action => action instanceof Separator ? '---' : `${action.label}${action.checked ? ' (checked)' : ''}`);
+		});
+		toolBar.setActions([fixed, optional]);
+		toolBar.getItemElement(0)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+
+		// Shown despite the hidden state stored for it, and its context menu lists only the items that can be hidden.
+		assert.deepStrictEqual({ shown: [0, 1].map(index => toolBar.getItemAction(index)?.label), contextMenu: contextMenuActions }, {
+			shown: ['fixed', 'optional'],
+			contextMenu: ['optional (checked)'],
+		});
+	});
+
+	test('keeps its context menu with the rendered items while a dropdown defers setActions', () => runWithFakedTimers({}, async () => {
+		const createHideActions = (id: string): IMenuItemHide => ({
+			isHidden: false,
+			isModifiedFromDefault: false,
+			hide: toAction({ id: `hide/${id}`, label: `Hide ${id}`, run: () => { } }),
+			toggle: toAction({ id: `toggle/${id}`, label: id, checked: true, run: () => { } }),
+		});
+		const createAction = (id: string) => new MenuItemAction({ id, title: id }, undefined, undefined, createHideActions(id), undefined, new class extends mock<IContextKeyService>() { }(), new class extends mock<ICommandService>() { }());
+		const more = toAction({ id: 'more', label: 'more', run: () => { } });
+		let contextMenuActions: readonly string[] = [];
+		let onHide: (() => void) | undefined;
+		const toolBar = createToolBar(new TestTelemetryService(), {}, delegate => {
+			contextMenuActions = delegate.getActions().map(action => action instanceof Separator ? '---' : `${action.label}${action.checked ? ' (checked)' : ''}`);
+			onHide = () => delegate.onHide?.(false);
+		});
+		const snapshot = () => {
+			toolBar.getItemElement(0)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+			return { shown: [0, 1].map(index => toolBar.getItemAction(index)?.label), contextMenu: contextMenuActions };
+		};
+
+		toolBar.setActions([createAction('old1'), createAction('old2')], [more]);
+		const overflow = toolBar.getItemViewItem(toolBar.getItemsLength() - 1);
+		assert.ok(overflow instanceof DropdownMenuActionViewItem);
+		overflow.show();
+		const closeOverflow = onHide;
+
+		toolBar.setActions([createAction('new1'), createAction('new2')], [more]);
+		const whileOpen = snapshot();
+
+		closeOverflow?.();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ whileOpen, afterClose: snapshot() }, {
+			whileOpen: { shown: ['old1', 'old2'], contextMenu: ['Configure Keybinding', 'Hide old1', '---', 'old1 (checked)', 'old2 (checked)'] },
+			afterClose: { shown: ['new1', 'new2'], contextMenu: ['Configure Keybinding', 'Hide new1', '---', 'new1 (checked)', 'new2 (checked)'] },
+		});
+	}));
+});
+
+suite('MenuWorkbenchToolBar', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+	const toolBarMenuId = new MenuId('MenuWorkbenchToolBarResetTest');
+	const submenuId = new MenuId('MenuWorkbenchToolBarResetTestSubmenu');
+
+	function resetFromContextMenu(options: IMenuWorkbenchToolBarOptions): (readonly MenuId[])[] | 'no Reset Menu' {
+		const resetCalls: (readonly MenuId[])[] = [];
+		let shownActions: readonly IAction[] = [];
+		const contextKeyService = new class extends mock<IContextKeyService>() { }();
+		const commandService = new class extends mock<ICommandService>() { }();
+		const createHide = (isHidden: boolean): IMenuItemHide => ({
+			hide: toAction({ id: 'hide', label: 'Hide', run() { } }),
+			toggle: toAction({ id: 'toggle', label: 'Toggle', checked: !isHidden, run() { } }),
+			isHidden,
+			isModifiedFromDefault: isHidden,
+		});
+		const other = new MenuItemAction({ id: 'other', title: 'Other' }, undefined, undefined, createHide(false), undefined, contextKeyService, commandService);
+		// Hidden while inlined, so its hidden state is stored under the submenu.
+		const inlined = new MenuItemAction({ id: 'inlined', title: 'Inlined' }, undefined, undefined, createHide(true), undefined, contextKeyService, commandService);
+		const submenu = new SubmenuItemAction({ title: 'Submenu', submenu: submenuId }, createHide(false), [inlined]);
+		const toolBar = disposables.add(new MenuWorkbenchToolBar($('div'), toolBarMenuId, {
+			...options,
+			toolbarOptions: { shouldInlineSubmenu: action => action.actions.length <= 1 },
+			actionViewItemProvider: (action, viewItemOptions) => new ActionViewItem(undefined, action, viewItemOptions),
+		},
+			new class extends mock<IMenuService>() {
+				override createMenu(): IMenu { return { onDidChange: Event.None, dispose() { }, getActions: () => [['navigation', [other, submenu]]] }; }
+				override resetHiddenStates(ids?: readonly MenuId[]): void { resetCalls.push(ids!); }
+			}(),
+			contextKeyService,
+			new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuDelegate | IContextMenuMenuDelegate): void { shownActions = delegate.getActions?.() ?? []; }
+			}(),
+			new class extends mock<IKeybindingService>() {
+				override lookupKeybinding() { return undefined; }
+			}(),
+			commandService,
+			new TestTelemetryService(),
+			new class extends mock<IActionViewItemService>() {
+				override readonly onDidChange = Event.None;
+				override lookUp() { return undefined; }
+			}(),
+			new class extends mock<IInstantiationService>() { }(),
+		));
+		toolBar.getItemElement(0)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		const resetAction = shownActions.find(a => a.id === 'resetThisMenu');
+		resetAction?.run();
+		return resetAction ? resetCalls : 'no Reset Menu';
+	}
+
+	test('Reset Menu also resets the hidden states of inlined submenus', () => {
+		assert.deepStrictEqual({
+			default: resetFromContextMenu({}),
+			resetDisabled: resetFromContextMenu({ resetMenu: undefined }),
+		}, {
+			default: [[toolBarMenuId, submenuId]],
+			resetDisabled: 'no Reset Menu',
+		});
+	});
+
+	test('notifies menu item changes once a deferred update has rendered them', () => runWithFakedTimers({}, async () => {
+		const contextKeyService = new class extends mock<IContextKeyService>() { }();
+		const commandService = new class extends mock<ICommandService>() { }();
+		const createAction = (id: string) => new MenuItemAction({ id, title: id }, undefined, undefined, undefined, undefined, contextKeyService, commandService);
+		const onDidChangeMenu = disposables.add(new Emitter<IMenuChangeEvent>());
+		const onDidChangeActionViewItems = disposables.add(new Emitter<MenuId>());
+		let groups: [string, MenuItemAction[]][] = [['navigation', [createAction('primary1')]], ['more', [createAction('secondary')]]];
+		const menu: IMenu = { onDidChange: onDidChangeMenu.event, dispose() { }, getActions: () => groups };
+		const changeMenu = (newGroups: [string, MenuItemAction[]][]) => {
+			groups = newGroups;
+			onDidChangeMenu.fire({ menu, isStructuralChange: true, isToggleChange: false, isEnablementChange: false });
+		};
+		let onHide: (() => void) | undefined;
+		const toolBar = disposables.add(new MenuWorkbenchToolBar($('div'), toolBarMenuId, {
+			actionViewItemProvider: (action, viewItemOptions) => new ActionViewItem(undefined, action, viewItemOptions),
+		},
+			new class extends mock<IMenuService>() {
+				override createMenu(): IMenu { return menu; }
+			}(),
+			contextKeyService,
+			new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuDelegate | IContextMenuMenuDelegate): void { onHide = () => delegate.onHide?.(false); }
+			}(),
+			new class extends mock<IKeybindingService>() {
+				override lookupKeybinding() { return undefined; }
+			}(),
+			commandService,
+			new TestTelemetryService(),
+			new class extends mock<IActionViewItemService>() {
+				override readonly onDidChange = onDidChangeActionViewItems.event;
+				override lookUp() { return undefined; }
+			}(),
+			new class extends mock<IInstantiationService>() { }(),
+		));
+		// What the toolbar rendered when notified, as the pane composite title checks `isEmpty()`
+		const notifications: (string | undefined)[] = [];
+		let refreshed = false;
+		disposables.add(toolBar.onDidChangeMenuItems(() => {
+			notifications.push(toolBar.isEmpty() ? 'empty' : toolBar.getItemAction(0)?.label);
+			if (!refreshed) {
+				refreshed = true;
+				toolBar.refresh();
+			}
+		}));
+		const snapshot = () => ({
+			notifications: [...notifications],
+			items: Array.from({ length: toolBar.getItemsLength() }, (_, index) => toolBar.getItemAction(index)?.label),
+		});
+
+		changeMenu([['navigation', [createAction('primary2')]], ['more', [createAction('secondary')]]]);
+		const closed = snapshot();
+
+		const overflow = toolBar.getItemViewItem(toolBar.getItemsLength() - 1);
+		assert.ok(overflow instanceof DropdownMenuActionViewItem);
+		overflow.show();
+		changeMenu([]);
+		// Replaces the deferred update, which must still notify
+		onDidChangeActionViewItems.fire(toolBarMenuId);
+		const whileOpen = snapshot();
+
+		onHide?.();
+		await new Promise(resolve => setTimeout(resolve, 0));
+
+		assert.deepStrictEqual({ closed, whileOpen, afterClose: snapshot() }, {
+			closed: { notifications: ['primary2'], items: ['primary2', 'More Actions...'] },
+			whileOpen: { notifications: ['primary2'], items: ['primary2', 'More Actions...'] },
+			afterClose: { notifications: ['primary2', 'empty'], items: [] },
+		});
+	}));
 });

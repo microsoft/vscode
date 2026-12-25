@@ -8,13 +8,14 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../ba
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { nullDocumentDiff } from '../../../../../../editor/common/diff/documentDiffProvider.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
+import { AgentSessionsModel, getNonEmptyAgentChangesSummary } from '../../../browser/agentSessions/agentSessionsModel.js';
 import { LocalAgentsSessionsController } from '../../../browser/agentSessions/localAgentSessionsController.js';
 import { IChatDetail, IChatService, ResponseModelState } from '../../../common/chatService/chatService.js';
 import { chatModelToChatDetail } from '../../../common/chatService/chatServiceImpl.js';
@@ -41,6 +42,7 @@ function createTestTiming(options?: {
 interface MockChatModel extends IChatModel {
 	setCustomTitle(title: string): void;
 	setRequestInProgress(inProgress: boolean): void;
+	setEntryDiff(index: number, state: ModifiedFileEntryState, added: number, removed: number): void;
 	addFirstRequest(): void;
 	removeRequests(): void;
 }
@@ -139,6 +141,15 @@ function createMockChatModel(options: {
 			}
 			requestInProgress.set(inProgress, undefined);
 			_onDidChange.fire({ kind: 'changedRequest' } as IChatChangedRequestEvent);
+		},
+		setEntryDiff: (index: number, state: ModifiedFileEntryState, added: number, removed: number) => {
+			const entry = editingSessionEntries?.[index];
+			assert.ok(entry);
+			transaction(tx => {
+				entry.state.set(state, tx);
+				entry.linesAdded.set(added, tx);
+				entry.linesRemoved.set(removed, tx);
+			});
 		},
 		addFirstRequest: () => {
 			if (hasRequests) {
@@ -434,6 +445,70 @@ suite('LocalAgentsSessionsController', () => {
 	});
 
 	suite('Session Statistics', () => {
+		test('updates the sidebar diff on hunk and file undo without a chat event', async () => {
+			return runWithFakedTimers({}, async () => {
+				const model = createMockChatModel({
+					sessionResource: LocalChatSessionUri.forSession('undo'),
+					editingSession: {
+						entries: [
+							{ state: ModifiedFileEntryState.Modified, linesAdded: 54, linesRemoved: 6, modifiedURI: URI.file('/changed.ts') },
+							{ state: ModifiedFileEntryState.Modified, linesAdded: 0, linesRemoved: 3, modifiedURI: URI.file('/deleted.ts') },
+						],
+					},
+				});
+				mockChatService.setLiveSessionItems([await chatModelToChatDetail(model)]);
+				mockChatService.addSession(model);
+				const controller = createController();
+				const sessions = disposables.add(instantiationService.createInstance(AgentSessionsModel));
+				await sessions.resolve(localChatSessionType);
+				disposables.add(controller.onDidChangeChatSessionItems(delta => mockChatSessionsService.fireDidChangeSessionItems(delta)));
+
+				const updateDiff = async (index: number, state: ModifiedFileEntryState, added: number, removed: number) => {
+					const changed = Event.toPromise(sessions.onDidChangeSessions);
+					model.setEntryDiff(index, state, added, removed);
+					await changed;
+					return sessions.sessions[0].changes;
+				};
+
+				const initial = sessions.sessions[0].changes;
+				const afterHunk = await updateDiff(0, ModifiedFileEntryState.Modified, 4, 1);
+				// Restoring a deleted file changes its state but not its recorded line count.
+				const afterFile = await updateDiff(1, ModifiedFileEntryState.Rejected, 0, 3);
+				const afterAll = await updateDiff(0, ModifiedFileEntryState.Rejected, 0, 0);
+
+				assert.deepStrictEqual({ initial, afterHunk, afterFile, afterAll: getNonEmptyAgentChangesSummary(afterAll) }, {
+					initial: { files: 2, insertions: 54, deletions: 9 },
+					afterHunk: { files: 2, insertions: 4, deletions: 4 },
+					afterFile: { files: 1, insertions: 4, deletions: 1 },
+					afterAll: undefined,
+				});
+			});
+		});
+
+		test('retains previous stats until the local editing session resolves with no entries', async () => {
+			return runWithFakedTimers({}, async () => {
+				const history = createHistoryItem('undo-all');
+				mockChatService.setHistorySessionItems([{ ...history, stats: { fileCount: 1, added: 54, removed: 6 } }]);
+				createController();
+				const sessions = disposables.add(instantiationService.createInstance(AgentSessionsModel));
+				await sessions.resolve(localChatSessionType);
+
+				mockChatService.setHistorySessionItems([history]);
+				await sessions.resolve(localChatSessionType);
+				const unresolved = sessions.sessions[0].changes;
+
+				const model = createMockChatModel({ sessionResource: history.sessionResource, editingSession: { entries: [] } });
+				mockChatService.addSession(model);
+				mockChatService.setLiveSessionItems([await chatModelToChatDetail(model)]);
+				await sessions.resolve(localChatSessionType);
+
+				assert.deepStrictEqual({ unresolved, resolved: getNonEmptyAgentChangesSummary(sessions.sessions[0].changes) }, {
+					unresolved: { files: 1, insertions: 54, deletions: 6 },
+					resolved: undefined,
+				});
+			});
+		});
+
 		test('should return statistics for sessions with modified entries', async () => {
 			return runWithFakedTimers({}, async () => {
 				const controller = createController();

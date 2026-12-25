@@ -182,6 +182,8 @@ const listSmoothScrolling = 'workbench.list.smoothScrolling';
 const mouseWheelScrollSensitivityKey = 'workbench.list.mouseWheelScrollSensitivity';
 const fastScrollSensitivityKey = 'workbench.list.fastScrollSensitivity';
 const treeExpandMode = 'workbench.tree.expandMode';
+const treeCollapseRecursive = 'workbench.tree.collapseRecursive';
+const treeAutoCollapseCheckedFolders = 'workbench.tree.autoCollapseCheckedFolders';
 const treeStickyScroll = 'workbench.tree.enableStickyScroll';
 const treeStickyScrollMaxElements = 'workbench.tree.stickyScrollMaxItemCount';
 
@@ -1168,6 +1170,7 @@ function workbenchTreeDataPreamble<T, TFilterData, TOptions extends IAbstractTre
 			paddingBottom: paddingBottom,
 			hideTwistiesOfChildlessElements: options.hideTwistiesOfChildlessElements,
 			expandOnlyOnTwistieClick: options.expandOnlyOnTwistieClick ?? (configurationService.getValue<'singleClick' | 'doubleClick'>(treeExpandMode) === 'doubleClick'),
+			collapseRecursive: options.collapseRecursive ?? configurationService.getValue<boolean>(treeCollapseRecursive),
 			contextViewProvider: contextViewService as IContextViewProvider,
 			findWidgetStyles: defaultFindWidgetStyles,
 			enableStickyScroll: options.enableStickyScroll ?? Boolean(configurationService.getValue(treeStickyScroll)),
@@ -1320,6 +1323,9 @@ class WorkbenchTreeInternals<TInput, T, TFilterData> {
 				}
 				if (e.affectsConfiguration(treeExpandMode) && options.expandOnlyOnTwistieClick === undefined) {
 					newOptions = { ...newOptions, expandOnlyOnTwistieClick: configurationService.getValue<'singleClick' | 'doubleClick'>(treeExpandMode) === 'doubleClick' };
+				}
+				if (e.affectsConfiguration(treeCollapseRecursive) && options.collapseRecursive === undefined) {
+					newOptions = { ...newOptions, collapseRecursive: configurationService.getValue<boolean>(treeCollapseRecursive) };
 				}
 				if (e.affectsConfiguration(treeStickyScroll) && options.enableStickyScroll === undefined) {
 					const enableStickyScroll = configurationService.getValue<boolean>(treeStickyScroll);
@@ -1480,6 +1486,16 @@ configurationRegistry.registerConfiguration({
 			enum: ['singleClick', 'doubleClick'],
 			default: 'singleClick',
 			description: localize('expand mode', "Controls how tree folders are expanded when clicking the folder names. Note that some trees and lists might choose to ignore this setting if it is not applicable."),
+		},
+		[treeCollapseRecursive]: {
+			type: 'boolean',
+			default: false,
+			markdownDescription: localize('collapse recursive', "Controls whether collapsing a folder in a tree also collapses all its subfolders. Hold `Alt` (`Option` on macOS) while clicking to reverse this behavior."),
+		},
+		[treeAutoCollapseCheckedFolders]: {
+			type: 'boolean',
+			default: false,
+			description: localize('auto collapse checked folders', "Controls whether folders in trees are automatically collapsed when all their sub-items have been checked. This setting applies to tree views that support checkboxes."),
 		},
 		[treeStickyScroll]: {
 			type: 'boolean',

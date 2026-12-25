@@ -13,11 +13,13 @@ import { IMarkdownString, MarkdownString } from '../../../../../../../base/commo
 import { KeyCode } from '../../../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
+import { hasKey } from '../../../../../../../base/common/types.js';
 import { generateUuid } from '../../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../../nls.js';
 import { defaultButtonStyles } from '../../../../../../../platform/theme/browser/defaultStyles.js';
 import { CHAT_CARD_HEADER_ACTIONS_CLASS, CHAT_CARD_LARGE_CLASS, chatCardButtonStyles } from '../../chatCard.js';
 import { IChatToolInvocation, ToolConfirmKind } from '../../../../common/chatService/chatService.js';
+import type { ChatQuestionCarouselPart } from '../chatQuestionCarouselPart.js';
 import { ChatToolInvocationPart } from './chatToolInvocationPart.js';
 import '../media/chatToolConfirmationCarousel.css';
 
@@ -44,24 +46,32 @@ interface ICarouselToolItem {
 	toolPart?: ChatToolInvocationPart;
 }
 
-export class ChatToolConfirmationCarouselPart extends Disposable {
-	public readonly domNode: HTMLElement;
+type CarouselItem = ICarouselToolItem | ChatQuestionCarouselPart;
 
-	private readonly _onDidEmpty = this._register(new Emitter<void>());
+function isToolItem(item: CarouselItem): item is ICarouselToolItem {
+	return hasKey(item, { tool: true });
+}
+
+/** Pages through pending requests without combining the answers or approval scopes of different requests. */
+export class ChatToolConfirmationCarouselPart extends Disposable {
+	readonly domNode = dom.$('.chat-input-request-carousel');
+	private readonly toolCard: HTMLElement;
+	private readonly toolActions: HTMLElement;
+	private readonly navigation: HTMLElement;
+
+	private readonly _onDidEmpty = this._register(new Emitter<boolean>());
 	readonly onDidEmpty = this._onDidEmpty.event;
 	private readonly _onDidChangeActiveSubagent = this._register(new Emitter<string | undefined>());
 	readonly onDidChangeActiveSubagent = this._onDidChangeActiveSubagent.event;
 
-	private readonly items: ICarouselToolItem[] = [];
-	private readonly toolCallIds = new Set<string>();
+	private readonly items: CarouselItem[] = [];
+	private readonly tools = new Map<string, ICarouselToolItem>();
 	private activeIndex = 0;
 
 	private readonly collapsedTitle: HTMLElement;
 	private readonly agentLabel: HTMLButtonElement;
 	private readonly contentContainer: HTMLElement;
 	private readonly stepIndicator: HTMLElement;
-	private readonly prevButton: Button;
-	private readonly nextButton: Button;
 	private readonly allowAllButton: Button;
 	private readonly expandContentButton: Button;
 	private readonly dismissButton: Button;
@@ -73,12 +83,8 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	private maxHeight: number | undefined;
 
 	constructor(
-		private readonly toolPartFactory: ToolInvocationPartFactory,
-		initialTools: IChatToolInvocation[],
-		private readonly revealSubagent?: RevealSubagentCallback,
-		private readonly initialRevealSubagentLabel?: string,
-		private readonly initialSubAgentInvocationId?: string,
-		private readonly initialSubagentTitle?: string,
+		private readonly toolPartFactory?: ToolInvocationPartFactory,
+		initialTools: IChatToolInvocation[] = [],
 	) {
 		super();
 
@@ -89,22 +95,29 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 					dom.h('button.chat-tool-carousel-agent-label@agentLabel'),
 				]),
 				dom.h(`.chat-tool-carousel-overlay-actions.${CHAT_CARD_HEADER_ACTIONS_CLASS}@overlayActions`, [
-					dom.h('.chat-tool-carousel-step-indicator@stepIndicator'),
-					dom.h('.chat-tool-carousel-nav-arrows@navArrows'),
+					dom.h(`.chat-request-navigation.${CHAT_CARD_HEADER_ACTIONS_CLASS}@navigation`, [
+						dom.h('.chat-tool-carousel-step-indicator@stepIndicator'),
+						dom.h('.chat-tool-carousel-nav-arrows@navArrows'),
+					]),
 				]),
 			]),
 			dom.h('.chat-tool-carousel-content@content'),
 		]);
 
-		this.domNode = elements.root;
-		this.domNode.tabIndex = -1;
-		this.domNode.setAttribute('role', 'group');
-		this.domNode.setAttribute('aria-label', localize('toolConfirmationCarousel', "Tool confirmation carousel"));
+		this.toolCard = elements.root;
+		this.toolCard.tabIndex = -1;
+		this.toolCard.setAttribute('role', 'group');
+		this.toolCard.setAttribute('aria-label', localize('toolConfirmationCarousel', "Tool confirmation carousel"));
+		this.toolActions = elements.overlayActions;
+		this.navigation = elements.navigation;
+		this.navigation.setAttribute('role', 'navigation');
+		this.navigation.setAttribute('aria-label', localize('requestNavigation', "Pending requests"));
 		this.collapsedTitle = elements.collapsedTitle;
 		this.agentLabel = elements.agentLabel;
 		this.contentContainer = elements.content;
 		this.contentContainer.id = generateUuid();
 		this.stepIndicator = elements.stepIndicator;
+		this.stepIndicator.setAttribute('role', 'status');
 		this.activeContentDisposables = this._register(new DisposableStore());
 		this.updateContentExpansionStateScheduler = this._register(new dom.AnimationFrameScheduler(this.domNode, () => this.updateContentExpansionState()));
 		this.contentResizeObserver = this._register(new dom.DisposableResizeObserver('ChatToolConfirmationCarouselPart.contentExpansion', () => this.updateContentExpansionStateScheduler.schedule()));
@@ -125,32 +138,18 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		this.dismissButton = this._register(new Button(elements.overlayActions, { ...chatCardButtonStyles, secondary: true, supportIcons: true }));
 		this.dismissButton.element.classList.add('chat-card-icon-button', 'chat-tool-carousel-dismiss-button');
 		this.dismissButton.label = `$(${Codicon.closeSmall.id})`;
-		const dismissButtonLabel = this.items.length === 1
-			? localize('skip', "Skip")
-			: localize('skipAll', "Skip All");
-		this.dismissButton.element.setAttribute('aria-label', dismissButtonLabel);
-		this.dismissButton.element.title = dismissButtonLabel;
-		this._register(this.dismissButton.onDidClick(() => this.skipAll()));
+		this._register(this.dismissButton.onDidClick(() => this.skip()));
 
-		this.prevButton = this._register(new Button(elements.navArrows, {
-			...chatCardButtonStyles,
-			secondary: true,
-			supportIcons: true,
-		}));
-		this.prevButton.element.classList.add('chat-card-icon-button', 'chat-card-icon-button-strong', 'chat-tool-carousel-nav-arrow');
-		this.prevButton.label = `$(${Codicon.chevronLeft.id})`;
-		this.prevButton.element.setAttribute('aria-label', localize('previous', "Previous"));
-		this._register(this.prevButton.onDidClick(() => this.navigateRelative(-1)));
-
-		this.nextButton = this._register(new Button(elements.navArrows, {
-			...chatCardButtonStyles,
-			secondary: true,
-			supportIcons: true,
-		}));
-		this.nextButton.element.classList.add('chat-card-icon-button', 'chat-card-icon-button-strong', 'chat-tool-carousel-nav-arrow');
-		this.nextButton.label = `$(${Codicon.chevronRight.id})`;
-		this.nextButton.element.setAttribute('aria-label', localize('next', "Next"));
-		this._register(this.nextButton.onDidClick(() => this.navigateRelative(1)));
+		for (const { icon, label, delta } of [
+			{ icon: Codicon.chevronLeft, label: localize('previousRequest', "Previous Request"), delta: -1 },
+			{ icon: Codicon.chevronRight, label: localize('nextRequest', "Next Request"), delta: 1 },
+		]) {
+			const button = this._register(new Button(elements.navArrows, { ...chatCardButtonStyles, secondary: true, supportIcons: true }));
+			button.element.classList.add('chat-card-icon-button', 'chat-card-icon-button-strong', 'chat-tool-carousel-nav-arrow');
+			button.label = `$(${icon.id})`;
+			button.element.setAttribute('aria-label', label);
+			this._register(button.onDidClick(() => this.navigateRelative(delta)));
+		}
 
 		this._register(dom.addDisposableListener(this.agentLabel, 'click', e => {
 			e.preventDefault();
@@ -160,7 +159,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		this._register(dom.addDisposableListener(this.domNode, 'keydown', e => this.onKeydown(e)));
 
 		for (const tool of initialTools) {
-			this.addToolInvocation(tool, this.initialSubAgentInvocationId, this.initialSubagentTitle, this.revealSubagent, this.initialRevealSubagentLabel);
+			this.addToolInvocation(tool);
 		}
 	}
 
@@ -168,16 +167,34 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		return this.items.length;
 	}
 
+	get hasTools(): boolean {
+		return this.tools.size > 0;
+	}
+
+	private get canConfirmAll(): boolean {
+		return this.tools.size > 1 && this.tools.size === this.items.length;
+	}
+
+	get activeQuestion(): ChatQuestionCarouselPart | undefined {
+		const item = this.items[this.activeIndex];
+		return item && !isToolItem(item) ? item : undefined;
+	}
+
+	private get activeTool(): ICarouselToolItem | undefined {
+		const item = this.items[this.activeIndex];
+		return item && isToolItem(item) ? item : undefined;
+	}
+
 	get activeSubAgentInvocationId(): string | undefined {
-		return this.items[this.activeIndex]?.subAgentInvocationId;
+		return this.activeTool?.subAgentInvocationId;
 	}
 
 	get activeToolConfirmation(): IChatToolInvocation | undefined {
-		return this.items[this.activeIndex]?.tool;
+		return this.activeTool?.tool;
 	}
 
 	acceptActiveConfirmation(): void {
-		this.items[this.activeIndex]?.toolPart?.acceptConfirmation();
+		this.activeTool?.toolPart?.acceptConfirmation();
 	}
 
 	addDisposable(disposable: IDisposable): void {
@@ -190,19 +207,32 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	hasToolInvocation(toolCallId: string): boolean {
-		return this.toolCallIds.has(toolCallId);
+		return this.tools.has(toolCallId);
 	}
 
-	addToolInvocation(tool: IChatToolInvocation, subAgentInvocationId?: string, subagentTitle?: string, revealSubagent?: RevealSubagentCallback, revealSubagentLabel?: string, toolPart?: ChatToolInvocationPart, toolPartFactory: ToolInvocationPartFactory = this.toolPartFactory): void {
-		if (this.toolCallIds.has(tool.toolCallId)) {
-			const existing = this.items.find(item => item.toolCallId === tool.toolCallId);
-			if (existing && toolPart && !existing.toolPart) {
+	addQuestion(part: ChatQuestionCarouselPart): void {
+		if (this.items.includes(part)) {
+			return;
+		}
+		this.items.push(part);
+		this.updateAfterAdd();
+	}
+
+	removeQuestion(part: ChatQuestionCarouselPart): void {
+		this.removeItem(part);
+	}
+
+	addToolInvocation(tool: IChatToolInvocation, subAgentInvocationId?: string, subagentTitle?: string, revealSubagent?: RevealSubagentCallback, revealSubagentLabel?: string, toolPart?: ChatToolInvocationPart, toolPartFactory = this.toolPartFactory): void {
+		const existing = this.tools.get(tool.toolCallId);
+		if (existing) {
+			if (toolPart && !existing.toolPart) {
 				this.replaceExternalToolPart(existing, toolPart);
 			}
 			return;
 		}
-
-		this.toolCallIds.add(tool.toolCallId);
+		if (!toolPartFactory) {
+			throw new Error('A tool confirmation requires a tool part factory.');
+		}
 
 		const disposables = new DisposableStore();
 
@@ -218,6 +248,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			ownsToolPart: !toolPart,
 			toolPart,
 		};
+		this.tools.set(tool.toolCallId, item);
 		this.items.push(item);
 		if (toolPart) {
 			this.watchExternalToolPart(item, toolPart);
@@ -226,20 +257,37 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		disposables.add(autorun(reader => {
 			const currentState = tool.state.read(reader);
 			if (currentState.type !== IChatToolInvocation.StateKind.WaitingForConfirmation) {
-				this.removeItem(tool.toolCallId);
+				this.removeItem(item);
 			}
 		}));
 
-		this.updateUI();
+		this.updateAfterAdd();
+	}
 
+	private updateAfterAdd(): void {
 		if (this.items.length === 1) {
 			this.setActiveIndex(0);
+		} else {
+			this.updateUI();
 		}
 	}
 
 	removeToolInvocation(tool: IChatToolInvocation): void {
-		if (this.items.some(item => item.tool === tool)) {
-			this.removeItem(tool.toolCallId);
+		const item = this.tools.get(tool.toolCallId);
+		if (item?.tool === tool) {
+			this.removeItem(item);
+		}
+	}
+
+	clearTools(): void {
+		const active = this.activeTool;
+		for (const item of this.tools.values()) {
+			if (item !== active) {
+				this.removeItem(item);
+			}
+		}
+		if (active) {
+			this.removeItem(active);
 		}
 	}
 
@@ -281,51 +329,61 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	override dispose(): void {
-		for (const item of this.items) {
-			if (item.toolPart && item.ownsToolPart) {
-				item.toolPart.dispose();
-			}
+		this.activeQuestion?.setRequestNavigation(undefined);
+		for (const item of this.tools.values()) {
 			item.disposables.dispose();
 		}
 		this.items.splice(0);
-		this.toolCallIds.clear();
+		this.tools.clear();
 		super.dispose();
 	}
 
-	private removeItem(toolCallId: string): void {
-		const index = this.items.findIndex(i => i.toolCallId === toolCallId);
+	private removeItem(item: CarouselItem): void {
+		const index = this.items.indexOf(item);
 		if (index < 0) {
 			return;
 		}
 
-		const [removed] = this.items.splice(index, 1);
-		this.toolCallIds.delete(toolCallId);
-		if (removed.toolPart && removed.ownsToolPart) {
-			removed.toolPart.dispose();
+		const wasActive = this.activeIndex === index;
+		const hadFocus = dom.isAncestorOfActiveElement(this.domNode);
+		this.items.splice(index, 1);
+		if (isToolItem(item)) {
+			this.tools.delete(item.toolCallId);
+			item.disposables.dispose();
+		} else {
+			item.setRequestNavigation(undefined);
 		}
-		removed.disposables.dispose();
 
 		if (this.items.length === 0) {
-			dom.hide(this.domNode);
+			dom.clearNode(this.domNode);
 			this._onDidChangeActiveSubagent.fire(undefined);
-			this._onDidEmpty.fire();
+			this._onDidEmpty.fire(hadFocus);
 			return;
 		}
 
-		if (this.activeIndex >= this.items.length) {
-			this.activeIndex = this.items.length - 1;
+		if (index < this.activeIndex) {
+			this.activeIndex--;
 		}
-
-		this.updateUI();
-		this.renderActiveContent();
-		this._onDidChangeActiveSubagent.fire(this.activeSubAgentInvocationId);
+		if (wasActive) {
+			this.setActiveIndex(Math.min(index, this.items.length - 1));
+		} else {
+			this.updateUI();
+		}
+		if (hadFocus && !dom.isAncestorOfActiveElement(this.domNode)) {
+			this.focusActiveContent();
+		}
 	}
 
 	private setActiveIndex(index: number): void {
+		const focusedNavigation = dom.isAncestorOfActiveElement(this.navigation) ? dom.getActiveElement(this.navigation.ownerDocument) : undefined;
+		this.activeQuestion?.setRequestNavigation(undefined);
 		this.activeIndex = index;
 		this.updateUI();
 		this.renderActiveContent();
 		this._onDidChangeActiveSubagent.fire(this.activeSubAgentInvocationId);
+		if (this.items.length > 1 && dom.isHTMLElement(focusedNavigation)) {
+			focusedNavigation.focus();
+		}
 	}
 
 	private navigateRelative(delta: number): void {
@@ -337,7 +395,10 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	private onKeydown(e: KeyboardEvent): void {
-		if (this.items.length === 0) {
+		if (this.items.length < 2 || !dom.isHTMLElement(e.target)) {
+			return;
+		}
+		if (this.activeQuestion && e.target !== this.activeQuestion.domNode && !this.navigation.contains(e.target)) {
 			return;
 		}
 
@@ -346,7 +407,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		}
 
 		const event = new StandardKeyboardEvent(e);
-		const focusContentAfterNavigation = dom.isHTMLElement(e.target) && this.contentContainer.contains(e.target);
+		const focusContentAfterNavigation = !this.navigation.contains(e.target);
 		let didNavigate = false;
 
 		switch (event.keyCode) {
@@ -389,11 +450,18 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	private focusActiveContent(): void {
-		this.domNode.focus();
+		(this.activeQuestion?.domNode ?? this.toolCard).focus();
 	}
 
 	private updateUI(): void {
-		const item = this.items[this.activeIndex];
+		const multi = this.items.length > 1;
+		this.stepIndicator.textContent = `${this.activeIndex + 1}/${this.items.length}`;
+		dom.setVisibility(multi, this.navigation);
+
+		const item = this.activeTool;
+		if (!item) {
+			return;
+		}
 
 		this.collapsedTitle.textContent = this.getToolTitle(item) ?? '';
 		dom.setVisibility(!!this.collapsedTitle.textContent, this.collapsedTitle);
@@ -411,20 +479,11 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			dom.hide(this.agentLabel);
 		}
 
-		this.stepIndicator.textContent = `${this.activeIndex + 1}/${this.items.length}`;
-
-		const multi = this.items.length > 1;
-		this.prevButton.enabled = multi;
-		this.nextButton.enabled = multi;
-		dom.setVisibility(multi, this.stepIndicator);
-		dom.setVisibility(multi, this.prevButton.element);
-		dom.setVisibility(multi, this.nextButton.element);
-		dom.setVisibility(multi, this.allowAllButton.element);
+		dom.setVisibility(this.canConfirmAll, this.allowAllButton.element);
 		dom.setVisibility(this.canExpandContent, this.expandContentButton.element);
-
-		this.allowAllButton.label = multi
-			? localize('allowAll', "Allow All")
-			: localize('allow', "Allow");
+		const dismissLabel = this.canConfirmAll ? localize('skipAll', "Skip All") : localize('skip', "Skip");
+		this.dismissButton.element.setAttribute('aria-label', dismissLabel);
+		this.dismissButton.setTitle(dismissLabel);
 		this.updateExpandContentButton();
 	}
 
@@ -434,10 +493,22 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 		this._isContentExpanded = false;
 		this.canExpandContent = false;
 
-		const item = this.items[this.activeIndex];
+		const question = this.activeQuestion;
+		if (question) {
+			question.setRequestNavigation(this.navigation);
+			dom.reset(this.domNode, question.domNode);
+			return;
+		}
+
+		const item = this.activeTool;
 		if (!item) {
 			this.updateContentExpansionState();
 			return;
+		}
+
+		if (this.toolCard.parentElement !== this.domNode) {
+			this.toolActions.prepend(this.navigation);
+			dom.reset(this.domNode, this.toolCard);
 		}
 
 		if (!item.toolPart) {
@@ -468,7 +539,7 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 			this._isContentExpanded = false;
 		}
 
-		this.domNode.classList.toggle('chat-tool-carousel-content-expanded', this.canExpandContent && this._isContentExpanded);
+		this.toolCard.classList.toggle('chat-tool-carousel-content-expanded', this.canExpandContent && this._isContentExpanded);
 		this.updateMaxHeightStyle();
 		dom.setVisibility(this.canExpandContent, this.expandContentButton.element);
 		this.updateExpandContentButton();
@@ -476,13 +547,13 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 
 	private updateMaxHeightStyle(): void {
 		if (this.maxHeight === undefined) {
-			this.domNode.style.removeProperty('max-height');
+			this.toolCard.style.removeProperty('max-height');
 			return;
 		}
 
 		const expanded = this.canExpandContent && this._isContentExpanded;
 		const maxHeight = expanded ? Math.max(MIN_CAROUSEL_MAX_HEIGHT, this.maxHeight) : this.getCollapsedMaxHeight();
-		this.domNode.style.maxHeight = `${Math.floor(maxHeight)}px`;
+		this.toolCard.style.maxHeight = `${Math.floor(maxHeight)}px`;
 	}
 
 	private updateExpandContentButton(): void {
@@ -560,13 +631,20 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	allowAll(): void {
-		for (const item of [...this.items]) {
+		if (!this.canConfirmAll) {
+			return;
+		}
+		for (const item of [...this.tools.values()]) {
 			IChatToolInvocation.confirmWith(item.tool, { type: ToolConfirmKind.UserAction });
 		}
 	}
 
-	private skipAll(): void {
-		for (const item of [...this.items]) {
+	private skip(): void {
+		const active = this.activeTool;
+		if (!active) {
+			return;
+		}
+		for (const item of this.canConfirmAll ? [...this.tools.values()] : [active]) {
 			IChatToolInvocation.confirmWith(item.tool, { type: ToolConfirmKind.Skipped, source: 'user' });
 		}
 	}
@@ -594,14 +672,14 @@ export class ChatToolConfirmationCarouselPart extends Disposable {
 	}
 
 	private revealActiveSubagent(): void {
-		const item = this.items[this.activeIndex];
+		const item = this.activeTool;
 		if (item?.subAgentInvocationId) {
 			item.revealSubagent?.(item.subAgentInvocationId);
 		}
 	}
 
 	activateFirstToolForSubagent(subAgentInvocationId: string): void {
-		const index = this.items.findIndex(i => i.subAgentInvocationId === subAgentInvocationId);
+		const index = this.items.findIndex(i => isToolItem(i) && i.subAgentInvocationId === subAgentInvocationId);
 		if (index >= 0) {
 			this.setActiveIndex(index);
 		}

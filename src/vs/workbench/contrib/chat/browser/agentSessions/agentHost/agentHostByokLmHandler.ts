@@ -18,6 +18,8 @@ import {
 	IByokLmModelInfo,
 	IByokLmOutputItem,
 	IByokLmReasoningItem,
+	IByokLmStreamDelta,
+	IByokLmStreamDeltaBody,
 } from '../../../../../../platform/agentHost/common/agentHostByokLm.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
@@ -32,6 +34,7 @@ import {
 	ILanguageModelsService,
 } from '../../../common/languageModels.js';
 import { SessionType } from '../../../common/chatSessionsService.js';
+import { IAgentHostModelSourceStatusService } from './agentHostModelSourceStatusService.js';
 
 const STATEFUL_MARKER_MIME_TYPE = 'stateful_marker';
 const USAGE_MIME_TYPE = 'usage';
@@ -55,11 +58,20 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 	/** Fires when the renderer's BYOK models change, so the node agent host re-enumerates. */
 	readonly onDidChangeModels = this._onDidChangeModels.event;
 
+	private readonly _onDidDelta = this._register(new Emitter<IByokLmStreamDelta>());
+	/**
+	 * Fires each piece of a {@link chat} response as the language model produces
+	 * it, so the node agent host can proxy it before the call completes. Deltas
+	 * are published only for requests that carry a `requestId`.
+	 */
+	readonly onDidDelta = this._onDidDelta.event;
+
 	constructor(
 		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
 		@ILogService private readonly _logService: ILogService,
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IContextKeyService contextKeyService: IContextKeyService,
+		@IAgentHostModelSourceStatusService private readonly _modelSourceStatusService: IAgentHostModelSourceStatusService,
 	) {
 		super();
 		// Re-emit (debounced) whenever the renderer's language models change, so the
@@ -72,6 +84,9 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 			this._onDidChangeModels.fire();
 		}));
 		this._register(Event.filter(contextKeyService.onDidChangeContext, event => event.affectsSome(CLIENT_BYOK_CONTEXT_KEYS))(() => {
+			this._onDidChangeModels.fire();
+		}));
+		this._register(this._modelSourceStatusService.onDidChange(() => {
 			this._onDidChangeModels.fire();
 		}));
 	}
@@ -109,6 +124,9 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 			const output: IByokLmOutputItem[] = [];
 			const customToolNames = new Set(request.tools?.filter(tool => tool.type === 'custom').map(tool => tool.name));
 			const completedReasoningSummaryParts = new Set<string | undefined>();
+			// Each delta is published immediately before it is folded into `output`,
+			// so the delta stream reproduces the result the caller finally receives.
+			const emit = this._deltaEmitter(request.requestId);
 			let responseId: string | undefined;
 			let usage: IByokLmChatResult['usage'];
 			const streaming = (async () => {
@@ -116,28 +134,32 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 					const parts = Array.isArray(part) ? part : [part];
 					for (const p of parts) {
 						if (p.type === 'text') {
+							emit?.({ kind: 'text', delta: p.value });
 							this._appendTextOutput(output, p.value);
 						} else if (p.type === 'thinking') {
 							if (p.metadata?.[VSCODE_REASONING_SUMMARY_PART_DONE] === true) {
 								completedReasoningSummaryParts.add(p.id);
 							} else {
 								const startsNewSummaryPart = p.value.length > 0 && completedReasoningSummaryParts.delete(p.id);
-								this._appendReasoningOutput(output, p, startsNewSummaryPart);
+								this._appendReasoningOutput(output, p, startsNewSummaryPart, emit);
 							}
 						} else if (p.type === 'tool_use') {
-							if (customToolNames.has(p.name)) {
+							const isCustom = customToolNames.has(p.name);
+							const value = isCustom ? this._customToolInput(p.parameters) : JSON.stringify(p.parameters ?? {});
+							emit?.({ kind: 'toolCall', callId: p.toolCallId, name: p.name, isCustom, value });
+							if (isCustom) {
 								output.push({
 									type: 'custom_tool_call',
 									callId: p.toolCallId,
 									name: p.name,
-									input: this._customToolInput(p.parameters),
+									input: value,
 								});
 							} else {
 								output.push({
 									type: 'function_call',
 									callId: p.toolCallId,
 									name: p.name,
-									argumentsJson: JSON.stringify(p.parameters ?? {}),
+									argumentsJson: value,
 								});
 							}
 						} else if (p.type === 'data' && p.mimeType === STATEFUL_MARKER_MIME_TYPE) {
@@ -163,12 +185,14 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 			return [];
 		}
 
+		// The local agent host serves these itself, from this window's model sources.
+		const servedModels = this._modelSourceStatusService.locallyServedModels;
 		const models: IByokLmModelInfo[] = [];
 		for (const identifier of this._languageModelsService.getLanguageModelIds()) {
 			const metadata = this._languageModelsService.lookupLanguageModel(identifier);
 			// Only genuine renderer BYOK models — exclude agent-host copies, which
 			// carry a `targetChatSessionType` and would otherwise re-enter the bridge.
-			if (metadata?.isBYOK && !metadata.targetChatSessionType) {
+			if (metadata?.isBYOK && !metadata.targetChatSessionType && !servedModels.has(identifier)) {
 				const reasoningEffortSchema = metadata.configurationSchema?.properties?.reasoningEffort;
 				const supportedReasoningEfforts = reasoningEffortSchema?.enum?.filter((value): value is string => typeof value === 'string');
 				const defaultReasoningEffort = typeof reasoningEffortSchema?.default === 'string' ? reasoningEffortSchema.default : undefined;
@@ -347,12 +371,31 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 		}
 	}
 
-	private _appendReasoningOutput(output: IByokLmOutputItem[], part: Extract<IChatMessagePart, { type: 'thinking' }>, startsNewSummaryPart: boolean): void {
+	private _appendReasoningOutput(output: IByokLmOutputItem[], part: Extract<IChatMessagePart, { type: 'thinking' }>, startsNewSummaryPart: boolean, emit?: (delta: IByokLmStreamDeltaBody) => void): void {
 		if (part.metadata?.vscode_reasoning_done === true) {
 			return;
 		}
 		const summary = Array.isArray(part.value) ? part.value : [part.value];
 		const encryptedContent = this._encodeReasoningMetadata(part.metadata);
+		const previous = output.at(-1);
+		// Whether the fold below extends the open reasoning item instead of starting
+		// a new one, which is the only case `startsNewSummaryPart` distinguishes.
+		const extendsOpenItem = previous?.type === 'reasoning' && previous.id === part.id;
+		if (emit) {
+			// One delta per summary entry the fold adds, so replaying the deltas
+			// reproduces this item's `summary` array entry for entry.
+			const encrypted = encryptedContent === undefined ? {} : { encryptedContent };
+			if (Array.isArray(part.value)) {
+				for (const entry of part.value) {
+					emit({ kind: 'reasoning', id: part.id, delta: entry, newSummaryPart: true, ...encrypted });
+				}
+				if (part.value.length === 0) {
+					emit({ kind: 'reasoning', id: part.id, delta: '', newSummaryPart: false, ...encrypted });
+				}
+			} else {
+				emit({ kind: 'reasoning', id: part.id, delta: part.value, newSummaryPart: !extendsOpenItem || startsNewSummaryPart, ...encrypted });
+			}
+		}
 		const reasoning: IByokLmReasoningItem = {
 			type: 'reasoning',
 			id: part.id,
@@ -360,7 +403,6 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 			encryptedContent,
 			metadata: part.metadata,
 		};
-		const previous = output.at(-1);
 		if (previous?.type === 'reasoning' && previous.id === reasoning.id) {
 			output[output.length - 1] = {
 				...previous,
@@ -408,6 +450,18 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 		return metadata as Record<string, unknown>;
 	}
 
+	/**
+	 * A publisher for `requestId`'s deltas, or `undefined` when the caller did not
+	 * ask for a stream. The node agent host mints `requestId` only for requests
+	 * whose own HTTP response is a stream.
+	 */
+	private _deltaEmitter(requestId: string | undefined): ((delta: IByokLmStreamDeltaBody) => void) | undefined {
+		if (requestId === undefined) {
+			return undefined;
+		}
+		return delta => this._onDidDelta.fire({ ...delta, requestId });
+	}
+
 	private _customToolInput(parameters: unknown): string {
 		if (typeof parameters === 'object' && parameters !== null) {
 			const input = Object.getOwnPropertyDescriptor(parameters, 'input')?.value;
@@ -430,11 +484,15 @@ export class AgentHostByokLmHandler extends Disposable implements IAgentHostByok
 	private _decodeUsage(data: VSBuffer): IByokLmChatResult['usage'] {
 		try {
 			const value = JSON.parse(data.toString()) as Record<string, unknown>;
+			const inputDetails = typeof value.prompt_tokens_details === 'object' && value.prompt_tokens_details !== null
+				? value.prompt_tokens_details as Record<string, unknown>
+				: undefined;
 			const outputDetails = typeof value.completion_tokens_details === 'object' && value.completion_tokens_details !== null
 				? value.completion_tokens_details as Record<string, unknown>
 				: undefined;
 			return {
 				inputTokens: this._numberProperty(value, 'prompt_tokens'),
+				cachedTokens: inputDetails ? this._numberProperty(inputDetails, 'cached_tokens') : undefined,
 				outputTokens: this._numberProperty(value, 'completion_tokens'),
 				reasoningTokens: outputDetails ? this._numberProperty(outputDetails, 'reasoning_tokens') : undefined,
 			};

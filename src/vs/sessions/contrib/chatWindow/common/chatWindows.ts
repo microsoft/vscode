@@ -6,9 +6,6 @@
 import { localize } from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 
-/** Whether chats of the Agents window can be opened in windows of their own; it gates the entry points only. */
-export const CHAT_WINDOWS_ENABLED_SETTING = 'sessions.chatWindows.enabled';
-
 /** Whether a chat window holds a new-session composer that has not sent its session, which cannot leave the window. */
 export const ChatWindowHasUnsentComposerContext = new RawContextKey<boolean>('chatWindowHasUnsentComposer', false, localize('chatWindowHasUnsentComposer', "Whether the chat window holds a new session that has not been sent"));
 

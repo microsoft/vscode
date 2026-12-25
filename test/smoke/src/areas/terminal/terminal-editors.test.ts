@@ -25,10 +25,30 @@ export function setup(options?: { skipSuite: boolean }) {
 		});
 
 		it('should update color of the tab', async () => {
-			await terminal.runCommand(TerminalCommandId.CreateNewEditor);
-			const color = 'Cyan';
-			await terminal.runCommandWithValue(TerminalCommandIdWithValue.ChangeColor, color);
-			await terminal.assertSingleTab({ color }, true);
+			await settingsEditor.addUserSetting('workbench.appearanceCustomization.enabled', 'false');
+			await app.workbench.quickaccess.runCommand('workbench.action.closeAllEditors');
+			try {
+				await terminal.runCommand(TerminalCommandId.CreateNewEditor);
+				const color = 'Cyan';
+				await terminal.runCommandWithValue(TerminalCommandIdWithValue.ChangeColor, color);
+				await terminal.assertSingleTab({ color }, true);
+			} finally {
+				await settingsEditor.clearUserSettings();
+				await setTerminalTestSettings(app);
+			}
+		});
+
+		it('should update color of the tab with Appearance customization enabled', async () => {
+			await settingsEditor.addUserSetting('workbench.appearanceCustomization.enabled', 'true');
+			await app.workbench.quickaccess.runCommand('workbench.action.closeAllEditors');
+			try {
+				await terminal.runCommand(TerminalCommandId.CreateNewEditor);
+				await terminal.runCommandWithValue(TerminalCommandIdWithValue.ChangeColor, 'Cyan', { useAppearanceCustomization: true });
+				await terminal.assertSingleTab({ color: 'BrightCyan' }, true);
+			} finally {
+				await settingsEditor.clearUserSettings();
+				await setTerminalTestSettings(app);
+			}
 		});
 
 		it('should rename the tab', async () => {
