@@ -524,6 +524,15 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		this.possibleGitRepositoryPaths.clear();
 	}
 
+	/**
+	 * Whether to open the repositories of the workspace folders themselves. A workspace can have hundreds of folders,
+	 * so with `openEditors` a repository of a multi-root workspace opens once a file in it is open.
+	 */
+	private shouldOpenWorkspaceFolders(): boolean {
+		return workspace.getConfiguration('git').get<boolean | 'subFolders' | 'openEditors'>('autoRepositoryDetection') !== 'openEditors'
+			|| (workspace.workspaceFolders ?? []).length <= 1;
+	}
+
 	private async onDidChangeWorkspaceFolders({ added, removed }: WorkspaceFoldersChangeEvent): Promise<void> {
 		// A folder that switched to another of its locations shows the repository of that location only
 		const switches = this.workspaceFolderRepositories.getFolderLocationSwitches({ added, removed });
@@ -537,7 +546,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			const possibleRepositoryFolders = added
+			const possibleRepositoryFolders = (this.shouldOpenWorkspaceFolders() ? added : [])
 				.filter(folder => !this.getOpenRepository(folder.uri));
 
 			const activeRepositoriesList = window.visibleTextEditors
@@ -596,7 +605,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			return;
 		}
 
-		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
+		const possibleRepositoryFolders = (this.shouldOpenWorkspaceFolders() ? workspace.workspaceFolders ?? [] : [])
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
 
