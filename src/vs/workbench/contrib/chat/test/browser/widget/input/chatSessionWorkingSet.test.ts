@@ -193,7 +193,7 @@ suite('ChatSessionWorkingSet', () => {
 			})),
 			fileActions: readFileActions(rows()),
 		}, {
-			header: 'Session changes, 2 files changed, 18 lines added, 3 lines removed',
+			header: 'Pending chat changes, 2 files changed, 18 lines added, 3 lines removed',
 			expanded: 'true',
 			rows: ['/src/first.ts, 15 lines added, 2 lines removed', '/src/second.ts, 3 lines added, 1 line removed'],
 			headerButtons: [
@@ -471,7 +471,7 @@ suite('ChatSessionWorkingSet', () => {
 					header: workingSet.domNode.querySelector('.monaco-button')?.getAttribute('aria-label'),
 					row: workingSet.domNode.querySelector('.monaco-list-row')?.getAttribute('aria-label'),
 				}, {
-					header: `Session changes, 1 file changed, ${lineCounts}`,
+					header: `Pending chat changes, 1 file changed, ${lineCounts}`,
 					row: `/file.ts, ${kindLabel}${lineCounts}`,
 				});
 			});
@@ -497,7 +497,7 @@ suite('ChatSessionWorkingSet', () => {
 			rows: workingSet.domNode.querySelectorAll('.monaco-list-row').length,
 		}, {
 			collapsedState: {
-				header: 'Session changes, 2 files changed, 3 lines added, 0 lines removed',
+				header: 'Pending chat changes, 2 files changed, 3 lines added, 0 lines removed',
 				expanded: 'false',
 				collapsed: true,
 			},
