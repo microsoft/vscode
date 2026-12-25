@@ -93,6 +93,9 @@ export class MergeConflictParser {
 
 		const tokenAfterCurrentBlock: vscode.TextLine = scanned.commonAncestors[0] || scanned.splitter;
 
+		// Entire range is between current header start and incoming header end (including line break)
+		const range = new vscode.Range(scanned.startHeader.range.start, scanned.endFooter.rangeIncludingLineBreak.end);
+
 		// Assume that descriptor.current.header, descriptor.incoming.header and descriptor.splitter
 		// have valid ranges, fill in content and total ranges from these parts.
 		// NOTE: We need to shift the decorator range back one character so the splitter does not end up with
@@ -137,8 +140,8 @@ export class MergeConflictParser {
 					scanned.endFooter.range.start),
 				name: scanned.endFooter.text.substring(endFooterMarker.length + 1)
 			},
-			// Entire range is between current header start and incoming header end (including line break)
-			range: new vscode.Range(scanned.startHeader.range.start, scanned.endFooter.rangeIncludingLineBreak.end)
+			range,
+			text: document.getText(range)
 		};
 	}
 
