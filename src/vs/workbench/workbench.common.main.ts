@@ -265,6 +265,9 @@ import './contrib/sessions/providers/remoteAgentHost/browser/editorCloudSandboxP
 // Screenshot Tool
 import './contrib/screenshotTool/browser/screenshotTool.contribution.js';
 
+// Velocity News
+import './contrib/velocityNews/browser/velocityNews.contribution.js';
+
 // Interactive
 import './contrib/interactive/browser/interactive.contribution.js';
 
