@@ -10,7 +10,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
-import { isURLSafeForTrust } from '../../../../platform/url/common/trustedDomains.js';
+import { isURLSafeForTrust, normalizeURLForTrust } from '../../../../platform/url/common/trustedDomains.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -114,10 +114,11 @@ export async function configureOpenerTrustedDomainsHandler(
 		picked: true
 	});
 
-	const url = isURLSafeForTrust(resource) ? URL.parse(domainToConfigure) : null;
-	// The trust matcher compares IPv4 addresses and ports literally, before URL canonicalization.
+	// The matcher normalizes separators but compares IPv4 addresses and ports literally.
+	const authority = isURLSafeForTrust(resource) ? normalizeURLForTrust(resource).authority : '';
+	const url = authority ? URL.parse(domainToConfigure) : null;
 	if (url && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
-		const address = resource.authority.match(/^[\d.]+(?=:\d*$)/)?.[0];
+		const address = authority.match(/^[\d.]+(?=:\d*$)/)?.[0];
 		if (address) {
 			options.push({
 				type: 'item',
@@ -129,7 +130,7 @@ export async function configureOpenerTrustedDomainsHandler(
 	} else if (url) {
 		const domain = getRegistrableDomain(url);
 		if (domain) {
-			const port = resource.authority.match(/:\d*$/)?.[0] ?? '';
+			const port = authority.match(/:\d*$/)?.[0] ?? '';
 			const domainWithPort = domain + port;
 			options.push({
 				type: 'item',
