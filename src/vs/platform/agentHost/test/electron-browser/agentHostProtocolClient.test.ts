@@ -3659,6 +3659,28 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('delivers both bare and wrapped resource watch batches to action observers', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport);
+		const channel = 'ahp-resource-watch:/opaque-watch';
+		const added = { uri: 'file:///workspace/new.txt', type: ResourceChangeType.Added };
+		const deleted = { uri: 'file:///workspace/old.txt', type: ResourceChangeType.Deleted };
+		const actions: ActionEnvelope['action'][] = [];
+		disposables.add(client.onDidAction(envelope => actions.push(envelope.action)));
+
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 1, action: { type: ActionType.ResourceWatchChanged, changes: [added, deleted] } },
+		});
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 2, action: { type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } } },
+		});
+
+		assert.deepStrictEqual(actions, [
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [added, deleted] } },
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } },
+		]);
+	});
+
 	test('preserves JSON-RPC error code and data', async () => {
 		const { client, transport } = createClient();
 		const resultPromise = client.resourceRead(URI.file('/missing'));
