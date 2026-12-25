@@ -53,21 +53,22 @@ export class ChatAttachmentModel extends Disposable {
 	}
 
 	async addFile(uri: URI, range?: IRange) {
-		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
-			const context = await this.asImageVariableEntry(uri);
-			if (context) {
-				this.addContext(context);
-			}
-			return;
-		} else if (uri.scheme === Schemas.vscodeBrowser) {
-			const entry = await this.chatAttachmentResolveService.resolveEditorAttachContext({ resource: uri });
-			if (entry) {
-				this.addContext(entry);
-			}
-			return;
-		} else {
-			this.addContext(this.asFileVariableEntry(uri, range));
+		const result = this.resolveFile(uri, range);
+		const entry = result instanceof Promise ? await result : result;
+		if (entry) {
+			this.addContext(entry);
 		}
+	}
+
+	/** Resolve without attaching, keeping regular files synchronous for callers of addFile. */
+	resolveFile(uri: URI, range?: IRange): IChatRequestFileEntry | Promise<IChatRequestVariableEntry | undefined> {
+		if (/\.(png|jpe?g|gif|bmp|webp)$/i.test(uri.path)) {
+			return this.asImageVariableEntry(uri);
+		}
+		if (uri.scheme === Schemas.vscodeBrowser) {
+			return this.chatAttachmentResolveService.resolveEditorAttachContext({ resource: uri });
+		}
+		return this.asFileVariableEntry(uri, range);
 	}
 
 	addFolder(uri: URI) {

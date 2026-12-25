@@ -363,7 +363,7 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		const electronConfig = {
 			...config,
 			platform,
-			arch: arch === 'armhf' ? 'arm' : arch,
+			arch,
 			ffmpegChromium: false
 		};
 
@@ -391,6 +391,12 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		}
 
 		if (platform === 'win32') {
+			result = result.pipe(rename(file => {
+				// Electron looks for <exe basename>_wer.dll in DIR_ASSETS.
+				if (file.dirname === (electronConfig.productVersionString || '.') && file.basename === 'electron_wer' && file.extname === '.dll') {
+					file.basename = `${name}_wer`;
+				}
+			}));
 			result = merge(result, gulp.src('resources/win32/bin/code.js', { base: 'resources/win32', allowEmpty: true }));
 
 			if (versionedResourcesFolder) {
@@ -573,7 +579,6 @@ const BUILD_TARGETS = [
 	{ platform: 'darwin', arch: 'x64', opts: { stats: true } },
 	{ platform: 'darwin', arch: 'arm64', opts: { stats: true } },
 	{ platform: 'linux', arch: 'x64' },
-	{ platform: 'linux', arch: 'armhf' },
 	{ platform: 'linux', arch: 'arm64' },
 ];
 BUILD_TARGETS.forEach(buildTarget => {

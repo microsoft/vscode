@@ -900,8 +900,10 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		prompt.customLabel = nls.localize('remoteFileDialog.cancel', 'Cancel');
 		prompt.customButtonSecondary = true;
 		prompt.value = this.pathFromUri(uri);
+		prompt.valueSelection = [prompt.value.length, prompt.value.length];
 
 		let isResolving = false;
+		let editedValue: { value: string; selection: Readonly<[number, number]> | undefined } | undefined;
 		return new Promise<boolean>(resolve => {
 			disposableStore.add(prompt.onDidAccept(() => {
 				isResolving = true;
@@ -917,11 +919,17 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 					// the items so they are rendered again when the file picker is shown.
 					const currentItems = this.filePickBox.items;
 					this.filePickBox.items = currentItems;
+					if (editedValue) {
+						// The user started editing the path in the prompt: continue the edit in the file picker.
+						this.filePickBox.value = editedValue.value;
+						this.filePickBox.valueSelection = editedValue.selection;
+					}
 				}
 				this.hidden = false;
 				disposableStore.dispose();
 			}));
-			disposableStore.add(prompt.onDidChangeValue(() => {
+			disposableStore.add(prompt.onDidChangeValue(value => {
+				editedValue = { value, selection: prompt.valueSelection };
 				prompt.hide();
 			}));
 			disposableStore.add(prompt.onDidCustom(() => {

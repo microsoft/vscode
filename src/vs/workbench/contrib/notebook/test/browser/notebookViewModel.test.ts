@@ -160,6 +160,25 @@ suite('NotebookViewModel', () => {
 			}
 		);
 	});
+
+	test('hasCell is false for a cell of another view model with the same handle', async function () {
+		await withTestNotebook(
+			[['var a = 1;', 'javascript', CellKind.Code, [], {}]],
+			async (_editor, viewModel) => {
+				const cell = viewModel.cellAt(0)!;
+				await withTestNotebook(
+					[['var b = 2;', 'javascript', CellKind.Code, [], {}]],
+					(_otherEditor, otherViewModel) => {
+						const otherCell = otherViewModel.cellAt(0)!;
+						assert.deepStrictEqual(
+							{ sameHandle: otherCell.handle === cell.handle, own: otherViewModel.hasCell(otherCell), foreign: otherViewModel.hasCell(cell) },
+							{ sameHandle: true, own: true, foreign: false }
+						);
+					}
+				);
+			}
+		);
+	});
 });
 
 function getVisibleCells<T>(cells: T[], hiddenRanges: ICellRange[]) {

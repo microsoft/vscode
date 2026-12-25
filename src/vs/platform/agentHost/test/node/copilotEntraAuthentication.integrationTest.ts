@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
-import { CopilotClient, RuntimeConnection, approveAll, type CopilotSession, type EntraTokenProvider } from '@microsoft/copilot-sdk';
+import { CopilotClient, RuntimeConnection, type AccountAuthenticateBeginRequest, type EntraTokenProvider } from '@microsoft/copilot-sdk';
 import { Event } from '../../../../base/common/event.js';
 import { raceTimeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
@@ -122,43 +122,17 @@ suite('Copilot Entra authentication transport', () => {
 		});
 		let stopping: ReturnType<CopilotClient['stop']> | undefined;
 		store.add(bridge.onDidRevoke(() => { stopping = runtime.stop(); }));
-		let session: CopilotSession | undefined;
 		try {
 			await client.connect();
 			await client.call('initialize', { channel: ROOT_STATE_URI, clientId: 'entra-transport', protocolVersions: [PROTOCOL_VERSION], initialSubscriptions: [ROOT_STATE_URI] });
 			await runtime.start();
-			session = await runtime.createSession({
-				configDirectory: root,
-				tools: {
-					availableTools: [],
-				},
-				mcp: {
-					disabledServers: ['github-mcp-server'],
-				},
-				enableConfigDiscovery: false,
-				permissions: {
-					onRequest: approveAll,
-				},
-			});
-			const accountSession = session;
-			const login = async () => {
-				const flow = await accountSession.rpc.accounts.login.begin({ kind: 'entra' });
-				for (let step = 0; step < 4; step++) {
-					const result = await accountSession.rpc.accounts.login.advance({ flowId: flow.flowId });
-					if (result.kind === 'completed') {
-						return result;
-					}
-				}
-				throw new Error('Entra login did not reach a terminal result');
+			// The runtime answers a login for a host-owned account in one step.
+			const login = async (request: AccountAuthenticateBeginRequest) => {
+				const flow = await runtime.rpc.account.authenticate.begin(request);
+				return raceTimeout(runtime.rpc.account.authenticate.advance({ flowId: flow.flowId }), 5_000);
 			};
-			const completeWithoutCredential = () => raceTimeout(login().catch((error: unknown) => {
-				if (!(error instanceof Error)) {
-					throw error;
-				}
-				return error;
-			}), 5_000);
-			const noIdentity = await completeWithoutCredential();
-			assert.ok(noIdentity instanceof Error, 'Absent identity must finish without waiting for authenticate');
+			const noIdentity = await login({ kind: 'entra' });
+			assert.strictEqual(noIdentity?.kind, 'failed', 'Absent identity must finish without waiting for authenticate');
 			const identityChallenge = await client.waitForNotification(n => n.method === 'auth/required');
 			assert.deepStrictEqual(identityChallenge.params, {
 				channel: ROOT_STATE_URI,
@@ -170,9 +144,10 @@ suite('Copilot Entra authentication transport', () => {
 				token: 'synthetic-graph-credential', expiresIn: 3600,
 				accountId: 'transport-selected-account', idToken: `e30.${encodeBase64(VSBuffer.fromString('{"tid":"tenant"}'))}.signature`,
 			});
-			const result = await completeWithoutCredential();
+			const identity = await login({ kind: 'entra' });
+			assert.ok(identity?.kind === 'completed', 'The supplied identity must be saved');
+			const result = await login({ kind: 'entraEmu', baseAccountId: identity.account.accountId, interaction: 'silentOnly' });
 			assert.ok(result, 'Missing resource credentials must complete without waiting for a negative AHP reply');
-			// With the tenant known the runtime also asks for the Microsoft 365 resource, so the GitHub requirement is read from its own notification.
 			const githubChallenge = await client.waitForNotification(n => n.method === 'auth/required' && JSON.stringify(n.params).includes(copilotEntraEmuAudience));
 			const required = (githubChallenge.params as AuthRequiredParams).resource;
 			assert.deepStrictEqual(required.scopes_supported, [`${copilotEntraEmuAudience}/user_impersonation`]);
@@ -188,7 +163,7 @@ suite('Copilot Entra authentication transport', () => {
 			await otherClient.call('initialize', { channel: ROOT_STATE_URI, clientId: 'entra-other-client', protocolVersions: [PROTOCOL_VERSION], initialSubscriptions: [ROOT_STATE_URI] });
 			await otherClient.call('authenticate', { channel: ROOT_STATE_URI, resource: copilotEntraDiscoveryResource, token: '' });
 			otherClient.close();
-			assert.ok(result instanceof Error || result.result.status !== 'completed', 'Unavailable credentials must not report a completed login');
+			assert.strictEqual(result.kind, 'failed', 'Unavailable credentials must not report a completed login');
 			assert.ok(stopping);
 			assert.deepStrictEqual(await stopping, [], 'Withdrawing authority must stop the runtime connection');
 			assert.deepStrictEqual({
@@ -200,7 +175,6 @@ suite('Copilot Entra authentication transport', () => {
 				readvertised: [copilotEntraDiscoveryResource, 'expired'],
 				graphToken: undefined,
 			});
-			session = undefined;
 			await bridge.options.tokenProvider?.({ kind: 'identity', clientId: bridge.options.clientId, reason: 'signIn' }, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
 			await client.call('authenticate', {
 				channel: ROOT_STATE_URI, resource: copilotEntraDiscoveryResource, scopes: ['User.Read'],
@@ -237,12 +211,8 @@ suite('Copilot Entra authentication transport', () => {
 			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]), { kind: 'identity', accountId: 'transport-selected-account', tenantId: 'tenant' });
 		} finally {
 			client.close();
-			try {
-				await session?.disconnect();
-			} finally {
-				await runtime.stop();
-				await rm(root, { recursive: true, force: true });
-			}
+			await runtime.stop();
+			await rm(root, { recursive: true, force: true });
 		}
 	});
 });

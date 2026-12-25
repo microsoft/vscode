@@ -102,9 +102,17 @@ parts:
       craftctl default
       patchelf --force-rpath --set-rpath '$ORIGIN/../../lib/@@MULTIARCH@@:$ORIGIN:/snap/core24/current/lib/@@MULTIARCH@@' "$CRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome_crashpad_handler"
       chmod 0755 "$CRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome-sandbox"
+  # locales-all uses relative links into C.utf8, which libc-bin provides.
+  locale-c-utf8:
+    plugin: nil
+    stage-packages:
+      - libc-bin
+    stage:
+      - usr/lib/locale/C.utf8
   cleanup:
     after:
       - code
+      - locale-c-utf8
     plugin: nil
     build-snaps:
       - core24
@@ -113,9 +121,11 @@ parts:
       for snap in "core24"; do
         (
           cd "/snap/$snap/current"
-          find . -type f,l -exec sh -c 'prime=$1; shift; for p; do target="$prime/$p"; if [ -L "$target" ] || [ -f "$target" ]; then rm -f "$target"; fi; done' _ "$CRAFT_PRIME" {} +
+          find . -path ./usr/lib/locale -prune -o -type f,l -exec sh -c 'prime=$1; shift; for p; do target="$prime/$p"; if [ -L "$target" ] || [ -f "$target" ]; then rm -f "$target"; fi; done' _ "$CRAFT_PRIME" {} +
         )
       done
+      broken_locale_link=$(find "$CRAFT_PRIME/usr/lib/locale" -xtype l -print -quit)
+      test -z "$broken_locale_link"
       patchelf --print-rpath "$CRAFT_PRIME/usr/share/@@NAME@@/chrome_crashpad_handler"
       ARCH_TRIPLET="@@MULTIARCH@@"
       for f in "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET"/libpulse.so.0.*; do

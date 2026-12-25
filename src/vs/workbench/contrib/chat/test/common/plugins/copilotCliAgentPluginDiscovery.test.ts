@@ -7,21 +7,23 @@ import assert from 'assert';
 import sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
-import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { Schemas } from '../../../../../../base/common/network.js';
-import { autorun, derived, observableValue, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, derived, ISettableObservable, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { IAgentHostService, type IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agentService.js';
+import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { type IAgentPluginInstallation } from '../../../../../../platform/agentHost/common/agent.js';
 import { withRuntimePluginEnablement } from '../../../../../../platform/agentHost/common/meta/pluginEnablementMeta.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -30,7 +32,7 @@ import { testWorkspace } from '../../../../../../platform/workspace/test/common/
 import { TestContextService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ContributionEnablementState, IEnablementModel, isContributionEnabled } from '../../../common/enablement.js';
-import { ChatConfiguration } from '../../../common/constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../../../common/constants.js';
 import { AgentPluginEnablementService } from '../../../common/plugins/agentPluginEnablement.js';
 import { AgentPluginDiscoveryPriority, agentPluginDiscoveryRegistry, IAgentPlugin, IAgentPluginDiscovery } from '../../../common/plugins/agentPluginService.js';
 import { AgentPluginService, CopilotCliAgentPluginDiscovery } from '../../../common/plugins/agentPluginServiceImpl.js';
@@ -95,6 +97,9 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 	let fileService: FileService;
 	let runtimePlugins: IAgentPluginInstallation[];
 	let customizationChanges: Emitter<ActionEnvelope>;
+	let hostStarted: Emitter<void>;
+	let hostConnected: ISettableObservable<boolean>;
+	let hostEnabled: ISettableObservable<boolean>;
 
 	setup(() => {
 		removedEnablement.length = 0;
@@ -104,6 +109,9 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 		enablementCalls.length = 0;
 		runtimePlugins = [];
 		customizationChanges = store.add(new Emitter<ActionEnvelope>());
+		hostStarted = store.add(new Emitter<void>());
+		hostConnected = observableValue('host connected', true);
+		hostEnabled = observableValue('host enabled', true);
 		fileService = store.add(new FileService(logService));
 		store.add(fileService.registerProvider(Schemas.inMemory, store.add(new InMemoryFileSystemProvider())));
 	});
@@ -133,7 +141,8 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 			logService,
 			new TestContextService(testWorkspace(workspaceRoot)),
 			new class extends mock<IAgentHostService>() {
-				override readonly onAgentHostStart = Event.None;
+				override readonly onAgentHostStart = hostStarted.event;
+				override readonly connectionAvailable = hostConnected;
 				override readonly onDidAction = customizationChanges.event;
 				override readonly uninstallPlugin = uninstallSupported ? async (provider: string, request: IAgentPluginUninstallRequest): Promise<void> => {
 					uninstallCalls.push({ provider, request });
@@ -147,10 +156,63 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 					publishCustomizations();
 				}
 			}(),
+			new class extends mock<IAgentHostEnablementService>() {
+				override readonly enabled = hostEnabled;
+			}(),
 		));
 		discovery.setEnablementModel(enablementModel);
 		return discovery;
 	}
+
+	test('AI disablement skips plugin discovery and releases active sources', async () => {
+		const configuration = new TestConfigurationService({ [ChatAIDisabledSettingId]: true });
+		const setDisabled = async (disabled: boolean) => {
+			await configuration.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === ChatAIDisabledSettingId,
+			}));
+		};
+		const instantiationService = store.add(new TestInstantiationService());
+		const discovery = createDiscovery();
+		const create = sinon.stub(instantiationService, 'createInstance').returns(discovery);
+		const dispose = sinon.spy(discovery, 'dispose');
+		sinon.stub(agentPluginDiscoveryRegistry, 'getAll').returns([
+			{ descriptor: new SyncDescriptor(CopilotCliAgentPluginDiscovery), priority: AgentPluginDiscoveryPriority.CopilotCli, order: 0 },
+		]);
+		const baseEnablement = store.add(new AgentPluginEnablementService(store.add(new InMemoryStorageService()), new TestUserDataProfileService()));
+		const service = store.add(new AgentPluginService(instantiationService, configuration, baseEnablement, logService));
+		const createdWhileDisabled = create.callCount;
+		await setDisabled(false);
+		await setDisabled(true);
+		assert.deepStrictEqual({ createdWhileDisabled, created: create.callCount, disposed: dispose.callCount, plugins: service.plugins.get() }, {
+			createdWhileDisabled: 0, created: 1, disposed: 1, plugins: [],
+		});
+	});
+
+	test('only reads runtime inventory after an enabled host connects', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		hostEnabled.set(false, undefined);
+		const readInventory = sinon.stub<[], Promise<readonly IAgentPluginInstallation[]>>().resolves([]);
+		const discovery = createDiscovery(true, readInventory);
+		discovery.start(enablementModel);
+		await timeout(250);
+		const pluginsWhileDisabled = discovery.plugins.get();
+		const readsWhileDisabled = readInventory.callCount;
+
+		hostConnected.set(false, undefined);
+		hostEnabled.set(true, undefined);
+		await timeout(250);
+		const readsBeforeConnection = readInventory.callCount;
+
+		hostConnected.set(true, undefined);
+		hostStarted.fire();
+		await timeout(250);
+		assert.deepStrictEqual({ pluginsWhileDisabled, readsWhileDisabled, readsBeforeConnection, readsAfterConnection: readInventory.callCount }, {
+			pluginsWhileDisabled: [],
+			readsWhileDisabled: 0,
+			readsBeforeConnection: 0,
+			readsAfterConnection: 1,
+		});
+	}));
 
 	async function writePlugin(uri: URI, name: string): Promise<void> {
 		await fileService.writeFile(joinPath(uri, 'plugin.json'), VSBuffer.fromString(JSON.stringify({ name })));

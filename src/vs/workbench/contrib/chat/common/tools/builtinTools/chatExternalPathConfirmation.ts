@@ -6,7 +6,7 @@
 import { IDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { Iterable } from '../../../../../../base/common/iterator.js';
-import { dirname, extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { dirname, extUri, extUriBiasedIgnorePathCase, normalizePath, removeTrailingPathSeparator } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
@@ -49,8 +49,9 @@ export class ChatExternalPathConfirmationContribution implements ILanguageModelT
 	private readonly _gitRootCache = new ResourceMap<URI | null>();
 	private readonly _workspaceAllowlist?: ObservableMemento<readonly string[]>;
 
+	/** Omit the path extractor for tools that supply a resolved read target during preparation. */
 	constructor(
-		private readonly _getPathInfo: (ref: ILanguageModelToolConfirmationRef) => ExternalPathInfo | undefined,
+		private readonly _getPathInfo: ((ref: ILanguageModelToolConfirmationRef) => ExternalPathInfo | undefined) | undefined,
 		private readonly _labelService: ILabelService,
 		private readonly _findGitRoot?: (pathUri: URI) => Promise<URI | undefined>,
 		storageService?: IStorageService,
@@ -92,6 +93,11 @@ export class ChatExternalPathConfirmationContribution implements ILanguageModelT
 	}
 
 	private _getPathUris(ref: ILanguageModelToolConfirmationRef): { pathUri: URI; isDirectory: boolean }[] | undefined {
+		if (!this._getPathInfo) {
+			const target = ref.externalReadTarget;
+			return target && [{ pathUri: URI.revive(target.resolved), isDirectory: target.isDirectory }];
+		}
+
 		const pathInfo = this._getPathInfo(ref);
 		if (!pathInfo) {
 			return undefined;
@@ -116,8 +122,9 @@ export class ChatExternalPathConfirmationContribution implements ILanguageModelT
 		}
 
 		// A session working directory takes precedence over stored workspace grants.
+		const uriIdentity = this._getPathInfo ? extUriBiasedIgnorePathCase : extUri;
 		const workspaceFolders = ref.workingDirectory ? [ref.workingDirectory] : [...this._getWorkspaceFolders()];
-		const externalPaths = paths.filter(({ pathUri }) => !workspaceFolders.some(folderUri => extUriBiasedIgnorePathCase.isEqualOrParent(pathUri, folderUri)));
+		const externalPaths = paths.filter(({ pathUri }) => !workspaceFolders.some(folderUri => uriIdentity.isEqualOrParent(pathUri, folderUri)));
 		if (externalPaths.length === 0) {
 			return ref.workingDirectory
 				? { type: ToolConfirmKind.ConfirmationNotNeeded }
@@ -126,7 +133,7 @@ export class ChatExternalPathConfirmationContribution implements ILanguageModelT
 
 		if (ref.chatSessionResource) {
 			const sessionFolders = this._sessionFolderAllowlist.get(ref.chatSessionResource);
-			if (sessionFolders && externalPaths.every(({ pathUri }) => Iterable.some(sessionFolders, folderUri => extUriBiasedIgnorePathCase.isEqualOrParent(pathUri, folderUri)))) {
+			if (sessionFolders && externalPaths.every(({ pathUri }) => Iterable.some(sessionFolders, folderUri => uriIdentity.isEqualOrParent(pathUri, folderUri)))) {
 				return { type: ToolConfirmKind.LmServicePerTool, scope: 'session' };
 			}
 		}
@@ -156,11 +163,24 @@ export class ChatExternalPathConfirmationContribution implements ILanguageModelT
 			folderUris.add(isDirectory ? pathUri : dirname(pathUri));
 		}
 
+		if (!this._getPathInfo && ref.externalReadTarget) {
+			const { requested, resolved, isDirectory } = ref.externalReadTarget;
+			const requestedUri = removeTrailingPathSeparator(normalizePath(URI.revive(requested)));
+			const resolvedUri = URI.revive(resolved);
+			if (!extUri.isEqual(isDirectory ? requestedUri : dirname(requestedUri), isDirectory ? resolvedUri : dirname(resolvedUri))) {
+				return [];
+			}
+		}
+
 		const sessionResource = ref.chatSessionResource;
+		const sessionApprovalLabels = this.getSessionApprovalLabels(folderUris.size);
+		if (!this._getPathInfo && folderUris.size === 1) {
+			sessionApprovalLabels.detail = localize('allowResolvedFolderSessionDetail', 'Allow reading files from {0} without further confirmation in this chat session', this._labelService.getUriLabel(Iterable.first(folderUris)!));
+		}
 
 		const actions: ILanguageModelToolConfirmationActions[] = [
 			{
-				...this.getSessionApprovalLabels(folderUris.size),
+				...sessionApprovalLabels,
 				select: async () => {
 					let folders = this._sessionFolderAllowlist.get(sessionResource);
 					if (!folders) {

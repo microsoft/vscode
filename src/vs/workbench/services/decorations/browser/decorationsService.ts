@@ -210,6 +210,7 @@ class DecorationStyles {
 			badgeClassName,
 			iconClassName,
 			strikethrough,
+			ariaLabel: onlyChildren ? data.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel : data.find(d => d.ariaLabel)?.ariaLabel,
 			isTextBadge,
 			badgeText: isTextBadge ? rule.badgeText : undefined,
 			tooltip,
@@ -282,11 +283,6 @@ export class DecorationsService implements IDecorationsService {
 	registerDecorationsProvider(provider: IDecorationsProvider): IDisposable {
 		const rm = this._provider.unshift(provider);
 
-		this._onDidChangeDecorations.fire({
-			// everything might have changed
-			affectsResource() { return true; }
-		});
-
 		// remove everything what came from this provider
 		const removeAll = () => {
 			const uris: URI[] = [];
@@ -300,7 +296,7 @@ export class DecorationsService implements IDecorationsService {
 			}
 		};
 
-		const listener = provider.onDidChange(uris => {
+		const listener = Event.runAndSubscribe(provider.onDidChange, uris => {
 			if (!uris) {
 				// flush event -> drop all data, can affect everything
 				removeAll();
@@ -312,6 +308,11 @@ export class DecorationsService implements IDecorationsService {
 					this._fetchData(map, uri, provider);
 				}
 			}
+		}, provider.initialResources ?? []);
+
+		this._onDidChangeDecorations.fire({
+			// everything might have changed
+			affectsResource() { return true; }
 		});
 
 		return toDisposable(() => {

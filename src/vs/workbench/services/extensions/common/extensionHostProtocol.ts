@@ -110,6 +110,12 @@ export const enum ExtensionHostExitCode {
 	UnexpectedError = 81,
 }
 
+/**
+ * The time extensions get to wrap up when their extension host terminates: first the tasks
+ * that hold an extension lock, then `deactivate`.
+ */
+export const extensionHostTerminationBudgetMs = 5000;
+
 export interface IExtHostReadyMessage {
 	type: 'VSCODE_EXTHOST_IPC_READY';
 }

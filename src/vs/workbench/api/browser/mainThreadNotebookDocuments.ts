@@ -155,7 +155,7 @@ export class MainThreadNotebookDocuments implements MainThreadNotebookDocumentsS
 
 	async $tryOpenNotebook(uriComponents: UriComponents): Promise<URI> {
 		const uri = URI.revive(uriComponents);
-		const ref = await this._notebookEditorModelResolverService.resolve(uri, undefined);
+		const ref = await this._notebookEditorModelResolverService.resolve(uri, undefined, { referenceOwner: 'extension' });
 
 		if (uriComponents.scheme === 'untitled') {
 			// untitled notebooks are disposed when they get saved. we should not hold a reference
@@ -172,7 +172,7 @@ export class MainThreadNotebookDocuments implements MainThreadNotebookDocumentsS
 	async $trySaveNotebook(uriComponents: UriComponents) {
 		const uri = URI.revive(uriComponents);
 
-		const ref = await this._notebookEditorModelResolverService.resolve(uri);
+		const ref = await this._notebookEditorModelResolverService.resolve(uri, undefined, { referenceOwner: 'extensionSave' });
 		const saveResult = await ref.object.save();
 		ref.dispose();
 		return saveResult;

@@ -33,7 +33,7 @@ class TestGitService extends TestAgentHostGitService {
 	}];
 
 	override async getCurrentBranch(): Promise<string | undefined> { return this.currentBranch; }
-	async getCurrentBranchName(): Promise<string | undefined> { return this.currentBranchName; }
+	override async getCurrentBranchName(): Promise<string | undefined> { return this.currentBranchName; }
 	override async getDefaultBranch(): Promise<IDefaultBranch | undefined> { return { name: 'main', startPoint: 'main' }; }
 	override async getRepositoryRoot(): Promise<URI | undefined> { return URI.file('/repo'); }
 	override async hasUncommittedChanges(workingDirectory: URI): Promise<boolean> {

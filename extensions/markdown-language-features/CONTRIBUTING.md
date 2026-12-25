@@ -81,6 +81,8 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
 
 4. **Rebuild and run VS Code**
 
+   The package embeds its incremental WebAssembly parser. The rich editor webview needs `'wasm-unsafe-eval'` in `script-src`, not JavaScript `'unsafe-eval'` or a separate `.wasm` download. Register each `EditorModel` for disposal with its owner to release the parser document.
+
    Source-built VS Code does not load `@vscode/markdown-editor` dynamically from `node_modules`. `esbuild.markdownEditor.mts` bundles it into `markdown-editor-out`, so keep both the package `pnpm dev` watcher and VS Code's **Ext - Build** task running. For a one-time build, run `pnpm run build-markdown-editor` in `extensions/markdown-language-features` after the package build completes.
 
    Launch VS Code with the **Run VS Code** task. After the Markdown editor bundle is rebuilt, reload the development window or close and reopen the Markdown custom editor.
@@ -115,6 +117,14 @@ optional mode-notification messages and sizing precedence.
 background and glow, and defaults to enabled. Resource-specific changes are sent
 to the renderer without reloading the document or changing source-marker visibility.
 The webview reserves symmetric scrollbar gutters so the document remains centered.
+
+### Gutter insert actions
+
+`markdown.editor.insertActions.enabled` enables the rich editor's blank-line
+gutter **+** menu and **Ctrl+.** / **Cmd+.** / **Alt+Insert** shortcut. It defaults
+to enabled and supports resource-specific configuration. Changes update open
+editors without reloading the webview or changing document content; disabling it
+also closes an open menu and removes the extra gutter space.
 
 ### Zooming the Markdown editor
 

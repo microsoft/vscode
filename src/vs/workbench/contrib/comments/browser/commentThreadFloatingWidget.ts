@@ -33,7 +33,7 @@ import { CommentGlyphWidget } from './commentGlyphWidget.js';
 import { ICommentService } from './commentService.js';
 import { CommentedCodeGeometry, CommentThreadConnector } from './commentThreadConnector.js';
 import { commentThreadHasDraft, CommentWidgetFocus, confirmCommentThreadCollapse, createCommentThreadGlyph, getCommentThreadWidgetStateColor, ICommentThreadEditorWidget, updateCommentThreadTemplateRange } from './commentThreadEditorWidget.js';
-import { computeFloatingWidgetPlacement, EDGE_MARGIN, FloatingWidgetSizeModel, getCenteredTop, getDefaultFloatingWidgetWidth, getPlacementBesideLines, getRevealScrollTop, getWidthBesideCode, IBesideLinesPlacement, ICommentThreadFloatingWidgetLayout, IFloatingWidgetChosenSize, IFloatingWidgetContentHeights, IFloatingWidgetContentWidths, IFloatingWidgetObstacle, IFloatingWidgetPlacement, IFloatingWidgetPlacementRequest, IConnectorAnchor, IRect, ISize, ISizeRange, isInTheWayOf, MIN_HEIGHT, MIN_WIDTH, rectsIntersect, shouldDockFloatingWidgets } from './commentThreadFloatingWidgetLayout.js';
+import { computeFloatingWidgetPlacement, EDGE_MARGIN, FloatingWidgetSizeModel, getCenteredTop, getDefaultFloatingWidgetWidth, getPlacementBesideLines, getRevealScrollTop, getRiseToShowBottom, getWidthBesideCode, IBesideLinesPlacement, ICommentThreadFloatingWidgetLayout, IFloatingWidgetChosenSize, IFloatingWidgetContentHeights, IFloatingWidgetContentWidths, IFloatingWidgetObstacle, IFloatingWidgetPlacement, IFloatingWidgetPlacementRequest, IConnectorAnchor, IRect, ISize, ISizeRange, isInTheWayOf, MIN_HEIGHT, MIN_WIDTH, rectsIntersect, shouldDockFloatingWidgets } from './commentThreadFloatingWidgetLayout.js';
 import { FloatingWidgetDockZone, FloatingWidgetRoom } from './commentThreadFloatingWidgetRoom.js';
 import { CommentThreadWidget } from './commentThreadWidget.js';
 
@@ -833,12 +833,13 @@ export class ReviewFloatingWidget extends Disposable implements ICommentThreadEd
 	/**
 	 * Sizes the widget to its layout, or a docked widget to the editor's width, within the sizes that its content allows.
 	 * The content is measured before the widget is changed, so that measuring doesn't make the browser lay out the
-	 * changes, unless the widget's width changes, which changes the height of its content.
+	 * changes, unless the widget's width or reply's height changes, which changes the height of its content.
+	 * @returns Whether the reply and additional actions below the comments grew.
 	 */
-	private _applySize(): void {
+	private _applySize(): boolean {
 		const layout = this._layout;
 		if (!layout) {
-			return;
+			return false;
 		}
 		let heights = this._measureContentHeights();
 		const widthRange = this._sizeModel.getWidthRange(this._measureContentWidths());
@@ -846,12 +847,45 @@ export class ReviewFloatingWidget extends Disposable implements ICommentThreadEd
 		if (this._setWidth(this._isDocked ? this._getDockedWidth() : layout.width, widthRange) !== previousWidth) {
 			heights = this._measureContentHeights();
 		}
+		const viewport = this._getViewport();
+		if (this._sizeModel.isGrowing(heights)) {
+			// The reply grows within the editor as it is now, which may have become shorter since the widget was shown.
+			this._sizeModel.fitEditorHeight(viewport.height);
+		}
+		// The reply's editor scrolls once the widget is as tall as it can be, rather than growing out of the widget. The
+		// widget is then sized to the reply at that height.
+		if (this._commentThreadWidget.limitReplyGrowth(this._sizeModel.getRoomBelowComments(heights))) {
+			heights = this._measureContentHeights();
+		}
+		const previousGrowth = this._sizeModel.growthBelowComments;
 		const growthChanged = this._sizeModel.updateGrowth(heights);
 		const height = this._setHeight(this._sizeModel.getHeight(heights, this._getChosenHeight(layout)), heights);
 		// A docked widget grows down, moving the code below it down.
 		if (growthChanged && !this._isDocked) {
-			const viewport = this._getViewport();
 			this._sizeModel.updateUpwardShift(layout.offsetTop, this._codeGeometry.getVerticalBounds(), height, viewport.top, viewport.height);
+		}
+		return this._sizeModel.growthBelowComments > previousGrowth;
+	}
+
+	/**
+	 * Scrolls the editor down as far as needed to show the bottom of a docked widget, without scrolling its top out of
+	 * view, like a floating widget moves up instead. A docked widget is in the space below its code, so it can't move.
+	 */
+	private _scrollToDockedBottom(): void {
+		if (!this._layout) {
+			return;
+		}
+		const height = this._resizable.size.height;
+		const viewport = this._getViewport();
+		const top = this._getDocumentTop(this._layout, height) - viewport.top;
+		const rise = top < viewport.height ? getRiseToShowBottom(top, height, viewport.height) : 0;
+		if (rise > 0) {
+			const room = this._host.getRoom();
+			if (room) {
+				room.scrollDownTo(viewport.top + rise);
+			} else {
+				this.editor.setScrollTop(viewport.top + rise);
+			}
 		}
 	}
 
@@ -1106,8 +1140,12 @@ export class ReviewFloatingWidget extends Disposable implements ICommentThreadEd
 
 	private _onContentSizeChanged(): void {
 		if (this._isAttached && !this._resizeSession) {
-			this._applySize();
+			const grew = this._applySize();
 			this._render();
+			// The space below the code is made for the grown widget when it's rendered.
+			if (grew && this._isDocked) {
+				this._scrollToDockedBottom();
+			}
 		}
 	}
 

@@ -30,7 +30,6 @@ import { IPullRequestResources } from '../../../github/common/pullRequestResourc
 import { NullLogService } from '../../../log/common/log.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
-import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { arePullRequestArtifactChecksReady, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
@@ -46,6 +45,7 @@ import { AgentHostArtifactEventService } from '../../node/artifactIntegrations/a
 import { GitHubPullRequestArtifactIntegration, getPullRequestGroupPresentation } from '../../node/artifactIntegrations/githubPullRequestArtifactIntegration.js';
 import { createPullRequestArtifactSnapshot } from '../common/githubPullRequestArtifactTestUtils.js';
 import { createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 /** Records the log lines of pull request artifacts and their runs, with generated IDs replaced so that tests can compare them. */
 class PullRequestLogService extends NullLogService {
@@ -105,7 +105,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 	const mutations: string[] = [];
 	const prompts: ArtifactPromptRequest[] = [];
 	const checkoutRequests: string[] = [];
-	const git = new class extends mock<IAgentHostGitService>() {
+	const git = new class extends TestAgentHostGitService {
 		override async getRepositoryRoot(root: URI): Promise<URI> {
 			checkoutRequests.push(root.toString());
 			await checkoutHook?.();
@@ -1185,6 +1185,29 @@ suite('GitHub pull request artifact integration', () => {
 			},
 			enqueued: ['completed', ['queue']],
 			queued: { main: 'In merge queue: Example change', queue: [['clock', 'Queued, ~15 min', queuedStatus]], actions: [], details: [queuedStatus, []] },
+		});
+	}));
+
+	test('shows a queue block without a merge estimate until GitHub reports a removal reason', () => run(async store => {
+		const base = removedFromQueue(undefined);
+		const f = await fixture(store, {
+			...base, mergeability: {
+				...base.mergeability, complete: false, value: {
+					...base.mergeability.value!, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN',
+					mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'UNMERGEABLE', mergeQueuePosition: 2, mergeQueueEstimatedTimeToMerge: 899,
+				},
+			},
+		});
+		const main = store.add(await f.model.acquireDetails(gitHubPullRequestArtifactIntegrationId, 'main'));
+		const sections = () => f.model.snapshot.get().contributions[0].view.sections;
+		const blocked = sections().find(section => section.id === 'mergeQueue');
+		const details = main.details.get().description;
+		f.snapshot.set(removedFromQueue({ id: 'R1', reason: 'merge_conflict', removedAt: '2026-11-17T07:09:23Z' }), undefined);
+		const description = 'Blocked in queue. This pull request may conflict with changes ahead of it or fail checks when combined with them. The block may clear as the queue moves. Position 2 in the queue.';
+		assert.deepStrictEqual({ blocked, details, removed: sections().map(section => [section.id, section.label]) }, {
+			blocked: { id: 'mergeQueue', detailsId: 'main', icon: { id: 'warning', colorId: 'editorWarning.foreground' }, label: 'Blocked in queue', description },
+			details: description,
+			removed: [['mergeQueue', 'Removed: conflict'], ['checks', '1/1']],
 		});
 	}));
 

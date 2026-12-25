@@ -132,7 +132,7 @@ export class SessionComparisonResult extends Disposable {
 	layout(availableWidth: number): void {
 		// Intentionally a no-op: this node renders as a direct sibling of the chat
 		// input inside `.interactive-input-part`, which already centers and caps
-		// itself at `AGENTS_CENTERED_CONTENT_MAX_WIDTH` via CSS. Re-centering here
+		// itself at `chat.maxContentWidth` via CSS. Re-centering here
 		// against the uncapped pane width double-applied that inset, bleeding the
 		// card past the input's edges on both sides. The stylesheet's own margin
 		// keeps this flush with the input, and `container-type: inline-size`

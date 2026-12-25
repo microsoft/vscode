@@ -430,7 +430,7 @@ suite('AgentHostAutomationStore', () => {
 		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(IAgentHostActiveClientService, activeClient);
-		const store = disposables.add(instantiationService.createInstance(ReconnectableAgentHostAutomationStore, 'host', boundaryMapper));
+		const store = disposables.add(instantiationService.createInstance(ReconnectableAgentHostAutomationStore, 'host', boundaryMapper, undefined));
 		return { store, storage, configuration };
 	}
 
@@ -611,11 +611,15 @@ suite('AgentHostAutomationStore', () => {
 		assert.deepStrictEqual([
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }),
 			project({ status: AutomationRunStatus.Running, createdAt: at, startedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }, 'ahp-session:/once'),
+			project({ status: AutomationRunStatus.Cancelled, createdAt: at, startedAt: at, completedAt: at }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }),
 			project({ status: AutomationRunStatus.Failed, createdAt: at, startedAt: at, completedAt: at, error }, 'ahp-session:/once'),
 		], [
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: at, rejectedAt: undefined },
+			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 			{ run: true, dispatchedAt: undefined, rejectedAt: at },
 			{ run: true, dispatchedAt: undefined, rejectedAt: undefined },
 		]);
@@ -1203,6 +1207,7 @@ suite('AgentHostAutomationStore', () => {
 			assert.throws(() => store.runAutomation('automation'), AutomationUnavailableError);
 			assert.deepStrictEqual({
 				state: store.catalogueState.get(),
+				enabled: store.enabled.get(),
 				reason: store.unavailableReason.get(),
 				reasonCode: store.unavailableReasonCode.get(),
 				canCreate: store.canCreateAutomation.get(),
@@ -1215,6 +1220,8 @@ suite('AgentHostAutomationStore', () => {
 				providerLegacy: storage.get('chat.automations.provider.host.ledger', StorageScope.APPLICATION),
 			}, {
 				state: state === 'initializing' ? 'loading' : 'unavailable',
+				// Only hosts without Automations leave the aggregate; the others still explain their unavailability.
+				enabled: state !== 'unsupported',
 				reason: reasons[state],
 				reasonCode: state,
 				canCreate: false, canRun: false, automations: [], runs: [], actions: [], requests: [], legacy, providerLegacy: legacy,
@@ -1991,6 +1998,42 @@ suite('AgentHostAutomationStore', () => {
 			supported: [false, true, false],
 			continueSession: [true, true, undefined],
 			targets: [{ kind: AutomationTargetKind.PreviousSession }, { kind: AutomationTargetKind.PreviousSession }, { kind: AutomationTargetKind.NewSession }],
+		});
+	});
+
+	test('disables Run and Edit with a reason for a continue-session automation on a connection that cannot continue chats', async () => {
+		const connection = disposables.add(new TestAutomationConnection());
+		const storage = disposables.add(new InMemoryStorageService());
+		const store = disposables.add(new AgentHostAutomationStore('remote-agent-host', connection, undefined, new NullLogService(), storage, activeClientService));
+		const initializeResult = connection.initializeResult.get()!;
+		connection.initializeResult.set({ ...initializeResult, automations: { ...initializeResult.automations, targets: { previousSession: {} } } }, undefined);
+		const continuing = await store.createAutomation({
+			name: 'Daily status', prompt: 'What changed since yesterday?',
+			schedule: { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+			target: { kind: 'quickChat', providerId: 'remote-agent-host', sessionTypeId: 'mock' },
+			continueSession: true,
+		});
+		const fresh = await store.createAutomation({
+			name: 'Fresh status', prompt: 'What changed since yesterday?',
+			schedule: { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+			target: { kind: 'quickChat', providerId: 'remote-agent-host', sessionTypeId: 'mock' },
+		});
+		const actions = () => [continuing.id, fresh.id].map(id => ({
+			run: store.canRunAutomation(id), update: store.canUpdateAutomation(id), remove: store.canDeleteAutomation(id),
+			reason: store.getAutomation(id)?.readOnlyReason,
+		}));
+		const supported = actions();
+		connection.initializeResult.set(initializeResult, undefined);
+
+		assert.deepStrictEqual({ supported, unsupported: actions() }, {
+			supported: [
+				{ run: true, update: true, remove: true, reason: undefined },
+				{ run: true, update: true, remove: true, reason: undefined },
+			],
+			unsupported: [
+				{ run: false, update: false, remove: true, reason: 'This automation continues its previous chat, which is unavailable on this connection.' },
+				{ run: true, update: true, remove: true, reason: undefined },
+			],
 		});
 	});
 
@@ -3405,5 +3448,103 @@ suite('AgentHostAutomationStore', () => {
 			remoteMutations: [ActionType.AutomationUpdateRequested, ActionType.AutomationUpdateRequested, ActionType.AutomationRemoved],
 			remaining: ['local:ahp-automation:/review', 'local:ahp-automation:/nested/review'],
 		});
+	});
+
+	test('runsFor does not notify observers of automation B when automation A runs update, while preserving updates to B', async () => {
+		const connection = disposables.add(new TestAutomationConnection());
+		const storage = disposables.add(new InMemoryStorageService());
+		const store = disposables.add(new AgentHostAutomationStore('host', connection, undefined, new NullLogService(), storage, activeClientService));
+
+		const autoA = await store.createAutomation({ ...createOptions(), name: 'Automation A' });
+		const autoB = await store.createAutomation({ ...createOptions(), name: 'Automation B' });
+		const runB = await store.runAutomation(autoB.id);
+		assert.strictEqual(runB.kind, 'dispatched');
+		const runBResource = connection.lastRunResource;
+
+		let notificationsA = 0;
+		let notificationsB = 0;
+		let observedBStatuses: string[] = [];
+		let canRunBHistory: boolean[] = [];
+		disposables.add(autorun(reader => {
+			store.runsFor(autoA.id).read(reader);
+			notificationsA++;
+		}));
+		disposables.add(autorun(reader => {
+			observedBStatuses = store.runsFor(autoB.id).read(reader).map(run => run.status);
+			notificationsB++;
+		}));
+		disposables.add(autorun(reader => {
+			store.automations.read(reader);
+			canRunBHistory.push(store.canRunAutomation(autoB.id));
+		}));
+		assert.ok(store.runsFor(autoB.id).get()[0]?.sessionResource);
+		assert.deepStrictEqual({ notificationsA, notificationsB, observedBStatuses }, { notificationsA: 1, notificationsB: 1, observedBStatuses: ['running'] });
+
+		// Starting and completing a run on automation A must not notify observers of runsFor(B), even when B's run has a URI sessionResource.
+		const runA = await store.runAutomation(autoA.id);
+		assert.strictEqual(runA.kind, 'dispatched');
+		connection.completeRun(connection.lastRunResource);
+		await runA.whenCompleted;
+		assert.strictEqual(notificationsB, 1);
+		assert.ok(notificationsA > 1);
+
+		// Completing automation B's run must notify observers of runsFor(B).
+		connection.completeRun(runBResource);
+		await runB.whenCompleted;
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 2, observedBStatuses: ['completed'] });
+
+		// Operations changes on non-empty automations must still invalidate automations observers for capability queries.
+		canRunBHistory = [];
+		const autoBResource = autoB.id.slice('host:'.length);
+		connection.setOperations(autoBResource, [AutomationOperation.Update, AutomationOperation.Remove]);
+		assert.deepStrictEqual(canRunBHistory, [false]);
+	});
+
+	test('ReconnectableAgentHostAutomationStore deduplicates empty transitions and cross-automation runsFor updates', async () => {
+		const { store } = reconnectable();
+		let automationNotifications = 0;
+		let runNotifications = 0;
+		disposables.add(autorun(reader => {
+			store.automations.read(reader);
+			automationNotifications++;
+		}));
+		disposables.add(autorun(reader => {
+			store.runs.read(reader);
+			runNotifications++;
+		}));
+		assert.deepStrictEqual({ automationNotifications, runNotifications }, { automationNotifications: 1, runNotifications: 1 });
+
+		// Connecting to an empty host and disconnecting must not spuriously re-emit [] -> [].
+		const emptyConnection = disposables.add(new TestAutomationConnection());
+		store.setConnection(emptyConnection);
+		store.clearConnection();
+		assert.deepStrictEqual({ automationNotifications, runNotifications }, { automationNotifications: 1, runNotifications: 1 });
+
+		// With two automations connected, updating automation A's runs must not notify runsFor(B).
+		const connection = disposables.add(new TestAutomationConnection());
+		store.setConnection(connection);
+		const autoA = await store.createAutomation({ ...createOptions(), name: 'Reconnect A' });
+		const autoB = await store.createAutomation({ ...createOptions(), name: 'Reconnect B' });
+		const runB = await store.runAutomation(autoB.id);
+		assert.strictEqual(runB.kind, 'dispatched');
+		const runBResource = connection.lastRunResource;
+
+		let notificationsB = 0;
+		let observedBStatuses: string[] = [];
+		disposables.add(autorun(reader => {
+			observedBStatuses = store.runsFor(autoB.id).read(reader).map(run => run.status);
+			notificationsB++;
+		}));
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 1, observedBStatuses: ['running'] });
+
+		const runA = await store.runAutomation(autoA.id);
+		assert.strictEqual(runA.kind, 'dispatched');
+		connection.completeRun(connection.lastRunResource);
+		await runA.whenCompleted;
+		assert.strictEqual(notificationsB, 1);
+
+		connection.completeRun(runBResource);
+		await runB.whenCompleted;
+		assert.deepStrictEqual({ notificationsB, observedBStatuses }, { notificationsB: 2, observedBStatuses: ['completed'] });
 	});
 });

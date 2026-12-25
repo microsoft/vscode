@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { MarkdownEditorUndoGrouper } from '../preview/markdownEditorUndoGrouping';
 import type { UndoEditHint } from '../preview/markdownEditorProtocol';
 

@@ -23,6 +23,7 @@ const onlyCompileAndHygiene = {
 	'unit-tests': 'false',
 	'browser-integration': 'false',
 	'product-tests': 'false',
+	'component-fixtures': 'false',
 	'monaco-editor': 'false',
 	'telemetry': 'false',
 };
@@ -231,6 +232,7 @@ suite('Detect Changes', () => {
 				'unit-tests': 'false',
 				'browser-integration': 'false',
 				'product-tests': 'false',
+				'component-fixtures': 'false',
 				'monaco-editor': 'false',
 				'telemetry': 'false',
 			},
@@ -275,7 +277,7 @@ suite('Detect Changes', () => {
 			patch: ['@@ -1,7 +1,7 @@', ' {', '   "name": "code-oss-dev",', ...changedLines, '   "author": {'].join('\n'),
 		});
 		const distroUpdate = packageJsonChange(`-${distroLine}`, `+  "distro": "${'0'.repeat(40)}",`);
-		const everyCheck = { ...onlyCompileAndHygiene, 'cli': 'true', 'dependencies': 'true', 'copilot': 'true', 'unit-tests': 'true', 'browser-integration': 'true', 'product-tests': 'true', 'monaco-editor': 'true', 'telemetry': 'true' };
+		const everyCheck = { ...onlyCompileAndHygiene, 'cli': 'true', 'dependencies': 'true', 'copilot': 'true', 'unit-tests': 'true', 'browser-integration': 'true', 'product-tests': 'true', 'component-fixtures': 'true', 'monaco-editor': 'true', 'telemetry': 'true' };
 		assert.deepStrictEqual({
 			distroUpdate: await detect([distroUpdate]),
 			withAzurePipelinesDefinition: await detect([distroUpdate, { filename: 'build/azure-pipelines/product-build.yml' }]),
@@ -342,6 +344,49 @@ suite('Detect Changes', () => {
 			documentation: ['false', 'false', 'false'],
 			sources: ['true', 'true', 'true'],
 			truncated: true,
+		});
+	});
+
+	test('component fixtures skip documentation but retain test inputs and run when changes are uncertain', async () => {
+		const cases: [string[], string][] = [
+			[['README.md', '.github/skills/unit-tests/SKILL.md'], 'false'],
+			[['cli/README.md', '.vscode/settings.json', 'eslint.config.js'], 'false'],
+			[['src/vs/workbench/contrib/chat/README.md'], 'true'],
+			[['test/componentFixtures/blocks-ci-screenshots.md'], 'true'],
+			[['extensions/markdown-language-features/test-workspace/a.md'], 'true'],
+			[['README.md', 'src/vs/base/browser/ui/button/button.ts'], 'true'],
+			[['src/vs/workbench/test/browser/componentFixtures/button.fixture.ts'], 'true'],
+			[['extensions/theme-defaults/themes/dark_modern.json'], 'true'],
+			[['build/rspack/rspack.serve-out.config.mts'], 'true'],
+			[['test/componentFixtures/playwright/pnpm-lock.yaml'], 'true'],
+			[['pnpm-lock.yaml'], 'true'],
+			[['.github/workflows/component-fixtures.yml'], 'true'],
+			[['.github/actions/detect-changes/detect.ts'], 'true'],
+			[['new-file-type.xyz'], 'true'],
+		];
+		const results: [string[], string][] = [];
+		for (const [filenames] of cases) {
+			results.push([filenames, (await detect(filenames.map(filename => ({ filename }))))['component-fixtures']]);
+		}
+		const mergeGroup = { base_ref: 'refs/heads/main', head_sha: 'h'.repeat(40) };
+		assert.deepStrictEqual({
+			results,
+			renamedInput: (await detect([{ filename: 'docs/input.md', previous_filename: 'test/componentFixtures/input.md' }]))['component-fixtures'],
+			renamedDocumentation: (await detect([{ filename: 'test/componentFixtures/input.md', previous_filename: 'docs/input.md' }]))['component-fixtures'],
+			failed: (await detect([], 0, new Error('lookup unavailable')))['component-fixtures'],
+			incomplete: (await detect([{ filename: 'README.md' }], 2))['component-fixtures'],
+			empty: (await detect([]))['component-fixtures'],
+			mergeGroupDocumentation: (await detect([{ filename: 'README.md' }], undefined, undefined, mergeGroup))['component-fixtures'],
+			truncatedMergeGroup: (await detect(Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })), undefined, undefined, mergeGroup))['component-fixtures'],
+		}, {
+			results: cases,
+			renamedInput: 'true',
+			renamedDocumentation: 'true',
+			failed: 'true',
+			incomplete: 'true',
+			empty: 'true',
+			mergeGroupDocumentation: 'false',
+			truncatedMergeGroup: 'true',
 		});
 	});
 

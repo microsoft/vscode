@@ -8,11 +8,7 @@ import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, type IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { hasKey } from '../../../../base/common/types.js';
-import type { ClientNotification } from './protocol/generated/ClientNotification.js';
-import type { ClientRequest } from './protocol/generated/ClientRequest.js';
-import type { RequestId } from './protocol/generated/RequestId.js';
-import type { ServerNotification } from './protocol/generated/ServerNotification.js';
-import type { ServerRequest } from './protocol/generated/ServerRequest.js';
+import type { ClientNotification, ClientRequest, RequestId, ServerNotification, ServerRequest } from './protocol/generated/codexProtocol.js';
 import type { IAgentHostTraceContext } from '../../common/otel/agentHostOTelService.js';
 
 // #region Wire types

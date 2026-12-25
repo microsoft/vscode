@@ -46,9 +46,12 @@ import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/loca
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
 import { IAgentHostPeerChatPersistenceService } from '../../node/agentHostPeerChatStore.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { nullNextActionPrediction } from './agentServiceTestUtils.js';
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
+import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostSubscriptionService } from '../../node/agentHostSubscriptionService.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
@@ -300,6 +303,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 			[IAgentHostTerminalManager, disposables.add(new TestAgentHostTerminalManager())],
 			[ISessionDataService, sessionDataService],
 			[IAgentHostSessionStateStore, sessionStateStore],
+			[IAgentHostManagedSettingsService, disposables.add(new AgentHostManagedSettingsService())],
 			[IAgentHostWorktreeIsolation, worktreeIsolation],
 			[IAgentHostWorktreeCleanupService, worktreeCleanup],
 			[IAdditionalWorktreeLifecycleService, new AdditionalWorktreeLifecycleService(sessionStateStore, worktreeCleanup)],
@@ -353,6 +357,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 		services.set(IAgentHostLocalTurns, localTurns);
 		const localCommands = disposables.add(instantiationService.createInstance(AgentHostLocalCommands));
 		services.set(IAgentHostLocalCommands, localCommands);
+		services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 		disposables.add(registerBuiltInChatContributions(chatContributions));
 		sideEffects = disposables.add(instantiationService.createInstance(AgentSideEffects, stateManager, customizationEnablementService, {
 			getAgent: () => agent,
@@ -1448,7 +1453,11 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 				const data = event.data as Record<string, unknown>;
 				return { isSubagentSession: data.isSubagentSession, subagentKind: data.subagentKind, interactionMode: data.interactionMode, modelCallCount: data.modelCallCount, subagentTaskModelSource: data.subagentTaskModelSource };
 			}),
-			correlations: agent.modelCallTurnCorrelationCalls.map(({ chat, ...correlation }) => ({ chat: chat.toString(), ...correlation })),
+			correlations: agent.modelCallTurnCorrelationCalls.map(({ chat, executingChat, ...correlation }) => ({
+				chat: chat.toString(),
+				...(executingChat ? { executingChat: executingChat.toString() } : {}),
+				...correlation,
+			})),
 		}, {
 			completed: [
 				{ isSubagentSession: true, subagentKind: 'task', interactionMode: 'plan', modelCallCount: 1, subagentTaskModelSource: 'task_argument' },
@@ -1456,6 +1465,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 			],
 			correlations: [{
 				chat: defaultChatUri,
+				executingChat: subagentChatUri,
 				modelCallId: 'subagent-model-call',
 				turnId: subagentTurnId,
 			}],

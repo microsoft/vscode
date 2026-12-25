@@ -15,12 +15,15 @@ import { withCustomizationEnablement } from '../../../../../../platform/agentHos
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
-import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
+import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IMcpServer, IMcpService, MCP_PLUGIN_COLLECTION_ID_PREFIX } from '../../../../mcp/common/mcpTypes.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { AICustomizationSource } from '../../../common/aiCustomizationWorkspaceService.js';
+import { ICustomizationMcpServer } from '../../../common/customizationHarness/customizationMcpServerOperations.js';
 import { type ICustomizationSyncProvider } from '../../../common/customizationHarnessService.js';
-import { isContributionEnabled } from '../../../common/enablement.js';
+import { ContributionEnablementState, isContributionEnabled } from '../../../common/enablement.js';
 import { IAgentPlugin, IAgentPluginAgent, IAgentPluginService, setAgentPluginGlobalEnablement } from '../../../common/plugins/agentPluginService.js';
 import { PromptFileSource, PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { IAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
@@ -28,6 +31,7 @@ import { IChatExtensionCustomizationsService } from '../../../common/promptSynta
 import { IPromptPath, IPromptsService, matchesSessionType, PromptsStorage } from '../../../common/promptSyntax/service/promptsService.js';
 import { AgentHostMcpServerDelivery, resolveMcpServersForAgentHostDelivery } from './agentHostMcpServerSupport.js';
 import { type ISyncableMcpServer } from './syncedCustomizationBundler.js';
+import { getMcpCollectionProvenance, getMcpExtensionSupplier, getMcpServerDefinitionUri } from '../../aiCustomization/mcpServerProvenance.js';
 
 export const IAgentHostClientCustomizationsService = createDecorator<IAgentHostClientCustomizationsService>('agentHostClientCustomizationsService');
 
@@ -94,6 +98,12 @@ export interface IClientPluginEnablement {
 	setEnabled(enabled: boolean): Promise<void>;
 }
 
+/** An MCP server that the client bundles for agent host sessions: where it comes from, and its client-owned global decision. */
+export interface IClientMcpServer extends Pick<ICustomizationMcpServer, 'scope' | 'definitionUri' | 'supplier'> {
+	/** Changes the client's global decision, which agent host sessions receive with their next update. */
+	setEnabled(enabled: boolean): Promise<void>;
+}
+
 /**
  * Collects the customizations that the client contributes to agent host sessions: files that only the client knows
  * (extension contributions, built-in skills, configured locations), plugins, and MCP servers.
@@ -110,6 +120,9 @@ export interface IAgentHostClientCustomizationsService {
 
 	/** Control over the global enablement of `pluginUri`, or `undefined` when the client doesn't forward that plugin. */
 	getPluginEnablement(pluginUri: URI): IClientPluginEnablement | undefined;
+
+	/** The MCP server that the client bundles as `name`, or `undefined` when it bundles none by that name. */
+	getMcpServer(name: string): IClientMcpServer | undefined;
 }
 
 export class AgentHostClientCustomizationsService implements IAgentHostClientCustomizationsService {
@@ -125,6 +138,8 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 		@IMcpService private readonly _mcpService: IMcpService,
 		@IConfigurationResolverService private readonly _configurationResolverService: IConfigurationResolverService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
+		@IAllowedMcpServersService private readonly _allowedMcpServersService: IAllowedMcpServersService,
+		@IExtensionService private readonly _extensionService: IExtensionService,
 	) {
 		// Each recomputation returns a new object, so any change of a read observable fires the event.
 		// Plugins and MCP servers are published with their global decision, which a workspace override
@@ -154,6 +169,7 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 			this._promptsService.onDidChangeInstructions,
 			this._extensionCustomizations.onDidChange,
 			this._agenticSkills.onDidChange,
+			this._allowedMcpServersService.onDidChangeAllowedMcpServers,
 			Event.fromObservableLight(pluginsAndMcpServers),
 		) as Event<void>;
 	}
@@ -187,6 +203,38 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 	/** Plugins that a harness's runtime installed are never forwarded, see {@link _collectPlugins}. */
 	private _findForwardedPlugin(pluginUri: URI): IAgentPlugin | undefined {
 		return this._agentPluginService.plugins.get().find(plugin => plugin.discovery !== 'harness' && isEqual(plugin.uri, pluginUri));
+	}
+
+	getMcpServer(name: string): IClientMcpServer | undefined {
+		const server = this._findBundledMcpServer(name);
+		if (!server) {
+			return undefined;
+		}
+		const definitions = server.readDefinitions().get();
+		const { scope, extensionId } = getMcpCollectionProvenance(server.collection.id, definitions.collection);
+		const definitionUri = getMcpServerDefinitionUri(definitions);
+		return {
+			scope,
+			...(definitionUri ? { definitionUri } : {}),
+			...(extensionId ? { supplier: getMcpExtensionSupplier(extensionId, this._extensionService.extensions) } : {}),
+			setEnabled: async enabled => {
+				const current = this._findBundledMcpServer(name);
+				if (!current) {
+					throw new Error(localize('agentHostClientMcpServer.unavailable', "The MCP server '{0}' is no longer configured.", name));
+				}
+				const model = this._mcpService.enablementModel;
+				if (model.setGlobalEnabled) {
+					model.setGlobalEnabled(current.definition.id, enabled);
+				} else {
+					model.setEnabled(current.definition.id, enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+				}
+			},
+		};
+	}
+
+	/** Servers are bundled by their label, and never from plugins, see {@link _collectMcpServers}. */
+	private _findBundledMcpServer(name: string): IMcpServer | undefined {
+		return this._mcpService.servers.get().find(server => server.definition.label === name && !server.collection.id.startsWith(MCP_PLUGIN_COLLECTION_ID_PREFIX));
 	}
 
 	/**
@@ -255,11 +303,11 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 	}
 
 	/**
-	 * Collects MCP servers with resolved, representable configurations, excluding plugin-sourced servers, duplicate built-ins, and workspace-discovered servers other than `.vscode/mcp.json` entries.
+	 * Collects MCP servers with resolved, representable configurations, excluding policy-blocked servers, plugin-sourced servers, duplicate built-ins, and workspace-discovered servers other than `.vscode/mcp.json` entries.
 	 * Copilot-home `mcp-config.json` (`COPILOT_HOME`, otherwise `~/.copilot`) is runtime-discovered only by the window's own Copilot host on the same machine and is never forwarded.
 	 */
 	private async _collectMcpServers(sessionType: string, roots: readonly URI[]): Promise<ISyncableMcpServer[]> {
-		const resolved = await resolveMcpServersForAgentHostDelivery(this._mcpService.servers.get(), this._configurationResolverService, sessionType, roots, this._environmentService.remoteAuthority ?? null);
+		const resolved = await resolveMcpServersForAgentHostDelivery(this._mcpService.servers.get(), this._configurationResolverService, this._allowedMcpServersService, sessionType, roots, this._environmentService.remoteAuthority ?? null);
 		return resolved.flatMap(({ server, definition, delivery, projectedConfiguration }) => {
 			if (delivery !== AgentHostMcpServerDelivery.ClientForwarded || !definition || !projectedConfiguration) {
 				return [];

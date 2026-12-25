@@ -7,7 +7,7 @@ import assert from 'assert';
 import { $, append, Dimension } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, derivedObservableWithWritableCache, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { constObservable, derived, derivedObservableWithWritableCache, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { DocumentDiffItemViewModel, MultiDiffEditorViewModel } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorViewModel.js';
@@ -42,7 +42,7 @@ import { ITestSessionWithChat, stubSessionHosts } from '../../../../../workbench
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChangesSessionObservables, IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { IChat, ISession, ISessionFileChange } from '../../../../../workbench/services/sessions/common/session.js';
+import { IChat, ISession, ISessionFileChange, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
@@ -772,6 +772,91 @@ suite('SessionChangesEditor input', () => {
 		};
 
 		assert.deepStrictEqual({ movedToAnotherGroup: clearWith(true), closed: clearWith(false) }, { movedToAnotherGroup: 0, closed: 1 });
+	});
+
+	test('in an ordinary floating auxiliary window of the Agents window, follows its input session so cross-session switches clear its action scope instead of targeting another session', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+
+		const sessionAResource = URI.parse('session:a');
+		const sessionBResource = URI.parse('session:b');
+		const mainChatA = upcastPartial<IChat>({ resource: URI.parse('chat:a-main'), title: constObservable('Main A'), status: constObservable(SessionStatus.Completed) });
+		const forkedChatA = upcastPartial<IChat>({ resource: URI.parse('chat:a-fork'), title: constObservable('Fork A'), status: constObservable(SessionStatus.Completed) });
+		const activeChatA = observableValue<IChat>('activeChatA', mainChatA);
+		const sessionA = upcastPartial<ITestSessionWithChat>({ sessionId: 'a', resource: sessionAResource, status: constObservable(SessionStatus.Completed), chats: constObservable([mainChatA, forkedChatA]), mainChat: constObservable(mainChatA), activeChat: activeChatA });
+		const mainChatB = upcastPartial<IChat>({ resource: URI.parse('chat:b-main'), title: constObservable('Main B'), status: constObservable(SessionStatus.Completed) });
+		const sessionB = upcastPartial<ITestSessionWithChat>({ sessionId: 'b', resource: sessionBResource, status: constObservable(SessionStatus.Completed), chats: constObservable([mainChatB]), mainChat: constObservable(mainChatB), activeChat: constObservable(mainChatB) });
+
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', sessionA);
+		instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
+			readonly activeSession = activeSession;
+			readonly mainWindowActiveSession = activeSession;
+			readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
+		}());
+		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
+			override readonly onDidChangeSessions = Event.None;
+			override getSession(resource: URI): ISession | undefined {
+				return resource.toString() === sessionAResource.toString() ? sessionA : resource.toString() === sessionBResource.toString() ? sessionB : undefined;
+			}
+		}());
+		stubSessionHosts(instantiationService, store, { session: activeSession });
+		instantiationService.stub(IChangesViewService, new class extends mock<IChangesViewService>() {
+			override readonly activeSessionHasGitRepositoryObs = constObservable(false);
+			override readonly activeSessionResourceObs = derived(reader => activeSession.read(reader)?.resource);
+			override readonly activeSessionLoadingObs = constObservable(false);
+			override getSessionChanges() {
+				return upcastPartial<ReturnType<IChangesViewService['getSessionChanges']>>({
+					changesObs: constObservable([]),
+					hasGitRepositoryObs: constObservable(false),
+					changesetLoadingObs: constObservable(false),
+				});
+			}
+		}());
+		instantiationService.stub(IAgentWorkbenchLayoutService, { agentWorkbenchLayout: AgentWorkbenchLayout.Desktop, onDidChangePartVisibility: Event.None, isVisible: () => true });
+		instantiationService.stub(ISessionsHostLayoutService, { agentWorkbenchLayout: AgentWorkbenchLayout.Desktop });
+		instantiationService.stub(ISessionChangesService, new class extends mock<ISessionChangesService>() {
+			override readonly activeSessionUncommittedChangesCountObs = constObservable(0);
+			override getChangesEditorFileCount() { return this.activeSessionUncommittedChangesCountObs; }
+			override getSessionResource(): URI | undefined { return sessionAResource; }
+			override getChatResource(): URI | undefined { return undefined; }
+		}());
+		instantiationService.stub(IDiffEditorOptionsService, new class extends mock<IDiffEditorOptionsService>() {
+			override readonly viewMode = constObservable<DiffEditorViewMode>('automatic');
+			override readonly diffEditorWordWrap = constObservable<SessionsWordWrap>('off');
+		}());
+
+		const floatingGroup = new TestEditorGroupView(2);
+		floatingGroup.windowId = mainWindow.vscodeWindowId + 1;
+		const mainGroup = new TestEditorGroupView(1);
+		mainGroup.windowId = mainWindow.vscodeWindowId;
+
+		const floatingEditor = store.add(instantiationService.createInstance(SessionChangesEditor, floatingGroup));
+		const mainEditor = store.add(instantiationService.createInstance(SessionChangesEditor, mainGroup));
+		const input = store.add(instantiationService.createInstance(SessionChangesEditorInput, URI.parse('session-changes:/session-a')));
+		input.getViewModel = () => new Promise<MultiDiffEditorViewModel>(() => { });
+		input.clear = () => { };
+		void floatingEditor.setInput(input, undefined, {}, CancellationToken.None);
+		await timeout(0);
+
+		const onMainA = { session: floatingEditor.changesScope.session.get()?.sessionId, chat: floatingEditor.changesScope.chat.get()?.resource.toString() };
+		activeChatA.set(forkedChatA, undefined);
+		const onForkA = { session: floatingEditor.changesScope.session.get()?.sessionId, chat: floatingEditor.changesScope.chat.get()?.resource.toString() };
+		activeSession.set(sessionB, undefined);
+		const onSessionB = { session: floatingEditor.changesScope.session.get()?.sessionId, chat: floatingEditor.changesScope.chat.get()?.resource.toString() };
+
+		assert.deepStrictEqual({
+			floatingFollowsInput: floatingEditor.followsInputSession,
+			mainFollowsInput: mainEditor.followsInputSession,
+			onMainA,
+			onForkA,
+			onSessionB,
+		}, {
+			floatingFollowsInput: true,
+			mainFollowsInput: false,
+			onMainA: { session: 'a', chat: 'chat:a-main' },
+			onForkA: { session: 'a', chat: 'chat:a-fork' },
+			onSessionB: { session: undefined, chat: undefined },
+		});
 	});
 });
 

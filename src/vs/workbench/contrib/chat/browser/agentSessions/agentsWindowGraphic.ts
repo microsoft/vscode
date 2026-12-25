@@ -35,10 +35,18 @@ export interface IAgentsWindowBannerCopy {
 
 /** Whether the user hid the graphic, in every graphic and on every machine that syncs the profile. */
 const HIDDEN_STORAGE_KEY = 'chat.welcomePage.agentsWindowGraphic.hidden';
+/** When the user first saw the {@link AgentsWindowGraphicVariant.Banner} on the Welcome page, in milliseconds since the epoch. */
+const BANNER_FIRST_SEEN_STORAGE_KEY = 'chat.welcomePage.agentsWindowBanner.firstSeen';
+/** Whether the user opened the Agents window with the Welcome page's Agents window button. */
+const AGENTS_WINDOW_OPENED_STORAGE_KEY = 'chat.welcomePage.agentsWindowBanner.agentsWindowOpened';
+/** How long after the user first saw the banner it shows its "New" badge. */
+const BANNER_NEW_DURATION = 7 * 24 * 60 * 60 * 1000;
 
-/** Shows the graphic again after the user hid it, see {@link AgentsWindowGraphic.hide}. */
-export function resetAgentsWindowGraphicHidden(storageService: IStorageService): void {
+/** Shows the graphic again after the user hid it, see {@link AgentsWindowGraphic.hide}, and the banner's "New" badge as if the user never saw the banner. */
+export function resetAgentsWindowGraphicState(storageService: IStorageService): void {
 	storageService.remove(HIDDEN_STORAGE_KEY, StorageScope.PROFILE);
+	storageService.remove(BANNER_FIRST_SEEN_STORAGE_KEY, StorageScope.PROFILE);
+	storageService.remove(AGENTS_WINDOW_OPENED_STORAGE_KEY, StorageScope.PROFILE);
 }
 
 /**
@@ -123,6 +131,19 @@ export class AgentsWindowGraphic extends Disposable {
 			Event.filter(configurationService.onDidChangeConfiguration, e => e.affectsConfiguration(ChatConfiguration.WelcomePageAgentsWindowSectionStyle)),
 			() => getAgentsWindowSectionStyle(configurationService),
 		);
+		const agentsWindowOpened = observableFromEvent(this,
+			storageService.onDidChangeValue(StorageScope.PROFILE, AGENTS_WINDOW_OPENED_STORAGE_KEY, this._store),
+			() => storageService.getBoolean(AGENTS_WINDOW_OPENED_STORAGE_KEY, StorageScope.PROFILE, false),
+		);
+		const bannerFirstSeen = observableFromEvent(this,
+			storageService.onDidChangeValue(StorageScope.PROFILE, BANNER_FIRST_SEEN_STORAGE_KEY, this._store),
+			() => storageService.getNumber(BANNER_FIRST_SEEN_STORAGE_KEY, StorageScope.PROFILE),
+		);
+		// The week isn't observed, so a banner that is already shown keeps its badge until the page renders it again.
+		const bannerIsNew = derived(this, reader => {
+			const firstSeen = bannerFirstSeen.read(reader);
+			return !agentsWindowOpened.read(reader) && (firstSeen === undefined || Date.now() - firstSeen < BANNER_NEW_DURATION);
+		});
 
 		this._register(autorun(reader => {
 			if (this.design.read(reader) === AgentsWindowGraphicVariant.Banner) {
@@ -139,7 +160,8 @@ export class AgentsWindowGraphic extends Disposable {
 		this._register(autorun(reader => {
 			const shownDesign = hidden.read(reader) || !this.signedIn.read(reader) ? undefined : this.design.read(reader);
 			const bannerCopy = shownDesign === AgentsWindowGraphicVariant.Banner ? this._bannerCopy.read(reader) : undefined;
-			reset(this.element, ...(shownDesign ? [renderAgentsWindowGraphic(shownDesign, bannerCopy)] : []));
+			const showNewBadge = shownDesign !== AgentsWindowGraphicVariant.Banner || bannerIsNew.read(reader);
+			reset(this.element, ...(shownDesign ? [renderAgentsWindowGraphic(shownDesign, bannerCopy, showNewBadge)] : []));
 			setVisibility(!!shownDesign, this.element);
 			transaction(tx => {
 				this._shownDesign.set(shownDesign, tx);
@@ -148,20 +170,36 @@ export class AgentsWindowGraphic extends Disposable {
 		}));
 	}
 
-	/** Hides the graphic in this profile, also on other machines that sync it, until {@link resetAgentsWindowGraphicHidden}. */
+	/** Hides the graphic in this profile, also on other machines that sync it, until {@link resetAgentsWindowGraphicState}. */
 	hide(): void {
 		this.storageService.store(HIDDEN_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
+	}
+
+	/**
+	 * Records the first time that the user sees the {@link AgentsWindowGraphicVariant.Banner} on the Welcome page.
+	 * The banner shows its "New" badge for a week after that, unless the user opens the Agents window from it first.
+	 */
+	markBannerSeen(): void {
+		if (this.storageService.getNumber(BANNER_FIRST_SEEN_STORAGE_KEY, StorageScope.PROFILE) === undefined) {
+			this.storageService.store(BANNER_FIRST_SEEN_STORAGE_KEY, Date.now(), StorageScope.PROFILE, StorageTarget.USER);
+		}
+	}
+
+	/** Records that the user opened the Agents window with the Welcome page's button, which removes the banner's "New" badge. */
+	markAgentsWindowOpened(): void {
+		this.storageService.store(AGENTS_WINDOW_OPENED_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
 	}
 }
 
 /**
- * Renders a graphic and its captions, with the banner's title and description replaced by `bannerCopy`.
- * The drawings are decorative and hidden from screen readers; the captions carry their meaning.
+ * Renders a graphic and its captions, with the banner's title and description replaced by `bannerCopy`, and with the
+ * Agents window's "New" badge unless `showNewBadge` is false. The drawings are decorative and hidden from screen readers;
+ * the captions carry their meaning.
  */
-export function renderAgentsWindowGraphic(design: AgentsWindowGraphicDesign, bannerCopy?: IAgentsWindowBannerCopy): HTMLElement {
+export function renderAgentsWindowGraphic(design: AgentsWindowGraphicDesign, bannerCopy?: IAgentsWindowBannerCopy, showNewBadge = true): HTMLElement {
 	const ids = new GraphicIds();
 	const agentsWindowTitle = localize('agentsWindowGraphic.agentsWindow.title', "Agents window");
-	const newBadge = localize('agentsWindowGraphic.new', "New");
+	const newBadge = showNewBadge ? localize('agentsWindowGraphic.new', "New") : undefined;
 	switch (design) {
 		case AgentsWindowGraphicVariant.WindowComparison:
 			return $('.agents-window-graphic.window-comparison', {},
@@ -184,7 +222,7 @@ export function renderAgentsWindowGraphic(design: AgentsWindowGraphicDesign, ban
 					$('.agents-window-banner-eyebrow', {},
 						$('span.agents-window-banner-icon', { 'aria-hidden': 'true' }),
 						$('span', {}, agentsWindowTitle),
-						$('span.agents-window-graphic-badge', {}, newBadge),
+						...(newBadge ? [$('span.agents-window-graphic-badge', {}, newBadge)] : []),
 					),
 					$('.agents-window-banner-title', { role: 'heading', 'aria-level': '2' }, bannerCopy?.title ?? localize('agentsWindowGraphic.banner.title', "All your agents, across all your projects, in one window")),
 					$('.agents-window-banner-description', {}, bannerCopy?.description ?? localize('agentsWindowGraphic.banner.description', "Built to make you more productive when working with agents. Run several at the same time, each on its own task, and review their changes independently of each other when they're ready.")),

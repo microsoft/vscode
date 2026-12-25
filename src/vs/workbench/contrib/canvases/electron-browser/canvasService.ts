@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { arrayEquals } from '../../../../base/common/equals.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent, observableSignal, observableSignalFromEvent, runOnChange } from '../../../../base/common/observable.js';
+import { autorun, constObservable, derivedOpts, IObservable, IReader, observableFromEvent, observableSignal, observableSignalFromEvent, runOnChange } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -108,7 +109,7 @@ export class CanvasService extends Disposable implements ICanvasService {
 		), () => !entitlementService.sentiment.hidden && configurationService.getValue<boolean>(CanvasesEnabledSettingId) === true);
 		this.workingSetState = contextService.workingSets?.state ?? constObservable(settledWorkingSet);
 		this.applyingWorkingSet = observableFromEvent(this, editorGroupsService.onDidChangeApplyingWorkingSet, () => editorGroupsService.isApplyingWorkingSet);
-		this.reopenableCanvases = derived(this, reader => {
+		this.reopenableCanvases = derivedOpts<readonly ICanvasReopenTarget[]>({ owner: this, equalsFn: (a, b) => arrayEquals(a, b, reopenTargetEquals) }, reader => {
 			this.dismissedChanged.read(reader);
 			if (!this.enabled.read(reader)) {
 				return [];
@@ -424,7 +425,7 @@ export class CanvasService extends Disposable implements ICanvasService {
 			} else {
 				model.dispose();
 			}
-		}).then(model => {
+		}, 'theme').then(model => {
 			if (isCurrent()) {
 				presentation.model = model;
 				presentation.modelSource = source;
@@ -972,4 +973,10 @@ export class CanvasService extends Disposable implements ICanvasService {
 
 function workingSetIncludes(owner: ICanvasWorkingSetOwner, canvasOwner: ICanvasOwner): boolean {
 	return isEqual(owner.sessionResource, canvasOwner.session) && (owner.chatResource === undefined || isEqual(owner.chatResource, canvasOwner.chat));
+}
+
+function reopenTargetEquals(a: ICanvasReopenTarget, b: ICanvasReopenTarget): boolean {
+	return a.canvas === b.canvas
+		&& isCanvasOwner(a.reference, b.reference)
+		&& isEqual(a.reference.canvas, b.reference.canvas);
 }

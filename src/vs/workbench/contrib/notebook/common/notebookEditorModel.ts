@@ -148,7 +148,9 @@ export class SimpleNotebookEditorModel extends EditorModel implements INotebookE
 			}
 			this._workingCopyListeners.add(this._workingCopy.onDidChangeDirty(() => this._onDidChangeDirty.fire(), undefined));
 
+			const notebook = this.notebook;
 			this._workingCopyListeners.add(this._workingCopy.onWillDispose(() => {
+				notebook?.traceLifecycle(`dispose working copy dirty=${this.isDirty()}`);
 				this._workingCopyListeners.clear();
 				this._workingCopy?.model?.dispose();
 			}));
@@ -312,7 +314,7 @@ export class NotebookFileWorkingCopyModel extends Disposable implements IStoredF
 			throw new CancellationError();
 		}
 
-		this._notebookLogService.info('WorkingCopyModel', 'Notebook content updated from file system - ' + this._notebookModel.uri.toString());
+		this._notebookModel.traceLifecycle('update from file system');
 		this._notebookModel.reset(data.cells, data.metadata, serializer.options);
 	}
 

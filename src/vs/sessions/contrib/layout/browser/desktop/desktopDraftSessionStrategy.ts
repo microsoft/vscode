@@ -23,6 +23,7 @@ import { IAgentWorkbenchLayoutService, ISidePaneState } from '../../../../browse
 import { ISessionChangesService } from '../../../../../workbench/contrib/sessionChanges/browser/sessionChangesService.js';
 import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
 import { ISessionWorkspace, isSessionCreated } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import {
 	DetailPanelTarget,
 	DesktopDetailPanelCoordinator,
@@ -70,6 +71,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		@ISessionChangesService
 		private readonly _sessionChangesService: ISessionChangesService,
 		@ILogService private readonly _logService: ILogService,
+		@ISessionsPartService private readonly _sessionsPartService: ISessionsPartService,
 	) {
 		super(ctx);
 
@@ -271,7 +273,8 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 
 			const sessionKey = activeSession.resource.toString();
 			const multipleSessionsVisible = this._ctx.multipleSessionsVisibleObs.read(reader);
-			if (multipleSessionsVisible) {
+			const besideOtherPanes = multipleSessionsVisible || this._quickChatBesideOtherPanes(reader);
+			if (besideOtherPanes) {
 				this._pendingEditorRestoreKey = undefined;
 			}
 			if (this._activeQuickChatKey !== sessionKey) {
@@ -285,7 +288,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				if (!multipleSessionsVisible) {
 					if (isDraftWorkspaceSelection) {
 						this._showNoWorkspaceSidePaneAsEditor();
-					} else {
+					} else if (!besideOtherPanes) {
 						this._enterQuickChat(sessionKey, ownerUnchanged, hasSavedWorkingSet, isRestoringSessionLayout);
 					}
 				}
@@ -298,7 +301,8 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			const sessionKey = activeSession?.resource.toString();
 			if (!activeSession
 				|| !isQuickChatShown(this._ctx.shownByMainWindow())
-				|| this._ctx.multipleSessionsVisibleObs.get()) {
+				|| this._ctx.multipleSessionsVisibleObs.get()
+				|| this._quickChatBesideOtherPanes()) {
 				return;
 			}
 			this._logService.trace(`[DesktopLayout] No workspace layout restore settled: session=${sessionKey} width=${this._layoutService.getSize(Parts.EDITOR_PART).width} editor=${this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow)} details=${this._layoutService.isVisible(Parts.AUXILIARYBAR_PART)}`);
@@ -323,7 +327,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			this._captureQuickChatSharedVisibility();
 		}));
 		this._register(this._layoutService.onDidChangePartVisibility(() => {
-			if (!this._changingVisibility && !this._layoutService.isSidePaneVisible()) {
+			if (!this._changingVisibility && !this._layoutService.isSidePaneVisible() && !this._quickChatBesideOtherPanes()) {
 				this._forgetCompositionBeforeNoWorkspace();
 			}
 		}));
@@ -334,6 +338,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				if (!isQuickChatShown(shown)
 					|| this._ctx.chatLayoutSuspended()
 					|| this._ctx.multipleSessionsVisibleObs.get()
+					|| this._quickChatBesideOtherPanes()
 					|| isMainPartEmpty(this._editorGroupsService)) {
 					return;
 				}
@@ -444,6 +449,9 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			|| this._ctx.isRestoringSessionLayout
 			|| this._togglingQuickChatSidePane
 			|| this._ctx.multipleSessionsVisibleObs.get()
+			|| this._quickChatBesideOtherPanes()
+			// In `chat`, the phone layout keeps a maximized pane's side pane window-global too.
+			|| (this._ctx.chatLayoutSuspended() && !this._ctx.sharedChatLayout && this._sessionsPartService.isPaneMaximized.get())
 			|| this._layoutService.isEditorMaximized()
 			|| this._layoutService.isVisible(Parts.CUSTOM_VIEW_GRID_PART)
 			|| isMainPartEmpty(this._editorGroupsService)) {
@@ -464,6 +472,12 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			editorVisible,
 			auxiliaryBarVisible: false,
 		});
+	}
+
+	/** In `chat`, whether another pane of the grid, also a detached one or one a maximized pane hides, shares the window with a Quick Chat. */
+	private _quickChatBesideOtherPanes(reader?: IReader): boolean {
+		return this._ctx.chatLayoutActive(reader) && !this._ctx.sharedChatLayout
+			&& (reader ? this._ctx.multiplePanesVisibleObs.read(reader) : this._ctx.multiplePanesVisibleObs.get());
 	}
 
 	private _hideQuickChatSidePaneTransiently(): void {
@@ -603,7 +617,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 				}
 				const isQuickChat = isQuickChatShown(this._ctx.shownByMainWindow());
 				if (
-					(!this._getActiveNewSessionKey() && !isQuickChat) ||
+					(!this._getActiveNewSessionKey(true) && !isQuickChat) ||
 					this._otherSessionShown() ||
 					this._ctx.isRestoringSessionLayout ||
 					this._layoutService.isEditorPartAutoVisibilitySuppressed() ||
@@ -624,7 +638,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 		]);
 	}
 
-	private _getActiveNewSessionKey(): string | undefined {
+	private _getActiveNewSessionKey(shownOnly = false): string | undefined {
 		const shown = this._ctx.shownByMainWindow();
 		const session = shown?.session;
 		if (
@@ -633,7 +647,7 @@ export class DesktopDraftSessionStrategy extends DesktopLayoutStrategy {
 			isSessionCreated(session) ||
 			isQuickChatShown(shown) ||
 			!getLayoutWorkspace(shown) ||
-			this._multipleLayoutOwnersVisible()
+			this._multipleLayoutOwnersVisible(undefined, shownOnly)
 		) {
 			return undefined;
 		}

@@ -13,11 +13,11 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
-import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentSession } from '../../common/agent.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { createNoopGitService, TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 import { AH_META_IS_ARCHIVED_DB_KEY } from '../../common/state/sessionState.js';
 import { AGENT_HOST_CATALOG_PAYLOAD_VERSION, encodeAgentHostCatalogPayload } from '../../node/agentHostCatalogProjection.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
@@ -141,12 +141,13 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await Promise.all([repository, managed, external].map(uri => fs.mkdir(uri.fsPath, { recursive: true })));
 		const roots = [repository, managed, external];
 		const head = { branch };
-		const gitService = upcastPartial<IAgentHostGitService>({
+		const gitService: IAgentHostGitService = {
+			...createNoopGitService(),
 			getRepositoryRoot: async candidate => extUriBiasedIgnorePathCase.isEqualOrParent(candidate, managed) ? managed : extUriBiasedIgnorePathCase.isEqual(candidate, repository) ? repository : undefined,
 			getWorktreeRoots: async () => roots,
 			getCurrentBranchName: async () => head.branch,
 			getWorktrees: async () => roots.map(path => ({ path, branchName: head.branch })),
-		});
+		};
 		const services = create(undefined, undefined, gitService);
 		const owner = AgentSession.uri('copilotcli', 'inventory-owner');
 		const recorded = { repositoryRoot: repository, worktree: managed, branchName: branch };
@@ -155,7 +156,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 		return { ...services, repository, managed, external, roots, head, gitService, owner };
 	}
 
-	function create(options?: IAgentHostWorktreeCleanupOptions, logService = new NullLogService(), gitService = upcastPartial<IAgentHostGitService>({})) {
+	function create(options?: IAgentHostWorktreeCleanupOptions, logService = new NullLogService(), gitService: IAgentHostGitService = new TestAgentHostGitService()) {
 		const database = disposables.add(new AgentHostDatabase(':memory:'));
 		const worktree = new RecordingWorktreeIsolation();
 		const cleanup = disposables.add(new AgentHostWorktreeCleanupService(options, database, worktree, logService, gitService));
@@ -344,9 +345,10 @@ suite('AgentHostWorktreeCleanupService', () => {
 	});
 
 	test('preparation recognizes recorded roots after working-directory URI serialization', async () => {
-		const { database, cleanup, worktree } = create(undefined, undefined, upcastPartial<IAgentHostGitService>({
+		const { database, cleanup, worktree } = create(undefined, undefined, {
+			...createNoopGitService(),
 			getRepositoryRoot: async () => { throw new Error('A recorded worktree must not be rediscovered'); },
-		}));
+		});
 		const root = {
 			repositoryRoot: URI.file(isWindows ? 'C:\\repo' : '/repo'),
 			worktree: URI.file(isWindows ? 'C:\\repo.worktrees\\recorded' : '/repo.worktrees/recorded'),
@@ -1075,7 +1077,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 			let database = disposables.add(new AgentHostDatabase(path));
 			try {
 				const worktree = new RecordingWorktreeIsolation();
-				const cleanup = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				const cleanup = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				await useWorktree(database, SESSION, recorded('archived'), true);
 				await cleanup.sessionWorktreeCleanup(SESSION, true);
 				if (state === 'failed') {
@@ -1089,7 +1091,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				await database.close();
 				database = disposables.add(new AgentHostDatabase(path));
 				const restartedWorktree = new RecordingWorktreeIsolation();
-				const restarted = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, restartedWorktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				const restarted = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, restartedWorktree, new NullLogService(), new TestAgentHostGitService()));
 				await restarted.runPass();
 				const afterRestart = await restarted.sessionWorktreeCleanup(SESSION, false);
 				const callsDuringBackoff = [...restartedWorktree.calls];
@@ -1468,7 +1470,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 			try {
 				let database = disposables.add(new AgentHostDatabase(path));
 				let worktree = new RecordingWorktreeIsolation();
-				let cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				let cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				// SESSION records the worktree; OTHER_SESSION's moved chat works in it, archived on its own.
 				await useWorktree(database, SESSION, shared, true);
 				await useWorktree(database, OTHER_SESSION, recorded('unrelated'));
@@ -1483,7 +1485,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				await database.close();
 				database = disposables.add(new AgentHostDatabase(path));
 				worktree = new RecordingWorktreeIsolation();
-				cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				await cleanup.runPass();
 				const keptAfterRestart = { calls: [...worktree.calls], pending: await pending(database) };
 				await archive(database, OTHER_SESSION);

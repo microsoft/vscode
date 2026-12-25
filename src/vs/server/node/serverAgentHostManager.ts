@@ -12,7 +12,7 @@ import { Disposable, DisposableStore, MutableDisposable } from '../../base/commo
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
 import { reportAgentHostProcessError } from '../../platform/agentHost/common/agentHostProcessTelemetry.js';
-import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
 import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
@@ -120,8 +120,10 @@ export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IServerGit
 interface IConnectionTrackerService {
 	readonly onDidChangeConnectionCount: Event<number>;
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
+	readonly onDidChangeScheduledWork: Event<boolean>;
 	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 	waitForConfiguredWebSocketServer(): Promise<void>;
+	setAutomationOnly(automationOnly: boolean): Promise<boolean>;
 }
 
 enum Constants {
@@ -139,13 +141,16 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 	private readonly _connectionStore = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _startMode: 'eager' | 'lazy';
 
-	/** Lifetime token held while sessions are active, standalone WebSocket clients are connected, or a client registered a GitHub environment. */
+	/** Lifetime token held while sessions are active, standalone WebSocket clients are connected, a client registered a GitHub environment, or scheduled Automation work remains. */
 	private readonly _lifetimeToken = this._register(new MutableDisposable());
 
 	private _hasActiveSessions = false;
 	private _connectionCount = 0;
 	private _githubEnvironmentRegistered = false;
+	private _hasScheduledWork = false;
 
+	/** Whether the lazy host was last asked to advertise that scheduled Automations are its only work. */
+	private _automationOnlyRequested = false;
 	constructor(
 		private readonly _starter: IAgentHostStarter,
 		private readonly _options: IServerAgentHostManagerOptions = {},
@@ -164,6 +169,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._register(this._serverLifetimeService.onDidAbortShutdown(() => {
 			if (this._startMode === 'eager') {
 				void this.ensureStarted().catch(error => this._logService.error('ServerAgentHostManager: failed to restart after aborted server shutdown', error));
+			} else if (!this._startPromise && this._hasScheduledWork) {
+				// A lazy host starts only for a client, so scheduled work reported by the host that just stopped waits for the next one.
+				this._logService.info('ServerAgentHostManager: scheduled Automation work no longer keeps the server alive because its agent host stopped');
+				this._hasScheduledWork = false;
+				this._updateLifetimeToken();
 			}
 		}));
 		if (this._startMode === 'eager') {
@@ -273,6 +283,16 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		// Connect logger channel so agent host logs appear in the output channel
 		connection.store.add(new RemoteLoggerChannelClient(this._loggerService, connection.client.getChannel(AgentHostIpcChannels.Logger)));
 
+		// Subscribed only after startup succeeds, so a failed start leaves no hold; the channel buffers earlier reports.
+		const connectionTracker = ProxyChannel.toService<IConnectionTrackerService>(connection.client.getChannel(AgentHostIpcChannels.ConnectionTracker));
+		connection.store.add(connectionTracker.onDidChangeScheduledWork(hasScheduledWork => {
+			if (this._hasScheduledWork !== hasScheduledWork) {
+				this._logService.info(`ServerAgentHostManager: scheduled Automation work ${hasScheduledWork ? 'keeps the server alive' : 'no longer keeps the server alive'}`);
+			}
+			this._hasScheduledWork = hasScheduledWork;
+			this._updateLifetimeToken();
+		}));
+
 		// Only watch for crashes once startup has fully succeeded. An exit during
 		// startup already surfaces as a rejection of the readiness request above,
 		// so the retry loop owns that case exclusively and the two paths can never
@@ -281,6 +301,7 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 
 		this._connection = connection;
 		this._connectionStore.value = connection.store;
+		this._updateAutomationOnlyMarker();
 	}
 
 	private async _getGithubEnvironmentOptions(options: IServerGithubEnvironmentOptions): Promise<IMissionControlOptions> {
@@ -308,6 +329,8 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._hasActiveSessions = false;
 		this._connectionCount = 0;
 		this._githubEnvironmentRegistered = false;
+		this._hasScheduledWork = false;
+		this._automationOnlyRequested = false;
 		this._lifetimeToken.clear();
 
 		if (e.code === AgentHostRestartRequestedExitCode) {
@@ -316,6 +339,15 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._connectionStore.clear();
 			this._startPromise = undefined;
 			void this.ensureStarted().catch(() => undefined);
+			return;
+		}
+
+		if (e.code === AgentHostReplacedExitCode) {
+			// Another server took over this host's scheduled Automations; restarting it would run them twice.
+			this._logService.info('ServerAgentHostManager: agent host yielded its scheduled Automations to another server; not restarting it');
+			this._connection = undefined;
+			this._connectionStore.clear();
+			this._startPromise = undefined;
 			return;
 		}
 
@@ -356,6 +388,7 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			const connection = this._connection;
 			this._startPromise = undefined;
 			this._shuttingDown = false;
+			this._automationOnlyRequested = false;
 			if (connection) {
 				if (this._connection === connection) {
 					this._connection = undefined;
@@ -406,10 +439,30 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 	}
 
 	private _updateLifetimeToken(): void {
-		if (this._hasActiveSessions || this._connectionCount > 0 || this._githubEnvironmentRegistered) {
+		if (this._hasActiveSessions || this._connectionCount > 0 || this._githubEnvironmentRegistered || this._hasScheduledWork) {
 			this._lifetimeToken.value ??= this._serverLifetimeService.active('AgentHost');
 		} else {
 			this._lifetimeToken.clear();
 		}
+		this._updateAutomationOnlyMarker();
+	}
+
+	/**
+	 * A lazy host that stays alive only for scheduled Automations advertises
+	 * that in its registry entry, so a newly starting server replaces it rather
+	 * than sharing it. Any other activity clears the marker.
+	 */
+	private _updateAutomationOnlyMarker(): void {
+		const connection = this._connection;
+		if (this._startMode !== 'lazy' || !connection || this._shuttingDown) {
+			return;
+		}
+		const automationOnly = this._hasScheduledWork && !this._hasActiveSessions && this._connectionCount === 0 && !this._githubEnvironmentRegistered;
+		if (automationOnly === this._automationOnlyRequested) {
+			return;
+		}
+		this._automationOnlyRequested = automationOnly;
+		const connectionTracker = ProxyChannel.toService<IConnectionTrackerService>(connection.client.getChannel(AgentHostIpcChannels.ConnectionTracker));
+		connectionTracker.setAutomationOnly(automationOnly).catch(error => this._logService.warn('ServerAgentHostManager: failed to update the agent host automation-only marker', error));
 	}
 }

@@ -4,9 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isWorktreeUnderRepository } from '../../../../platform/agentHost/common/worktreePaths.js';
-import { localize } from '../../../../nls.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { ISessionWorkspace } from '../common/session.js';
+import { getSessionFoldersTrustMessages } from '../common/sessionWorkspaces.js';
 
 /**
  * Auto-trusts every isolated git worktree in `workspace` that VS Code created off
@@ -83,8 +83,7 @@ export async function requestSessionWorkspaceTrust(
 	return !!await workspaceTrustRequestService.requestResourcesTrust({
 		uri: untrustedFolders[0],
 		uris: untrustedFolders,
-		message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-		pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+		...getSessionFoldersTrustMessages(),
 		remoteHostLabel: remoteHostLabel(),
 	});
 }

@@ -32,6 +32,7 @@ export interface IModelSourceFormat<TSource> {
 	 */
 	ownsId(id: string): boolean;
 	getDisplayName(source: TSource): string;
+	getRetention?(source: TSource): ModelSourceRetentionPolicy | undefined;
 	getDefinition(source: TSource): Record<string, unknown>;
 	/** Identifies {@link getDefinition}, to compare it with a host's copy. */
 	getDefinitionKey(source: TSource): string;
@@ -163,6 +164,10 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 	/** This window's copy of a source it registered, or found registered differently. */
 	protected _getKnown(id: string): IDesiredModelSource<TSource> | undefined {
 		return this._known.get(id);
+	}
+
+	protected _knownSources(): IterableIterator<IDesiredModelSource<TSource>> {
+		return this._known.values();
 	}
 
 	protected _getCurrentModelSource(id: string): ModelSource | undefined {
@@ -318,7 +323,7 @@ export class ConnectionModelSourceRegistrar<TSource> extends Disposable {
 						provider: agent.provider,
 						displayName: this._format.getDisplayName(source),
 						registration: { format, definition: this._format.getDefinition(source) },
-						retention,
+						retention: this._format.getRetention?.(source) ?? retention,
 					},
 				});
 			}

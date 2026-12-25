@@ -9,9 +9,7 @@ import { localize } from '../../../../nls.js';
 import { CODEX_AGENT_PROVIDER_ID } from '../../common/agent.js';
 import type { IAgentCustomizationSettingsRegistration } from '../../common/agentCustomizationSettings.js';
 import { type ICodexAppServerClient, JsonRpcError } from './codexAppServerClient.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { ConfigReadResponse } from './protocol/generated/v2/ConfigReadResponse.js';
-import type { ConfigWriteResponse } from './protocol/generated/v2/ConfigWriteResponse.js';
+import type { ConfigReadResponse, ConfigWriteResponse, JsonValue } from './protocol/generated/codexProtocol.js';
 
 export function createCodexProviderConfiguration(userHome: URI, codexHome?: string): IAgentCustomizationSettingsRegistration {
 	return {

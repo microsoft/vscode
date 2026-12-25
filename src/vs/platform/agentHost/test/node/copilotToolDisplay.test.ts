@@ -94,10 +94,12 @@ suite('copilotToolDisplay — friendly tool names', () => {
 			['read_agent', 'Read Agent'],
 			['exit_plan_mode', 'Exit Plan Mode'],
 			['sql', 'Execute SQL'],
+			['session_store_sql', 'Search Session History'],
 			['lsp', 'Language Server'],
 			['create_pull_request', 'Create Pull Request'],
 			['gh-advisory-database', 'Check Dependencies'],
-			['store_memory', 'Store Memory'],
+			['store_memory', 'Save to Copilot Memory'],
+			['vote_memory', 'Rate an Existing Memory'],
 			['apply_patch', 'Apply Patch'],
 			['write_agent', 'Write to Agent'],
 			['mcp_reload', 'Reload MCP Config'],
@@ -1103,10 +1105,53 @@ suite('copilotToolDisplay — built-in tool invocation/past-tense messages', () 
 		assert.strictEqual(pastTense('task', {}), 'Delegated task');
 	});
 
+	test('session history searches show the description, never the SQL, even with incomplete input', () => {
+		const toolName = 'session_store_sql';
+		const displayName = getToolDisplayName(toolName);
+		const parameters = { source: 'local', description: '  Find recent sessions  ', query: 'SELECT * FROM sessions' };
+		assert.deepStrictEqual({
+			streaming: getStreamingInvocationMessage(toolName, displayName, undefined),
+			running: invocation(toolName, parameters),
+			completed: pastTense(toolName, parameters),
+			blank: pastTense(toolName, { ...parameters, description: '  ' }),
+			invalid: invocation(toolName, { ...parameters, description: 42 }),
+			failed: getPastTenseMessage(toolName, displayName, parameters, false),
+		}, {
+			streaming: 'Searching session history',
+			running: 'Searching session history: Find recent sessions',
+			completed: 'Searched session history: Find recent sessions',
+			blank: 'Searched session history',
+			invalid: 'Searching session history',
+			failed: '"Search Session History" failed',
+		});
+	});
+
+	test('memory saves show only the subject and ratings do not imply a new save', () => {
+		const save = { scope: 'repository', subject: '  Component\nfixtures  ', fact: 'Use the shared fixture runner.' };
+		const vote = { scope: 'repository', fact: save.fact, direction: 'upvote', reason: 'Verified in the tests.' };
+		assert.deepStrictEqual({
+			saving: invocation('store_memory', save),
+			saved: pastTense('store_memory', save),
+			missing: invocation('store_memory', undefined),
+			blank: pastTense('store_memory', { ...save, subject: ' ' }),
+			failed: getPastTenseMessage('store_memory', getToolDisplayName('store_memory'), save, false),
+			rating: invocation('vote_memory', vote),
+			rated: pastTense('vote_memory', vote),
+		}, {
+			saving: 'Saving to Copilot Memory: Component fixtures',
+			saved: 'Saved to Copilot Memory: Component fixtures',
+			missing: 'Saving to Copilot Memory',
+			blank: 'Saved to Copilot Memory',
+			failed: '"Save to Copilot Memory" failed',
+			rating: 'Rating an existing memory',
+			rated: 'Rated an existing memory',
+		});
+	});
+
 	test('unhandled tools fall back to just the display name', () => {
 		// Known tool with no tailored message: uses its friendly display name.
-		assert.strictEqual(invocation('store_memory', {}), 'Store Memory');
-		assert.strictEqual(pastTense('store_memory', {}), 'Store Memory');
+		assert.strictEqual(invocation('lsp', {}), 'Language Server');
+		assert.strictEqual(pastTense('lsp', {}), 'Language Server');
 		// Unknown tool: display name is the raw tool name.
 		assert.strictEqual(invocation('some_new_tool', {}), 'some_new_tool');
 		assert.strictEqual(pastTense('some_new_tool', {}), 'some_new_tool');

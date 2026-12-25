@@ -6,19 +6,25 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { createTextBufferFactory } from '../../../../../editor/common/model/textModel.js';
 import { ConfigurationTarget, ConfigurationTargetToString, IConfigurationOverrides, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ITextResourceEditorInput } from '../../../../../platform/editor/common/editor.js';
+import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { IRemoteAgentEnvironment } from '../../../../../platform/remote/common/remoteAgentEnvironment.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { Workspace, testWorkspace } from '../../../../../platform/workspace/test/common/testWorkspace.js';
 import { ConfigurationManager } from '../../browser/debugConfigurationManager.js';
 import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfig, IDebugAdapterExecutable, IDebugSession } from '../../common/debug.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { ITestInstantiationService, TestRemoteAgentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { TestContextService } from '../../../../test/common/workbenchTestServices.js';
@@ -200,6 +206,18 @@ suite('debugConfigurationManager', () => {
 		assert.deepStrictEqual(_debugConfigurationManager.getAllConfigurations().map(({ name }) => name), ['valid']);
 	});
 
+	test('retains the provider extension for recent dynamic configurations', async () => {
+		await _debugConfigurationManager.selectConfiguration(undefined, 'dynamic configuration', undefined, {
+			type: configurationProviderType,
+			extensionId: 'publisher.extension'
+		});
+
+		assert.deepStrictEqual(
+			_debugConfigurationManager.getRecentDynamicConfigurations().map(({ name, type, extensionId }) => ({ name, type, extensionId })),
+			[{ name: 'dynamic configuration', type: configurationProviderType, extensionId: 'publisher.extension' }]
+		);
+	});
+
 	suite('configuration selection', () => {
 		const folderUri = URI.file('/project');
 		const workspaceUri = URI.file('/repro.code-workspace');
@@ -235,6 +253,41 @@ suite('debugConfigurationManager', () => {
 				affectsConfiguration: section => section === 'launch'
 			});
 		}
+
+		test('openConfigFile selects the whole named configuration, not a matching string value', async () => {
+			const content = JSON.stringify({ configurations: [{ name: 'CPU', args: ['GPU'] }, { name: 'GPU' }] }, null, '\t');
+			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IFileService)), 'readFile').resolves({ value: VSBuffer.fromString(content) } as IFileContent);
+			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
+
+			await _debugConfigurationManager.getLaunch(folderUri)!.openConfigFile({ preserveFocus: true, name: 'GPU' });
+
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 9, startColumn: 3, endLineNumber: 11, endColumn: 4 });
+		});
+
+		test('openConfigFile selects a duplicate configuration by its disambiguated name', async () => {
+			const content = JSON.stringify({ configurations: [{ name: 'GPU' }, { name: 'GPU' }] }, null, '\t');
+			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IFileService)), 'readFile').resolves({ value: VSBuffer.fromString(content) } as IFileContent);
+			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
+
+			await _debugConfigurationManager.getLaunch(folderUri)!.openConfigFile({ preserveFocus: true, name: 'GPU (1)' });
+
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 6, startColumn: 3, endLineNumber: 8, endColumn: 4 });
+		});
+
+		test('openConfigFile selects a workspace configuration using the current text model', async () => {
+			const savedContent = JSON.stringify({ launch: { configurations: [{ name: 'Workspace' }] } }, null, '\t');
+			const unsavedContent = `{\n\t"unrelated": true,\n\t${savedContent.slice(2)}`;
+			const textFileService = instantiationService.invokeFunction(accessor => accessor.get(ITextFileService));
+			const model = disposables.add(await textFileService.files.resolve(workspaceUri, { contents: createTextBufferFactory(savedContent) }));
+			assert.ok(model.isResolved());
+			model.textEditorModel.setValue(unsavedContent);
+			const openEditor = sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IEditorService)), 'openEditor').resolves(undefined);
+
+			const workspaceLaunch = _debugConfigurationManager.getLaunches().find(launch => launch.uri.toString() === workspaceUri.toString())!;
+			await workspaceLaunch.openConfigFile({ preserveFocus: true, name: 'Workspace' });
+
+			assert.deepStrictEqual((openEditor.firstCall.args[0] as ITextResourceEditorInput).options?.selection, { startLineNumber: 5, startColumn: 4, endLineNumber: 7, endColumn: 5 });
+		});
 
 		for (const { scope, name, key, target } of [
 			{ scope: 'user', name: 'User', key: 'launch', target: ConfigurationTarget.USER },

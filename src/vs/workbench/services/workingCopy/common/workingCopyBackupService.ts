@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { joinPath } from '../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { equals, deepClone } from '../../../../base/common/objects.js';
@@ -24,9 +24,24 @@ import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from '../../../../platform/backu
 
 export class WorkingCopyBackupsModel {
 
+	private static readonly preloaded = new WeakMap<IFileService, { root: URI; model: Promise<WorkingCopyBackupsModel> }>();
+
 	private readonly cache = new ResourceMap<{ versionId?: number; meta?: IWorkingCopyBackupMeta }>();
 
+	static preload(backupRoot: URI, fileService: IFileService): void {
+		this.preloaded.set(fileService, { root: backupRoot, model: this.create(backupRoot, fileService) });
+	}
+
 	static async create(backupRoot: URI, fileService: IFileService): Promise<WorkingCopyBackupsModel> {
+		// Only the initial scan can be reused. Workspace transitions must scan the new location.
+		const preloaded = this.preloaded.get(fileService);
+		if (preloaded) {
+			this.preloaded.delete(fileService);
+			if (isEqual(preloaded.root, backupRoot)) {
+				return preloaded.model;
+			}
+		}
+
 		const model = new WorkingCopyBackupsModel(backupRoot, fileService);
 
 		await model.resolve();

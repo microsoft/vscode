@@ -19,6 +19,7 @@ export interface IServerToolSingleSelectQuestion {
 	readonly title: string;
 	readonly message: string;
 	readonly options: readonly ChatInputOption[];
+	readonly purpose?: ChatInputRequestPurpose;
 }
 
 /**
@@ -96,7 +97,7 @@ export function askServerToolSingleSelect(stateManager: AgentHostStateManager, c
 					allowFreeformInput: false,
 					options: [...question.options],
 				}],
-			}, ChatInputRequestPurpose.Elicitation),
+			}, question.purpose ?? ChatInputRequestPurpose.Elicitation),
 		});
 	});
 }

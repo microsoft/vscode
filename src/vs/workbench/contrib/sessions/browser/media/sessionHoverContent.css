@@ -30,20 +30,24 @@ border; content keeps the 12px section inset. */
 }
 
 .nested-status-hover-icon {
+	display: flex;
+	align-items: center;
 	flex: 0 0 var(--vscode-codiconFontSize);
 	height: 18px;
 }
 
-.nested-status-hover-icon > .codicon {
-	line-height: 18px;
-}
-
 .session-summary-hover .nested-status-hover-action {
-	align-items: flex-start;
-	min-height: 24px;
+	align-items: center;
+	height: 24px;
 	padding: 0 var(--vscode-spacing-size80);
+	white-space: nowrap;
 	/* Concentric with the hover's corner: its radius minus the border and the 4px inset. */
 	border-radius: max(0px, calc(var(--vscode-cornerRadius-large) - var(--vscode-strokeThickness) - var(--vscode-spacing-size40)));
+}
+
+.nested-status-hover-action > .monaco-icon-label {
+	flex: 1;
+	min-width: 0;
 }
 
 .session-summary-hover .nested-status-hover-action:is(:hover, :focus-visible) {

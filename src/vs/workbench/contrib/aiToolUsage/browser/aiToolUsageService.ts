@@ -82,7 +82,12 @@ export class AiToolUsageService extends Disposable implements IAiToolUsageServic
 			this._register(instantiationService.createInstance(ExternalChangeObserver, this._period, terminal));
 			this._register(instantiationService.createInstance(DiffViewObserver, this._period));
 
-			this._register(disposableTimeout(() => void this._collectSnapshot(CancellationToken.None), STARTUP_SNAPSHOT_DELAY));
+			this._register(disposableTimeout(() => {
+				// Snapshots are only kept while recording, so do not run the collectors' git commands for nothing.
+				if (this._isUsageTelemetryOn()) {
+					void this._collectSnapshot(CancellationToken.None);
+				}
+			}, STARTUP_SNAPSHOT_DELAY));
 			this._register(disposableTimeout(() => void this._reportIfDue(), FIRST_REPORT_CHECK_DELAY));
 			this._register(new IntervalTimer()).cancelAndSet(() => void this._reportIfDue(), REPORT_CHECK_INTERVAL);
 		});

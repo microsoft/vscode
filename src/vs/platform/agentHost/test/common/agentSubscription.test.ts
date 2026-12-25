@@ -10,11 +10,11 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
-import { ActionType, type ActionEnvelope, type ChatTurnStartedAction, type ClientChangesetAction } from '../../common/state/sessionActions.js';
+import { ActionType, ModelResponseActionType, type ActionEnvelope, type ChatTurnStartedAction, type ClientChangesetAction } from '../../common/state/sessionActions.js';
 import { chatToolCallStart, chatTurnComplete, chatTurnStarted } from './chatActionBuilders.js';
 import { AutomationOperation, AutomationRunOriginKind, AutomationRunStatus, ChangesetStatus, ChatInteractivity, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, TerminalClaimKind, TerminalLifecycleStatus, TurnState, type AnnotationsState, type AutomationRunState, type AutomationState, type ChangesetState, type ErrorInfo, type RootState, type SessionState, type SessionSummary, type TerminalState, type Turn } from '../../common/state/protocol/state.js';
-import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createDefaultChatSummary, getTurnError, ROOT_STATE_URI, StateComponents, type ChatState } from '../../common/state/sessionState.js';
-import { AgentSubscriptionManager, AutomationCatalogSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
+import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, createChatState, createDefaultChatSummary, getTurnError, ModelResponseLifecycleStatus, ModelStopReason, ROOT_STATE_URI, StateComponents, type ChatState } from '../../common/state/sessionState.js';
+import { AgentSubscriptionManager, AutomationCatalogSubscription, AutomationRunSubscription, CanvasStateSubscription, ChangesetStateSubscription, ChatStateSubscription, isActionEnvelopeRelevantToSubscriptionUris, ModelResponseStateSubscription, RootStateSubscription, SessionStateSubscription, TerminalStateSubscription } from '../../common/state/agentSubscription.js';
 import type { CanvasState } from '../../common/state/protocol/channels-canvas/state.js';
 import { normalizeLegacyActionEnvelope, readLegacyTurnError } from '../../common/state/legacyProtocolCompatibility.js';
 import { chatReducer } from '../../common/state/sessionReducers.js';
@@ -312,6 +312,36 @@ suite('CanvasStateSubscription', () => {
 		subscription.receiveEnvelope(makeEnvelope({ type: ActionType.CanvasStateChanged, canvas: unavailable }, 4, undefined, undefined, resource));
 		subscription.handleSnapshot(replacement, 3);
 		assert.deepStrictEqual({ ready, unavailable: subscription.value }, { ready: replacement, unavailable });
+	});
+});
+
+suite('ModelResponseStateSubscription', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('streams a model response into its parts and stops at the final lifecycle', () => {
+		const resource = 'x-model-response:/r1';
+		const subscription = disposables.add(new ModelResponseStateSubscription(resource, 'c1', noop));
+		const send = (action: ActionEnvelope['action'], serverSeq: number, channel = resource) => subscription.receiveEnvelope(makeEnvelope(action, serverSeq, undefined, undefined, channel));
+		// Arrives before the snapshot, as windowed delivery allows.
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id: 'r', content: '' } }, 2);
+		subscription.handleSnapshot({ parts: [], lifecycle: { status: ModelResponseLifecycleStatus.Running } }, 1);
+		send({ type: ModelResponseActionType.Reasoning, partId: 'r', content: 'Think', duration: 5 }, 3);
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: 'm', content: 'Fix ' } }, 4);
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: 'the test' }, 5);
+		// Another response's actions and a delta to a part of another kind change nothing.
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: ' elsewhere' }, 6, 'x-model-response:/r2');
+		send({ type: ModelResponseActionType.Delta, partId: 'r', content: ' wrong kind' }, 7);
+		send({ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_1', toolName: 'search', input: { query: 'bug' } } } }, 8);
+		send({ type: ModelResponseActionType.LifecycleChanged, lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 10, outputTokens: 4 } } }, 9);
+		send({ type: ModelResponseActionType.Delta, partId: 'm', content: ' after completion' }, 10);
+		assert.deepStrictEqual(subscription.value, {
+			parts: [
+				{ kind: ResponsePartKind.Reasoning, id: 'r', content: 'Think', duration: 5 },
+				{ kind: ResponsePartKind.Markdown, id: 'm', content: 'Fix the test' },
+				{ kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_1', toolName: 'search', input: { query: 'bug' } } },
+			],
+			lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 10, outputTokens: 4 } },
+		});
 	});
 });
 

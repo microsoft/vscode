@@ -68,3 +68,14 @@ All events use existing telemetry consent and assignment plumbing. Apart from th
 pnpm run build-fast --client-only
 ./scripts/test.sh --run src/vs/platform/agentHost/test/node/copilotMcpUsageTelemetry.test.ts --run src/vs/platform/agentHost/test/node/copilotAgentSession.test.ts --run src/vs/platform/agentHost/test/node/agentHostTelemetryReporter.test.ts --grep "Copilot MCP usage telemetry|MCP usage telemetry|MCP authentication telemetry|MCP routing|cached MCP tools|configured MCP server adds|tool-search"
 ```
+
+## Next Action Prediction against the live runtime
+
+Use a Copilot SDK build with the prediction API. In Settings, **Chat › Next Action Prediction: Enabled** is off by default. Turning it on opts this client into Next Action Prediction and into sharing drafts from its Copilot chats and transcripts from other sessions. Turning it off again stops both.
+
+`copilotNextActionPrediction.live.integrationTest.ts` drives the production Copilot agent host against the bundled runtime and a real model. It checks the options VS Code asks for at create and resume, hand-back replies, snapshot ordering, each chat's `x-vscode-nap:` channel, attribution, and the autopilot harness. With explicit opt-in, drafts and outside sessions reach the runtime. After the setting is turned off, an offer enabled by another SDK client can still be displayed and reported, but the VS Code draft is not sent. The test is skipped unless `VSCODE_NAP_LIVE=1` and a GitHub token are set. The token is passed only as an environment variable; each runtime gets an isolated Copilot home, kept for inspection when `VSCODE_NAP_LIVE_HOME` names a directory:
+
+```bash
+VSCODE_NAP_LIVE=1 VSCODE_NAP_LIVE_GITHUB_TOKEN="$(gh auth token)" VSCODE_NAP_LIVE_HOME=<directory> \
+	./scripts/test-integration.sh --run src/vs/platform/agentHost/test/node/copilotNextActionPrediction.live.integrationTest.ts
+```

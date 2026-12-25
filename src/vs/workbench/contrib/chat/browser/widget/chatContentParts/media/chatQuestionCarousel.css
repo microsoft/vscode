@@ -204,6 +204,8 @@
 			.chat-question-list-label-desc {
 				font-weight: var(--vscode-fontWeight-regular);
 				color: var(--vscode-descriptionForeground);
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
 			}
 		}
 
@@ -575,6 +577,11 @@
 		color: var(--vscode-descriptionForeground);
 	}
 
+	.chat-question-summary-question-detail {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
 	.chat-question-summary-prefix {
 		flex-shrink: 0;
 		font-weight: var(--vscode-fontWeight-semiBold);
@@ -694,6 +701,19 @@
 
 	.chat-question-summary-option-label {
 		flex: 1;
+	}
+
+	.chat-question-summary-option-content {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.chat-question-summary-option-description {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		color: var(--vscode-descriptionForeground);
 	}
 
 	.chat-question-summary-option-selected {

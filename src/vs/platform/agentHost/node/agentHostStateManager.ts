@@ -10,10 +10,10 @@ import { equals } from '../../../base/common/objects.js';
 import { ILogService } from '../../log/common/log.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { TelemetryLevel } from '../../telemetry/common/telemetry.js';
-import { ActionType, ActionEnvelope, ActionOrigin, INotification, IRootConfigChangedAction, SessionAction, ChatAction, RootAction, StateAction, TerminalAction, ChangesetAction, ClientChangesetAction, AnnotationsAction, ClientAnnotationsAction, isRootAction, isSessionAction, isChatAction, isChangesetAction, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isPassiveSessionMetadataAction, type AuthRequiredParams, type ChatConfigChangedAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientModelSourceAction, type ProgressParams, type SessionSummaryChangedParams, type SessionSummaryChanges } from '../common/state/sessionActions.js';
-import { ProtocolError, type IStateSnapshot } from '../common/state/sessionProtocol.js';
+import { ActionType, ActionEnvelope, ActionOrigin, INotification, IRootConfigChangedAction, ProtocolActionEnvelope, SessionAction, ChatAction, RootAction, StateAction, TerminalAction, ChangesetAction, ClientChangesetAction, AnnotationsAction, ClientAnnotationsAction, isRootAction, isSessionAction, isChatAction, isChangesetAction, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isPassiveSessionMetadataAction, type AuthRequiredParams, type ChatConfigChangedAction, type ClientAutomationAction, type ClientAutomationRunAction, type ClientModelSourceAction, type ProgressParams, type SessionSummaryChangedParams, type SessionSummaryChanges, type WireStateAction } from '../common/state/sessionActions.js';
+import { ProtocolError } from '../common/state/sessionProtocol.js';
 import { rootReducer, sessionReducer, chatReducer, changesetReducer, annotationsReducer, automationReducer, automationRunReducer } from '../common/state/sessionReducers.js';
-import { createRootState, createSessionState, createChatState, createDefaultChatSummary, chatSummaryFromState, parseSubagentSessionUri, isAhpChatChannel, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isChatInSessionReadAggregate, isSessionStatusArchived, isSessionStatusRead, mergeSessionWithDefaultChat, isAhpRootChannel, readSessionExternal, SessionLifecycle, withHostBuildInfo, withSessionStatusFlag, type AutomationState, type AutomationRunState, type Changeset, type ChangesetState, type AnnotationsState, type ChatConfigState, type ChatState, type ChatSummary, type Customization, type ISessionWithDefaultChat, type Message, type RootState, type SessionConfigState, type SessionMeta, type SessionState, type SessionSummary, type ToolCallState, type Turn, type URI, ROOT_STATE_URI, ChangesetStatus, ChatOriginKind, IHostBuildInfo, SessionStatus, ResponsePartKind, ToolCallStatus } from '../common/state/sessionState.js';
+import { createRootState, createSessionState, createChatState, createDefaultChatSummary, chatSummaryFromState, parseSubagentSessionUri, isAhpChatChannel, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, isChatInSessionReadAggregate, isSessionStatusArchived, isSessionStatusRead, mergeSessionWithDefaultChat, isAhpRootChannel, readSessionExternal, SessionLifecycle, withHostBuildInfo, withSessionStatusFlag, type AutomationState, type AutomationRunState, type Changeset, type ChangesetState, type AnnotationsState, type ChatConfigState, type ChatState, type ChatSummary, type Customization, type ISessionWithDefaultChat, type Message, type RootState, type SessionConfigState, type SessionMeta, type SessionState, type SessionSummary, type Snapshot, type ToolCallState, type Turn, type URI, ROOT_STATE_URI, ChangesetStatus, ChatOriginKind, IHostBuildInfo, SessionStatus, ResponsePartKind, ToolCallStatus } from '../common/state/sessionState.js';
 import { AgentHostTelemetryLevelConfigKey, IPermissionsValue, platformRootSchema, telemetryLevelToAgentHostConfigValue } from '../common/agentHostSchema.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { sandboxConfigSchema } from '../common/sandboxConfigSchema.js';
@@ -458,15 +458,15 @@ export class AgentHostStateManager extends Disposable {
 	private readonly _addedSessionSummaries = new Set<string>();
 
 	private readonly _actionCredentials = new WeakMap<ActionEnvelope, IAgentHostCredentialSource>();
-	private readonly _onDidEmitEnvelope = this._register(new Emitter<ActionEnvelope>());
-	readonly onDidEmitEnvelope: Event<ActionEnvelope> = this._onDidEmitEnvelope.event;
+	private readonly _onDidEmitEnvelope = this._register(new Emitter<ProtocolActionEnvelope>());
+	readonly onDidEmitEnvelope: Event<ProtocolActionEnvelope> = this._onDidEmitEnvelope.event;
 
 	/** Fires when a restored chat's history finished loading into its state. */
 	private readonly _onDidResolveChatState = this._register(new Emitter<URI>());
 	readonly onDidResolveChatState: Event<URI> = this._onDidResolveChatState.event;
 
-	private readonly _onDidRejectClientAction = this._register(new Emitter<ActionEnvelope>());
-	readonly onDidRejectClientAction: Event<ActionEnvelope> = this._onDidRejectClientAction.event;
+	private readonly _onDidRejectClientAction = this._register(new Emitter<ProtocolActionEnvelope>());
+	readonly onDidRejectClientAction: Event<ProtocolActionEnvelope> = this._onDidRejectClientAction.event;
 
 	private readonly _onDidEmitNotification = this._register(new Emitter<INotification>());
 	readonly onDidEmitNotification: Event<INotification> = this._onDidEmitNotification.event;
@@ -1157,7 +1157,7 @@ export class AgentHostStateManager extends Disposable {
 	 * The `fromSeq` in the snapshot is the current serverSeq at snapshot time;
 	 * the client should process subsequent envelopes with serverSeq > fromSeq.
 	 */
-	getSnapshot(resource: URI): IStateSnapshot | undefined {
+	getSnapshot(resource: URI): Snapshot | undefined {
 		if (isAhpRootChannel(resource)) {
 			return {
 				resource: ROOT_STATE_URI,
@@ -2845,7 +2845,9 @@ export class AgentHostStateManager extends Disposable {
 	// ---- Action dispatch ----------------------------------------------------
 
 	/** Allocates an ordered action for listener-owned state without applying it to shared host state. */
-	createServerActionEnvelope(channel: URI, action: StateAction): ActionEnvelope {
+	createServerActionEnvelope(channel: URI, action: StateAction): ProtocolActionEnvelope;
+	createServerActionEnvelope(channel: URI, action: WireStateAction): ActionEnvelope;
+	createServerActionEnvelope(channel: URI, action: WireStateAction): ActionEnvelope {
 		return { channel, action, serverSeq: ++this._serverSeq, origin: undefined };
 	}
 
@@ -2890,7 +2892,7 @@ export class AgentHostStateManager extends Disposable {
 	 * consumers.
 	 */
 	rejectClientAction(channel: URI, action: StateAction, origin: ActionOrigin, reason: string): void {
-		const envelope: ActionEnvelope = {
+		const envelope: ProtocolActionEnvelope = {
 			channel,
 			action,
 			serverSeq: ++this._serverSeq,
@@ -3236,7 +3238,7 @@ export class AgentHostStateManager extends Disposable {
 		}
 
 		// Emit envelope
-		const envelope: ActionEnvelope = {
+		const envelope: ProtocolActionEnvelope = {
 			channel,
 			action,
 			serverSeq: ++this._serverSeq,

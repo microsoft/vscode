@@ -12,7 +12,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import { FocusedChatSessionPortsService, SessionPortsService } from '../../browser/sessionPorts/sessionPortsService.js';
-import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, parseSessionPort, SessionPortOperationResult, SessionPortsState } from '../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPorts, ISessionPortsProvider, SessionPortOperationResult, SessionPortsState } from '../../../../services/sessions/common/sessionPorts.js';
+import { parseSessionPort } from '../../common/sessionPorts.js';
 
 class TestSessionPorts implements ISessionPorts {
 	readonly state = observableValue<SessionPortsState>(this, { kind: 'loading' });

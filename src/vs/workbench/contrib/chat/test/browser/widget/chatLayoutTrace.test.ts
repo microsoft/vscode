@@ -76,7 +76,7 @@ suite('ChatLayoutTrace', () => {
 	});
 
 	test('flushes an idle interval once and respects a change away from trace logging', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logger = store.add(new RecordingLogService());
 		const trace = store.add(new ChatLayoutTrace(() => clock.now, logger));

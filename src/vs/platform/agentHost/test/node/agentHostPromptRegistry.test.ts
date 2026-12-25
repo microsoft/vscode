@@ -502,14 +502,6 @@ suite('AgentHostPromptRegistry', () => {
 			);
 		});
 
-		test('does not add the tool-search instruction when the client tool is unavailable', () => {
-			const registry = new AgentHostPromptRegistry();
-			assert.deepStrictEqual(
-				registry.resolveSystemMessageConfig({ id: 'm' }, context({}, ['anyTool'], false, true)),
-				withUniversalAgentHostInstructions(COPILOT_AGENT_HOST_SYSTEM_MESSAGE)
-			);
-		});
-
 		test('composes the tool-search line with a per-model tool_instructions override', () => {
 			const registry = new AgentHostPromptRegistry();
 			registry.registerPrompt(class {

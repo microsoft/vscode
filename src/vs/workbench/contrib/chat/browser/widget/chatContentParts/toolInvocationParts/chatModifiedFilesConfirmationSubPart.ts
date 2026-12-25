@@ -31,7 +31,7 @@ import { renderFileWidgets } from '../chatInlineAnchorWidget.js';
 import { IChatMarkdownAnchorService } from '../chatMarkdownAnchorService.js';
 import { CollapsibleListPool, IChatCollapsibleListItem } from '../chatReferencesContentPart.js';
 import { IUntypedEditorInput } from '../../../../../../common/editor.js';
-import { IEditorService, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
+import { IEditorService, MODAL_GROUP, SIDE_GROUP } from '../../../../../../services/editor/common/editorService.js';
 import { AbstractToolConfirmationSubPart, buildCustomOptionButtons } from './abstractToolConfirmationSubPart.js';
 import { createApprovalReasonBadge } from './toolRiskBadgeHelper.js';
 import { renderToolConfirmationFeedback } from './toolConfirmationFeedback.js';
@@ -171,7 +171,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 			const renderedMessage = this._register(renderer.render(typeof message === 'string' ? new MarkdownString(message) : message));
 			renderFileWidgets(renderedMessage.element, this.instantiationService, this.chatMarkdownAnchorService, this._store, {
 				...this.openedEditors.fileWidgetOptions,
-				openResource: (resource, editorOptions, openToSide) => this.openModifiedFilePreview(data, resource, editorOptions, openToSide),
+				openResource: (resource, editorOptions, openToSide, openInModal) => this.openModifiedFilePreview(data, resource, editorOptions, openToSide, openInModal),
 			});
 			container.append(renderedMessage.element);
 		}
@@ -324,7 +324,7 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 		return container;
 	}
 
-	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions, openToSide?: boolean): Promise<boolean> {
+	private async openModifiedFilePreview(data: IChatModifiedFilesConfirmationData, resource: URI, editorOptions: IEditorOptions, openToSide?: boolean, openInModal?: boolean): Promise<boolean> {
 		const file = findModifiedFileConfirmationEntry(data.modifiedFiles, resource);
 		if (!file) {
 			return false;
@@ -337,7 +337,9 @@ export class ChatModifiedFilesConfirmationSubPart extends AbstractToolConfirmati
 			file.title,
 			editorOptions,
 		);
-		if (openToSide) {
+		if (openInModal) {
+			await this.editorService.openEditor(input, MODAL_GROUP);
+		} else if (openToSide) {
 			await this.editorService.openEditor(input, SIDE_GROUP);
 		} else {
 			await this.editorService.openEditor(input);

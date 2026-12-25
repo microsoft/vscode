@@ -4,12 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { MarkdownContributions } from '../markdownExtensions';
 import { MarkdownPreviewLineDiffProvider } from '../preview/lineDiff';
 import { getInDocumentLinkTargetRange, getMarkdownCodeBlockEditorApiV1, getMarkdownCodeBlockEditorApiV2, getMarkdownEditorConfiguration, isSupportedMarkdownCodeBlockEditorApiVersion, lineRangesToGutterMarkers } from '../preview/markdownEditorProvider';
-import { clampMarkdownEditorZoomPercent, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta } from '../preview/markdownEditorProtocol';
+import { clampMarkdownEditorZoomPercent, collectExtraBlockInsertActions, MARKDOWN_EDITOR_ZOOM_STEP_PERCENT, mergeCodeBlockEditorPresentation, stepMarkdownEditorZoomDelta, type CodeBlockEditorProviderDefinition } from '../preview/markdownEditorProtocol';
 import { encodeWebviewInitialState } from '../preview/webviewInitialState';
 
 suite('Markdown editor links', () => {
@@ -185,6 +184,7 @@ suite('Markdown editor initial state', () => {
 			readonly: true,
 			richLinksEnabled: true,
 			highlightActiveBlock: false,
+			insertActionsEnabled: false,
 			renderWhitespace: true,
 			lineBreak: '\r\n' as const,
 			zoomPercent: 120,
@@ -331,6 +331,74 @@ suite('Markdown code block editor API versioning', () => {
 		assert.strictEqual(MarkdownContributions.equal(contributions(400), contributions(400)), true);
 		assert.strictEqual(MarkdownContributions.equal(contributions(400), contributions(300)), false);
 	});
+
+	test('reads insertActions arrays, joins line arrays, allows empty opt-out, and supports temporary singular insertAction fallback', () => {
+		const source = { kind: 'exportApi', apiVersion: 1 };
+		const fromExtra = (extra: Record<string, unknown>) => MarkdownContributions.fromExtension(contributingExtension(source, undefined, undefined, extra));
+
+		assert.strictEqual(fromExtra({}).codeBlockEditorProviders[0]?.insertActions, undefined);
+		assert.deepStrictEqual(fromExtra({ insertActions: [] }).codeBlockEditorProviders[0]?.insertActions, []);
+		assert.deepStrictEqual(fromExtra({
+			insertActions: [
+				{ label: 'Flowchart', content: ['line 1', 'line 2'] },
+				{ label: 'Blank' },
+			],
+		}).codeBlockEditorProviders[0]?.insertActions, [
+			{ label: 'Flowchart', content: 'line 1\nline 2' },
+			{ label: 'Blank', content: undefined },
+		]);
+
+		// Temporary backwards-compatibility fallback for singular `insertAction`.
+		assert.deepStrictEqual(fromExtra({
+			insertAction: { label: 'Draw.io', content: '<mxfile/>' },
+		}).codeBlockEditorProviders[0]?.insertActions, [
+			{ label: 'Draw.io', content: '<mxfile/>' },
+		]);
+
+		// Invalid insertActions or insertAction entries reject the provider.
+		for (const invalid of [
+			{ insertActions: 'not-an-array' },
+			{ insertActions: [{ content: 'missing-label' }] },
+			{ insertActions: [{ label: '' }] },
+			{ insertActions: [{ label: 'Bad', content: [123] }] },
+			{ insertAction: { label: '' } },
+		]) {
+			assert.strictEqual(fromExtra(invalid).codeBlockEditorProviders.length, 0);
+		}
+
+		assert.strictEqual(
+			MarkdownContributions.equal(
+				fromExtra({ insertActions: [{ label: 'A', content: 'x' }] }),
+				fromExtra({ insertActions: [{ label: 'A', content: 'y' }] }),
+			),
+			false,
+		);
+	});
+
+	test('collectExtraBlockInsertActions only exposes providers with explicit insertActions', () => {
+		const provider = (id: string, language: string, insertActions?: CodeBlockEditorProviderDefinition['insertActions']): CodeBlockEditorProviderDefinition => ({
+			id,
+			selector: { language },
+			source: { kind: 'exportApi' },
+			insertActions,
+		});
+
+		const actions = collectExtraBlockInsertActions([
+			provider('internal.a', 'internal-widget'),
+			provider('internal.b', 'empty-widget', []),
+			provider('builtin.mermaid', 'mermaid', [{ label: 'Custom Mermaid', content: 'graph TD' }]),
+			provider('drawio.unregistered', 'drawio'),
+			provider('drawio.registered', 'drawio', [{ label: 'Draw.io', content: '<mxfile/>' }]),
+			provider('drawio.duplicate', 'drawio', [{ label: 'Duplicate Draw.io', content: '<mxfile/>' }]),
+			provider('custom.multi', 'custom', [{ label: 'Starter', content: 'hello' }, { label: 'Empty' }]),
+		]);
+
+		assert.deepStrictEqual(actions, [
+			{ id: 'drawio', label: 'Draw.io', text: '```drawio\n<mxfile/>\n```\n', cursorOffset: '```drawio\n<mxfile/>\n```\n'.length },
+			{ id: 'contributed', label: 'Starter', text: '```custom\nhello\n```\n', cursorOffset: '```custom\nhello\n```\n'.length },
+			{ id: 'contributed', label: 'Empty', text: '```custom\n\n```\n', cursorOffset: '```custom\n\n```\n'.length },
+		]);
+	});
 });
 
 suite('Markdown editor zoom', () => {
@@ -357,7 +425,7 @@ function readCodeBlockEditorProviders(source: unknown, runtimeKey?: string, pres
 	return MarkdownContributions.fromExtension(contributingExtension(source, runtimeKey, presentation)).codeBlockEditorProviders;
 }
 
-function contributingExtension(source: unknown, runtimeKey?: string, presentation?: unknown): vscode.Extension<unknown> {
+function contributingExtension(source: unknown, runtimeKey?: string, presentation?: unknown, extra?: Record<string, unknown>): vscode.Extension<unknown> {
 	return {
 		id: 'test.markdown-code-block-editor',
 		extensionUri: vscode.Uri.file('/test/markdown-code-block-editor'),
@@ -370,6 +438,7 @@ function contributingExtension(source: unknown, runtimeKey?: string, presentatio
 					source,
 					runtimeKey,
 					presentation,
+					...extra,
 				}],
 			},
 		},

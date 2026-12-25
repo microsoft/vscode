@@ -33,6 +33,10 @@ export class NullLanguageModelsService implements ILanguageModelsService {
 		return [];
 	}
 
+	getVendor(_vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return undefined;
+	}
+
 	getLanguageModelIds(): string[] {
 		return [];
 	}

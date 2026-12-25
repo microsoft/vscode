@@ -8,6 +8,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { SymbolKind } from '../../../../editor/common/languages.js';
 import * as nls from '../../../../nls.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -91,6 +92,16 @@ export interface ICustomEditorModel extends IDisposable {
 
 	saveCustomEditor(options?: ISaveOptions): Promise<URI | undefined>;
 	saveCustomEditorAs(resource: URI, targetResource: URI, currentOptions?: ISaveOptions): Promise<boolean>;
+}
+
+/** A symbol in the outline that an extension provides for a custom editor. */
+export interface ICustomEditorOutlineSymbol {
+	/** The position of the symbol in document order, in its version of the outline. */
+	readonly id: number;
+	readonly name: string;
+	readonly detail?: string;
+	readonly kind: SymbolKind;
+	readonly children?: readonly ICustomEditorOutlineSymbol[];
 }
 
 export const enum CustomEditorPriority {

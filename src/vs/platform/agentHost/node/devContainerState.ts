@@ -1012,7 +1012,7 @@ const upErrorConfigPatterns: [DevContainerUpConfigErrorCause, RegExp][] = [
 const upErrorTextPatterns: [DevContainerUpErrorCause, RegExp][] = [
 	['feature', /^Cannot use the '.*' Feature since it was reported to be problematic|Legacy feature '.*' not supported|Failure resolving Features|Feature '.*' (?:in 'overrideFeatureInstallOrder' )?could not be processed|Failed to download package for|Digest did not match for|Failed to compute Feature installation order|cannot be read for Feature|Feature ".*" \(.*\) failed to install!/m],
 	['duplicateMount', /Duplicate mount point|duplicate mount destination/i],
-	['daemon', /Cannot connect to the Docker daemon|Is the docker daemon running|failed to connect to the docker API|error during connect|permission denied while trying to connect to the Docker daemon|Cannot connect to Podman|unable to connect to Podman/i],
+	['daemon', /Cannot connect to the Docker daemon|Is the docker daemon running|docker daemon is not running|failed to connect to the docker API|error during connect|internal server error for api route and version|activate the WSL integration|permission denied while trying to connect to the Docker daemon|Cannot connect to Podman|unable to connect to Podman/i],
 	['volume', /invalid mount config for type "volume"|error while mounting volume|external volume .* not found|refers to undefined volume|invalid volume specification|no such volume|volume .* is in use/i],
 	['mount', /invalid mount|bind source path does not exist|error (?:while )?mounting|Mounts denied|trying to mount a directory onto a file/i],
 	['disk', /no space left on device|\bENOSPC\b|not enough space on the disk/i],

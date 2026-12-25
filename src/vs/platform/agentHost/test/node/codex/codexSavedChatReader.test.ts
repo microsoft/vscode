@@ -19,7 +19,7 @@ import type { IAgentHostSavedChatReadContext } from '../../../node/agentHostSave
 import { IAgentSdkDownloader } from '../../../node/agentSdkDownloader.js';
 import { encodeCodexChat } from '../../../node/codex/codexChatBacking.js';
 import { CodexSavedChatReader } from '../../../node/codex/codexSavedChatReader.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { createSessionDataService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
 
 function savedThread(id: string): Thread {
@@ -30,7 +30,7 @@ function savedThread(id: string): Thread {
 		createdAt: 1, updatedAt: 2, recencyAt: null, status: { type: 'notLoaded' }, path: null,
 		cwd: '/workspace', cliVersion: '0.157.0', originator: 'vscode_agent_host', source: 'vscode',
 		canAcceptDirectInput: null, threadSource: null, agentNickname: null, agentRole: null, gitInfo: null,
-		name: null, daybreakEnabled: null,
+		name: null, daybreakEnabled: null, daybreakProgramPropagationEnrolled: null,
 		turns: [{
 			id: 'turn-1', rootTurnId: null, status: 'completed', itemsView: 'full', error: null,
 			startedAt: null, completedAt: null, durationMs: null,

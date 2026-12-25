@@ -7,7 +7,8 @@
 		"moduleResolution": "NodeNext",
 		"skipLibCheck": true,
 		"types": [
-			"node"
+			"node",
+			"mocha"
 		]
 	},
 	"include": [

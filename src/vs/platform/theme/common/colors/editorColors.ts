@@ -7,7 +7,7 @@ import * as nls from '../../../../nls.js';
 
 // Import the effects we need
 import { Color, RGBA } from '../../../../base/common/color.js';
-import { registerColor, transparent, lessProminent, darken, lighten } from '../colorUtils.js';
+import { registerColor, transparent, opaque, lessProminent, darken, lighten } from '../colorUtils.js';
 
 // Import the colors we need
 import { foreground, contrastBorder, activeContrastBorder } from './baseColors.js';
@@ -146,20 +146,20 @@ export const editorCompositionBorder = registerColor('editor.compositionBorder',
 // ----- editor find
 
 export const editorFindMatch = registerColor('editor.findMatchBackground',
-	{ light: '#A8AC94', dark: '#515C6A', hcDark: null, hcLight: null },
+	{ light: '#A8AC94', dark: '#515C6A', hcDark: opaque(transparent(activeContrastBorder, 0.6), editorBackground), hcLight: opaque(transparent(activeContrastBorder, 0.69), editorBackground) },
 	nls.localize('editorFindMatch', "Color of the current search match."));
 
 export const editorFindMatchForeground = registerColor('editor.findMatchForeground',
-	null,
+	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
 	nls.localize('editorFindMatchForeground', "Text color of the current search match."));
 
 export const editorFindMatchHighlight = registerColor('editor.findMatchHighlightBackground',
-	{ light: '#EA5C0055', dark: '#EA5C0055', hcDark: null, hcLight: null },
+	{ light: '#EA5C0055', dark: '#EA5C0055', hcDark: transparent(activeContrastBorder, 0.35), hcLight: transparent(activeContrastBorder, 0.35) },
 	nls.localize('findMatchHighlight', "Color of the other search matches. The color must not be opaque so as not to hide underlying decorations."), true);
 
 export const editorFindMatchHighlightForeground = registerColor('editor.findMatchHighlightForeground',
-	null,
-	nls.localize('findMatchHighlightForeground', "Foreground color of the other search matches."), true);
+	{ light: null, dark: null, hcDark: Color.white, hcLight: Color.black },
+	nls.localize('findMatchHighlightForeground', "Foreground color of the other search matches."));
 
 export const editorFindRangeHighlight = registerColor('editor.findRangeHighlightBackground',
 	{ dark: '#3a3d4166', light: '#b4b4b44d', hcDark: null, hcLight: null },

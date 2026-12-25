@@ -9,7 +9,7 @@ import { structuralEquals } from '../../../../base/common/equals.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache, ResourceMap } from '../../../../base/common/map.js';
 import { derived, derivedObservableWithCache, derivedOpts, IObservable, IReader, ISettableObservable, ITransaction, observableSignal, observableSignalFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
-import { basename, isEqual, relativePath } from '../../../../base/common/resources.js';
+import { isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
@@ -24,7 +24,7 @@ import { AgentFeedbackState } from '../../sessions/browser/agentFeedbackModel.js
 import { ICodeReviewService, PRReviewStateKind } from '../../sessions/browser/codeReviewService.js';
 import { ChangesViewMode, IsolationMode } from '../../sessions/common/changes.js';
 import { getChangesEditorFileResource } from './changesEditorLabels.js';
-import type { IChangesRepository, IChangesRepositoryGroup } from '../../sessions/common/changesRepositories.js';
+import { getSessionRepositoryName, type IChangesRepository, type IChangesRepositoryGroup } from '../../sessions/common/changesRepositories.js';
 import { ActiveSessionState, ChangesViewSection, findDefaultChangeset, IChangesDetailsViewState, IChangesDetailsViewStateTransfer, IChangesSessionObservables, IChangesViewSectionCollapseState, IChangesViewService, getActiveSessionChanges, getChangesOfSession, isChangesetOfOneRepository } from '../../sessions/common/changesViewService.js';
 
 export const ChangesetReviewSupportContext = new RawContextKey<boolean>('sessions.changesetReviewSupport', false);
@@ -947,13 +947,12 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				return;
 			}
 			const isOwn = repository.kind === SessionRepositoryKind.Folder;
-			// A folder's own repository can have its root above the folder; it is named by its root then
-			const isFolder = isOwn && extUri.isEqual(repository.root, folder.workingDirectory);
 			repositories.push({
 				root: repository.root,
 				folder: folder.workingDirectory,
 				folders: [folder.workingDirectory],
-				name: isFolder ? folder.name : basename(repository.root),
+				// A folder's own repository can have its root above the folder; it is named by its root then
+				name: getSessionRepositoryName(repository, folder, extUri),
 				description: isOwn ? undefined : relativePath(repository.folder, repository.root),
 				kind: repository.kind,
 				gitRepository: repository.gitRepository ?? (isOwn ? folder.gitRepository : undefined),

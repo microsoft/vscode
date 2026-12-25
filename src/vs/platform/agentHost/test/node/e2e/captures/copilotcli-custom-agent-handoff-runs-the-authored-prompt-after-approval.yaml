@@ -1,0 +1,78 @@
+version: 1
+dialect: anthropic
+exchanges:
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+    response:
+      content:
+        - type: text
+          text: '**One-step plan:** Greet the visitor with a brief, friendly welcome message that acknowledges them and invites them to share what they need help with.'
+        - type: tool_use
+          id: toolcall_0
+          name: request_agent_handoff
+          input:
+            handoffs:
+              - label: Start Implementation
+                agent: Implementer
+                prompt: Reply with the exact sentinel from your agent instructions.
+      stopReason: tool_use
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+        - role: assistant
+          content:
+            - type: thinking
+            - type: text
+              text: '**One-step plan:** Greet the visitor with a brief, friendly welcome message that acknowledges them and invites them to share what they need help with.'
+            - type: tool_use
+              name: request_agent_handoff
+              input:
+                handoffs:
+                  - label: Start Implementation
+                    agent: Implementer
+                    prompt: Reply with the exact sentinel from your agent instructions.
+        - role: user
+          content:
+            - type: tool_result
+              tool_use_id: toolcall_0
+              content: 'Handed off to "Implementer": this chat now uses that selection, and its prompt "Reply with the exact sentinel from your agent instructions." is queued to run when this turn ends. End this turn now without calling more tools or replying.'
+    response:
+      content: Handed off to Implementer to continue.
+      stopReason: end_turn
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+        - role: assistant
+          content:
+            - type: thinking
+            - type: text
+              text: '**One-step plan:** Greet the visitor with a brief, friendly welcome message that acknowledges them and invites them to share what they need help with.'
+            - type: tool_use
+              name: request_agent_handoff
+              input:
+                handoffs:
+                  - label: Start Implementation
+                    agent: Implementer
+                    prompt: Reply with the exact sentinel from your agent instructions.
+        - role: user
+          content:
+            - type: tool_result
+              tool_use_id: toolcall_0
+              content: 'Handed off to "Implementer": this chat now uses that selection, and its prompt "Reply with the exact sentinel from your agent instructions." is queued to run when this turn ends. End this turn now without calling more tools or replying.'
+        - role: assistant
+          content: Handed off to Implementer to continue.
+        - role: user
+          content: Reply with the exact sentinel from your agent instructions.
+    response:
+      content: HANDOFF_IMPLEMENTER_OK
+      stopReason: end_turn

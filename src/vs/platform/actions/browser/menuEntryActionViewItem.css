@@ -11,6 +11,42 @@
 	background-size: 16px;
 }
 
+:where(.menu-entry) .action-label.mask-icon {
+	color: var(--vscode-icon-foreground, inherit);
+}
+
+.monaco-action-bar .action-item.menu-entry .action-label.icon.mask-icon,
+:is(.monaco-dropdown-with-default, .monaco-dropdown-with-primary) > .action-container.menu-entry > .action-label.icon.mask-icon {
+	background-image: none;
+	position: relative;
+}
+
+.monaco-action-bar .action-item.menu-entry .action-label.icon.mask-icon::before,
+:is(.monaco-dropdown-with-default, .monaco-dropdown-with-primary) > .action-container.menu-entry > .action-label.icon.mask-icon::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background-color: currentColor;
+	mask-image: var(--menu-entry-icon-mask);
+	mask-repeat: no-repeat;
+	mask-position: 50%;
+	mask-size: 16px;
+	-webkit-mask-image: var(--menu-entry-icon-mask);
+	-webkit-mask-repeat: no-repeat;
+	-webkit-mask-position: 50%;
+	-webkit-mask-size: 16px;
+	pointer-events: none;
+}
+
+.monaco-dropdown-with-primary > .action-container.menu-entry > .action-label.icon.mask-icon {
+	width: 16px;
+	height: 16px;
+}
+
+.monaco-action-bar .action-item.disabled .action-label.icon.mask-icon::before {
+	opacity: 1;
+}
+
 .monaco-action-bar .action-item.menu-entry.text-only .action-label {
 	color: var(--vscode-descriptionForeground);
 	overflow: hidden;

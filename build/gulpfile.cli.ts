@@ -31,9 +31,7 @@ const platformOpensslDirName =
 				: 'x64-osx')
 			: (process.arch === 'arm64'
 				? 'arm64-linux'
-				: process.arch === 'arm'
-					? 'arm-linux'
-					: 'x64-linux');
+				: 'x64-linux');
 const platformOpensslDir = path.join(rootAbs, 'openssl', 'package', 'out', platformOpensslDirName);
 
 const hasLocalRust = (() => {

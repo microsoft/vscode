@@ -80,10 +80,11 @@ export class CopilotSlashCommandCompletionProvider implements IAgentHostCompleti
 	) { }
 
 	async provideCompletionItems(params: CompletionsParams, context: IAgentHostCompletionContext, _token: CancellationToken): Promise<readonly CompletionItem[]> {
-		if (!(this._sessionInfo.ownsSession?.(params.channel) ?? (AgentSession.provider(params.channel) === this.copilotcliId))) {
+		const session = context.session;
+		if (!session || !(this._sessionInfo.ownsSession?.(session) ?? (AgentSession.provider(session) === this.copilotcliId))) {
 			return [];
 		}
-		const sessionId = AgentSession.id(params.channel);
+		const sessionId = AgentSession.id(session);
 		// Submitting on accept would also send the draft text after the cursor.
 		const canSubmitOnAccept = !/\S/.test(params.text.slice(params.offset));
 		const customizationCompletions = await this._getCustomizationCompletions(params.text, params.offset, sessionId, context, canSubmitOnAccept);

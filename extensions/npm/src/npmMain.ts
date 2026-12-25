@@ -6,6 +6,7 @@
 import * as httpRequest from 'request-light';
 import * as vscode from 'vscode';
 import { addJSONProviders } from './features/jsonContributions';
+import { getNpmAuditCommands } from './features/npmAuditQuickFix';
 import { runSelectedScript, selectAndRunScriptFromFolder } from './commands';
 import { NpmScriptsTreeDataProvider } from './npmView';
 import { getScriptRunner, getPackageManager, invalidateTasksCache, NpmTaskProvider, hasPackageJson } from './tasks';
@@ -98,6 +99,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			}
 
 			return fixes;
+		},
+	}));
+
+	context.subscriptions.push(vscode.window.registerTerminalQuickFixProvider('ms-vscode.npm-audit', {
+		provideTerminalQuickFixes({ outputMatch }) {
+			if (!outputMatch) {
+				return;
+			}
+
+			return getNpmAuditCommands(outputMatch.regexMatch[1]).map(terminalCommand => ({ terminalCommand }));
 		},
 	}));
 }

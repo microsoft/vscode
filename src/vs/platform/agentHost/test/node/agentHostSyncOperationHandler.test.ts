@@ -17,6 +17,7 @@ import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProt
 import { buildChatUri, buildDefaultChatUri, SessionStatus, withSessionGitState } from '../../common/state/sessionState.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { AgentHostSyncOperationHandler } from '../../node/agentHostSyncOperationHandler.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('AgentHostSyncOperationHandler', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -61,9 +62,7 @@ suite('AgentHostSyncOperationHandler', () => {
 
 	test('syncs the configured upstream branch when its name differs from the local branch', async () => {
 		const gitCalls: Array<{ readonly operation: string; readonly options?: IPullOptions | IPushOptions }> = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(): Promise<string> {
 				return 'local-name';
 			}
@@ -107,8 +106,7 @@ suite('AgentHostSyncOperationHandler', () => {
 
 	test('syncs a peer chat in its working directory', async () => {
 		const workingDirectories: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(workingDirectory: URI): Promise<string> {
 				workingDirectories.push(workingDirectory.toString());
 				return 'feature';
@@ -141,9 +139,7 @@ suite('AgentHostSyncOperationHandler', () => {
 
 	test('rejects a cached branch that no longer matches the current checkout', async () => {
 		let branchLookup = false;
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(): Promise<string> {
 				return 'other-name';
 			}
@@ -176,9 +172,7 @@ suite('AgentHostSyncOperationHandler', () => {
 	test('stops after branch lookup when cancellation is requested', async () => {
 		const cancellation = disposables.add(new CancellationTokenSource());
 		let pullCalled = false;
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(): Promise<string> {
 				return 'local-name';
 			}

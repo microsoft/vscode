@@ -20,7 +20,7 @@ import { IViewsService } from '../../../../workbench/services/views/common/views
 import { ISessionsSetUpService } from '../../../browser/sessionsSetUpService.js';
 import { WorkspaceSelectionOrigin } from '../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
-import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { getNewSessionTrustRequest, ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IFocusedSessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { WorkspaceHandoffState } from '../../sessions/browser/sessionsWindowOpenTelemetry.js';
@@ -32,7 +32,7 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, isSameSessionWorkspaceFolders, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
@@ -389,12 +389,9 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 	 * its folders, as for an untitled workspace or a workspace file that can't be read.
 	 */
 	private async _resolveWorkspaceSelection(workspace: IAgentsWindowWorkspaceFolders, token: CancellationToken): Promise<IWorkspaceSelection | undefined> {
-		if (workspace.folders.length === 0) {
-			return undefined;
-		}
 		const folders: IWorkspaceSelection | undefined = workspace.folders.length > 1 ? { folderUri: workspace.folders[0], folders: workspace.folders } : undefined;
 		// A session works in several folders also where workspaces are disabled; only the workspace of the file needs them
-		if (!workspace.file || !this.sessionWorkspacesService.enabled.get()) {
+		if (workspace.folders.length === 0 || !workspace.file || !this.sessionWorkspacesService.enabled.get()) {
 			return folders;
 		}
 		// A superseded handoff adds nothing. Once started, adding the workspace is the effect of opening the Agents
@@ -416,8 +413,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		// A file it can't read the folders of now leaves the workspace as it last read it, marked missing, or, when it can't
 		// tell whether they are on this computer, unmarked: the editor window has the folders the file has now, so a
 		// workspace whose folders are not those selects the editor window's folders
-		const extUri = this.uriIdentityService.extUri;
-		if (known.missing || known.folders.length !== workspace.folders.length || known.folders.some((folder, index) => !extUri.isEqual(folder, workspace.folders[index]))) {
+		if (known.missing || !isSameSessionWorkspaceFolders(known.folders, workspace.folders, this.uriIdentityService.extUri)) {
 			return folders;
 		}
 		return { folderUri: known.folders[0], workspaceConfig: { uri: known.uri, name: known.name, folders: known.folders } };
@@ -433,10 +429,8 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		if (!workspace.requiresWorkspaceTrust) {
 			return false;
 		}
-		const folders = workspaceSelection?.folders ?? workspaceSelection?.workspaceConfig?.folders ?? [folderUri];
-		const workspaceFile = workspaceSelection?.workspaceConfig?.uri;
-		const savedWorkspaceFile = workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this.environmentService) ? workspaceFile : undefined;
-		const uris = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
+		const trustRequest = getNewSessionTrustRequest(folderUri, workspaceSelection, this.environmentService);
+		const uris = trustRequest.workspaceFile ? [...trustRequest.uris, trustRequest.workspaceFile] : trustRequest.uris;
 		const trustInfos = await raceCancellationError(
 			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),
 			token,

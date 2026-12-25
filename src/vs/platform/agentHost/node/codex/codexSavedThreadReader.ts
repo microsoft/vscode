@@ -15,10 +15,7 @@ import { localize } from '../../../../nls.js';
 import type { ILogService } from '../../../log/common/log.js';
 import { CodexAppServerClient, type ICodexAppServerClient, transportFromChildProcess } from './codexAppServerClient.js';
 import { CodexSavedHistoryStore, resolveCodexSavedHistoryStorage } from './codexSavedHistoryStore.js';
-import type { InitializeResponse } from './protocol/generated/InitializeResponse.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
-import type { ThreadReadResponse } from './protocol/generated/v2/ThreadReadResponse.js';
-import type { ThreadTurnsListResponse } from './protocol/generated/v2/ThreadTurnsListResponse.js';
+import type { InitializeResponse, Thread, ThreadReadResponse, ThreadTurnsListResponse } from './protocol/generated/codexProtocol.js';
 
 /** One-shot native decoding; source providers, credentials and executable sessions are never installed. */
 export async function readCodexSavedThreadFromDisk(binary: string, threadId: string, userHome: string, logService: ILogService, token: CancellationToken): Promise<Thread> {

@@ -24,7 +24,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../../
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
 import { resolveRemoteAgentHostEntryAuthority } from '../../../browser/openInVSCodeUtils.js';
-import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentOrigin, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable, LocalDevContainerEnvironmentHost } from '../../../common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, canUseDevContainerEnvironments, DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentOrigin, DevContainerEnvironmentsEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostConnection, IDevContainerAgentHostConnector, IDevContainerEngineOptions, IDevContainerEnvironment, IDevContainerEnvironmentCreateOptions, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable, LocalDevContainerEnvironmentHost, DevContainerAppleContainerEnabledSettingId, isDevContainerAppleContainerEnabled } from '../../../common/devContainerAgentHostService.js';
 import { DevContainerHostKind, getDevContainerHostKindOfAddress, getDevContainerSourceEntry, resolveDevContainerSourceConnection } from './devContainerSource.js';
 import type { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from './remoteAgentHostSessionsProvider.js';
 
@@ -64,7 +64,7 @@ type DevContainerEnvironmentLifecycleClassification = {
 	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For create: created, failed or cancelled (e.g., the user dismissed the container engine pick). For delete: deleted (its container and volume were removed), forgotten (its host is no longer configured, so it was only forgotten) or failed.' };
 	origin: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'For create, what requested the environment: remoteEnvironments (the user, in Remote Environments) or agentTool (an agent, with the create_dev_container tool).' };
 	hostKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the environment runs: local (this computer), ssh, tunnel or wsl. Not set when its host is no longer configured.' };
-	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine of the environment: docker or wslc (WSL containers). For a create that did not succeed, the requested engine, if any.' };
+	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine of the environment: docker, wslc (WSL containers) or appleContainer (Apple container). For a create that did not succeed, the requested engine, if any.' };
 	ageDays: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'For delete, the number of whole days since the environment was created. Not set for environments created before their creation time was stored.' };
 	hadSessions: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'For delete, whether the environment ever had agent sessions.' };
 };
@@ -150,7 +150,7 @@ export class DevContainerEnvironments extends Disposable {
 				this._localEngineCheck = undefined;
 				this._updateEnvironmentHosts();
 			}
-			if (e.affectsConfiguration(DevContainerWslcEnabledSettingId)) {
+			if (e.affectsConfiguration(DevContainerWslcEnabledSettingId) || e.affectsConfiguration(DevContainerAppleContainerEnabledSettingId)) {
 				this._localEngineCheck = undefined;
 				this._engineChecks.clear();
 				this._updateEnvironmentHosts();
@@ -185,9 +185,14 @@ export class DevContainerEnvironments extends Disposable {
 			throw new Error(localize('devContainerEnvironment.disabled', "Dev Container environments are not enabled."));
 		}
 		if (!this._environmentHosts.get().has(sourceAddress)) {
-			throw new Error(isDevContainerWslcEnabled(this._configurationService)
-				? localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed.")
-				: localize('devContainerEnvironment.hostUnavailableWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker is installed."));
+			const wslcEnabled = isDevContainerWslcEnabled(this._configurationService);
+			throw new Error(isDevContainerAppleContainerEnabled(this._configurationService)
+				? wslcEnabled
+					? localize('devContainerEnvironment.hostUnavailableWithAppleContainer', "Dev Container environments are not available on this host. Connect to it and make sure Docker, WSL containers or Apple container are installed.")
+					: localize('devContainerEnvironment.hostUnavailableWithAppleContainerWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker or Apple container is installed.")
+				: wslcEnabled
+					? localize('devContainerEnvironment.hostUnavailable', "Dev Container environments are not available on this host. Connect to it and make sure Docker or WSL containers are installed.")
+					: localize('devContainerEnvironment.hostUnavailableWithoutWslc', "Dev Container environments are not available on this host. Connect to it and make sure Docker is installed."));
 		}
 		const stored: IStoredDevContainerEnvironment = { id: generateUuid(), sourceAddress, name: this._nextName(), created: Date.now() };
 		// The current host connection is followed explicitly below rather than automatically.

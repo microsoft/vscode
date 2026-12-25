@@ -18,6 +18,7 @@ export function sessionActivityBarChatActionContext(commandId: string): RawConte
 
 /** The size of the Session Activity Bar in the main window's column: `default` or `compact`, a `MenuActivityBarSize`. */
 export const SessionActivityBarSizeContext = new RawContextKey<string>('sessionActivityBarSize', 'compact');
+export const SessionActivityBarFloatingContext = new RawContextKey<boolean>('sessionActivityBarFloating', true);
 
 export const IsNewChatSessionContext = new RawContextKey<boolean>('isNewChatSession', true);
 export const NewSessionComposerFocusContext = new RawContextKey<boolean>('newSessionComposerFocus', false, localize('newSessionComposerFocus', "Whether focus is within the new-session composer or its pickers"));
@@ -144,7 +145,6 @@ export const SessionsWelcomeVisibleContext = new RawContextKey<boolean>('session
 
 export const SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT = true;
 export const SessionsListPromoteNewChatActionContext = new RawContextKey<boolean>('sessionsListPromoteNewChatAction', SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, localize('sessionsListPromoteNewChatAction', "Whether New Nested Session replaces Pin or Unpin as the primary action on session rows (A/B experiment)"));
-export const SessionsListRearrangeContext = new RawContextKey<boolean>('sessionsListRearrange', false, localize('sessionsListRearrange', "Whether the sessions list uses the experimental navigation arrangement"));
 
 //#endregion
 

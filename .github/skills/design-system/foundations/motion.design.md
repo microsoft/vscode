@@ -6,15 +6,6 @@ references:
   - title: "WCAG 2.2: Animation from Interactions"
     url: "https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html"
     description: "Clarifies the AAA essential-motion exception and distinguishes interaction-triggered animation from automatic animation when evaluating reduced-motion behavior."
-  - title: "Fluent 2 motion"
-    url: "https://fluent2.microsoft.design/motion"
-    description: "Functional movement, physical continuity, and transitions in productivity interfaces."
-  - title: "Atlassian: applying motion"
-    url: "https://atlassian.design/foundations/motion/applying-motion"
-    description: "Context-specific timing and asymmetric entrances and exits, moving from fundamentals to decisions."
-  - title: "Carbon motion"
-    url: "https://carbondesignsystem.com/elements/motion/overview/"
-    description: "Productive and expressive styles, usage-led timing, and evaluation against the task. These references inform the decision structure, not VS Code values or a mandate to animate."
 ---
 
 # Motion
@@ -280,13 +271,17 @@ Keep the listening boundary around the input surface rather than moving its cont
 
 ### Expression and delight
 
-Reserve expressive motion for an occasional welcome, a primary working moment, or a deliberate milestone. Use one focal point and a bounded footprint; everyday interaction remains restrained.
+Check [Brand expression](brand-expression.design.md#start-from-the-job) before adding expressive motion. Use one focal point and keep motion within the surface it supports.
 
-Reuse complete choreography with its existing drawing, timing, and scope. Expression is not an interchangeable loading speed or a source for ordinary transition durations.
+Reuse complete choreography with its existing drawing, timing, and scope. Keep ordinary transitions and loading indicators on their standard timing.
 
-Apply the [design principles](principles.design.md#7-delight-earns-its-keep), including immediate task access and one leading cue. Brand and personality do not create an exception to accessibility.
+Within a transition, let one form change state. For example, resolve a pixel pattern directly into the image.
 
-Existing examples retain scoped product choreography, not a claim of system-wide consistency. Their visual languages need refinement before broader reuse.
+Make expressive background animations calm and seamless, and stop them when their surface leaves view. For shared gradient and glow treatments, see [Gradients and glows](brand-expression.design.md#gradients-and-glows); for patterns that resolve into a subject, see [Modular pattern](brand-expression.design.md#modular-pattern).
+
+Check the movement in the full workflow and on repeat visits. If it competes with reading, the next action, or nearby motion, simplify it or use stillness.
+
+Keep the task immediately accessible and follow the [accessibility rules](#accessibility).
 
 #### Established expressive examples
 
@@ -294,7 +289,7 @@ These product experiences illustrate the scoped expression above, not defaults f
 
 - **Illustrated activity:** Let the [animated working logo](../../../../src/vs/workbench/contrib/chat/browser/widget/chatWorkingLogo.ts) carry the primary working state while its message stays steady. Reuse the complete illustration instead of copying phases, and don't add a competing spinner for the same task.
 - **Creation in progress:** A visual creation task can use an expressive preview while the result is prepared. Keep [the generation effect](../../../../src/vs/workbench/contrib/chat/browser/widget/chatContentParts/toolInvocationParts/chatImageGenerationProgressPart.ts) inside the result area; it signals activity, not how close generation is to finishing.
-- **Character animation:** A character can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
+- **Character animation:** [Blobby](brand-expression.design.md#blobby) can bring personality to its established welcome or companion experience. Keep the choreography with [its character component](../../../../src/vs/workbench/contrib/chat/browser/widget/chatPetWidget.ts); don't turn it into a generic hover, loading, or surface transition.
 - **Completion burst:** Celebrate a deliberate milestone once; the action target stays still and the completed state remains. Reserve [completion confetti](../../../../src/vs/base/browser/ui/animations/animations.ts) for meaningful actions, not routine saves or percentage updates. End it when motion is reduced or its context leaves view, and don't replay an acknowledged milestone.
 
 ## Accessibility

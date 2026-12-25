@@ -8,6 +8,7 @@ import { Direction, GridNode, IGridStyles, ISerializableView, ISerializedGrid, I
 import { Orientation } from '../../../../base/browser/ui/sash/sash.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { IObservable, observableValue } from '../../../../base/common/observable.js';
 import { isSessionGridLeafData, projectSessionGrid, ISessionGridPlacement } from './sessionGridState.js';
 import { Color } from '../../../../base/common/color.js';
 import { getGridBottomCornerViews, getGridEdgeInsets, IGridEdgeInsets, NO_GRID_EDGE_INSETS, updateGridGapSashes } from '../partGrid/partGridGap.js';
@@ -195,6 +196,9 @@ export class SessionGridLayout extends Disposable {
 	private styles: IGridStyles = { separatorBorder: Color.transparent };
 	private gap = 0;
 	private maximizedId: string | undefined;
+	private readonly _maximizedPane = observableValue<string | undefined>(this, undefined);
+	/** The maximized pane: set before the other panes hide, and cleared only once they show again. */
+	readonly maximizedPane: IObservable<string | undefined> = this._maximizedPane;
 	private updatingLayout = false;
 	private flushingLayout = false;
 	private readonly pendingLayouts = new Set<SessionGridLeaf>();
@@ -299,6 +303,9 @@ export class SessionGridLayout extends Disposable {
 
 	private setMaximized(id: string | undefined): void {
 		if (this.maximizedId !== id) {
+			if (id !== undefined) {
+				this._maximizedPane.set(id, undefined);
+			}
 			this.preserveFocus(() => {
 				this.maximizedId = id;
 				this.layoutViews();
@@ -462,7 +469,8 @@ export class SessionGridLayout extends Disposable {
 			this.setGrid(SerializableGrid.deserialize(projected, {
 				fromJSON: (data: { id: string }) => this.leaves.get(data.id)!
 			}));
-			this.setMaximized(maximized);
+			// As when toggled, a pane maximizes only beside another.
+			this.setMaximized(this.orderedLeaves().length > 1 ? maximized : undefined);
 		});
 	}
 
@@ -621,6 +629,7 @@ export class SessionGridLayout extends Disposable {
 			if (!updatingLayout) {
 				// Structural operations finish child layout before restoring focus; sash callbacks share one frame.
 				this.flushLayouts();
+				this._maximizedPane.set(this.maximizedId, undefined);
 			}
 			if (owned && focused.isConnected && (this.projectedId === undefined || isAncestor(focused, this.projectionHost)) && getActiveElement() !== focused) {
 				focused.focus();

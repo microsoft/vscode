@@ -34,6 +34,7 @@ export const enum Parts {
 
 export const enum ZenModeSettings {
 	SHOW_TABS = 'zenMode.showTabs',
+	HIDE_BREADCRUMBS = 'zenMode.hideBreadcrumbs',
 	HIDE_LINENUMBERS = 'zenMode.hideLineNumbers',
 	HIDE_STATUSBAR = 'zenMode.hideStatusBar',
 	HIDE_ACTIVITYBAR = 'zenMode.hideActivityBar',
@@ -51,6 +52,7 @@ export const enum LayoutSettings {
 	EDITOR_ACTIONS_LOCATION = 'workbench.editor.editorActionsLocation',
 	COMMAND_CENTER = 'window.commandCenter',
 	LAYOUT_ACTIONS = 'workbench.layoutControl.enabled',
+	NAMED_LAYOUTS = 'workbench.namedLayouts.enabled',
 	SHADOWS = 'workbench.shadows',
 	MODERN_UI = 'workbench.experimental.modernUI',
 	MODERN_UI_DENSITY = 'window.density.layout',

@@ -208,8 +208,6 @@ jobs:
             fi
             echo "pnpm install failed $i, trying again..."
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # On a workspace image, pnpm installs only what changed since the commit of the image, and
       # setup-env.sh reuses the sysroots and compilers in its .build folder

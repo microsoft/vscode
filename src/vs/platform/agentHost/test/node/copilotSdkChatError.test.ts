@@ -24,6 +24,22 @@ suite('copilotSdkChatError', () => {
 		assert.deepStrictEqual(actual, ['quotaExceeded', 'rateLimited', 'length', 'agent_unauthorized', 'agent_unauthorized']);
 	});
 
+	test('attributes 401 and 403 only to the selected model source, not Copilot requests', () => {
+		const model = 'modelsource~test/org/model';
+		const error = { errorType: 'authentication', message: 'Provider details', statusCode: 401 };
+		assert.deepStrictEqual([
+			buildForwardedChatErrorFromCopilotSdkFields(error, model)?.fetchError,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, statusCode: 403 }, model)?.fetchError,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, serviceRequestId: 'copilot' }, model)?.fetchError.modelSourceStatusCode,
+			buildForwardedChatErrorFromCopilotSdkFields({ ...error, providerCallId: 'copilot' }, model)?.fetchError.modelSourceStatusCode,
+			buildForwardedChatErrorFromCopilotSdkFields(error, 'gpt-5')?.fetchError.modelSourceStatusCode,
+		], [
+			{ type: 'agent_unauthorized', modelSourceStatusCode: 401 },
+			{ type: 'agent_unauthorized', modelSourceStatusCode: 403 },
+			undefined, undefined, undefined,
+		]);
+	});
+
 	test('carries code, message, and request ids for a quota error', () => {
 		const forwarded = buildForwardedChatErrorFromCopilotSdkFields({
 			errorType: 'quota',

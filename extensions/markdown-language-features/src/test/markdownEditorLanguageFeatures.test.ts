@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as vscode from 'vscode';
 import { MarkdownEditorLanguageFeatures, mapMarkdownDiagnostics, type MarkdownCompletionApi } from '../preview/markdownEditorLanguageFeatures';
 import { TestEditorText } from './testEditorText';

@@ -7,8 +7,9 @@ import { DisposableStore } from '../../base/common/lifecycle.js';
 import { URI } from '../../base/common/uri.js';
 import { localize } from '../../nls.js';
 import { ContextKeyExpr, IContextKeyService, IContextKey, RawContextKey } from '../../platform/contextkey/common/contextkey.js';
-import { IsMacNativeContext } from '../../platform/contextkey/common/contextkeys.js';
+import { InputFocusedContext, IsMacNativeContext } from '../../platform/contextkey/common/contextkeys.js';
 import { basename, dirname, extname, isEqual } from '../../base/common/resources.js';
+import { EditorContextKeys } from '../../editor/common/editorContextKeys.js';
 import { ILanguageService } from '../../editor/common/languages/language.js';
 import { IFileService } from '../../platform/files/common/files.js';
 import { IModelService } from '../../editor/common/services/model.js';
@@ -16,7 +17,7 @@ import { Schemas } from '../../base/common/network.js';
 import { MenuSettings } from '../../platform/window/common/window.js';
 import { EditorInput } from './editor/editorInput.js';
 import { IEditorResolverService } from '../services/editor/common/editorResolverService.js';
-import { DEFAULT_EDITOR_ASSOCIATION, EditorResourceAccessor, isDiffEditorInput } from './editor.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities, EditorResourceAccessor, isDiffEditorInput, isSideBySideEditorInput } from './editor.js';
 
 //#region < --- Workbench --- >
 
@@ -140,6 +141,21 @@ export const ChatPartEnabledContext = new RawContextKey<boolean>('chatPartEnable
 export const ChatPartVisibleContext = new RawContextKey<boolean>('chatPartVisible', false, localize('chatPartVisible', "Whether the chat area is visible"));
 export const EditorAreaHiddenByChatContext = new RawContextKey<boolean>('editorAreaHiddenByChat', false, localize('editorAreaHiddenByChat', "Whether the editor area is hidden so that the chat area takes its space"));
 export const EditorTabsVisibleContext = new RawContextKey<boolean>('editorTabsVisible', true, localize('editorTabsVisible', "Whether editor tabs are visible"));
+
+/**
+ * Where the last key of a chord that repeats, such as the arrow of Focus Left Editor Group's, alone repeats it (see
+ * `IKeybindingRule.repeat`): not in a plain text field or the terminal, nor while a chat question carousel has focus or
+ * suggestions, inline suggestions or parameter hints show, which take the arrows themselves. Their keys are named here, as
+ * this layer cannot import them.
+ */
+export const ChordRepeatContext = ContextKeyExpr.and(
+	ContextKeyExpr.or(InputFocusedContext.negate(), EditorContextKeys.textInputFocus),
+	ContextKeyExpr.not('terminalFocus'),
+	ContextKeyExpr.not('inChatQuestionCarousel'),
+	ContextKeyExpr.not('suggestWidgetVisible'),
+	ContextKeyExpr.not('inlineSuggestionVisible'),
+	ContextKeyExpr.not('parameterHintsVisible'),
+)!;
 
 //#endregion
 
@@ -395,12 +411,24 @@ export function applyAvailableEditorIds(contextKey: IContextKey<string>, editor:
 
 /**
  * Whether the active editor of an untitled file can be switched to another editor type. The
- * contents of an untitled file can only be handed over to another editor while its text model
- * still owns them (e.g. in the text editor or a text based custom editor). Other custom editors
- * take over the contents, which cannot be easily serialized between extensions.
+ * contents of an untitled file can only be handed over to another editor while the active editor
+ * is backed by the resource's text model (e.g. the text editor or a text-based custom editor).
+ * Other custom editors take over the contents, which cannot be easily serialized between extensions.
  */
 export function canSwitchUntitledEditor(editor: EditorInput, modelService: IModelService): boolean {
-	return editor.resource?.scheme !== Schemas.untitled || editor.editorId === DEFAULT_EDITOR_ASSOCIATION.id || !!modelService.getModel(editor.resource);
+	if (isDiffEditorInput(editor)) {
+		return canSwitchUntitledEditor(editor.original, modelService) && canSwitchUntitledEditor(editor.modified, modelService);
+	}
+	if (isSideBySideEditorInput(editor)) {
+		return canSwitchUntitledEditor(editor.primary, modelService);
+	}
+	if (editor.resource?.scheme !== Schemas.untitled) {
+		return true;
+	}
+	if (editor.editorId === DEFAULT_EDITOR_ASSOCIATION.id) {
+		return true;
+	}
+	return editor.hasCapability(EditorInputCapabilities.UsesTextModel) && !!modelService.getModel(editor.resource);
 }
 
 function getAvailableEditorIds(editor: EditorInput, editorResolverService: IEditorResolverService, modelService: IModelService): string[] {

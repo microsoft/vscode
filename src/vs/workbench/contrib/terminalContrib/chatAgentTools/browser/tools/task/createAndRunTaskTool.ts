@@ -235,24 +235,6 @@ export class CreateAndRunTaskTool implements IToolImpl {
 			};
 		}
 
-		const allTasks = await this._tasksService.tasks();
-		if (allTasks?.find(t => t._label === task.label)) {
-			return {
-				invocationMessage: this._taskAlreadyExistsResult(task.label).toolResultMessage,
-				pastTenseMessage: this._taskAlreadyExistsResult(task.label).toolResultMessage,
-				confirmationMessages: undefined
-			};
-		}
-
-		const activeTasks = await this._tasksService.getActiveTasks();
-		if (activeTasks.find(t => t._label === task.label)) {
-			return {
-				invocationMessage: this._taskAlreadyRunningResult(task.label).toolResultMessage,
-				pastTenseMessage: this._taskAlreadyRunningResult(task.label).toolResultMessage,
-				confirmationMessages: undefined
-			};
-		}
-
 		const confirmationMessage = new MarkdownString()
 			.appendText(localize('createTaskInWorkspace', "Task '{0}' will be created in '{1}' and run with this command:", task.label, workspaceFolder.fsPath))
 			.appendCodeblock('shell', [task.command, ...(task.args ?? [])].join(' '));

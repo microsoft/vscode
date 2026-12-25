@@ -8,6 +8,9 @@ import sinon from 'sinon';
 import { $, append, Dimension, EventType, getWindow, ModifierKeyEmitter } from '../../../../browser/dom.js';
 import { getMenuWidgetCSS, IMenuContentDelegate, layoutMenuContentAround, Menu, MenuContentAction, unthemedMenuStyles } from '../../../../browser/ui/menu/menu.js';
 import { Action, ActionRunner, IAction, Separator, SubmenuAction, toAction } from '../../../../common/actions.js';
+import { Codicon } from '../../../../common/codicons.js';
+import { getCodiconFontCharacters } from '../../../../common/codiconsUtil.js';
+import { ThemeIcon } from '../../../../common/themables.js';
 import { EventType as TouchEventType } from '../../../../browser/touch.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../common/lifecycle.js';
 import { isLinux, isWindows } from '../../../../common/platform.js';
@@ -43,7 +46,7 @@ suite('Menu', () => {
 	});
 
 	test('custom content keeps text editing, Tab and pointer activity inside the menu boundary', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -160,7 +163,7 @@ suite('Menu', () => {
 	}
 
 	test('content items are plain submenu rows whose content stays open while it is used, and the other item opens on hover', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, runs, chosen, state, rows, content, open } = createContentMenu(host);
@@ -250,7 +253,7 @@ suite('Menu', () => {
 	});
 
 	test('content closes shortly after the pointer leaves it for its menu, but not when opened from the keyboard', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, state, rows, content } = createContentMenu(host);
@@ -285,7 +288,7 @@ suite('Menu', () => {
 	});
 
 	test('content stays open with its field focused while the pointer is outside the window, as over an emoji picker', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const { menu, state, rows, content } = createContentMenu(host);
@@ -442,7 +445,7 @@ suite('Menu', () => {
 	});
 
 	test('a pointer heading for open content across sibling rows keeps it open, and resting on a sibling hands it the hover', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const frame = append(document.body, $('div'));
 		disposables.add(toDisposable(() => frame.remove()));
 		frame.style.cssText = `position: fixed; top: ${mainWindow.innerHeight - 180}px; left: 60px; width: 240px;`;
@@ -508,7 +511,7 @@ suite('Menu', () => {
 	for (const submenu of [false, true]) {
 		for (const keyboard of [false, true]) {
 			test(`selects alternatives at ${keyboard ? 'keyboard' : 'mouse'} activation time in a ${submenu ? 'submenu' : 'menu'}`, async () => {
-				const clock = sinon.useFakeTimers();
+				const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 				const host = append(document.body, $('div'));
 				disposables.add(toDisposable(() => host.remove()));
 				const context = { source: 'test' };
@@ -600,7 +603,7 @@ suite('Menu', () => {
 	}
 
 	test('disabled alternatives fall back to the primary action', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -616,7 +619,7 @@ suite('Menu', () => {
 	});
 
 	test('renders group headers as labels that navigation, mnemonics and clicks skip', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const runs: string[] = [];
@@ -751,7 +754,7 @@ suite('Menu', () => {
 	});
 
 	test('stationary mouse does not open submenu (#110594, #148158)', () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const host = append(document.body, $('.hc-black'));
 		host.style.setProperty('--vscode-menu-selectionBorder', '#f38518');
 		host.style.setProperty('--vscode-contrastActiveBorder', '#f38518');
@@ -790,7 +793,7 @@ suite('Menu', () => {
 
 	suite('touch drag in a submenu (#331838)', () => {
 		async function setup() {
-			const clock = sinon.useFakeTimers();
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 			disposables.add(toDisposable(() => clock.restore()));
 			const host = append(document.body, $('div'));
 			host.style.position = 'absolute';
@@ -1166,6 +1169,34 @@ suite('Menu', () => {
 			keyboard: { color: 'rgb(255, 255, 0)', offset: '-1px', style: 'solid', width: '1px' },
 			pointer: { color: 'rgb(255, 165, 0)', offset: '-1px', style: 'dashed', width: '1px' },
 			nested: 'none',
+		});
+	});
+
+	test('menu icons in a shadow DOM use the product icon theme variables (#138727)', () => {
+		const host = append(document.body, $('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const shadowRoot = host.attachShadow({ mode: 'open' });
+		const style = shadowRoot.appendChild($('style'));
+		style.textContent = getMenuWidgetCSS(unthemedMenuStyles, true);
+		const check = shadowRoot.appendChild($('span.menu-item-check' + ThemeIcon.asCSSSelector(Codicon.menuSelection)));
+		const submenu = shadowRoot.appendChild($('span.submenu-indicator' + ThemeIcon.asCSSSelector(Codicon.menuSubmenu)));
+
+		const window = getWindow(host);
+		const readIcons = () => [check, submenu].map(element => {
+			const before = window.getComputedStyle(element, '::before');
+			return { content: before.content, fontFamily: before.fontFamily };
+		});
+		const defaults = readIcons().map(icon => icon.content);
+		host.style.setProperty('--vscode-icon-menu-selection-content', `'A'`);
+		host.style.setProperty('--vscode-icon-menu-selection-font-family', `'my-product-icons'`);
+		host.style.setProperty('--vscode-icon-menu-submenu-content', `'B'`);
+		host.style.setProperty('--vscode-icon-menu-submenu-font-family', `'my-product-icons'`);
+		assert.deepStrictEqual({ defaults, themed: readIcons() }, {
+			defaults: [Codicon.menuSelection, Codicon.menuSubmenu].map(icon => `"${String.fromCharCode(getCodiconFontCharacters()[icon.id])}"`),
+			themed: [
+				{ content: '"A"', fontFamily: 'my-product-icons' },
+				{ content: '"B"', fontFamily: 'my-product-icons' },
+			],
 		});
 	});
 });

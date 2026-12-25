@@ -15,6 +15,7 @@ import type { ChatInputRequest } from '../../state/protocol/channels-chat/state.
 export const enum ChatInputRequestPurpose {
 	AskUser = 'askUser',
 	Elicitation = 'elicitation',
+	Handoff = 'handoff',
 	PlanReview = 'planReview',
 	ShellAuthentication = 'shellAuthentication',
 }
@@ -31,6 +32,7 @@ const PURPOSE_META_KEY = 'purpose';
 function isChatInputRequestPurpose(value: unknown): value is ChatInputRequestPurpose {
 	return value === ChatInputRequestPurpose.AskUser
 		|| value === ChatInputRequestPurpose.Elicitation
+		|| value === ChatInputRequestPurpose.Handoff
 		|| value === ChatInputRequestPurpose.PlanReview
 		|| value === ChatInputRequestPurpose.ShellAuthentication;
 }

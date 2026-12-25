@@ -107,21 +107,6 @@ interface IAgentSessionData extends Omit<IChatSessionItem, 'archived' | 'childre
 }
 
 /**
- * Checks if the provided changes object represents valid diff information.
- */
-export function hasValidDiff(changes: IAgentSession['changes']): boolean {
-	if (!changes) {
-		return false;
-	}
-
-	if (changes instanceof Array) {
-		return changes.length > 0;
-	}
-
-	return changes.files > 0 || changes.insertions > 0 || changes.deletions > 0;
-}
-
-/**
  * Gets a summary of agent session changes, converting from array format to object format if needed.
  */
 export function getAgentChangesSummary(changes: IAgentSession['changes']) {
@@ -141,6 +126,11 @@ export function getAgentChangesSummary(changes: IAgentSession['changes']) {
 	}
 
 	return { files: changes.length, insertions, deletions };
+}
+
+export function getNonEmptyAgentChangesSummary(changes: IAgentSession['changes']) {
+	const summary = getAgentChangesSummary(changes);
+	return summary && (summary.files > 0 || summary.insertions > 0 || summary.deletions > 0) ? summary : undefined;
 }
 
 export interface IAgentSession extends IAgentSessionData {

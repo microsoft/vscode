@@ -3,12 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { timeout } from '../../../base/common/async.js';
+import { raceTimeout, timeout } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { vArray, vObj, vString, vUnknown } from '../../../base/common/validation.js';
 import { TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
 import { getAgentHostEndpointIdentityKey, IAgentHostEndpointMetadata, parseAgentHostEndpointRegistry } from '../common/agentHostEndpointRegistry.js';
+import { redactSecretsInText } from '../common/logRedaction.js';
+import { redactToken } from '../common/remoteAgentHostBootstrapProgress.js';
 export { redactToken } from '../common/remoteAgentHostBootstrapProgress.js';
 
 /**
@@ -99,6 +101,16 @@ export function getRemoteCLIDataDir(serverDataFolderName: string): string {
 }
 
 /**
+ * The log file of the detached `code agent host` supervisor on the remote,
+ * e.g. `~/.vscode-server-insiders/cli/agent-host-insider.log`. Like the
+ * lockfile, it is anchored on `serverDataFolderName` regardless of
+ * `--cli-data-dir` (see `cli/src/state.rs::agent_host_log_file`).
+ */
+export function getRemoteAgentHostLogFile(serverDataFolderName: string, quality: string): string {
+	return `${getRemoteCLIDataDir(serverDataFolderName)}/agent-host-${validateShellToken(quality, 'quality')}.log`;
+}
+
+/**
  * Full path to the installed CLI binary on the remote.
  *
  * When `commit` is provided, the path is keyed on commit (e.g.
@@ -170,13 +182,7 @@ export function resolveRemotePlatform(unameS: string, unameM: string, libc = '')
 		arch = 'x64';
 	} else if (machine === 'aarch64' || machine === 'arm64') {
 		arch = 'arm64';
-	} else if (machine === 'armv7l') {
-		arch = 'armhf';
 	} else {
-		return undefined;
-	}
-
-	if (platformOs === 'alpine' && arch === 'armhf') {
 		return undefined;
 	}
 
@@ -201,6 +207,15 @@ export function buildCLIDownloadUrl(os: string, arch: string, quality: string, c
 		return `${base}/commit:${c}/${artifact}/${quality}`;
 	}
 	return `${base}/latest/${artifact}/${quality}`;
+}
+
+/**
+ * Shell command that downloads a URL to a file with `curl`, or with `wget` where only that is available, e.g., in
+ * Alpine images. The file is a shell word, such as a path under `~` or a quoted variable.
+ */
+export function buildDownloadCommand(url: string, file: string): string {
+	const escapedUrl = shellEscape(url);
+	return `if command -v curl >/dev/null 2>&1; then curl -fsSL ${escapedUrl} -o ${file}; elif command -v wget >/dev/null 2>&1; then wget -q -O ${file} ${escapedUrl}; else echo 'Neither curl nor wget is available to download the VS Code CLI.' >&2; exit 127; fi`;
 }
 
 /**
@@ -530,9 +545,20 @@ export interface IWaitForNewEndpointOptions {
 	readonly token?: CancellationToken;
 	/** Called periodically while endpoint registration is still pending. */
 	readonly progress?: (elapsedMs: number) => void;
+	/**
+	 * The remote agent host log file (see {@link getRemoteAgentHostLogFile}),
+	 * whose last lines the timeout error includes: the registry cannot tell
+	 * why an agent host never registered, e.g. because its server download failed.
+	 */
+	readonly logFile?: string;
 }
 
 const DEFAULT_ENDPOINT_REGISTRATION_POLL_COUNT = 20;
+const AGENT_HOST_LOG_TAIL_LINES = 10;
+/** Keeps the end of the log tail visible in notifications, which show only the first 1000 characters of a message. */
+const AGENT_HOST_LOG_TAIL_MAX_LENGTH = 700;
+/** Bounds the best-effort log read, e.g. for an unavailable home directory mount, so that the timeout is still reported. */
+const AGENT_HOST_LOG_TAIL_TIMEOUT_MS = 5_000;
 const MAX_ENDPOINT_REGISTRATION_POLL_INTERVAL_MS = 5_000;
 const ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS = 10_000;
 export const COLD_AGENT_HOST_REGISTRATION_TIMEOUT_MS = 300_000;
@@ -582,7 +608,9 @@ export async function waitForNewStandaloneEndpoint(
 			nextProgressReport = (Math.floor(elapsedMs / ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS) + 1) * ENDPOINT_REGISTRATION_PROGRESS_INTERVAL_MS;
 		}
 		if (Date.now() >= deadline) {
-			throw new Error(`Timed out waiting for the newly spawned agent host to register itself after ${Date.now() - startTime}ms (deadline ${timeoutMs}ms)`);
+			const message = `Timed out waiting for the newly spawned agent host to register itself after ${Date.now() - startTime}ms (deadline ${timeoutMs}ms)`;
+			const logTail = options?.logFile ? await readRemoteLogTail(exec, options.logFile) : undefined;
+			throw new Error(logTail ? `${message}\nRemote agent host log (${options?.logFile}):\n${logTail}` : message);
 		}
 
 		const intervalMs = Math.min(
@@ -595,6 +623,23 @@ export async function waitForNewStandaloneEndpoint(
 		} else {
 			await timeout(intervalMs);
 		}
+	}
+}
+
+/** The redacted end of a remote log file, or `undefined` when it cannot be read in time or is empty. */
+async function readRemoteLogTail(exec: ISshExec, logFile: string): Promise<string | undefined> {
+	try {
+		// `logFile` is built from validated tokens and must stay unquoted for `~` to expand.
+		const result = await raceTimeout(exec(`tail -n ${AGENT_HOST_LOG_TAIL_LINES} ${logFile}`, { ignoreExitCode: true }), AGENT_HOST_LOG_TAIL_TIMEOUT_MS);
+		const tail = result?.stdout.trim();
+		if (!tail) {
+			return undefined;
+		}
+		// Redact before shortening, so that a cut cannot hide a secret's context from the redaction.
+		const redacted = redactSecretsInText(redactToken(tail));
+		return redacted.length > AGENT_HOST_LOG_TAIL_MAX_LENGTH ? `...${redacted.slice(-AGENT_HOST_LOG_TAIL_MAX_LENGTH)}` : redacted;
+	} catch {
+		return undefined;
 	}
 }
 

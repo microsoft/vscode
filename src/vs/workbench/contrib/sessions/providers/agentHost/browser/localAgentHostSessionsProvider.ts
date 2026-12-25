@@ -218,11 +218,12 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 				const identity = this._connectionsService.resolveSessionResourceIdentity(resource);
 				return identity?.backendSessionIsAdvertised && identity.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? identity.backendSession : undefined;
 			},
+			resolveSandboxSource: () => this._resolveSandboxSource(),
 			resolveBackendChat: resource => this.getBackendChatResource(resource),
 			conversationFromHost: (session, chat) => this.getAutomationConversation(session, chat),
 			onDidChangeSessionResolution: this._connectionsService.onDidChangeSessionResolution,
 			providerForResourceScheme: scheme => scheme.startsWith(LOCAL_RESOURCE_SCHEME_PREFIX) ? scheme.slice(LOCAL_RESOURCE_SCHEME_PREFIX.length) : undefined,
-		}));
+		}, undefined));
 		this.automations = automations;
 
 		this._surfacesAllAgents = chatViewSessionsListService.surfacesAllLocalAgentHostAgents;

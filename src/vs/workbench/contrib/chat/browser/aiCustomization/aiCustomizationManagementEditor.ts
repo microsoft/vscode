@@ -3683,7 +3683,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 
 		if (origin.kind === 'pluginDetail') {
 			// The active session's harness may have changed while the plugin's customization was shown.
-			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : origin.item;
+			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : this.pluginListWidget?.resolveMarketplacePluginDetailInput(origin.item);
 			if (item) {
 				await this.showEmbeddedPluginDetail(item, origin.origin, preserveFocus);
 			} else {
@@ -4688,7 +4688,11 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 	}
 
-	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string): Promise<CopilotConnectorDetailOpenResult> {
+	/**
+	 * Shows the detail of a connector.
+	 * @param connect Whether to start connecting it, as its Connect button does.
+	 */
+	public async showCopilotConnectorDetail(connectorName: string, connectorDisplayName?: string, connect?: boolean): Promise<CopilotConnectorDetailOpenResult> {
 		const navigationGeneration = this.contentNavigationGeneration;
 		const input = this.input;
 		const connectors = await this.copilotConnectorsService.getConnectors(CancellationToken.None);
@@ -4702,6 +4706,9 @@ export class AICustomizationManagementEditor extends EditorPane {
 		}
 		this.selectSectionById(AICustomizationManagementSection.McpServers);
 		this.showEmbeddedConnectorDetail(connector);
+		if (connect) {
+			this.embeddedConnectorDetail?.connect();
+		}
 		return CopilotConnectorDetailOpenResult.Opened;
 	}
 

@@ -65,6 +65,10 @@ interface IRuntimeState {
 	models: ILanguageModelChatMetadataAndIdentifier[];
 	readonly sessionType: string;
 	configuredModel?: string;
+	/** The user's saved default when the organization lets it outrank its model. */
+	personalModel?: string;
+	/** The organization's model when the last-used model outranks it. */
+	organizationFallback?: string;
 	/** Defaults to `true` (a new/empty session). Set to `false` to model a reopened conversation with history. */
 	isEmpty?: boolean;
 	/** The conversation the input is bound to. Reassign to model the input rebinding to another chat. */
@@ -93,6 +97,8 @@ function createRuntime(
 		getModels: () => state.models,
 		getAllModels: () => state.models,
 		getConfiguredModelValue: () => state.configuredModel,
+		getPersonalDefaultModelValue: () => state.personalModel,
+		getOrganizationFallbackModelValue: () => state.organizationFallback,
 		...(state.awaitsSessionModels ? { isAwaitingSessionModels: (type: string) => !hasModelsTargetingSession(state.models, type) } : {}),
 		isModelAbsenceConclusive: modelId => !!state.goneModelIds?.has(modelId),
 		isModelSupportedHere: model => isModelSupportedForMode(model, ChatModeKind.Ask) && isModelSupportedForInlineChat(model, ChatAgentLocation.Chat),
@@ -197,6 +203,127 @@ suite('ChatInputModelSelectionController', () => {
 		controller.selectDefault();
 		assert.deepStrictEqual({ initial, edited, restored, unavailableFallback: controller.currentModel.get()?.identifier }, {
 			initial: managed.identifier, edited: preferred.identifier, restored: preferred.identifier, unavailableFallback: managed.identifier,
+		});
+	});
+
+	test('a personal default the organization lets apply outranks its model, which still outranks the last-used model', () => {
+		const personal = model('test/personal');
+		const organization = model('test/organization');
+		const hostOrganization = { ...organization, metadata: { ...organization.metadata, managedModelDefaults: { model: true, keys: [] } } };
+		const lastUsed = model('test/last-used');
+		const start = (models: ILanguageModelChatMetadataAndIdentifier[], personalModel: string | undefined) => {
+			const state: IRuntimeState = { models, sessionType: 'test', configuredModel: organization.metadata.id, personalModel };
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, disposables.add(new Emitter<string>()), [])));
+			controller.initialize(lastUsed.identifier);
+			const initial = controller.currentModel.get()?.identifier;
+			// Trying another model in one chat leaves the next one on the default.
+			controller.applySelection(lastUsed, () => { }, true);
+			state.conversationKey = 'chat:two';
+			controller.beginConversationSwitch();
+			controller.initialize(lastUsed.identifier);
+			return { initial, next: controller.currentModel.get()?.identifier };
+		};
+		assert.deepStrictEqual({
+			personal: start([personal, organization, lastUsed], personal.metadata.id),
+			personalOverHostOrganization: start([personal, hostOrganization, lastUsed], personal.metadata.id),
+			personalUnavailable: start([hostOrganization, lastUsed], personal.metadata.id),
+			noPersonal: start([personal, organization, lastUsed], undefined),
+		}, {
+			personal: { initial: personal.identifier, next: personal.identifier },
+			personalOverHostOrganization: { initial: personal.identifier, next: personal.identifier },
+			personalUnavailable: { initial: organization.identifier, next: organization.identifier },
+			noPersonal: { initial: organization.identifier, next: organization.identifier },
+		});
+	});
+
+	test('in last-used mode the last deliberate pick outranks the organization model, which outranks the pool default', () => {
+		const personal = model('test/personal');
+		const organization = model('test/organization');
+		const hostOrganization = { ...organization, metadata: { ...organization.metadata, managedModelDefaults: { model: true, keys: [] } } };
+		const lastUsed = model('test/last-used');
+		const declaredBase = model('test/declared');
+		const declared = { ...declaredBase, metadata: { ...declaredBase.metadata, isDefaultForLocation: { [ChatAgentLocation.Chat]: true } } };
+		const start = (state: Omit<IRuntimeState, 'sessionType'>, remembered: string | undefined, update?: (state: IRuntimeState, controller: ChatInputModelSelectionController, changes: Emitter<string>) => void) => {
+			const runtimeState: IRuntimeState = { sessionType: 'test', ...state };
+			const changes = disposables.add(new Emitter<string>());
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(runtimeState, changes, [])));
+			controller.initialize(remembered);
+			update?.(runtimeState, controller, changes);
+			return `${controller.currentModel.get()?.identifier} (${controller.selectionReason})`;
+		};
+		const organizationFallback = organization.metadata.id;
+		assert.deepStrictEqual({
+			personal: start({ models: [declared, personal, organization, lastUsed], organizationFallback, personalModel: personal.metadata.id }, lastUsed.identifier),
+			lastUsed: start({ models: [declared, hostOrganization, lastUsed], organizationFallback }, lastUsed.identifier),
+			// An automatic pick, so it is never remembered.
+			nothingRemembered: start({ models: [declared, organization], organizationFallback }, undefined),
+			hostMarked: start({ models: [declared, hostOrganization], organizationFallback: 'published-under-another-id' }, undefined),
+			// Shown until the last-used model is published, which then reclaims the chat.
+			lastUsedPublishedLate: start({ models: [declared, organization], organizationFallback }, lastUsed.identifier, (state, _controller, changes) => {
+				state.models = [declared, organization, lastUsed];
+				changes.fire('test');
+			}),
+			organizationArrivesLate: start({ models: [declared, organization] }, undefined, (state, controller) => {
+				state.organizationFallback = organizationFallback;
+				controller.reconcileDefaults();
+			}),
+		}, {
+			personal: `${personal.identifier} (${ModelSelectionReason.ConfiguredDefault})`,
+			lastUsed: `${lastUsed.identifier} (${ModelSelectionReason.Remembered})`,
+			nothingRemembered: `${organization.identifier} (${ModelSelectionReason.FirstAvailable})`,
+			hostMarked: `${organization.identifier} (${ModelSelectionReason.FirstAvailable})`,
+			lastUsedPublishedLate: `${lastUsed.identifier} (${ModelSelectionReason.Remembered})`,
+			organizationArrivesLate: `${organization.identifier} (${ModelSelectionReason.FirstAvailable})`,
+		});
+	});
+
+	test('in last-used mode a new chat leaves a configured default it started on before the mode arrived, and nothing else does', () => {
+		const configured = model('test/configured');
+		const organization = model('test/organization');
+		const lastUsed = model('test/last-used');
+		const start = (remembered: string | undefined, update: (state: IRuntimeState) => void) => {
+			const state: IRuntimeState = { models: [configured, organization, lastUsed], sessionType: 'test', configuredModel: configured.metadata.id };
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, disposables.add(new Emitter<string>()), [])));
+			controller.initialize(remembered);
+			const initial = controller.currentModel.get()?.identifier;
+			update(state);
+			controller.reconcileDefaults();
+			return `${initial} -> ${controller.currentModel.get()?.identifier} (${controller.selectionReason})`;
+		};
+		const lastUsedModeArrives = (state: IRuntimeState) => {
+			state.configuredModel = undefined;
+			state.organizationFallback = organization.metadata.id;
+		};
+		assert.deepStrictEqual({
+			lastChosen: start(lastUsed.identifier, lastUsedModeArrives),
+			nothingChosen: start(undefined, lastUsedModeArrives),
+			// Already on the model last chosen, which it keeps.
+			configuredIsLastChosen: start(configured.identifier, lastUsedModeArrives),
+			withHistory: start(lastUsed.identifier, state => { lastUsedModeArrives(state); state.isEmpty = false; }),
+			// Outside last-used mode, a default that goes away leaves an open empty chat where it is, as before.
+			defaultCleared: start(lastUsed.identifier, state => { state.configuredModel = undefined; }),
+		}, {
+			lastChosen: `${configured.identifier} -> ${lastUsed.identifier} (${ModelSelectionReason.Remembered})`,
+			nothingChosen: `${configured.identifier} -> ${organization.identifier} (${ModelSelectionReason.FirstAvailable})`,
+			configuredIsLastChosen: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.Remembered})`,
+			withHistory: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.ConfiguredDefault})`,
+			defaultCleared: `${configured.identifier} -> ${configured.identifier} (${ModelSelectionReason.ConfiguredDefault})`,
+		});
+	});
+
+	test('in last-used mode a BYOK organization model never stands in for a remembered model that is still loading', () => {
+		const copilot = model('test/copilot');
+		const byokBase = model('test/byok-organization');
+		const byokOrganization = { ...byokBase, metadata: { ...byokBase.metadata, isBYOK: true } };
+		const start = (remembered: string | undefined) => {
+			const state: IRuntimeState = { models: [byokOrganization, copilot], sessionType: 'test', organizationFallback: byokOrganization.metadata.id };
+			const controller = disposables.add(new ChatInputModelSelectionController(createRuntime(state, disposables.add(new Emitter<string>()), [])));
+			controller.initialize(remembered);
+			return controller.currentModel.get()?.identifier;
+		};
+		assert.deepStrictEqual({ awaitingRemembered: start('test/still-loading'), nothingRemembered: start(undefined) }, {
+			awaitingRemembered: copilot.identifier,
+			nothingRemembered: byokOrganization.identifier,
 		});
 	});
 

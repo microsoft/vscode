@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CharCode } from '../../../base/common/charCode.js';
 import { stringDiff } from '../../../base/common/diff/diff.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
 import { isHighSurrogate } from '../../../base/common/strings.js';
@@ -299,6 +300,22 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 
 	private static readonly _diffLimit = 100000;
 
+	/**
+	 * Normalizes the line endings of an edit's text to the model's EOL. Like `TextModel`
+	 * does when applying edits, a trailing lone `\r` is dropped when the model is CRLF and
+	 * the range ends at the end of a line: the edit meant to stop between `\r` and `\n`,
+	 * and converting the `\r` into a full EOL would insert an extra line.
+	 */
+	private static _normalizeEditTextEol(model: ICommonModel, range: IRange, text: string): string {
+		if (model.eol === '\r\n' && text.charCodeAt(text.length - 1) === CharCode.CarriageReturn) {
+			const end = model.positionAt(model.offsetAt({ lineNumber: range.endLineNumber, column: range.endColumn }));
+			if (end.column === model.getLineContent(end.lineNumber).length + 1) {
+				text = text.substring(0, text.length - 1);
+			}
+		}
+		return text.replace(/\r\n|\n|\r/g, model.eol);
+	}
+
 	public async $computeMoreMinimalEdits(modelUrl: string, edits: TextEdit[], pretty: boolean, options?: IDiffAlgorithmOptions): Promise<TextEdit[]> {
 		const resolved = options?.usePackage ? this._getLoadedPackageDiffComputer() : noPackageDiffComputer;
 		const model = this._getModel(modelUrl);
@@ -312,7 +329,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 		const computeChanges = (original: string, modified: string): readonly IStringDiffChange[] => {
 			if (resolved.computer && !packageFailed) {
 				try {
-					const result = computePackageStringDiff(resolved.computer.computer, original, modified, 1000);
+					const result = computePackageStringDiff(resolved.computer.computer, original, modified, 1000, pretty);
 					timedOut ||= result.hitTimeout;
 					return result.changes;
 				} catch (e) {
@@ -361,7 +378,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			}
 
 			const original = model.getValueInRange(range);
-			text = text.replace(/\r\n|\n|\r/g, model.eol);
+			text = EditorWorker._normalizeEditTextEol(model, range, text);
 
 			if (original === text) {
 				// noop
@@ -453,7 +470,7 @@ export class EditorWorker implements IDisposable, IWorkerTextModelSyncChannelSer
 			}
 
 			const original = model.getValueInRange(range);
-			text = text.replace(/\r\n|\n|\r/g, model.eol);
+			text = EditorWorker._normalizeEditTextEol(model, range, text);
 
 			if (original === text) {
 				// noop

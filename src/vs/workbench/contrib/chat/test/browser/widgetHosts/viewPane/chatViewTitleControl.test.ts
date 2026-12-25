@@ -14,12 +14,18 @@ import { toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
+import { CommandsRegistry } from '../../../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IHoverService } from '../../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MenuWorkbenchToolBar } from '../../../../../../../platform/actions/browser/toolbar.js';
+import { IQuickInputService } from '../../../../../../../platform/quickinput/common/quickInput.js';
+import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { AgentSessionsFilter } from '../../../../browser/agentSessions/agentSessionsFilter.js';
+import { IAgentSessionsModel } from '../../../../browser/agentSessions/agentSessionsModel.js';
+import { IAgentSessionsService } from '../../../../browser/agentSessions/agentSessionsService.js';
 import { ChatViewTitleControl } from '../../../../browser/widgetHosts/viewPane/chatViewTitleControl.js';
 import { ChatConfiguration, ChatResponseStats } from '../../../../common/constants.js';
 import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../common/model/chatModel.js';
@@ -98,6 +104,44 @@ suite('ChatViewTitleControl', () => {
 			height: 0,
 			observedHeights: [22, 0],
 			observedBox: 'border-box'
+		});
+	});
+
+	test('Go Back dismisses only the title session picker when quick picks stay open on blur', async () => {
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => new TestConfigurationService({ 'workbench.quickOpen.closeOnFocusLost': false }),
+		}, disposables);
+		instantiationService.stubInstance(MenuWorkbenchToolBar, { dispose: () => { } });
+		instantiationService.stubInstance(AgentSessionsFilter, { dispose: () => { } });
+		instantiationService.stub(IAgentSessionsService, { model: upcastPartial<IAgentSessionsModel>({ sessions: [] }) });
+		instantiationService.stub(IChatSessionsService, { getChatSessionContribution: () => undefined });
+		const quickInput = instantiationService.get(IQuickInputService);
+		const container = append(mainWindow.document.body, $('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const input = append(container, $('input'));
+		const control = disposables.add(instantiationService.createInstance(ChatViewTitleControl, container, {
+			focusChat: () => input.focus(),
+			getInputUri: () => undefined,
+		}, TestResizeObserver));
+		const session = upcastPartial<IChatModel>({ sessionResource: URI.parse('local:/session'), title: 'Session', onDidChange: Event.None });
+		const empty = upcastPartial<IChatModel>({ sessionResource: URI.parse('local:/new'), title: '', onDidChange: Event.None });
+
+		control.update(session);
+		await instantiationService.invokeFunction(CommandsRegistry.getCommand('workbench.action.chat.pickAgentSession')!.handler);
+		input.focus();
+		control.update(session);
+		const stayedOpen = !!quickInput.currentQuickInput;
+		control.update(empty);
+		const dismissed = !quickInput.currentQuickInput;
+		const keptFocus = mainWindow.document.activeElement === input;
+
+		control.update(session);
+		const unrelated = disposables.add(quickInput.createQuickPick());
+		unrelated.show();
+		input.focus();
+		control.update(empty);
+		assert.deepStrictEqual({ stayedOpen, dismissed, keptFocus, unrelatedOpen: quickInput.currentQuickInput === unrelated }, {
+			stayedOpen: true, dismissed: true, keptFocus: true, unrelatedOpen: true,
 		});
 	});
 

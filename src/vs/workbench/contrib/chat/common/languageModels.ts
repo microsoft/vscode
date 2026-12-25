@@ -337,6 +337,8 @@ export interface ILanguageModelChatMetadata {
 	readonly modelRouterRoutes?: readonly IAgentModelRouterRoute[];
 	/** Whether a chat on a model router can move to another route after its first message (`auto`) or keeps that route (`first-turn`). Absent when there is nothing to switch between. */
 	readonly modelRouterSwitching?: ModelRouterSwitching;
+	/** The name of the icon the user gave a model router. Absent when it has none. */
+	readonly modelRouterIcon?: string;
 	/**
 	 * For an agent-host copy of an extension-provided BYOK model, the identifier the
 	 * original model is registered under in the renderer's LM service
@@ -383,7 +385,7 @@ export interface ILanguageModelChatMetadata {
  * Uses the declared context window, falling back to input/output budgets for legacy providers.
  * A configured input limit can reduce the effective window, but never exceed the declared maximum.
  */
-export function getModelContextWindowTotal(metadata: ILanguageModelChatMetadata, inputTokenLimit?: number): number {
+export function getModelContextWindowTotal(metadata: Pick<ILanguageModelChatMetadata, 'maxInputTokens' | 'maxOutputTokens' | 'maxContextWindowTokens'>, inputTokenLimit?: number): number {
 	const tokenBudget = (inputTokenLimit ?? metadata.maxInputTokens ?? 0) + (metadata.maxOutputTokens ?? 0);
 	if (metadata.maxContextWindowTokens === undefined) {
 		return tokenBudget;
@@ -664,6 +666,12 @@ export interface ILanguageModelsService {
 	getLanguageModelIds(): string[];
 
 	getVendors(): ILanguageModelProviderDescriptor[];
+
+	/**
+	 * The descriptor an extension contributes for `vendor`, also while its `when` clause hides the vendor from
+	 * {@link getVendors}.
+	 */
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined;
 
 	lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined;
 
@@ -1452,6 +1460,10 @@ export class LanguageModelsService implements ILanguageModelsService {
 				}
 				return whenClause ? this._contextKeyService.contextMatchesRules(whenClause) : false;
 			});
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this._vendors.get(vendor);
 	}
 
 	getLanguageModelIds(): string[] {

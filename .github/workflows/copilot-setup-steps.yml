@@ -81,8 +81,6 @@ jobs:
             fi
             echo "pnpm install failed $i, trying again..."
           done
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         run: |
@@ -125,12 +123,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download Electron and Playwright
-        run: |
+      - name: Download Electron
+        env:
+          DOWNLOAD_SCRIPT: electron x64
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: &download-runtime |
           set -e
 
           for i in {1..3}; do # try 3 times (matching retryCountOnTaskFailure: 3)
-            if pnpm exec npm-run-all2 -lp "electron x64" "playwright-install"; then
+            if pnpm exec npm-run-all2 -l "$DOWNLOAD_SCRIPT"; then
               echo "Download successful on attempt $i"
               break
             fi
@@ -143,5 +144,8 @@ jobs:
             echo "Download failed on attempt $i, retrying..."
             sleep 5 # optional: add a small delay between retries
           done
+
+      - name: Download Playwright
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOWNLOAD_SCRIPT: playwright-install
+        run: *download-runtime

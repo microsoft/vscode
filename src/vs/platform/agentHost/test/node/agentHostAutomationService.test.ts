@@ -7,7 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Event } from '../../../../base/common/event.js';
-import { constObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../base/common/observable.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -33,7 +33,6 @@ import { AUTOMATION_CATALOG_URI, buildDefaultChatUri, CustomizationType, Message
 import { AgentHostAutomationService, enqueueAutomationConversation, type IAgentHostAutomationExecution } from '../../node/agentHostAutomationService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { AgentHostStorageService, type IAgentHostStorageWriter } from '../../node/agentHostStorageService.js';
-import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { AgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -154,7 +153,7 @@ suite('AgentHostAutomationService', () => {
 		} as const;
 	}
 
-	function createService(execution?: Partial<IAgentHostAutomationExecution>, nextWake?: IAgentHostNextWakePublisher): AgentHostAutomationService {
+	function createService(execution?: Partial<IAgentHostAutomationExecution>): AgentHostAutomationService {
 		const models: IAgentModelInfo[] = [
 			{ provider: 'copilotcli', id: 'catalog-model', name: 'Catalog model', supportsVision: false },
 			{ provider: 'copilotcli', id: 'private-byok-model', name: 'Private model', supportsVision: false, _meta: createAgentModelByokMeta('private/vendor/model') },
@@ -178,7 +177,7 @@ suite('AgentHostAutomationService', () => {
 			prepareSessionMessage: execution?.prepareSessionMessage,
 			cancelSession: execution?.cancelSession ?? (async () => false),
 			resumeTurn: execution?.resumeTurn ?? (async () => false),
-		}, nextWake, stateManager, createTestChatOwnershipService(stateManager), storageService, new NullLogService(), telemetry, providers, pluginManager, fileService, upcastPartial<INativeEnvironmentService>({ userHome: URI.file('/home') }), clientConnections, systemWake);
+		}, stateManager, createTestChatOwnershipService(stateManager), storageService, new NullLogService(), telemetry, providers, pluginManager, fileService, upcastPartial<INativeEnvironmentService>({ userHome: URI.file('/home') }), clientConnections, systemWake);
 		return disposables.add(service);
 	}
 
@@ -524,6 +523,43 @@ suite('AgentHostAutomationService', () => {
 			customizations: undefined,
 		});
 		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: owner.resource, requestId: 'retained-again' }), /not available/);
+	});
+
+	test('runs operation preconditions inside the mutation queue and leaves the Automation unchanged when they reject', async () => {
+		const session = URI.parse('ahp-session:/history');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			allocateSession: async () => ({ session, provider: 'codex' }),
+			createSession: async () => session,
+			startSession: async () => { await started.complete(); },
+		});
+		await enableAndCreate(service);
+		const automation = createAction().resource;
+		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'history' });
+		await started.p;
+		service.dispose();
+		const restored = createService();
+		await terminalRun(run.resource);
+		const calls: string[] = [];
+		const reject = (automation: AutomationEntry, deletedSessions: readonly string[]) => {
+			calls.push(`${automation.definition.title}: ${deletedSessions.join(', ')}`);
+			throw new Error('changed');
+		};
+		await assert.rejects(restored.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: automation, changes: { title: 'Renamed' } }, undefined, reject), /changed/);
+		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'rejected' }, reject), /changed/);
+		await assert.rejects(restored.deleteAutomation(automation, true, [], undefined, reject), /changed/);
+		const entry = stateManager.getAutomationCatalogState()!.entries[0];
+		assert.deepStrictEqual({
+			calls,
+			title: entry.definition.title,
+			runs: entry.runs.length,
+			history: getAgentHostAutomationHistoryState(entry),
+		}, {
+			calls: ['Review changes: ', 'Review changes: ', `Review changes: ${session.toString()}`],
+			title: 'Review changes',
+			runs: 1,
+			history: undefined,
+		});
 	});
 
 	test('deletes all retained members beyond the history page and replay retries only failed rows', async () => {
@@ -1469,6 +1505,170 @@ suite('AgentHostAutomationService', () => {
 			AutomationOperation.Run,
 		]);
 	});
+
+	test('scheduled work hold is opt-in and changes without rewriting the catalogue', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		const states: boolean[] = [];
+		disposables.add(autorun(reader => states.push(service.hasScheduledWork.read(reader))));
+		await service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
+		const saved = storageService.get('automations');
+		const writes = writeAttempts;
+		for (const enabled of [true, false, 'true', true, undefined]) {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: true, ...(enabled === undefined ? {} : { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: enabled }) },
+				replace: true,
+			});
+			await service.handleConfigurationChanged();
+		}
+		assert.deepStrictEqual({
+			states,
+			writes: writeAttempts - writes,
+			saved: storageService.get('automations'),
+			operations: stateManager.getAutomationCatalogState()?.entries[0].operations,
+		}, {
+			states: [false, true, false, true, false],
+			writes: 0,
+			saved,
+			operations: [AutomationOperation.Update, AutomationOperation.Remove, AutomationOperation.Run],
+		});
+	}));
+
+	test('scheduled work follows enabled far-future schedules and the feature gate across restart, regardless of execution readiness', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const resource = createAction().resource;
+		const unavailable = { isSessionTemplateAvailable: () => false };
+		const original = createService(unavailable);
+		const states = [original.hasScheduledWork.get()];
+		await original.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }] },
+		});
+		states.push(original.hasScheduledWork.get());
+		for (const enabled of [false, true]) {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: enabled } });
+			await original.handleConfigurationChanged();
+			states.push(original.hasScheduledWork.get());
+		}
+		for (const enabled of [false, true]) {
+			await original.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource, changes: { enabled } });
+			states.push(original.hasScheduledWork.get());
+		}
+		original.dispose();
+		const restarted = createService(unavailable);
+		states.push(restarted.hasScheduledWork.get());
+		await restarted.handleRemove({ type: ActionType.AutomationRemoved, resource });
+		states.push(restarted.hasScheduledWork.get());
+		assert.deepStrictEqual(states, [false, true, false, true, false, true, true, false]);
+	}));
+
+	test('scheduled work keeps the last persisted state when saving fails', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const resource = createAction().resource;
+		const scheduled = { ...createAction(), definition: { ...definition(), triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule as const, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }] } };
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		const states: boolean[] = [];
+		writeFailures = 1;
+		await assert.rejects(service.handleCreate(scheduled), /storage unavailable/);
+		states.push(service.hasScheduledWork.get());
+		await service.handleCreate(scheduled);
+		states.push(service.hasScheduledWork.get());
+		writeFailures = 1;
+		await assert.rejects(service.handleRemove({ type: ActionType.AutomationRemoved, resource }), /storage unavailable/);
+		states.push(service.hasScheduledWork.get());
+		assert.deepStrictEqual(states, [false, true, true]);
+	}));
+
+	test('scheduled work passes from the last due occurrence to its run and ends when the run finishes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const session = URI.parse('mock:/last-occurrence');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			createSession: async () => {
+				stateManager.createSession({
+					resource: session.toString(), provider: 'mock', title: '', status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+					defaultChat: buildDefaultChatUri(session.toString()),
+				});
+				return session;
+			},
+			startSession: async (createdSession, message) => {
+				stateManager.dispatchServerAction(buildDefaultChatUri(createdSession), {
+					type: ActionType.ChatTurnStarted, turnId: 'last-turn', startedAt: new Date().toISOString(), message,
+				});
+				await started.complete();
+			},
+		});
+		const states: boolean[] = [];
+		disposables.add(autorun(reader => { states.push(service.hasScheduledWork.read(reader)); }));
+		await service.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
+		});
+		await started.p;
+		const entry = stateManager.getAutomationCatalogState()!.entries[0];
+		const beforeCompletion = { states: [...states], next: entry.nextRunAt, run: entry.runs[0].lifecycle.status };
+		const completed = Event.toPromise(Event.filter(stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.AutomationRunLifecycleChanged && envelope.action.lifecycle.status === AutomationRunStatus.Completed));
+		stateManager.dispatchServerAction(buildDefaultChatUri(session), chatTurnComplete('last-turn', 10));
+		await completed;
+		assert.deepStrictEqual({ beforeCompletion, states }, {
+			beforeCompletion: { states: [false, true], next: undefined, run: AutomationRunStatus.Running },
+			states: [false, true, false],
+		});
+	}));
+
+	test('scheduled work ends when Automations are disabled, even with an unfinished scheduled run', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const session = URI.parse('mock:/disabled-while-running');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			createSession: async () => {
+				stateManager.createSession({
+					resource: session.toString(), provider: 'mock', title: '', status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+					defaultChat: buildDefaultChatUri(session.toString()),
+				});
+				return session;
+			},
+			startSession: async (createdSession, message) => {
+				stateManager.dispatchServerAction(buildDefaultChatUri(createdSession), {
+					type: ActionType.ChatTurnStarted, turnId: 'disabled-turn', startedAt: new Date().toISOString(), message,
+				});
+				await started.complete();
+			},
+		});
+		await service.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
+		});
+		await started.p;
+		const states = [service.hasScheduledWork.get()];
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: false } });
+		await service.handleConfigurationChanged();
+		states.push(service.hasScheduledWork.get());
+		assert.deepStrictEqual({ states, run: stateManager.getAutomationCatalogState()!.entries[0].runs[0].lifecycle.status }, { states: [true, false], run: AutomationRunStatus.Running });
+	}));
+
+	test('scheduled work excludes occurrences after the end date but holds any unfinished run, including a manual run waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		await service.handleCreate({
+			...createAction('ahp-automation:/ends-first'),
+			definition: {
+				...definition(),
+				triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }],
+				disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate, date: '2026-06-01T00:00:00.000Z' }],
+			},
+		});
+		await service.handleCreate(createAction('ahp-automation:/manual-only'));
+		const beforeManualRun = service.hasScheduledWork.get();
+		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual-only', requestId: 'waiting-for-provider' });
+		assert.deepStrictEqual({
+			nextRunAt: stateManager.getAutomationCatalogState()!.entries.find(entry => entry.resource === 'ahp-automation:/ends-first')?.nextRunAt,
+			manualRun: stateManager.getAutomationRunState(run.resource)?.lifecycle.status,
+			hasScheduledWork: [beforeManualRun, service.hasScheduledWork.get()],
+		}, { nextRunAt: '2027-01-01T00:00:00.000Z', manualRun: AutomationRunStatus.Pending, hasScheduledWork: [false, true] });
+	}));
 
 	test('manual run is durable, idempotent, linked before send, and completed from chat state', async () => {
 		const session = URI.parse('mock:/automation-session');
@@ -2974,232 +3174,6 @@ suite('AgentHostAutomationService', () => {
 			{ creates: 0, runs: 0, next: undefined, receipt: undefined });
 	}));
 
-	for (const background of [undefined, false, 'true']) {
-		test(`background wake stays off for ${JSON.stringify(background)} without blocking manual or scheduled runs`, () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-			if (background !== undefined) {
-				stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: background } });
-			}
-			const published: (number | undefined)[] = [];
-			let starts = 0;
-			const service = createService({
-				createSession: async () => URI.parse(`mock:/run-${starts}`),
-				startSession: async () => { starts++; },
-			}, { publish: wake => published.push(wake), whenIdle: async () => { } });
-			await service.handleCreate(createAction('ahp-automation:/manual'));
-			await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual', requestId: 'manual' });
-			await service.handleCreate({
-				...createAction('ahp-automation:/scheduled'),
-				definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
-			});
-			await timeout(60_000);
-			assert.deepStrictEqual({
-				starts,
-				wakes: published.filter(wake => wake !== undefined),
-				origins: stateManager.getAutomationCatalogState()!.entries.flatMap(entry => entry.runs.map(run => run.origin.kind)).sort(),
-			}, { starts: 2, wakes: [], origins: [AutomationRunOriginKind.Manual, AutomationRunOriginKind.Trigger].sort() });
-		}));
-	}
-
-	test('background wake is cleared on disable, removal and restart without changing the schedule', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-		let nextWake: number | undefined;
-		const publisher: IAgentHostNextWakePublisher = { publish: wake => nextWake = wake, whenIdle: async () => { } };
-		const service = createService(undefined, publisher);
-		await service.handleCreate({ ...createAction(), definition: { ...definition(), triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 1 * * *', timeZone: 'UTC' } }] } });
-		const snapshots: { wake: string | undefined; next: string | undefined }[] = [];
-		const snapshot = () => snapshots.push({
-			wake: nextWake === undefined ? undefined : new Date(nextWake).toISOString(),
-			next: stateManager.getAutomationCatalogState()!.entries[0].nextRunAt,
-		});
-		snapshot();
-		for (const background of [true, false, true, undefined, true]) {
-			stateManager.dispatchServerAction(ROOT_STATE_URI, {
-				type: ActionType.RootConfigChanged,
-				config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: true, ...(background === undefined ? {} : { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: background }) },
-				replace: true,
-			});
-			await service.handleConfigurationChanged();
-			snapshot();
-		}
-		service.dispose();
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
-		createService(undefined, publisher);
-		await timeout(0);
-		snapshot();
-		assert.deepStrictEqual(snapshots, [undefined, '2026-01-01T01:00:00.000Z', undefined, '2026-01-01T01:00:00.000Z', undefined, '2026-01-01T01:00:00.000Z', undefined]
-			.map(wake => ({ wake, next: '2026-01-01T01:00:00.000Z' })));
-	}));
-
-	test('disabling background wake clears intent before a queued catalog write completes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
-		let nextWake: number | undefined;
-		const service = createService(undefined, { publish: wake => nextWake = wake, whenIdle: async () => { } });
-		await service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
-		const release = new DeferredPromise<void>();
-		writeGate = release.p;
-		const creating = service.handleCreate(createAction('ahp-automation:/blocked'));
-		await timeout(0);
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
-		const changing = service.handleConfigurationChanged();
-		const whileBlocked = nextWake;
-		writeGate = undefined;
-		await release.complete();
-		await Promise.all([creating, changing]);
-		assert.deepStrictEqual({ whileBlocked, nextWake }, { whileBlocked: undefined, nextWake: undefined });
-	}));
-
-	for (const failure of ['storage load', 'invalid catalog']) {
-		test(`preserves background wake after ${failure} failure until explicit disable`, async () => {
-			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
-			if (failure === 'storage load') {
-				storageService = disposables.add(new class extends AgentHostStorageService {
-					override get loadError(): Error {
-						return new Error('storage could not be read');
-					}
-				}(undefined, new NullLogService()));
-			} else {
-				storageService.set('automations', { version: 1, catalog: { automations: 'invalid' } });
-			}
-			const published: (number | undefined)[] = [];
-			const service = createService(undefined, { publish: wake => published.push(wake), whenIdle: async () => { } });
-			await timeout(0);
-			service.handleAgentsChanged();
-			const beforeDisable = [...published];
-			stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: false } });
-			await assert.rejects(service.handleConfigurationChanged(), /Automation storage is unavailable/);
-			assert.deepStrictEqual({ available: service.isAvailable, beforeDisable, published }, {
-				available: false,
-				beforeDisable: [],
-				published: [undefined],
-			});
-		});
-	}
-
-	test('preserves overdue background wake until its claim is durably persisted after readiness returns', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
-		const ready = observableValue('ready', false);
-		const original = createService({ isSessionTemplateAvailable: (_template, reader) => ready.read(reader) });
-		await original.handleCreate({
-			...createAction(),
-			definition: { ...definition(), triggers: [{ id: 'hourly', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 * * * *', timeZone: 'UTC' } }] },
-		});
-		original.dispose();
-		await timeout(65 * 60_000);
-		const started = new DeferredPromise<void>();
-		let nextWake: number | undefined;
-		createService({
-			isSessionTemplateAvailable: (_template, reader) => ready.read(reader),
-			createSession: async () => URI.parse('mock:/durable-catch-up'),
-			startSession: async () => { await started.complete(); },
-		}, { publish: wake => nextWake = wake, whenIdle: async () => { } });
-		await timeout(0);
-		const whileHeld = nextWake;
-		const release = new DeferredPromise<void>();
-		writeGate = release.p;
-		writeFailures = 1;
-		ready.set(true, undefined);
-		await timeout(0);
-		const whileBlocked = nextWake;
-		writeGate = undefined;
-		await release.complete();
-		await timeout(0);
-		const afterFailure = nextWake;
-		await started.p;
-		assert.deepStrictEqual([whileHeld, whileBlocked, afterFailure, nextWake].map(wake => wake === undefined ? undefined : new Date(wake).toISOString()), [
-			'2026-01-01T02:00:00.000Z',
-			'2026-01-01T01:00:00.000Z',
-			'2026-01-01T01:00:00.000Z',
-			'2026-01-01T02:00:00.000Z',
-		]);
-	}));
-
-	test('drains queued catalog mutations before waiting for background wake publication', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
-		const releasePublish = new DeferredPromise<void>();
-		let waitingForPublish = false;
-		const service = createService(undefined, {
-			publish: () => { },
-			whenIdle: async () => {
-				waitingForPublish = true;
-				await releasePublish.p;
-			},
-		});
-		const releaseCatalog = new DeferredPromise<void>();
-		writeGate = releaseCatalog.p;
-		const creating = service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
-		let drained = false;
-		const drain = service.whenIdle().then(() => { drained = true; });
-		await timeout(0);
-		const beforeCatalog = { waitingForPublish, drained };
-		writeGate = undefined;
-		await releaseCatalog.complete();
-		await creating;
-		await timeout(0);
-		const beforePublish = { waitingForPublish, drained };
-		const releaseLaterCatalog = new DeferredPromise<void>();
-		writeGate = releaseLaterCatalog.p;
-		const updating = service.handleUpdate({
-			type: ActionType.AutomationUpdateRequested,
-			resource: createAction().resource,
-			changes: { triggers: [{ id: 'later', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 2 * * *', timeZone: 'UTC' } }] },
-		});
-		await timeout(0);
-		await releasePublish.complete();
-		await timeout(0);
-		const beforeLaterCatalog = drained;
-		writeGate = undefined;
-		await releaseLaterCatalog.complete();
-		await updating;
-		await drain;
-		assert.deepStrictEqual({ beforeCatalog, beforePublish, beforeLaterCatalog, drained }, {
-			beforeCatalog: { waitingForPublish: false, drained: false },
-			beforePublish: { waitingForPublish: true, drained: false },
-			beforeLaterCatalog: false,
-			drained: true,
-		});
-	}));
-
-	test('publishes the earliest pending recurring or one-time wake and clears it when no scheduled work remains', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
-		const published: (string | undefined)[] = [];
-		const service = createService({
-			createSession: async () => URI.parse('mock:/send-now'),
-			startSession: async () => { },
-		}, {
-			whenIdle: async () => { },
-			publish: nextWake => {
-				const value = nextWake === undefined ? undefined : new Date(nextWake).toISOString();
-				if (published.length === 0 || published[published.length - 1] !== value) {
-					published.push(value);
-				}
-			},
-		});
-		await timeout(0);
-		await service.handleCreate({ ...createAction('ahp-automation:/daily'), definition: { ...definition(), triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 1 * * *', timeZone: 'UTC' } }] } });
-		await service.handleCreate({ ...createAction('ahp-automation:/once'), definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:10:00.000Z' }] } });
-		await service.handleCreate(createAction('ahp-automation:/manual'));
-		// Send Now consumes the pending one-time occurrence, so only the recurring schedule remains.
-		await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/once', requestId: 'send-now' });
-		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { enabled: false } });
-		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { enabled: true } });
-		await service.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/daily', changes: { triggers: [{ id: 'daily', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 2 * * *', timeZone: 'UTC' } }] } });
-		await service.handleRemove({ type: ActionType.AutomationRemoved, resource: 'ahp-automation:/daily' });
-		await service.handleCreate({ ...createAction('ahp-automation:/another'), definition: { ...definition(), triggers: [{ id: 'later', kind: AutomationTriggerKind.Schedule, schedule: { expression: '0 3 * * *', timeZone: 'UTC' } }] } });
-		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: false } });
-		await service.handleConfigurationChanged();
-		assert.deepStrictEqual(published, [
-			undefined,
-			'2026-01-01T01:00:00.000Z',
-			'2026-01-01T00:10:00.000Z',
-			'2026-01-01T01:00:00.000Z',
-			undefined,
-			'2026-01-01T01:00:00.000Z',
-			'2026-01-01T02:00:00.000Z',
-			undefined,
-			'2026-01-01T03:00:00.000Z',
-			undefined,
-		]);
-	}));
-
 	test('one-time Send Now consumes the due occurrence and rejects a competing edit or cancel', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		const started = new DeferredPromise<void>();
 		const service = createService({
@@ -3554,6 +3528,43 @@ suite('AgentHostAutomationService', () => {
 			{ name: 'automation.runCreated', trigger: 'schedule', scheduleKind: 'scheduled' },
 			{ name: 'automation.runStarted', trigger: 'schedule', scheduleKind: 'scheduled' },
 		]);
+	}));
+
+	test('rechecks relay workspace grants before starting scheduled runs of relay-authored Automations', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		let granted = true;
+		let relayAttached = true;
+		disposables.add(clientConnections.registerSource({
+			hasSeenClient: clientId => clientId === 'relay',
+			isClientConnected: clientId => clientId === 'relay',
+			isLocalClient: () => false,
+			usesLegacyChatUris: () => false,
+			getConnectedClientTransportCounts: () => new Map([['relay', 1]]),
+			requestWorkspaceTrust: async () => false,
+			requestMcpAuthentication: async () => false,
+			usesRelayWorkspaceGrants: clientId => clientId === 'relay',
+			getRelayAutomationRejection: async () => relayAttached && !granted ? 'Automation working directory is outside the host workspace grants' : undefined,
+		}));
+		const started: string[] = [];
+		const service = createService({
+			createSession: async (_template, run) => URI.parse(`mock:/${run.automation.slice('ahp-automation:/'.length)}`),
+			startSession: async session => { started.push(session.path.slice(1)); },
+		});
+		await service.handleCreate({ ...createAction('ahp-automation:/relay'), definition: scheduledDefinition() }, 'relay');
+		await service.handleCreate({ ...createAction('ahp-automation:/host'), definition: scheduledDefinition() });
+		await timeout(60_000);
+		granted = false;
+		await timeout(60_000);
+		relayAttached = false;
+		await timeout(60_000);
+		const runs = (resource: string) => stateManager.getAutomationCatalogState()!.entries.find(entry => entry.resource === resource)!.runs
+			.map(run => stateManager.getAutomationRunState(run.resource)!.lifecycle)
+			.map(lifecycle => lifecycle.status === AutomationRunStatus.Failed ? lifecycle.error?.message : lifecycle.status)
+			.reverse();
+		assert.deepStrictEqual({ started: started.sort(), relay: runs('ahp-automation:/relay'), host: runs('ahp-automation:/host') }, {
+			started: ['host', 'host', 'host', 'relay', 'relay'],
+			relay: [AutomationRunStatus.Running, 'Scheduled run was not started: Automation working directory is outside the host workspace grants', AutomationRunStatus.Running],
+			host: [AutomationRunStatus.Running, AutomationRunStatus.Running, AutomationRunStatus.Running],
+		});
 	}));
 
 	test('reports a one-time scheduled chat and its run as a scheduledChat schedule kind', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {

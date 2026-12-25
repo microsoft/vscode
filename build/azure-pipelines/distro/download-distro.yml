@@ -23,9 +23,18 @@ steps:
 
   - pwsh: |
       $ErrorActionPreference = "Stop"
-      $DistroVersion = (Get-Content -Path package.json -Raw | ConvertFrom-Json).distro
+      $Doc = [System.Text.Json.JsonDocument]::Parse((Get-Content -Path package.json -Raw))
+      try {
+        $Prop = [System.Text.Json.JsonElement]::new()
+        if (-not $Doc.RootElement.TryGetProperty("distro", [ref]$Prop) -or $Prop.ValueKind -ne [System.Text.Json.JsonValueKind]::String) {
+          throw "Missing or non-string 'distro' commit in package.json"
+        }
+        $DistroVersion = $Prop.GetString()
+      } finally {
+        $Doc.Dispose()
+      }
       Write-Host "Checking out distro commit $DistroVersion"
-      if ($DistroVersion -notmatch '^[0-9a-f]{40}$') { throw "Invalid distro commit '$DistroVersion' in package.json" }
+      if ($DistroVersion -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid distro commit '$DistroVersion' in package.json" }
       git -C .build/distro fetch --depth 1 --no-tags origin $DistroVersion
       if ($LASTEXITCODE -ne 0) { throw "Failed to fetch distro commit $DistroVersion" }
       git -C .build/distro checkout $DistroVersion
@@ -41,25 +50,69 @@ steps:
   - ${{ if eq(parameters.captureBranchHead, true) }}:
     - pwsh: |
         $ErrorActionPreference = "Stop"
-        $BranchHead = "query-failed"
-        try {
-          $Branch = $env:BUILD_SOURCEBRANCH -replace '^refs/heads/', ''
-          $Output = git -C .build/distro ls-remote --heads origin "refs/heads/$Branch"
-          if ($LASTEXITCODE -ne 0) { throw "git ls-remote failed" }
-          if ($Output) {
-            $BranchHead = ($Output -split '\s+')[0]
-            if ($BranchHead -notmatch '^[0-9a-f]{40}$') { throw "git ls-remote returned an invalid commit" }
-          } else {
-            $BranchHead = "not-found"
+        $Branch = $env:BUILD_SOURCEBRANCH -replace '^refs/heads/', ''
+        $ExpectedRef = "refs/heads/$Branch"
+        $Output = git -C .build/distro ls-remote --heads origin -- $ExpectedRef
+        if ($LASTEXITCODE -ne 0) { throw "git ls-remote failed" }
+
+        $Matched = @()
+        foreach ($Line in @($Output)) {
+          if ([string]::IsNullOrWhiteSpace($Line)) { continue }
+          $Parts = $Line -split "`t", 2
+          if ($Parts.Count -eq 2 -and $Parts[1] -ceq $ExpectedRef) {
+            $Matched += $Parts[0]
           }
-        } catch {
-          $BranchHead = "query-failed"
-          $global:LASTEXITCODE = 0
+        }
+
+        if ($Matched.Count -gt 1) {
+          throw "git ls-remote returned multiple matches for $ExpectedRef"
+        } elseif ($Matched.Count -eq 0) {
+          $BranchHead = "not-found"
+          $CommitOnBranch = "not-applicable"
+        } else {
+          $BranchHead = $Matched[0]
+          if ($BranchHead -cnotmatch '^[0-9a-f]{40}$') { throw "git ls-remote returned an invalid commit" }
+
+          $Doc = [System.Text.Json.JsonDocument]::Parse((Get-Content -Path package.json -Raw))
+          try {
+            $Prop = [System.Text.Json.JsonElement]::new()
+            if (-not $Doc.RootElement.TryGetProperty("distro", [ref]$Prop) -or $Prop.ValueKind -ne [System.Text.Json.JsonValueKind]::String) {
+              throw "Missing or non-string 'distro' commit in package.json"
+            }
+            $DistroVersion = $Prop.GetString()
+          } finally {
+            $Doc.Dispose()
+          }
+          if ($DistroVersion -cnotmatch '^[0-9a-f]{40}$') { throw "Invalid distro commit '$DistroVersion' in package.json" }
+
+          if ($DistroVersion -ceq $BranchHead) {
+            $CommitOnBranch = "true"
+          } else {
+            $FetchArgs = @('-C', '.build/distro', 'fetch', '--filter=tree:0', '--no-tags')
+            $IsShallow = (git -C .build/distro rev-parse --is-shallow-repository).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "git rev-parse --is-shallow-repository failed" }
+            if ($IsShallow -eq 'true') {
+              $FetchArgs += '--unshallow'
+            }
+            $FetchArgs += @('origin', $DistroVersion, $ExpectedRef)
+            git @FetchArgs
+            if ($LASTEXITCODE -ne 0) { throw "git fetch for distro ancestry check failed" }
+            git -C .build/distro merge-base --is-ancestor $DistroVersion $BranchHead
+            if ($LASTEXITCODE -eq 0) {
+              $CommitOnBranch = "true"
+            } elseif ($LASTEXITCODE -eq 1) {
+              $CommitOnBranch = "false"
+              $global:LASTEXITCODE = 0
+            } else {
+              throw "git merge-base --is-ancestor failed with exit code $LASTEXITCODE"
+            }
+          }
         }
         Write-Host "##vso[task.setvariable variable=VSCODE_DISTRO_BRANCH_HEAD]$BranchHead"
-      condition: and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/'))
-      timeoutInMinutes: 1
-      continueOnError: true
+        Write-Host "##vso[task.setvariable variable=VSCODE_DISTRO_COMMIT_ON_BRANCH]$CommitOnBranch"
+      condition: and(succeeded(), or(and(eq(lower(variables['VSCODE_PUBLISH']), 'true'), startsWith(variables['Build.SourceBranch'], 'refs/heads/')), startsWith(variables['Build.SourceBranch'], 'refs/heads/release/')))
+      timeoutInMinutes: 2
+      retryCountOnTaskFailure: 3
       env:
         BUILD_SOURCEBRANCH: "$(Build.SourceBranch)"
         GIT_TERMINAL_PROMPT: "0"

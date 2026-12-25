@@ -23,6 +23,7 @@
 }
 
 .monaco-pane-view .pane > .pane-header {
+	position: relative;
 	height: var(--pane-header-size);
 	line-height: var(--pane-header-size);
 	font-size: 11px;
@@ -32,6 +33,15 @@
 	cursor: pointer;
 	align-items: center;
 	box-sizing: border-box;
+}
+
+/* Paint the separator without shifting the center of the header's flex items. */
+.monaco-pane-view .pane.vertical > .pane-header::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	border-top: var(--pane-header-border);
+	pointer-events: none;
 }
 
 .monaco-pane-view .pane > .pane-header.not-collapsible {

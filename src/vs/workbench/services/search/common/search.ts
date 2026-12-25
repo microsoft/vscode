@@ -442,6 +442,7 @@ export interface ISearchConfigurationProperties {
 	 * Use ignore file for file search.
 	 */
 	useIgnoreFiles: boolean;
+	useIgnoreFilesInFindFiles: boolean;
 	useGlobalIgnoreFiles: boolean;
 	useParentIgnoreFiles: boolean;
 	followSymlinks: boolean;

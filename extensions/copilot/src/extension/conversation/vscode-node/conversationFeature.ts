@@ -315,9 +315,12 @@ export class ConversationFeature implements IExtensionContribution {
 				}
 
 				const commitMessage = await this.gitCommitMessageService.generateCommitMessage(repository, cancellationToken);
-				if (commitMessage) {
-					repository.inputBox.value = commitMessage;
+				if (!commitMessage || cancellationToken?.isCancellationRequested) {
+					return;
 				}
+
+				repository.inputBox.value = commitMessage;
+				return commitMessage;
 			}),
 			vscode.commands.registerCommand('github.copilot.git.resolveMergeConflicts', async (...resourceStates: (vscode.Uri | vscode.SourceControlResourceState)[]) => {
 				const resources = resourceStates.filter(r => !!r).map(r => isUri(r) ? r : r.resourceUri);

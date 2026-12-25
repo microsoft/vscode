@@ -58,6 +58,7 @@ export const enum FilterReason {
  */
 export interface IChatFetchErrorPayload {
 	readonly type: ChatFetchResponseType | string;
+	readonly modelSourceStatusCode?: 401 | 403;
 	readonly reason?: string;
 	readonly reasonDetail?: string;
 	readonly requestId?: string;
@@ -333,6 +334,12 @@ function getChatErrorDetailsInner(fetchError: IChatFetchErrorPayload, copilotPla
 				level: ChatErrorLevel.Info,
 			};
 		case ChatFetchResponseType.AgentUnauthorized:
+			if (fetchError.modelSourceStatusCode === 401) {
+				return { message: localize('chatError.modelSourceUnauthorized', "The model provider rejected your credentials (401). Sign in again or update your API key.") };
+			}
+			if (fetchError.modelSourceStatusCode === 403) {
+				return { message: localize('chatError.modelSourceForbidden', "The model provider denied access to this model (403). Choose another model or ask your administrator for access.") };
+			}
 			return { message: localize('chatError.somethingWrong', "Sorry, something went wrong.") };
 		case ChatFetchResponseType.AgentFailedDependency:
 			return { message: reason };

@@ -113,6 +113,8 @@ type BlameInformationTemplateTokens = {
 	readonly authorEmail: string;
 	readonly authorDate: string;
 	readonly authorDateAgo: string;
+	readonly committerDate: string;
+	readonly committerDateAgo: string;
 };
 
 interface ResourceBlameInformation {
@@ -191,14 +193,18 @@ export class GitBlameController {
 	}
 
 	formatBlameInformationMessage(documentUri: Uri, template: string, blameInformation: BlameInformation): string {
+		const authorDate = new Date(blameInformation.authorDate ?? Date.now());
+		const committerDate = new Date(blameInformation.committerDate ?? Date.now());
 		const templateTokens = {
 			hash: blameInformation.hash,
 			hashShort: getCommitShortHash(documentUri, blameInformation.hash),
 			subject: emojify(truncate(blameInformation.subject ?? '', this._subjectMaxLength)),
 			authorName: blameInformation.authorName ?? '',
 			authorEmail: blameInformation.authorEmail ?? '',
-			authorDate: new Date(blameInformation.authorDate ?? new Date()).toLocaleString(),
-			authorDateAgo: fromNow(blameInformation.authorDate ?? new Date(), true, true)
+			authorDate: authorDate.toLocaleString(),
+			authorDateAgo: fromNow(authorDate, true, true),
+			committerDate: committerDate.toLocaleString(),
+			committerDateAgo: fromNow(committerDate, true, true)
 		} satisfies BlameInformationTemplateTokens;
 
 		return template.replace(/\$\{(.+?)\}/g, (_, token) => {

@@ -5,7 +5,6 @@
 
 import * as assert from 'assert';
 import * as fs from 'fs';
-import 'mocha';
 import { join, normalize } from 'path';
 import { commands, Uri, workspace, ConfigurationTarget } from 'vscode';
 

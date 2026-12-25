@@ -26,7 +26,7 @@ import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { INestedChatWorkspace, INestedChatWorkspaceSupport, NestedChatWorkspaceError } from '../../common/sessionsProvider.js';
 import { getChatHarness, IChat, isSessionCreated, SessionStatus, ISession } from '../../../../services/sessions/common/session.js';
 import { getNoWorkspaceChoicePresentation } from './noWorkspaceChoice.js';
-import { getNestedChatSessionWorkspace, INestedChatFolderSources, isSameNestedChatWorkspace, NestedChatWorkspaceControls } from './nestedChatWorkspacePicker.js';
+import { getNestedChatFolders, getNestedChatSessionWorkspace, INestedChatFolderSources, isSameNestedChatWorkspace, NestedChatWorkspaceControls } from './nestedChatWorkspacePicker.js';
 import { ISessionsRecentWorkspacesService } from '../sessionsRecentWorkspacesService.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { FileSystemProviderErrorCode, IFileService, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -419,18 +419,18 @@ export class NewChatInSessionWidget extends Disposable {
 		this._tipDisposable.value = store;
 	}
 
-	/** Recent folders of the session's provider, and a local folder dialog when it runs on this computer. */
+	/** Folders of the session's nested chats, recent folders of its provider, and a local folder dialog when it runs on this computer. */
 	private _getFolderSources(): INestedChatFolderSources {
 		const session = this._session.get();
 		const provider = session && this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		if (!session || !provider) {
-			return { recentFolders: [], canOpenLocalFolder: false };
+			return { chatFolders: [], recentFolders: [], canOpenLocalFolder: false };
 		}
 		const recentFolders = this.recentWorkspacesService.getRecentWorkspaces(false)
 			.filter(recent => recent.providerId === session.providerId)
 			.map(recent => recent.workspace.folders[0]?.workingDirectory)
 			.filter((folder): folder is URI => !!folder);
-		return { recentFolders, canOpenLocalFolder: provider.supportsLocalWorkspaces === true };
+		return { chatFolders: getNestedChatFolders(session), recentFolders, canOpenLocalFolder: provider.supportsLocalWorkspaces === true };
 	}
 
 	/** `false` only when the folder is definitely gone; `undefined` when that can't be told in time. */

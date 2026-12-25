@@ -6,40 +6,57 @@ isDraft: true
 
 # Content
 
-Write UI content that explains the task or next action in plain language. Keep every user-visible string meaningful, concise, and ready for localization.
+Write UI text that tells people what is happening and what they can do next.
 
 Sources: [coding guidelines](../../../instructions/coding-guidelines.instructions.md), [accessibility](accessibility.design.md).
 
 ## Introduction
 
-Use plain language that explains the task or next action. Keep labels meaningful, consistent, and ready for localization.
+UI text is not prose. Optimize for scanning, consistency, and translation.
 
-## Write for the task
+## Wording
 
-Prefer concrete verbs and familiar words. Name the outcome rather than the implementation. Keep a label short enough to scan, but do not replace useful meaning with an unexplained icon or abbreviation.
+- Use plain, concrete words. Name the outcome, not the implementation.
+- Keep labels short. Don't replace meaning with an unexplained icon or abbreviation.
+- One concept, one term. Before adding a label, search for existing text for the same state or action and reuse it. For example, a chat waiting for a reply is "Needs input" everywhere, not "Needs input" in one place and "Input needed" or "Attention needed" in another.
+- Different concepts need different terms. Don't reuse a term for something that behaves differently.
+- In dense UI such as lists, badges, and status rows, prefer the shortest clear label over a grammatically complete sentence.
+- Errors say what happened and how to recover.
 
-Use the same term for the same action throughout a workflow. Distinguish an action from its result, and make errors say what happened and how the user can recover.
+## Capitalization
 
-Follow the [coding guidelines](../../../instructions/coding-guidelines.instructions.md): command labels, buttons, and menu items use title-style capitalization. Surfaces that have explicitly adopted the modern UI direction use sentence case instead ("Start new session"). The two conventions are not yet reconciled.
+- Title case for command labels, buttons, and menu items: "Open Folder". Don't capitalize prepositions of four letters or fewer unless they are first or last.
+- Sentence case for view titles and headings, with no trailing period.
+- Surfaces that have adopted the modern UI direction use sentence case for controls too: "Start new session". The two conventions aren't reconciled yet; match the surface you're working in.
 
-## Localize visible text
+The [Microsoft Writing Style Guide](https://learn.microsoft.com/en-us/style-guide/capitalization) generally uses sentence case. Where it differs from the rules above, follow VS Code.
 
-Externalize user-visible strings with the repository's localization APIs. Use placeholders for values; do not build a translated sentence by concatenating fragments. Keep source text grammatically complete so translators can reorder it naturally.
+## Counts
 
-Do not treat UI labels, accessible names, tooltips, error messages, or status announcements as implementation details. Follow the [coding guidelines](../../../instructions/coding-guidelines.instructions.md) for localization and label capitalization, and the [accessibility foundation](accessibility.design.md) for spoken names and feedback.
+- Use one string for every count. Don't add a special case for one.
+- If the count can ever exceed one, use the plural form: "1 files changed", "2 files changed".
+- Never use parenthetical plurals such as "file(s)".
+- Make clear what is counted, through the label or its context.
 
-## Preserve meaning across layouts
+See [Microsoft's pluralization guidance](https://learn.microsoft.com/en-us/globalization/internationalization/pluralization) for why `count === 1` branches and parenthetical plurals don't localize well.
 
-Test long translations, narrow panes, and zoom. Let labels wrap or truncate only according to the owning component's behavior; provide access to the full label when the UI truncates it.
+## Localization
 
-Keep the information needed to understand an action visible. A tooltip may add context, but should not be the only way to discover a required label or explanation.
+- Externalize every user-visible string, including tooltips, accessible names, and announcements.
+- Use placeholders such as `{0}`. Never build a sentence by concatenating fragments.
+- Add a translator comment when a placeholder's meaning isn't obvious.
+
+## Layout
+
+- Check long translations, narrow panes, and zoom.
+- If text truncates, make the full text available, for example in a hover.
+- Don't hide required information in a tooltip only.
 
 ## Build and review
 
-- The next action and its result are clear without unexplained jargon.
-- Equivalent actions use consistent terms and capitalization.
-- Every user-visible string is localizable and remains meaningful when translated.
-- Labels remain understandable in constrained layouts and assistive technology.
-- Errors and unavailable states provide a truthful reason and useful next step.
-
-Review the complete interaction and its accessible names, not only the isolated string.
+- The same state or action uses the same words everywhere.
+- Labels are short enough to scan in their surface.
+- Capitalization matches the element type and surface.
+- Count labels use one plural string.
+- Every string is localized and uses placeholders.
+- Accessible names match the visible text.

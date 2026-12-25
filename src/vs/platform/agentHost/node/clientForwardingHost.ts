@@ -131,7 +131,7 @@ export function parseWindowsSocketFile(content: Buffer, pid = process.pid): { re
 }
 
 /** The host's SSH agent: `SSH_AUTH_SOCK`, else the Windows OpenSSH agent's pipe when it exists. */
-export async function findHostSshAgent(host: IClientForwardingHost): Promise<string | undefined> {
+export async function findHostSshAgent(host: Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'>): Promise<string | undefined> {
 	const socket = host.environment.SSH_AUTH_SOCK;
 	if (socket) {
 		return socket;

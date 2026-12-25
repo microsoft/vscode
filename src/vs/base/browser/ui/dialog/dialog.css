@@ -233,6 +233,11 @@
 	width: 100%;
 }
 
+/** Access keys are underlined only while Alt is held, like native dialogs and the custom menu bar */
+.monaco-dialog-box.show-mnemonics > .dialog-buttons-row .mnemonic {
+	text-decoration: underline;
+}
+
 .monaco-dialog-box > .dialog-buttons-row > .dialog-buttons > .monaco-button-dropdown:focus-within {
 	/**
 	 * This is a trick to make the focus outline appear on the entire

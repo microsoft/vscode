@@ -289,12 +289,17 @@ export class MainThreadCommentController extends Disposable implements ICommentC
 		return this._id;
 	}
 
+	get extensionId(): string {
+		return this._extensionId;
+	}
+
 	constructor(
 		private readonly _proxy: ExtHostCommentsShape,
 		private readonly _handle: number,
 		private readonly _uniqueId: string,
 		private readonly _id: string,
 		private readonly _label: string,
+		private readonly _extensionId: string,
 		private _features: CommentProviderFeatures,
 		@ICommentService private readonly _commentService: ICommentService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
@@ -591,7 +596,7 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 		const providerId = `${id}-${extensionId}`;
 		this._handlers.set(handle, providerId);
 
-		const provider = this._instantiationService.createInstance(MainThreadCommentController, this._proxy, handle, providerId, id, label, {});
+		const provider = this._instantiationService.createInstance(MainThreadCommentController, this._proxy, handle, providerId, id, label, extensionId, {});
 		this._commentService.registerCommentController(providerId, provider);
 		this._commentControllers.set(handle, provider);
 

@@ -231,6 +231,11 @@ const coreTestRules: readonly ICoreTestRule[] = [
 		canSkip: path => isDocumentation(path) || isRustCrate(path) || shouldSkipTestJobs(path),
 	},
 	{
+		// Markdown test inputs and committed screenshot hashes must still run the fixture jobs.
+		output: 'component-fixtures',
+		canSkip: path => isDocumentation(path) || isRustCrate(path) || shouldSkipTestJobs(path),
+	},
+	{
 		// The Monaco Editor checks also package Markdown files, such as build/monaco/README-npm.md.
 		output: 'monaco-editor',
 		canSkip: shouldSkipTestJobs,

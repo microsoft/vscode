@@ -46,11 +46,13 @@ suite('Copilot app tool presentation compatibility', () => {
 		{ names: ['show_file'], kind: undefined, completed: 'Showed file' },
 		{ names: ['web_search'], kind: undefined, completed: 'Searched the web' },
 		{ names: ['web_fetch'], kind: undefined, completed: 'Fetched webpage' },
-		{ names: ['sql', 'session_store_sql'], kind: undefined, completed: 'Ran SQL' },
+		{ names: ['sql'], kind: undefined, completed: 'Ran SQL' },
+		{ names: ['session_store_sql'], kind: undefined, completed: 'Searched session history' },
 		{ names: ['tool_search_tool_regex'], kind: undefined, completed: 'Searched tools' },
 		{ names: ['update_todo', 'todowrite'], kind: undefined, completed: 'Updated todo list' },
 		{ names: ['update_profile'], kind: undefined, completed: 'Updated profile' },
-		{ names: ['store_memory'], kind: undefined, completed: 'Saved memory' },
+		{ names: ['store_memory'], kind: undefined, completed: 'Saved to Copilot Memory' },
+		{ names: ['vote_memory'], kind: undefined, completed: 'Rated an existing memory' },
 		{ names: ['create_pull_request'], kind: undefined, completed: 'Created pull request' },
 		{ names: ['create_issue'], kind: undefined, completed: 'Created issue' },
 		{ names: ['create_session', 'create_workspace'], kind: undefined, completed: 'Created session' },
@@ -125,6 +127,21 @@ suite('Copilot app tool presentation compatibility', () => {
 			streaming: 'Searching `auth`', completed: 'Searched `` `[unsafe](command:run)` ``', input,
 			empty: 'Searched', invalid: 'Searched', bounded: `Searched \`${'x'.repeat(80)}...\``,
 		});
+	});
+
+	test('session and memory labels use plain descriptions without exposing queries or facts', () => {
+		const search = call('session_store_sql', { toolInput: '{"description":"Recent work","query":"SELECT * FROM sessions"}' });
+		const save = call('store_memory', { toolInput: '{"subject":"Test runner","fact":"Use the shared fixture runner."}' });
+		const vote = call('vote_memory', { toolInput: '{"direction":"downvote","fact":"Use the shared fixture runner."}' });
+		assert.deepStrictEqual([search, save, vote, { ...save, success: false }].map(value => {
+			const presentation = readToolCallPresentation(value);
+			return [presentation.invocationMessage, presentation.pastTenseMessage];
+		}), [
+			['Searching session history: Recent work', 'Searched session history: Recent work'],
+			['Saving to Copilot Memory: Test runner', 'Saved to Copilot Memory: Test runner'],
+			['Rating an existing memory', 'Rated an existing memory'],
+			['Failed to save to Copilot Memory: Test runner', 'Failed to save to Copilot Memory: Test runner'],
+		]);
 	});
 
 	test('reuses the presentation of an unchanged tool call state', () => {

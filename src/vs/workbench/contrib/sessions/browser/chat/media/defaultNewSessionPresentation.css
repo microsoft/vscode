@@ -37,6 +37,8 @@
 .sessions-chat:not(.phone-layout *) .experimental-new-session-composer .new-session-workspace-picker-container .new-chat-session-options {
 	max-width: calc(100% - 2 * (var(--vscode-spacing-size100) + var(--vscode-strokeThickness)));
 	margin-inline: calc(var(--vscode-spacing-size100) + var(--vscode-strokeThickness));
+	padding: var(--vscode-spacing-size80);
+	border-bottom-width: 0;
 }
 
 .monaco-workbench.agent-sessions-workbench .sessions-chat-widget .new-chat-widget-content.experimental-new-session-composer .new-chat-session-options,
@@ -190,6 +192,12 @@
 
 .new-chat-session-options .sessions-chat-dropdown-label {
 	margin-left: 0;
+}
+
+/* As the branch label: the trigger's gap spaces the repository from its icon, and adds to the space before the branch icon. */
+.new-chat-session-options .sessions-chat-repository {
+	margin-left: 0;
+	margin-right: var(--vscode-spacing-size20);
 }
 
 /* Collapsed icon rail: keep the repository and harness pickers as icons only, so they

@@ -8,18 +8,28 @@
 }
 
 .monaco-editor .zone-widget .zone-widget-container.exception-widget {
-	padding: 6px 10px;
+	padding-bottom: 6px;
 	white-space: pre-wrap;
 	user-select: text;
 	-webkit-user-select: text;
+	background-color: var(--vscode-editor-background);
 }
 
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .title {
 	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size20) var(--vscode-spacing-size20) var(--vscode-spacing-size100);
+	font-size: var(--vscode-fontSize-body1);
+	background-color: var(--vscode-debugExceptionWidget-background);
+	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-debugExceptionWidget-border);
+}
+
+.monaco-editor .zone-widget .zone-widget-container.exception-widget .title .codicon-error {
+	color: var(--vscode-editorError-foreground);
 }
 
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .title .label {
-	font-weight: bold;
 	display: flex;
 	align-items: center;
 }
@@ -35,8 +45,10 @@
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .description,
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .stack-trace {
 	font-family: var(--monaco-monospace-font);
+	padding: 0 var(--vscode-spacing-size100);
 }
 
+.monaco-editor .zone-widget .zone-widget-container.exception-widget .description,
 .monaco-editor .zone-widget .zone-widget-container.exception-widget .stack-trace {
 	margin-top: 0.5em;
 }

@@ -111,6 +111,129 @@ suite('Grid', function () {
 		assert.deepStrictEqual(view2.size, [300, 600]);
 	});
 
+	for (const horizontal of [true, false]) {
+		const forward = horizontal ? Direction.Right : Direction.Down;
+		const backward = horizontal ? Direction.Left : Direction.Up;
+		const axis = horizontal ? 'width' : 'height';
+
+		test(`directional resize selects the ${axis} boundary`, () => {
+			const views = [0, 1, 2].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+			const grid = store.add(new Grid(views[0]));
+			container.appendChild(grid.element);
+			grid.layout(900, 900);
+			grid.addView(views[1], 300, views[0], forward);
+			grid.addView(views[2], 300, views[1], forward);
+			grid.distributeViewSizes();
+
+			grid.resizeViewInDirection(views[1], backward, 60);
+			assert.deepStrictEqual(views.map(view => view[axis]), [240, 360, 300]);
+			grid.resizeViewInDirection(views[1], forward, 25);
+			assert.deepStrictEqual(views.map(view => view[axis]), [240, 385, 275]);
+			grid.resizeViewInDirection(views[1], backward, -40);
+			assert.deepStrictEqual(views.map(view => view[axis]), [280, 345, 275]);
+		});
+
+		test(`directional resize respects ${axis} limits and outer edges`, () => {
+			const views = [0, 1, 2].map(() => store.add(new TestView(50, horizontal ? 400 : 1000, 50, horizontal ? 1000 : 400)));
+			const grid = store.add(new Grid(views[0]));
+			container.appendChild(grid.element);
+			grid.layout(900, 900);
+			grid.addView(views[1], 300, views[0], forward);
+			grid.addView(views[2], 300, views[1], forward);
+			grid.distributeViewSizes();
+
+			grid.resizeViewInDirection(views[0], backward, 60);
+			grid.resizeViewInDirection(views[2], forward, -60);
+			grid.resizeViewInDirection(views[1], backward, NaN);
+			grid.resizeViewInDirection(views[1], forward, Infinity);
+			assert.deepStrictEqual(views.map(view => view[axis]), [300, 300, 300]);
+			grid.resizeViewInDirection(views[1], backward, 1000);
+			assert.deepStrictEqual(views.map(view => view[axis]), [200, 400, 300]);
+			grid.resizeViewInDirection(views[1], forward, -1000);
+			assert.deepStrictEqual(views.map(view => view[axis]), [200, 300, 400]);
+		});
+	}
+
+	test('directional resize stops at a neighbor minimum without moving other panes', () => {
+		const views = [0, 1, 2, 3].map(() => store.add(new TestView(100, 1000, 50, 1000)));
+		const grid = store.add(new Grid(views[0]));
+		container.appendChild(grid.element);
+		grid.layout(1000, 600);
+		for (let i = 1; i < views.length; i++) {
+			grid.addView(views[i], 250, views[i - 1], Direction.Right);
+		}
+		grid.distributeViewSizes();
+
+		grid.resizeViewInDirection(views[2], Direction.Left, 500);
+		assert.deepStrictEqual(views.map(view => view.width), [250, 100, 400, 250]);
+		grid.resizeViewInDirection(views[2], Direction.Left, 60);
+		assert.deepStrictEqual(views.map(view => view.width), [250, 100, 400, 250]);
+	});
+
+	test('directional resize restores a maximized view before resizing', () => {
+		const left = store.add(new TestView(50, 1000, 50, 1000));
+		const right = store.add(new TestView(50, 1000, 50, 1000));
+		const grid = store.add(new Grid(left));
+		container.appendChild(grid.element);
+		grid.layout(800, 600);
+		grid.addView(right, 400, left, Direction.Right);
+		grid.maximizeView(right);
+
+		grid.resizeViewInDirection(right, Direction.Left, 60);
+		assert.deepStrictEqual({ maximized: grid.hasMaximizedView(), sizes: [left.size, right.size] }, {
+			maximized: false, sizes: [[340, 600], [460, 600]]
+		});
+	});
+
+	test('directional resize reaches an ancestor boundary in a nested layout', () => {
+		const views = [0, 1, 2, 3].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+		const grid = store.add(new Grid(views[0]));
+		container.appendChild(grid.element);
+		grid.layout(900, 600);
+		grid.addView(views[1], 300, views[0], Direction.Right);
+		grid.addView(views[2], 300, views[1], Direction.Right);
+		grid.distributeViewSizes();
+		grid.addView(views[3], 300, views[1], Direction.Down);
+
+		grid.resizeViewInDirection(views[3], Direction.Left, 75);
+		assert.deepStrictEqual(views.map(view => view.size), [[225, 600], [375, 300], [300, 600], [375, 300]]);
+		grid.resizeViewInDirection(views[3], Direction.Up, 50);
+		assert.deepStrictEqual(views.map(view => view.size), [[225, 600], [375, 250], [300, 600], [375, 350]]);
+	});
+
+	test('directional resize of an ancestor boundary keeps nested splits in place', () => {
+		// (A above (B | C)) | (D above (E | F)), resizing E to the left moves the middle boundary
+		const views = [0, 1, 2, 3, 4, 5].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+		const [a, b, c, d, e, f] = views;
+		const grid = store.add(new Grid(a));
+		container.appendChild(grid.element);
+		grid.layout(1200, 600);
+		grid.addView(d, 600, a, Direction.Right);
+		grid.addView(b, 300, a, Direction.Down);
+		grid.addView(c, 300, b, Direction.Right);
+		grid.addView(e, 300, d, Direction.Down);
+		grid.addView(f, 300, e, Direction.Right);
+		grid.distributeViewSizes();
+
+		grid.resizeViewInDirection(e, Direction.Left, 60);
+		assert.deepStrictEqual(views.map(view => view.width), [540, 300, 240, 660, 360, 300]);
+	});
+
+	test('directional resize keeps the shared sash of a 2x2 grid linked', () => {
+		const views = [0, 1, 2, 3].map(() => store.add(new TestView(50, 1000, 50, 1000)));
+		const grid = store.add(new Grid(views[0]));
+		container.appendChild(grid.element);
+		grid.layout(800, 600);
+		grid.addView(views[1], 400, views[0], Direction.Right);
+		grid.addView(views[2], 300, views[0], Direction.Down);
+		grid.addView(views[3], 300, views[1], Direction.Down);
+
+		grid.resizeViewInDirection(views[0], Direction.Down, 50);
+		assert.deepStrictEqual(views.map(view => view.size), [[400, 350], [400, 350], [400, 250], [400, 250]]);
+		grid.resizeViewInDirection(views[3], Direction.Up, -20);
+		assert.deepStrictEqual(views.map(view => view.size), [[400, 370], [400, 370], [400, 230], [400, 230]]);
+	});
+
 	test('simple layout', function () {
 		const view1 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
 		const grid = store.add(new Grid(view1));
@@ -581,6 +704,41 @@ suite('Grid', function () {
 		}, {
 			visibility: [true, true, false, false],
 			cachedHiddenSizes,
+		});
+	});
+
+	test('relayout before exiting maximized view restores previous sizes', function () {
+		const view1 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
+		const grid = store.add(new Grid(view1, { proportionalLayout: true }));
+		container.appendChild(grid.element);
+
+		grid.layout(800, 600);
+
+		const view2 = store.add(new TestView(50, Number.MAX_VALUE, 50, Number.MAX_VALUE));
+		grid.addView(view2, Sizing.Distribute, view1, Direction.Right);
+		grid.resizeView(view1, { width: 600, height: 600 });
+
+		// Mimic the workbench centering the grid while a view is maximized
+		const events: string[] = [];
+		store.add(grid.onWillChangeViewMaximized(maximized => {
+			events.push(`will ${maximized}`);
+			if (!maximized) {
+				grid.layout(800, 600);
+			}
+		}));
+		store.add(grid.onDidChangeViewMaximized(maximized => {
+			events.push(`did ${maximized}`);
+			if (maximized) {
+				grid.layout(500, 600);
+			}
+		}));
+
+		grid.maximizeView(view1);
+		grid.exitMaximizedView();
+
+		assert.deepStrictEqual({ events, sizes: [view1.size, view2.size] }, {
+			events: ['will true', 'did true', 'will false', 'did false'],
+			sizes: [[600, 600], [200, 600]],
 		});
 	});
 

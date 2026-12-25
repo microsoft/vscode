@@ -8,7 +8,6 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { type ILocalCustomizationFile } from '../../../browser/agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { AICustomizationSources, BUILTIN_STORAGE } from '../../../common/aiCustomizationWorkspaceService.js';
@@ -20,7 +19,9 @@ import { SessionType } from '../../../common/chatSessionsService.js';
 import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
-import { IMcpServer, IMcpService, McpServerDefinition } from '../../../../mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpService, McpCollectionDefinition, McpCollectionProvenance, McpServerDefinition } from '../../../../mcp/common/mcpTypes.js';
+import { ExtensionIdentifier, IExtensionDescription } from '../../../../../../platform/extensions/common/extensions.js';
+import { IExtensionService } from '../../../../../services/extensions/common/extensions.js';
 import { type IAgentPlugin, type IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { ContributionEnablementState, EnablementModel, IEnablementModel } from '../../../common/enablement.js';
 
@@ -355,5 +356,47 @@ suite('enumerateLocalCustomizationsForHarness', () => {
 			runtimeOwned: service.getPluginEnablement(runtimeOwned.uri),
 			unknown: service.getPluginEnablement(URI.file('/plugins/unknown')),
 		}, { global: false, workspace: false, managed: true, runtimeOwned: undefined, unknown: undefined });
+	});
+
+	test('describes an MCP server it bundles by where it comes from, and changes only its global decision', async () => {
+		const mcpEnablement = store.add(new EnablementModel('test.mcpEnablement', store.add(new InMemoryStorageService())));
+		const server = (id: string, label: string, collection: Partial<McpCollectionDefinition> & Pick<McpCollectionDefinition, 'id'>) => upcastPartial<IMcpServer>({
+			definition: upcastPartial<McpServerDefinition>({ id, label }),
+			collection: { id: collection.id, label: 'collection', order: 0 },
+			readDefinitions: () => constObservable({ server: undefined, collection: upcastPartial<McpCollectionDefinition>(collection) }),
+		});
+		const service = createClientCustomizationsService(makeLocalCustomizationSources(new Map()), {
+			mcpService: upcastPartial<IMcpService>({
+				servers: constObservable([
+					server('mcp.config.ws.fetch', 'fetch', { id: 'mcp.config.ws', provenance: McpCollectionProvenance.WorkspaceFolderConfiguration, presentation: { origin: URI.file('/workspace/.vscode/mcp.json') } }),
+					server('acme', 'acme', { id: 'acme.tools/servers', provenance: McpCollectionProvenance.Extension, source: new ExtensionIdentifier('acme.tools') }),
+					server('docs', 'docs', { id: 'plugin.file:///plugins/docs', provenance: McpCollectionProvenance.Plugin }),
+				]),
+				enablementModel: mcpEnablement,
+			}),
+			extensionService: upcastPartial<IExtensionService>({ extensions: [upcastPartial<IExtensionDescription>({ identifier: new ExtensionIdentifier('acme.tools'), displayName: 'Acme Tools' })] }),
+		});
+		mcpEnablement.setEnabled('mcp.config.ws.fetch', ContributionEnablementState.DisabledWorkspace);
+		const fetch = service.getMcpServer('fetch')!;
+		const acme = service.getMcpServer('acme')!;
+
+		await fetch.setEnabled(false);
+
+		assert.deepStrictEqual({
+			fetch: { scope: fetch.scope, definition: fetch.definitionUri?.path },
+			acme: { scope: acme.scope, supplier: acme.supplier },
+			// Servers of plugins are delivered with their plugin, not bundled.
+			plugin: service.getMcpServer('docs'),
+			unknown: service.getMcpServer('unknown'),
+			global: mcpEnablement.readProfileEnabled('mcp.config.ws.fetch'),
+			workspace: mcpEnablement.readWorkspaceEnabled('mcp.config.ws.fetch'),
+		}, {
+			fetch: { scope: 'workspace', definition: '/workspace/.vscode/mcp.json' },
+			acme: { scope: 'user', supplier: { kind: 'extension', id: 'acme.tools', label: 'Acme Tools' } },
+			plugin: undefined,
+			unknown: undefined,
+			global: false,
+			workspace: false,
+		});
 	});
 });

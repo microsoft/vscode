@@ -16,15 +16,16 @@ import { join, relative } from '../../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { resolveCustomEndpointRuntimeEndpoint, type ICustomEndpointModelSettings } from '../../../common/byokCustomEndpoint.js';
-import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint } from '../../../common/byokModelSource.js';
+import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpoint, type IByokEndpointModel } from '../../../common/byokModelSource.js';
 import { GEMINI_BYOK_ENDPOINT, OPENROUTER_ANTHROPIC_BYOK_ENDPOINT } from '../../../common/byokVendorEndpoints.js';
 import { createCopilotCliEnvironment } from '../../../node/copilot/copilotCliEnvironment.js';
 import { CopilotCompletionSessions } from '../../../node/copilot/copilotCompletionSessions.js';
-import { getCopilotModelSourceModels, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
+import { getCopilotModelSourceModels, getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, omitsReasoningSummary, type ICopilotModelSourceModel } from '../../../node/copilot/copilotModelSources.js';
 import { withLocalModelSessionConfig } from '../../../node/copilot/copilotSessionLauncher.js';
 import { OPENAI_COMPATIBLE_MAX_TOOLS } from '../../../node/copilot/toolSearchDeferral.js';
 import { anthropicMessageToSse, responsesMessageToSse } from '../e2e/harness/capiWireCodec.js';
 import { createIsolatedProviderEnvironment } from '../providerTestEnvironment.js';
+import { addRecordingCustomizations } from './copilotHomeCustomizationsTestUtils.js';
 
 type WireFormat = 'chatCompletions' | 'responses' | 'messages' | 'azure' | 'gemini' | 'messagesBearer' | 'azureBearer';
 
@@ -135,7 +136,7 @@ async function startModelServer(reply: (request: IncomingMessage, body: IRequest
 }
 
 /** A registered model source with one model, as the agent host builds it from a provider group. */
-function createSourceModel(name: string, model: { readonly id: string; readonly endpoint: IByokEndpoint; readonly maxOutputTokens?: number }, credential: string | undefined): ICopilotModelSourceModel {
+function createSourceModel(name: string, model: IByokEndpointModel, credential: string | undefined): ICopilotModelSourceModel {
 	return getCopilotModelSourceModels({
 		id: `vscode.byok/copilotcli/${name}`,
 		format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT,
@@ -153,14 +154,17 @@ function sessionConfig(sources: readonly ICopilotModelSourceModel[]) {
  * Runs the bundled runtime in an isolated home, with provider keys in its
  * environment that no request may carry. Once it stops, the home is searched
  * for the test's keys, which the runtime must not write to session state or logs.
+ *
+ * @param options.workInHome Whether the runtime's working directory is the home, rather than the test's.
  */
-async function withRuntime<T>(run: (client: CopilotClient, homeDirectory: string) => Promise<T>): Promise<{ readonly result: T; readonly keyFiles: readonly string[]; readonly sessionStates: readonly string[] }> {
+async function withRuntime<T>(run: (client: CopilotClient, homeDirectory: string) => Promise<T>, options?: { readonly workInHome?: boolean }): Promise<{ readonly result: T; readonly keyFiles: readonly string[]; readonly sessionStates: readonly string[] }> {
 	const homeDirectory = await mkdtemp(`${tmpdir()}/byok-direct-`);
 	const client = new CopilotClient({
 		// The agent host's main runtime client uses this mode.
 		mode: 'coding-agent',
 		runtime: RuntimeConnection.forSpawnedStdio({
 			env: { ...createCopilotCliEnvironment(createIsolatedProviderEnvironment(homeDirectory)), OPENAI_API_KEY: AMBIENT_KEY, ANTHROPIC_API_KEY: AMBIENT_KEY, GEMINI_API_KEY: AMBIENT_KEY },
+			...(options?.workInHome ? { workingDirectory: homeDirectory } : {}),
 		}),
 		github: { useLoggedInUser: false },
 		observability: { logLevel: 'all' },
@@ -338,6 +342,48 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		}
 	});
 
+	test('a Messages model that thinks adaptively gets adaptive thinking at the effort VS Code\'s provider asks for', async function () {
+		this.timeout(180_000);
+
+		const requests: unknown[] = [];
+		const server = await startModelServer((_request, body, response) => {
+			const outputConfig = body.output_config as { readonly effort?: unknown } | undefined;
+			requests.push({ model: body.model, thinking: body.thinking, effort: outputConfig?.effort });
+			response.writeHead(200, { 'content-type': 'text/event-stream' });
+			response.end(anthropicMessageToSse({ content: [{ type: 'text', text: 'hello' }], stopReason: 'end_turn' }));
+		});
+
+		try {
+			const source = (id: string, reasoningEfforts?: string[]) => {
+				const resolution = resolveCustomEndpointRuntimeEndpoint({ url: `${server.base}/v1/messages`, adaptiveThinking: true });
+				assert.ok(resolution.endpoint && resolution.adaptiveThinking, `${id} is not routed directly`);
+				return createSourceModel(`customendpoint/${id}`, { id, endpoint: resolution.endpoint, adaptiveThinking: true, ...(reasoningEfforts ? { reasoningEfforts } : {}) }, API_KEYS.messages);
+			};
+			// Ids the runtime knows: one with a fixed thinking budget, and one with a default effort of its own.
+			const withEfforts = source('claude-sonnet-4-5', ['low', 'high']);
+			const withoutEfforts = source('claude-opus-4-7');
+			const options = { github: { capi: { enabled: false } }, events: { streaming: true }, tools: { availableTools: [] } } as const;
+			await withRuntime(async client => {
+				for (const [model, chosen] of [[withEfforts, 'low'], [withoutEfforts, undefined]] as const) {
+					const inference = sessionConfig([model]);
+					await withSession(client, { model: model.id, inference, ...options }, async session => {
+						// As the agent host selects the model: with the user's effort, else the one it asks for by default.
+						await session.setModel(model.id, { reasoningEffort: chosen ?? getModelSourceDefaultReasoningEffort(model.id, inference) });
+						await session.sendAndWait({ prompt: 'Reply with a greeting.' }, 60_000);
+					});
+				}
+			});
+
+			assert.deepStrictEqual(requests, [
+				{ model: 'claude-sonnet-4-5', thinking: { type: 'adaptive', display: 'summarized' }, effort: 'low' },
+				// The runtime's own default effort for this id is `medium`.
+				{ model: 'claude-opus-4-7', thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' },
+			]);
+		} finally {
+			await server.close();
+		}
+	});
+
 	test('tool search keeps a model source\'s requests within the tool limit of OpenAI-compatible APIs', async function () {
 		this.timeout(180_000);
 
@@ -416,7 +462,7 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		}
 	});
 
-	test('a completion on a model source calls only its endpoint, in a session that is deleted afterwards', async function () {
+	test('a completion on a model source calls only its endpoint, without the home\'s MCP servers and hooks, in a session that is deleted afterwards', async function () {
 		this.timeout(180_000);
 
 		const text = (content: unknown) => typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => typeof part?.text === 'string' ? part.text : '').join('') : '';
@@ -437,20 +483,21 @@ suite('Agent Host Provider Integration - Copilot BYOK direct endpoints', functio
 		try {
 			const source = createSourceModel('customendpoint/utility', { id: 'model-utility', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: `${server.base}/v1` } }, API_KEYS.chatCompletions);
 			const { result, keyFiles, sessionStates } = await withRuntime(async (client, homeDirectory) => {
+				const ran = await addRecordingCustomizations(client, join(homeDirectory, 'customizations'), join(homeDirectory, '.copilot'), homeDirectory);
 				// As the Copilot agent runs a utility request on a model source's model.
 				const completions = new CopilotCompletionSessions(async () => client, id => id === source.id ? source : undefined, join(homeDirectory, '.copilot'), new NullLogService());
 				try {
 					const settled = Event.toPromise(completions.onDidSettle);
 					const reply = await completions.completeWithModelSource(source.id, { system: 'Write a short title.', prompt: 'Name this session.', maxOutputTokens: 20 }, CancellationToken.None, () => assert.fail('The endpoint accepted the key'));
 					await settled;
-					return { text: reply.text, remainingSessions: (await client.listSessions()).length };
+					return { text: reply.text, remainingSessions: (await client.listSessions()).length, ran: await ran() };
 				} finally {
 					completions.dispose();
 				}
-			});
+			}, { workInHome: true });
 
 			assert.deepStrictEqual({ result, requests, keyFiles, sessionStates: sessionStates.filter(name => !name.startsWith('.')) }, {
-				result: { text: 'A title', remainingSessions: 0 },
+				result: { text: 'A title', remainingSessions: 0, ran: [] },
 				// One request, with no Copilot model call, tools or session title request. Like a chat, it sends Chat
 				// Completions no output cap, which reasoning models reject as `max_tokens`.
 				requests: [{ path: '/v1/chat/completions', auth: 'bearer:chatCompletions', system: ['Write a short title.'], promptSent: true, maxTokens: undefined, tools: 0 }],

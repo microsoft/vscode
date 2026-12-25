@@ -106,6 +106,9 @@ export interface ISessionsPartService {
 	/** Number of chat surfaces currently shown across all visible session views. */
 	readonly shownChatCount: IObservable<number>;
 
+	/** Whether a pane is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. */
+	readonly isPaneMaximized: IObservable<boolean>;
+
 	/**
 	 * Reconciles the part's grid so it renders exactly the given visible
 	 * sessions (and active session). Called by the view service whenever the

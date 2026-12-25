@@ -13,7 +13,7 @@ import { parse, type ParseError } from '../../../../base/common/json.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { constObservable, observableValue, type IObservable } from '../../../../base/common/observable.js';
-import { joinPath } from '../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../base/common/resources.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { isObject, isStringArray } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -22,11 +22,15 @@ import { ConfigurationModelParser } from '../../../configuration/common/configur
 import { FileOperationResult, toFileOperationResult, type IFileService } from '../../../files/common/files.js';
 import { getGitHubRepositoryId } from '../../../github/common/githubUrls.js';
 import type { ILogService } from '../../../log/common/log.js';
+import type { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { AgentSession, type IAgentSessionSyncWorkspace } from '../../common/agent.js';
 import type { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import type { ISessionDataService } from '../../common/sessionDataService.js';
 import type { IAgentConfigurationService } from '../agentConfigurationService.js';
+import { parseGitHubOwnerRepoFromUrl } from '../agentHostGitService.js';
+import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
+import { getCopilotRuntimeWorkingDirectory, isCopilotSessionTelemetryEnabled } from './copilotSessionLauncher.js';
 
 // Forks can copy metadata, but they must not inherit the source session's export gate.
 function syncStateKey(resource: URI): string {
@@ -48,6 +52,7 @@ interface ICopilotSessionSyncSettings {
 	readonly enabled?: boolean;
 	readonly excludeRepositories?: readonly string[];
 	readonly unavailable?: true;
+	readonly workspaceless?: true;
 }
 
 const workspaceEnabledSetting = 'chat.sessionSync.enabled';
@@ -68,6 +73,7 @@ export class CopilotSessionSync {
 		private readonly _git: IAgentHostGitService,
 		private readonly _log: ILogService,
 		private readonly _fileService: IFileService,
+		private readonly _telemetryService: ITelemetryService,
 		private readonly _requireWorkspace: boolean,
 	) { }
 
@@ -75,14 +81,15 @@ export class CopilotSessionSync {
 		if (workspace === null || (this._requireWorkspace && !workspace) || !this._hasSharedIdentity(resource)) {
 			return false;
 		}
-		const settings = workspace && await this._readWorkspaceSettings(workspace);
+		const settings = workspace && workspace.kind !== 'workspaceless' ? await this._readWorkspaceSettings(workspace) : undefined;
 		if (!this._isEnabled(settings)) {
 			return false;
 		}
 		if (workspace) {
 			const database = this._data.openDatabase(resource);
 			try {
-				await database.object.setMetadata(`${syncStateKey(resource)}.workspace`, JSON.stringify({ kind: workspace.kind, uri: workspace.uri.toString() }));
+				const scope = workspace.kind === 'workspaceless' ? workspace : { kind: workspace.kind, uri: workspace.uri.toString() };
+				await database.object.setMetadata(`${syncStateKey(resource)}.workspace`, JSON.stringify(scope));
 			} finally {
 				database.dispose();
 			}
@@ -119,7 +126,7 @@ export class CopilotSessionSync {
 		}
 	}
 
-	start(resource: URI, sdk: SyncSession, wrapperLifetime: DisposableStore, isCurrentOwner: () => boolean, onDidChangeOwner: Event<unknown>, isEligibleRuntime: boolean): void {
+	start(resource: URI, sdk: SyncSession, wrapperLifetime: DisposableStore, isCurrentOwner: () => boolean, onDidChangeOwner: Event<unknown>, isEligibleRuntime: boolean, scratchDirectory?: URI): void {
 		if (!this._hasSharedIdentity(resource) || sdk.sessionId !== AgentSession.id(resource)) {
 			return;
 		}
@@ -132,7 +139,7 @@ export class CopilotSessionSync {
 		const lifetimeToken = cancelOnDispose(lifetime);
 		const confirmation = new CancellationTokenSource(lifetimeToken);
 		lifetime.add(toDisposable(() => confirmation.dispose(true)));
-		let repositories: readonly string[] = [];
+		let repositories: readonly string[] | undefined;
 		let stopped = false;
 		let pending = true;
 		let settings: IObservable<ICopilotSessionSyncSettings> | undefined;
@@ -192,18 +199,21 @@ export class CopilotSessionSync {
 					}
 					settingsLoaded = true;
 				}
-				pending = await this._start(resource, sdk, eligible, ids => { repositories = ids; }, activation, confirmation.token, settings) === undefined;
+				pending = await this._start(resource, sdk, eligible, ids => { repositories = ids; }, activation, confirmation.token, settings, scratchDirectory) === undefined;
 			});
 		};
 		const onConsentChanged = () => {
 			const current = settings?.get();
-			if (!stopped && (!isCurrentOwner() || (settingsLoaded && (!this._isEnabled(current) || (repositories.length > 0 && !this._canExport(repositories, current)))))) {
+			if (!stopped && (!isCurrentOwner() || (settingsLoaded && (!this._isEnabled(current) || (repositories !== undefined && !this._canExport(repositories, current)))))) {
 				void stop().catch(error => this._log.error('[Copilot session sync] Failed to stop SDK history export', error));
 			}
 		};
 		this._exports.set(sdk, { start, stop });
 		lifetime.add(toDisposable(() => this._exports.delete(sdk)));
 		lifetime.add(this._configuration.onDidRootConfigChange(onConsentChanged));
+		if (isAgentHostTelemetryService(this._telemetryService)) {
+			lifetime.add(this._telemetryService.onDidChangeTelemetryLevel(onConsentChanged));
+		}
 		lifetime.add(onDidChangeOwner(onConsentChanged));
 		start();
 	}
@@ -212,7 +222,7 @@ export class CopilotSessionSync {
 		await this._exports.get(sdk)?.stop();
 	}
 
-	private async _start(resource: URI, sdk: SyncSession, isEligible: () => boolean, setRepositories: (ids: readonly string[]) => void, activation: ExportActivation, token: CancellationToken, settings: IObservable<ICopilotSessionSyncSettings> | undefined): Promise<boolean | undefined> {
+	private async _start(resource: URI, sdk: SyncSession, isEligible: () => boolean, setRepositories: (ids: readonly string[]) => void, activation: ExportActivation, token: CancellationToken, settings: IObservable<ICopilotSessionSyncSettings> | undefined, scratchDirectory: URI | undefined): Promise<boolean | undefined> {
 		let state: SyncState | undefined;
 		let ready: boolean | undefined;
 		try {
@@ -233,12 +243,21 @@ export class CopilotSessionSync {
 			}
 			const metadata = isEligible() && this._isEnabled(settings?.get()) ? await sdk.rpc.metadata.snapshot() : undefined;
 			const runtimeRepository = !metadata?.isRemote ? metadata?.workspace?.repository : undefined;
-			const repository = runtimeRepository ? getGitHubRepositoryId(runtimeRepository) : undefined;
-			const remotes = !metadata?.isRemote && metadata?.workingDirectory ? await this._git.getFetchRemoteUrls(URI.file(metadata.workingDirectory)) : undefined;
-			const repositories = runtimeRepository && !repository ? [] : [...new Set([repository, ...(remotes?.map(getGitHubRepositoryId) ?? [])].filter(id => id !== undefined))];
-			setRepositories(repositories);
+			const directory = !metadata?.isRemote && metadata?.workingDirectory ? URI.file(metadata.workingDirectory) : undefined;
+			const repositories = directory && await this._readRepositories(directory, runtimeRepository);
+			const runtimeScratchPath = directory && scratchDirectory && await getCopilotRuntimeWorkingDirectory({ workingDirectory: scratchDirectory });
+			if (repositories !== undefined) {
+				setRepositories(repositories);
+			}
 			const firstRegistration = state === 'reserved';
-			const canExport = () => isEligible() && this._canExport(repositories, settings?.get());
+			const canExport = () => {
+				const current = settings?.get();
+				if (current?.workspaceless) {
+					// The chat may have moved into a workspace since it was reserved.
+					return isEligible() && !!runtimeScratchPath && isEqual(directory, URI.file(runtimeScratchPath)) && repositories?.length === 0 && this._canExport(repositories, current);
+				}
+				return isEligible() && repositories !== undefined && this._canExport(repositories, current);
+			};
 			if (!canExport()) {
 				if (firstRegistration) {
 					await this._writeState(resource, 'mirror-only');
@@ -353,7 +372,9 @@ export class CopilotSessionSync {
 	}
 
 	private _isEnabled(settings: ICopilotSessionSyncSettings | undefined): boolean {
-		if (settings?.unavailable || this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) === false) {
+		if (settings?.unavailable
+			|| !isCopilotSessionTelemetryEnabled(this._configuration, this._telemetryService)
+			|| this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalIndexEnabled) === false) {
 			return false;
 		}
 		const global = this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SessionSyncEnabled);
@@ -362,14 +383,40 @@ export class CopilotSessionSync {
 			case 'disabled': return false;
 			case 'enabled': return true;
 			case 'unmanaged': return (settings?.enabled ?? global) === true;
-			default: return settings === undefined && global === true;
+			default: return (settings === undefined || settings.workspaceless === true) && global === true;
 		}
 	}
 
 	private _canExport(repositories: readonly string[], settings: ICopilotSessionSyncSettings | undefined): boolean {
 		const excludes = settings?.excludeRepositories ?? this._configuration.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SessionSyncExcludeRepositories) ?? [];
-		return this._isEnabled(settings) && repositories.length > 0
+		return this._isEnabled(settings) && (repositories.length > 0 || (settings !== undefined && excludes.length === 0))
 			&& !repositories.some(repo => excludes.some(pattern => pattern.toLowerCase() === repo.toLowerCase() || match(pattern, repo, { ignoreCase: true })));
+	}
+
+	/** An empty list means Git confirmed there are no GitHub repositories; `undefined` means the exclusions could not be checked. */
+	private async _readRepositories(directory: URI, runtimeRepository: string | undefined): Promise<readonly string[] | undefined> {
+		const repository = runtimeRepository ? getGitHubRepositoryId(runtimeRepository) : undefined;
+		if (runtimeRepository && !repository) {
+			this._log.warn('[Copilot session sync] Could not identify the runtime repository');
+			return undefined;
+		}
+		const root = await this._git.getRepositoryRoot(directory, { fresh: true });
+		const remotes = root ? await this._git.getFetchRemoteUrls(root) : this._git.hasGitRoot(directory).get() === false ? [] : undefined;
+		if (remotes === undefined) {
+			this._log.warn('[Copilot session sync] Could not check Git remotes for repository exclusions');
+			return undefined;
+		}
+		const repositories = new Set(repository ? [repository] : []);
+		for (const remote of remotes) {
+			const parsed = parseGitHubOwnerRepoFromUrl(remote.replace(/\/$/, ''));
+			if (parsed) {
+				repositories.add(`${parsed.owner}/${parsed.repo}`);
+			} else if (/(?:^|[\/@])(?:ssh\.|www\.)?github\.com(?=[:/]|$)/i.test(remote)) {
+				this._log.warn('[Copilot session sync] Could not identify a GitHub remote for repository exclusions');
+				return undefined;
+			}
+		}
+		return [...repositories];
 	}
 
 	private async _watchWorkspaceSettings(resource: URI, lifetime: DisposableStore, token: CancellationToken): Promise<IObservable<ICopilotSessionSyncSettings> | undefined> {
@@ -390,6 +437,9 @@ export class CopilotSessionSync {
 		if (!workspace) {
 			this._log.warn('[Copilot session sync] Invalid owning workspace; withholding history export');
 			return observableValue('copilotSessionSyncWorkspace', { unavailable: true });
+		}
+		if (workspace.kind === 'workspaceless') {
+			return constObservable({ workspaceless: true });
 		}
 		const target = this._settingsResource(workspace);
 		const settings = observableValue<ICopilotSessionSyncSettings>('copilotSessionSyncWorkspace', { unavailable: true });
@@ -418,18 +468,24 @@ export class CopilotSessionSync {
 
 	private _parseWorkspace(stored: string): IAgentSessionSyncWorkspace | undefined {
 		const raw: unknown = parse(stored);
-		if (!isSettingsObject(raw) || (raw.kind !== 'folder' && raw.kind !== 'workspace') || typeof raw.uri !== 'string') {
+		if (!isSettingsObject(raw)) {
+			return undefined;
+		}
+		if (raw.kind === 'workspaceless') {
+			return { kind: 'workspaceless' };
+		}
+		if ((raw.kind !== 'folder' && raw.kind !== 'workspace') || typeof raw.uri !== 'string') {
 			return undefined;
 		}
 		const uri = URI.parse(raw.uri);
 		return uri.scheme === Schemas.file ? { kind: raw.kind, uri } : undefined;
 	}
 
-	private _settingsResource(workspace: IAgentSessionSyncWorkspace): URI {
+	private _settingsResource(workspace: Extract<IAgentSessionSyncWorkspace, { uri: URI }>): URI {
 		return workspace.kind === 'folder' ? joinPath(workspace.uri, '.vscode', 'settings.json') : workspace.uri;
 	}
 
-	private async _readWorkspaceSettings(workspace: IAgentSessionSyncWorkspace, token?: CancellationToken): Promise<ICopilotSessionSyncSettings> {
+	private async _readWorkspaceSettings(workspace: Extract<IAgentSessionSyncWorkspace, { uri: URI }>, token?: CancellationToken): Promise<ICopilotSessionSyncSettings> {
 		try {
 			if (workspace.uri.scheme !== Schemas.file) {
 				throw new Error('Unsupported settings resource');

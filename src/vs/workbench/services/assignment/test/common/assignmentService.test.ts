@@ -178,7 +178,7 @@ suite('WorkbenchAssignmentService telemetry', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const contextProperty = 'abexp.assignmentcontext';
 
-	async function createService() {
+	async function createService(configuration = new TestConfigurationService()) {
 		const events: { eventName: string; data: ITelemetryData | undefined; assignmentContext: string | undefined }[] = [];
 		let assignmentContext: string | undefined;
 		const telemetryService = new class extends NullTelemetryServiceShape {
@@ -197,7 +197,6 @@ suite('WorkbenchAssignmentService telemetry', () => {
 			}
 		}();
 		const instantiationService = store.add(new TestInstantiationService());
-		const configuration = new TestConfigurationService();
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IConfigurationService, configuration);
 		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
@@ -306,6 +305,23 @@ suite('WorkbenchAssignmentService telemetry', () => {
 			[expectedEvent(undefined), expectedEvent(undefined, undefined, 'another')],
 			[expectedEvent(undefined)],
 		]);
+	});
+
+	test('local-only treatment reads ignore workspace overrides and do not log developer values', async () => {
+		const configuration = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const inspected = super.inspect<T>(key);
+				return { ...inspected, userLocalValue: inspected.value === 'workspace' ? undefined : inspected.userLocalValue };
+			}
+		}();
+		const { service, events, setValue } = await createService(configuration);
+		setValue('assigned');
+		const results = [];
+		for (const override of ['workspace', 'local']) {
+			await configuration.setUserConfiguration('experiments.override.test', override);
+			results.push(await service.getTreatment('test', { userLocalOverrideOnly: true }));
+		}
+		assert.deepStrictEqual({ results, events }, { results: ['assigned', 'local'], events: [expectedEvent('assigned')] });
 	});
 
 	test('preserves developer override transitions without changing assignment metadata', async () => {

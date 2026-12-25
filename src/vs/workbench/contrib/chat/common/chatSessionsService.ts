@@ -40,6 +40,8 @@ export interface INewSessionInAgentsWindowOptions {
 	noWorkspace?: boolean;
 	/** Local Agent Host provider to use for a workspace-less session instead of inheriting the active target. */
 	agentHostProvider?: string;
+	/** The language model a workspace-less session starts on, when its agent offers it. The session keeps its own default otherwise. */
+	modelId?: string;
 }
 
 export const enum ChatSessionsExtensions {
@@ -647,12 +649,8 @@ export interface IChatSession extends IDisposable {
 	 */
 	readonly onDidStartServerRequest?: Event<IChatSessionServerRequest>;
 
-	/**
-	 * Editing session transferred from a previously-untitled chat session in `onDidCommitChatSessionItem`.
-	 */
-	transferredState?: {
-		readonly editingSession: IChatEditingSession | undefined;
-		readonly inputState: ISerializableChatModelInputState | undefined;
+	/** Draft state supplied by the provider when the workbench opens this session. */
+	readonly transferredState?: IChatSessionDraftState & {
 		/**
 		 * The language model the transferred draft selects. Set even when
 		 * {@link inputState} has no `selectedModel` because the model's metadata
@@ -694,6 +692,11 @@ export interface IChatSession extends IDisposable {
 	renameSession?: (title: string, token: CancellationToken) => Promise<void>;
 }
 
+export interface IChatSessionDraftState {
+	readonly editingSession: IChatEditingSession | undefined;
+	readonly inputState: ISerializableChatModelInputState | undefined;
+}
+
 export interface IChatSessionContentProvider {
 	/** Each returned session is independently disposable and must be released by its caller. */
 	provideChatSessionContent(sessionResource: URI, token: CancellationToken): Promise<IChatSession>;
@@ -710,6 +713,9 @@ export interface IChatSessionContentProvider {
 	 * default in-process completion providers.
 	 */
 	provideChatInputCompletions?(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
+
+	/** Optional. Asks for a suggestion for the session's input now: whether one is on offer once the request settled. */
+	requestInputSuggestion?(sessionResource: URI): Promise<boolean | undefined>;
 
 	/**
 	 * Optional. Trigger characters that, when typed in the chat input,
@@ -1154,6 +1160,9 @@ export interface IChatSessionsService {
 	 * workbench's default in-process providers should be used.
 	 */
 	provideChatInputCompletions(sessionResource: URI, params: IChatInputCompletionsParams, token: CancellationToken): Promise<IChatInputCompletionsResult | undefined>;
+
+	/** Asks the session's content provider for a suggestion for its input now. `undefined` when it offers none on request. */
+	requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined>;
 
 	/**
 	 * Trigger characters announced by the content provider for the given

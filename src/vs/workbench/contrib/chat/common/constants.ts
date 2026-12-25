@@ -77,6 +77,7 @@ export enum ChatViewSessionsOpenChatIn {
 }
 
 export enum ChatConfiguration {
+	MaxContentWidth = 'chat.maxContentWidth',
 	PluginsEnabled = 'chat.plugins.enabled',
 	PluginLocations = 'chat.pluginLocations',
 	PluginMarketplaces = 'chat.plugins.marketplaces',
@@ -124,7 +125,6 @@ export enum ChatConfiguration {
 	HtmlPreviewEnabled = 'chat.htmlPreview.enabled',
 	NativeComponentsEnabled = 'chat.nativeComponents.enabled',
 	CheckpointsEnabled = 'chat.checkpoints.enabled',
-	ThinkingStyle = 'chat.agent.thinkingStyle',
 	ThinkingGenerateTitles = 'chat.agent.thinking.generateTitles',
 	TerminalToolsInThinking = 'chat.agent.thinking.terminalTools',
 	TerminalAgentHostEnabled = 'chat.terminal.agentHost.enabled',
@@ -163,6 +163,7 @@ export enum ChatConfiguration {
 	ExplainChangesEnabled = 'chat.editing.explainChanges.enabled',
 	RevealNextChangeOnResolve = 'chat.editing.revealNextChangeOnResolve',
 	OpenChangedFileInDiffEditor = 'chat.editing.openChangedFileInDiffEditor',
+	ReviewInDiffEditor = 'chat.editing.reviewInDiffEditor',
 	EditorWorkingSetEnabled = 'chat.editor.workingSet.enabled',
 	GrowthNotificationEnabled = 'chat.growthNotification.enabled',
 	ChatClosedPromoNotification = 'chat.closedPromoNotification',
@@ -476,12 +477,6 @@ export enum ChatResponseStatsTokens {
 	Speed = 'speed',
 	/** The output tokens of the response so far. */
 	Count = 'count',
-}
-
-export enum CollapsedToolsDisplayMode {
-	Off = 'off',
-	WithThinking = 'withThinking',
-	Always = 'always',
 }
 
 export enum ChatNotificationMode {
@@ -877,6 +872,8 @@ export { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, getAgentHostSessionResource } from 
 
 export const OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openWorkspaceInAgentsWindow';
 export const OPEN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openAgentsWindow';
+/** Points out the title bar button that opens the Agents window, then opens it. */
+export const SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID = 'workbench.action.chat.showAgentsWindowEntryPoint';
 /** Shows the Agents Launcher, a small floating composer that starts agent sessions in the background. */
 export const AGENTS_LAUNCHER_COMMAND_ID = 'workbench.action.agentsLauncher';
 /** The arguments of {@link AGENTS_LAUNCHER_COMMAND_ID}, an `IAgentsLauncherOptions`, for completion in `keybindings.json`. */
@@ -901,6 +898,8 @@ export const AGENTS_LAUNCHER_COMMAND_METADATA: ICommandMetadata = {
 export const ATTACH_APP_WINDOW_SCREENSHOT_COMMAND_ID = 'workbench.action.chat.attachAppWindowScreenshot';
 /** Turns Computer Use on for Copilot on the local Agent Host, as `/computer on` does. */
 export const TURN_ON_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.turnOnComputerUse';
+/** Turns on the setting that offers Computer Use to Copilot chats on the Agent Host, which takes effect after a restart. */
+export const ENABLE_COMPUTER_USE_COMMAND_ID = 'workbench.action.chat.enableComputerUse';
 export { AGENTS_WINDOW_TOTAL_SESSIONS_STORAGE_KEY } from '../../../../platform/chat/common/agentsWindowInvitation.js';
 export const OPEN_AGENTS_WINDOW_PRECONDITION = ContextKeyExpr.and(
 	ChatEntitlementContextKeys.Setup.hidden.negate(),

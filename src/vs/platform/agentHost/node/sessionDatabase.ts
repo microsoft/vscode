@@ -1381,15 +1381,15 @@ export class SessionDatabase implements ISessionDatabase {
 
 	// ---- Session metadata -----------------------------------------------
 
-	async getTurnMetadata(key: string): Promise<Map<string, string>> {
+	async getTurnMetadata(key: string, turnOrEventId?: string): Promise<Map<string, string>> {
 		await this.whenIdle();
 		return this._queueTurnData(async db => {
 			const rows = await dbAll(db,
 				`SELECT m.turn_id, t.event_id, m.value
 				FROM session_metadata m JOIN turns t ON t.id = m.turn_id
-				WHERE m.key = ?${andOwnTurn('t.id', await this._mayHaveForeignTurns(db))}
+				WHERE m.key = ?1${turnOrEventId === undefined ? '' : ' AND m.turn_id IN (SELECT id FROM turns WHERE id = ?2 OR event_id = ?2)'}${andOwnTurn('t.id', await this._mayHaveForeignTurns(db))}
 				ORDER BY t.rowid`,
-				[key],
+				turnOrEventId === undefined ? [key] : [key, turnOrEventId],
 			);
 			const result = new Map<string, string>();
 			for (const row of rows) {

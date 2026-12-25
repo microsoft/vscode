@@ -13,7 +13,7 @@
 			display: flex;
 			align-items: center;
 			/* center it above the chat which has this max-width restriction */
-			max-width: 950px;
+			max-width: var(--chat-max-content-width, 950px);
 			margin: 0 auto;
 			width: 100%;
 			box-sizing: border-box;

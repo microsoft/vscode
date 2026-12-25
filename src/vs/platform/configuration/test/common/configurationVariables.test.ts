@@ -121,3 +121,21 @@ suite('hasConfigurationVariable', () => {
 		}).timeout(60000);
 	}
 });
+
+suite('parseConfigurationVariable', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('splits the name and argument at the first colon, except for the `${:}` shorthand', () => {
+		const values = ['${pathListSeparator}', '${:}', '${/}', '${env:PATH}', '${command:name:argument}', '${input:}', '${::}'];
+
+		assert.deepStrictEqual(values.map(value => parseConfigurationVariable(value, 0)?.replacement), [
+			{ id: '${pathListSeparator}', inner: 'pathListSeparator', name: 'pathListSeparator' },
+			{ id: '${:}', inner: ':', name: ':' },
+			{ id: '${/}', inner: '/', name: '/' },
+			{ id: '${env:PATH}', inner: 'env:PATH', name: 'env', arg: 'PATH' },
+			{ id: '${command:name:argument}', inner: 'command:name:argument', name: 'command', arg: 'name:argument' },
+			{ id: '${input:}', inner: 'input:', name: 'input', arg: '' },
+			{ id: '${::}', inner: '::', name: '', arg: ':' },
+		]);
+	});
+});

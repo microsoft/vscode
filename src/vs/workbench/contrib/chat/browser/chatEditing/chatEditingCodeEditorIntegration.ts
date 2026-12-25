@@ -432,6 +432,7 @@ export class ChatEditingCodeEditorIntegration implements IModifiedFileEntryEdito
 						const viewZoneData: IViewZone = {
 							afterLineNumber: diffEntry.modified.startLineNumber - 1,
 							heightInLines: result.heightInLines,
+							minWidthInPx: result.minWidthInPx,
 							domNode,
 							ordinal: 50000 + 2 // more than https://github.com/microsoft/vscode/blob/bf52a5cfb2c75a7327c9adeaefbddc06d529dcad/src/vs/workbench/contrib/inlineChat/browser/inlineChatZoneWidget.ts#L42
 						};

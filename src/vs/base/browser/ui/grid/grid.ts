@@ -291,6 +291,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 	private didLayout = false;
 
+	readonly onWillChangeViewMaximized: Event<boolean>;
 	readonly onDidChangeViewMaximized: Event<boolean>;
 	/**
 	 * Create a new {@link Grid}. A grid must *always* have a view
@@ -317,6 +318,7 @@ export class Grid<T extends IView = IView> extends Disposable {
 
 		this.onDidChange = this.gridview.onDidChange;
 		this.onDidScroll = this.gridview.onDidScroll;
+		this.onWillChangeViewMaximized = this.gridview.onWillChangeViewMaximized;
 		this.onDidChangeViewMaximized = this.gridview.onDidChangeViewMaximized;
 	}
 
@@ -543,6 +545,15 @@ export class Grid<T extends IView = IView> extends Disposable {
 	resizeView(view: T, size: Partial<IViewSize>): void {
 		const location = this.getViewLocation(view);
 		return this.gridview.resizeView(location, size);
+	}
+
+	/**
+	 * Grow a view towards the given direction by an amount in CSS pixels.
+	 * A negative amount shrinks that edge. Outer boundaries are left unchanged.
+	 */
+	resizeViewInDirection(view: T, direction: Direction, amount: number): void {
+		const before = direction === Direction.Left || direction === Direction.Up;
+		this.gridview.resizeViewInDirection(this.getViewLocation(view), getDirectionOrientation(direction), before, amount);
 	}
 
 	/**

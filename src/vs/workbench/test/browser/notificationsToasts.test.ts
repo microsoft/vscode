@@ -8,9 +8,11 @@ import { Dimension, getWindow } from '../../../base/browser/dom.js';
 import { Event } from '../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
 import { Severity } from '../../../platform/notification/common/notification.js';
 import { NotificationsToasts } from '../../browser/parts/notifications/notificationsToasts.js';
-import { NotificationsModel } from '../../common/notifications.js';
+import { NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../common/notifications.js';
 import { workbenchInstantiationService } from './workbenchTestServices.js';
 import { DEFAULT_NOTIFICATION_ROW_HEIGHT, setNotificationRowHeight } from '../../browser/parts/notifications/notificationsViewer.js';
 
@@ -31,19 +33,23 @@ suite('NotificationsToasts', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => setNotificationRowHeight(DEFAULT_NOTIFICATION_ROW_HEIGHT));
 
-	async function createToasts(testDisposables: Pick<DisposableStore, 'add'> = disposables): Promise<{
+	async function createToasts(testDisposables: Pick<DisposableStore, 'add'> = disposables, sessions = false): Promise<{
 		readonly container: HTMLElement;
 		readonly model: NotificationsModel;
 		readonly toasts: NotificationsToasts;
+		readonly configuration: TestConfigurationService;
 		readonly flushAnimationFrame: () => Promise<void>;
 	}> {
 		const container = document.createElement('div');
 		container.classList.add('monaco-workbench');
+		container.classList.toggle('agent-sessions-workbench', sessions);
 		const targetWindow = getWindow(container);
 		targetWindow.document.body.appendChild(container);
 		testDisposables.add(toDisposable(() => container.remove()));
 
 		const instantiationService = workbenchInstantiationService(undefined, testDisposables);
+		const configuration = new TestConfigurationService();
+		instantiationService.stub(IConfigurationService, configuration);
 		const model = testDisposables.add(new NotificationsModel());
 		testDisposables.add(toDisposable(() => {
 			for (const notification of [...model.notifications]) {
@@ -60,9 +66,84 @@ suite('NotificationsToasts', () => {
 			container,
 			model,
 			toasts,
+			configuration,
 			flushAnimationFrame: () => new Promise(resolve => targetWindow.requestAnimationFrame(() => resolve()))
 		};
 	}
+
+	test('keeps the docked activity bar accessible and resizes toasts as its column changes', async () => {
+		const { container, model, toasts, configuration, flushAnimationFrame } = await createToasts(disposables, true);
+		container.classList.add('nostatusbar', 'monaco-reduce-motion');
+		container.style.cssText = 'position: fixed; top: 0; left: 0; width: 390px; height: 500px;';
+		const button = document.createElement('button');
+		button.style.cssText = 'position: absolute; bottom: 3px; right: 3px; width: 28px; height: 28px;';
+		container.appendChild(button);
+		toasts.layout(new Dimension(390, 500));
+
+		model.addNotification({ severity: Severity.Error, message: 'Sticky notification', sticky: true });
+		await flushAnimationFrame();
+		const toast = container.querySelector<HTMLElement>('.notifications-toasts')!;
+		const list = toast.querySelector<HTMLElement>('.notifications-list-container')!;
+		const geometry = () => {
+			const workbench = container.getBoundingClientRect();
+			const bounds = toast.getBoundingClientRect();
+			return {
+				left: Math.round(bounds.left - workbench.left),
+				right: Math.round(workbench.right - bounds.right),
+				listWidth: Math.round(list.getBoundingClientRect().width),
+				buttonClickable: document.elementFromPoint(workbench.right - 17, workbench.bottom - 17) === button,
+			};
+		};
+		const absent = geometry();
+		container.classList.add('session-activity-bar-column-visible');
+		await Promise.resolve();
+		const docked = geometry();
+		container.style.setProperty('--session-activity-bar-column-width', '52px');
+		await Promise.resolve();
+		const largerDocked = geometry();
+		const setPosition = async (position: NotificationsPosition) => {
+			const key = NotificationsSettings.NOTIFICATIONS_POSITION;
+			await configuration.setUserConfiguration(key, position);
+			configuration.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+				affectsConfiguration: candidate => candidate === key,
+			});
+		};
+		await setPosition(NotificationsPosition.BOTTOM_LEFT);
+		const left = geometry();
+		await setPosition(NotificationsPosition.TOP_RIGHT);
+		const top = geometry();
+		container.style.width = '800px';
+		toasts.layout(new Dimension(800, 500));
+		const wide = geometry();
+		container.classList.remove('session-activity-bar-column-visible');
+		await Promise.resolve();
+		const wideAbsent = geometry();
+
+		await setPosition(NotificationsPosition.BOTTOM_RIGHT);
+		container.style.width = '390px';
+		toasts.layout(new Dimension(390, 500));
+		container.classList.add('session-activity-bar-column-visible');
+		await Promise.resolve();
+		const dockedAgain = geometry();
+		container.classList.remove('agent-sessions-workbench');
+		await Promise.resolve();
+		const regularWorkbench = geometry();
+
+		assert.deepStrictEqual({ absent, docked, largerDocked, left, top, wide, wideAbsent, dockedAgain, regularWorkbench }, {
+			absent: { left: 5, right: 3, listWidth: 374, buttonClickable: false },
+			docked: { left: 5, right: 37, listWidth: 340, buttonClickable: true },
+			largerDocked: { left: 5, right: 55, listWidth: 322, buttonClickable: true },
+			left: { left: 3, right: 57, listWidth: 322, buttonClickable: true },
+			top: { left: 5, right: 55, listWidth: 322, buttonClickable: true },
+			wide: { left: 287, right: 55, listWidth: 450, buttonClickable: true },
+			wideAbsent: { left: 339, right: 3, listWidth: 450, buttonClickable: true },
+			dockedAgain: { left: 5, right: 55, listWidth: 322, buttonClickable: true },
+			regularWorkbench: { left: 5, right: 3, listWidth: 374, buttonClickable: false },
+		});
+	});
 
 	test('shows one toast for rapidly added duplicate notifications', async () => {
 		const { container, model, toasts } = await createToasts();

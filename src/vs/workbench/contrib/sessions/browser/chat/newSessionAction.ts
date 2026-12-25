@@ -28,7 +28,7 @@ import { ICreateNewSessionOptions, inheritableSessionTarget, ISessionsManagement
 import { NEW_SESSION_ACTION_ID } from '../../common/chatConstants.js';
 import { INewSessionComposerService } from '../newSessionComposerService.js';
 import { ISessionDraftsService } from '../sessionDraftsService.js';
-import { ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
+import { ChatModelSource, ISession, isSessionCreated } from '../../../../services/sessions/common/session.js';
 
 /** The folder, provider and agent a new session inherits ({@link getInheritedNewSessionTarget}). */
 export interface IInheritedNewSessionTarget extends Pick<ICreateNewSessionOptions, 'providerId' | 'sessionTypeId'> {
@@ -63,6 +63,15 @@ export function getInheritedNewSessionTarget(sessionsManagementService: ISession
 		...inheritedTarget,
 		...(containerSourceProviderId ? { requireDevContainer: true } : {}),
 	};
+}
+
+/** Puts a new session on a model its agent offers, as the user's choice for it. A model the agent does not offer leaves the session on its own default. */
+function selectModelOfNewSession(sessionsProvidersService: ISessionsProvidersService, session: ISession, modelId: string): void {
+	const provider = sessionsProvidersService.getProvider(session.providerId, session.sessionId);
+	const resolution = provider?.getModelsSnapshot(session.sessionId, modelId).desiredModelResolution;
+	if (provider && resolution?.kind === 'available') {
+		provider.setModel(session.sessionId, session.mainChat.get().resource, resolution.model.identifier, ChatModelSource.Chosen);
+	}
 }
 
 export class NewChatInSessionsWindowAction extends Action2 {
@@ -142,6 +151,9 @@ export class NewChatInSessionsWindowAction extends Action2 {
 			const session = sessionsService.openQuickChat(availableTarget, true);
 			if (options.agentHostProvider && !session) {
 				throw new Error(localize('sessions.newSession.creationFailed', "Could not create a session for Agent Host provider '{0}'.", options.agentHostProvider));
+			}
+			if (session && options.modelId) {
+				selectModelOfNewSession(accessor.get(ISessionsProvidersService), session, options.modelId);
 			}
 			sendPrompt();
 			return session?.resource;

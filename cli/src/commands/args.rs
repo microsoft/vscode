@@ -345,10 +345,7 @@ pub struct AgentHostArgs {
 	/// away. The server only stops itself after it has had no running
 	/// agent sessions and no clients for a while, so in-progress sessions
 	/// are never cut short. Unset (the default) means unlimited: a
-	/// manually started local host never self-terminates. When background
-	/// Automations are enabled and scheduled work is pending that the
-	/// supervisor hasn't yet restarted the server for, it waits for that work
-	/// instead of terminating.
+	/// manually started local host never self-terminates.
 	#[clap(long)]
 	pub idle_timeout: Option<u64>,
 

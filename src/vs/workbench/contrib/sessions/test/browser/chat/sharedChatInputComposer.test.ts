@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import * as dom from '../../../../../../base/browser/dom.js';
-import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { DeferredPromise, disposableTimeout, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
@@ -43,9 +43,12 @@ import { ChatWidgetService } from '../../../../chat/browser/widget/chatWidgetSer
 import { ChatInputPart } from '../../../../chat/browser/widget/input/chatInputPart.js';
 import { IChatService } from '../../../../chat/common/chatService/chatService.js';
 import { ComposerInputSnapshot, IComposerInputSnapshot, IComposerSendAttempt, readNewChatDraftState, writeNewChatDraftState } from '../../../common/newChatDraftState.js';
-import { IChat } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ITestSessionWithChat } from '../sessionHostTestUtils.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestResult } from '../../../../chat/browser/chatSubmitRequestHandlerService.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
+import { AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING } from '../../../browser/chat/sessionsChatHistory.js';
 
 suite('SharedChatInputComposer', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -59,6 +62,7 @@ suite('SharedChatInputComposer', () => {
 		let references = options.references ?? [];
 		let restoredReferences: unknown;
 		let inputEnabled = true;
+		const history: string[] = [];
 		const executeToolbarElement = dom.$('div');
 		let focusRestored = false;
 		const inputTransitions: { enabled: boolean; preserveFocus: boolean }[] = [];
@@ -102,7 +106,7 @@ suite('SharedChatInputComposer', () => {
 				return text;
 			},
 			setInput: (value: string) => { text = value; },
-			inputEditor: { getModel: () => undefined },
+			inputEditor: { getModel: () => undefined, getDomNode: () => null },
 			viewModel: { sessionResource: URI.parse('draft:/chat') },
 			supportsFileReferences: true,
 			getContrib: () => ({
@@ -120,7 +124,14 @@ suite('SharedChatInputComposer', () => {
 				hasFocus: () => options.focused ?? false,
 				focus: () => { focusRestored = true; },
 				getAttachedContext: () => ({ asArray: () => [...attachments] }),
-				acceptInput: async () => {
+				prepareHistoryEntry: () => {
+					const entry = text;
+					return () => history.push(entry);
+				},
+				acceptInput: async (recordHistory: boolean) => {
+					if (recordHistory) {
+						history.push(text);
+					}
 					text = '';
 					attachments = [];
 					references = [];
@@ -173,7 +184,7 @@ suite('SharedChatInputComposer', () => {
 			// The composer's scoped instantiation service is gone once its pane closed, when a failed send can still give its prompt back.
 			instantiationService: { createInstance: (ctor: unknown) => ctor === ChatRequestParser ? parser : { cancel: () => { }, disposeSource: () => { } }, invokeFunction: () => { throw new Error('InstantiationService has been disposed'); } },
 		});
-		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, offers, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
+		return { composer, widget, executeToolbarElement, readinessWait, inputTransitions, attemptIds, history, storageWrites: () => storageWrites, state: () => ({ requests, errors, warnings, offers, commands, restoredReferences, input: { text, attachments: attachments.map(entry => entry.id), enabled: inputEnabled }, draftModelState, focusRestored }) };
 	}
 
 	test('scheduled drafts remain editable and save without sending or overwriting ordinary input', async () => {
@@ -438,6 +449,76 @@ suite('SharedChatInputComposer', () => {
 		});
 	}
 
+	for (const confirm of [false, true]) {
+		test(`keeps focus in a picker the declined send opened while the editor still reports focus (confirmation: ${confirm})`, async () => {
+			const root = dom.append(dom.getActiveWindow().document.body, dom.$('div'));
+			store.add(toDisposable(() => root.remove()));
+			const editorHost = dom.append(root, dom.$('div'));
+			const editor = dom.append(editorHost, dom.$<HTMLTextAreaElement>('textarea'));
+			const inputActions = dom.append(root, dom.$('div'));
+			const sendControl = dom.append(root, dom.$('button'));
+			const picker = dom.append(root, dom.$('input'));
+			// Like the code editor's focus tracker, the editor reports gaining focus at once but losing it only after a macrotask.
+			let editorFocused = false;
+			const blurTimeout = store.add(new MutableDisposable());
+			const hasWidgetFocus = () => {
+				if (dom.getWindow(editor).document.activeElement === editor) {
+					blurTimeout.clear();
+					editorFocused = true;
+				} else if (editorFocused && !blurTimeout.value) {
+					blurTimeout.value = disposableTimeout(() => {
+						blurTimeout.clear();
+						editorFocused = false;
+					}, 0);
+				}
+				return editorFocused;
+			};
+			const confirmation = new DeferredPromise<boolean>();
+			confirmation.complete(true);
+			const { composer, widget, state } = createComposer({
+				sendResult: false,
+				confirmSend: confirm ? confirmation : undefined,
+				// Like the new session view without a workspace, which opens the workspace picker instead of sending.
+				onSend: () => picker.focus(),
+			});
+			const input: ChatInputPart = Object.assign(Object.create(widget.input!), {
+				inputEnabled: true,
+				_inputEditor: {
+					hasWidgetFocus,
+					updateOptions: ({ readOnly }: { readOnly: boolean }) => { editor.readOnly = readOnly; },
+					focus: () => editor.focus(),
+				},
+				_inputEditorElement: editorHost,
+				attachmentsContainer: dom.append(root, dom.$('div')),
+				inputActionsToolbar: { getElement: () => inputActions },
+				secondaryToolbarContainer: dom.append(root, dom.$('div')),
+				dnd: { setDisabledOverlay: () => { } },
+				executeToolbar: { focus: () => sendControl.focus() },
+				setInputEnabled: ChatInputPart.prototype.setInputEnabled,
+				hasFocus: ChatInputPart.prototype.hasFocus,
+				focus: ChatInputPart.prototype.focus,
+			});
+			widget.domNode = root;
+			widget.input = input;
+			widget.inputEditor = { getModel: () => undefined, getDomNode: () => editorHost };
+			editor.focus();
+
+			const sent = await composer.submit(false);
+
+			assert.deepStrictEqual({
+				sent,
+				input: state().input.text,
+				readOnly: editor.readOnly,
+				pickerFocused: dom.getWindow(root).document.activeElement === picker,
+			}, {
+				sent: false,
+				input: 'Build it',
+				readOnly: false,
+				pickerFocused: true,
+			});
+		});
+	}
+
 	for (const background of [false, true]) {
 		for (const sendResult of [false, new Error('send failed')]) {
 			test(`restores the prompt when the host does not send (${background ? 'background' : 'foreground'}, ${sendResult instanceof Error ? 'error' : 'declined'})`, async () => {
@@ -457,11 +538,21 @@ suite('SharedChatInputComposer', () => {
 	}
 
 	for (const background of [false, true]) {
+		test(`ordinary input history is recorded before the host dispatches (${background ? 'background' : 'foreground'})`, async () => {
+			let atDispatch: string[] | undefined;
+			const { composer, history } = createComposer({ onSendRequest: () => { atDispatch = [...history]; } });
+			await composer.submit(background);
+			assert.deepStrictEqual({ atDispatch, history }, { atDispatch: ['Build it'], history: ['Build it'] });
+		});
+
 		for (const sendResult of [true, false, new Error('send failed')]) {
 			test(`a composer left while sending finishes the send without touching the gone input (${background ? 'background' : 'foreground'}, ${sendResult === true ? 'sent' : sendResult instanceof Error ? 'error' : 'declined'})`, async () => {
-				const { composer, state } = createComposer({ sendResult, disposeDuringSend: true });
+				const { composer, state, history } = createComposer({ sendResult, disposeDuringSend: true });
+				Reflect.set(composer, '_useNewSessionHistory', true);
 				const sent = await composer.submit(background);
-				assert.deepStrictEqual({ sent, requests: state().requests.length, sending: Reflect.get(composer, '_sending').get() }, { sent: sendResult === true, requests: 1, sending: false });
+				assert.deepStrictEqual({ sent, requests: state().requests.length, sending: Reflect.get(composer, '_sending').get(), history }, {
+					sent: sendResult === true, requests: 1, sending: false, history: sendResult === true ? ['Build it'] : [],
+				});
 			});
 		}
 	}
@@ -1293,12 +1384,13 @@ suite('SharedChatInputComposer', () => {
 		assert.deepStrictEqual(busy.filter(value => value !== ''), []);
 	}));
 
-	function renderComposer(voiceTarget?: boolean) {
+	function renderComposer(voiceTarget?: boolean, session: IObservable<Pick<ISession, 'sessionId' | 'status'> | undefined> = constObservable(undefined), configurationService = new TestConfigurationService()) {
 		const renderStore = store.add(new DisposableStore());
 		const windowContainer = dom.$('.monaco-workbench');
 		let widgetOptions: IChatWidgetViewOptions | undefined;
 		let selectedComposer: SharedChatInputComposer | undefined;
 		const transitions: string[] = [];
+		const historyKeys: { key: string | undefined; additionalKey: string | undefined }[] = [];
 		const widget = {
 			render: () => { },
 			setVisible: () => { },
@@ -1309,12 +1401,13 @@ suite('SharedChatInputComposer', () => {
 			attachmentModel: { onDidChange: Event.None },
 			scopedContextKeyService: new MockContextKeyService(),
 			input: { gettingStartedTipContainerElement: dom.$('div'), registerChatPetHorizontalPlatformProvider: () => Disposable.None, onDidChangeContext: Event.None },
-			inputPart: {},
+			inputPart: { setHistoryKey: (key: string | undefined, additionalKey?: string) => { historyKeys.push({ key, additionalKey }); } },
 			dispose: () => { },
 		};
 		const composer: SharedChatInputComposer = Object.assign(Object.create(SharedChatInputComposer.prototype), {
 			_store: renderStore,
-			options: { session: constObservable(undefined), voiceTarget },
+			options: { session, voiceTarget },
+			configurationService,
 			newChatVoiceTargetService: {
 				beginVoiceTransition: () => {
 					transitions.push('begin');
@@ -1346,7 +1439,7 @@ suite('SharedChatInputComposer', () => {
 		});
 
 		composer.render(dom.$('div'), dom.$('div'));
-		return { composer, widgetOptions, windowContainer, transitions, get selectedComposer() { return selectedComposer; } };
+		return { composer, widgetOptions, windowContainer, transitions, historyKeys, get selectedComposer() { return selectedComposer; } };
 	}
 
 	test('renders without an overflow widgets element of its own, so suggest shows in the window its chat widget is attached to later, such as the Agents Launcher\'s', () => {
@@ -1360,6 +1453,26 @@ suite('SharedChatInputComposer', () => {
 			overflowWidgetsElement: undefined,
 			windowContainerChildren: 0,
 		});
+	});
+
+	test('new sessions share starting prompts and also record them in their own session, but follow-ups stay in the session', () => {
+		const session = observableValue<Pick<ISession, 'sessionId' | 'status'> | undefined>('session', undefined);
+		const status = observableValue('status', SessionStatus.Untitled);
+		const configurationService = new TestConfigurationService({ [AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING]: true });
+		const { historyKeys } = renderComposer(undefined, session, configurationService);
+		session.set({ sessionId: 'draft-1', status: constObservable(SessionStatus.Untitled) }, undefined);
+		session.set({ sessionId: 'draft-2', status }, undefined);
+		status.set(SessionStatus.InProgress, undefined);
+		configurationService.setUserConfiguration(AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING, false);
+		configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === AGENT_SESSIONS_SCOPED_INPUT_HISTORY_SETTING }));
+		session.set({ sessionId: 'draft-3', status: constObservable(SessionStatus.Untitled) }, undefined);
+		assert.deepStrictEqual(historyKeys, [
+			{ key: 'newSession', additionalKey: undefined },
+			{ key: 'newSession', additionalKey: 'draft-1' },
+			{ key: 'newSession', additionalKey: 'draft-2' },
+			{ key: 'draft-2', additionalKey: undefined },
+			{ key: undefined, additionalKey: undefined },
+		]);
 	});
 
 	for (const enabled of [true, false]) {

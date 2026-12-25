@@ -6,7 +6,6 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { SplitView, Sizing } from '../../../../../base/browser/ui/splitview/splitview.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable, observableValue } from '../../../../../base/common/observable.js';
@@ -14,7 +13,6 @@ import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ISessionGridPane } from '../../../../../workbench/services/sessions/browser/sessionGridPane.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -25,8 +23,7 @@ import { IAnyWorkspaceIdentifier } from '../../../../../platform/workspace/commo
 import { Workbench } from '../../../../browser/workbench.js';
 import { ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
-import { AICustomizationShortcutsWidget } from '../../../../../workbench/contrib/sessions/browser/aiCustomizationShortcutsWidget.js';
-import { DEFAULT_SESSIONS_GROUPINGS, getCustomizationsPresentation, getStoredSessionsGrouping, ISessionsViewGroupings, SessionsView, SessionsViewGroupingContext, SessionsViewGroupingState, sessionsViewOffersGrouping, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
+import { DEFAULT_SESSIONS_GROUPINGS, getStoredSessionsGrouping, ISessionsViewGroupings, SessionsView, SessionsViewGroupingContext, SessionsViewGroupingState, sessionsViewOffersGrouping, SessionsViewSeparateGroupsAndWorkspacesContext, SessionsViewSortingContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { AGENTS_MODE_SESSIONS_GROUPINGS, CHAT_VIEW_AGENTS_MODE_SESSIONS_GROUPINGS, ChatViewSessionsGroupingState, EDITOR_WINDOW_SESSIONS_GROUPINGS } from '../../../../../workbench/contrib/sessions/browser/agentsView/editorWindowSessionsList.js';
 import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -113,36 +110,33 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	});
 
-	test('layout refresh places Customizations in the navigation only when separate navigation keeps it at the top', () => {
+	test('layout refresh shows the navigation rows on desktop while AI features are visible, and never where the view hides them', () => {
 		const container = mainWindow.document.createElement('div');
-		const navigation = observableValue(disposables, true);
-		const customizationsAtBottom = observableValue(disposables, false);
-		const calls: Array<[string, boolean]> = [];
-		const host = {
+		const aiEnabled = observableValue(disposables, true);
+		const sentiment = observableValue(disposables, { hidden: false });
+		const calls: boolean[] = [];
+		const createHost = (hideNavigation: boolean) => ({
+			hideNavigation,
 			layoutService: { mainContainer: container },
-			scopedContextKeyService: { contextMatchesRules: () => true },
-			chatEntitlementService: { sentimentObs: constObservable({ hidden: false }) },
-			separateNavigation: navigation,
-			customizationsAtBottom,
-			updateCustomizationsPresentation: (presentation: string, shortcuts: boolean) => calls.push([presentation, shortcuts]),
-		};
-		const refresh = Reflect.get(SessionsView.prototype, 'refreshCustomizationsPresentation') as (this: typeof host) => void;
+			scopedContextKeyService: { contextMatchesRules: () => aiEnabled.get() },
+			chatEntitlementService: { sentimentObs: sentiment },
+			updateNavigationVisibility: (visible: boolean) => calls.push(visible),
+		});
+		const refresh = Reflect.get(SessionsView.prototype, 'refreshNavigationVisibility') as (this: ReturnType<typeof createHost>) => void;
+		const host = createHost(false);
 		refresh.call(host);
 		container.classList.add('phone-layout');
 		refresh.call(host);
 		container.classList.remove('phone-layout');
+		aiEnabled.set(false, undefined);
 		refresh.call(host);
-		navigation.set(false, undefined);
+		aiEnabled.set(true, undefined);
+		sentiment.set({ hidden: true }, undefined);
 		refresh.call(host);
-		navigation.set(true, undefined);
+		sentiment.set({ hidden: false }, undefined);
 		refresh.call(host);
-		customizationsAtBottom.set(true, undefined);
-		refresh.call(host);
-		navigation.set(false, undefined);
-		refresh.call(host);
-		customizationsAtBottom.set(false, undefined);
-		refresh.call(host);
-		assert.deepStrictEqual(calls, [['treatment', true], ['hidden', false], ['treatment', true], ['control', false], ['treatment', true], ['control', true], ['control', false], ['control', false]]);
+		refresh.call(createHost(true));
+		assert.deepStrictEqual(calls, [true, false, false, false, true, false]);
 	});
 
 	test('floating toolbar view items follow their own draft rather than the focused session', () => {
@@ -1071,198 +1065,50 @@ suite('Sessions - SessionsViewPane', () => {
 		});
 	}
 
-	test('selects control and treatment presentations only when AI UI is visible on desktop', () => {
-		assert.deepStrictEqual({
-			control: getCustomizationsPresentation(false, true, false, false),
-			treatment: getCustomizationsPresentation(false, true, false, true),
-			phone: getCustomizationsPresentation(true, true, false, true),
-			aiDisabled: getCustomizationsPresentation(false, false, false, true),
-			aiHidden: getCustomizationsPresentation(false, true, true, true),
-		}, {
-			control: 'control',
-			treatment: 'treatment',
-			phone: 'hidden',
-			aiDisabled: 'hidden',
-			aiHidden: 'hidden',
-		});
-	});
+	test('preserves Customizations and Automations focus while showing or hiding the navigation rows', () => {
+		const updateVisibility = Reflect.get(SessionsView.prototype, 'updateNavigationVisibility') as
+			(this: ReturnType<typeof createHost>, visible: boolean) => void;
 
-	test('preserves Customizations and Automations focus while switching presentations', () => {
-		const updatePresentation = Reflect.get(SessionsView.prototype, 'updateCustomizationsPresentation') as
-			(this: ReturnType<typeof createHost>, presentation: 'hidden' | 'control' | 'treatment') => void;
-
-		function createHost(
-			presentation: 'hidden' | 'control' | 'treatment',
-			focused: 'customizations' | 'automations',
-		) {
+		function createHost(visible: boolean, focused: 'customizations' | 'automations') {
 			const calls: string[] = [];
-			const widget = {
-				hasFocus: () => presentation === 'control' && focused === 'customizations',
-				focus: () => calls.push('focusControlCustomizations'),
-			};
-			const sessionsControl = {
-				isCustomizationsFocused: () => presentation === 'treatment' && focused === 'customizations',
-				isAutomationsFocused: () => focused === 'automations',
-				updateNavigationVisibility: () => calls.push('updateTreeNavigation'),
-				focusCustomizations: () => calls.push('focusTreatmentCustomizations'),
-				focusAutomations: () => calls.push('focusControlAutomations'),
-				focus: () => calls.push('focusSessions'),
-			};
-			const rearrangeContextValues: boolean[] = [];
 			const host = {
-				configurationService: new TestConfigurationService(),
-				customizationsPresentation: presentation,
-				customizationsNavigationVisible: { set: () => { } },
-				sessionsListRearrangeContext: { set: (value: boolean) => rearrangeContextValues.push(value) },
-				_customizationsWidget: presentation === 'control' ? widget : undefined,
-				sessionsControl,
+				navigationVisible: observableValue('navigationVisible', visible),
+				sessionsControl: {
+					isCustomizationsFocused: () => visible && focused === 'customizations',
+					isAutomationsFocused: () => focused === 'automations',
+					updateNavigationVisibility: () => calls.push('updateNavigation'),
+					focusCustomizations: () => calls.push('focusCustomizations'),
+					focusAutomations: () => calls.push('focusAutomations'),
+					focus: () => calls.push('focusSessions'),
+				},
 				updateHeaderLayout: () => calls.push('updateHeader'),
-				removeCustomizationsPane: () => {
-					calls.push('removePane');
-					host._customizationsWidget = undefined;
-				},
-				updateCustomizationsPane: () => {
-					calls.push('createPane');
-					host._customizationsWidget = widget;
-				},
 				layoutSidebarSplitView: () => calls.push('layout'),
 				calls,
-				rearrangeContextValues,
 			};
 			return host;
 		}
 
-		const controlCustomizations = createHost('control', 'customizations');
-		updatePresentation.call(controlCustomizations, 'treatment');
-		const treatmentAutomations = createHost('treatment', 'automations');
-		updatePresentation.call(treatmentAutomations, 'control');
-		const hiddenCustomizations = createHost('treatment', 'customizations');
-		updatePresentation.call(hiddenCustomizations, 'hidden');
+		const shownCustomizations = createHost(true, 'customizations');
+		updateVisibility.call(shownCustomizations, false);
+		const shownAutomations = createHost(true, 'automations');
+		updateVisibility.call(shownAutomations, false);
+		const hiddenAutomations = createHost(false, 'automations');
+		updateVisibility.call(hiddenAutomations, true);
+		const unchanged = createHost(true, 'automations');
+		updateVisibility.call(unchanged, true);
 
 		assert.deepStrictEqual({
-			controlCustomizations: controlCustomizations.calls,
-			treatmentAutomations: treatmentAutomations.calls,
-			hiddenCustomizations: hiddenCustomizations.calls,
-			rearrangeContextValues: [
-				controlCustomizations.rearrangeContextValues,
-				treatmentAutomations.rearrangeContextValues,
-				hiddenCustomizations.rearrangeContextValues,
-			],
+			shownCustomizations: shownCustomizations.calls,
+			shownAutomations: shownAutomations.calls,
+			hiddenAutomations: hiddenAutomations.calls,
+			unchanged: unchanged.calls,
+			visible: [shownCustomizations, shownAutomations, hiddenAutomations, unchanged].map(host => host.navigationVisible.get()),
 		}, {
-			controlCustomizations: [
-				'updateHeader',
-				'updateTreeNavigation',
-				'removePane',
-				'focusTreatmentCustomizations',
-				'layout',
-			],
-			treatmentAutomations: [
-				'updateHeader',
-				'updateTreeNavigation',
-				'removePane',
-				'createPane',
-				'focusControlAutomations',
-				'layout',
-			],
-			hiddenCustomizations: [
-				'updateHeader',
-				'updateTreeNavigation',
-				'removePane',
-				'focusSessions',
-				'layout',
-			],
-			rearrangeContextValues: [[true], [false], [false]],
-		});
-	});
-
-	test('does not reserve customization space on phones and restores the pane on desktop', () => {
-		const mainContainer = mainWindow.document.createElement('div');
-		mainContainer.classList.add('phone-layout');
-		const container = mainWindow.document.createElement('div');
-		const instantiationService = disposables.add(new TestInstantiationService());
-		const customizationsPaneDisposables = disposables.add(new MutableDisposable<DisposableStore>());
-		const splitView = disposables.add(new SplitView(container));
-		splitView.addView({
-			element: mainWindow.document.createElement('div'),
-			minimumSize: 120,
-			maximumSize: Number.POSITIVE_INFINITY,
-			onDidChange: Event.None,
-			layout: () => { },
-		}, Sizing.Distribute);
-		splitView.layout(600);
-		let disposedWidgets = 0;
-		let focusCalls = 0;
-		instantiationService.stubInstance(AICustomizationShortcutsWidget, {
-			collapsed: false,
-			collapsedHeight: 30,
-			desiredHeight: 200,
-			onDidChangeHeight: Event.None,
-			onDidToggleCollapsed: Event.None,
-			layout: () => { },
-			focus: () => focusCalls++,
-			dispose: () => disposedWidgets++,
-		});
-		const host = {
-			layoutService: { mainContainer },
-			instantiationService,
-			configurationService: new TestConfigurationService(),
-			sidebarSplitViewContainer: container,
-			sidebarSplitView: splitView,
-			customizationsPaneDisposables,
-			_customizationsWidget: undefined as AICustomizationShortcutsWidget | undefined,
-			customizationsPresentation: 'control',
-			currentBodyWidth: 300,
-			currentBodyHeight: 600,
-			didInitializePaneSizes: false,
-			getCustomizationsPaneHeight: () => 200,
-			layoutSidebarSplitView: (): void => layoutPane.call(host),
-			removeCustomizationsPane: (): void => {
-				if (!host._customizationsWidget) {
-					return;
-				}
-				splitView.removeView(1, Sizing.Distribute);
-				host._customizationsWidget = undefined;
-				customizationsPaneDisposables.clear();
-				host.didInitializePaneSizes = false;
-			},
-		};
-		const updatePane = Reflect.get(SessionsView.prototype, 'updateCustomizationsPane') as (this: typeof host) => void;
-		const layoutPane = Reflect.get(SessionsView.prototype, 'layoutSidebarSplitView') as (this: typeof host) => void;
-		const focusCustomizations = SessionsView.prototype.focusCustomizations as (this: typeof host) => void;
-		const snapshot = () => ({
-			panes: splitView.length,
-			sessionsHeight: splitView.getViewSize(0),
-			customizations: container.querySelectorAll('.agent-sessions-customizations-section').length,
-			hasWidget: !!host._customizationsWidget,
-			disposedWidgets,
-			focusCalls,
-		});
-
-		updatePane.call(host);
-		host.layoutSidebarSplitView();
-		focusCustomizations.call(host);
-		const phone = snapshot();
-		mainContainer.classList.remove('phone-layout');
-		updatePane.call(host);
-		updatePane.call(host);
-		host.layoutSidebarSplitView();
-		focusCustomizations.call(host);
-		const desktop = snapshot();
-		mainContainer.classList.add('phone-layout');
-		focusCustomizations.call(host);
-		updatePane.call(host);
-		host.layoutSidebarSplitView();
-		const phoneAgain = snapshot();
-		mainContainer.classList.remove('phone-layout');
-		updatePane.call(host);
-		host.layoutSidebarSplitView();
-		focusCustomizations.call(host);
-
-		assert.deepStrictEqual({ phone, desktop, phoneAgain, desktopAgain: snapshot() }, {
-			phone: { panes: 1, sessionsHeight: 600, customizations: 0, hasWidget: false, disposedWidgets: 0, focusCalls: 0 },
-			desktop: { panes: 2, sessionsHeight: 400, customizations: 1, hasWidget: true, disposedWidgets: 0, focusCalls: 1 },
-			phoneAgain: { panes: 1, sessionsHeight: 600, customizations: 0, hasWidget: false, disposedWidgets: 1, focusCalls: 1 },
-			desktopAgain: { panes: 2, sessionsHeight: 400, customizations: 1, hasWidget: true, disposedWidgets: 1, focusCalls: 2 },
+			shownCustomizations: ['updateHeader', 'updateNavigation', 'focusSessions', 'layout'],
+			shownAutomations: ['updateHeader', 'updateNavigation', 'focusSessions', 'layout'],
+			hiddenAutomations: ['updateHeader', 'updateNavigation', 'focusAutomations', 'layout'],
+			unchanged: [],
+			visible: [false, false, true, true],
 		});
 	});
 

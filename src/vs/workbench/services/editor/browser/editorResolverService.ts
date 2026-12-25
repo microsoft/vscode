@@ -36,6 +36,22 @@ import { diffEditorsAssociationsSettingId, EditorAssociation, EditorAssociations
 import { PreferredGroup } from '../common/editorService.js';
 import { CONFIGURE_DEFAULT_EDITOR_COMMAND_ID } from './openWithEditorPicker.js';
 
+const SCHEME_PREFIX_REGEX = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+
+function isGlobPatternApplicableToUntitled(globPattern: string | glob.IRelativePattern): boolean {
+	const pattern = (typeof globPattern === 'string' ? globPattern : globPattern.pattern).trim();
+	if (pattern.length === 0) {
+		return false;
+	}
+	if (typeof globPattern === 'string') {
+		const schemeMatch = SCHEME_PREFIX_REGEX.exec(pattern);
+		if (schemeMatch) {
+			return schemeMatch[1].toLowerCase() === Schemas.untitled;
+		}
+	}
+	return true;
+}
+
 interface RegisteredEditor {
 	globPattern: string | glob.IRelativePattern;
 	editorInfo: RegisteredEditorInfo;
@@ -788,6 +804,14 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		editors = editors.filter(editor => this.isEditorAvailable(editor.editorInfo));
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
+		}
+		if (resourceOrOptions?.untitledResource) {
+			const untitledResource = resourceOrOptions.untitledResource;
+			editors = editors.filter(editor =>
+				(resourceOrOptions.isDiffEditor || !!editor.editorFactoryObject.createUntitledEditorInput)
+				&& isGlobPatternApplicableToUntitled(editor.globPattern)
+				&& (!editor.options?.canSupportResource || editor.options.canSupportResource(untitledResource))
+			);
 		}
 		return distinct(editors.map(editor => editor.editorInfo), editor => editor.id);
 	}

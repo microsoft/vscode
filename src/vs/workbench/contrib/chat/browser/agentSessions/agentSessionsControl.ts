@@ -362,7 +362,7 @@ export class AgentSessionsControl extends Disposable implements IAgentSessionsCo
 			],
 			sessionDataSource,
 			{
-				accessibilityProvider: new AgentSessionsAccessibilityProvider(),
+				accessibilityProvider: this.instantiationService.createInstance(AgentSessionsAccessibilityProvider),
 				dnd: this.instantiationService.createInstance(AgentSessionsDragAndDrop),
 				identityProvider: new AgentSessionsIdentityProvider(),
 				horizontalScrolling: false,

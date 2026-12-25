@@ -9,7 +9,7 @@ import { escapeDoubleQuotes, IMarkdownString, isPortableLinkTarget, parseHrefAnd
 import { markdownEscapeEscapedIcons } from '../common/iconLabels.js';
 import { defaultGenerator } from '../common/idGenerator.js';
 import { KeyCode } from '../common/keyCodes.js';
-import { DisposableStore, IDisposable } from '../common/lifecycle.js';
+import { DisposableStore, IDisposable, IReference } from '../common/lifecycle.js';
 import * as marked from '../common/marked/marked.js';
 import { parse } from '../common/marshalling.js';
 import { FileAccess, matchesSomeScheme, Schemas } from '../common/network.js';
@@ -23,6 +23,7 @@ import * as domSanitize from './domSanitize.js';
 import { convertTagToPlaintext } from './domSanitize.js';
 import { StandardKeyboardEvent } from './keyboardEvent.js';
 import { StandardMouseEvent } from './mouseEvent.js';
+import { runWhenNearViewport } from './nearViewport.js';
 import { renderIcon, renderLabelWithIcons } from './ui/iconLabel/iconLabels.js';
 
 export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString, event?: StandardMouseEvent | StandardKeyboardEvent) => void;
@@ -43,6 +44,14 @@ export interface MarkdownRenderOptions {
 	readonly fillInIncompleteTokens?: boolean;
 
 	readonly sanitizerConfig?: MarkdownSanitizerConfig;
+
+	/**
+	 * Loads an image only once it is rendered in or near the visible area, instead of when the
+	 * Markdown is rendered. That includes reading its resource where the image is not loaded
+	 * by the browser itself. Use this where many images can be rendered that are hidden or far
+	 * away, such as in a long or collapsed transcript.
+	 */
+	readonly lazyLoadImages?: boolean;
 
 	readonly markedOptions?: MarkdownRendererMarkedOptions;
 	readonly markedExtensions?: marked.MarkedExtension[];
@@ -321,6 +330,11 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 			}
 			activateLink(markdown, options, mouseEvent);
 		};
+		disposables.add(DOM.addDisposableListener(outElement, 'mousedown', (e) => {
+			if (e.button === 1 && e.target instanceof Element && e.target.closest('a[data-href]')) {
+				e.preventDefault();
+			}
+		}));
 		disposables.add(DOM.addDisposableListener(outElement, 'click', clickCb));
 		disposables.add(DOM.addDisposableListener(outElement, 'auxclick', clickCb));
 
@@ -449,6 +463,11 @@ function replaceChildrenPreservingCodeBlocks(target: HTMLElement, source: HTMLEl
 function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRenderOptions, root: HTMLElement, disposables: DisposableStore) {
 	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const el of root.querySelectorAll('img, audio, video, source')) {
+		const lazy = !!options.lazyLoadImages && el.tagName === 'IMG';
+		if (lazy) {
+			// Set before the browser starts loading the image, which it does once this task ends
+			el.setAttribute('loading', 'lazy');
+		}
 		const src = el.getAttribute('src'); // Get the raw 'src' attribute value as text, not the resolved 'src'
 		if (src) {
 			let href = src;
@@ -463,9 +482,7 @@ function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRender
 				// The browser loads other resources through a transport URL, so keep the resource the element shows
 				el.setAttribute('data-src', uri.toString());
 			}
-			const resolved = FileAccess.resolveBrowserUri(uri);
-			if (resolved) {
-				el.removeAttribute('src');
+			const showResolved = (resolved: Promise<IReference<URI>>) => {
 				void resolved.then(ref => {
 					if (disposables.isDisposed) {
 						ref.dispose();
@@ -479,6 +496,21 @@ function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRender
 						options.asyncRenderCallback?.();
 					}
 				});
+			};
+			// Lazy loading only puts off the load by the browser, not a read that makes the image loadable
+			const deferResolving = lazy && FileAccess.resolvingBrowserUriReads(uri);
+			const resolved = deferResolving ? undefined : FileAccess.resolveBrowserUri(uri);
+			if (resolved) {
+				el.removeAttribute('src');
+				showResolved(resolved);
+			} else if (deferResolving) {
+				el.removeAttribute('src');
+				disposables.add(runWhenNearViewport(el, () => {
+					const resolved = FileAccess.resolveBrowserUri(uri);
+					if (resolved) {
+						showResolved(resolved);
+					}
+				}));
 			} else {
 				el.setAttribute('src', massageHref(markdown, href, true));
 			}

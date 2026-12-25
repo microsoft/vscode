@@ -52,7 +52,7 @@ import { HostFilterActionViewItem } from '../../../../../../workbench/contrib/se
 import { MobileHostFilterActionViewItem } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/mobileHostFilterActionViewItem.js';
 import { MobileHostDrawerHeaderViewItem } from '../../browser/mobileHostDrawerHeaderViewItem.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 
 suite('ConnectionDiagnosticsReport', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -960,6 +960,7 @@ suite('ConnectionDiagnosticsReport', () => {
 					}
 				}(),
 				new class extends mock<IRemoteGitHubEnvironmentSharingService>() { }(),
+				new class extends mock<IGitHubEnvironmentDevTunnelService>() { }(),
 			));
 			widget.render(container);
 			const connection = container.querySelector<HTMLElement>('.agent-host-filter-connect');

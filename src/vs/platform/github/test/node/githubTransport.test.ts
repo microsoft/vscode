@@ -12,7 +12,7 @@ import { runWithFakedTimers } from '../../../../base/test/common/timeTravelSched
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { GitHubRequestMetadata } from '../../common/githubRequestMetadata.js';
-import { GitHubRequestError, GitHubRestTextRequest, GitHubTransport } from '../../common/githubTransport.js';
+import { GitHubRequestError, GitHubRestTextRequest, GitHubTransport, isSamlEnforcementError } from '../../common/githubTransport.js';
 import { GitHubGraphQLError } from '../../common/githubTypes.js';
 import { AccountHandle } from '../../common/types.js';
 import { FakeScheduler } from './fakeScheduler.js';
@@ -238,6 +238,15 @@ suite('GitHubTransport', () => {
 			data: responseText,
 			status: 201,
 		});
+	});
+
+	test('recognizes both ways GitHub words a credential refused for single sign-on', () => {
+		assert.deepStrictEqual([
+			'Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.',
+			'remote: The \'octo\' organization has enabled or enforced SAML SSO.\nremote: To access this repository, you must re-authorize the OAuth Application \'Visual Studio Code\'.',
+			'Bad credentials',
+			'remote: Repository not found.',
+		].map(isSamlEnforcementError), [true, true, false, false]);
 	});
 
 	test('records the page where GitHub lets the user authorize a credential refused for single sign-on', async () => {

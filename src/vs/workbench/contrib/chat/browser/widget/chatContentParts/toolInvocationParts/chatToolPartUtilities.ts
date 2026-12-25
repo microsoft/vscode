@@ -18,10 +18,11 @@ export function isImageGenerationToolInvocation(toolInvocation: IChatToolInvocat
 }
 
 /** Returns the owner's consecutive image calls without crossing other transcript content. */
-export function getImageGenerationBatch(content: readonly (IChatRendererContent | IChatProgressResponseContent)[], toolCallId: string): (IChatToolInvocation | IChatToolInvocationSerialized)[] {
+export function getImageGenerationBatch(content: readonly (IChatRendererContent | IChatProgressResponseContent)[], toolCallId: string, startIndex = 0): (IChatToolInvocation | IChatToolInvocationSerialized)[] {
 	const tools: (IChatToolInvocation | IChatToolInvocationSerialized)[] = [];
 	let containsOwner = false;
-	for (const part of content) {
+	for (let i = startIndex; i < content.length; i++) {
+		const part = content[i];
 		if (part.kind === 'undoStop'
 			|| ((part.kind === 'codeblockUri' || part.kind === 'hook' || part.kind === 'externalEdit') && part.subAgentInvocationId)) {
 			continue;
