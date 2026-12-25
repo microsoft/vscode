@@ -327,13 +327,48 @@ suite('WebviewElement', () => {
 		});
 	});
 
-	(isElectron ? test : test.skip)('the preload only drops into a document that received dragover, including shadow targets', async () => {
+	(isElectron ? test : test.skip)('rejection skips reading the payload and late feedback cannot reject the next drag', async () => {
+		const { webview, container, port } = await createWebview(undefined, 'electron');
+		const firstHover = new DeferredPromise<number>();
+		const listener = store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
+			if (event.data.channel === 'drag' && event.data.args.type === 'dragover') {
+				listener.dispose();
+				firstHover.complete(event.data.args.id);
+			}
+		}));
+		const dataTransfer = new DataTransfer();
+		Object.defineProperty(dataTransfer, 'dropEffect', { value: 'none', writable: true });
+		dataTransfer.setData(DataTransfers.INTERNAL_URI_LIST, 'file:///a');
+		const getData = sinon.spy(dataTransfer, 'getData');
+		const drag = (type: string) => container.dispatchEvent(new DragEvent(type, { view: mainWindow, dataTransfer, shiftKey: true, bubbles: true, cancelable: true }));
+		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e)));
+		drag('dragstart');
+		drag('dragover');
+		const rejection = { id: await firstHover.p, accepted: false };
+		await sendWebviewMessage(webview, port, 'did-drag-over', rejection);
+		drag('dragover');
+		const rejected = dataTransfer.dropEffect;
+		drag('drop');
+		drag('dragend');
+		const reads = getData.callCount;
+
+		drag('dragstart');
+		drag('dragover');
+		await sendWebviewMessage(webview, port, 'did-drag-over', rejection);
+		drag('dragover');
+		const next = dataTransfer.dropEffect;
+		drag('dragend');
+		assert.deepStrictEqual({ rejected, reads, next }, { rejected: 'none', reads: 0, next: 'copy' });
+	});
+
+	async function createDragRelay() {
 		const response = await fetch(FileAccess.asBrowserUri('vs/workbench/contrib/webview/browser/pre/index.html').toString(true));
 		assert.ok(response.ok);
 		const handler = (await response.text()).match(/let dragTarget = null;[\s\S]*?\r?\n\t{3}\}\);/)?.[0];
 		assert.ok(handler);
 
 		const drops: string[] = [];
+		const feedback: boolean[] = [];
 		const createFrame = () => {
 			const frame = document.body.appendChild(document.createElement('iframe'));
 			store.add(toDisposable(() => frame.remove()));
@@ -342,23 +377,77 @@ suite('WebviewElement', () => {
 			const target = root.appendChild(doc.createElement('div'));
 			target.style.height = '100px';
 			store.add(addDisposableListener(target, 'drop', e => drops.push(e.dataTransfer!.getData('text/uri-list'))));
-			return frame;
+			return { frame, target };
 		};
-		let activeFrame = createFrame();
+		let active = createFrame();
 		let receive: ((_event: undefined, data: ToWebviewMessage['drag']) => void) | undefined;
 		new Function('hostMessaging', 'getActiveFrame', handler)(
-			{ onMessage: (_channel: string, callback: typeof receive) => { receive = callback; } },
-			() => activeFrame,
+			{
+				onMessage: (_channel: string, callback: typeof receive) => { receive = callback; },
+				postMessage: (_channel: string, data: FromWebviewMessage['did-drag-over']) => feedback.push(data.accepted),
+			},
+			() => active.frame,
 		);
 		assert.ok(receive);
-		const over: ToWebviewMessage['drag'] = { type: 'dragover', clientX: 15, clientY: 15, shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, items: [['text/uri-list', '']] };
-		receive(undefined, over);
-		activeFrame = createFrame();
-		receive(undefined, { ...over, type: 'drop', items: [['text/uri-list', 'file:///stale']] });
-		receive(undefined, over);
-		receive(undefined, { ...over, type: 'drop', items: [['text/uri-list', 'file:///current']] });
+		const send = (type: ToWebviewMessage['drag']['type'], value = '') => receive!(undefined, {
+			id: 1, type, clientX: 15, clientY: 15, shiftKey: true, altKey: false, ctrlKey: false, metaKey: false,
+			effectAllowed: 'copyMove', items: [['text/uri-list', value]],
+		});
+		return { send, drops, feedback, target: active.target, replaceFrame: () => { active = createFrame(); } };
+	}
 
+	(isElectron ? test : test.skip)('the preload supports drop-only shadow targets but not a replacement document', async () => {
+		const { send, drops, replaceFrame } = await createDragRelay();
+		send('dragover');
+		replaceFrame();
+		send('drop', 'file:///stale');
+		send('dragover');
+		send('drop', 'file:///current');
 		assert.deepStrictEqual(drops, ['file:///current']);
+	});
+
+	(isElectron ? test : test.skip)('the latest dragover can reject a drop without affecting subsequent drags', async () => {
+		const { send, drops, feedback, target } = await createDragRelay();
+		const effects: string[] = [];
+		let reject = false;
+		store.add(addDisposableListener(target, 'dragover', e => {
+			e.preventDefault();
+			e.dataTransfer!.dropEffect = reject ? 'none' : 'move';
+		}));
+		store.add(addDisposableListener(target, 'drop', e => effects.push(e.dataTransfer!.effectAllowed, e.dataTransfer!.dropEffect)));
+		store.add(addDisposableListener(target, 'dragleave', e => effects.push(`leave:${e.dataTransfer!.getData('text/uri-list')}`)));
+		send('dragover');
+		reject = true;
+		send('dragover');
+		send('drop', 'file:///rejected');
+		reject = false;
+		send('dragover');
+		send('dragleave');
+		send('drop', 'file:///cancelled');
+		send('dragover');
+		send('drop', 'file:///accepted');
+		assert.deepStrictEqual({ drops, effects, feedback }, {
+			drops: ['file:///accepted'], effects: ['leave:', 'leave:', 'copyMove', 'move'], feedback: [true, false, true, true],
+		});
+	});
+
+	(isElectron ? test : test.skip)('the preload rechecks an overlay appearing after dragover without exposing values', async () => {
+		const { send, drops, target } = await createDragRelay();
+		const hovers: string[] = [];
+		for (const reject of [true, false]) {
+			send('dragover');
+			const overlay = target.appendChild(target.ownerDocument.createElement('div'));
+			overlay.style.height = '100%';
+			store.add(addDisposableListener(overlay, 'dragover', e => {
+				hovers.push(e.dataTransfer!.getData('text/uri-list'));
+				if (reject) {
+					e.dataTransfer!.dropEffect = 'none';
+				}
+			}));
+			send('drop', reject ? 'file:///rejected' : 'file:///accepted');
+			overlay.remove();
+		}
+		assert.deepStrictEqual({ hovers, drops }, { hovers: ['', ''], drops: ['file:///accepted'] });
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {

@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-4nioNRckdVeCAIhR2tzHVTnlPEk421FycTTutCkpQ8I=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-+2JWI1pSx4p7UHfsW7o02MYM4vY878DK8hoNzI7baPE=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1007,30 +1007,42 @@
 			/** @type {WeakMap<Document, HTMLElement>} */
 			const lastFocusedElements = new WeakMap();
 
-			/** @type {Element | null} */
+			/** @type {{ id: number; element: Element; dropEffect: DataTransfer['dropEffect'] } | null} */
 			let dragTarget = null;
 			hostMessaging.onMessage('drag', (_event, data) => {
+				const { id, type, items, effectAllowed, ...init } = data;
 				const doc = getActiveFrame()?.contentDocument;
 				const view = doc?.defaultView;
-				if (dragTarget?.ownerDocument !== doc) {
+				if (dragTarget?.id !== id || dragTarget.element.ownerDocument !== doc) {
 					dragTarget = null;
 				}
-				if (!doc || !view || (data.type === 'drop' && !dragTarget)) {
+				if (!doc || !view || (type === 'drop' && !dragTarget)) {
 					return;
 				}
 
-				const dispatch = (/** @type {Element | null} */ element, /** @type {string} */ type, /** @type {Element | null} */ relatedTarget = null) => {
+				const dispatch = (
+					/** @type {Element | null} */ element,
+					/** @type {string} */ eventType,
+					/** @type {Element | null} */ relatedTarget = null,
+					/** @type {DataTransfer['dropEffect']} */ dropEffect = 'copy',
+				) => {
 					if (!element) {
-						return;
+						return 'none';
 					}
 					const dataTransfer = new view.DataTransfer();
-					for (const [mime, value] of data.items) {
-						dataTransfer.setData(mime, type === 'drop' ? value : '');
+					for (const [mime, value] of items) {
+						dataTransfer.setData(mime, eventType === 'drop' ? value : '');
 					}
-					element.dispatchEvent(new view.DragEvent(type, { ...data, dataTransfer, relatedTarget, bubbles: true, cancelable: true, composed: true, view }));
+					// Chromium ignores effect assignments on a constructed DataTransfer.
+					Object.defineProperties(dataTransfer, {
+						effectAllowed: { value: effectAllowed, writable: true },
+						dropEffect: { value: dropEffect, writable: true },
+					});
+					element.dispatchEvent(new view.DragEvent(eventType, { ...init, dataTransfer, relatedTarget, bubbles: true, cancelable: true, composed: true, view }));
+					return dataTransfer.dropEffect;
 				};
 
-				let target = data.type === 'dragleave' ? null : doc.elementFromPoint(data.clientX, data.clientY);
+				let target = type === 'dragleave' ? null : doc.elementFromPoint(data.clientX, data.clientY);
 				while (target?.shadowRoot) {
 					const inner = target.shadowRoot.elementFromPoint(data.clientX, data.clientY);
 					if (!inner || inner === target) {
@@ -1038,12 +1050,25 @@
 					}
 					target = inner;
 				}
-				if (target !== dragTarget) {
-					dispatch(target, 'dragenter', dragTarget);
-					dispatch(dragTarget, 'dragleave', target);
+				const previous = dragTarget?.element ?? null;
+				if (target !== previous) {
+					dispatch(target, 'dragenter', previous);
+					dispatch(previous, 'dragleave', target, 'none');
 				}
-				dispatch(target, data.type);
-				dragTarget = data.type === 'dragover' ? target : null;
+				if (type === 'dragover') {
+					const dropEffect = dispatch(target, 'dragover');
+					if (dropEffect !== dragTarget?.dropEffect) {
+						hostMessaging.postMessage('did-drag-over', { id, accepted: dropEffect !== 'none' });
+					}
+					dragTarget = target && { id, element: target, dropEffect };
+					return;
+				}
+				if (type === 'drop' && target && dragTarget) {
+					// A new target (e.g. a drop overlay) must get a chance to reject before it receives values.
+					const effect = target === previous ? dragTarget.dropEffect : dispatch(target, 'dragover');
+					dispatch(target, effect === 'none' ? 'dragleave' : 'drop', null, effect);
+				}
+				dragTarget = null;
 			});
 
 			// propagate focus

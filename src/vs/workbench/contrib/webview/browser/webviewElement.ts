@@ -559,7 +559,14 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	}
 
 	private registerDragForwarding(container: HTMLElement, targetWindow: CodeWindow): void {
+		let dragId = 0;
+		let rejected = false;
 		let lastDrag: ToWebviewMessage['drag'] | undefined;
+		this._mountDisposables.add(this.on('did-drag-over', feedback => {
+			if (lastDrag && feedback.id === lastDrag.id) {
+				rejected = feedback.accepted === false;
+			}
+		}));
 		const leave = () => {
 			if (lastDrag) {
 				this._send('drag', { ...lastDrag, type: 'dragleave' });
@@ -583,13 +590,26 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 				event.preventDefault();
 				event.stopPropagation();
-				dataTransfer.dropEffect = 'copy';
+				if (!lastDrag) {
+					dragId++;
+					rejected = false;
+				}
+				// The webview can refuse a copy, but cannot turn it into a native move.
+				dataTransfer.dropEffect = rejected ? 'none' : 'copy';
+				if (type === EventType.DROP && rejected) {
+					leave();
+					return;
+				}
+
 				const rect = this.element.getBoundingClientRect();
 				const items = source.types.map(mime => {
 					const key = mime === Mimes.uriList ? DataTransfers.INTERNAL_URI_LIST : mime === Mimes.text ? Mimes.text : undefined;
 					return [mime, type === EventType.DROP && key ? dataTransfer.getData(key) : ''] as const;
 				});
-				const drag = { type, clientX: event.clientX - rect.left, clientY: event.clientY - rect.top, shiftKey, altKey, ctrlKey, metaKey, items };
+				const drag = {
+					id: dragId, type, clientX: event.clientX - rect.left, clientY: event.clientY - rect.top,
+					shiftKey, altKey, ctrlKey, metaKey, effectAllowed: dataTransfer.effectAllowed, items,
+				};
 				lastDrag = type === EventType.DRAG_OVER ? drag : undefined;
 				this._send('drag', drag);
 				if (type === EventType.DROP) {

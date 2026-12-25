@@ -2005,17 +2005,17 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 
 	private dndController: ITreeViewDragAndDropController | undefined;
 	set controller(controller: ITreeViewDragAndDropController | undefined) {
-		this.cancelDragOperation();
+		this.releaseDragOperation('cancel');
 		this.dndController = controller;
 	}
 
-	private cancelDragOperation(): void {
+	private releaseDragOperation(reason: 'cancel' | 'webviewDrop'): void {
 		const operation = this.dragOperation;
 		this.dragOperation = undefined;
 		if (!operation) {
 			return;
 		}
-		operation.cancellationToken.dispose(true);
+		operation.cancellationToken.dispose(reason === 'cancel');
 		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
 		operation.controller.handleDragEnd?.(operation.uuid);
 		if (this.treeItemsTransfer.getData(DraggedTreeItemsIdentifier.prototype)?.[0].identifier === operation.uuid) {
@@ -2046,7 +2046,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 		}
 		const uuid = generateUuid();
 
-		this.cancelDragOperation();
+		this.releaseDragOperation('cancel');
 		const cancellationToken = new CancellationTokenSource();
 		this.dragOperation = { uuid, controller: this.dndController, cancellationToken };
 		this.treeViewsDragAndDropService.addDragOperationTransfer(uuid, this.handleDragAndLog(this.dndController, itemHandles, uuid, cancellationToken.token));
@@ -2097,7 +2097,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 				mimeType: this.treeMimeType,
 				dragMimeTypes: this.dndController?.dragMimeTypes,
 				// A webview never consumes the in-process tree transfer.
-				onDrop: () => this.cancelDragOperation()
+				onDrop: () => this.releaseDragOperation('webviewDrop')
 			});
 		}
 	}
@@ -2205,7 +2205,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	onDragEnd(originalEvent: DragEvent): void {
 		// Check if the drag was cancelled.
 		if (originalEvent.dataTransfer?.dropEffect === 'none') {
-			this.cancelDragOperation();
+			this.releaseDragOperation('cancel');
 		} else {
 			// A successful drop may still be awaiting its additional transfer data.
 			this.dragOperation?.cancellationToken.dispose();
@@ -2214,7 +2214,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	}
 
 	dispose(): void {
-		this.cancelDragOperation();
+		this.releaseDragOperation('cancel');
 	}
 }
 
