@@ -168,7 +168,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
-			if (isInModulePath(lsDoc.getText(), offset, document.languageId !== 'typescript')) {
+			if (isInModulePath(lsDoc.getText(), offset, document.languageId)) {
 				return;
 			}
 
@@ -218,7 +218,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 }
 
 /** Only tokenize up to the cursor so an auto-inserted closing quote is ignored. */
-function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
+function isInModulePath(text: string, offset: number, languageId: string): boolean {
 	// A short suffix can rule out a path, but cannot tell us whether it is JSX text.
 	const recent = text.slice(Math.max(0, offset - 500), offset);
 	const quote = Math.max(recent.lastIndexOf('\''), recent.lastIndexOf('"'));
@@ -239,11 +239,13 @@ function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
 
 	let end = 0;
 	while (end < offset) {
-		let previous = '';
+		let previous: string | undefined;
+		let groupDepth = 0;
+		let optionalRequire = false;
 		let inDeclaration = false;
 		let expectsPath = false;
 		const prefix = text.slice(end, offset);
-		const tokens = jsx ? jsTokens(prefix, { jsx: true }) : jsTokens(prefix);
+		const tokens = languageId === 'typescript' ? jsTokens(prefix) : jsTokens(prefix, { jsx: true });
 		for (const token of tokens) {
 			end += token.value.length;
 			if (end === offset) {
@@ -255,8 +257,14 @@ function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
 				continue;
 			}
 
-			// Type parameters in <T,>() => or <List<T> /> can look like JSX tags.
-			// Restart the tokenizer at the next expression or statement.
+			// TSX disambiguates <T,> and <T extends U> before the parameter list.
+			// An extends attribute followed by =, / or > still belongs to a JSX tag.
+			if (languageId === 'typescriptreact' && token.type === 'JSXIdentifier' && previous === '<'
+				&& /^\s*(?:,|extends\b\s*[^\s=/>-])/.test(text.slice(end, offset))) {
+				break;
+			}
+
+			// Recover from other type arguments misread as JSX, such as <List<T> />.
 			if (token.type === 'JSXInvalid' && (token.value === ';' || text.endsWith('=>', end) || text.endsWith('/>', end))) {
 				break;
 			}
@@ -270,12 +278,24 @@ function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
 				inDeclaration = false;
 			}
 
+			// Unwrap grouping parentheses around require. A call such as f(require) must keep its own callee.
+			if (value === ')' && previous === 'require' && groupDepth > 0) {
+				groupDepth--;
+				continue;
+			}
+
 			if (value === '(') {
-				// The first argument may be wrapped in grouping parentheses.
-				expectsPath = previous === 'import' || previous === 'require' || (previous === '(' && expectsPath);
+				const isGroup = previous === undefined || /[([{=,:;?&|+*/%~^-]$/.test(previous)
+					|| /^(?:=>|return|await|yield|void|typeof|throw|case|default)$/.test(previous);
+				groupDepth = isGroup ? groupDepth + 1 : 0;
+				expectsPath = previous === 'import' || previous === 'require' || optionalRequire || (previous === '(' && expectsPath);
 			} else {
+				if (value !== 'require') {
+					groupDepth = 0;
+				}
 				expectsPath = value === 'import' || (value === 'from' && inDeclaration);
 			}
+			optionalRequire = previous === 'require' && value === '?.';
 			previous = value;
 		}
 	}

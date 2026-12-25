@@ -83,6 +83,13 @@ suite('Emmet completions in JSX and TSX', () => {
 	teardown(closeAllEditors);
 
 	const modulePaths = [
+		{ context: 'a parenthesized require function', extension: 'tsx', contents: `(require)('./space|` },
+		{ context: 'an optional require call', extension: 'tsx', contents: `require?.('./space|` },
+		{ context: 'an optional call on a parenthesized require function', extension: 'tsx', contents: `(require)?.('./space|` },
+		{ context: 'a generic arrow with a comparison in a default parameter', extension: 'tsx', contents: `const load = <T extends string>(s: T, short = s.length < 5) => import('./space|` },
+		{ context: 'the body of a constrained generic arrow', extension: 'tsx', contents: `const load = <T extends object>(arg: T) => import('./space|` },
+		{ context: 'a default value in a constrained generic arrow', extension: 'tsx', contents: `const load = <T extends object>(arg: T, mod = import('./space|` },
+		{ context: 'the return type of a constrained generic arrow', extension: 'tsx', contents: `const load = <T extends object>(arg: T): typeof import('./space|` },
 		{ context: 'a named import', extension: 'tsx', contents: `import { Space } from '#components/space|` },
 		{ context: 'a path with a closing quote', extension: 'tsx', contents: `import { Space } from '#components/space|';` },
 		{ context: 'a multiline re-export', extension: 'tsx', contents: `export {\n  Space\n} from // shared\n  './space|` },
