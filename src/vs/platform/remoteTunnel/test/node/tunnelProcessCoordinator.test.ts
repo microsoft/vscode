@@ -152,6 +152,26 @@ suite('TunnelProcessCoordinator', () => {
 		}
 	});
 
+	test('restarting while idle leaves independently started tunnels alone', async () => {
+		const { coordinator, processes } = createCoordinator();
+		store.add(coordinator);
+
+		await coordinator.restart();
+
+		assert.deepStrictEqual(processes.map(process => process.args), []);
+	});
+
+	test('cancelling a queued start does not stop an independent tunnel', async () => {
+		const { coordinator, processes } = createCoordinator();
+		store.add(coordinator);
+
+		const start = coordinator.setRemoteAccess(activeMode(), LogLevel.Info);
+		await coordinator.setRemoteAccess(INACTIVE_TUNNEL_MODE, LogLevel.Info);
+		await start;
+
+		assert.deepStrictEqual(processes.map(process => process.args), []);
+	});
+
 	test('stops the tunnel instead of resuming a narrower mode when Remote Tunnel Access is disabled', async () => {
 		const { coordinator, processes } = createCoordinator();
 		try {
@@ -161,10 +181,12 @@ suite('TunnelProcessCoordinator', () => {
 
 			assert.deepStrictEqual({
 				tunnelWasStopped: tunnel.wasKilled(),
+				killCommands: processes.filter(process => process.args.includes('kill')).map(process => process.args),
 				status: coordinator.getStatus(),
 				agentHostProcessStarted: processes.some(process => process.args.includes('--agent-host-only')),
 			}, {
 				tunnelWasStopped: true,
+				killCommands: [['tunnel', 'kill']],
 				status: { mode: 'none', tunnelName: undefined, tunnelId: undefined, connectionState: 'disconnected', serviceInstallFailed: false },
 				agentHostProcessStarted: false,
 			});
