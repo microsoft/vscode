@@ -205,10 +205,12 @@ export class CenteredViewLayout implements IDisposable {
 
 			this.splitView.layout(this.lastLayoutPosition.width, this.lastLayoutPosition);
 			const backgroundColor = this.style ? this.style.background : undefined;
-			this.emptyViews = [
-				createEmptyView(backgroundColor, () => this.centeredLayoutMarginMinimumWidth),
-				createEmptyView(backgroundColor, () => this.centeredLayoutMarginMinimumWidth)
-			];
+			const getMarginMinimumWidth = () => {
+				// Reserve the editor's minimum width before splitting the remaining space between the margins.
+				const available = Math.max(0, this.lastLayoutPosition.width - this.view.minimumWidth);
+				return Math.min(this.centeredLayoutMarginMinimumWidth, Math.floor(available / 2));
+			};
+			this.emptyViews = [createEmptyView(backgroundColor, getMarginMinimumWidth), createEmptyView(backgroundColor, getMarginMinimumWidth)];
 
 			this.splitView.addView(this.emptyViews[0], distributeSizing, 0);
 			this.splitView.addView(toSplitViewView(this.view, () => this.lastLayoutPosition.height), distributeSizing, 1);

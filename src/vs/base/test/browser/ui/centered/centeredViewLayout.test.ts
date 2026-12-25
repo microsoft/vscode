@@ -76,6 +76,33 @@ suite('CenteredViewLayout', () => {
 				minimumWidths: [220, 340],
 			});
 		});
+
+		test(`oversized margins leave room for the editor when resizing (${fixedWidth ? 'fixed width' : 'margin ratios'})`, () => {
+			const view = store.add(new TestView(220, Number.POSITIVE_INFINITY, 70, Number.POSITIVE_INFINITY));
+			const state = { targetWidth: 3000, leftMarginRatio: 0, rightMarginRatio: 0 };
+			const centered = store.add(new CenteredViewLayout($('.container'), view, state, fixedWidth));
+			centered.layout(800, 70, 0, 0);
+			centered.activate(true);
+			centered.setMarginMinimumWidth(1200);
+
+			const geometry = (width: number) => [view.left, view.width, width - view.left - view.width];
+			const initial = geometry(800);
+			centered.layout(220, 70, 0, 0);
+			const narrow = geometry(220);
+			centered.layout(3000, 70, 0, 0);
+			const wide = geometry(3000);
+			centered.layout(800, 70, 0, 0);
+			const shrunk = geometry(800);
+			centered.setMarginMinimumWidth(60);
+
+			assert.deepStrictEqual({ initial, narrow, wide, shrunk, restored: geometry(800) }, {
+				initial: [290, 220, 290],
+				narrow: [0, 220, 0],
+				wide: [1200, 600, 1200],
+				shrunk: [290, 220, 290],
+				restored: [60, 680, 60],
+			});
+		});
 	}
 
 	test('a configured minimum still allows wider margins', () => {
