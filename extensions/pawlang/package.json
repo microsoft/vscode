@@ -1,0 +1,40 @@
+{
+  "name": "pawlang",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "10.0.0",
+  "publisher": "vscode",
+  "license": "MIT",
+  "engines": {
+    "vscode": "*"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "pawlang",
+        "extensions": [
+          ".paw"
+        ],
+        "aliases": [
+          "PawLang",
+          "pawlang"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "pawlang",
+        "path": "./syntaxes/pawlang.tmLanguage.json",
+        "scopeName": "source.paw"
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/microsoft/vscode.git"
+  }
+}
