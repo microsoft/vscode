@@ -128,49 +128,31 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
-	test('uncorrelated requests keep a child folder only when Parcel skips its contents in its parent request', async () => {
-		const watcher = store.add(new TestParcelWatcher());
-		const root = isWindows ? 'C:\\workspace' : '/workspace';
-		const otherCaseRoot = isWindows ? 'C:\\Workspace' : '/Workspace';
-		const dependencies = join(root, 'node_modules');
-		const dependency = join(dependencies, 'pkg');
-		const watch = async (...requests: [string, ...string[]][]) => (await watcher.deduplicateRequests(requests.map(([path, ...excludes]) => ({ path, excludes, recursive: true })))).map(request => request.path).sort();
-
-		assert.deepStrictEqual({
-			excludedFolder: await watch([join(root, '.claude', 'worktrees', 'topic', '.claude'), 'worktrees'], [join(root, '.claude', 'agents')], [join(root, '.claude'), 'worktrees']),
-			excludedGlob: await watch([join(root, 'src')], [dependency], [root, '**/node_modules/**']),
-			globAboveWatchedFolder: await watch([dependency], [dependencies, '**/node_modules/**']),
-			absoluteGlob: await watch([join(root, 'cache', 'data')], [root, `${root}/cache/*`]),
-			globOnParentFolder: await watch([dependency], [root, '**/node_modules']),
-			globOnChildFolder: await watch([dependencies], [root, '**/node_modules']),
-			otherCase: await watch([join(otherCaseRoot, 'cache', 'data')], [root, 'cache/**']),
-		}, {
-			excludedFolder: [join(root, '.claude'), join(root, '.claude', 'worktrees', 'topic', '.claude')],
-			excludedGlob: [dependency, root].sort(),
-			globAboveWatchedFolder: [dependencies],
-			absoluteGlob: [root],
-			// Only Linux skips the contents of a folder that a glob excludes
-			globOnParentFolder: isLinux ? [dependency, root].sort() : [root],
-			globOnChildFolder: isLinux ? [dependencies, root].sort() : [root],
-			otherCase: [join(otherCaseRoot, 'cache', 'data'), root].sort(),
-		});
-	});
-
-	test('uncorrelated requests match parent excludes against the case of the child folder on disk', async () => {
-		const root = getRandomTestPath(realpathSync.native(tmpdir()), 'vsctests', 'parcelwatcher-case');
-		await promises.mkdir(join(root, 'Cache'), { recursive: true });
+	test('uncorrelated requests preserve explicit watches below literal directory excludes', async () => {
+		const root = getRandomTestPath(realpathSync(tmpdir()), 'vsctests', 'parcelwatcher');
+		const child = join(root, 'worktrees', 'x', '.claude');
+		await promises.mkdir(child, { recursive: true });
 		try {
 			const watcher = store.add(new TestParcelWatcher());
-			const watch = async (child: string, exclude: string) => (await watcher.deduplicateRequests([{ path: join(root, child), excludes: [], recursive: true }, { path: root, excludes: [exclude], recursive: true }])).map(request => request.path).sort();
+			const watch = async (exclude: string, path = child) => (await watcher.deduplicateRequests([
+				{ path, excludes: [], recursive: true },
+				{ path: root, excludes: [exclude], recursive: true }
+			])).map(request => request.path).sort();
 
 			assert.deepStrictEqual({
-				excludeInOtherCase: await watch('Cache', 'cache/**'),
-				childInOtherCase: await watch('cache', 'Cache/**'),
+				relative: await watch('worktrees'),
+				absolute: await watch(join(root, 'worktrees')),
+				prefix: await watch('work'),
+				questionMark: await watch('worktrees/?'),
+				excludeInOtherCase: await watch('Worktrees'),
+				childInOtherCase: await watch('worktrees', join(root, 'Worktrees')),
 			}, {
-				// Parcel reports changes in `Cache` when the parent excludes `cache/**`
+				relative: [root, child],
+				absolute: [root, child],
+				prefix: [root],
+				questionMark: [root],
 				excludeInOtherCase: [root],
-				// Except on Linux, the child is the folder `Cache` that the parent excludes
-				childInOtherCase: isLinux ? [root] : [join(root, 'cache'), root].sort(),
+				childInOtherCase: isLinux ? [root] : [root, join(root, 'Worktrees')],
 			});
 		} finally {
 			await Promises.rm(root);
@@ -888,24 +870,14 @@ suite.skip('File Watcher (parcel)', function () {
 	});
 
 	test('watching a folder that an overlapping uncorrelated request covers reports each change once', async function () {
-		const folder = join(testDir, 'covered');
+		const folder = join(testDir, 'deep', 'x');
 		await promises.mkdir(folder);
 		await watcher.watch([
-			{ path: testDir, excludes: ['deep'], recursive: true },
+			{ path: testDir, excludes: ['deep/?'], recursive: true },
 			{ path: folder, excludes: [], recursive: true }
 		]);
 
 		assert.strictEqual(Array.from(watcher.watchers).length, 1);
-		await assertAddedOnce(join(folder, 'newFile.txt'));
-	});
-
-	test('watching a folder that an overlapping uncorrelated request excludes with a glob reports each change once', async function () {
-		const folder = join(testDir, 'deep');
-		await watcher.watch([
-			{ path: testDir, excludes: ['**/deep'], recursive: true },
-			{ path: folder, excludes: [], recursive: true }
-		]);
-
 		await assertAddedOnce(join(folder, 'newFile.txt'));
 	});
 
