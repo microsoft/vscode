@@ -53,7 +53,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { FileThemeIcon, FolderThemeIcon, IThemeService } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { fillEditorsDragData } from '../../dnd.js';
+import { allowWebviewDrop, fillEditorsDragData } from '../../dnd.js';
 import { IResourceLabel, ResourceLabels } from '../../labels.js';
 import { API_OPEN_DIFF_EDITOR_COMMAND_ID, API_OPEN_EDITOR_COMMAND_ID } from '../editor/editorCommands.js';
 import { getLocationBasedViewColors, IViewPaneOptions, ViewPane } from './viewPane.js';
@@ -2093,6 +2093,12 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 			this.addExtensionProvidedTransferTypes(originalEvent, sourceInfo.itemHandles);
 			originalEvent.dataTransfer.setData(this.treeMimeType,
 				JSON.stringify(sourceInfo));
+			allowWebviewDrop(originalEvent, {
+				mimeType: this.treeMimeType,
+				dragMimeTypes: this.dndController?.dragMimeTypes,
+				// A webview never consumes the in-process tree transfer.
+				onDrop: () => this.cancelDragOperation()
+			});
 		}
 	}
 

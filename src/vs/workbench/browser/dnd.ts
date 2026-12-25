@@ -18,7 +18,7 @@ import { Disposable, DisposableStore, IDisposable, markAsSingleton, toDisposable
 import { stringify } from '../../base/common/marshalling.js';
 import { Mimes } from '../../base/common/mime.js';
 import { FileAccess, Schemas } from '../../base/common/network.js';
-import { isMacintosh, isWindows } from '../../base/common/platform.js';
+import { isElectron, isMacintosh, isWindows } from '../../base/common/platform.js';
 import { basename, isEqual } from '../../base/common/resources.js';
 import { URI } from '../../base/common/uri.js';
 import { CodeDataTransfers, Extensions, IDragAndDropContributionRegistry, IDraggedResourceEditorInput, IResourceStat, LocalSelectionTransfer, createDraggedEditorInputFromRawResourcesData, extractEditorsAndFilesDropData } from '../../platform/dnd/browser/dnd.js';
@@ -987,6 +987,31 @@ export class ResourceListDnDHandler<T> implements IListDragAndDrop<T> {
 
 //#endregion
 
+const webviewDrags = new WeakMap<Window, { sourceType: string; types: readonly string[]; onDrop?: () => void }>();
+
+/** Opt this window's Explorer or tree drag into webview drops. Tree types are placeholders, not item handles. */
+export function allowWebviewDrop(event: DragEvent, tree?: { mimeType: string; dragMimeTypes?: readonly string[]; onDrop: () => void }): void {
+	if (!isElectron || !event.view || !event.dataTransfer) {
+		return;
+	}
+
+	const types = new Set(tree ? [tree.mimeType, ...tree.dragMimeTypes ?? []] : []);
+	if (event.dataTransfer.types.includes(DataTransfers.INTERNAL_URI_LIST)) {
+		types.add(Mimes.uriList);
+		if (event.dataTransfer.types.includes(Mimes.text)) {
+			types.add(Mimes.text);
+		}
+	}
+	if (types.size) {
+		webviewDrags.set(event.view, { sourceType: tree?.mimeType ?? DataTransfers.INTERNAL_URI_LIST, types: [...types], onDrop: tree?.onDrop });
+	}
+}
+
+export function getWebviewDrag(targetWindow: Window, event: DragEvent) {
+	const drag = webviewDrags.get(targetWindow);
+	return drag && event.dataTransfer?.types.includes(drag.sourceType) ? drag : undefined;
+}
+
 class GlobalWindowDraggedOverTracker extends Disposable {
 
 	private static readonly CHANNEL_NAME = 'monaco-workbench-global-dragged-over';
@@ -1001,6 +1026,8 @@ class GlobalWindowDraggedOverTracker extends Disposable {
 
 	private registerListeners(): void {
 		this._register(Event.runAndSubscribe(onDidRegisterWindow, ({ window, disposables }) => {
+			disposables.add(addDisposableListener(window, EventType.DRAG_START, () => webviewDrags.delete(window), true));
+			disposables.add(addDisposableListener(window, EventType.DRAG_END, () => webviewDrags.delete(window), true));
 			disposables.add(addDisposableListener(window, EventType.DRAG_OVER, () => this.markDraggedOver(false), true));
 			disposables.add(addDisposableListener(window, EventType.DRAG_LEAVE, () => this.clearDraggedOver(false), true));
 		}, { window: mainWindow, disposables: this._store }));

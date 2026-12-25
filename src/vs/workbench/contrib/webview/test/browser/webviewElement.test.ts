@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { isSafari } from '../../../../../base/browser/browser.js';
+import { DataTransfers } from '../../../../../base/browser/dnd.js';
 import { $, addDisposableListener, append, registerWindow } from '../../../../../base/browser/dom.js';
 import { Orientation, Sash } from '../../../../../base/browser/ui/sash/sash.js';
 import { ensureCodeWindow, mainWindow } from '../../../../../base/browser/window.js';
@@ -16,8 +17,8 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../../base/common/errors.js';
 import { Event, setGlobalLeakWarningThreshold } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { Schemas } from '../../../../../base/common/network.js';
-import { OperatingSystem } from '../../../../../base/common/platform.js';
+import { FileAccess, Schemas } from '../../../../../base/common/network.js';
+import { isElectron, OperatingSystem } from '../../../../../base/common/platform.js';
 import { newWriteableStream, WriteableStream } from '../../../../../base/common/stream.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -27,6 +28,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
+import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
@@ -41,6 +43,7 @@ import { IRemoteAuthorityResolverService } from '../../../../../platform/remote/
 import { ITunnelService } from '../../../../../platform/tunnel/common/tunnel.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
+import { allowWebviewDrop } from '../../../../browser/dnd.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IRemoteAgentConnection, IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
 import { TestFileService } from '../../../../test/common/workbenchTestServices.js';
@@ -51,6 +54,7 @@ import { IWebviewService, WebviewOptions } from '../../browser/webview.js';
 import { WebviewUnattendedRestartParticipant } from '../../browser/webviewUnattendedRestart.js';
 import { UnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
 import { FromWebviewMessage, ToWebviewMessage } from '../../browser/webviewMessages.js';
+import { WebviewWindowDragMonitor } from '../../browser/webviewWindowDragMonitor.js';
 import { asWebviewUri, WebviewMouseActivity, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../../common/webview.js';
 
 suite('WebviewElement', () => {
@@ -250,6 +254,111 @@ suite('WebviewElement', () => {
 		await drained.p;
 
 		assert.deepStrictEqual(visibility, [true, 'still open', false]);
+	});
+
+	(isElectron ? test : test.skip)('only forwards opted-in same-window Shift drags and reads public data only on drop', async () => {
+		const { webview, frame, container, port } = await createWebview(undefined, 'electron');
+		const messages: ToWebviewMessage['drag'][] = [];
+		const drained = new DeferredPromise<void>();
+		store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
+			const message = event.data;
+			if (message.channel === 'drag') {
+				messages.push(message.args);
+			} else if (message.channel === 'message') {
+				drained.complete();
+			}
+		}));
+
+		const dataTransfer = new DataTransfer();
+		dataTransfer.setData(DataTransfers.INTERNAL_URI_LIST, 'file:///a\r\nfile:///b');
+		dataTransfer.setData(CodeDataTransfers.EDITORS, 'private');
+		dataTransfer.setData(CodeDataTransfers.MARKERS, 'diagnostics');
+		const drag = (type: string, shiftKey = true) => container.dispatchEvent(new DragEvent(type, { view: mainWindow, dataTransfer, shiftKey, bubbles: true, cancelable: true }));
+		const source = store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e)));
+		drag('dragstart');
+		// A tab can be activated while a drag is in progress.
+		store.add(new WebviewWindowDragMonitor(mainWindow, () => webview));
+		drag('drag');
+		const duringDrag = frame.style.pointerEvents;
+		drag('dragover', false);
+		drag('dragover');
+		drag('dragover', false);
+		drag('dragover');
+		drag('drop');
+		drag('dragend');
+		source.dispose();
+
+		// Identical MIME types from a different window or a different workbench source are not opted in.
+		allowWebviewDrop(new DragEvent('dragstart', { view: frame.contentWindow, dataTransfer }));
+		drag('dragover');
+		drag('drop');
+		drag('dragstart');
+		drag('drag');
+		const otherDrag = frame.style.pointerEvents;
+		drag('dragover');
+		drag('drop');
+		drag('dragend');
+
+		const treeType = 'application/vnd.code.tree.example';
+		dataTransfer.clearData();
+		dataTransfer.setData(treeType, 'private tree handles');
+		dataTransfer.setData('application/x-example', '');
+		const release = sinon.spy();
+		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e, { mimeType: treeType, dragMimeTypes: ['application/x-example'], onDrop: release })));
+		drag('dragstart');
+		drag('drop');
+		drag('dragover');
+		drag('drop');
+		drag('drop');
+		drag('dragend');
+		await webview.postMessage('done');
+		await drained.p;
+
+		assert.deepStrictEqual({ duringDrag, otherDrag, afterDrag: frame.style.pointerEvents, releases: release.callCount, messages: messages.map(m => [m.type, m.items]) }, {
+			duringDrag: 'none', otherDrag: 'auto', afterDrag: 'auto', releases: 1,
+			messages: [
+				['dragover', [['text/uri-list', '']]],
+				['dragleave', [['text/uri-list', '']]],
+				['dragover', [['text/uri-list', '']]],
+				['drop', [['text/uri-list', 'file:///a\r\nfile:///b']]],
+				['dragover', [[treeType, ''], ['application/x-example', '']]],
+				['drop', [[treeType, ''], ['application/x-example', '']]],
+			],
+		});
+	});
+
+	(isElectron ? test : test.skip)('the preload only drops into a document that received dragover, including shadow targets', async () => {
+		const response = await fetch(FileAccess.asBrowserUri('vs/workbench/contrib/webview/browser/pre/index.html').toString(true));
+		assert.ok(response.ok);
+		const handler = (await response.text()).match(/let dragTarget = null;[\s\S]*?\r?\n\t{3}\}\);/)?.[0];
+		assert.ok(handler);
+
+		const drops: string[] = [];
+		const createFrame = () => {
+			const frame = document.body.appendChild(document.createElement('iframe'));
+			store.add(toDisposable(() => frame.remove()));
+			const doc = frame.contentDocument!;
+			const root = doc.body.attachShadow({ mode: 'open' });
+			const target = root.appendChild(doc.createElement('div'));
+			target.style.height = '100px';
+			store.add(addDisposableListener(target, 'drop', e => drops.push(e.dataTransfer!.getData('text/uri-list'))));
+			return frame;
+		};
+		let activeFrame = createFrame();
+		let receive: ((_event: undefined, data: ToWebviewMessage['drag']) => void) | undefined;
+		new Function('hostMessaging', 'getActiveFrame', handler)(
+			{ onMessage: (_channel: string, callback: typeof receive) => { receive = callback; } },
+			() => activeFrame,
+		);
+		assert.ok(receive);
+		const over: ToWebviewMessage['drag'] = { type: 'dragover', clientX: 15, clientY: 15, shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, items: [['text/uri-list', '']] };
+		receive(undefined, over);
+		activeFrame = createFrame();
+		receive(undefined, { ...over, type: 'drop', items: [['text/uri-list', 'file:///stale']] });
+		receive(undefined, over);
+		receive(undefined, { ...over, type: 'drop', items: [['text/uri-list', 'file:///current']] });
+
+		assert.deepStrictEqual(drops, ['file:///current']);
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {

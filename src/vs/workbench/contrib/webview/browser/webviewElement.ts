@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isFirefox } from '../../../../base/browser/browser.js';
+import { DataTransfers } from '../../../../base/browser/dnd.js';
 import { addDisposableListener, EventType, getWindow, getWindowById } from '../../../../base/browser/dom.js';
 import { parentOriginHash } from '../../../../base/browser/iframe.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
@@ -13,6 +14,7 @@ import { CancellationTokenSource } from '../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Mimes } from '../../../../base/common/mime.js';
 import { COI, Schemas } from '../../../../base/common/network.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { isEqualAuthority } from '../../../../base/common/resources.js';
@@ -32,6 +34,7 @@ import { INotificationService } from '../../../../platform/notification/common/n
 import { IRemoteAuthorityResolverService } from '../../../../platform/remote/common/remoteAuthorityResolver.js';
 import { ITunnelService } from '../../../../platform/tunnel/common/tunnel.js';
 import { WebviewPortMappingManager } from '../../../../platform/webview/common/webviewPortMapping.js';
+import { getWebviewDrag } from '../../../browser/dnd.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
 import { decodeAuthority, webviewGenericCspSource, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../common/webview.js';
@@ -536,6 +539,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			element.appendChild(this._webviewFindWidget.getDomNode());
 		}
 
+		if (this.platform === 'electron') {
+			this.registerDragForwarding(element, targetWindow);
+		}
+
 		for (const eventName of [EventType.MOUSE_DOWN, EventType.MOUSE_MOVE, EventType.DROP]) {
 			this._mountDisposables.add(addDisposableListener(element, eventName, () => {
 				this._stopBlockingIframeDragEvents();
@@ -549,6 +556,47 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 
 		element.id = this.id; // This is used by aria-flow for accessibility order
+	}
+
+	private registerDragForwarding(container: HTMLElement, targetWindow: CodeWindow): void {
+		let lastDrag: ToWebviewMessage['drag'] | undefined;
+		const leave = () => {
+			if (lastDrag) {
+				this._send('drag', { ...lastDrag, type: 'dragleave' });
+				lastDrag = undefined;
+			}
+		};
+		this._mountDisposables.add(addDisposableListener(container, EventType.DRAG_LEAVE, leave, true));
+		this._mountDisposables.add(addDisposableListener(targetWindow, EventType.DRAG_END, leave));
+		for (const type of [EventType.DRAG_OVER, EventType.DROP] as const) {
+			this._mountDisposables.add(addDisposableListener(container, type, event => {
+				const { dataTransfer, shiftKey, altKey, ctrlKey, metaKey } = event;
+				const source = shiftKey && getWebviewDrag(targetWindow, event);
+				if (!shiftKey && lastDrag && type === EventType.DRAG_OVER && event.target === container) {
+					// Releasing Shift no longer changes the native target, so re-enter the workbench drop target.
+					container.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, event));
+				}
+				if (!source || !dataTransfer || event.target !== container || !this.element || !this._messagePort || (type === EventType.DROP && !lastDrag)) {
+					leave();
+					return;
+				}
+
+				event.preventDefault();
+				event.stopPropagation();
+				dataTransfer.dropEffect = 'copy';
+				const rect = this.element.getBoundingClientRect();
+				const items = source.types.map(mime => {
+					const key = mime === Mimes.uriList ? DataTransfers.INTERNAL_URI_LIST : mime === Mimes.text ? Mimes.text : undefined;
+					return [mime, type === EventType.DROP && key ? dataTransfer.getData(key) : ''] as const;
+				});
+				const drag = { type, clientX: event.clientX - rect.left, clientY: event.clientY - rect.top, shiftKey, altKey, ctrlKey, metaKey, items };
+				lastDrag = type === EventType.DRAG_OVER ? drag : undefined;
+				this._send('drag', drag);
+				if (type === EventType.DROP) {
+					source.onDrop?.();
+				}
+			}));
+		}
 	}
 
 	private resetHostChannel(): void {
