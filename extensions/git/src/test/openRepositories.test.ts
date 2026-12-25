@@ -4,26 +4,31 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as path from 'path';
 import * as sinon from 'sinon';
 import { Uri } from 'vscode';
 import { Model } from '../model';
-import { Limiter } from '../util';
+import { isDescendant, Limiter } from '../util';
 
 suite('git opening many repositories', () => {
 	const flush = () => new Promise(resolve => setImmediate(resolve));
 
-	/** A model that locates the repositories when told to, and stops before it creates them. */
-	function createModel(getRepositoryRoot: (repoPath: string) => Promise<string>) {
+	/** A model whose repositories are all in a parent folder of the workspace, so that they do not open. */
+	function createModel(getRepositoryRoot: (repoPath: string) => Promise<string>, ignored: string[] = []) {
 		const reached: string[] = [];
 		const getRepositoryDotGit = sinon.stub().resolves({ path: '', isBare: false });
-		const model = Object.create(Model.prototype);
-		Object.assign(model, {
-			logger: { trace: () => { } }, openRepositories: [], _locateLimiter: new Limiter(5),
+		const model = Object.assign(Object.create(Model.prototype), {
+			logger: { trace: () => { } }, openRepositories: [],
+			_locateLimiter: new Limiter(5), _pendingDotGits: new Map(), _pendingOpenCount: 0,
 			git: { getRepositoryRoot, getRepositoryDotGit },
 			workspaceFolderRepositories: { takeWarmRepositoryAt: () => undefined },
-			shouldRepositoryBeIgnored: (root: string) => { reached.push(root); return true; }
+			globalState: { get: () => undefined },
+			_closedRepositoriesManager: { isRepositoryClosed: () => false },
+			_parentRepositoriesManager: { hasRepository: () => true },
+			shouldRepositoryBeIgnored: (root: string) => ignored.includes(root),
+			isRepositoryOutsideWorkspace: async (root: string) => { reached.push(root); return true; }
 		});
-		return { model: model as Model, reached };
+		return { model: model as Model, reached, getRepositoryDotGit };
 	}
 
 	test('locates several repositories at the same time, and opens them in order', async () => {
@@ -58,5 +63,18 @@ suite('git opening many repositories', () => {
 		await flush();
 
 		assert.deepStrictEqual({ opened, reached }, { opened: [undefined, undefined, undefined], reached: [Uri.file('/a').fsPath, Uri.file('/b').fsPath] });
+	});
+
+	test('reads more about a repository once, also if many folders are in it, and not if it is ignored', async () => {
+		const roots = ['/a', '/b', '/ignored'].map(root => Uri.file(root).fsPath);
+		const { model, reached, getRepositoryDotGit } = createModel(async repoPath => roots.find(root => isDescendant(root, repoPath))!, [roots[2]]);
+		const open = () => Promise.all(roots.flatMap(root => Array.from({ length: 20 }, (_, i) => model.openRepository(path.join(root, `folder${i}`)))));
+
+		await open();
+		const reads = getRepositoryDotGit.args.map(([root]) => root);
+		await open();
+
+		// It is read again later, as it can have changed
+		assert.deepStrictEqual({ reached: reached.length, reads, later: getRepositoryDotGit.callCount - reads.length }, { reached: 80, reads: [roots[0], roots[1]], later: 2 });
 	});
 });
