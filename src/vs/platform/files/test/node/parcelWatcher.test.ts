@@ -129,7 +129,8 @@ suite('File Watcher (parcel) request deduplication', () => {
 	});
 
 	test('uncorrelated requests preserve explicit watches below literal directory excludes', async () => {
-		const root = getRandomTestPath(realpathSync(tmpdir()), 'vsctests', 'parcelwatcher');
+		// realcase cannot resolve Windows short names such as RUNNER~1 in the CI temp path.
+		const root = getRandomTestPath(await promises.realpath(tmpdir()), 'vsctests', 'parcelwatcher');
 		const child = join(root, 'worktrees', 'x', '.claude');
 		await promises.mkdir(child, { recursive: true });
 		try {
