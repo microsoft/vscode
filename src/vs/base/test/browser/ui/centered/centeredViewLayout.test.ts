@@ -62,18 +62,50 @@ suite('CenteredViewLayout', () => {
 
 			const geometry = () => [view.left, view.width, 800 - view.left - view.width];
 			const initial = geometry();
-			const minimumWidths: number[] = [];
-			store.add(centered.onDidChange(() => minimumWidths.push(centered.minimumWidth)));
 			centered.setMarginMinimumWidth(0);
 			const expanded = geometry();
-			centered.setMarginMinimumWidth(0);
 			centered.setMarginMinimumWidth(60);
 
-			assert.deepStrictEqual({ initial, expanded, restored: geometry(), minimumWidths }, {
+			assert.deepStrictEqual({ initial, expanded, restored: geometry() }, {
 				initial: [60, 680, 60],
 				expanded: [0, 800, 0],
 				restored: [60, 680, 60],
-				minimumWidths: [220, 340],
+			});
+		});
+
+		test(`resizing a neighboring sidebar shrinks oversized margins (${fixedWidth ? 'fixed width' : 'margin ratios'})`, () => {
+			const sidebar = store.add(new TestView(100, Number.POSITIVE_INFINITY, 70, Number.POSITIVE_INFINITY));
+			const editor = store.add(new TestView(220, Number.POSITIVE_INFINITY, 70, Number.POSITIVE_INFINITY));
+			const element = $('.container');
+			const centered = store.add(new CenteredViewLayout(element, editor, undefined, fixedWidth, 1200));
+			const grid = store.add(new GridView());
+			grid.orientation = Orientation.HORIZONTAL;
+			grid.layout(1000, 70);
+			grid.addView(sidebar, 200, [0]);
+			grid.addView({
+				element,
+				get minimumWidth() { return centered.minimumWidth; },
+				get maximumWidth() { return centered.maximumWidth; },
+				get minimumHeight() { return centered.minimumHeight; },
+				get maximumHeight() { return centered.maximumHeight; },
+				onDidChange: centered.onDidChange,
+				layout: (width, height, top, left) => centered.layout(width, height, top, left),
+			}, 800, [1]);
+			centered.activate(true);
+
+			const geometry = () => [sidebar.width, editor.left - sidebar.width, editor.width, 1000 - editor.left - editor.width];
+			const initial = geometry();
+			grid.resizeViewInDirection([0], Orientation.HORIZONTAL, false, 200);
+			const widerSidebar = geometry();
+			grid.resizeViewInDirection([0], Orientation.HORIZONTAL, false, 1000);
+			const atMinimum = geometry();
+			grid.resizeViewInDirection([0], Orientation.HORIZONTAL, false, -580);
+
+			assert.deepStrictEqual({ initial, widerSidebar, atMinimum, restored: geometry() }, {
+				initial: [200, 290, 220, 290],
+				widerSidebar: [400, 190, 220, 190],
+				atMinimum: [780, 0, 220, 0],
+				restored: [200, 290, 220, 290],
 			});
 		});
 
