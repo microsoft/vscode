@@ -357,26 +357,43 @@ function findTypeListEnd(text: string, open: number): number {
 	return -1;
 }
 
-/** Recognize a binding even when the cursor is still in its type or default value. */
+/** Distinguish arrow parameters from parenthesized JSX text after an 'extends' attribute. */
 function startsArrowParameters(text: string, start: number): boolean {
-	const tokens: string[] = [];
-	for (const token of jsTokens(text.slice(start, start + maxTypeLookahead))) {
-		if (!isTrivia(token.type)) {
-			tokens.push(token.value);
-			if (tokens.length === 4) {
-				break;
+	let depth: number | undefined;
+	let hasTypeOrDefault = false;
+	let previousReturnToken: string | undefined;
+	const end = start + maxTypeLookahead;
+	for (const { type, value } of jsTokens(text.slice(start, end), { jsx: true })) {
+		if (isTrivia(type)) {
+			continue;
+		}
+		if (depth === undefined) {
+			if (value !== '(') {
+				return false;
 			}
+			depth = 1;
+		} else if (depth === 0) {
+			// After the matching ')', require an arrow or an import() in a return type.
+			if (value === '=>' || (previousReturnToken === 'import' && value === '(')) {
+				return true;
+			}
+			if (previousReturnToken === undefined && value !== ':') {
+				return false;
+			}
+			previousReturnToken = value;
+		} else if (type !== 'Punctuator') {
+			continue;
+		} else if (value === '(') {
+			depth++;
+		} else if (value === ')') {
+			depth--;
+		} else if (value === ':' || value === '=') {
+			hasTypeOrDefault = true;
 		}
 	}
-	const [open, first, next, after] = tokens;
-	if (open !== '(') {
-		return false;
-	}
-	if (first === ')' || next === ')') {
-		const following = first === ')' ? next : after;
-		return following === '=>' || following === ':';
-	}
-	return ['...', '{', '['].includes(first) || ['?', ':', '=', ','].includes(next);
+
+	// An import in a parameter type or default can precede the closing parenthesis.
+	return end >= text.length && depth !== undefined && depth > 0 && hasTypeOrDefault;
 }
 
 function toRange(lsRange: LSRange) {
