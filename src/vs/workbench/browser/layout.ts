@@ -2238,8 +2238,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 			this.logService.trace(`Layout#layout, height: ${this._mainContainerDimension.height}, width: ${this._mainContainerDimension.width}`);
 
-			// Let the desktop workbench fill the body, including the fractional width lost to innerWidth at some zoom levels.
-			size(this.mainContainer, isWeb ? this._mainContainerDimension.width : null, this._mainContainerDimension.height);
+			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
 
 			// Layout the grid widget
 			this.workbenchGrid.layout(this._mainContainerDimension.width, this._mainContainerDimension.height);

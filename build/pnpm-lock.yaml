@@ -190,6 +190,9 @@ importers:
 
   .:
     devDependencies:
+      '@azure/core-auth':
+        specifier: ^1.9.0
+        version: 1.10.1
       '@azure/cosmos':
         specifier: ^4
         version: 4.9.3

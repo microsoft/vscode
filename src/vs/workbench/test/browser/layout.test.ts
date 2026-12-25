@@ -12,12 +12,10 @@ import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { DisposableMap, toDisposable } from '../../../base/common/lifecycle.js';
-import { isWeb } from '../../../base/common/platform.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { Layout } from '../../browser/layout.js';
 import { Part, updateSashEndpoints } from '../../browser/part.js';
-import { NullLogService } from '../../../platform/log/common/log.js';
 import { IPartsLayoutState, PanelAlignment, Parts, Position, positionToString, ZenModeSettings } from '../../services/layout/browser/layoutService.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
 import { NullTelemetryService } from '../../../platform/telemetry/common/telemetryUtils.js';
@@ -36,34 +34,6 @@ import { ITextModel } from '../../../editor/common/model.js';
 import { URI } from '../../../base/common/uri.js';
 import '../../browser/media/floatingPanels.css';
 import '../../browser/parts/panel/media/panelpart.css';
-
-suite('Workbench layout dimensions', () => {
-	const store = ensureNoDisposablesAreLeakedInTestSuite();
-
-	(isWeb ? test.skip : test)('desktop workbench fills the fractional width left by zoom without changing grid dimensions', () => {
-		const parent = append(mainWindow.document.body, $('div'));
-		store.add(toDisposable(() => parent.remove()));
-		parent.style.cssText = 'position: fixed; left: 0; top: 0; height: 200px;';
-		const layout = store.add(new class extends Layout {
-			override isFloatingPanelsEnabled() { return false; }
-		}(parent));
-		const root = append(parent, layout.mainContainer);
-		const widths: number[] = [];
-		Object.assign(layout, {
-			state: { runtime: { mainWindowFullscreen: false } },
-			contextService: new TestContextService(),
-			logService: new NullLogService(),
-			workbenchGrid: { element: append(root, $('div')), layout: (width: number) => widths.push(width) }
-		});
-
-		for (const width of [400.25, 399.75, 400]) {
-			parent.style.width = `${width}px`;
-			layout.layout();
-			assert.strictEqual(root.getBoundingClientRect().right, parent.getBoundingClientRect().right);
-		}
-		assert.deepStrictEqual(widths, [400, 400, 400]);
-	});
-});
 
 suite('Workbench layout sash endpoints', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();

@@ -1121,8 +1121,8 @@ export class ViewModel extends Disposable implements IViewModel {
 		const endColumn = modelRange.endColumn;
 
 		const tabSize = this.getTabSize();
-		const lines: string[] = [];
-		const lineTag = platform.isLinux ? 'span' : 'div';
+
+		let result = '';
 
 		for (let lineNumber = startLineNumber; lineNumber <= endLineNumber; lineNumber++) {
 			const lineTokens = this.model.tokenization.getLineTokens(lineNumber);
@@ -1130,24 +1130,14 @@ export class ViewModel extends Disposable implements IViewModel {
 			const startOffset = (lineNumber === startLineNumber ? startColumn - 1 : 0);
 			const endOffset = (lineNumber === endLineNumber ? endColumn - 1 : lineContent.length);
 
-			if (lineContent === '' && !platform.isLinux) {
-				lines.push('<br>');
+			if (lineContent === '') {
+				result += '<br>';
 			} else {
-				lines.push(tokenizeLineToHTML(lineContent, lineTokens.inflate(), colorMap, startOffset, endOffset, tabSize, platform.isWindows, lineTag));
+				result += tokenizeLineToHTML(lineContent, lineTokens.inflate(), colorMap, startOffset, endOffset, tabSize, platform.isWindows);
 			}
 		}
 
-		if (!platform.isLinux) {
-			return lines.join('');
-		}
-
-		// Copying a blank line without a selection leaves the expanded range empty.
-		if (modelRange.isEmpty()) {
-			lines.push('');
-		}
-
-		// Some rich-text importers ignore CSS white-space; <pre> preserves spaces without inserting non-breaking characters.
-		return `<pre data-vscode-editor-copy="true" style="margin: 0; font: inherit;">${lines.join('\n')}</pre>`;
+		return result;
 	}
 
 	private _getColorMap(): string[] {

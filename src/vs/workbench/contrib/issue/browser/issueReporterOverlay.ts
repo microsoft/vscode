@@ -2337,7 +2337,10 @@ export class IssueReporterOverlay {
 		}
 	}
 
-	/** Marks up a screenshot in Images Preview. */
+	/**
+	 * Marks up a screenshot in the Images Preview, which opens as a modal editor over the main window, so that it stays
+	 * large even when the reporter has a narrow window of its own.
+	 */
 	private async editScreenshot(id: string, screenshot: IScreenshot): Promise<void> {
 		this.attachmentsBeingEdited.add(id);
 		let edit: IScreenshotToolEdit | undefined;

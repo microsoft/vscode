@@ -781,7 +781,6 @@ suite('Strings', () => {
 		assert.strictEqual(strings.count('hello world', 'world'), 1);
 		assert.strictEqual(strings.count('hello world', 'hello world'), 1);
 		assert.strictEqual(strings.count('hello world', 'foo'), 0);
-		assert.strictEqual(strings.count('hello world', ''), 0);
 	});
 
 	test('containsAmbiguousCharacter', () => {

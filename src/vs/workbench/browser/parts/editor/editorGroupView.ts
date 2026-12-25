@@ -1926,7 +1926,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			}
 
 			const otherGroup = groupView;
-			if (otherGroup.contains(editor, { supportSideBySide: SideBySideEditor.BOTH, strictEquals: editor.closeHandler?.isInputSpecific })) {
+			if (otherGroup.contains(editor, { supportSideBySide: SideBySideEditor.BOTH })) {
 				return true; // exact editor still opened (either single, or split-in-group)
 			}
 

@@ -487,7 +487,7 @@ export class PasteTextProvider implements DocumentPasteEditProvider {
 		const hasRicherPaste = !!copiedContext
 			|| dataTransfer.has(CHAT_ATTACHMENT_MIME_TYPE)
 			|| dataTransfer.matches('image/*');
-		const markdown = hasRicherPaste ? undefined : await getMeaningfulMarkdown(dataTransfer, token);
+		const markdown = hasRicherPaste ? undefined : await getMeaningfulMarkdown(dataTransfer);
 		if (token.isCancellationRequested) {
 			return;
 		}
@@ -893,7 +893,7 @@ class PasteSymbolProvider implements DocumentPasteEditProvider {
 	}
 }
 
-export class PasteHtmlProvider implements DocumentPasteEditProvider {
+class PasteHtmlProvider implements DocumentPasteEditProvider {
 
 	public readonly kind = new HierarchicalKind('chat.paste.html');
 	public readonly providedPasteEditKinds = [this.kind];
@@ -912,8 +912,21 @@ export class PasteHtmlProvider implements DocumentPasteEditProvider {
 			return;
 		}
 
-		const markdown = await getMeaningfulMarkdown(dataTransfer, token);
-		if (!markdown || token.isCancellationRequested) {
+		const entry = dataTransfer.get(Mimes.html);
+		const htmlText = await entry?.asString();
+		if (!htmlText || token.isCancellationRequested) {
+			return;
+		}
+
+		// Skip if the HTML is trivially plain text (no meaningful tags)
+		if (!isMeaningfulHtml(htmlText)) {
+			return;
+		}
+
+		const markdown = convertHtmlToMarkdown(htmlText);
+
+		// If conversion produced nothing useful, fall back
+		if (!markdown) {
 			return;
 		}
 
@@ -931,17 +944,11 @@ export class PasteHtmlProvider implements DocumentPasteEditProvider {
 }
 
 /** The Markdown form of pasted HTML, when the HTML carries real formatting. */
-async function getMeaningfulMarkdown(dataTransfer: IReadonlyVSDataTransfer, token: CancellationToken): Promise<string | undefined> {
+async function getMeaningfulMarkdown(dataTransfer: IReadonlyVSDataTransfer): Promise<string | undefined> {
 	const htmlText = await dataTransfer.get(Mimes.html)?.asString();
-	if (!htmlText || token.isCancellationRequested || !isMeaningfulHtml(htmlText)) {
+	if (!htmlText || !isMeaningfulHtml(htmlText)) {
 		return undefined;
 	}
-
-	// Clipboard managers can drop editor metadata, and copy providers can replace the HTML independently.
-	if (dataTransfer.has(Mimes.text) && /<pre\b[^<>]*\sdata-vscode-editor-copy=["']true["']/i.test(htmlText)) {
-		return undefined;
-	}
-
 	return convertHtmlToMarkdown(htmlText) || undefined;
 }
 

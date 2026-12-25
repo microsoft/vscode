@@ -45,7 +45,6 @@ class FakePermissionService extends Disposable implements IAgentHostResourceServ
 	pendingFor = () => this.pending;
 	findPending = (id: string) => this.pending.get().find(r => r.id === id);
 	grantImplicitRead = () => Disposable.None;
-	retainSyncedCustomization = () => undefined;
 	connectionClosed = () => { /* */ };
 }
 

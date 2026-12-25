@@ -810,7 +810,6 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
-		const chatRow = template.container.closest('.monaco-list-row');
 		const attentionSignal = attentionChanged(this, this.attentionService, () => [element.chat.resource]);
 		template.elementDisposables.add(autorun(reader => {
 			attentionSignal.read(reader);
@@ -881,9 +880,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			}
 			template.container.classList.toggle('archived', archived);
 			template.container.classList.toggle('unread', !isRead && !archived);
-			const needsInput = status === SessionStatus.NeedsInput;
-			template.container.classList.toggle('needs-input', needsInput);
-			chatRow?.classList.toggle('session-chat-needs-input-row', needsInput);
+			template.container.classList.toggle('needs-input', status === SessionStatus.NeedsInput);
 		}));
 		const descriptionDisposable = template.elementDisposables.add(new MutableDisposable());
 		let previousUpdatedAtTimestamp = element.chat.updatedAt.get()?.getTime();
@@ -2060,9 +2057,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				template.inlineStatusContainer.remove();
 			}
 			template.container.classList.toggle('in-progress', sessionStatus === SessionStatus.InProgress);
-			const needsInput = sessionStatus === SessionStatus.NeedsInput;
-			template.container.classList.toggle('needs-input', needsInput);
-			row?.classList.toggle('session-needs-input-row', needsInput);
+			template.container.classList.toggle('needs-input', sessionStatus === SessionStatus.NeedsInput);
 			template.container.classList.toggle('unread', !isRead && !isArchived);
 			const compactQuickChat = isQuickChat && this.rowConfig.useCompactQuickChatRows && isTitleOnlySession(element, reader, this.rowConfig);
 			template.container.classList.toggle('quick-chat', compactQuickChat);

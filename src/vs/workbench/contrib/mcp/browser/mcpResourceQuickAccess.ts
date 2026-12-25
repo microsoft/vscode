@@ -63,8 +63,7 @@ export class McpResourcePickHelper extends Disposable {
 	public navigateBack(): boolean {
 		const items = this._pickItemsStack.pop();
 		if (items) {
-			// Back at the top level, show every server's resources again
-			this._inDirectory.set(this._pickItemsStack.isEmpty() ? undefined : { server: items.server, resources: items.resources }, undefined);
+			this._inDirectory.set({ server: items.server, resources: items.resources }, undefined);
 			return true;
 		} else {
 			return false;
@@ -139,22 +138,22 @@ export class McpResourcePickHelper extends Disposable {
 		}
 
 		if (stat && this._isDirectoryResource(resource) && (stat.children?.length ?? 0) > 0) {
-			// Save the level being shown, a directory or the top level, before navigating
-			const currentDirectory = this._inDirectory.get();
-			const currentResources = currentDirectory?.server === server ? currentDirectory.resources : this._resources.get().picks.get(server);
+			// Save current state to stack before navigating
+			const currentResources = this._resources.get().picks.get(server);
 			if (currentResources) {
 				this.addCurrentMCPQuickPickItemLevel(server, currentResources);
 			}
 
 			// Convert all the children to IMcpResource objects
 			const childResources: IMcpResource[] = stat.children!.map(child => {
+				const mcpUri = McpResourceURI.fromServer(server.definition, child.resource.toString());
 				return {
-					uri: child.resource,
-					mcpUri: McpResourceURI.toServer(child.resource).resourceURL.toString(),
+					uri: mcpUri,
+					mcpUri: child.resource.path,
 					name: child.name,
 					title: child.name,
 					description: resource.description,
-					mimeType: child.isDirectory ? 'inode/directory' : undefined,
+					mimeType: undefined,
 					sizeInBytes: child.size,
 					icons: McpIcons.fromParsed(undefined)
 				};

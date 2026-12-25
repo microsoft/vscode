@@ -273,7 +273,7 @@ suite('BrowserViewWorkbenchService', () => {
 			const group = upcastPartial<IEditorGroup>({ id: 1 });
 			const { service, events, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
 				activeGroup: group,
-				getModalEditorPart: () => stage === 'group finder' ? upcastPartial<IModalEditorPart>({
+				activeModalEditorPart: stage === 'group finder' ? upcastPartial<IModalEditorPart>({
 					groups: [],
 					close: () => {
 						void resolving.complete();
@@ -318,7 +318,6 @@ suite('BrowserViewWorkbenchService', () => {
 			const mainGroup = upcastPartial<IEditorGroup>({ id: 3, editors: [] });
 			const { service, events, configurationService, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
 				activeGroup: focusedGroup,
-				getModalEditorPart: () => undefined,
 				mainPart: upcastPartial<IEditorPart>({ activeGroup: mainGroup }),
 				getPart: () => upcastPartial<IEditorPart>({ activeGroup: owningGroup }),
 			}));
@@ -343,7 +342,6 @@ suite('BrowserViewWorkbenchService', () => {
 		const group = upcastPartial<IEditorGroup>({ id: 1, editors: [] });
 		const { service, events, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
 			activeGroup: group,
-			getModalEditorPart: () => undefined,
 			mainPart: upcastPartial<IEditorPart>({ activeGroup: group }),
 			getPart: () => upcastPartial<IEditorPart>({ activeGroup: group }),
 		}));

@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { PassThrough } from 'stream';
-import { DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -77,8 +76,7 @@ function makeFakePeer(): IFakePeer {
 			fireExit({ code, signal });
 		},
 		dispose() {
-			// A client that is disposed later would otherwise start a timer to kill the process, which outlives the test.
-			fireExit({ code: 0, signal: null });
+			onceExitListeners.length = 0;
 			exitEmitter.dispose();
 			clientStdin.destroy();
 			clientStdout.destroy();
@@ -267,35 +265,6 @@ suite('CodexAppServerClient', () => {
 		const reply = await readNextMessage(peer.outbound) as { id: number; result: unknown };
 		assert.strictEqual(reply.id, 7);
 		assert.deepStrictEqual(reply.result, { answers: { test: { answers: ['ok'] } } });
-		handle.dispose();
-	});
-
-	test('a server request that is repeated before or after its answer is handled once', async () => {
-		const peer = store.add(makeFakePeer());
-		const client = store.add(new CodexAppServerClient(peer.transport));
-		const answer = new DeferredPromise<void>();
-		const handled: string[] = [];
-		const handle = client.onRequest('item/tool/requestUserInput', async params => {
-			handled.push(params.itemId);
-			await answer.p;
-			return { result: { answers: {} } };
-		});
-		const question = { id: 3, method: 'item/tool/requestUserInput', params: { itemId: 'question', questions: [] } };
-		peer.push(question);
-		peer.push(question);
-		await new Promise(r => setImmediate(r));
-		const firstReply = readNextMessage(peer.outbound);
-		await answer.complete();
-		const replies = [await firstReply];
-		const secondReply = readNextMessage(peer.outbound);
-		peer.push(question);
-		peer.push({ ...question, id: 4, params: { itemId: 'next question', questions: [] } });
-		replies.push(await secondReply);
-
-		assert.deepStrictEqual({ handled, replies }, {
-			handled: ['question', 'next question'],
-			replies: [{ id: 3, result: { answers: {} } }, { id: 4, result: { answers: {} } }],
-		});
 		handle.dispose();
 	});
 

@@ -95,11 +95,10 @@ class BaseQuickPickItemElement implements IQuickPickElement {
 	) {
 		this._init = new Lazy(() => {
 			const saneLabel = mainItem.label ?? '';
-			const supportIcons = supportsIcons(mainItem);
-			const saneSortLabel = parseLabel(saneLabel, supportIcons).text.trim();
+			const saneSortLabel = parseLabelWithIcons(saneLabel).text.trim();
 
 			const saneAriaLabel = mainItem.ariaLabel || [saneLabel, this.saneDescription, this.saneDetail]
-				.map(s => supportIcons ? getCodiconAriaLabel(s) : s)
+				.map(s => getCodiconAriaLabel(s))
 				.filter(s => !!s)
 				.join(', ');
 
@@ -508,7 +507,7 @@ class QuickPickItemElementRenderer extends BaseQuickInputListRenderer<QuickPickI
 			descriptionTitle = {
 				markdown: {
 					value: escape(element.saneDescription),
-					supportThemeIcons: supportsIcons(mainItem)
+					supportThemeIcons: true
 				},
 				markdownNotSupportedFallback: element.saneDescription
 			};
@@ -518,8 +517,7 @@ class QuickPickItemElementRenderer extends BaseQuickInputListRenderer<QuickPickI
 			// If we have a tooltip, we want that to be shown and not any other hover
 			descriptionTitle,
 			descriptionMatches: descriptionHighlights || [],
-			labelEscapeNewLines: true,
-			supportIcons: mainItem.supportIcons
+			labelEscapeNewLines: true
 		};
 		options.extraClasses = mainItem.iconClasses;
 		options.italic = mainItem.italic;
@@ -538,7 +536,7 @@ class QuickPickItemElementRenderer extends BaseQuickInputListRenderer<QuickPickI
 				title = {
 					markdown: {
 						value: escape(element.saneDetail),
-						supportThemeIcons: supportsIcons(mainItem)
+						supportThemeIcons: true
 					},
 					markdownNotSupportedFallback: element.saneDetail
 				};
@@ -547,8 +545,7 @@ class QuickPickItemElementRenderer extends BaseQuickInputListRenderer<QuickPickI
 			data.detail.setLabel(element.saneDetail, undefined, {
 				matches: detailHighlights,
 				title,
-				labelEscapeNewLines: true,
-				supportIcons: mainItem.supportIcons
+				labelEscapeNewLines: true
 			});
 		} else {
 			data.detail.element.style.display = 'none';
@@ -1473,15 +1470,14 @@ export class QuickInputList extends Disposable {
 		else {
 			let currentSeparator: IQuickPickSeparator | undefined;
 			this._itemElements.forEach(element => {
-				const supportIcons = supportsIcons(element.item);
 				let labelHighlights: IMatch[] | undefined;
 				if (this.matchOnLabelMode === 'fuzzy') {
-					labelHighlights = this.matchOnLabel ? matchesFuzzyIconAware(query, parseLabel(element.saneLabel, supportIcons)) ?? undefined : undefined;
+					labelHighlights = this.matchOnLabel ? matchesFuzzyIconAware(query, parseLabelWithIcons(element.saneLabel)) ?? undefined : undefined;
 				} else {
-					labelHighlights = this.matchOnLabel ? matchesContiguousIconAware(queryWithWhitespace, parseLabel(element.saneLabel, supportIcons)) ?? undefined : undefined;
+					labelHighlights = this.matchOnLabel ? matchesContiguousIconAware(queryWithWhitespace, parseLabelWithIcons(element.saneLabel)) ?? undefined : undefined;
 				}
-				const descriptionHighlights = this.matchOnDescription ? matchesFuzzyIconAware(query, parseLabel(element.saneDescription || '', supportIcons)) ?? undefined : undefined;
-				const detailHighlights = this.matchOnDetail ? matchesFuzzyIconAware(query, parseLabel(element.saneDetail || '', supportIcons)) ?? undefined : undefined;
+				const descriptionHighlights = this.matchOnDescription ? matchesFuzzyIconAware(query, parseLabelWithIcons(element.saneDescription || '')) ?? undefined : undefined;
+				const detailHighlights = this.matchOnDetail ? matchesFuzzyIconAware(query, parseLabelWithIcons(element.saneDetail || '')) ?? undefined : undefined;
 
 				if (labelHighlights || descriptionHighlights || detailHighlights) {
 					element.labelHighlights = labelHighlights;
@@ -1666,14 +1662,6 @@ export class QuickInputList extends Disposable {
 		const { top, left } = this._container.getBoundingClientRect();
 		this._lastHoverListPosition = { top, left };
 	}
-}
-
-function supportsIcons(item: QuickPickItem): boolean {
-	return item.type === 'separator' || item.supportIcons !== false;
-}
-
-function parseLabel(label: string, supportIcons: boolean): IParsedLabelWithIcons {
-	return supportIcons ? parseLabelWithIcons(label) : { text: label };
 }
 
 function matchesContiguousIconAware(query: string, target: IParsedLabelWithIcons): IMatch[] | null {

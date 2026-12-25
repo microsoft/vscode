@@ -203,7 +203,6 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
-			machine_nonce: None,
 		}
 	}
 

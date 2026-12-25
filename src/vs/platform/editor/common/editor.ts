@@ -364,15 +364,12 @@ export interface IEditorOptions {
 	};
 
 	/**
-	 * Options that only apply when opening in a modal editor part.
+	 * Options that only apply when `MODAL_GROUP` is used for opening.
 	 */
 	modal?: IModalEditorPartOptions;
 }
 
 export interface IModalEditorPartOptions {
-
-	/** The window that hosts the modal. Defaults to the active window. */
-	readonly windowId?: number;
 
 	/**
 	 * Whether the modal editor should be maximized.

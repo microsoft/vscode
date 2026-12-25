@@ -23,7 +23,6 @@ import { USLayoutResolvedKeybinding } from '../../../../../platform/keybinding/c
 import { MockContextKeyService, MockKeybindingService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IEditorPane } from '../../../../common/editor.js';
-import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
@@ -510,7 +509,7 @@ suite('ScreenshotTool', () => {
 				editorService: {
 					openEditor: async (input: unknown) => {
 						opened.push(input as ImageCarouselEditorInput);
-						return upcastPartial<IEditorPane>({ group: upcastPartial<IEditorGroup>({ windowId: mainWindow.vscodeWindowId }) });
+						return upcastPartial<IEditorPane>({});
 					},
 				} as Partial<IEditorService>,
 			});

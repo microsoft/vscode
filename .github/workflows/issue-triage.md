@@ -5,14 +5,13 @@ description: >-
     assign an owner based on similar and recent issues.
 # Compile with the gh-aw version in the header of issue-triage.lock.yml:
 #   gh aw compile issue-triage
-# After compiling with gh-aw v0.89.21, adjust issue-triage.lock.yml:
-# - Remove jobs.activation.permissions.actions. This non-reusable workflow skips
-#   the run lookup and does not request the run creation time.
-# - Remove jobs.detection.permissions.contents and the "Checkout repository for
-#   patch context" step. Triage produces issue outputs, not repository patches.
-# - Set jobs.conclusion.permissions to {} because issue reporting is disabled.
-# Verify these post-generation edits with:
+# Then remove jobs.activation.permissions.actions and set jobs.conclusion.permissions
+# to {} in issue-triage.lock.yml and run:
 #   node --test build/lib/test/issueTriage.test.ts
+# In gh-aw v0.89.21, activation skips the run lookup for this non-reusable workflow
+# and does not request the run creation time, so it only needs contents: read.
+# The compiler also copies label-write permissions into conclusion even though all
+# issue reporting below is disabled. The tests guard these post-generation edits.
 on:
     workflow_dispatch:
         inputs:

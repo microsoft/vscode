@@ -586,7 +586,6 @@ function isBehaviorSnapshotNoise(type: ActionType): boolean {
 		case ActionType.SessionInputNeededSet:
 		case ActionType.SessionInputNeededRemoved:
 		case ActionType.SessionCustomizationsChanged:
-		case ActionType.SessionCustomizationRemoved:
 		case ActionType.SessionChangesetsChanged:
 		case ActionType.SessionMetaChanged:
 		case ActionType.SessionActivityChanged:

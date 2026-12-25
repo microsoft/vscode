@@ -4671,11 +4671,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._customizationInstallations.search(request);
 	}
 
-	async listCustomizationInstallations(_session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
-		// A passive inventory read cannot verify a policy session without a credential. Microsoft accounts authenticate in the runtime.
-		if (!this._githubCredentials.token && !isMicrosoftCopilotAccountContext(this._accountService.state.get())) {
-			throw new Error(localize('copilot.customizationInstallation.authenticationRequired', "Listing installed skills and MCP servers requires authentication."));
-		}
+	listCustomizationInstallations(_session: URI): Promise<readonly IAgentCustomizationInstallation[]> {
 		return this._customizationInstallations.list();
 	}
 
