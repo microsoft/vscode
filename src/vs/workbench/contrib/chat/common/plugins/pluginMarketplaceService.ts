@@ -5,7 +5,7 @@
 
 import { equals } from '../../../../../base/common/arrays.js';
 import { ThrottledDelayer, runWhenGlobalIdle } from '../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorMessage, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Event } from '../../../../../base/common/event.js';
 import { parse as parseJSONC } from '../../../../../base/common/json.js';
@@ -31,6 +31,7 @@ import { createDecorator } from '../../../../../platform/instantiation/common/in
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IMeteredConnectionService } from '../../../../../platform/meteredConnection/common/meteredConnection.js';
 import { ObservableMemento, observableMemento } from '../../../../../platform/observable/common/observableMemento.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { COPILOT_STRICT_MARKETPLACES_KEY, IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
@@ -38,7 +39,7 @@ import type { Dto } from '../../../../services/extensions/common/proxyIdentifier
 import { IWorkbenchGitHubService } from '../../../../services/github/common/githubService.js';
 import { AutoUpdateConfigurationKey, IExtensionsWorkbenchService } from '../../../extensions/common/extensions.js';
 import { customizationSearchMatchesAny } from '../aiCustomizationSearch.js';
-import { ChatConfiguration } from '../constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../constants.js';
 import { IAgentPluginRepositoryService } from './agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from './agentPluginService.js';
 import { FileBackedInstalledPluginsStore, IStoredInstalledPlugin } from './fileBackedInstalledPluginsStore.js';
@@ -271,6 +272,8 @@ export interface IPluginMarketplaceService {
 	readonly installedPlugins: IObservable<readonly IMarketplaceInstalledPlugin[]>;
 	/** Canonical IDs of marketplaces with updates detected by the periodic check. */
 	readonly marketplacesWithUpdates: IObservable<ReadonlySet<string>>;
+	/** Cancelled when AI is disabled, and unavailable until it is re-enabled. */
+	readonly autoUpdateToken: CancellationToken | undefined;
 	/**
 	 * Observable snapshot of the last {@link fetchMarketplacePlugins} result.
 	 * Empty until the first fetch completes. Views should use this for
@@ -448,9 +451,11 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	private readonly _lastFetchedPluginsStore: ObservableMemento<IStoredLastFetchedPlugins>;
 	private readonly _marketplacesWithUpdates = observableValue<ReadonlySet<string>>('marketplacesWithUpdates', new Set());
 	private readonly _updateCheckDelayer = this._register(new ThrottledDelayer<void>(PLUGIN_UPDATE_CHECK_INTERVAL_MS));
+	private readonly _marketplaceToken: IObservable<CancellationToken | undefined>;
 	private readonly _queryContinuations = new LRUCache<string, IPluginMarketplaceContinuation>(maxPluginMarketplaceContinuations);
 	private _updateChecksInitialized = false;
 	private _updateCheckRunning = false;
+	private _updateCheckPendingHydration = false;
 	private _queryGeneration = 0;
 
 	readonly onDidChangeMarketplaces: Event<void>;
@@ -476,6 +481,11 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 	) {
 		super();
+
+		// Each enabled period owns its requests, even if AI is turned back on before a response arrives.
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, _configurationService);
+		this._marketplaceToken = derived(this, reader => aiFeaturesDisabled.read(reader) ? undefined : cancelOnDispose(reader.store))
+			.recomputeInitiallyAndOnChange(this._store);
 
 		// File-backed store for installed plugins. The old cache location
 		// is passed so the store can rebase URIs during migration.
@@ -521,7 +531,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		// Only expose recommendations when the workspace is trusted.
 		const workspaceTrusted = observableFromEvent(this, this._workspaceTrustService.onDidChangeTrust, () => this._workspaceTrustService.isWorkspaceTrusted());
 		this.recommendedPlugins = derived(reader => {
-			if (!workspaceTrusted.read(reader)) {
+			if (!this._marketplaceToken.read(reader) || !workspaceTrusted.read(reader)) {
 				return new Set<string>();
 			}
 			const enabledMap = this._workspacePluginSettingsService.enabledPlugins.read(reader);
@@ -543,6 +553,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 					e.affectsConfiguration(ChatConfiguration.PluginMarketplaces) ||
 					e.affectsConfiguration(ChatConfiguration.ExtraMarketplaces),
 			) as Event<unknown> as Event<void>,
+			Event.fromObservableLight(this._marketplaceToken),
 			Event.fromObservableLight(this._workspacePluginSettingsService.extraMarketplaces),
 			Event.map(this._workspaceTrustService.onDidChangeTrust, () => { }),
 			Event.fromObservableLight(strictMarketplaces),
@@ -558,6 +569,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 					e => e.affectsConfiguration(AutoUpdateConfigurationKey)
 						|| e.affectsConfiguration(ChatConfiguration.ExtraMarketplaces),
 				),
+				Event.fromObservableLight(this._marketplaceToken),
 				Event.fromObservableLight(strictMarketplaces),
 			)(() => {
 				this._marketplacesWithUpdates.set(new Set(), undefined);
@@ -577,12 +589,19 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		// but the metadata map is empty). Modern entries match by plugin name;
 		// older entries without names fall back to matching by install URI.
 		this._register(autorun(reader => {
+			if (!this._marketplaceToken.read(reader)) {
+				return;
+			}
 			const entries = this._installedPluginsStore.value.read(reader);
 			const unhydrated = entries.filter(e => !this._pluginMetadata.has(e.pluginUri.toString()));
 			if (unhydrated.length > 0) {
-				this._hydratePluginMetadata(unhydrated);
+				this._hydratePluginMetadata(unhydrated, cancelOnDispose(reader.store));
 			}
 		}));
+	}
+
+	get autoUpdateToken(): CancellationToken | undefined {
+		return this._marketplaceToken.get();
 	}
 
 	clearUpdatesAvailable(marketplaceIds?: ReadonlySet<string>): void {
@@ -661,10 +680,20 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	}
 
 	async fetchMarketplacePlugins(token: CancellationToken, marketplaceIds?: ReadonlySet<string>, options?: IFetchMarketplacePluginsOptions): Promise<IMarketplacePlugin[]> {
-		if (!this._configurationService.getValue<boolean>(ChatConfiguration.PluginsEnabled)) {
+		const marketplaceToken = this._marketplaceToken.get();
+		if (!marketplaceToken || !this._configurationService.getValue<boolean>(ChatConfiguration.PluginsEnabled)) {
 			return [];
 		}
 
+		const lifetime = new DisposableStore();
+		try {
+			return await this._fetchMarketplacePlugins(CancellationToken.any([token, marketplaceToken], lifetime), marketplaceIds, options);
+		} finally {
+			lifetime.dispose();
+		}
+	}
+
+	private async _fetchMarketplacePlugins(token: CancellationToken, marketplaceIds?: ReadonlySet<string>, options?: IFetchMarketplacePluginsOptions): Promise<IMarketplacePlugin[]> {
 		// Effective set: user-facing `chat.plugins.marketplaces` (default + user)
 		// unioned with the enterprise policy-only `chat.plugins.extraMarketplaces`.
 		// `parseMarketplaceReferences` dedupes by canonical id.
@@ -688,14 +717,12 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 				return this._fetchFromClonedRepo(ref, token, options);
 			})
 		);
-		const plugins = results.flat();
-
-		// A cancelled fetch yields empty/partial results — committing those
-		// would wipe the observable list and blank out the marketplace UI.
+		// Do not publish or install partial results from a cancelled fetch.
 		if (token.isCancellationRequested) {
-			return plugins;
+			return [];
 		}
 
+		const plugins = results.flat();
 		const storedPlugins = marketplaceIds
 			? [...this.lastFetchedPlugins.get().filter(plugin => !marketplaceIds.has(plugin.marketplaceReference.canonicalId)), ...plugins]
 			: plugins;
@@ -992,8 +1019,8 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	 * that the derived {@link installedPlugins} observable re-evaluates with
 	 * the newly available metadata.
 	 */
-	private async _hydratePluginMetadata(entries: readonly IStoredInstalledPlugin[]): Promise<void> {
-		let hydrated = 0;
+	private async _hydratePluginMetadata(entries: readonly IStoredInstalledPlugin[], token: CancellationToken): Promise<void> {
+		const hydrated = new Map<string, IMarketplacePlugin>();
 
 		for (const entry of entries) {
 			const key = entry.pluginUri.toString();
@@ -1008,27 +1035,41 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 			}
 
 			try {
-				const plugins = await this._readPluginsForInstalledEntry(reference, CancellationToken.None);
+				const plugins = await this._readPluginsForInstalledEntry(reference, token);
+				if (token.isCancellationRequested) {
+					return;
+				}
 				// Preserve the manifest fallback for single-plugin sources without reclassifying removed or renamed entries.
 				const onlyPlugin = plugins.length === 1 ? plugins[0] : undefined;
 				const useInstalledManifest = plugins.length === 0 || (onlyPlugin?.sourceDescriptor.kind === PluginSourceKind.Archive && (!entry.name || onlyPlugin.name === entry.name));
 				const match = useInstalledManifest
 					? await this.readSinglePluginManifest(entry.pluginUri, reference)
 					: plugins.find(p => isPluginSourceSupported(p.sourceDescriptor.kind) && (entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri)));
+				if (token.isCancellationRequested) {
+					return;
+				}
 				if (match) {
-					this._pluginMetadata.set(key, match);
-					hydrated++;
+					hydrated.set(key, match);
 				}
 			} catch (err) {
+				if (token.isCancellationRequested) {
+					return;
+				}
 				this._logService.debug(`[PluginMarketplaceService] Failed to hydrate metadata for ${key}:`, err);
 			}
 		}
 
-		if (hydrated > 0) {
+		if (hydrated.size > 0) {
+			for (const [key, plugin] of hydrated) {
+				this._pluginMetadata.set(key, plugin);
+			}
 			// Touch the store to trigger the derived observable to re-evaluate
 			// now that _pluginMetadata has new entries.
 			const current = this._installedPluginsStore.get();
 			this._installedPluginsStore.set([...current], undefined);
+			if (this._updateCheckPendingHydration) {
+				this._scheduleUpdateCheck(0);
+			}
 		}
 	}
 
@@ -1106,6 +1147,7 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 		this._updateCheckDelayer.cancel();
 
 		if (this._store.isDisposed
+			|| !this._marketplaceToken.get()
 			|| this._meteredConnectionService.isConnectionMetered
 			|| this._marketplacesWithUpdates.get().size > 0
 			|| !this._hasAutoUpdateEnabledMarketplace()) {
@@ -1138,13 +1180,16 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 	}
 
 	private async _doRunUpdateCheck(): Promise<void> {
-		if (this._meteredConnectionService.isConnectionMetered) {
+		const token = this._marketplaceToken.get();
+		if (!token || this._meteredConnectionService.isConnectionMetered) {
 			return;
 		}
 
 		try {
 			const installed = this.installedPlugins.get();
-			if (installed.length === 0) {
+			// A due check can run before the installed plugin metadata is available.
+			this._updateCheckPendingHydration = installed.length === 0;
+			if (this._updateCheckPendingHydration) {
 				return;
 			}
 
@@ -1161,12 +1206,15 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 				seenMarketplaces.add(ref.canonicalId);
 
 				try {
-					const behind = await this._pluginRepositoryService.fetchRepository(ref);
+					const behind = await this._pluginRepositoryService.fetchRepository(ref, token);
 					if (behind) {
 						marketplacesWithUpdates.add(ref.canonicalId);
 					}
 				} catch (err) {
 					this._logService.debug(`[PluginMarketplaceService] Update check failed for ${ref.displayLabel}:`, err);
+				}
+				if (token.isCancellationRequested) {
+					return;
 				}
 			}
 

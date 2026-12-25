@@ -30,10 +30,11 @@ import { defaultButtonStyles } from '../../../../../../../platform/theme/browser
 import { getLocalModelErrorActionLabel } from '../../../agentSessions/agentHost/localModelErrorActions.js';
 import { buildLocalModelSetUpConsent, formatLocalModelBytes, formatLocalModelDuration, getLocalModelDrainingStreams, getLocalModelLoad, getLocalModelLoadProgress, getLocalModelLoadStepKey, getLocalModelSetUpAgreement, ILocalModelLicenseLink, ILocalModelSetUpConsent, isLocalModelReload, LocalModelEntryPath, LocalModelLoadTicker } from '../../../agentSessions/agentHost/localModelSetupFlow.js';
 import { getLocalModelServerStopId } from '../../../../../../services/agentHost/common/localModelService.js';
-import { createModelCardChoiceControl, IModelCardChoice } from './modelPickerCard.js';
-import { createMessageBanner } from './modelPickerHover.js';
+import { ILanguageModelPickerTabDetails } from '../../../languageModels/languageModelPickerTab.js';
+import { createModelCardChoiceControl, IModelCardChoice } from '../../../languageModels/modelPickerCard.js';
+import { createMessageBanner } from '../../../languageModels/modelPickerHover.js';
 import { formatLocalModelContextTokens, getLocalModelFamilyError, getLocalModelLoadStepLabel, getLocalModelOperationPercent, getLocalModelPausedLabel, getLocalModelPausedReasonLabel, getLocalModelPreparingLabel, getLocalModelRunningAction, getLocalModelServingContextTokens, getLocalModelStateLabel, getLocalModelThinkingProperty, getLocalModelThinkingTitle, ILocalModelDetails, ILocalModelDirectModelConfig, ILocalModelFamilyError, ILocalModelPickerActionRequest, needsLocalModelSetUpConsent } from './modelPickerLocalModelItems.js';
-import { getModelConfigChoices, setModelConfigValues } from './modelPickerModelConfig.js';
+import { getModelConfigChoices, setModelConfigValues } from '../../../languageModels/modelPickerModelConfig.js';
 
 /** The parts of the Status section that follow progress without a re-render. */
 interface IProgressElements {
@@ -295,7 +296,7 @@ class LocalModelStateActionViewItem extends ActionViewItem {
  * memory warning, error, progress, setup consent, thinking level, context size and Use in Auto. Updates follow the
  * family's status and keep keyboard focus.
  */
-export class LocalModelCard extends DisposableStore {
+export class LocalModelCard extends DisposableStore implements ILanguageModelPickerTabDetails {
 
 	readonly element = dom.$('.chat-model-card.chat-local-model-card');
 	readonly headerElement = dom.$('.chat-model-card-header.chat-local-model-card-header');
@@ -365,8 +366,12 @@ export class LocalModelCard extends DisposableStore {
 		}));
 	}
 
-	get familyId(): string {
+	get detailsId(): string {
 		return this._details.family.familyId;
+	}
+
+	get name(): string {
+		return this._details.family.displayName;
 	}
 
 	/** Shows the family's latest status, keeping keyboard focus; a change of state, or of a load's step, is announced. */

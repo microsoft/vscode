@@ -6,6 +6,10 @@
 import { stripVTControlCharacters } from 'util';
 import type { IGitErrorData } from './git';
 
+export function isGitHubFileSizeLimitError(stderr: string | undefined): boolean {
+	return /^remote: error: (?:GH001: Large files detected\b|File .+; this exceeds GitHub's file size limit\b)/im.test(stripVTControlCharacters(stderr ?? ''));
+}
+
 export function getGitErrorHint(commandId: string, error: IGitErrorData): string | undefined {
 	// Git forwards all hook output to stderr, including checks that passed before a failure.
 	if (error.stderr && !error.stdout && commandId.startsWith('git.commit') && !commandId.startsWith('git.commitMessage')) {

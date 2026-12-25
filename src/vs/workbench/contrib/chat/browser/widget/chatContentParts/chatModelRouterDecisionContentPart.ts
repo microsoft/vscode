@@ -9,7 +9,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { autoModeRoutingTitle } from '../../../common/chatAutoModeExplainability.js';
 import { IChatAutoModeResolutionPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
-import { modelRouterIcon } from '../input/modelPicker/modelProviderIcons.js';
+import { modelRouterIcon } from '../../languageModels/modelProviderIcons.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
 import { SubagentChatToolbar } from './chatSubagentOpenChat.js';
 

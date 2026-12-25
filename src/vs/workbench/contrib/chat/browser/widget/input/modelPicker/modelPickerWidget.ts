@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import './media/modelPicker.css';
+import '../../../languageModels/media/modelPicker.css';
 
 import * as dom from '../../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../../base/browser/keyboardEvent.js';
@@ -19,7 +19,6 @@ import { disposableTimeout } from '../../../../../../../base/common/async.js';
 import { autorun, IObservable } from '../../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../../nls.js';
-import { IActionListHeaderLink } from '../../../../../../../platform/actionWidget/browser/actionList.js';
 import { IAgentConnection } from '../../../../../../../platform/agentHost/common/agentService.js';
 import { LocalModelEnabledSettingId } from '../../../../../../../platform/agentHost/common/localModel.js';
 import { ModelRouterEnabledSettingId } from '../../../../../../../platform/agentHost/common/modelRouterConfig.js';
@@ -30,7 +29,7 @@ import { getManagedSupportUrl, IManagedSettingsService } from '../../../../../..
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
 import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, isCopilotHydraFusionModelId } from '../../../../../../../platform/agentHost/common/copilotCliConfig.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
+import { IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import { COPILOT_VENDOR_ID, getLanguageModelProviderDisplayName, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isUserProvidedModel } from '../../../../common/languageModels.js';
 import { getAddModelsUnavailableReason, getRemoteCopilotAgentHostAuthority, SessionType } from '../../../../common/chatSessionsService.js';
 import { IAgentHostModelRouterStatusService } from '../../../agentSessions/agentHost/agentHostModelRouterStatusService.js';
@@ -50,28 +49,31 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { getOrganizationSupportActionTooltip, openOrganizationSupport } from '../../../../../../services/policies/common/organizationSupport.js';
 import { getCompactCodicon } from '../../../chatIcons.js';
 import { renderChatInputPickerSplit, renderModelChipChevron } from '../chatInputPickerActionItem.js';
-import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from './modelPickerItems.js';
-import { requiresNewerVSCode } from './modelPickerItemPrimitives.js';
+import { getAgentModelPickerInput } from './modelPickerAgentModels.js';
+import { LocalModelPickerTab } from './modelPickerLocalModelTab.js';
+import { getCacheBreakNotices } from './modelPickerCacheNotices.js';
+import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from '../../../languageModels/modelPickerItems.js';
+import { requiresNewerVSCode } from '../../../languageModels/modelPickerItemPrimitives.js';
 import { renderModelConfigurationButton } from './modelPickerConfiguration.js';
-import { getCompactModelPickerIcon } from './modelProviderIcons.js';
-import { ILanguageModelPickerChatInput, LanguageModelPicker } from './languageModelPicker.js';
+import { getCompactModelPickerIcon } from '../../../languageModels/modelProviderIcons.js';
+import { ILanguageModelPickerTab } from '../../../languageModels/languageModelPickerTab.js';
+import { ILanguageModelPickerChatInput, ILanguageModelPickerOpenOptions, LanguageModelPicker } from '../../../languageModels/languageModelPicker.js';
 import { IModelPickerOpenTrigger, ModelPickerTelemetrySession } from './modelPickerTelemetry.js';
-import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from './modelPickerModelConfig.js';
-import { IModelPickerProviderPlaceholder } from './modelPickerTabs.js';
-import { getOrganizationDefaultDescription, getOrganizationDefaultModel } from './modelPickerBadges.js';
+import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from '../../../languageModels/modelPickerModelConfig.js';
+import { IModelPickerProviderPlaceholder } from '../../../languageModels/modelPickerTabs.js';
+import { getOrganizationDefaultDescription, getOrganizationDefaultModel } from '../../../languageModels/modelPickerBadges.js';
 import { formatLocalModelOnDeviceName, ILocalModelPickerActionEvent, isLocalModelDirectRow, ModelPickerLocalModels } from './modelPickerLocalModelItems.js';
-import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup, shouldShowCacheBreakHint as computeShouldShowCacheBreakHint } from './modelPickerPresentation.js';
+import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup } from '../../../languageModels/modelPickerPresentation.js';
 
 /** Trusted caller options for opening a searchable picker without toggling it closed. */
-export interface IModelPickerOpenOptions {
-	readonly startComparison?: boolean;
-	readonly initialFilterValue?: string;
-	readonly initialFocusItemId?: string;
+export interface IModelPickerOpenOptions extends Omit<ILanguageModelPickerOpenOptions, 'hostTabDetailsId'> {
 	/** Opens the "On This Device" tab at this family's detail page, including one that needs setup and has no model to select yet. */
 	readonly localModelFamilyId?: string;
 }
 
-const CACHE_BREAK_HINT_DISMISSED_STORAGE_KEY = 'chat.cacheBreakHintDismissed';
+function toPickerOpenOptions({ localModelFamilyId, ...options }: IModelPickerOpenOptions): ILanguageModelPickerOpenOptions {
+	return { ...options, hostTabDetailsId: localModelFamilyId };
+}
 
 const MODEL_PICKER_MINIMUM_LABEL_WIDTH = 60;
 const MODEL_PICKER_NAME_CHROME_WIDTH = 30;
@@ -587,20 +589,6 @@ export class ModelPickerWidget extends Disposable {
 		}));
 	}
 
-	/** The "Learn more" header link for cache-break hints; `undefined` when the product has no URL. */
-	private getCacheBreakLearnMoreLink(): IActionListHeaderLink | undefined {
-		const url = this._productService.defaultChatAgent?.optimizeUsageDocumentationUrl;
-		return url ? { label: localize('chat.cacheBreak.learnMore', "Learn more"), uri: URI.parse(url) } : undefined;
-	}
-
-	private isCacheBreakHintDismissed(): boolean {
-		return this._storageService.getBoolean(CACHE_BREAK_HINT_DISMISSED_STORAGE_KEY, StorageScope.APPLICATION, false);
-	}
-
-	private dismissCacheBreakHint(): void {
-		this._storageService.store(CACHE_BREAK_HINT_DISMISSED_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
-	}
-
 	/**
 	 * The picker's current availability, derived once so the label states and the "nothing to switch
 	 * to" hint suppression (#325185) cannot disagree.
@@ -613,17 +601,6 @@ export class ModelPickerWidget extends Disposable {
 		const activating = reason === undefined && empty && this._activatingAfterTrust;
 		const genericNoModels = reason === undefined && !activating && empty && !this._delegate.getPresentationOptions().showAutoModel;
 		return { reason, activating, genericNoModels, noModels: reason !== undefined || activating || genericNoModels };
-	}
-
-	/** Thin wrapper over {@link computeShouldShowCacheBreakHint} that supplies this picker's live state. */
-	private shouldShowCacheBreakHint(excludeAutoModel: boolean, availability: IModelPickerAvailability): boolean {
-		return computeShouldShowCacheBreakHint({
-			dismissed: this.isCacheBreakHintDismissed(),
-			cacheWarm: this._delegate.isCacheWarm?.() ?? false,
-			noModelsAvailable: availability.noModels,
-			excludeAutoModel,
-			selectedModelIsAuto: !!this._selectedModel && isAutoModel(this._selectedModel),
-		});
 	}
 
 	/**
@@ -736,10 +713,15 @@ export class ModelPickerWidget extends Disposable {
 			&& this._languageModelsService.getLanguageModelIds().some(id => this._languageModelsService.lookupLanguageModel(id)?.targetChatSessionType === SessionType.AgentHostCopilot);
 	}
 
+	private _getLocalModelTab(): ILanguageModelPickerTab | undefined {
+		const presentation = this._localModelsController?.getPresentation();
+		return presentation && this._instantiationService.createInstance(LocalModelPickerTab, presentation);
+	}
+
 	/** Updates an open picker's on-device rows in place, keeping keyboard focus on the row, and an on-device model's readout. */
 	private _refreshLocalModels(): void {
 		if (this._languageModelPicker.value?.isVisible) {
-			this._languageModelPicker.value.setLocalModels(this._localModelsController?.getPresentation());
+			this._languageModelPicker.value.setHostTab(this._getLocalModelTab());
 		}
 		if (this._selectedModel && isLocalModelDirectRow(this._selectedModel)) {
 			this._renderLabel();
@@ -801,7 +783,7 @@ export class ModelPickerWidget extends Disposable {
 				}
 			})
 			: undefined;
-		picker.showChat(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
+		picker.showChat(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options && toPickerOpenOptions(options));
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.
 			this._languageModelPickerHideListener.clear();
@@ -833,7 +815,7 @@ export class ModelPickerWidget extends Disposable {
 		}
 		if (this._languageModelPicker.value?.isVisible) {
 			if (options) {
-				this._languageModelPicker.value.openWithFilter(options);
+				this._languageModelPicker.value.openWithFilter(toPickerOpenOptions(options));
 			} else {
 				this._languageModelPicker.value.hide();
 			}
@@ -909,10 +891,8 @@ export class ModelPickerWidget extends Disposable {
 				this._languageModelsService.unpinModel(modelIdentifier, telemetry);
 			}
 		};
-		const showCacheBreakHint = this.shouldShowCacheBreakHint(/* excludeAutoModel */ true, availability);
-		const showConfigurationCacheBreakHint = this.shouldShowCacheBreakHint(/* excludeAutoModel */ false, availability);
 		this._showLanguageModelPicker(anchorElement, {
-			agentModelPreferences: this._delegate.getAgentModelPreferences?.(),
+			...getAgentModelPickerInput(this._delegate.getAgentModelPreferences?.(), this._instantiationService),
 			comparison: this._delegate.comparison,
 			models,
 			comparisonModels,
@@ -945,17 +925,14 @@ export class ModelPickerWidget extends Disposable {
 				telemetrySession.logConfigurationChange(model, group, key, fromValue, toValue, requestedAt);
 				this._renderLabel();
 			},
-			cacheBreakHint: showCacheBreakHint ? {
-				text: localize('chat.modelPicker.cacheBreakHint', "Switching models mid-session resets the prompt cache and may increase cost."),
-				link: this.getCacheBreakLearnMoreLink(),
-				dismiss: () => this.dismissCacheBreakHint(),
-			} : undefined,
-			configurationCacheBreakHint: showConfigurationCacheBreakHint ? {
-				text: localize('chat.config.cacheBreakHint', "Changing these options mid-session resets the prompt cache and may increase cost."),
-				link: this.getCacheBreakLearnMoreLink(),
-				dismiss: () => this.dismissCacheBreakHint(),
-			} : undefined,
-			localModels: localModels?.getPresentation(),
+			...getCacheBreakNotices({
+				cacheWarm: this._delegate.isCacheWarm?.() ?? false,
+				noModelsAvailable: availability.noModels,
+				selectedModelIsAuto: !!this._selectedModel && isAutoModel(this._selectedModel),
+			}, this._storageService, this._productService),
+			hostTab: this._getLocalModelTab(),
+			// On-device models stay out of the other tabs also while their status is unknown.
+			isHostTabModel: isLocalModelDirectRow,
 		}, telemetrySession, showDetails ? this._selectedModel?.identifier : undefined, focusConfiguration, options);
 	}
 

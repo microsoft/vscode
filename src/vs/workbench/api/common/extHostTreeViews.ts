@@ -807,6 +807,9 @@ class ExtHostTreeView<T> extends Disposable {
 
 			return coalesce(items);
 		} finally {
+			if (this._childrenFetchTokens.get(fetchKey) === requestId) {
+				this._childrenFetchTokens.delete(fetchKey);
+			}
 			cts.dispose();
 		}
 	}

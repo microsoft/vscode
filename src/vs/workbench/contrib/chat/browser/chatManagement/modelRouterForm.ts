@@ -12,7 +12,6 @@ import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
-import { ISelectOptionItem, SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
 import { IRadioOptionItem, Radio } from '../../../../../base/browser/ui/radio/radio.js';
 import { Checkbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { Action } from '../../../../../base/common/actions.js';
@@ -21,25 +20,25 @@ import { getErrorMessage } from '../../../../../base/common/errors.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { formatTokenCount } from '../../../../../base/common/numbers.js';
 import { equals } from '../../../../../base/common/objects.js';
+import { derived, ISettableObservable, observableSignal, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { getFusionAutoModeTierLabel } from '../../../../../platform/agentHost/common/autoModeTiers.js';
 import { isSameModelReference, MODEL_ROUTER_FUSION_FALLBACK, MODEL_ROUTER_MAX_ROUTES, ModelRouterContextSize, ModelRouterEffortLevel, ModelRouterFusionFallback, modelRouterFusionFallbacks, ModelRouterSwitching } from '../../../../../platform/agentHost/common/modelRouter.js';
-import { getReasoningEffortLabel, reasoningEffortLevels } from '../../../../../platform/agentHost/common/reasoningEffort.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
-import { hasNativeContextMenu } from '../../../../../platform/window/common/window.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { defaultButtonStyles, defaultCheckboxStyles, defaultSelectBoxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { defaultButtonStyles, defaultCheckboxStyles, getInputBoxStyle } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { settingsTextInputBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { IconPicker } from '../../../../services/userDataProfile/browser/iconPicker.js';
-import { getModelRouterIcon } from '../widget/input/modelPicker/modelProviderIcons.js';
+import { ILanguageModelChatMetadataAndIdentifier } from '../../common/languageModels.js';
+import { LanguageModelSelectBox } from '../languageModels/languageModelSelectBox.js';
+import { getModelRouterIcon } from '../languageModels/modelProviderIcons.js';
+import { createUnlistedModel, getModelRouterEfforts, modelRouterAutoEffort, modelRouterOnlyRouteEffort, ModelRouterRouteConfiguration, ModelRouterUnsetEffort } from './modelRouterRouteConfiguration.js';
 import { IModelRouterFusion, IModelRouterFusionLevel, IOpenedModelRouter, IRoutableModel, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -102,7 +101,8 @@ export class ModelRouterForm extends Disposable {
 	private readonly errorElement: HTMLElement;
 	private readonly saveButton: Button;
 	private readonly routeDisposables = this._register(new DisposableStore());
-	private models: readonly IRoutableModel[];
+	/** The agent's models, which can be listed after the form opens, and change while it is open. */
+	private readonly models: ISettableObservable<readonly IRoutableModel[]>;
 	private readonly routes: IModelRouterFormRoute[];
 	/** The route a chat runs on when none clearly fits. */
 	private fallbackRoute: IModelRouterFormRoute | undefined;
@@ -156,17 +156,17 @@ export class ModelRouterForm extends Disposable {
 		/** The router to change. Without one the form is for a new router. */
 		private readonly existing: IOpenedModelRouter | undefined,
 		@IContextViewService private readonly contextViewService: IContextViewService,
-		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IContextKeyService contextKeyService: IContextKeyService,
-		@IInstantiationService instantiationService: IInstantiationService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IHoverService hoverService: IHoverService,
 	) {
 		super();
-		this.models = viewModel.getRoutableModels();
+		const models = viewModel.getRoutableModels();
+		this.models = observableValue(this, models);
 		this.routes = existing
 			? existing.router.routes.map((route, from) => ({ name: route.name ?? '', models: route.models, effort: route.effort, contextSize: route.contextSize, when: route.when, guidance: route.mainAgentGuidance ?? '', from }))
-			: [newRoute(this.models[0]), newRoute(this.models[1] ?? this.models[0])];
+			: [newRoute(models[0]), newRoute(models[1] ?? models[0])];
 		this.initialRoutes = [...this.routes];
 		const fallback = existing?.router.fallback;
 		this.fallbackRoute = this.routes[typeof fallback === 'number' ? fallback : 0];
@@ -304,13 +304,12 @@ export class ModelRouterForm extends Disposable {
 				this.updateChanged();
 			}
 			const models = viewModel.getRoutableModels();
-			if (equals(models, this.models)) {
+			if (equals(models, this.models.get())) {
 				return;
 			}
-			this.models = models;
 			// A route drawn before there were models has none. Each starts on a different model, as it does in a form opened later.
 			for (const route of this.routes) {
-				const model = route.models.length ? undefined : this.getUnusedModel();
+				const model = route.models.length ? undefined : this.getUnusedModel(models);
 				if (model) {
 					route.models = [model.reference];
 					// A route the form opened with that is given its model now is still as it opened, whatever else has changed.
@@ -320,7 +319,9 @@ export class ModelRouterForm extends Disposable {
 					}
 				}
 			}
-			this.renderRoutesKeepingFocus();
+			// The routes' fields follow the models in place, which leaves the focus, and a list of models that is open, where they are.
+			this.models.set(models, undefined);
+			this.updateChanged();
 		}));
 
 		this.errorElement = DOM.append(this.element, $('.mcp-config-form-error', { 'aria-live': 'polite' }));
@@ -360,8 +361,8 @@ export class ModelRouterForm extends Disposable {
 	}
 
 	/** The first model no route is on yet, as routes without a name can't share one. The first model when every model has a route. */
-	private getUnusedModel(): IRoutableModel | undefined {
-		return this.models.find(model => !this.routes.some(route => route.models.some(reference => isSameModelReference(reference, model.reference)))) ?? this.models[0];
+	private getUnusedModel(models = this.models.get()): IRoutableModel | undefined {
+		return models.find(model => !this.routes.some(route => route.models.some(reference => isSameModelReference(reference, model.reference)))) ?? models[0];
 	}
 
 	/** Measures the fields again, as the text of one that grows with it wraps differently at another width. */
@@ -418,23 +419,6 @@ export class ModelRouterForm extends Disposable {
 			DOM.append(labelElement, $('span.mcp-config-form-optional', undefined, localize('modelRouterForm.optional', "(optional)")));
 		}
 		return field;
-	}
-
-	private appendSelect(parent: HTMLElement, options: ISelectOptionItem[], selected: number, ariaLabel: string, onSelect: (index: number) => void): SelectBox {
-		const select = this.routeDisposables.add(new SelectBox(options, selected, this.contextViewService, defaultSelectBoxStyles, { useCustomDrawn: !hasNativeContextMenu(this.configurationService), ariaLabel }));
-		select.render(DOM.append(parent, $('.model-router-form-route-select')));
-		this.setSelectOptions(select, options, selected);
-		this.routeDisposables.add(select.onDidSelect(event => {
-			onSelect(event.index);
-			this.updateChanged();
-		}));
-		return select;
-	}
-
-	/** A select with a single option has nothing to choose, so it is turned off. */
-	private setSelectOptions(select: SelectBox, options: ISelectOptionItem[], selected: number): void {
-		select.setOptions(options, selected);
-		select.setEnabled(options.length > 1);
 	}
 
 	private renderRoutes(): void {
@@ -548,25 +532,18 @@ export class ModelRouterForm extends Disposable {
 			: localize('modelRouterForm.switching.oneRoute', "A router with one route has nothing to switch between.");
 	}
 
-	/** Draws the routes again without taking the keyboard focus, or the caret, from the field being typed in. */
-	private renderRoutesKeepingFocus(): void {
-		const index = this.routeInputs.findIndex(input => input.hasFocus());
-		const { selectionStart, selectionEnd } = this.routeInputs[index]?.inputElement ?? {};
-		this.renderRoutes();
-		// The routes are the ones they were, so each has its fields where they were.
-		const input = this.routeInputs[index];
-		if (input) {
-			input.focus();
-			input.inputElement.setSelectionRange(selectionStart ?? null, selectionEnd ?? null);
+	/** What a route on `model` runs at when it sets no effort. The router picks one with the route, when it has more than one, unless its file says otherwise. */
+	private getUnsetEffort(model: ILanguageModelChatMetadataAndIdentifier): ModelRouterUnsetEffort {
+		const effort = this.existing?.router.effort ?? modelRouterAutoEffort;
+		if (effort === modelRouterAutoEffort) {
+			// Copilot Fusion is only a route of its own where the agent has it.
+			return this.routes.length > 1 || (this.usesFusion && this.fusion) ? modelRouterAutoEffort : modelRouterOnlyRouteEffort;
 		}
+		return getModelRouterEfforts(model).find(level => level === effort);
 	}
 
 	private renderRoute(route: IModelRouterFormRoute, index: number): void {
 		const position = index + 1;
-		// A model the file names that the agent does not list, such as a family, is offered as it is written, with every setting a route can have.
-		const written = route.models[0];
-		const models = !written || this.models.some(candidate => candidate.reference === written) ? this.models : [...this.models, { reference: written, name: written, efforts: reasoningEffortLevels }];
-		const defaultOption = localize('modelRouterForm.route.default', "Default");
 		const card = DOM.append(this.routesElement, $('.model-router-form-route', { role: 'group', 'aria-label': localize('modelRouterForm.route.aria', "Route {0}", position) }));
 
 		const header = DOM.append(card, $('.model-router-form-route-header'));
@@ -596,41 +573,54 @@ export class ModelRouterForm extends Disposable {
 		this.routeInputs.push(nameInput);
 
 		const modelField = this.appendRouteField(settings, localize('modelRouterForm.route.model', "Model"));
-		const effortSelect = this.appendSelect(
-			this.appendRouteField(settings, localize('modelRouterForm.route.effort', "Effort")),
-			[{ text: defaultOption }],
-			0,
-			localize('modelRouterForm.route.effort.aria', "Route {0} effort", position),
-			selected => route.effort = selected === 0 ? undefined : efforts[selected - 1],
-		);
-		const contextSelect = this.appendSelect(
-			this.appendRouteField(settings, localize('modelRouterForm.route.context', "Context")),
-			[{ text: defaultOption }],
-			0,
-			localize('modelRouterForm.route.context.aria', "Route {0} context size", position),
-			selected => route.contextSize = selected === 1 ? 'long' : undefined,
-		);
-		let efforts: ModelRouterEffortLevel[] = [];
-		// Effort and context are per model. Their selects change in place, as drawing the routes again makes the form flicker.
-		const updateModelSettings = () => {
-			const model = models.find(candidate => candidate.reference === route.models[0]);
-			const isListed = !!model && this.models.includes(model);
-			// What the file says is offered even where the model does not list it, so that saving changes nothing by itself.
-			efforts = [...(model?.efforts ?? []), ...(route.effort && !model?.efforts.includes(route.effort) ? [route.effort] : [])];
-			const longContext = model?.longContextTokens
-				? localize('modelRouterForm.route.context.long', "Long ({0})", formatTokenCount(model.longContextTokens))
-				: route.contextSize === 'long' || !isListed && route.models[0] ? localize('modelRouterForm.route.context.longUnknown', "Long") : undefined;
-			this.setSelectOptions(effortSelect, [{ text: defaultOption }, ...efforts.map(level => ({ text: getReasoningEffortLabel(level) }))], route.effort ? efforts.indexOf(route.effort) + 1 : 0);
-			this.setSelectOptions(contextSelect, [{ text: defaultOption }, ...(longContext ? [{ text: longContext }] : [])], route.contextSize === 'long' ? 1 : 0);
-		};
-		this.appendSelect(modelField, models.map(candidate => ({ text: candidate.name })), Math.max(0, models.findIndex(candidate => candidate.reference === written)), localize('modelRouterForm.route.model.aria', "Route {0} model", position), selected => {
-			route.models = [models[selected].reference];
+		const routeModelChanged = observableSignal(this);
+		const written = route.models[0];
+		// What the file names that the agent does not list is offered too, so that the route can stay on it.
+		const models = derived(this, reader => {
+			routeModelChanged.read(reader);
+			const listed = this.models.read(reader);
+			const references = [...new Set([written, route.models[0]])].filter(reference => reference && !listed.some(candidate => isSameModelReference(candidate.reference, reference)));
+			return [...listed, ...references.map((reference): IRoutableModel => ({ reference, name: reference, model: createUnlistedModel(reference, listed.map(candidate => candidate.model)) }))];
+		});
+		const modelList = derived(this, reader => models.read(reader).map(candidate => candidate.model));
+		const routeModel = derived(this, reader => {
+			routeModelChanged.read(reader);
+			const reference = route.models[0];
+			return models.read(reader).find(candidate => !!reference && isSameModelReference(candidate.reference, reference))?.model;
+		});
+		const setModel = (model: ILanguageModelChatMetadataAndIdentifier) => {
+			const reference = models.get().find(candidate => candidate.model.identifier === model.identifier)?.reference;
+			if (!reference) {
+				return;
+			}
+			// Effort, context and the models to fall back to are per model, so they start over.
+			route.models = [reference];
 			route.effort = undefined;
 			route.contextSize = undefined;
-			updateModelSettings();
-		});
-		updateModelSettings();
-
+			routeModelChanged.trigger(undefined);
+			this.updateChanged();
+		};
+		const configuration = this.routeDisposables.add(new ModelRouterRouteConfiguration(route, {
+			getModel: () => routeModel.get(),
+			findModel: identifier => modelList.get().find(candidate => candidate.identifier === identifier),
+			setModel,
+			getUnsetEffort: model => this.getUnsetEffort(model),
+			routerContextSize: this.existing?.router.contextSize,
+			hasOtherModels: () => route.models.length > 1,
+		}));
+		this.routeDisposables.add(configuration.onDidChange(() => this.updateChanged()));
+		const modelSelect = this.routeDisposables.add(this.instantiationService.createInstance(LanguageModelSelectBox, modelField, {
+			models: modelList,
+			selectedModel: routeModel,
+			modelConfiguration: configuration,
+			ariaLabel: localize('modelRouterForm.route.model.aria', "Route {0} model", position),
+		}));
+		this.routeDisposables.add(modelSelect.onDidSelectModel(({ model, source }) => {
+			// Only the user changes what the file says.
+			if (source === 'user' && model.identifier !== routeModel.get()?.identifier) {
+				setModel(model);
+			}
+		}));
 		const whenInput = this.appendInput(this.appendRouteField(card, localize('modelRouterForm.route.when', "When to use it")), localize('modelRouterForm.route.when.placeholder', "Building a feature or fixing a bug"), localize('modelRouterForm.route.when.aria', "When to use route {0}", position), this.routeDisposables, true, value => this.viewModel.getWhenProblem(value, this.getRouteCount()));
 		whenInput.value = route.when;
 		if (this.checkedRoutes.has(route)) {

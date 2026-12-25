@@ -25,11 +25,7 @@ export class McpGalleryManifestService extends WorkbenchMcpGalleryManifestServic
 	) {
 		super(productService, remoteAgentService, requestService, logService, configurationService);
 
-		const channel = sharedProcessService.getChannel('mcpGalleryManifest');
-		this.getMcpGalleryManifest().then(manifest => {
-			channel.call('setMcpGalleryManifest', [manifest]);
-			this._register(this.onDidChangeMcpGalleryManifest(manifest => channel.call('setMcpGalleryManifest', [manifest])));
-		});
+		void this.syncMcpGalleryManifest(sharedProcessService.getChannel('mcpGalleryManifest'));
 	}
 
 }

@@ -448,6 +448,7 @@ export function isAgentExtensionEnabledAndSettled(status: AgentExtensionStatus):
 export interface IAgentExtensionInfo {
 	readonly id: string;
 	readonly name: string;
+	/** The extension entrypoint, when known. */
 	readonly resource?: URI;
 	readonly source: AgentExtensionSource;
 	/** Persisted enabled entries use `unknown`; only a live session can report `running`, `dormant`, `failed`, or `starting`. */

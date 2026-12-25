@@ -52,7 +52,7 @@ import {
 import { Extensions, IExtensionFeaturesRegistry, IExtensionFeatureTableRenderer, IRenderedData, IRowData, ITableData } from '../../../../services/extensionManagement/common/extensionFeatures.js';
 import * as extensionsRegistry from '../../../../services/extensions/common/extensionsRegistry.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
-import { ChatConfiguration } from '../constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../constants.js';
 import { ContributionEnablementState, IEnablementModel } from '../enablement.js';
 import { AUTOMATION_BLUEPRINT_FILE_SUFFIX, parseAutomationBlueprint } from '../automations/automationBlueprint.js';
 import { HookType } from '../promptSyntax/hookTypes.js';
@@ -111,12 +111,18 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
 
 		const pluginsEnabled = observableConfigValue(ChatConfiguration.PluginsEnabled, true, configurationService);
 
-		const discoveries: IAgentPluginDiscoveryWithPriority[] = [];
-		for (const registration of agentPluginDiscoveryRegistry.getAll()) {
-			const discovery = instantiationService.createInstance(registration.descriptor);
-			this._register(discovery);
-			discoveries.push({ discovery, priority: registration.priority, order: registration.order });
-		}
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, configurationService);
+		const discoveries = derived(this, reader => {
+			if (aiFeaturesDisabled.read(reader)) {
+				return [];
+			}
+			return agentPluginDiscoveryRegistry.getAll().map(({ descriptor, priority, order }) => {
+				const discovery = reader.store.add(instantiationService.createInstance(descriptor));
+				discovery.start(this.enablementModel);
+				return { discovery, priority, order };
+			});
+		});
+		const discovered = derived(this, reader => readDiscoveredAgentPlugins(discoveries.read(reader), reader));
 
 		// Policy-driven enforcement, applied after discovery so that enterprise
 		// policy is honored regardless of which discovery source surfaces a
@@ -127,7 +133,7 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
 		);
 
 		const authoritativeEnablement = derived(reader => {
-			const discoveredPlugins = readDiscoveredAgentPlugins(discoveries, reader);
+			const discoveredPlugins = discovered.read(reader);
 			const policy = enabledPluginsPolicy.read(reader);
 			const result = new Map<string, boolean>();
 			if (discoveredPlugins) {
@@ -147,7 +153,7 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
 			if (!pluginsEnabled.read(reader)) {
 				return new Map<string, readonly string[]>();
 			}
-			const discoveredPlugins = readDiscoveredAgentPlugins(discoveries, reader);
+			const discoveredPlugins = discovered.read(reader);
 			if (!discoveredPlugins) {
 				return new Map<string, readonly string[]>();
 			}
@@ -172,15 +178,11 @@ export class AgentPluginService extends Disposable implements IAgentPluginServic
 
 		this.enablementModel = new RuntimeAgentPluginCollisionEnablementModel(baseEnablementModel, collisionGroups, authoritativeEnablement);
 
-		for (const { discovery } of discoveries) {
-			discovery.start(this.enablementModel);
-		}
-
 		this.plugins = derived(read => {
 			if (!pluginsEnabled.read(read)) {
 				return [];
 			}
-			const discoveredPlugins = readDiscoveredAgentPlugins(discoveries, read);
+			const discoveredPlugins = discovered.read(read);
 			if (!discoveredPlugins) {
 				return [];
 			}
@@ -1114,8 +1116,10 @@ export class ExtensionAgentPluginDiscovery extends AbstractAgentPluginDiscovery 
 				scheduler.schedule();
 			}
 		}));
-		epPlugins.setHandler((_extensions, delta) => {
-			for (const ext of delta.added) {
+		let initial = true;
+		this._register(epPlugins.setHandler((extensions, delta) => {
+			// Discovery can be re-enabled after the extension point has already received multiple deltas.
+			for (const ext of initial ? extensions : delta.added) {
 				for (const raw of ext.value) {
 					if (!raw.path) {
 						ext.collector.error(localize('extension.plugin.missing.path', "Extension '{0}' cannot register a chatPlugins entry without a path.", ext.description.identifier.value));
@@ -1142,9 +1146,10 @@ export class ExtensionAgentPluginDiscovery extends AbstractAgentPluginDiscovery 
 					this._extensionPlugins.delete(extensionPluginKey(ext.description.identifier, raw.path));
 				}
 			}
+			initial = false;
 			this._rebuildWhenKeys();
 			scheduler.schedule();
-		});
+		}));
 
 		scheduler.schedule();
 	}

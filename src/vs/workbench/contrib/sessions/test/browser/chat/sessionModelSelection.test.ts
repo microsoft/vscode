@@ -24,7 +24,7 @@ import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../..
 import { getSelectedModelStorageKey, storeSelectedModel } from '../../../../chat/common/chatSelectedModel.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../../chat/common/constants.js';
 import { isAutomationModelConfiguration } from '../../../../chat/common/automations/automation.js';
-import { buildModelPickerDestinations } from '../../../../chat/browser/widget/input/modelPicker/modelPickerTabs.js';
+import { buildModelPickerDestinations } from '../../../../chat/browser/languageModels/modelPickerTabs.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, LanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { ILanguageModelsConfigurationService, ILanguageModelsProviderGroup } from '../../../../chat/common/languageModelsConfiguration.js';
 import { isInConversationModelChoice, resolveModelIdentifier } from '../../../../chat/common/modelSelection.js';

@@ -139,7 +139,20 @@ suite('OpenBrowserTool', () => {
 			editorOpenOptions: { preserveFocus: true },
 			summaryArguments: ['chat:session', 'page-id', 'https://example.com', 5000]
 		};
-		assert.deepStrictEqual({ createOptions, editorOpenOptions, summaryArguments }, expected);
+		const rendered = { createOptions, editorOpenOptions, summaryArguments };
+
+		// A headless agent-host call has no rendering context, only its originating chat.
+		await tool.invoke(
+			upcastPartial<IToolInvocation>({
+				parameters: { url: 'https://example.com', forceNew: true },
+				context: undefined,
+				originatingChatResource: URI.parse('chat:session'),
+			}),
+			async () => 0,
+			upcastPartial<ToolProgress>({ report: () => { } }),
+			CancellationToken.None
+		);
+		assert.deepStrictEqual({ rendered, headless: { createOptions, editorOpenOptions, summaryArguments } }, { rendered: expected, headless: expected });
 
 		const restrictions = { sandboxEnabled: true, allowNetwork: true, allowedDomains: ['example.com'], deniedDomains: [] };
 		await tool.invoke(
@@ -158,6 +171,50 @@ suite('OpenBrowserTool', () => {
 				initialAudiences: [{ type: 'agent', sessionId: 'chat:session' }],
 				sandboxNetworkRestrictions: restrictions,
 			},
+		});
+	});
+
+	test('owns a page by its originating chat rather than the chat rendering the call', async () => {
+		const subagent = URI.parse('agent-host-copilot:/session-1#subagent/task');
+		let createOptions: IBrowserViewWorkbenchCreateOptions | undefined;
+		let summarySessionId: string | undefined;
+		const tool = new OpenBrowserTool(
+			upcastPartial<IPlaywrightService>({
+				waitForPageAndGetSummary: async sessionId => {
+					summarySessionId = sessionId;
+					return 'Page summary';
+				}
+			}),
+			upcastPartial<IEditorService>({}),
+			upcastPartial<IBrowserViewWorkbenchService>({
+				resolveNetwork: () => undefined,
+				createBrowserView: async options => {
+					createOptions = options;
+					return upcastPartial<BrowserEditorInput>({ id: 'page-id' });
+				}
+			}),
+			upcastPartial<IRemoteExplorerService>({}),
+			upcastPartial<AgentNetworkFilterService>({ isUriAllowed: () => true }),
+			upcastPartial<IChatService>({}),
+			new TestConfigurationService(),
+			upcastPartial<ILogService>({}),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+		);
+
+		await tool.invoke(
+			upcastPartial<IToolInvocation>({
+				parameters: { url: 'https://example.com', forceNew: true },
+				context: { sessionResource: URI.parse('agent-host-copilot:/session-1') },
+				originatingChatResource: subagent,
+			}),
+			async () => 0,
+			upcastPartial<ToolProgress>({ report: () => { } }),
+			CancellationToken.None
+		);
+
+		assert.deepStrictEqual({ owner: createOptions?.owner, summarySessionId }, {
+			owner: { type: 'agent', sessionId: subagent.toString() },
+			summarySessionId: subagent.toString(),
 		});
 	});
 
