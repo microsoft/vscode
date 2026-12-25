@@ -271,6 +271,8 @@ suite('Encoding', () => {
 			{ name: 'low confidence with four-byte sequences (#354649)', bytes: mixedGb18030Bytes, candidates: [], expected: 'gb18030' },
 			{ name: 'low confidence without four-byte sequences', bytes: Buffer.from('814a87d0', 'hex'), candidates: [], expected: null },
 			{ name: 'invalid bytes after four-byte sequences', bytes: Buffer.concat([mixedGb18030Bytes, Buffer.from([0xff])]), candidates: [], expected: null },
+			{ name: 'incomplete character at EOF', bytes: mixedGb18030Bytes.subarray(0, 15), candidates: [], expected: null },
+			{ name: 'character split by the 64 KiB sample limit', bytes: Buffer.concat([Buffer.alloc(65536 - 14, 0x20), mixedGb18030Bytes]), candidates: [], expected: 'gb18030' },
 			{ name: 'GB18030 excluded by candidates', bytes: mixedGb18030Bytes, candidates: ['utf8'], expected: null },
 			{ name: 'GB18030 candidate', bytes: rareGb18030Bytes, candidates: ['utf8', 'gb18030'], expected: 'gb18030' },
 			{ name: 'first lossless candidate (GBK)', bytes: gbkBytes, candidates: ['gbk', 'gb18030'], expected: 'gbk' },
@@ -286,6 +288,33 @@ suite('Encoding', () => {
 				});
 			});
 		}
+
+		test('toDecodeStream - completes a split GB18030 character before deciding the fallback', async () => {
+			const source = newWriteableBufferStream();
+			const result = encoding.toDecodeStream(source, {
+				acceptTextOnly: true, minBytesRequiredForDetection: 13, guessEncoding: true,
+				candidateGuessEncodings: [], overwriteEncoding: async detected => detected || encoding.UTF8
+			});
+
+			source.write(VSBuffer.wrap(mixedGb18030Bytes.subarray(0, 13)));
+			source.end(VSBuffer.wrap(mixedGb18030Bytes.subarray(13)));
+			const { detected, stream } = await result;
+			assert.deepStrictEqual({ detected, content: await readAllAsString(stream) }, {
+				detected: { encoding: 'gb18030', seemsBinary: false },
+				content: '㏎㊣═║龧龩'
+			});
+		});
+
+		test('toDecodeStream - rejects an incomplete GB18030 character when the first chunk is the last', async () => {
+			const source = newTestReadableStream([mixedGb18030Bytes.subarray(0, 15)]);
+			const { detected, stream } = await encoding.toDecodeStream(source, {
+				acceptTextOnly: true, minBytesRequiredForDetection: 13, guessEncoding: true,
+				candidateGuessEncodings: [], overwriteEncoding: async detected => detected || encoding.UTF8
+			});
+
+			await readAllAsString(stream);
+			assert.strictEqual(detected.encoding, 'utf8');
+		});
 	});
 
 	async function readAndDecodeFromDisk(path: string, fileEncoding: string | null) {
