@@ -113,7 +113,7 @@
     "function-call": {
       "patterns": [
         {
-          "name": "entity.name.function.paw",
+          "name": "support.function.paw",
           "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
         }
       ]

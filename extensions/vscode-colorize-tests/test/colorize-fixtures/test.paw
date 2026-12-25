@@ -1,0 +1,7 @@
+// PawLang colorize fixture: "quotes" stay in the comment
+fn greet(name: string, scores: int[]) -> string {
+    let ready: bool = true;
+    let message: string = "hi \"paw\" // not a comment\n";
+    if (ready && len(scores) > 0) { say(message); }
+    return greet(name, scores);
+}
