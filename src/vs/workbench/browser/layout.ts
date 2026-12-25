@@ -2340,14 +2340,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 				});
 				break;
 			case Parts.EDITOR_PART:
-				viewSize = this.workbenchGrid.getViewSize(this.editorPartView);
-
 				// Single Editor Group
 				if (this.editorGroupService.mainPart.count === 1) {
-					this.workbenchGrid.resizeView(this.editorPartView, {
-						width: viewSize.width + sizeChangePxWidth,
-						height: viewSize.height + sizeChangePxHeight
-					});
+					this.resizeEditorPart(sizeChangePxWidth, sizeChangePxHeight);
 				} else {
 					const activeGroup = this.editorGroupService.mainPart.activeGroup;
 
@@ -2359,16 +2354,27 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					// try resizing the full editor part
 					const { width: newWidth, height: newHeight } = this.editorGroupService.mainPart.getSize(activeGroup);
 					if ((sizeChangePxHeight && height === newHeight) || (sizeChangePxWidth && width === newWidth)) {
-						this.workbenchGrid.resizeView(this.editorPartView, {
-							width: viewSize.width + (sizeChangePxWidth && width === newWidth ? sizeChangePxWidth : 0),
-							height: viewSize.height + (sizeChangePxHeight && height === newHeight ? sizeChangePxHeight : 0)
-						});
+						this.resizeEditorPart(width === newWidth ? sizeChangePxWidth : 0, height === newHeight ? sizeChangePxHeight : 0);
 					}
 				}
 
 				break;
 			default:
 				return; // Cannot resize other parts
+		}
+	}
+
+	private resizeEditorPart(widthChange: number, heightChange: number): void {
+		const { width, height } = this.workbenchGrid.getViewSize(this.editorPartView);
+		const hiddenChatSibling = this.chatPartView && this.chatPartHidden && this.isVisible(Parts.EDITOR_PART, mainWindow);
+		if (widthChange && hiddenChatSibling && isHorizontal(this.getPanelPosition()) && this.getPanelAlignment() === 'center') {
+			// The centered panel shares the editor's column but sits outside the split with the hidden chat part.
+			this.workbenchGrid.resizeView(this.panelPartView, { width: width + widthChange });
+			if (heightChange) {
+				this.workbenchGrid.resizeView(this.editorPartView, { height: height + heightChange });
+			}
+		} else {
+			this.workbenchGrid.resizeView(this.editorPartView, { width: width + widthChange, height: height + heightChange });
 		}
 	}
 

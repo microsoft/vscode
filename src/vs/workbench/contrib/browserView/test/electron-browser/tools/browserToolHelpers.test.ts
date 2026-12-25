@@ -4,15 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IAgentNetworkFilterService, AgentNetworkFilterService } from '../../../../../../platform/networkFilter/common/networkFilterService.js';
 import { AgentNetworkDomainSettingId } from '../../../../../../platform/networkFilter/common/settings.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
+import { IToolInvocation } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { IBrowserViewWorkbenchService } from '../../../common/browserView.js';
 import { BrowserEditorInput } from '../../../common/browserEditorInput.js';
-import { errorResult, getBrowserPagesContext, formatBrowserEditorList, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
+import { errorResult, getBrowserPagesContext, formatBrowserEditorList, getSessionId, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
+import { ListBrowserPagesTool } from '../../../electron-browser/tools/listBrowserPagesTool.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 
 suite('browserToolHelpers - failure reporting', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -53,6 +57,38 @@ suite('browserToolHelpers - failure reporting', () => {
 
 		assert.ok(result.toolResultError, 'an empty error message is still a failure');
 		assert.ok(result.content.some(part => part.kind === 'text' && part.value), 'the model needs a non-empty reason');
+	});
+
+	test('session ID is the originating chat, whichever chat renders the call', () => {
+		const parent = URI.parse('agent-host-copilot:/session-1');
+		const subagent = parent.with({ fragment: 'subagent/task' });
+		const subagentEditor = parent.with({ query: 'subagentChatResource=ahp-chat%3A%2F%2Fsubagent', fragment: 'subagent/task' });
+		const sessionId = (sessionResource: URI | undefined, originatingChatResource: URI | undefined) => getSessionId(upcastPartial<IToolInvocation>({
+			context: sessionResource && { sessionResource },
+			originatingChatResource,
+		}));
+		assert.deepStrictEqual([
+			sessionId(parent, subagent),
+			sessionId(subagentEditor, subagent),
+			sessionId(undefined, subagent),
+			sessionId(parent, undefined),
+		], [subagent.toString(), subagent.toString(), subagent.toString(), parent.toString()]);
+	});
+
+	test('only a call rendered in a chat offers to help share an unshared page', async () => {
+		const chat = URI.parse('agent-host-copilot:/session-1');
+		const tool = new ListBrowserPagesTool(
+			upcastPartial<IEditorService>({ activeEditor: undefined, visibleEditors: [] }),
+			upcastPartial<IBrowserViewWorkbenchService>({ getContextualBrowserViews: () => new Map([['page-1', upcastPartial<BrowserEditorInput>({ model: undefined })]]) }),
+			upcastPartial<IAgentNetworkFilterService>({ isEnabled: () => false }),
+		);
+		const offersToShare = async (sessionResource: URI | undefined) => {
+			const result = await tool.invoke(upcastPartial<IToolInvocation>({ context: sessionResource && { sessionResource }, originatingChatResource: chat }), async () => 0, { report: () => { } }, CancellationToken.None);
+			const part = result.content[0];
+			return part.kind === 'text' && part.value.includes('help the user share an existing page');
+		};
+
+		assert.deepStrictEqual({ headless: await offersToShare(undefined), rendered: await offersToShare(chat) }, { headless: false, rendered: true });
 	});
 
 	test('browser context explains active network filtering', () => {

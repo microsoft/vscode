@@ -31,7 +31,7 @@ import { IAgentHostEnablementService } from '../../../../../../platform/agentHos
 import { createAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService, NullRemoteAgentHostService } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
-import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
+import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, CLIENT_TOOL_SEARCH_TOOL_ID, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
 import { agentSandboxDiagnosticsMetaKey } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readAgentPermissionResponseMeta } from '../../../../../../platform/agentHost/common/meta/agentPermissionResponseMeta.js';
 import { readAgentToolFullReferenceName } from '../../../../../../platform/agentHost/common/meta/agentToolDefinitionMeta.js';
@@ -583,6 +583,32 @@ suite('AgentHostClientTools', () => {
 			sandbox: [[SEMANTIC_SEARCH_TOOL_NAME, 'Search Codebase'], ['readFile', 'Read File']],
 			other: [[CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, 'Other Codebase'], [SEMANTIC_SEARCH_TOOL_NAME, 'Other Semantic Search'], ['readFile', 'Read File']],
 			withoutCanonical: [['readFile', 'Read File']],
+		});
+	});
+
+	test('publishes tool search only to Copilot sessions, whatever the tool sets say', async () => {
+		const toolSearchTool: IToolData = { ...readFileTool, id: CLIENT_TOOL_SEARCH_TOOL_ID, toolReferenceName: CLIENT_TOOL_SEARCH_REFERENCE_NAME, displayName: 'Search Tools' };
+		const published = async (sessionType: string, toolSets: readonly IToolSet[]) => {
+			const client = createActiveClientService(constObservable([toolSearchTool]), constObservable(toolSets));
+			const scope = disposables.add(client.service.acquireScope(sessionType, []));
+			await scope.whenResolved();
+			return scope.tools.get().map(tool => tool.name);
+		};
+		const userToolSet = new class extends mock<IToolSet>() {
+			override readonly id = 'user';
+			override readonly deprecated = false;
+			override getTools(): Iterable<IToolData> { return [toolSearchTool]; }
+		};
+		assert.deepStrictEqual({
+			copilot: await published(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, []),
+			remoteCopilot: await published(REMOTE_COPILOT_CLI_SESSION_TYPE, []),
+			claude: await published('agent-host-claude', [userToolSet]),
+			codex: await published('agent-host-codex', [userToolSet]),
+		}, {
+			copilot: [CLIENT_TOOL_SEARCH_REFERENCE_NAME],
+			remoteCopilot: [CLIENT_TOOL_SEARCH_REFERENCE_NAME],
+			claude: [],
+			codex: [],
 		});
 	});
 

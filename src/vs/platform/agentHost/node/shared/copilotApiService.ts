@@ -321,6 +321,19 @@ function buildCopilotApiHttpError(status: number, statusText: string, bodyText: 
 
 export type FetchFunction = typeof globalThis.fetch;
 
+/** Embeddings model used by agent host retrieval; vectors from different models are not comparable. */
+export const COPILOT_EMBEDDINGS_MODEL = 'metis-1024-I16-Binary';
+
+/** Most inputs the embeddings endpoint accepts in one request. */
+export const COPILOT_EMBEDDINGS_MAX_INPUTS = 100;
+
+export type CopilotEmbeddingInputType = 'query' | 'document';
+
+interface ICopilotEmbeddingsResponse {
+	readonly embedding_model?: string;
+	readonly embeddings?: readonly { readonly embedding: readonly number[] }[];
+}
+
 export const ICopilotApiService = createDecorator<ICopilotApiService>('copilotApiService');
 
 /**
@@ -500,6 +513,18 @@ export interface ICopilotApiService {
 	): Promise<Response>;
 
 	/**
+	 * Compute one {@link COPILOT_EMBEDDINGS_MODEL} vector per input, in input order. Accepts at most
+	 * {@link COPILOT_EMBEDDINGS_MAX_INPUTS} inputs.
+	 * @throws on a non-2xx or malformed response.
+	 */
+	embeddings(
+		githubToken: string,
+		inputs: readonly string[],
+		inputType: CopilotEmbeddingInputType,
+		options?: ICopilotApiServiceRequestOptions,
+	): Promise<readonly (readonly number[])[]>;
+
+	/**
 	 * Resolve this user's restricted-telemetry context from `/copilot_internal/user`.
 	 * The telemetry endpoint is returned only when restricted telemetry is enabled.
 	 */
@@ -671,6 +696,51 @@ export class CopilotApiService extends Disposable implements ICopilotApiService 
 			throw buildCopilotApiHttpError(response.status, response.statusText, text, 'CAPI responses request failed');
 		}
 		return response;
+	}
+
+	async embeddings(
+		githubToken: string,
+		inputs: readonly string[],
+		inputType: CopilotEmbeddingInputType,
+		options?: ICopilotApiServiceRequestOptions,
+	): Promise<readonly (readonly number[])[]> {
+		// The override redirects CAPI only, so this would still send the bearer token to GitHub.
+		if (isAllowedCapiUrlOverride(process.env[CAPI_URL_OVERRIDE_ENV] ?? '')) {
+			throw new Error('Embeddings are not available with a CAPI URL override');
+		}
+		const capiClient = await this._getClientForToken(githubToken);
+		const requestId = generateUuid();
+		this._logService.debug(`[CopilotApiService] POST embeddings: requestId=${requestId}, type=${inputType}, count=${inputs.length}`);
+
+		const response = await capiClient.makeRequest<Response>(
+			{
+				method: 'POST',
+				headers: {
+					...options?.headers,
+					'Content-Type': 'application/json',
+					'Authorization': `Bearer ${githubToken}`,
+					'X-Request-Id': requestId,
+				},
+				suppressIntegrationId: options?.suppressIntegrationId,
+				body: JSON.stringify({ inputs, input_type: inputType, embedding_model: COPILOT_EMBEDDINGS_MODEL }),
+				signal: options?.signal,
+			},
+			{ type: RequestType.DotcomEmbeddings },
+		);
+
+		if (!response.ok) {
+			if (response.status === 401) {
+				this._invalidateClientForToken(githubToken, capiClient);
+			}
+			const text = await response.text().catch(() => '');
+			throw buildCopilotApiHttpError(response.status, response.statusText, text, 'Embeddings request failed');
+		}
+
+		const json: ICopilotEmbeddingsResponse = await response.json();
+		if (json.embedding_model !== COPILOT_EMBEDDINGS_MODEL || json.embeddings?.length !== inputs.length) {
+			throw new Error(`Unexpected embeddings response: model=${json.embedding_model}, count=${json.embeddings?.length}, expected=${inputs.length}`);
+		}
+		return json.embeddings.map(({ embedding }) => embedding);
 	}
 
 	// #endregion

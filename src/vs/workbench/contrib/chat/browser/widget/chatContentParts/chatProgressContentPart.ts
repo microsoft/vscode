@@ -110,8 +110,7 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 			: (icon ?? fallbackIcon);
 		const result = this.chatContentMarkdownRenderer.render(progress.content);
 		result.element.classList.add('progress-step');
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore);
-		this._fileWidgetStore.add(renderSubagentChatLinks(result.element, this.parentSessionResource, this.instantiationService));
+		this.renderLinks(result.element);
 		if (this.useShimmer) {
 			this.applyShimmer(result.element);
 		}
@@ -154,6 +153,14 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		}
 		this.updateMessage(progress.content);
 		return true;
+	}
+
+	private renderLinks(element: HTMLElement): void {
+		this._fileWidgetStore.clear();
+		renderFileWidgets(element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore, {
+			deferAgentHostStat: !!this.toolInvocation && IChatToolInvocation.isStreaming(this.toolInvocation),
+		});
+		this._fileWidgetStore.add(renderSubagentChatLinks(element, this.parentSessionResource, this.instantiationService));
 	}
 
 	private renderToolOrigin(messageElement: HTMLElement): void {
@@ -242,9 +249,7 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		const result = this.chatContentMarkdownRenderer.render(content);
 		this.renderedMessage.value = result;
 		result.element.classList.add('progress-step');
-		this._fileWidgetStore.clear();
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore);
-		this._fileWidgetStore.add(renderSubagentChatLinks(result.element, this.parentSessionResource, this.instantiationService));
+		this.renderLinks(result.element);
 		if (this.persistentProgress && this.useShimmer) {
 			this.applyShimmer(result.element);
 		}

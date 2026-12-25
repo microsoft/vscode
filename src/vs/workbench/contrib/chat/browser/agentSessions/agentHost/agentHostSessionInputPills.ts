@@ -28,6 +28,7 @@ import { localize } from '../../../../../../nls.js';
 import { AgentSession } from '../../../../../../platform/agentHost/common/agent.js';
 import { AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID, AGENT_HOST_DISCARD_CHANGES_OPERATION_ID } from '../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { getAgentHostSessionResource } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { affectsAgentHostProviderPreference, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -236,8 +237,10 @@ export function getAgentHostSessionBrowserOwnerIds(sessionResource: URI, state: 
 		const query = new URLSearchParams(sessionResource.query);
 		query.set(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, chat.resource);
 		ownerIds.add(sessionResource.with({ fragment: chat.resource, query: query.toString() }).toString());
-		// Retain browser ownership for editors restored with the legacy local chat fragment.
 		const chatId = getAgentHostChatId(chat.resource);
+		// The originating chat resource the agent host stamps keeps the session's other query fields.
+		ownerIds.add(getAgentHostSessionResource(sessionResource).with({ fragment: chatId }).toString());
+		// Retain browser ownership for editors restored with the legacy local chat fragment.
 		ownerIds.add(sessionResource.with({ fragment: chatId, query: null }).toString());
 		ownerIds.add(sessionResource.with({ fragment: chatId, query: query.toString() }).toString());
 	}

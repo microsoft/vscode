@@ -436,6 +436,7 @@ class FakeCopilotApiService implements ICopilotApiService {
 
 	messages(): never { throw new Error('not used in ClaudeAgent tests'); }
 	countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used in ClaudeAgent tests'); }
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	responses(): Promise<Response> { throw new Error('not used in ClaudeAgent tests'); }
 	resolveRestrictedTelemetryContext() { return Promise.resolve({ restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }); }
 	resolveApiEndpoint() { return Promise.resolve('https://api.githubcopilot.com'); }
@@ -9581,6 +9582,59 @@ suite('ClaudeAgent (Phase 9 — runtime mutation surface)', () => {
 		await ctx.agent.chats.abort(defaultChatUri(created.session), chatContext(defaultChatUri(created.session)));
 		const result = await permissionPromise;
 		assert.deepStrictEqual(result, { behavior: 'deny', message: 'User declined' });
+	});
+
+	suite('aborts around a held rebuild', () => {
+
+		async function startedSession() {
+			const ctx = createTestContext(disposables);
+			await ctx.agent.authenticate('https://api.github.com', 'tok');
+			await tick();
+			const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/workspace')], model: { id: 'claude-opus-4.6' } });
+			const chat = defaultChatUri(created.session);
+			const sid = created.sdkSessionId;
+			ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
+			await ctx.agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+			const startupReached = new DeferredPromise<void>();
+			const releaseStartup = new DeferredPromise<void>();
+			ctx.sdk.startupAdvance = async i => {
+				if (i === 2) {
+					startupReached.complete();
+					await releaseStartup.p;
+				}
+			};
+			const outcome = (operation: Promise<unknown>) => operation.then(() => 'completed', (err: Error) => isCancellationError(err) ? 'cancelled' : err.message);
+			const submitted = () => ctx.sdk.warmQueries.map(warm => warm.produced?.drainedPrompts.map(prompt => typeof prompt.message.content === 'string'
+				? prompt.message.content
+				: prompt.message.content.map(part => part.type === 'text' ? part.text : part.type).join('')) ?? []);
+			return { ctx, chat, sid, startupReached, releaseStartup, outcome, submitted };
+		}
+
+		test('a send cancelled while a customization read\'s recovery is starting is not submitted', async () => {
+			const { ctx, chat, sid, startupReached, releaseStartup, outcome, submitted } = await startedSession();
+			await ctx.agent.chats.abort(chat, chatContext(chat));
+			ctx.sdk.supportedAgentsResult = [];
+			ctx.sdk.mcpServerStatusResult = [];
+			const customizations = outcome(ctx.agent.getChatCustomizations(chat, chatContext(chat)));
+			await startupReached.p;
+			await ctx.agent.chats.abort(chat, chatContext(chat));
+			const cancelled = outcome(ctx.agent.chats.sendMessage(chat, 'cancelled', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat)));
+			await tick();
+			await ctx.agent.chats.abort(chat, chatContext(chat));
+			ctx.sdk.nextQueryMessages = [makeSystemInitMessage(sid), makeResultSuccess(sid)];
+			releaseStartup.complete();
+			assert.deepStrictEqual({
+				customizations: await customizations,
+				cancelled: await cancelled,
+				startups: ctx.sdk.startupCallCount,
+				submitted: submitted(),
+			}, {
+				customizations: 'completed',
+				cancelled: 'cancelled',
+				startups: 2,
+				submitted: [['first'], []],
+			});
+		});
 	});
 
 	test('subprocess crash mid-stream rejects the in-flight turn and the next sendMessage rebinds via resume', async () => {

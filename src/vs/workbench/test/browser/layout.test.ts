@@ -421,6 +421,26 @@ suite('Workbench layout chat part', () => {
 	});
 
 	for (const sideBar of [Position.LEFT, Position.RIGHT]) {
+		test(`resizing the editor with a hidden chat part works as without it, side bar ${positionToString(sideBar)}`, () => {
+			const resize = (chat: ILayoutConfiguration['chat']) => {
+				const { layout } = createGridLayout({ sideBar, panel: Position.BOTTOM, alignment: 'center', chat });
+				Object.assign(layout, { editorGroupService: { mainPart: { count: 1 } } });
+				layout.setPartHidden(true, Parts.AUXILIARYBAR_PART);
+				const sizes = () => ({
+					editor: layout.getSize(Parts.EDITOR_PART),
+					sideBar: layout.getSize(Parts.SIDEBAR_PART).width,
+					panel: layout.getSize(Parts.PANEL_PART)
+				});
+
+				layout.resizePart(Parts.EDITOR_PART, 60, 60);
+				const grown = sizes();
+				layout.resizePart(Parts.EDITOR_PART, -60, 0);
+				return { grown, widthRestored: sizes() };
+			};
+
+			assert.deepStrictEqual(resize('noLayout'), resize(undefined));
+		});
+
 		test(`hiding the primary side bar beside the chat part gives its room to the chat part, not the editor, and showing it takes the room from the chat part, side bar ${sideBar === Position.LEFT ? 'left' : 'right'}`, () => {
 			const { layout, grid, views } = createGridLayout({ sideBar, panel: Position.BOTTOM, alignment: 'center', chat: { visible: true, size: 400 } });
 			const width = (id: Parts) => grid.getViewSize(views.get(id)!).width;
