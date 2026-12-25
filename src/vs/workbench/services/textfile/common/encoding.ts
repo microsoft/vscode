@@ -314,6 +314,7 @@ export function detectEncodingByBOMFromBuffer(buffer: VSBuffer | null, bytesRead
 // - UTF-16: we have our own detection logic for UTF-16
 // - UTF-32: we do not support this encoding in VSCode
 const IGNORE_ENCODINGS = ['ascii', 'utf-16', 'utf-32'];
+const GB18030_FOUR_BYTE_SEQUENCE = /[\x81-\xFE][0-9][\x81-\xFE][0-9]/;
 
 /**
  * Guesses the encoding from buffer.
@@ -339,7 +340,12 @@ async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings?:
 	}
 
 	if (!guessed?.encoding) {
-		return candidates.length > 0 ? guessEncodingByCandidates(limitedBuffer, candidates.map(candidate => candidate.encoding)) : null;
+		if (candidates.length > 0) {
+			return guessEncodingByCandidates(limitedBuffer, candidates.map(candidate => candidate.encoding));
+		}
+
+		// Rare characters can fall below jschardet's confidence threshold despite GB18030's distinctive four-byte sequences.
+		return GB18030_FOUR_BYTE_SEQUENCE.test(binaryString) ? guessEncodingByCandidates(limitedBuffer, ['gb18030']) : null;
 	}
 
 	const enc = guessed.encoding.toLowerCase();

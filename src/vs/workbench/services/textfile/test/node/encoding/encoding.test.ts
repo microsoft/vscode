@@ -264,9 +264,14 @@ suite('Encoding', () => {
 		const gbkBytes = Buffer.from('d6d0bbaac8cbc3f1b9b2bacdb9fa0a', 'hex'); // 中华人民共和国
 		const gb18030Bytes = Buffer.from('d6d0bbaac8cbc3f1b9b2bacdb9fa9839b3360a', 'hex'); // 中华人民共和国𫠆
 		const rareGb18030Bytes = Buffer.from('9839b33682339c398139f531823591390a', 'hex'); // 𫠆䒐㐾鿀
+		const mixedGb18030Bytes = Buffer.from('a951a949a854a85582358f3482358f36', 'hex'); // ㏎㊣═║龧龩
 
 		for (const { name, bytes, candidates, expected } of [
 			{ name: 'no candidates', bytes: gb18030Bytes, candidates: [], expected: 'gb18030' },
+			{ name: 'low confidence with four-byte sequences (#354649)', bytes: mixedGb18030Bytes, candidates: [], expected: 'gb18030' },
+			{ name: 'low confidence without four-byte sequences', bytes: Buffer.from('814a87d0', 'hex'), candidates: [], expected: null },
+			{ name: 'invalid bytes after four-byte sequences', bytes: Buffer.concat([mixedGb18030Bytes, Buffer.from([0xff])]), candidates: [], expected: null },
+			{ name: 'GB18030 excluded by candidates', bytes: mixedGb18030Bytes, candidates: ['utf8'], expected: null },
 			{ name: 'GB18030 candidate', bytes: rareGb18030Bytes, candidates: ['utf8', 'gb18030'], expected: 'gb18030' },
 			{ name: 'first lossless candidate (GBK)', bytes: gbkBytes, candidates: ['gbk', 'gb18030'], expected: 'gbk' },
 			{ name: 'first lossless candidate (GB18030)', bytes: gb18030Bytes, candidates: ['gb2312', 'gbk', 'gb18030'], expected: 'gb18030' },
