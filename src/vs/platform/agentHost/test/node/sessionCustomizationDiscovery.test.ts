@@ -5,11 +5,13 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
+import { spy, stub } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
+import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -435,6 +437,73 @@ suite('SessionCustomizationDiscovery', () => {
 				{ uri: '/workspace/.github/hooks', name: '.github' },
 			],
 			changed: true,
+		});
+	});
+
+	test('excludes Claude Code worktrees from workspace and home watches but not custom skill roots', async () => {
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.claude/worktrees/topic'));
+		await fileService.createFolder(inMemoryPathToUri('/workspace/.github/hooks'));
+		await fileService.createFolder(inMemoryPathToUri('/home/.claude'));
+		await seed('/custom/.claude/worktrees/SKILL.md', 'skill body');
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/home/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/custom/.claude', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		await discovery.discover(client, CancellationToken.None);
+
+		const recursiveWatches = watch.args
+			.filter(([, options]) => options?.recursive)
+			.map(([uri, options]) => ({ path: uri.path, excludes: options?.excludes }))
+			.sort((a, b) => a.path.localeCompare(b.path));
+		assert.deepStrictEqual(recursiveWatches, [
+			{ path: '/custom/.claude', excludes: [] },
+			{ path: '/home/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.claude', excludes: ['worktrees'] },
+			{ path: '/workspace/.github/hooks', excludes: [] },
+		]);
+	});
+
+	test('excludes worktrees when the SDK reports the real workspace or home Claude directory', async () => {
+		const opened = inMemoryPathToUri('/alias');
+		for (const path of ['/alias/.claude', '/workspace/.claude', '/real-home/.CLAUDE']) {
+			await fileService.createFolder(inMemoryPathToUri(path));
+		}
+		const targets = new Map([
+			['/alias/.claude', '/workspace/.claude'],
+			['/home/.claude', '/real-home/.claude'],
+		]);
+		const realpath = stub(fileService, 'realpath').callsFake(async uri => inMemoryPathToUri(targets.get(uri.path) ?? uri.path));
+		disposables.add(toDisposable(() => realpath.restore()));
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/workspace/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/real-home/.CLAUDE', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [opened], userHome, inMemoryPathToUri));
+		await discovery.discover(client, CancellationToken.None);
+
+		const recursiveWatches = () => watch.args.filter(([, options]) => options?.recursive).map(([uri, options]) => [uri.path, options?.excludes]).sort();
+		const initial = recursiveWatches();
+		watch.resetHistory();
+		targets.set('/alias/.claude', '/other/.claude');
+		await discovery.discover(client, CancellationToken.None);
+		assert.deepStrictEqual({ initial, replaced: recursiveWatches() }, {
+			initial: [
+				['/alias/.claude', ['worktrees']],
+				['/real-home/.CLAUDE', ['worktrees']],
+				['/workspace/.claude', ['worktrees']],
+			],
+			replaced: [['/workspace/.claude', []]],
 		});
 	});
 
