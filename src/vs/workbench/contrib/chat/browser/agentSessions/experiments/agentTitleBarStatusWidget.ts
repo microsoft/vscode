@@ -10,7 +10,7 @@ import { Disposable, DisposableStore } from '../../../../../../base/common/lifec
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { Event as EventUtils } from '../../../../../../base/common/event.js';
 import { localize } from '../../../../../../nls.js';
-import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { IHoverService, WorkbenchHoverDelegate } from '../../../../../../platform/hover/browser/hover.js';
 import { getDefaultHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { AgentStatusMode, IAgentTitleBarStatusService } from './agentTitleBarStatusService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -143,6 +143,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 
 	private _container: HTMLElement | undefined;
 	private readonly _dynamicDisposables = this._register(new DisposableStore());
+	/** Anchored to the status sections and shared by them, so that moving between them shows the next hover instantly. */
+	private readonly _statusHoverDelegate: WorkbenchHoverDelegate;
 
 	/** The currently displayed in-progress session (if any) - clicking pill opens this */
 
@@ -188,6 +190,8 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super(undefined, action, options);
+
+		this._statusHoverDelegate = this._register(this.instantiationService.createInstance(WorkbenchHoverDelegate, 'element', { instantHover: true }, {}));
 
 		// Create menu for CommandCenterCenter to get items like debug toolbar
 		this._commandCenterMenu = this._register(this.menuService.createMenu(MenuId.CommandCenterCenter, this.contextKeyService));
@@ -954,9 +958,6 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			}
 		}));
 
-		// Hover delegate for status sections
-		const hoverDelegate = getDefaultHoverDelegate('mouse');
-
 		// Only show status indicators if chat.viewSessions.enabled is true
 		const viewSessionsEnabled = this.configurationService.getValue<boolean>(ChatConfiguration.ChatViewSessionsEnabled) !== false;
 
@@ -1009,7 +1010,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			const unreadTooltip = unreadSessions.length === 1
 				? localize('unreadSessionsTooltip1', "{0} unread session", unreadSessions.length)
 				: localize('unreadSessionsTooltip', "{0} unread sessions", unreadSessions.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, unreadSection, unreadTooltip));
+			disposables.add(this.hoverService.setupManagedHover(this._statusHoverDelegate, unreadSection, unreadTooltip));
 		}
 
 		// Needs-input section - shows sessions requiring user attention (approval/confirmation/input)
@@ -1042,7 +1043,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			}));
 
 			const needsInputTooltip = localize('needsInputSessionsTooltip', "{0} sessions need input", attentionNeededSessions.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, needsInputSection, needsInputTooltip));
+			disposables.add(this.hoverService.setupManagedHover(this._statusHoverDelegate, needsInputSection, needsInputTooltip));
 		}
 
 		// In-progress section - shows sessions that are actively running (excludes needs-input)
@@ -1078,7 +1079,7 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
 			const activeTooltip = inProgressOnly.length === 1
 				? localize('activeSessionsTooltip1', "{0} session in progress", inProgressOnly.length)
 				: localize('activeSessionsTooltip', "{0} sessions in progress", inProgressOnly.length);
-			disposables.add(this.hoverService.setupManagedHover(hoverDelegate, activeSection, activeTooltip));
+			disposables.add(this.hoverService.setupManagedHover(this._statusHoverDelegate, activeSection, activeTooltip));
 		}
 
 		// Append status sections in the correct order and register for roving tabindex
