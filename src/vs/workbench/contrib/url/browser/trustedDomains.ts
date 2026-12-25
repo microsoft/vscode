@@ -116,7 +116,8 @@ export async function configureOpenerTrustedDomainsHandler(
 
 	// The matcher normalizes separators but compares IPv4 addresses and ports literally.
 	const authority = isURLSafeForTrust(resource) ? normalizeURLForTrust(resource).authority : '';
-	const url = authority ? URL.parse(domainToConfigure) : null;
+	// URL.parse trims trailing C0 controls and spaces that the matcher retains.
+	const url = authority && !/[\x00-\x20]/.test(authority) ? URL.parse(domainToConfigure) : null;
 	if (url && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
 		const address = authority.match(/^[\d.]+(?=:\d*$)/)?.[0];
 		if (address) {

@@ -71,6 +71,12 @@ suite('Configure Trusted Domains', () => {
 		}
 	});
 
+	test('omits additional trust options when the normalized authority retains spaces or C0 controls', async () => {
+		for (const authority of ['www.bbc.co.uk ', 'www.bbc.co.uk:8443 ', 'www.bbc.co.uk\x00', 'www.bbc.co.uk:8443\x1f']) {
+			assert.strictEqual(await pickAdditionalTrustOption(authority), undefined, JSON.stringify(authority));
+		}
+	});
+
 	test('preserves the all-ports option for IPv4 addresses', async () => {
 		for (const [authority, address] of [
 			['192.0.2.1:8080', '192.0.2.1'],
