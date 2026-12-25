@@ -17,6 +17,7 @@ import { workbenchInstantiationService } from '../../../../../../test/browser/wo
 import { isResourceMultiDiffEditorInput } from '../../../../../../common/editor.js';
 import { IEditorService } from '../../../../../../services/editor/common/editorService.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
 import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -30,6 +31,8 @@ import { IChatContentPartDiffData, IChatContentPartRenderContext, InlineTextMode
 import { IChatRendererContent, IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
+import { ChatContentMarkdownRenderer } from '../../../../browser/widget/chatContentMarkdownRenderer.js';
+import { rawMarkdownToString } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { ChatUtilityModelService, IChatUtilityModelService } from '../../../../common/chatUtilityModelService.js';
 import { IChatThinkingTitleRequest } from '../../../../common/chatThinkingTitleService.js';
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -4074,6 +4077,36 @@ suite('ChatThinkingContentPart', () => {
 			assert.ok(button, 'Should have collapse button');
 			const labelText = button.querySelector('.icon-label')?.textContent ?? button.textContent ?? '';
 			assert.ok(labelText.includes('Replacing 5 lines in file.ts'), `Title should contain "Replacing 5 lines in file.ts" but got "${labelText}"`);
+		});
+
+		test('replacing a streaming tool title skips agent host lookups for partial paths', () => {
+			const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+			const stat = sinon.spy(instantiationService.get(IFileService), 'stat');
+			const part = createCollapsedPreviewPart(createThinkingPart(), instantiationService.createInstance(ChatContentMarkdownRenderer));
+			const tool = ChatToolInvocation.createStreaming({
+				toolCallId: 'patch',
+				toolId: 'apply_patch',
+				toolData: { id: 'apply_patch', source: ToolDataSource.Internal, displayName: 'Apply Patch', modelDescription: 'Apply Patch' },
+			});
+			part.appendItem(() => ({ domNode: $('div') }), tool.toolId, tool);
+			tool.updateStreamingMessage(rawMarkdownToString('Editing [a](file:///src/a)', 'remote-host'));
+			const label = part.domNode.querySelector('.chat-thinking-title-detail .icon-label')?.textContent;
+			tool.updateStreamingMessage(rawMarkdownToString('Editing [a.ts](file:///src/a.ts)', 'remote-host'));
+			clock.tick(1000);
+			part.dispose();
+
+			assert.deepStrictEqual({ label, paths: stat.args.map(([uri]) => uri.path) }, { label: 'a', paths: ['/src/a.ts'] });
+		});
+
+		test('local streaming links and executing agent host links resolve immediately in tool titles', () => {
+			const stat = sinon.spy(instantiationService.get(IFileService), 'stat');
+			const part = createCollapsedPreviewPart(createThinkingPart(), instantiationService.createInstance(ChatContentMarkdownRenderer));
+			const local = createMockStreamingToolInvocation('read', 'Reading [](file:///src/local.ts)', 'local');
+			const remote = createMockExecutingToolInvocation('read', rawMarkdownToString('Reading [src](file:///src)', 'remote-host'), 'remote');
+			part.appendItem(() => ({ domNode: $('div') }), local.toolCallId, local);
+			part.appendItem(() => ({ domNode: $('div') }), remote.toolCallId, remote);
+
+			assert.deepStrictEqual(stat.args.map(([uri]) => uri.path), ['/src/local.ts', '/src']);
 		});
 
 		test('should preserve markdown file pills in the thinking header', () => {

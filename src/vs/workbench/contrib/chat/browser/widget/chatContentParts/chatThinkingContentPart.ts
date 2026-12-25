@@ -218,6 +218,7 @@ interface IConversationTitle {
 	readonly plainText?: boolean;
 	/** Keeps a plain text title on one row, ending what does not fit with an ellipsis. */
 	readonly singleRow?: boolean;
+	readonly isStreamingTool?: boolean;
 }
 
 /** The latest reasoning or item in a conversation section, which its collapsed header names while running. */
@@ -766,7 +767,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 				if (expanded) {
 					// Just expanded: show plain 'Working' with no detail
 					this.collapsedTitleBeforeExpansion = this.lastRenderedTitle ?? this.lastExtractedTitle;
-					this.setTitle(this.defaultTitle, true);
+					this.setTitle(this.defaultTitle, { plainText: true });
 					this.currentTitle = this.defaultTitle;
 				} else {
 					// Restore the title that was visible before expansion. Tool state
@@ -776,7 +777,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 					if (collapsedTitle) {
 						this.setTitle(collapsedTitle);
 					} else {
-						this.setTitle(this.defaultTitle, true);
+						this.setTitle(this.defaultTitle, { plainText: true });
 						this.currentTitle = this.defaultTitle;
 					}
 				}
@@ -882,7 +883,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			if (target.finished) {
 				this.setFinalizedTitle(getThinkingTitleValue(target.title));
 			} else {
-				this.setTitle(target.title, !target.key || target.plainText, target.singleRow);
+				this.setTitle(target.title, { ...target, plainText: !target.key || target.plainText });
 			}
 		} finally {
 			this.isShowingConversationTitle = false;
@@ -2626,12 +2627,13 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		let toolCallTitle: ChatThinkingTitle;
 
 		const isToolInvocation = toolInvocationOrMarkdown && (toolInvocationOrMarkdown.kind === 'toolInvocation' || toolInvocationOrMarkdown.kind === 'toolInvocationSerialized');
+		let isStreaming = isToolInvocation && IChatToolInvocation.isStreaming(toolInvocationOrMarkdown);
 		if (isToolInvocation && toolInvocationOrMarkdown.invocationMessage) {
 			const invocationMessage = toolInvocationOrMarkdown.invocationMessage;
 
 			// For edit-type tools that are still streaming, use a friendlier label
 			// instead of the generic tool display name (e.g. "Replace String in File")
-			const isStreamingEditTool = toolInvocationOrMarkdown.kind === 'toolInvocation' && IChatToolInvocation.isStreaming(toolInvocationOrMarkdown) && isGenericEditToolId(toolInvocationOrMarkdown.toolId);
+			const isStreamingEditTool = isStreaming && isGenericEditToolId(toolInvocationOrMarkdown.toolId);
 			if (isStreamingEditTool) {
 				toolCallTitle = localize('chat.thinking.editingFiles', 'Editing files');
 			} else {
@@ -2657,7 +2659,6 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			// track state for live/still streaming tools, excluding serialized tools
 			if (toolInvocationOrMarkdown.kind === 'toolInvocation') {
 				let isComplete = false;
-				let isStreaming = IChatToolInvocation.isStreaming(toolInvocationOrMarkdown);
 
 				const toolStore = new DisposableStore();
 				this.toolDisposables.set(toolInvocationOrMarkdown.toolCallId, toolStore);
@@ -2672,11 +2673,11 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 						if (this.isConversation) {
 							// Later reasoning or tools own the title; only refresh it for the current tool.
 							if (this.conversationActivity?.toolCallId === toolCallId) {
-								this.setConversationActivity({ ...this.conversationActivity, title: updatedTitle });
+								this.setConversationActivity({ ...this.conversationActivity, title: updatedTitle, isStreamingTool: isStreaming });
 							}
 						} else if (!this.fixedScrollingMode && !this._isExpanded.read(undefined) && (!this.isToolChain || !this.streamingCompleted)) {
 							// make sure not to set title if expanded
-							this.setTitle(updatedTitle);
+							this.setTitle(updatedTitle, { isStreamingTool: isStreaming });
 						}
 					}
 				};
@@ -2805,9 +2806,9 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 			// A later item supersedes reasoning that never showed any text.
 			this.pendingConversationReasoningId = undefined;
 			const toolCallId = isToolInvocation ? toolInvocationOrMarkdown.toolCallId : undefined;
-			this.setConversationActivity({ title: toolCallTitle, key: `item:${toolCallId ?? toolInvocationId}`, toolCallId });
+			this.setConversationActivity({ title: toolCallTitle, key: `item:${toolCallId ?? toolInvocationId}`, toolCallId, isStreamingTool: isStreaming });
 		} else if (!this.fixedScrollingMode && !this._isExpanded.get()) {
-			this.setTitle(toolCallTitle);
+			this.setTitle(toolCallTitle, { isStreamingTool: isStreaming });
 		}
 	}
 
@@ -3069,7 +3070,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		this.updateDropdownClickability();
 	}
 
-	protected override setTitle(title: ChatThinkingTitle, omitPrefix?: boolean, singleRow?: boolean): void {
+	protected override setTitle(title: ChatThinkingTitle, options?: Pick<IConversationTitle, 'plainText' | 'singleRow' | 'isStreamingTool'>): void {
 		if (this.isVerboseToolChain || this.streamingCompleted || this.element.isComplete) {
 			return;
 		}
@@ -3086,7 +3087,8 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		}
 		this.interruptConversationTitle();
 
-		if (omitPrefix) {
+		if (options?.plainText) {
+			const singleRow = options.singleRow;
 			const labelElement = this._collapseButton?.labelElement;
 			const shownSingleRow = singleRow ? this.singleRowTitle.value : undefined;
 			if (labelElement && shownSingleRow?.element.parentElement === labelElement) {
@@ -3147,7 +3149,7 @@ export class ChatThinkingContentPart extends ChatThinkingStyleContentPart implem
 		const markdownTitle = typeof title === 'string' ? new MarkdownString(title) : title;
 		const result = this.chatContentMarkdownRenderer.render(markdownTitle);
 		result.element.classList.add('collapsible-title-content', 'chat-thinking-title-detail');
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._titleFileWidgetStore);
+		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._titleFileWidgetStore, { deferAgentHostStat: options?.isStreamingTool });
 		this._titleFileWidgetStore.add(addDisposableListener(result.element, EventType.CLICK, event => {
 			if (isHTMLElement(event.target) && event.target.closest('a, input')) {
 				return;
