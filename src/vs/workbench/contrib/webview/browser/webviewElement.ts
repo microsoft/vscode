@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isFirefox } from '../../../../base/browser/browser.js';
-import { DataTransfers } from '../../../../base/browser/dnd.js';
 import { addDisposableListener, EventType, getWindow, getWindowById } from '../../../../base/browser/dom.js';
 import { parentOriginHash } from '../../../../base/browser/iframe.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
@@ -14,7 +13,6 @@ import { CancellationTokenSource } from '../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { Mimes } from '../../../../base/common/mime.js';
 import { COI, Schemas } from '../../../../base/common/network.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { isEqualAuthority } from '../../../../base/common/resources.js';
@@ -559,18 +557,17 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	}
 
 	private registerDragForwarding(container: HTMLElement, targetWindow: CodeWindow): void {
-		let hoverId = 0;
-		let rejected = false;
-		let lastDrag: ToWebviewMessage['drag'] | undefined;
+		let nextHoverId = 0;
+		let hover: { message: ToWebviewMessage['drag']; rejected: boolean } | undefined;
 		this._mountDisposables.add(this.on('did-drag-over', feedback => {
-			if (lastDrag && feedback.id === lastDrag.id) {
-				rejected = feedback.accepted === false;
+			if (hover && feedback.id === hover.message.id) {
+				hover.rejected = feedback.accepted === false;
 			}
 		}));
 		const leave = () => {
-			if (lastDrag) {
-				this._send('drag', { ...lastDrag, type: 'dragleave' });
-				lastDrag = undefined;
+			if (hover) {
+				this._send('drag', { ...hover.message, type: 'dragleave' });
+				hover = undefined;
 			}
 		};
 		this._mountDisposables.add(addDisposableListener(container, EventType.DRAG_LEAVE, leave, true));
@@ -579,11 +576,13 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this._mountDisposables.add(addDisposableListener(container, type, event => {
 				const { dataTransfer, shiftKey, altKey, ctrlKey, metaKey } = event;
 				const source = shiftKey && getWebviewDrag(targetWindow, event);
-				if (!shiftKey && lastDrag && type === EventType.DRAG_OVER && event.target === container) {
+				const isDrop = type === EventType.DROP;
+				if (!shiftKey && hover && !isDrop && event.target === container) {
 					// Releasing Shift no longer changes the native target, so re-enter the workbench drop target.
 					container.dispatchEvent(new DragEvent(EventType.DRAG_ENTER, event));
 				}
-				if (!source || !dataTransfer || event.target !== container || !this.element || !this._messagePort || (type === EventType.DROP && !lastDrag)) {
+				const id = isDrop ? hover?.message.id : ++nextHoverId;
+				if (!source || !dataTransfer || event.target !== container || !this.element || !this._messagePort || id === undefined) {
 					leave();
 					return;
 				}
@@ -594,31 +593,22 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				const clientX = event.clientX - rect.left;
 				const clientY = event.clientY - rect.top;
 				// The webview can refuse a copy, but cannot turn it into a native move.
-				const refused = rejected && lastDrag?.clientX === clientX && lastDrag.clientY === clientY;
+				const refused = hover?.rejected && hover.message.clientX === clientX && hover.message.clientY === clientY;
 				dataTransfer.dropEffect = refused ? 'none' : 'copy';
-				if (type === EventType.DROP && refused) {
+				if (isDrop && refused) {
 					leave();
 					source.onDrop?.(Promise.resolve(false));
 					return;
 				}
 
-				if (type === EventType.DRAG_OVER) {
-					hoverId++;
-					rejected = false;
-				}
-				const items = source.types.map(mime => {
-					const key = mime === Mimes.uriList ? DataTransfers.INTERNAL_URI_LIST : mime === Mimes.text ? Mimes.text : undefined;
-					return [mime, type === EventType.DROP && key ? dataTransfer.getData(key) : ''] as const;
-				});
-				const drag = {
-					id: hoverId, type, clientX, clientY,
-					shiftKey, altKey, ctrlKey, metaKey, effectAllowed: dataTransfer.effectAllowed, items,
+				const onDrop = isDrop ? source.onDrop : undefined;
+				const message = {
+					id, type, clientX, clientY, shiftKey, altKey, ctrlKey, metaKey,
+					effectAllowed: dataTransfer.effectAllowed, items: source.getItems(isDrop ? dataTransfer : undefined), confirmDrop: !!onDrop,
 				};
-				lastDrag = type === EventType.DRAG_OVER ? drag : undefined;
-				this._send('drag', drag);
-				if (type === EventType.DROP) {
-					source.onDrop?.(this.waitForDropResult(drag.id));
-				}
+				hover = isDrop ? undefined : { message, rejected: false };
+				this._send('drag', message);
+				onDrop?.(this.waitForDropResult(id));
 			}));
 		}
 	}

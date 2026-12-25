@@ -987,23 +987,32 @@ export class ResourceListDnDHandler<T> implements IListDragAndDrop<T> {
 
 //#endregion
 
-const webviewDrags = new WeakMap<Window, { sourceType: string; types: readonly string[]; onDrop?: (accepted: Promise<boolean>) => void }>();
+type WebviewDropHandler = (accepted: Promise<boolean>) => void;
+const webviewDrags = new WeakMap<Window, { sourceType: string; getItems(drop?: DataTransfer): [string, string][]; onDrop?: WebviewDropHandler }>();
 
 /** Opt this window's Explorer or tree drag into webview drops. Tree types are placeholders, not item handles. */
-export function allowWebviewDrop(event: DragEvent, tree?: { mimeType: string; dragMimeTypes?: readonly string[]; onDrop: (accepted: Promise<boolean>) => void }): void {
+export function allowWebviewDrop(event: DragEvent, tree?: { mimeType: string; dragMimeTypes?: readonly string[]; onDrop?: WebviewDropHandler }): void {
 	if (!isElectron || !event.view || !event.dataTransfer) {
 		return;
 	}
 
-	const types = new Set(tree ? [tree.mimeType, ...tree.dragMimeTypes ?? []] : []);
+	const types = new Map<string, string | undefined>();
+	if (tree) {
+		types.set(tree.mimeType, undefined);
+		tree.dragMimeTypes?.forEach(type => types.set(type, undefined));
+	}
 	if (event.dataTransfer.types.includes(DataTransfers.INTERNAL_URI_LIST)) {
-		types.add(Mimes.uriList);
+		types.set(Mimes.uriList, DataTransfers.INTERNAL_URI_LIST);
 		if (event.dataTransfer.types.includes(Mimes.text)) {
-			types.add(Mimes.text);
+			types.set(Mimes.text, Mimes.text);
 		}
 	}
 	if (types.size) {
-		webviewDrags.set(event.view, { sourceType: tree?.mimeType ?? DataTransfers.INTERNAL_URI_LIST, types: [...types], onDrop: tree?.onDrop });
+		webviewDrags.set(event.view, {
+			sourceType: tree?.mimeType ?? DataTransfers.INTERNAL_URI_LIST,
+			getItems: drop => Array.from(types, ([mime, key]) => [mime, drop && key ? drop.getData(key) : '']),
+			onDrop: tree?.onDrop,
+		});
 	}
 }
 

@@ -111,6 +111,16 @@ suite('CustomTreeViewDragAndDrop', () => {
 		assert.deepStrictEqual({ operations: state.operations.size, drops: state.drops.length, retainsTransferItem }, { operations: 0, drops: 1, retainsTransferItem: true });
 	});
 
+	(isElectron ? test : test.skip)('a tree without a controller forwards its type without awaiting drop confirmation', () => {
+		const state = createDrag();
+		state.drag.controller = undefined;
+		const dataTransfer = state.start(mainWindow);
+		const source = getWebviewDrag(mainWindow, new DragEvent('drop', { dataTransfer }));
+		mainWindow.dispatchEvent(new DragEvent('dragend'));
+		assert.deepStrictEqual(source?.getItems(dataTransfer), [['application/vnd.code.tree.test-tree', '']]);
+		assert.strictEqual(source?.onDrop, undefined);
+	});
+
 	for (const accepted of [true, false]) {
 		(isElectron ? test : test.skip)(`a ${accepted ? 'successful' : 'rejected'} webview drop settles the original tree drag after native dragend`, async () => {
 			const pending = new DeferredPromise<VSDataTransfer>();

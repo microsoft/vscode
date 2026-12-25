@@ -2098,7 +2098,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 			allowWebviewDrop(originalEvent, {
 				mimeType: this.treeMimeType,
 				dragMimeTypes: this.dndController?.dragMimeTypes,
-				onDrop: accepted => this.releaseDragOperation(accepted)
+				onDrop: this.dragOperation ? accepted => this.releaseDragOperation(accepted) : undefined
 			});
 		}
 	}

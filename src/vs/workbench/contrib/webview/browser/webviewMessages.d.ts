@@ -67,17 +67,12 @@ interface UpdateContentEvent {
 
 export type ToWebviewMessage = {
 	'focus': void;
-	'drag': {
+	'drag': Pick<DragEvent, 'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey'> & {
 		readonly id: number;
 		readonly type: 'dragover' | 'dragleave' | 'drop';
-		readonly clientX: number;
-		readonly clientY: number;
-		readonly shiftKey: boolean;
-		readonly altKey: boolean;
-		readonly ctrlKey: boolean;
-		readonly metaKey: boolean;
 		readonly effectAllowed: DataTransfer['effectAllowed'];
 		readonly items: readonly (readonly [string, string])[];
+		readonly confirmDrop?: boolean;
 	};
 	'message': { message: any; transfer?: ArrayBuffer[] };
 	'execCommand': string;
