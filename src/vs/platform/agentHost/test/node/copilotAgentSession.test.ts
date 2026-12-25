@@ -16464,6 +16464,55 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('Approve When Safe accepts runtime eligibility without a legacy prompt recommendation', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'read', path: '/workspace/file.ts', toolCallId: 'tc-runtime-assisted', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual({ result, signals }, {
+				result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+				signals: [],
+			});
+		});
+
+		for (const scenario of ['human-required', 'assisted-disallowed', 'host-disallowed'] as const) {
+			test(`runtime approval eligibility overrides legacy recommendations for ${scenario}`, async () => {
+				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = {
+					kind: 'read', path: join('/mock-tmp', 'copilot-tool-output-1730000000000-abc123.txt'), toolCallId: 'tc-runtime-policy',
+				} as const;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: scenario === 'human-required',
+					requiresHumanApproval: scenario === 'human-required',
+					promptRequest: scenario === 'host-disallowed' ? undefined : {
+						...request, intention: 'Read tool output', assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' },
+					},
+				});
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				session.respondToPermissionRequest(request.toolCallId, false);
+				assert.deepStrictEqual({
+					result: await pending,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
+				}, {
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+					approvalRequirement: scenario === 'human-required' ? AgentApprovalRequirement.Managed : undefined,
+				});
+			});
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
@@ -23492,6 +23541,23 @@ Use the attached image as context.
 				const shown = getActions(signals).filter(action => action.type === ActionType.ChatToolCallReady);
 				session.respondToPermissionRequest(shown[0].toolCallId, true, { selectedOptionId: 'allow-once' });
 				assert.deepStrictEqual({ shown: shown.length, first: await first, repeated: await repeated }, { shown: 1, first: { kind: 'approve-once' }, repeated: { kind: 'approve-once' } });
+			});
+
+			test('runtime human approval requires one-time extension consent despite saved approval and Allow All', async () => {
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, {
+					rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } },
+					configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
+				});
+				await session.send('Hello', undefined, 'turn-consent');
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId, hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false, requiresHumanApproval: true,
+				});
+				await timeout(0);
+				const ready = consentReady(signals);
+				session.respondToPermissionRequest(ready.toolCallId, true, { selectedOptionId: 'allow-once', decisionSource: 'human_response' });
+				assert.deepStrictEqual({ answer: await pending, options: ready.options?.map(option => option.id), rootConfigUpdates }, {
+					answer: { kind: 'approve-once' }, options: ['allow-once', 'not-now'], rootConfigUpdates: [],
+				});
 			});
 
 			test('declines a waiting request when the session is destroyed, which the runtime can wait for before it disconnects', async () => {
