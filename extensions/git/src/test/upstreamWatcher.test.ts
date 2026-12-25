@@ -47,4 +47,28 @@ suite('git upstream watcher', () => {
 			active: []
 		});
 	});
+
+	test('is created again after the next git status if that failed', () => {
+		let attempts = 0;
+		sinon.stub(workspace, 'createFileSystemWatcher').callsFake(pattern => {
+			const none = new EventEmitter<Uri>().event;
+			const name = path.basename((pattern as RelativePattern).baseUri?.fsPath ?? (pattern as unknown as { base: string }).base);
+			if (name === 'main' && ++attempts === 1) {
+				throw new Error('Failed to watch');
+			}
+			return { onDidCreate: none, onDidChange: none, onDidDelete: none, dispose: () => { } } as unknown as FileSystemWatcher;
+		});
+
+		const onDidRunGitStatus = new EventEmitter<void>();
+		const warn = sinon.stub();
+		const repository = { dotGit: { path: Uri.file('/r/.git').fsPath }, HEAD: { upstream: { remote: 'origin', name: 'main' } }, onDidRunGitStatus: onDidRunGitStatus.event };
+		const watcher = new DotGitWatcher(repository as unknown as Repository, { warn } as unknown as LogOutputChannel);
+		const attemptsAfterStatus = Array.from({ length: 3 }, () => {
+			onDidRunGitStatus.fire();
+			return attempts;
+		});
+		watcher.dispose();
+
+		assert.deepStrictEqual({ attemptsAfterStatus, warnings: warn.callCount }, { attemptsAfterStatus: [2, 2, 2], warnings: 1 });
+	});
 });
