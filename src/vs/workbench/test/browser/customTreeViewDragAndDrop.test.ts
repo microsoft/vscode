@@ -111,20 +111,26 @@ suite('CustomTreeViewDragAndDrop', () => {
 		assert.deepStrictEqual({ operations: state.operations.size, drops: state.drops.length, retainsTransferItem }, { operations: 0, drops: 1, retainsTransferItem: true });
 	});
 
-	(isElectron ? test : test.skip)('a webview drop releases the transfer without cancelling a pending extension drag', async () => {
-		const pending = new DeferredPromise<VSDataTransfer>();
-		const state = createDrag(() => pending.p);
-		const dataTransfer = state.start(mainWindow);
-		const [[uuid, creation]] = state.operations;
-		getWebviewDrag(mainWindow, new DragEvent('drop', { dataTransfer }))?.onDrop?.();
-		state.drag.onDragEnd(successfulDragEnd());
-		mainWindow.dispatchEvent(new DragEvent('dragend'));
-		await pending.complete(state.transfer);
-		await creation;
-		assert.deepStrictEqual({ operations: state.operations.size, canceled: state.tokens[0].isCancellationRequested, released: state.released }, {
-			operations: 0, canceled: false, released: [uuid],
+	for (const accepted of [true, false]) {
+		(isElectron ? test : test.skip)(`a ${accepted ? 'successful' : 'rejected'} webview drop settles the original tree drag after native dragend`, async () => {
+			const pending = new DeferredPromise<VSDataTransfer>();
+			const result = new DeferredPromise<boolean>();
+			const state = createDrag(() => pending.p);
+			const dataTransfer = state.start(mainWindow);
+			const [[uuid, creation]] = state.operations;
+			getWebviewDrag(mainWindow, new DragEvent('drop', { dataTransfer }))?.onDrop?.(result.p);
+			state.drag.onDragEnd(successfulDragEnd());
+			mainWindow.dispatchEvent(new DragEvent('dragend'));
+			const beforeResult = state.operations.size;
+			state.start();
+			await result.complete(accepted);
+			await pending.complete(state.transfer);
+			await creation;
+			assert.deepStrictEqual({ beforeResult, operations: state.operations.size, canceled: state.tokens.map(t => t.isCancellationRequested), released: state.released }, {
+				beforeResult: 1, operations: 1, canceled: [!accepted, false], released: [uuid],
+			});
 		});
-	});
+	}
 
 	test('releases an active drag when the view is disposed', async () => {
 		const state = createDrag();

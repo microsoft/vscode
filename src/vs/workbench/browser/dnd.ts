@@ -987,10 +987,10 @@ export class ResourceListDnDHandler<T> implements IListDragAndDrop<T> {
 
 //#endregion
 
-const webviewDrags = new WeakMap<Window, { sourceType: string; types: readonly string[]; onDrop?: () => void }>();
+const webviewDrags = new WeakMap<Window, { sourceType: string; types: readonly string[]; onDrop?: (accepted: Promise<boolean>) => void }>();
 
 /** Opt this window's Explorer or tree drag into webview drops. Tree types are placeholders, not item handles. */
-export function allowWebviewDrop(event: DragEvent, tree?: { mimeType: string; dragMimeTypes?: readonly string[]; onDrop: () => void }): void {
+export function allowWebviewDrop(event: DragEvent, tree?: { mimeType: string; dragMimeTypes?: readonly string[]; onDrop: (accepted: Promise<boolean>) => void }): void {
 	if (!isElectron || !event.view || !event.dataTransfer) {
 		return;
 	}

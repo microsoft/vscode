@@ -303,8 +303,8 @@ suite('WebviewElement', () => {
 		dataTransfer.clearData();
 		dataTransfer.setData(treeType, 'private tree handles');
 		dataTransfer.setData('application/x-example', '');
-		const release = sinon.spy();
-		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e, { mimeType: treeType, dragMimeTypes: ['application/x-example'], onDrop: release })));
+		const outcomes: boolean[] = [];
+		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e, { mimeType: treeType, dragMimeTypes: ['application/x-example'], onDrop: async result => { outcomes.push(await result); } })));
 		drag('dragstart');
 		drag('drop');
 		drag('dragover');
@@ -314,8 +314,12 @@ suite('WebviewElement', () => {
 		await webview.postMessage('done');
 		await drained.p;
 
-		assert.deepStrictEqual({ duringDrag, otherDrag, afterDrag: frame.style.pointerEvents, releases: release.callCount, messages: messages.map(m => [m.type, m.items]) }, {
-			duringDrag: 'none', otherDrag: 'auto', afterDrag: 'auto', releases: 1,
+		const id = messages.at(-1)!.id;
+		await sendWebviewMessage(webview, port, 'did-drop', { id: id - 1, accepted: true });
+		assert.deepStrictEqual(outcomes, []);
+		await sendWebviewMessage(webview, port, 'did-drop', { id, accepted: false });
+		assert.deepStrictEqual({ duringDrag, otherDrag, afterDrag: frame.style.pointerEvents, outcomes, messages: messages.map(m => [m.type, m.items]) }, {
+			duringDrag: 'none', otherDrag: 'auto', afterDrag: 'auto', outcomes: [false],
 			messages: [
 				['dragover', [['text/uri-list', '']]],
 				['dragleave', [['text/uri-list', '']]],
@@ -327,38 +331,48 @@ suite('WebviewElement', () => {
 		});
 	});
 
-	(isElectron ? test : test.skip)('rejection skips reading the payload and late feedback cannot reject the next drag', async () => {
-		const { webview, container, port } = await createWebview(undefined, 'electron');
-		const firstHover = new DeferredPromise<number>();
-		const listener = store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
-			if (event.data.channel === 'drag' && event.data.args.type === 'dragover') {
-				listener.dispose();
-				firstHover.complete(event.data.args.id);
+	(isElectron ? test : test.skip)('only the latest hover can reject a tree drop and remount cancels an unconfirmed drop', async () => {
+		const { webview, container, port, remount } = await createWebview(undefined, 'electron');
+		let hover = new DeferredPromise<number>();
+		store.add(addDisposableListener(port, 'message', (event: MessageEvent<WebviewMessage>) => {
+			if (event.data.channel === 'drag' && event.data.args.type === 'dragover' && !hover.isSettled) {
+				hover.complete(event.data.args.id);
 			}
 		}));
+		const results: Promise<boolean>[] = [];
+		const mimeType = 'application/vnd.code.tree.example';
 		const dataTransfer = new DataTransfer();
 		Object.defineProperty(dataTransfer, 'dropEffect', { value: 'none', writable: true });
+		dataTransfer.setData(mimeType, '');
 		dataTransfer.setData(DataTransfers.INTERNAL_URI_LIST, 'file:///a');
 		const getData = sinon.spy(dataTransfer, 'getData');
-		const drag = (type: string) => container.dispatchEvent(new DragEvent(type, { view: mainWindow, dataTransfer, shiftKey: true, bubbles: true, cancelable: true }));
-		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e)));
+		const drag = (type: string, clientX = 0) => container.dispatchEvent(new DragEvent(type, { view: mainWindow, dataTransfer, clientX, shiftKey: true, bubbles: true, cancelable: true }));
+		store.add(addDisposableListener(container, 'dragstart', e => allowWebviewDrop(e, { mimeType, onDrop: result => results.push(result) })));
 		drag('dragstart');
 		drag('dragover');
-		const rejection = { id: await firstHover.p, accepted: false };
-		await sendWebviewMessage(webview, port, 'did-drag-over', rejection);
-		drag('dragover');
-		const rejected = dataTransfer.dropEffect;
+		const first = { id: await hover.p, accepted: false };
+		await sendWebviewMessage(webview, port, 'did-drag-over', first);
 		drag('drop');
+		const rejected = dataTransfer.dropEffect;
 		drag('dragend');
 		const reads = getData.callCount;
 
+		hover = new DeferredPromise<number>();
 		drag('dragstart');
 		drag('dragover');
-		await sendWebviewMessage(webview, port, 'did-drag-over', rejection);
-		drag('dragover');
-		const next = dataTransfer.dropEffect;
+		const second = { id: await hover.p, accepted: false };
+		await sendWebviewMessage(webview, port, 'did-drag-over', second);
+		// Move to an accepting target and drop before its feedback arrives.
+		drag('dragover', 50);
+		const cursor = dataTransfer.dropEffect;
+		await sendWebviewMessage(webview, port, 'did-drag-over', second);
+		await sendWebviewMessage(webview, port, 'did-drag-over', first);
+		drag('drop', 50);
 		drag('dragend');
-		assert.deepStrictEqual({ rejected, reads, next }, { rejected: 'none', reads: 0, next: 'copy' });
+		await remount();
+		assert.deepStrictEqual({ rejected, reads, cursor, nextReads: getData.callCount, results: await Promise.all(results) }, {
+			rejected: 'none', reads: 0, cursor: 'copy', nextReads: 1, results: [false, false],
+		});
 	});
 
 	async function createDragRelay() {
@@ -369,6 +383,7 @@ suite('WebviewElement', () => {
 
 		const drops: string[] = [];
 		const feedback: boolean[] = [];
+		const outcomes: boolean[] = [];
 		const createFrame = () => {
 			const frame = document.body.appendChild(document.createElement('iframe'));
 			store.add(toDisposable(() => frame.remove()));
@@ -384,30 +399,31 @@ suite('WebviewElement', () => {
 		new Function('hostMessaging', 'getActiveFrame', handler)(
 			{
 				onMessage: (_channel: string, callback: typeof receive) => { receive = callback; },
-				postMessage: (_channel: string, data: FromWebviewMessage['did-drag-over']) => feedback.push(data.accepted),
+				postMessage: (channel: string, data: FromWebviewMessage['did-drag-over']) => (channel === 'did-drop' ? outcomes : feedback).push(data.accepted),
 			},
 			() => active.frame,
 		);
 		assert.ok(receive);
+		let id = 0;
 		const send = (type: ToWebviewMessage['drag']['type'], value = '') => receive!(undefined, {
-			id: 1, type, clientX: 15, clientY: 15, shiftKey: true, altKey: false, ctrlKey: false, metaKey: false,
+			id: type === 'dragover' ? ++id : id, type, clientX: 15, clientY: 15, shiftKey: true, altKey: false, ctrlKey: false, metaKey: false,
 			effectAllowed: 'copyMove', items: [['text/uri-list', value]],
 		});
-		return { send, drops, feedback, target: active.target, replaceFrame: () => { active = createFrame(); } };
+		return { send, drops, feedback, outcomes, target: active.target, replaceFrame: () => { active = createFrame(); } };
 	}
 
 	(isElectron ? test : test.skip)('the preload supports drop-only shadow targets but not a replacement document', async () => {
-		const { send, drops, replaceFrame } = await createDragRelay();
+		const { send, drops, outcomes, replaceFrame } = await createDragRelay();
 		send('dragover');
 		replaceFrame();
 		send('drop', 'file:///stale');
 		send('dragover');
 		send('drop', 'file:///current');
-		assert.deepStrictEqual(drops, ['file:///current']);
+		assert.deepStrictEqual({ drops, outcomes }, { drops: ['file:///current'], outcomes: [false, true] });
 	});
 
 	(isElectron ? test : test.skip)('the latest dragover can reject a drop without affecting subsequent drags', async () => {
-		const { send, drops, feedback, target } = await createDragRelay();
+		const { send, drops, feedback, outcomes, target } = await createDragRelay();
 		const effects: string[] = [];
 		let reject = false;
 		store.add(addDisposableListener(target, 'dragover', e => {
@@ -419,6 +435,7 @@ suite('WebviewElement', () => {
 		send('dragover');
 		reject = true;
 		send('dragover');
+		send('dragover');
 		send('drop', 'file:///rejected');
 		reject = false;
 		send('dragover');
@@ -426,13 +443,13 @@ suite('WebviewElement', () => {
 		send('drop', 'file:///cancelled');
 		send('dragover');
 		send('drop', 'file:///accepted');
-		assert.deepStrictEqual({ drops, effects, feedback }, {
-			drops: ['file:///accepted'], effects: ['leave:', 'leave:', 'copyMove', 'move'], feedback: [true, false, true, true],
+		assert.deepStrictEqual({ drops, effects, feedback, outcomes }, {
+			drops: ['file:///accepted'], effects: ['leave:', 'leave:', 'copyMove', 'move'], feedback: [true, false, false, true, true], outcomes: [false, false, true],
 		});
 	});
 
 	(isElectron ? test : test.skip)('the preload rechecks an overlay appearing after dragover without exposing values', async () => {
-		const { send, drops, target } = await createDragRelay();
+		const { send, drops, outcomes, target } = await createDragRelay();
 		const hovers: string[] = [];
 		for (const reject of [true, false]) {
 			send('dragover');
@@ -447,7 +464,7 @@ suite('WebviewElement', () => {
 			send('drop', reject ? 'file:///rejected' : 'file:///accepted');
 			overlay.remove();
 		}
-		assert.deepStrictEqual({ hovers, drops }, { hovers: ['', ''], drops: ['file:///accepted'] });
+		assert.deepStrictEqual({ hovers, drops, outcomes }, { hovers: ['', ''], drops: ['file:///accepted'], outcomes: [false, true] });
 	});
 
 	test('assigns the isolated shell URL before attaching or remounting its iframe', async () => {

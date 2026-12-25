@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-+2JWI1pSx4p7UHfsW7o02MYM4vY878DK8hoNzI7baPE=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-mRQ9jKyDbjg7UeHaL410l0En4sBlyDTm15LaZY/9JKo=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -1013,10 +1013,13 @@
 				const { id, type, items, effectAllowed, ...init } = data;
 				const doc = getActiveFrame()?.contentDocument;
 				const view = doc?.defaultView;
-				if (dragTarget?.id !== id || dragTarget.element.ownerDocument !== doc) {
+				if (dragTarget && (dragTarget.element.ownerDocument !== doc || (type !== 'dragover' && dragTarget.id !== id))) {
 					dragTarget = null;
 				}
 				if (!doc || !view || (type === 'drop' && !dragTarget)) {
+					if (type !== 'dragleave') {
+						hostMessaging.postMessage(type === 'drop' ? 'did-drop' : 'did-drag-over', { id, accepted: false });
+					}
 					return;
 				}
 
@@ -1057,16 +1060,15 @@
 				}
 				if (type === 'dragover') {
 					const dropEffect = dispatch(target, 'dragover');
-					if (dropEffect !== dragTarget?.dropEffect) {
-						hostMessaging.postMessage('did-drag-over', { id, accepted: dropEffect !== 'none' });
-					}
+					hostMessaging.postMessage('did-drag-over', { id, accepted: dropEffect !== 'none' });
 					dragTarget = target && { id, element: target, dropEffect };
 					return;
 				}
-				if (type === 'drop' && target && dragTarget) {
+				if (type === 'drop' && dragTarget) {
 					// A new target (e.g. a drop overlay) must get a chance to reject before it receives values.
 					const effect = target === previous ? dragTarget.dropEffect : dispatch(target, 'dragover');
 					dispatch(target, effect === 'none' ? 'dragleave' : 'drop', null, effect);
+					hostMessaging.postMessage('did-drop', { id, accepted: effect !== 'none' });
 				}
 				dragTarget = null;
 			});

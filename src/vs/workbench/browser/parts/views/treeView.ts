@@ -2005,22 +2005,24 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 
 	private dndController: ITreeViewDragAndDropController | undefined;
 	set controller(controller: ITreeViewDragAndDropController | undefined) {
-		this.releaseDragOperation('cancel');
+		this.releaseDragOperation();
 		this.dndController = controller;
 	}
 
-	private releaseDragOperation(reason: 'cancel' | 'webviewDrop'): void {
+	private async releaseDragOperation(webviewDrop?: Promise<boolean>): Promise<void> {
 		const operation = this.dragOperation;
 		this.dragOperation = undefined;
 		if (!operation) {
 			return;
 		}
-		operation.cancellationToken.dispose(reason === 'cancel');
-		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
-		operation.controller.handleDragEnd?.(operation.uuid);
 		if (this.treeItemsTransfer.getData(DraggedTreeItemsIdentifier.prototype)?.[0].identifier === operation.uuid) {
 			this.treeItemsTransfer.clearData(DraggedTreeItemsIdentifier.prototype);
 		}
+		// Native dragend can run before the webview has checked the final target.
+		const accepted = webviewDrop && await webviewDrop;
+		operation.cancellationToken.dispose(!accepted);
+		this.treeViewsDragAndDropService.removeDragOperationTransfer(operation.uuid);
+		operation.controller.handleDragEnd?.(operation.uuid);
 	}
 
 	private handleDragAndLog(dndController: ITreeViewDragAndDropController, itemHandles: string[], uuid: string, dragCancellationToken: CancellationToken): Promise<VSDataTransfer | undefined> {
@@ -2046,7 +2048,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 		}
 		const uuid = generateUuid();
 
-		this.releaseDragOperation('cancel');
+		this.releaseDragOperation();
 		const cancellationToken = new CancellationTokenSource();
 		this.dragOperation = { uuid, controller: this.dndController, cancellationToken };
 		this.treeViewsDragAndDropService.addDragOperationTransfer(uuid, this.handleDragAndLog(this.dndController, itemHandles, uuid, cancellationToken.token));
@@ -2096,8 +2098,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 			allowWebviewDrop(originalEvent, {
 				mimeType: this.treeMimeType,
 				dragMimeTypes: this.dndController?.dragMimeTypes,
-				// A webview never consumes the in-process tree transfer.
-				onDrop: () => this.releaseDragOperation('webviewDrop')
+				onDrop: accepted => this.releaseDragOperation(accepted)
 			});
 		}
 	}
@@ -2205,7 +2206,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	onDragEnd(originalEvent: DragEvent): void {
 		// Check if the drag was cancelled.
 		if (originalEvent.dataTransfer?.dropEffect === 'none') {
-			this.releaseDragOperation('cancel');
+			this.releaseDragOperation();
 		} else {
 			// A successful drop may still be awaiting its additional transfer data.
 			this.dragOperation?.cancellationToken.dispose();
@@ -2214,7 +2215,7 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	}
 
 	dispose(): void {
-		this.releaseDragOperation('cancel');
+		this.releaseDragOperation();
 	}
 }
 

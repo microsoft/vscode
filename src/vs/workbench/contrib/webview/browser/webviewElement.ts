@@ -9,7 +9,7 @@ import { addDisposableListener, EventType, getWindow, getWindowById } from '../.
 import { parentOriginHash } from '../../../../base/browser/iframe.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
-import { promiseWithResolvers, ThrottledDelayer } from '../../../../base/common/async.js';
+import { promiseWithResolvers, raceTimeout, ThrottledDelayer } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Lazy } from '../../../../base/common/lazy.js';
@@ -559,7 +559,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	}
 
 	private registerDragForwarding(container: HTMLElement, targetWindow: CodeWindow): void {
-		let dragId = 0;
+		let hoverId = 0;
 		let rejected = false;
 		let lastDrag: ToWebviewMessage['drag'] | undefined;
 		this._mountDisposables.add(this.on('did-drag-over', feedback => {
@@ -590,32 +590,53 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 				event.preventDefault();
 				event.stopPropagation();
-				if (!lastDrag) {
-					dragId++;
-					rejected = false;
-				}
+				const rect = this.element.getBoundingClientRect();
+				const clientX = event.clientX - rect.left;
+				const clientY = event.clientY - rect.top;
 				// The webview can refuse a copy, but cannot turn it into a native move.
-				dataTransfer.dropEffect = rejected ? 'none' : 'copy';
-				if (type === EventType.DROP && rejected) {
+				const refused = rejected && lastDrag?.clientX === clientX && lastDrag.clientY === clientY;
+				dataTransfer.dropEffect = refused ? 'none' : 'copy';
+				if (type === EventType.DROP && refused) {
 					leave();
+					source.onDrop?.(Promise.resolve(false));
 					return;
 				}
 
-				const rect = this.element.getBoundingClientRect();
+				if (type === EventType.DRAG_OVER) {
+					hoverId++;
+					rejected = false;
+				}
 				const items = source.types.map(mime => {
 					const key = mime === Mimes.uriList ? DataTransfers.INTERNAL_URI_LIST : mime === Mimes.text ? Mimes.text : undefined;
 					return [mime, type === EventType.DROP && key ? dataTransfer.getData(key) : ''] as const;
 				});
 				const drag = {
-					id: dragId, type, clientX: event.clientX - rect.left, clientY: event.clientY - rect.top,
+					id: hoverId, type, clientX, clientY,
 					shiftKey, altKey, ctrlKey, metaKey, effectAllowed: dataTransfer.effectAllowed, items,
 				};
 				lastDrag = type === EventType.DRAG_OVER ? drag : undefined;
 				this._send('drag', drag);
 				if (type === EventType.DROP) {
-					source.onDrop?.();
+					source.onDrop?.(this.waitForDropResult(drag.id));
 				}
 			}));
+		}
+	}
+
+	private async waitForDropResult(id: number): Promise<boolean> {
+		const { promise, resolve } = promiseWithResolvers<boolean>();
+		const pending = this._mountDisposables.add(new DisposableStore());
+		pending.add(toDisposable(() => resolve(false)));
+		pending.add(this.on('did-drop', result => {
+			if (result.id === id) {
+				resolve(result.accepted === true);
+			}
+		}));
+		try {
+			// A stalled or replaced frame must not keep the source's drag operation alive.
+			return await raceTimeout(promise, 5000, () => this._logService.warn(`Webview(${this.id}): timed out waiting for drop result`)) ?? false;
+		} finally {
+			this._mountDisposables.delete(pending);
 		}
 	}
 

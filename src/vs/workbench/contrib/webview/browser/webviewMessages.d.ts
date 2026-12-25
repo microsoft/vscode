@@ -46,6 +46,7 @@ export type FromWebviewMessage = {
 	'drag-start': void;
 	'drag': WebViewDragEvent;
 	'did-drag-over': { id: number; accepted: boolean };
+	'did-drop': { id: number; accepted: boolean };
 	'updated-intrinsic-content-size': { width: number; height: number };
 };
 
