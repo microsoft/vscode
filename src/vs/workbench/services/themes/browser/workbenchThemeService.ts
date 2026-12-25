@@ -198,7 +198,8 @@ export class WorkbenchThemeService extends Disposable implements IWorkbenchTheme
 
 		const delayer = this._register(new RunOnceScheduler(updateAll, 0));
 		this._register(iconsStyleSheet.onDidChange(() => delayer.schedule()));
-		delayer.schedule();
+		// Install the initial :root icon variables before the workbench is laid out.
+		updateAll();
 	}
 
 	private async initialize(themePreviousSettingsId: string | undefined): Promise<[IWorkbenchColorTheme | null, IWorkbenchFileIconTheme | null, IWorkbenchProductIconTheme | null]> {

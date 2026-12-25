@@ -7,6 +7,7 @@ import * as nls from '../../../../nls.js';
 import { isWindows, OperatingSystem, OS } from '../../../../base/common/platform.js';
 import { extname, basename, isAbsolute } from '../../../../base/common/path.js';
 import * as resources from '../../../../base/common/resources.js';
+import { hasKey, isEmptyObject, isObject } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { Action } from '../../../../base/common/actions.js';
@@ -34,7 +35,7 @@ import { Constants } from '../../../../base/common/uint.js';
 import { CLOSE_EDITORS_AND_GROUP_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { ExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
-import { triggerUpload } from '../../../../base/browser/dom.js';
+import { getActiveWindow, triggerUpload } from '../../../../base/browser/dom.js';
 import { IFilesConfigurationService } from '../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
 import { IWorkingCopy } from '../../../services/workingCopy/common/workingCopy.js';
@@ -1123,7 +1124,7 @@ CommandsRegistry.registerCommand({
 	handler: uploadFileHandler
 });
 
-export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: FileList) => {
+export const pasteFileHandler = async (accessor: ServicesAccessor, arg?: FileList | URI | Record<string, never>, getFilePath = getPathForFile) => {
 	const clipboardService = accessor.get(IClipboardService);
 	const explorerService = accessor.get(IExplorerService);
 	const fileService = accessor.get(IFileService);
@@ -1132,13 +1133,24 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 	const configurationService = accessor.get(IConfigurationService);
 	const uriIdentityService = accessor.get(IUriIdentityService);
 	const dialogService = accessor.get(IDialogService);
-	const hostService = accessor.get(IHostService);
+
+	// The menu passes a URI or {} on a multi-root background. Even an empty FileList is a paste event.
+	const fileList = isObject(arg) && hasKey(arg, { length: true, item: true }) ? arg : undefined;
+	const fromContextMenu = !fileList && (URI.isUri(arg) || isEmptyObject(arg));
+	if (fromContextMenu && await clipboardService.hasNativeFiles?.()) {
+		if (explorerService.hasViewFocus() && !explorerService.getEditable()) {
+			return clipboardService.triggerPaste(getActiveWindow().vscodeWindowId);
+		}
+		return;
+	}
 
 	const context = explorerService.getContext(false);
 	const hasNativeFilesToPaste = fileList && fileList.length > 0;
+	// A previous Explorer cut must not turn files copied from another application into a move.
+	const shouldMove = pasteShouldMove && !hasNativeFilesToPaste;
 	const confirmPasteNative = hasNativeFilesToPaste && configurationService.getValue<boolean>('explorer.confirmPasteNative');
 
-	const toPaste = await getFilesToPaste(fileList, clipboardService, hostService);
+	const toPaste = await getFilesToPaste(fileList, clipboardService, getFilePath);
 
 	if (confirmPasteNative && toPaste.files.length >= 1) {
 		const message = toPaste.files.length > 1 ?
@@ -1150,7 +1162,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 			}
 
 			if (toPaste.type === 'paths') {
-				const path = getPathForFile(item);
+				const path = getFilePath(item);
 				if (path) {
 					return path;
 				}
@@ -1210,7 +1222,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: fileToPaste, isDirectory: fileToPasteStat.isDirectory, allowOverwrite: shouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 
@@ -1223,7 +1235,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 
 			if (sourceTargetPairs.length >= 1) {
 				// Move/Copy File
-				if (pasteShouldMove) {
+				if (shouldMove) {
 					const resourceFileEdits = sourceTargetPairs.map(pair => new ResourceFileEdit(pair.source, pair.target, { overwrite: incrementalNaming === 'disabled' }));
 					const options = {
 						confirmBeforeUndo: configurationService.getValue<IFilesConfiguration>().explorer.confirmUndo === UndoConfirmLevel.Verbose,
@@ -1250,7 +1262,7 @@ export const pasteFileHandler = async (accessor: ServicesAccessor, fileList?: Fi
 					fileService,
 					dialogService,
 					target,
-					{ resource: file.name, isDirectory: false, allowOverwrite: pasteShouldMove || incrementalNaming === 'disabled' },
+					{ resource: file.name, isDirectory: false, allowOverwrite: shouldMove || incrementalNaming === 'disabled' },
 					incrementalNaming
 				);
 				if (!targetFile) {
@@ -1306,16 +1318,16 @@ type FilesToPaste =
 	| { type: 'paths'; files: URI[] }
 	| { type: 'data'; files: File[] };
 
-async function getFilesToPaste(fileList: FileList | undefined, clipboardService: IClipboardService, hostService: IHostService): Promise<FilesToPaste> {
+async function getFilesToPaste(fileList: FileList | undefined, clipboardService: IClipboardService, getFilePath: typeof getPathForFile): Promise<FilesToPaste> {
 	if (fileList && fileList.length > 0) {
 		// with a `fileList` we support natively pasting file from disk from clipboard
-		const resources = [...fileList].map(file => getPathForFile(file)).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
+		const resources = [...fileList].map(getFilePath).filter(filePath => !!filePath && isAbsolute(filePath)).map((filePath) => URI.file(filePath!));
 		if (resources.length) {
 			return { type: 'paths', files: resources, };
 		}
 
 		// Support pasting files that we can't read from disk
-		return { type: 'data', files: [...fileList].filter(file => !getPathForFile(file)) };
+		return { type: 'data', files: [...fileList].filter(file => !getFilePath(file)) };
 	} else {
 		// otherwise we fallback to reading resources from our clipboard service
 		return { type: 'paths', files: resources.distinctParents(await clipboardService.readResources(), resource => resource) };

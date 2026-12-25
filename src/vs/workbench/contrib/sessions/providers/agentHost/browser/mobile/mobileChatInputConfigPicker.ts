@@ -22,7 +22,7 @@ import { ChatContextKeys } from '../../../../../chat/common/actions/chatContextK
 import { type ILanguageModelChatMetadataAndIdentifier } from '../../../../../chat/common/languageModels.js';
 import { IChatPhoneInputPresenter } from '../../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { renderModelChipChevron } from '../../../../../chat/browser/widget/input/chatInputPickerActionItem.js';
-import { getModelProviderIcon } from '../../../../../chat/browser/widget/input/modelPicker/modelProviderIcons.js';
+import { getModelProviderIcon } from '../../../../../chat/browser/languageModels/modelProviderIcons.js';
 import { ChatPetAchievementIds, didExplicitlySwitchChatPetModel } from '../../../../../chat/browser/chatPetAchievements.js';
 import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { Menus } from '../../../../browser/menus.js';

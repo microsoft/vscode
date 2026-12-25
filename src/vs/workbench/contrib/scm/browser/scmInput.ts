@@ -400,6 +400,11 @@ export class SCMInputWidget {
 	}
 
 	set input(input: ISCMInput | undefined) {
+		if (input) {
+			// WebKit can detach a focused row without firing blur. Refresh focus even when reusing the same input.
+			this.inputEditor.onVisible();
+		}
+
 		if (input === this.input) {
 			return;
 		}

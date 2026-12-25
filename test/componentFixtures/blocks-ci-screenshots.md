@@ -7,7 +7,7 @@
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/24af40acaac2523411297a52d79e57303f6987df3e94b9c31ea6c4398d9610ff)
 
 #### chat/aiCustomizations/aiCustomizationManagementEditor/PluginMarketplaces/Light
-![screenshot](https://hediet-screenshots.azurewebsites.net/images/5c7755b02ea3cf4f47345293145b180e38f8fa1a2363546fedc5989035d69c1a)
+![screenshot](https://hediet-screenshots.azurewebsites.net/images/4932e87dfbfb3b133fa46e41ec1c5b79a21633b13be48f0abdebe794f7d1ae3a)
 
 #### chat/chatCustomizationsHover/Default/Light
 ![screenshot](https://hediet-screenshots.azurewebsites.net/images/ca98131feb8ee780b2f27050f1de93cc1cb44381961e432a69bcbed2ce1e7242)

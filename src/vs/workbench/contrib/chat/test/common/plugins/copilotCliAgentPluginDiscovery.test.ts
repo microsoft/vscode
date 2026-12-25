@@ -12,11 +12,12 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { autorun, derived, ISettableObservable, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -31,7 +32,7 @@ import { testWorkspace } from '../../../../../../platform/workspace/test/common/
 import { TestContextService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ContributionEnablementState, IEnablementModel, isContributionEnabled } from '../../../common/enablement.js';
-import { ChatConfiguration } from '../../../common/constants.js';
+import { ChatAIDisabledSettingId, ChatConfiguration } from '../../../common/constants.js';
 import { AgentPluginEnablementService } from '../../../common/plugins/agentPluginEnablement.js';
 import { AgentPluginDiscoveryPriority, agentPluginDiscoveryRegistry, IAgentPlugin, IAgentPluginDiscovery } from '../../../common/plugins/agentPluginService.js';
 import { AgentPluginService, CopilotCliAgentPluginDiscovery } from '../../../common/plugins/agentPluginServiceImpl.js';
@@ -162,6 +163,31 @@ suite('CopilotCliAgentPluginDiscovery', () => {
 		discovery.setEnablementModel(enablementModel);
 		return discovery;
 	}
+
+	test('AI disablement skips plugin discovery and releases active sources', async () => {
+		const configuration = new TestConfigurationService({ [ChatAIDisabledSettingId]: true });
+		const setDisabled = async (disabled: boolean) => {
+			await configuration.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === ChatAIDisabledSettingId,
+			}));
+		};
+		const instantiationService = store.add(new TestInstantiationService());
+		const discovery = createDiscovery();
+		const create = sinon.stub(instantiationService, 'createInstance').returns(discovery);
+		const dispose = sinon.spy(discovery, 'dispose');
+		sinon.stub(agentPluginDiscoveryRegistry, 'getAll').returns([
+			{ descriptor: new SyncDescriptor(CopilotCliAgentPluginDiscovery), priority: AgentPluginDiscoveryPriority.CopilotCli, order: 0 },
+		]);
+		const baseEnablement = store.add(new AgentPluginEnablementService(store.add(new InMemoryStorageService()), new TestUserDataProfileService()));
+		const service = store.add(new AgentPluginService(instantiationService, configuration, baseEnablement, logService));
+		const createdWhileDisabled = create.callCount;
+		await setDisabled(false);
+		await setDisabled(true);
+		assert.deepStrictEqual({ createdWhileDisabled, created: create.callCount, disposed: dispose.callCount, plugins: service.plugins.get() }, {
+			createdWhileDisabled: 0, created: 1, disposed: 1, plugins: [],
+		});
+	});
 
 	test('only reads runtime inventory after an enabled host connects', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		hostEnabled.set(false, undefined);

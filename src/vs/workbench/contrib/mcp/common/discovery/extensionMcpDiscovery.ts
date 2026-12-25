@@ -75,10 +75,13 @@ export class ExtensionMcpDiscovery extends Disposable implements IMcpDiscovery {
 
 	public start(): void {
 		const extensionCollections = this._register(new DisposableMap<string>());
-		this._register(_mcpExtensionPoint.setHandler((_extensions, delta) => {
-			const { added, removed } = delta;
+		let initial = true;
+		this._register(_mcpExtensionPoint.setHandler((extensions, delta) => {
+			// The extension point may have received several deltas while discovery was disabled.
+			const added = initial ? extensions : delta.added;
+			initial = false;
 
-			for (const collections of removed) {
+			for (const collections of delta.removed) {
 				for (const coll of collections.value) {
 					const id = extensionPrefixedIdentifier(collections.description.identifier, coll.id);
 					extensionCollections.deleteAndDispose(id);

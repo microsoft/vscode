@@ -5,9 +5,12 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Event } from '../../../../../base/common/event.js';
+import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -35,7 +38,7 @@ suite('WorkbenchMcpGalleryManifestService', () => {
 	});
 	const requestService = upcastPartial<IRequestService>({});
 
-	function createService(configuration: Record<string, unknown>) {
+	function createService(configuration: Record<string, unknown>, requests = requestService) {
 		const configurationService = new TestConfigurationService({
 			'chat.mcp.gallery.version': 'v0.1',
 			...configuration,
@@ -43,7 +46,7 @@ suite('WorkbenchMcpGalleryManifestService', () => {
 		const service = store.add(new WorkbenchMcpGalleryManifestService(
 			productService,
 			new TestRemoteAgentService(),
-			requestService,
+			requests,
 			new NullLogService(),
 			configurationService,
 		));
@@ -100,6 +103,44 @@ suite('WorkbenchMcpGalleryManifestService', () => {
 			customStatus: McpGalleryManifestStatus.Available,
 			matchingProduct: null,
 		});
+	});
+
+	test('disabling AI suppresses gallery probes and cancels version negotiation without trying a fallback', async () => {
+		const pending = new DeferredPromise<IRequestContext>();
+		const probes: CancellationToken[] = [];
+		const { service, configurationService } = createService({
+			[mcpGalleryServiceUrlConfig]: customGalleryUrl,
+			'chat.mcp.gallery.version': undefined,
+		}, upcastPartial<IRequestService>({
+			request: async (_, token) => {
+				probes.push(token);
+				return probes.length === 1 ? pending.p : upcastPartial<IRequestContext>({ res: { statusCode: 200, headers: {} } });
+			},
+		}));
+		const initial = service.getMcpGalleryManifest();
+		await configurationService.setUserConfiguration(ChatAIDisabledSettingId, true);
+		fireConfigurationChange(configurationService, ChatAIDisabledSettingId);
+		pending.complete(upcastPartial<IRequestContext>({ res: { statusCode: 404, headers: {} } }));
+		assert.deepStrictEqual({ manifest: await initial, cancelled: probes.map(token => token.isCancellationRequested) }, {
+			manifest: null, cancelled: [true],
+		});
+
+		const enabled = Event.toPromise(service.onDidChangeMcpGalleryManifest);
+		await configurationService.setUserConfiguration(ChatAIDisabledSettingId, false);
+		fireConfigurationChange(configurationService, ChatAIDisabledSettingId);
+		assert.deepStrictEqual({ url: (await enabled)?.url, probes: probes.length }, { url: customGalleryUrl, probes: 2 });
+	});
+
+	test('disposal during a version probe does not publish a fallback manifest', async () => {
+		const pending = new DeferredPromise<IRequestContext>();
+		const { service } = createService({
+			[mcpGalleryServiceUrlConfig]: customGalleryUrl,
+			'chat.mcp.gallery.version': undefined,
+		}, upcastPartial<IRequestService>({ request: () => pending.p }));
+		const initial = service.getMcpGalleryManifest();
+		service.dispose();
+		pending.complete(upcastPartial<IRequestContext>({ res: { statusCode: 404, headers: {} } }));
+		assert.strictEqual(await initial, null);
 	});
 
 	test('updates manifest and status when product gallery enablement changes', async () => {

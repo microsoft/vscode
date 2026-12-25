@@ -47,6 +47,7 @@ import { reasoningEffortLevels } from '../../common/reasoningEffort.js';
 import { autoModeTiers, isAutoAdvertisedAsFusion, setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
 import { CustomizationType, McpServerStatus, type ClientPluginCustomization, type ModelSelection } from '../../common/state/protocol/state.js';
+import { createCopilotToolSearchTool } from '../../node/copilot/copilotToolSearchTool.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { CopilotVirtualSessionFs } from '../../node/copilot/copilotVirtualSessionFs.js';
 import { toCopilotWorkspace } from '../../node/copilot/copilotWorkspace.js';
@@ -71,7 +72,7 @@ import { ISessionSandboxPathService } from '../../node/sessionSandboxPathService
 import { IWorkspaceSandboxPathService, WorkspaceSandboxPathService } from '../../node/workspaceSandboxPathService.js';
 import { AgentHostStorageService } from '../../node/agentHostStorageService.js';
 import type { SandboxConfig, SandboxNetworkPolicy } from '../../node/copilot/sandboxConfigForSdk.js';
-import { composeByokSessionConfig, CopilotSessionLauncher, filterClientToolNames, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotAgentSelection, getCopilotAgentSelectionName, getCopilotAutoTier, getCopilotCustomAgents, getCopilotRuntimeWorkingDirectory, getCopilotReasoningEffort, getCopilotWorkingDirectoryTrust, isCopilotReasoningEffort, mergeByokSessionConfig, synthesizeByokSessionConfig, withLocalModelSessionConfig, normalizeToolFilterPatterns, resolveConfiguredReasoningEffortOverride, resolveCopilotAutoTier, resolveCopilotReasoningEffort, toSdkToolFilterPatterns, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
+import { composeByokSessionConfig, CopilotSessionLauncher, filterClientToolNames, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotAgentSelection, getCopilotAgentSelectionName, getCopilotAutoTier, getCopilotCustomAgents, getCopilotRuntimeWorkingDirectory, getCopilotReasoningEffort, getCopilotWorkingDirectoryTrust, isCopilotReasoningEffort, mergeByokSessionConfig, synthesizeByokSessionConfig, withLocalModelSessionConfig, normalizeToolFilterPatterns, resolveConfiguredReasoningEffortOverride, resolveCopilotAutoTier, resolveCopilotReasoningEffort, toSdkToolFilterPatterns, type CopilotSessionLaunchPlan, type ICopilotClientToolConfiguration, type ICopilotSessionRuntime } from '../../node/copilot/copilotSessionLauncher.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
 import { createUnmanagedCopilotSettings } from './copilotTestEvents.js';
 import { buildChatUri, buildDefaultChatUri, ROOT_STATE_URI, SessionStatus } from '../../common/state/sessionState.js';
@@ -2137,12 +2138,12 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const kind of ['create', 'resume'] as const) {
-		test(`preserves the client tool-search choice without pinning a model on ${kind}`, async () => {
+		test(`enables tool search whatever the client forwards, unless a filter excludes it, without pinning a model on ${kind}`, async () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const cases = [
-				{ name: 'enabled', tools: [search], values: {} },
+				{ name: 'forwarded', tools: [search], values: {} },
 				{ name: 'no-client', tools: [], values: {} },
-				{ name: 'disabled', tools: [{ name: 'client_tool', inputSchema: { type: 'object' as const, properties: {} } }], values: {} },
+				{ name: 'not-forwarded', tools: [{ name: 'client_tool', inputSchema: { type: 'object' as const, properties: {} } }], values: {} },
 				{ name: 'filtered', tools: [search], values: { modelCapabilityOverrides: { '*': { excludedTools: ['custom:toolSearch'] } } } },
 				{ name: 'app-tool', tools: [withAgentToolOrigin(search, 'mcpApp')], values: {} },
 				{ name: 'unsupported-family', tools: [search], values: { modelCapabilityOverrides: { '*': { family: 'preview-model-x' } } } },
@@ -2168,17 +2169,16 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 					...testRuntime,
 					createClientSdkTools: enabled => { active.client = enabled; return []; },
 					createServerSdkTools: enabled => { active.server = enabled; return []; },
+					createToolSearchTool: () => createCopilotToolSearchTool(async () => ''),
 					configureClientTools: configuration => { active.configured = configuration.toolSearchActive; },
 				}));
-				results.push({ name: scenario.name, model: captured?.model, toolSearch: captured?.tools?.search, ...active });
+				results.push({ name: scenario.name, model: captured?.model, toolSearch: captured?.tools?.search, ...active, registered: captured?.tools?.definitions?.some(tool => tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME) });
 			}
+			const enabled = { model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true, registered: true };
 			assert.deepStrictEqual(results, [
-				{ name: 'enabled', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
-				{ name: 'no-client', model: undefined, toolSearch: undefined, client: false, server: false, configured: false },
-				...['disabled', 'filtered', 'app-tool'].map(name => ({
-					name, model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false,
-				})),
-				{ name: 'unsupported-family', model: undefined, toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true },
+				...['forwarded', 'no-client', 'not-forwarded'].map(name => ({ name, ...enabled })),
+				{ name: 'filtered', model: undefined, toolSearch: { enabled: false }, client: false, server: false, configured: false, registered: false },
+				...['app-tool', 'unsupported-family'].map(name => ({ name, ...enabled })),
 			]);
 		});
 
@@ -2206,13 +2206,13 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 				};
 				const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: model } } : { ...base, kind, fallback: { model: { id: model } } };
 				store.add(await createTestLauncher().launch(plan, testRuntime));
-				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary, reasoningEffort: captured?.inference?.reasoningEffort });
+				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary, reasoningEffort: captured?.inference?.reasoningEffort, searchFirstPrompt: JSON.stringify(captured?.systemMessage).includes('Most tools are deferred') });
 			}
 			assert.deepStrictEqual(results, [
-				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none', reasoningEffort: undefined },
+				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none', reasoningEffort: undefined, searchFirstPrompt: false },
 				// A resumed session keeps its effort until the model is selected again.
-				{ model: adaptiveModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: undefined, reasoningEffort: kind === 'create' ? 'high' : undefined },
-				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined, reasoningEffort: undefined },
+				{ model: adaptiveModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: undefined, reasoningEffort: kind === 'create' ? 'high' : undefined, searchFirstPrompt: false },
+				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined, reasoningEffort: undefined, searchFirstPrompt: true },
 			]);
 		});
 
@@ -4712,12 +4712,11 @@ suite('CopilotSessionLauncher resume config', () => {
 			[{ name: 'replacement', description: 'New schema', inputSchema: { type: 'object' } }],
 			[],
 			[{ name: 'original', annotations: { readOnlyHint: true } }],
-			[...definitions, { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME }],
 			[...definitions, { name: SEMANTIC_SEARCH_TOOL_NAME }],
 			[...definitions, { name: 'openBrowserPage' }],
 			[...definitions, { name: 'openBrowserPage' }, { name: 'clickElement' }],
 		];
-		assert.deepStrictEqual(changes.map(tools => isDeepStrictEqual(appliedConfiguration.sessionConfig, appliedConfiguration.resolve(tools).sessionConfig)), [true, true, false, false, false, true, false]);
+		assert.deepStrictEqual(changes.map(tools => isDeepStrictEqual(appliedConfiguration.sessionConfig, appliedConfiguration.resolve(tools).sessionConfig)), [true, true, false, false, true, false]);
 	});
 
 	test('translates custom-agent handoffs only when the feature is enabled', async () => {
@@ -5349,15 +5348,17 @@ suite('CopilotSessionLauncher resume config', () => {
 		store.dispose();
 	});
 
-	test('turning Search Tools off loads every tool up front', async () => {
+	test('TOOL_SEARCH_DISABLED loads every tool up front', async () => {
 		const store = new DisposableStore();
-		const tool = (name: string) => ({ name, description: name, inputSchema: { type: 'object' as const, properties: {} } });
-		const launch = async (tools: IActiveClientSnapshot['tools']) => {
+		const previous = process.env['TOOL_SEARCH_DISABLED'];
+		const launch = async (value: string | undefined) => {
+			if (value === undefined) {
+				delete process.env['TOOL_SEARCH_DISABLED'];
+			} else {
+				process.env['TOOL_SEARCH_DISABLED'] = value;
+			}
 			const active: Record<string, boolean | undefined> = {};
-			const config = await buildResumeConfig(
-				createLauncher(store, {}),
-				{ id: 'gpt-6-luna' },
-				{ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} },
+			const config = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-6-luna' }, undefined,
 				toolSearchActive => { active.client = toolSearchActive; return []; },
 				{
 					createServerSdkTools: toolSearchActive => { active.server = toolSearchActive; return []; },
@@ -5371,14 +5372,19 @@ suite('CopilotSessionLauncher resume config', () => {
 			};
 		};
 
-		assert.deepStrictEqual({
-			off: await launch([tool('get_magic_word')]),
-			on: await launch([tool(CLIENT_TOOL_SEARCH_REFERENCE_NAME), tool('get_magic_word')]),
-		}, {
-			off: { toolSearch: { enabled: false }, client: false, server: false, configured: false, searchFirstPrompt: false },
-			on: { toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true, searchFirstPrompt: true },
-		});
-		store.dispose();
+		try {
+			assert.deepStrictEqual({ off: await launch('true'), on: await launch(undefined) }, {
+				off: { toolSearch: { enabled: false }, client: false, server: false, configured: false, searchFirstPrompt: false },
+				on: { toolSearch: { enabled: true, deferThreshold: 1 }, client: true, server: true, configured: true, searchFirstPrompt: true },
+			});
+		} finally {
+			if (previous === undefined) {
+				delete process.env['TOOL_SEARCH_DISABLED'];
+			} else {
+				process.env['TOOL_SEARCH_DISABLED'] = previous;
+			}
+			store.dispose();
+		}
 	});
 
 	test('maps tool-search reference names to the SDK runtime name', async () => {
@@ -5396,40 +5402,6 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual(
 			[config.tools?.availableTools, config.tools?.excludedTools],
 			[[RUNTIME_TOOL_SEARCH_TOOL_NAME], [`custom:${RUNTIME_TOOL_SEARCH_TOOL_NAME}`, ...defaultDisabledTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`]]
-		);
-		store.dispose();
-	});
-
-	test('tool search follows the forwarded toolSearch tool, whatever the model', async () => {
-		const store = new DisposableStore();
-		const snapshotWith = (tools: IActiveClientSnapshot['tools']) => ({ discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} });
-		const searchSnapshot = snapshotWith([{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, description: 'Search tools', inputSchema: { type: 'object' as const, properties: {} } }]);
-		const otherToolSnapshot = snapshotWith([{ name: 'get_magic_word', description: 'Magic word', inputSchema: { type: 'object' as const, properties: {} } }]);
-		const toolSearchOf = async (values: SchemaValues<typeof copilotCliConfigSchema.definition>, model: ModelSelection, snapshot = searchSnapshot) =>
-			(await buildResumeConfig(createLauncher(store, values), model, snapshot)).tools?.search;
-
-		assert.deepStrictEqual(
-			[
-				// toolSearch turned off in Chat Customizations → disabled
-				await toolSearchOf({}, { id: 'claude-opus-4.8' }, otherToolSnapshot),
-				// no client tools at launch (e.g. a detached resume) → left to the runtime's default
-				await toolSearchOf({}, { id: 'claude-opus-4.8' }, snapshotWith([])),
-				// no client tools, but a model filter excludes tool search → disabled
-				await toolSearchOf({ modelCapabilityOverrides: { 'claude-opus-4.8': { excludedTools: [CLIENT_TOOL_SEARCH_REFERENCE_NAME] } } }, { id: 'claude-opus-4.8' }, snapshotWith([])),
-				// the runtime decides per request for the serving model, so a model the host does not know still
-				// enables it: `enabled: false` would also disable it for subagents on models that support it
-				await toolSearchOf({}, { id: 'preview-model-x' }),
-				await toolSearchOf({}, { id: 'gemini-4-hydrogen' }),
-				await toolSearchOf({}, { id: 'gpt-6-luna' }),
-			],
-			[
-				{ enabled: false },
-				undefined,
-				{ enabled: false },
-				{ enabled: true, deferThreshold: 1 },
-				{ enabled: true, deferThreshold: 1 },
-				{ enabled: true, deferThreshold: 1 },
-			]
 		);
 		store.dispose();
 	});
@@ -5459,26 +5431,6 @@ suite('CopilotSessionLauncher resume config', () => {
 			gptAliasedToClaude: false,
 			gptWithSystemPromptOverride: false,
 		});
-		store.dispose();
-	});
-
-	test('an app named toolSearch does not activate the trusted tool-search override', async () => {
-		const store = new DisposableStore();
-		const decisions: boolean[] = [];
-		const config = await buildResumeConfig(
-			createLauncher(store, {}),
-			{ id: 'claude-opus-4.8' },
-			{
-				discoveredAgents: [], additionalRootInstructions: [],
-				tools: [withAgentToolOrigin({ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME }, 'mcpApp')],
-				plugins: [], mcpServers: {},
-			},
-			toolSearchActive => {
-				decisions.push(toolSearchActive);
-				return [];
-			},
-		);
-		assert.deepStrictEqual({ config: config.tools?.search, decisions }, { config: { enabled: false }, decisions: [false] });
 		store.dispose();
 	});
 

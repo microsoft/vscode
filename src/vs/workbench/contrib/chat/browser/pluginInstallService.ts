@@ -476,6 +476,7 @@ export class PluginInstallService implements IPluginInstallService {
 			failureLabel: plugin.name,
 			marketplaceType: plugin.marketplaceType,
 			silent,
+			token,
 		});
 		this.throwIfCancelled(token);
 		if (installed && (changed || moved)) {
@@ -536,11 +537,15 @@ export class PluginInstallService implements IPluginInstallService {
 							failureLabel: ref.displayLabel,
 							marketplaceType: entry.plugin.marketplaceType,
 							silent: options.silent,
+							token,
 						});
 						if (changed) {
 							updatedNames.push(ref.displayLabel);
 						}
 					} catch (err) {
+						if (token.isCancellationRequested) {
+							return;
+						}
 						this._logService.error(`[PluginInstallService] Failed to pull marketplace '${ref.displayLabel}':`, err);
 						failedNames.push(ref.displayLabel);
 					}
@@ -548,6 +553,9 @@ export class PluginInstallService implements IPluginInstallService {
 			}
 
 			await Promise.all(gitTasks);
+			if (token.isCancellationRequested) {
+				return;
+			}
 
 			// 2. Re-fetch marketplace data *after* pulling so we see any
 			//    updated plugin descriptors (new versions, refs, etc.).

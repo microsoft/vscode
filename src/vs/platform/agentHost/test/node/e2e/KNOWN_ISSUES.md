@@ -276,15 +276,14 @@ A user can start a shell command in the background, inspect or list the running 
 
 ### Copilot deferred tool search cannot be replayed
 
-A Copilot session can defer client-provided tools, search for the relevant tool on demand, and then execute the selected tool. The live workflow succeeds, but the recorded Responses fixture loses the hosted tool-search output that triggers the AHP client-tool exchange, so replay ends the turn before either tool appears.
+A Copilot session can defer client-provided tools, search for the relevant tool on demand, and then execute the selected tool. The live workflow succeeds, but the recorded Responses fixture loses the hosted tool-search output that starts the search, so replay ends the turn before either tool appears.
 
 - Tests:
   - `tool search exposes deferred client tools and executes the selected result`
-  - `tool search tolerates a malformed client result without activating a deferred tool`
 - Scope: Copilot deterministic replay with `gpt-5.6-sol`.
-- Expected: replay regenerates the hosted tool-search output and reaches the same `toolSearch` AHP lifecycle as recording.
-- Observed: recording observes `toolSearch` and the deferred tool, while the normalized fixture stores the first response as empty content; replay therefore completes without either tool call.
-- Gate: both scenarios run only when `AGENT_HOST_REPLAY_RECORD=1` through `context.runRecordOnlyTests`.
+- Expected: replay regenerates the hosted tool-search output and reaches the same tool-search AHP lifecycle as recording.
+- Observed: recording observes `tool_search_tool` and the deferred tool, while the normalized fixture stores the first response as empty content; replay therefore completes without either tool call.
+- Gate: the scenario runs only when `AGENT_HOST_REPLAY_RECORD=1` through `context.runRecordOnlyTests`.
 - Reproduce:
 
   ```bash
