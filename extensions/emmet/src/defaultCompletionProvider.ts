@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
+import jsTokens from 'js-tokens';
 import { Node, Stylesheet } from 'EmmetFlatNode';
 import { isValidLocationForEmmetAbbreviation, getSyntaxFromArgs } from './abbreviationActions';
 import { getEmmetHelper, getMappingForIncludedLanguages, parsePartialStylesheet, getEmmetConfiguration, getEmmetMode, isStyleSheet, getFlatNode, allowedMimeTypesInScriptTag, toLSTextDocument, getHtmlFlatNode, getEmbeddedCssNodeIfAny } from './util';
@@ -167,7 +168,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
-			if (isInModulePath(lsDoc.getText(), offset)) {
+			if (isInModulePath(lsDoc.getText(), offset, document.languageId !== 'typescript')) {
 				return;
 			}
 
@@ -216,52 +217,58 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 	}
 }
 
-function isInModulePath(text: string, offset: number): boolean {
-	// Bound the lookback on each keystroke, including multiline imports and JSX.
-	const prefix = text.slice(Math.max(0, offset - 500), offset);
-	if (!/\b(?:import|from|(?:import|require)\s*\()\s*['"]/.test(prefix)) {
+/** Only tokenize up to the cursor so an auto-inserted closing quote is ignored. */
+function isInModulePath(text: string, offset: number, jsx: boolean): boolean {
+	// Bound the work per keystroke. Prefer starting on a complete line to avoid
+	// treating the closing quote of an earlier string as its opening quote.
+	const start = Math.max(0, offset - 500);
+	let prefix = text.slice(start, offset);
+	if (start > 0 && text[start - 1] !== '\n') {
+		prefix = prefix.slice(prefix.indexOf('\n') + 1);
+	}
+	const currentLine = prefix.slice(prefix.lastIndexOf('\n') + 1);
+	if (!/['"]/.test(currentLine) || !/\b(?:import|export|require)\b/.test(prefix)) {
 		return false;
 	}
 
-	// Only consider the opening quote of the string that still contains the cursor.
-	let quoteStart = -1;
-	for (let i = 0; i < prefix.length; i++) {
-		const char = prefix[i];
-		if (quoteStart !== -1) {
-			if (char === '\\') {
-				i++;
-			} else if (char === prefix[quoteStart] || (char === '\n' && prefix[quoteStart] !== '`')) {
-				quoteStart = -1;
-			}
-		} else if (prefix.startsWith('//', i)) {
-			i = prefix.indexOf('\n', i + 2);
-			if (i === -1) {
-				return false;
-			}
-		} else if (prefix.startsWith('/*', i)) {
-			const end = prefix.indexOf('*/', i + 2);
-			if (end === -1) {
-				return false;
-			}
-			i = end + 1;
-		} else if (char === '"' || char === '\'' || char === '`') {
-			quoteStart = i;
+	let end = 0;
+	let previous = '';
+	let inDeclaration = false;
+	let expectsPath = false;
+	const tokens = jsx ? jsTokens(prefix, { jsx: true }) : jsTokens(prefix);
+	for (const token of tokens) {
+		end += token.value.length;
+		if (end === prefix.length) {
+			// JSX text, attributes, regexes and template text are distinct from JS strings.
+			return expectsPath && token.type === 'StringLiteral' && !token.closed;
 		}
-	}
 
-	if (quoteStart === -1 || prefix[quoteStart] === '`') {
-		return false;
-	}
+		if (token.type === 'WhiteSpace' || token.type === 'LineTerminatorSequence'
+			|| token.type === 'SingleLineComment' || token.type === 'MultiLineComment') {
+			continue;
+		}
 
-	const beforeQuote = prefix.slice(0, quoteStart).trimEnd();
-	// JSX text can resemble a module path. A brace starts a JavaScript expression.
-	if (/<(?:[a-zA-Z][^<>]*)?>[^<>{};=]*$/.test(beforeQuote)) {
-		return false;
-	}
+		// Type parameters in <T,>() => or <List<T> /> can look like JSX tags.
+		// If the tokenizer loses track, resume at the next expression or statement.
+		if (token.type === 'JSXInvalid' && (token.value === ';' || prefix.endsWith('=>', end) || prefix.endsWith('/>', end))) {
+			return isInModulePath(prefix.slice(end), prefix.length - end, jsx);
+		}
 
-	return /(?:^|[;\n])\s*import$/.test(beforeQuote)
-		|| /(?:^|[;\n])\s*(?:import|export)\b[^;'"`]*\bfrom$/.test(beforeQuote)
-		|| /(?:^|[;\n=([{,:?!&|+]|=>|\b(?:return|await|yield|void|default))\s*(?:import|require)\s*\($/.test(beforeQuote);
+		// Exclude property names such as obj.require and obj?.import.
+		const isMember = previous === '.' || previous === '?.';
+		const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
+		if (value === 'import' || value === 'export') {
+			inDeclaration = true;
+		} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
+			inDeclaration = false;
+		}
+
+		expectsPath = value === 'import'
+			|| (value === 'from' && inDeclaration)
+			|| (value === '(' && (previous === 'import' || previous === 'require'));
+		previous = value;
+	}
+	return false;
 }
 
 function toRange(lsRange: LSRange) {

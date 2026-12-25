@@ -1240,6 +1240,9 @@ importers:
       image-size:
         specifier: ~1.0.2
         version: 1.0.2
+      js-tokens:
+        specifier: ^10.0.3
+        version: 10.0.3
       vscode-languageserver-textdocument:
         specifier: ^1.0.1
         version: 1.0.12
@@ -8638,6 +8641,9 @@ packages:
   js-beautify@1.8.9:
     resolution: {integrity: sha512-MwPmLywK9RSX0SPsUJjN7i+RQY9w/yC17Lbrq9ViEefpLRgqAR2BgrMN2AbifkUuhDV8tRauLhLda/9+bE0YQA==}
     hasBin: true
+
+  js-tokens@10.0.3:
+    resolution: {integrity: sha512-hnxC4JqFGFv1VxK/R5b7j+0IrrwQlaGkMk/QDe6Ft3J58/5EPrsIMuvjwoxGwtemG98IKH0XtgE1nBOxfImggA==}
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -19380,6 +19386,8 @@ snapshots:
       glob: 7.2.3
       mkdirp: 0.5.5
       nopt: 4.0.1
+
+  js-tokens@10.0.3: {}
 
   js-tokens@4.0.0: {}
 

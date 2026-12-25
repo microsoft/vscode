@@ -84,12 +84,29 @@ suite('Emmet completions in JSX and TSX', () => {
 
 	const modulePaths = [
 		{ context: 'a named import', extension: 'tsx', contents: `import { Space } from '#components/space|` },
+		{ context: 'a path with a closing quote', extension: 'tsx', contents: `import { Space } from '#components/space|';` },
+		{ context: 'a multiline re-export', extension: 'tsx', contents: `export {\n  Space\n} from // shared\n  './space|` },
 		{ context: 'a side-effect import', extension: 'jsx', contents: `import "./styles|` },
 		{ context: 'a dynamic import', extension: 'tsx', contents: `const module = import('./space|` },
 		{ context: 'a require call', extension: 'jsx', contents: `const Space = require("./space|` },
 		{ context: 'a JSX expression', extension: 'tsx', contents: `const view = <div>{require('./space|` },
 		{ context: 'a lazy import', extension: 'tsx', contents: `const load = () => import('./space|` },
-		{ context: 'an import after a generic', extension: 'tsx', contents: `const ids = new Set<string>();\nconst load = import('./space|` }
+		{ context: 'an import after a generic', extension: 'tsx', contents: `const ids = new Set<string>();\nconst load = import('./space|` },
+		{ context: 'a dynamic import with a bundler comment', extension: 'tsx', contents: `import(/* webpackChunkName: "home" */ './Home|` },
+		{ context: 'an import with a comment after from', extension: 'tsx', contents: `import { Space } from /* shared */ '#components/space|` },
+		{ context: 'an import list with an apostrophe in a comment', extension: 'tsx', contents: `import { /* it's shared */ Space } from './space|` },
+		{ context: 'a side-effect import after a triple-slash directive', extension: 'tsx', contents: `/// <reference path="./globals.d.ts" />\nimport './space|` },
+		{ context: 'a named import after a triple-slash directive', extension: 'tsx', contents: `/// <reference path="./globals.d.ts" />\nimport { Space } from './space|` },
+		{ context: 'an import inside a template substitution', extension: 'tsx', contents: 'const text = `result: ${import("./space|' },
+		{ context: 'nested templates in JSX', extension: 'tsx', contents: 'const view = <div>{`outer ${`inner ${load("}", import("./space|' },
+		{ context: 'an import after a generic JSX component', extension: 'tsx', contents: `const list = <List<Item> />;\nconst load = import('./space|` },
+		{ context: 'an import after a long template', extension: 'tsx', contents: 'const text = `' + 'x'.repeat(500) + '`;\nimport "./space|' },
+		{ context: 'a generic arrow function', extension: 'tsx', contents: `const load = <T,>(arg: T) => import('./space|` },
+		{ context: 'an import passed to a generic function', extension: 'tsx', contents: `wrap<unknown>(import('./space|` },
+		{ context: 'a JSX expression after an apostrophe', extension: 'tsx', contents: `const view = <div>What's here? {require('./space|` },
+		{ context: 'an import after a regex containing an apostrophe', extension: 'tsx', contents: `const re = /'/; const load = import('./space|` },
+		{ context: 'a require call after an escaped quote', extension: 'jsx', contents: String.raw`const text = 'it\'s'; require('./space|` },
+		{ context: 'a typeof import query', extension: 'tsx', contents: `let editor: typeof import('./editor|` }
 	];
 
 	for (const { context, extension, contents } of modulePaths) {
@@ -98,7 +115,9 @@ suite('Emmet completions in JSX and TSX', () => {
 		});
 	}
 
-	const jsxCases = [
+	const abbreviationCases = [
+		{ context: 'a method named require', contents: `obj.require('div.card` },
+		{ context: 'a method named import', contents: `obj?.import('div.card` },
 		{ context: 'a closed import', contents: `import './space'; const view = <div>div.card</div>` },
 		{ context: 'a path ending in import', contents: `import './import'; const view = <div>div.card</div>` },
 		{ context: 'a path ending in from', contents: `import './from'; const view = <div>div.card</div>` },
@@ -107,14 +126,19 @@ suite('Emmet completions in JSX and TSX', () => {
 		{ context: 'import in multiline JSX text', contents: `const view = <div>\n  import 'div.card</div>` },
 		{ context: 'require in JSX text', contents: `const view = <div>require('div.card</div>` },
 		{ context: 'a JSX child expression', contents: `const view = <div>{name} require('div.card</div>` },
+		{ context: 'a generic arrow returning JSX', contents: `const view = <T,>(arg: T) => <div>import 'div.card</div>` },
+		{ context: 'a semicolon in JSX text', contents: `const view = <div>Example; import 'div.card</div>` },
+		{ context: 'a JSX expression followed by a newline', contents: `const view = <div>{name}\nimport 'div.card</div>` },
+		{ context: 'a JSX comment', contents: `const view = <div>{/* import 'sample */}\nrequire('div.card</div>` },
+		{ context: 'a template substitution in JSX', contents: 'const view = <div>{`hello ${name}`}\nimport "div.card</div>' },
 		{ context: 'import in a JSX attribute', contents: `const view = <div title="import 'sample">div.card</div>` },
 		{ context: 'require in a JSX attribute', contents: `const view = <div title="require('sample">div.card</div>` }
 	];
 
-	for (const { context, contents } of jsxCases) {
-		test(`microsoft/vscode#333403, JSX abbreviations still work after ${context}`, async () => {
+	for (const { context, contents } of abbreviationCases) {
+		test(`microsoft/vscode#333403, Emmet abbreviations still work after ${context}`, async () => {
 			await withRandomFileEditor(contents, 'tsx', async (_editor, document) => {
-				const position = document.positionAt(contents.indexOf('</div>'));
+				const position = document.positionAt(contents.indexOf('div.card') + 'div.card'.length);
 				const source = new CancellationTokenSource();
 				try {
 					const result = await completionProvider.provideCompletionItems(document, position, source.token, {
