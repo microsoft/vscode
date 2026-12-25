@@ -772,12 +772,12 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 	private _getHostService(workspaceUri: URI, connection: IAgentConnection): IDevContainerAgentHostMainService {
 		if (findDevContainerEnvironment(workspaceUri)) {
 			if (!supportsAgentHostDevContainerEnvironments(connection.initializeResult.get()) || !connection.devContainerService) {
-				throw new UnsupportedDevContainerHostError(localize('devContainerEnvironment.unsupportedHost', "This remote Agent Host does not support Dev Container environments. Update VS Code on the remote machine."));
+				throw new UnsupportedDevContainerHostError(localize('devContainerEnvironment.unsupportedHost', "This remote Agent Host does not support Dev Container environments. Update Velocity on the remote machine."));
 			}
 			return connection.devContainerService;
 		}
 		if (!supportsAgentHostDevContainers(connection.initializeResult.get()) || !connection.devContainerService) {
-			throw new UnsupportedDevContainerHostError(localize('devContainerAgentHost.unsupportedHost', "This remote Agent Host does not support Dev Container sessions. Update VS Code on the remote machine."));
+			throw new UnsupportedDevContainerHostError(localize('devContainerAgentHost.unsupportedHost', "This remote Agent Host does not support Dev Container sessions. Update Velocity on the remote machine."));
 		}
 		return connection.devContainerService;
 	}

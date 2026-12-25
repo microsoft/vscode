@@ -135,8 +135,8 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 				id: 'vscode-general',
 				referenceName: 'vscodeGeneral',
 				icon: Codicon.vscode,
-				description: localize('clientToolSet.vscode.description', "VS Code"),
-				detail: localize('clientToolSet.vscode.detail', "Navigate code, manage extensions, and run built-in VS Code commands."),
+				description: localize('clientToolSet.vscode.description', "Velocity"),
+				detail: localize('clientToolSet.vscode.detail', "Navigate code, manage extensions, and run built-in Velocity commands."),
 				members: ['runTests', 'testFailure', 'rename', 'usages'],
 			}));
 

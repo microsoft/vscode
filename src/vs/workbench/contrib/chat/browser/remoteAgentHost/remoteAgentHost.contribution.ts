@@ -63,7 +63,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'string',
 			enum: ['devTunnel', 'githubEnvironment'],
 			enumDescriptions: [
-				localize('remoteConnections.devTunnel', "Allow remote connections through a secure Dev Tunnel from VS Code or a browser."),
+				localize('remoteConnections.devTunnel', "Allow remote connections through a secure Dev Tunnel from Velocity or a browser."),
 				localize('remoteConnections.githubEnvironment', "Register this machine as a GitHub environment for remote agent access. Remote clients receive trusted-owner access to sessions, tools, and workspace resources. Session actions are mirrored to GitHub for catalog and history storage. Conversation content is not end-to-end encrypted."),
 			],
 			description: localize('remoteConnections', "Choose the connection method used by Allow Remote Connections. Selecting a method in the Remote Connections menu updates this setting and enables sharing. Selecting Off disables sharing without changing the preferred method. Changing this setting directly turns sharing off."),

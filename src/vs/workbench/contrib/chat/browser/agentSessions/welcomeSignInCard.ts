@@ -117,7 +117,7 @@ function getWelcomeSignInCardText(style: WelcomeSignInCardStyle): WelcomeSignInC
 		case WelcomeSignInStyle.GitHubCard:
 		case WelcomeSignInStyle.GitHubModelsCard:
 			return {
-				title: localize('welcomeSignIn.github.title', "Connect VS Code to GitHub"),
+				title: localize('welcomeSignIn.github.title', "Connect Velocity to GitHub"),
 				benefits: [
 					[Codicon.gitPullRequest, localize('welcomeSignIn.github.pullRequests', "Work with your pull requests and issues")],
 					[Codicon.repoCompact, localize('welcomeSignIn.github.repositories', "Clone and publish your repositories")],

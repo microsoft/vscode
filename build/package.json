@@ -1,5 +1,5 @@
 {
-  "name": "code-oss-dev-build",
+  "name": "javenly-velocity-build",
   "version": "1.0.0",
   "packageManager": "pnpm@12.26.0",
   "nativeBuild": {

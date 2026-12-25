@@ -30,8 +30,8 @@ export const chatProgressConfigurationProperties = {
 		],
 		enumDescriptions: [
 			localize('chat.progressAnimation.off', "Hide the indicator and use the legacy rendering of reasoning and tool calls."),
-			localize('chat.progressAnimation.draw', "Show the indicator with an animated VS Code icon in color."),
-			localize('chat.progressAnimation.drawMonochrome', "Show the indicator with an animated VS Code icon in grayscale."),
+			localize('chat.progressAnimation.draw', "Show the indicator with an animated Velocity icon in color."),
+			localize('chat.progressAnimation.drawMonochrome', "Show the indicator with an animated Velocity icon in grayscale."),
 			localize('chat.progressAnimation.drawMonochromeNoIcon', "Show the indicator without an icon."),
 		],
 		markdownDescription: localize('chat.experimental.persistentProgress', "Controls the progress indicator that stays at the bottom of a response until it finishes. It also reports subagents and background commands that are still running. Use {0} to choose how much detail reasoning and tool calls show.", `\`#${ChatConfiguration.PersistentProgressVerbosity}#\``),

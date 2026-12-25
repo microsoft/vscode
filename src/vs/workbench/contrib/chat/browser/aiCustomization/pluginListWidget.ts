@@ -450,7 +450,7 @@ export class PluginRemoteItemRenderer implements IListRenderer<IPluginRemoteItem
 
 		templateData.container.classList.toggle('disabled', element.item.enabled === false);
 		templateData.metadata.textContent = isSyncedFromClientCustomizationItem(element.item)
-			? localize('clientPluginMetadata', "VS Code")
+			? localize('clientPluginMetadata', "Velocity")
 			: localize('sessionPluginMetadata', "Agent host");
 		renderRemotePluginStatusIcon(templateData.statusIcon, element.item, this._hoverService, templateData.disposables);
 		DOM.clearNode(templateData.actions);
@@ -766,8 +766,8 @@ function getRemotePluginAriaLabel(item: ICustomizationItem): string {
 	const statusDescription = getRemotePluginStatusDescription(item);
 	const label = isSyncedFromClientCustomizationItem(item)
 		? statusDescription
-			? localize('pluginClientItemAriaLabelWithStatus', "{0}. VS Code. Status: {1}", nameAndDescription, statusDescription)
-			: localize('pluginClientItemAriaLabel', "{0}. VS Code", nameAndDescription)
+			? localize('pluginClientItemAriaLabelWithStatus', "{0}. Velocity. Status: {1}", nameAndDescription, statusDescription)
+			: localize('pluginClientItemAriaLabel', "{0}. Velocity", nameAndDescription)
 		: statusDescription
 			? localize('pluginSessionItemAriaLabelWithStatus', "{0}. Agent host. Status: {1}", nameAndDescription, statusDescription)
 			: localize('pluginSessionItemAriaLabel', "{0}. Agent host", nameAndDescription);
@@ -1625,8 +1625,8 @@ export class PluginListWidget extends Disposable {
 			},
 			...(clientEntries.length > 0 ? [{
 				id: 'client',
-				label: localize('clientPluginsGroup', "From VS Code"),
-				description: localize('clientPluginsGroupDescription', "Plugins that VS Code provides to this session."),
+				label: localize('clientPluginsGroup', "From Velocity"),
+				description: localize('clientPluginsGroupDescription', "Plugins that Velocity provides to this session."),
 				icon: Codicon.vscode,
 				children: clientEntries,
 			}] : []),

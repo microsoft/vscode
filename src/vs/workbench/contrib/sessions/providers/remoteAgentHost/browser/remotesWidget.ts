@@ -73,7 +73,7 @@ const remoteSetup: Record<RemoteKind, { readonly label: string; readonly descrip
 	},
 	tunnel: {
 		label: localize('remotes.empty.tunnels', "Connect to another computer with a Dev Tunnel"),
-		description: localize('remotes.empty.tunnels.description', "No tunnels found. Enable Remote Tunnel Access in VS Code on the other computer, then sign in here with the same account."),
+		description: localize('remotes.empty.tunnels.description', "No tunnels found. Enable Remote Tunnel Access in Velocity on the other computer, then sign in here with the same account."),
 		documentation: { label: localize('remotes.docs.tunnels', "Dev tunnel setup guide"), href: 'https://aka.ms/vscode-agent-tunnel' },
 	},
 	environment: {

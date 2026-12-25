@@ -58,7 +58,7 @@ const CHAT_PET_HORIZONTAL_POSITION_STORAGE_KEY = 'chat.vscodePet.horizontalPosit
 export const CHAT_PET_DEFAULT_SCALE = 1;
 
 export const ChatPetContextKeys = {
-	enabled: new RawContextKey<boolean>('chatPetEnabled', false, localize('chatPet.context.enabled', "Whether the VS Code pet is enabled")),
+	enabled: new RawContextKey<boolean>('chatPetEnabled', false, localize('chatPet.context.enabled', "Whether the Velocity pet is enabled")),
 };
 
 type ChatPetEnablementEvent = {
@@ -228,8 +228,8 @@ export class ChatPetService extends Disposable implements IChatPetService {
 		this._setEnabled(enabled);
 		this.storageService.store(CHAT_PET_ENABLED_STORAGE_KEY, enabled, StorageScope.APPLICATION, StorageTarget.USER);
 		status(enabled
-			? localize('chatPet.enabled', "VS Code pet enabled. Click the pet to interact with it, or use the Left and Right Arrow keys to move it.")
-			: localize('chatPet.disabled', "VS Code pet disabled"));
+			? localize('chatPet.enabled', "Velocity pet enabled. Click the pet to interact with it, or use the Left and Right Arrow keys to move it.")
+			: localize('chatPet.disabled', "Velocity pet disabled"));
 		return enabled;
 	}
 

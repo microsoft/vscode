@@ -114,7 +114,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 	properties: {
 		[AgentHostCopilotM365EnabledSettingId]: {
 			type: 'boolean',
-			markdownDescription: nls.localize('chat.agentHost.copilot.m365.enabled', "Enable Microsoft 365 Copilot access and account choice for Copilot Agent Host sessions. When disabled, Microsoft sign-in continues to use GitHub Copilot only.\n\nChanging this setting requires restarting VS Code. It does not switch your active account or service; sign out and sign back in to change accounts."),
+			markdownDescription: nls.localize('chat.agentHost.copilot.m365.enabled', "Enable Microsoft 365 Copilot access and account choice for Copilot Agent Host sessions. When disabled, Microsoft sign-in continues to use GitHub Copilot only.\n\nChanging this setting requires restarting Velocity. It does not switch your active account or service; sign out and sign back in to change accounts."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
@@ -123,7 +123,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING]: {
 			type: 'boolean',
-			description: nls.localize('chat.agentsWindowTitleBarIcons.enabled', "Controls whether the Open in Agents and Open in Editor title-bar buttons use the VS Code codicon designs instead of the branded icons."),
+			description: nls.localize('chat.agentsWindowTitleBarIcons.enabled', "Controls whether the Open in Agents and Open in Editor title-bar buttons use the Velocity codicon designs instead of the branded icons."),
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'onExP'],

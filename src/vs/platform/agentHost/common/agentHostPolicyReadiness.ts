@@ -46,32 +46,32 @@ export function getAgentHostPolicyGapImpact(policyName: string): string {
 		case 'ChatAgentDeniedNetworkDomains':
 			return localize('policyGap.network', "Shared browser tools and custom terminal sandboxing honor domain lists, but native SDK sandboxing does not apply those lists. The bridge covers only supported runtime URL denies. Access may be allowed or blocked differently from Local.");
 		case 'ChatMCP':
-			return localize('policyGap.mcpAccess', "The workbench filters forwarded MCP collections, but Agent Host can independently discover and run MCP servers despite the VS Code MCP access restriction.");
+			return localize('policyGap.mcpAccess', "The workbench filters forwarded MCP collections, but Agent Host can independently discover and run MCP servers despite the Velocity MCP access restriction.");
 		case 'ChatAllowedMcpServers':
 		case 'ChatDeniedMcpServers':
 		case 'ChatAllowManagedMcpServersOnly':
-			return localize('policyGap.mcpLists', "VS Code-only server restrictions are not delivered to all Agent Host discovery paths. Runtime managed settings have separate enforcement; this report does not assume the two sources are equivalent.");
+			return localize('policyGap.mcpLists', "Velocity-only server restrictions are not delivered to all Agent Host discovery paths. Runtime managed settings have separate enforcement; this report does not assume the two sources are equivalent.");
 		case 'McpEnterpriseManagedAuthIdp':
 			return localize('policyGap.mcpAuth', "Forwarded MCP authentication does not use Local's enterprise-managed identity-provider lookup. Enterprise single sign-on may be unavailable; runtime-owned authentication paths are not certified by this check.");
 		case 'ChatPluginsEnabled':
 		case 'ChatEnabledPlugins':
 			return localize('policyGap.plugins', "The workbench filters synchronized plugins, but runtime discovery and more specific customization decisions do not have equivalent policy coverage.");
 		case 'ChatExtraMarketplaces':
-			return localize('policyGap.marketplaces', "Shared marketplace discovery and installation honor additional marketplaces. Runtime-owned marketplace operations do not receive VS Code-only values and need separate verification.");
+			return localize('policyGap.marketplaces', "Shared marketplace discovery and installation honor additional marketplaces. Runtime-owned marketplace operations do not receive Velocity-only values and need separate verification.");
 		case 'ChatStrictPluginOnlyCustomization':
-			return localize('policyGap.customizations', "Copilot managed settings restrict runtime discovery, including executable Copilot extensions, but values delivered only through VS Code policy do not reach those paths and standalone instructions still lack equivalent runtime coverage.");
+			return localize('policyGap.customizations', "Copilot managed settings restrict runtime discovery, including executable Copilot extensions, but values delivered only through Velocity policy do not reach those paths and standalone instructions still lack equivalent runtime coverage.");
 		case 'ChatHooks':
 			return localize('policyGap.hooks', "Copilot sessions skip repository, user, plugin and custom agent hooks, but still run hooks set by Copilot managed policy and the hooks of plugins it requires, which Local does not run.");
 		case 'ChatAllowManagedHooksOnly':
-			return localize('policyGap.managedHooks', "Shared prompt discovery filters hooks, but the VS Code-only requirement is not delivered to runtime file hooks. Runtime-native managed-hook and SDK callback behavior needs separate verification.");
+			return localize('policyGap.managedHooks', "Shared prompt discovery filters hooks, but the Velocity-only requirement is not delivered to runtime file hooks. Runtime-native managed-hook and SDK callback behavior needs separate verification.");
 		case 'ChatAgentMode':
 			return localize('policyGap.agentMode', "Agent Host session targets can remain available in the editor even when agent mode is disabled by policy.");
 		case 'CopilotOtelProtocol':
-			return localize('policyGap.otelProtocol', "For this local Copilot/VS Code policy diagnostic, inherited OTLP protocol configuration can still override an active collector exporter. It does not certify remote hosts or independently fetched runtime policy.");
+			return localize('policyGap.otelProtocol', "For this local Copilot/Velocity policy diagnostic, inherited OTLP protocol configuration can still override an active collector exporter. It does not certify remote hosts or independently fetched runtime policy.");
 		case 'CopilotOtelCaptureIdentity':
 			return localize('policyGap.otelIdentity', "The Agent Host pipeline honors identity capture and suppression. Authenticated runtime account attribution still requires a runtime update and end-to-end verification; direct runtime exports use their own identity controls.");
 		case 'CopilotOtelHeaders':
-			return localize('policyGap.otelHeaders', "VS Code-only exporter headers do not reach Agent Host. Export requiring those headers may fail; runtime-managed telemetry does not establish coverage of the host's own exporter.");
+			return localize('policyGap.otelHeaders', "Velocity-only exporter headers do not reach Agent Host. Export requiring those headers may fail; runtime-managed telemetry does not establish coverage of the host's own exporter.");
 		default:
 			return localize('policyGap.unknown', "Agent Host does not fully enforce this configured requirement. Review its policy support before migrating.");
 	}

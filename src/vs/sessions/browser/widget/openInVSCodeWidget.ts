@@ -24,8 +24,8 @@ import { ILogService } from '../../../platform/log/common/log.js';
 import { IWorkbenchAssignmentService } from '../../../workbench/services/assignment/common/assignmentService.js';
 import { registerExperimentTreatments } from '../../../workbench/services/assignment/common/experimentTreatments.js';
 
-const openInVSCodeIcon = registerIcon('open-in-vscode', Codicon.vscode, localize('openInVSCodeIcon', "Icon for the Open in VS Code button in the title bar."));
-const openInVSCodeInsidersIcon = registerIcon('open-in-vscode-insiders', Codicon.vscodeInsiders, localize('openInVSCodeInsidersIcon', "Icon for the Open in VS Code Insiders button in the title bar."));
+const openInVSCodeIcon = registerIcon('open-in-vscode', Codicon.vscode, localize('openInVSCodeIcon', "Icon for the Open in Velocity button in the title bar."));
+const openInVSCodeInsidersIcon = registerIcon('open-in-vscode-insiders', Codicon.vscodeInsiders, localize('openInVSCodeInsidersIcon', "Icon for the Open in Velocity Insiders button in the title bar."));
 
 /**
  * Renders the "Open in VS Code" titlebar entry as an icon-only button that may
@@ -85,7 +85,7 @@ export class OpenInVSCodeTitleBarWidget extends BaseActionViewItem {
 		));
 
 		const label = this.action.label;
-		const hoverText = this.keybindingService.appendKeybinding(localize('openInVSCodeHover', "Open in VS Code Editor Window"), this.keybindingCommandId);
+		const hoverText = this.keybindingService.appendKeybinding(localize('openInVSCodeHover', "Open in Velocity Editor Window"), this.keybindingCommandId);
 		container.setAttribute('aria-label', hoverText);
 		this._register(this.hoverService.setupManagedHover(this.options.hoverDelegate ?? getDefaultHoverDelegate('element'), container, hoverText));
 

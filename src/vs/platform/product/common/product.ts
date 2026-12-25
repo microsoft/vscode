@@ -4,8 +4,51 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { env } from '../../../base/common/process.js';
-import { IProductConfiguration } from '../../../base/common/product.js';
+import { IDefaultChatAgent, IProductConfiguration } from '../../../base/common/product.js';
 import { ISandboxConfiguration } from '../../../base/parts/sandbox/common/sandboxTypes.js';
+
+// Archived/empty defaultChatAgent so no default chat agent is active while keeping product.json intact.
+const ARCHIVED_DEFAULT_CHAT_AGENT: IDefaultChatAgent = {
+	extensionId: '',
+	chatExtensionId: '',
+	chatExtensionOutputId: '',
+	chatExtensionOutputExtensionStateCommand: '',
+	documentationUrl: '',
+	termsStatementUrl: '',
+	privacyStatementUrl: '',
+	skusDocumentationUrl: '',
+	optimizeUsageDocumentationUrl: '',
+	publicCodeMatchesUrl: '',
+	managePlanUrl: '',
+	upgradePlanUrl: '',
+	signUpUrl: '',
+	provider: {
+		default: { id: '', name: '' },
+		enterprise: { id: '', name: '' },
+		google: { id: '', name: '' },
+		apple: { id: '', name: '' },
+		microsoft: { id: '', name: '' }
+	},
+	providerExtensionId: '',
+	providerUriSetting: '',
+	providerScopes: [],
+	entitlementUrl: '',
+	entitlementSignupLimitedUrl: '',
+	chatQuotaExceededContext: '',
+	completionsQuotaExceededContext: '',
+	walkthroughCommand: '',
+	completionsMenuCommand: '',
+	chatRefreshTokenCommand: '',
+	generateCommitMessageCommand: '',
+	resolveMergeConflictsCommand: '',
+	completionsAdvancedSetting: '',
+	completionsEnablementSetting: '',
+	nextEditSuggestionsSetting: '',
+	tokenEntitlementUrl: '',
+	mcpRegistryDataUrl: '',
+	mcpConnectorsUrl: '',
+	managedSettingsUrl: ''
+};
 
 interface IPackageConfiguration {
 	readonly version: string;
@@ -30,6 +73,7 @@ if (typeof vscodeGlobal !== 'undefined' && typeof vscodeGlobal.context !== 'unde
 	const configuration: ISandboxConfiguration | undefined = vscodeGlobal.context.configuration();
 	if (configuration) {
 		product = configuration.product;
+		Object.assign(product, { defaultChatAgent: ARCHIVED_DEFAULT_CHAT_AGENT });
 	} else {
 		throw new Error('Sandbox: unable to resolve product configuration from preload script.');
 	}
@@ -38,13 +82,14 @@ if (typeof vscodeGlobal !== 'undefined' && typeof vscodeGlobal.context !== 'unde
 else if (globalThis._VSCODE_PRODUCT_JSON && globalThis._VSCODE_PACKAGE_JSON) {
 	// Obtain values from product.json and package.json-data
 	product = globalThis._VSCODE_PRODUCT_JSON as unknown as IProductConfiguration;
+	Object.assign(product, { defaultChatAgent: ARCHIVED_DEFAULT_CHAT_AGENT });
 	const packageConfiguration = globalThis._VSCODE_PACKAGE_JSON as unknown as IPackageConfiguration;
 
 	// Running out of sources
 	if (env['VSCODE_DEV']) {
 		Object.assign(product, {
-			nameShort: `${product.nameShort} Dev`,
-			nameLong: `${product.nameLong} Dev`,
+			nameShort: `${product.nameShort}`,
+			nameLong: `${product.nameLong}`,
 			dataFolderName: `${product.dataFolderName}-dev`,
 			serverDataFolderName: product.serverDataFolderName ? `${product.serverDataFolderName}-dev` : undefined
 		});
@@ -78,30 +123,16 @@ else {
 	if (Object.keys(product).length === 0) {
 		Object.assign(product, {
 			version: '1.104.0-dev',
-			nameShort: 'Code - OSS Dev',
-			nameLong: 'Code - OSS Dev',
-			applicationName: 'code-oss',
-			dataFolderName: '.vscode-oss',
-			urlProtocol: 'code-oss',
-			reportIssueUrl: 'https://github.com/microsoft/vscode/issues/new',
+			nameShort: 'Velocity',
+			nameLong: 'Javenly Velocity',
+			applicationName: 'velocity',
+			dataFolderName: '.velocity',
+			urlProtocol: 'velocity',
+			reportIssueUrl: 'https://github.com/javenly/velocity/issues/new',
 			licenseName: 'MIT',
-			licenseUrl: 'https://github.com/microsoft/vscode/blob/main/LICENSE.txt',
-			serverLicenseUrl: 'https://github.com/microsoft/vscode/blob/main/LICENSE.txt',
-			defaultChatAgent: {
-				extensionId: 'GitHub.copilot',
-				chatExtensionId: 'GitHub.copilot-chat',
-				provider: {
-					default: {
-						id: 'github',
-						name: 'GitHub',
-					},
-					enterprise: {
-						id: 'github-enterprise',
-						name: 'GitHub Enterprise',
-					}
-				},
-				providerScopes: []
-			}
+			licenseUrl: 'https://github.com/javenly/velocity/blob/main/LICENSE.txt',
+			serverLicenseUrl: 'https://github.com/javenly/velocity/blob/main/LICENSE.txt',
+			defaultChatAgent: ARCHIVED_DEFAULT_CHAT_AGENT
 		});
 	}
 }

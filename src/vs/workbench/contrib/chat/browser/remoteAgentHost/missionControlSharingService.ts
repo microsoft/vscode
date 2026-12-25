@@ -496,7 +496,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 			this._logService.warn('GitHub environment connection failed', error);
 			const diagnostic = getConnectionDiagnosticError(error);
 			if (diagnostic.code === MissionControlOwnerMismatchErrorCode) {
-				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.ownerMismatch', "This Agent Host belongs to a different GitHub account. Restart VS Code to share it with another account."), 'ownerMismatch', { cause: error, diagnostic });
+				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.ownerMismatch', "This Agent Host belongs to a different GitHub account. Restart Velocity to share it with another account."), 'ownerMismatch', { cause: error, diagnostic });
 			}
 			if (diagnostic.code === MissionControlPolicyDisabledErrorCode) {
 				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.policyDisabled', "Your organization does not allow sharing this computer as a GitHub environment."), 'policyDisabled', { cause: error, diagnostic });

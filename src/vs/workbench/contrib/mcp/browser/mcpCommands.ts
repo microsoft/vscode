@@ -1602,7 +1602,7 @@ export class OpenUserMcpResourceCommand extends Action2 {
 		// The legacy file is only offered when it already exists, so new configuration goes to Copilot Global.
 		if (hasLegacy) {
 			items.push({
-				label: localize('mcp.userConfig.vscode', "VS Code User Configuration"),
+				label: localize('mcp.userConfig.vscode', "Velocity User Configuration"),
 				description: localize('mcp.userConfig.legacy', "Legacy"),
 				detail: basename(legacyResource),
 				tooltip: labelService.getUriLabel(legacyResource),
@@ -1678,8 +1678,8 @@ export class OpenRemoteUserMcpResourceCommand extends Action2 {
 			tooltip: labelService.getUriLabel(copilotResource),
 			configuration: { resource: copilotResource, empty: emptyCopilotGlobalMcpConfiguration },
 		}, {
-			label: localize('mcp.remoteUserConfig.vscode', "VS Code Remote User Configuration"),
-			description: localize('mcp.remoteUserConfig.vscodeProfile', "VS Code profile"),
+			label: localize('mcp.remoteUserConfig.vscode', "Velocity Remote User Configuration"),
+			description: localize('mcp.remoteUserConfig.vscodeProfile', "Velocity profile"),
 			detail: labelService.getUriLabel(vscodeResource),
 			tooltip: labelService.getUriLabel(vscodeResource),
 			configuration: { resource: vscodeResource, empty: emptyVscodeMcpConfiguration },

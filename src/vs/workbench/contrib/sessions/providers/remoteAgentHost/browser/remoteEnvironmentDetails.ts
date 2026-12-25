@@ -200,7 +200,7 @@ export class RemoteEnvironmentDetails extends Disposable {
 		this.updateCurrentChoice();
 		if (this.remote.kind === 'tunnel') {
 			dom.append(field, dom.$('p.remotes-run-hint', undefined,
-				localize('remotes.runTunnelLimits', "If this Dev Tunnel is shared by VS Code, keep that remote window open to stay connected.")));
+				localize('remotes.runTunnelLimits', "If this Dev Tunnel is shared by Velocity, keep that remote window open to stay connected.")));
 		}
 		const actionSection = dom.append(this.body, dom.$('section.remotes-run-actions'));
 		const saveHint = this.saveHint = dom.append(actionSection, dom.$('p.remotes-run-hint', { id: generateUuid() }));

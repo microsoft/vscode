@@ -77,7 +77,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[AGENTS_WINDOW_CONFIRM_UNINSTALL_SETTING]: {
 			type: 'boolean',
 			scope: ConfigurationScope.APPLICATION,
-			markdownDescription: localize('extensions.experimental.agentsWindowConfirmUninstall', "Controls whether to ask for confirmation before uninstalling an extension from the Extensions section of Agent Customizations, which also uninstalls it from VS Code. Requires `#{0}#`.", EXTENSIONS_AGENTS_WINDOW_MANAGEMENT),
+			markdownDescription: localize('extensions.experimental.agentsWindowConfirmUninstall', "Controls whether to ask for confirmation before uninstalling an extension from the Extensions section of Agent Customizations, which also uninstalls it from Velocity. Requires `#{0}#`.", EXTENSIONS_AGENTS_WINDOW_MANAGEMENT),
 			default: true,
 			tags: ['experimental'],
 		},

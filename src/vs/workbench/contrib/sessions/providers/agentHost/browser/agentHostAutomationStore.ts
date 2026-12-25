@@ -329,7 +329,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 					id: plugin.id,
 					label: this._customizationLabel(plugin),
 					description: URI.parse(plugin.uri).scheme === SYNCED_CUSTOMIZATION_SCHEME
-						? localize('agentHostAutomation.syncedCustomizationDescription', "Customizations synced from VS Code.")
+						? localize('agentHostAutomation.syncedCustomizationDescription', "Customizations synced from Velocity.")
 						: plugin.version ? localize('agentHostAutomation.customizationVersion', "Version {0}", plugin.version) : undefined,
 					selected: !sameTarget || saved.has(plugin.id),
 					outdated: sameTarget && saved.has(plugin.id)
@@ -351,7 +351,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	private _customizationLabel(plugin: ClientPluginCustomization): string {
 		const uri = URI.parse(plugin.uri);
 		return uri.scheme === SYNCED_CUSTOMIZATION_SCHEME
-			? localize('agentHostAutomation.syncedCustomizations', "VS Code Customizations")
+			? localize('agentHostAutomation.syncedCustomizations', "Velocity Customizations")
 			: plugin.name || basename(uri);
 	}
 
@@ -621,7 +621,7 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			...delivery,
 			schedule,
 			...(schedule.interval === 'custom' || schedule.interval === 'once' && !this.supportsOneTimeAutomation.get()
-				? { readOnlyReason: localize('agentHostAutomation.customSchedule', "This automation uses a schedule that cannot be edited in VS Code.") } : {}),
+				? { readOnlyReason: localize('agentHostAutomation.customSchedule', "This automation uses a schedule that cannot be edited in Velocity.") } : {}),
 			...(hostConversation && (!conversation || !this.supportsExistingChatAutomation.get())
 				? { readOnlyReason: localize('agentHostAutomation.conversationUnavailable', "The scheduled chat's original conversation is unavailable on this provider.") } : {}),
 			...(this._continuesUnavailableChat(state.definition)

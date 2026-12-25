@@ -115,7 +115,7 @@ registerAction2(class extends Action2 {
 	run(accessor: ServicesAccessor): void {
 		const chatPetService = accessor.get(IChatPetService);
 		chatPetService.resetScale();
-		status(localize('chatPet.developer.resetSizeComplete', "VS Code pet size reset to {0} percent", Math.round(chatPetService.scale.get() * 100)));
+		status(localize('chatPet.developer.resetSizeComplete', "Velocity pet size reset to {0} percent", Math.round(chatPetService.scale.get() * 100)));
 	}
 });
 
@@ -389,7 +389,7 @@ export class ChatPetAchievementsAccessibilityHelp implements IAccessibleViewImpl
 			localize('chatPet.achievements.accessibilityHelp.target', "Each tab starts with Apply to, which chooses the windows that hat and color changes affect: Both Windows, Editor Window, or Agents Window. Both Windows is selected whenever the page opens, and the choice is kept when you switch tabs. Use the Left and Right Arrow keys to choose an option. With Both Windows selected, a hat or color that only one window uses is announced as selected in that window, and activating a card makes both windows match."),
 			localize('chatPet.achievements.accessibilityHelp.cards', "Use Tab and Shift+Tab to move through No Hat and the achievement cards. Press Enter or Space on No Hat or an unlocked achievement to change what the pet wears in the windows chosen by Apply to. Newly unlocked cards are announced as New until you activate them. Locked achievements announce their hint and reward and cannot be selected."),
 			localize('chatPet.achievements.accessibilityHelp.colors', "Change Color in Blobby's context menu always opens the Color tab. Stable and Insiders are available without an achievement. Use /blobby in Chat to unlock True Name and its solid and custom colors. If the pet is off, the command turns it on; if it is already on, it opens the Color tab. Activating the True Name achievement also opens Color. Use Tab to reach a color card, then Enter or Space to apply it to the windows chosen by Apply to. For a custom color, use the color picker or enter an opaque hex value such as #ff8800, then activate Apply Color or press Enter in the hex input. The preview does not change the pet until you apply it."),
-			localize('chatPet.achievements.accessibilityHelp.roadmap', "The final TBD card is informational and lists upcoming pet ideas. The VS Code pet and achievements are experimental and may change."),
+			localize('chatPet.achievements.accessibilityHelp.roadmap', "The final TBD card is informational and lists upcoming pet ideas. The Velocity pet and achievements are experimental and may change."),
 			localize('chatPet.achievements.accessibilityHelp.close', "Press Escape to close Customize Blobby. Unapplied custom color changes are discarded."),
 		].join('\n\n');
 		return new AccessibleContentProvider(

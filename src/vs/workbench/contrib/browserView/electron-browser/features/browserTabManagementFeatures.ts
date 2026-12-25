@@ -1038,8 +1038,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'string',
 			enum: ['system', 'theme', 'light', 'dark'],
 			enumDescriptions: [
-				localize('browser.colorScheme.system', "Follow the system color scheme used by VS Code."),
-				localize('browser.colorScheme.theme', "Follow the active VS Code color theme."),
+				localize('browser.colorScheme.system', "Follow the system color scheme used by Velocity."),
+				localize('browser.colorScheme.theme', "Follow the active Velocity color theme."),
 				localize('browser.colorScheme.light', "Prefer a light color scheme."),
 				localize('browser.colorScheme.dark', "Prefer a dark color scheme."),
 			],

@@ -354,7 +354,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				],
 				'default': 'default',
 				'included': isNative,
-				'markdownDescription': localize({ key: 'editorNewWindowDimensions', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the dimensions of editor windows opened with commands such as **Move Editor into New Window**. Editors dragged out of the window open where they are dropped. Use {0} to control the dimensions of new VS Code windows.", '`#window.newWindowDimensions#`')
+				'markdownDescription': localize({ key: 'editorNewWindowDimensions', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls the dimensions of editor windows opened with commands such as **Move Editor into New Window**. Editors dragged out of the window open where they are dropped. Use {0} to control the dimensions of new Velocity windows.", '`#window.newWindowDimensions#`')
 			},
 			'workbench.editor.focusRecentEditorAfterClose': {
 				'type': 'boolean',
@@ -917,7 +917,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				maximum: ModernUIFrostedGlassOpacity.Maximum,
 				scope: ConfigurationScope.APPLICATION,
 				included: isNative,
-				markdownDescription: localize({ key: 'modernUIFrostedGlassOpacity', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls how see-through frosted glass backgrounds are, from 50% to 100%. Lower values reveal more of the blurred content behind them; higher values make the background more solid. Text and controls stay unchanged. Requires {0} and does not override reduced transparency settings in your operating system or VS Code.", '`#workbench.modernUIFrostedGlass#`'),
+				markdownDescription: localize({ key: 'modernUIFrostedGlassOpacity', comment: ['{0} is a placeholder for a setting identifier.'] }, "Controls how see-through frosted glass backgrounds are, from 50% to 100%. Lower values reveal more of the blurred content behind them; higher values make the background more solid. Text and controls stay unchanged. Requires {0} and does not override reduced transparency settings in your operating system or Velocity.", '`#workbench.modernUIFrostedGlass#`'),
 			},
 			[LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE]: {
 				'type': 'string',
@@ -951,7 +951,7 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 		localize('folderLocation', "`${folderLocation}`: the label of the alternate location the workspace folder is currently at (e.g. my-location). Empty while the folder is at its primary location."),
 		localize('rootPath', "`${rootPath}`: file path of the opened workspace or folder (e.g. /Users/Development/myWorkspace)."),
 		localize('profileName', "`${profileName}`: name of the profile in which the workspace is opened (e.g. Data Science (Profile)). Ignored if default profile is used."),
-		localize('appName', "`${appName}`: e.g. VS Code."),
+		localize('appName', "`${appName}`: e.g. Velocity."),
 		localize('remoteName', "`${remoteName}`: e.g. SSH"),
 		localize('dirty', "`${dirty}`: an indicator for when the active editor has unsaved changes."),
 		localize('focusedView', "`${focusedView}`: the name of the view that is currently focused."),

@@ -312,7 +312,7 @@ export class MobileHostPickerSheet extends Disposable {
 			// so the steps walk through sharing one from the desktop.
 			const steps = dom.append(body, $('ol.host-picker-steps', { id: generateUuid() }));
 			for (const step of [
-				localize('hostPicker.add.step.open', "On your computer, open the Agents window in VS Code."),
+				localize('hostPicker.add.step.open', "On your computer, open the Agents window in Velocity."),
 				localize({ key: 'hostPicker.add.step.share', comment: ['{0} is the icon of the Remote Connections menu. Dev Tunnels and GitHub Environments are connection methods in that menu.'] }, "Open {0} Remote Connections in the top right. Choose Dev Tunnels or, if available, GitHub Environments.", `$(${Codicon.radioTower.id})`),
 				localize('hostPicker.add.step.account', "If prompted, sign in with the GitHub account you use here."),
 				localize('hostPicker.add.step.refresh', "Back here, tap Refresh under Your computers."),

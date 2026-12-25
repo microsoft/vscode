@@ -846,7 +846,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 			const container = published ?? (draftContainers.length === 1 ? draftContainers[0] : undefined);
 			if (container?.type === CustomizationType.Plugin) {
 				return isSyntheticBundle(container)
-					? extensionLabel ?? localize('agentSource.vscode', "VS Code")
+					? extensionLabel ?? localize('agentSource.vscode', "Velocity")
 					: localize('agentSource.plugin', "Plugin: {0}", container.name);
 			}
 			if (container?.type === CustomizationType.Directory) {
@@ -858,7 +858,7 @@ export class AgentCustomizationItemProvider extends Disposable implements ICusto
 					: localize('agentSource.folder', "Folder: {0}", container.name);
 			}
 			return isDraft
-				? extensionLabel ?? localize('agentSource.vscode', "VS Code")
+				? extensionLabel ?? localize('agentSource.vscode', "Velocity")
 				: localize('agentSource.host', "Agent Host");
 		});
 		const getSourceUri = (agent: AgentCustomization): URI => {

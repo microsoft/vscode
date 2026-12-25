@@ -150,7 +150,7 @@ async function runSandboxCertificateCommand(accessor: ServicesAccessor, operatio
 		return;
 	}
 	if (environmentService.remoteAuthority || !agentHostService.manageHostSandboxCertificate) {
-		await dialogService.info(localize('agentHost.sandboxCertificate.localManagementUnavailable', "Local sandbox certificate management is unavailable in this window. Open a local desktop window of VS Code on the computer whose certificate you want to manage."));
+		await dialogService.info(localize('agentHost.sandboxCertificate.localManagementUnavailable', "Local sandbox certificate management is unavailable in this window. Open a local desktop window of Velocity on the computer whose certificate you want to manage."));
 		return;
 	}
 	const pending = hostCertificateOperations.get(agentHostService);

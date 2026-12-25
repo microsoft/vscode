@@ -164,7 +164,7 @@ registerAction2(class extends Action2 {
 		}
 		const targets = knownTargets.filter(target => !locationPreferenceService.isEditorBound(target.preferenceKey));
 		if (targets.length === 0) {
-			notificationService.info(localize('remoteAgentHostLocation.onlyEditorBound', "Agents on your remote hosts run in the VS Code window that shares them. To let agents run in the background, turn on Remote Tunnel Access with Install as a service on the remote computer."));
+			notificationService.info(localize('remoteAgentHostLocation.onlyEditorBound', "Agents on your remote hosts run in the Velocity window that shares them. To let agents run in the background, turn on Remote Tunnel Access with Install as a service on the remote computer."));
 			return;
 		}
 

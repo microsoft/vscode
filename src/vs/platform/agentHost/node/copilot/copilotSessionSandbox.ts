@@ -347,7 +347,7 @@ export class CopilotSessionSandbox extends Disposable {
 		try {
 			return await this._configSequencer.queue(async () => {
 				if (!sessionScope && !workspaceScope && !saved) {
-					throw new Error(localize('copilot.permission.grant.unsupportedClient', "This client did not save the sandbox path grant. Update VS Code and retry."));
+					throw new Error(localize('copilot.permission.grant.unsupportedClient', "This client did not save the sandbox path grant. Update Velocity and retry."));
 				}
 				// The SDK session stops being available once it starts disconnecting.
 				const session = this._options.getSession();

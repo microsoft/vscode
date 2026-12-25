@@ -205,7 +205,7 @@ function getGroupDescription(group: IAgentsWindowExtensionsGroup, autoEnablesLis
 					? localize('agentsWindowExtensions.otherGroupDescriptionAutoEnabledListed', "Extensions that haven't declared support for the Agents window. They might not work as expected. They are disabled by default, unless they are enabled automatically.")
 					: localize('agentsWindowExtensions.otherGroupDescriptionAutoEnabled', "Extensions that haven't declared support for the Agents window. They might not work as expected. Those that add AI features and don't rely on views, debugging, or other features that are unavailable in the Agents window are enabled automatically. The others are disabled by default.");
 		case AgentsWindowExtensionGroup.Marketplace:
-			return localize('agentsWindowExtensions.marketplaceGroupDescription', "Extensions from the Marketplace that aren't installed. Installing one here also installs it in VS Code, and enables it in the Agents window.");
+			return localize('agentsWindowExtensions.marketplaceGroupDescription', "Extensions from the Marketplace that aren't installed. Installing one here also installs it in Velocity, and enables it in the Agents window.");
 	}
 }
 
@@ -896,7 +896,7 @@ export class AgentsWindowExtensionsWidget extends Disposable implements IAICusto
 				this.emptyStateText.textContent = localize('agentsWindowExtensions.empty', "No extensions installed");
 				this.emptyStateSubtext.textContent = this.marketplaceSearch.isAvailable
 					? localize('agentsWindowExtensions.emptyMarketplaceHint', "Search to install extensions from the Marketplace.")
-					: localize('agentsWindowExtensions.emptyHint', "Extensions you install in VS Code appear here.");
+					: localize('agentsWindowExtensions.emptyHint', "Extensions you install in Velocity appear here.");
 			}
 			return;
 		}
@@ -994,7 +994,7 @@ export class AgentsWindowExtensionsWidget extends Disposable implements IAICusto
 		// Like the Extensions view, explains why a private Marketplace can't be searched.
 		if (result.query && marketplaceStatus === ExtensionGalleryManifestStatus.RequiresSignIn) {
 			this.searchInput.showMessage({
-				content: localize('agentsWindowExtensions.marketplaceRequiresSignIn', "Sign in to the Extensions Marketplace from the Extensions view in VS Code to search it. Showing installed extensions only."),
+				content: localize('agentsWindowExtensions.marketplaceRequiresSignIn', "Sign in to the Extensions Marketplace from the Extensions view in Velocity to search it. Showing installed extensions only."),
 				type: MessageType.INFO,
 			});
 			return;
@@ -1196,7 +1196,7 @@ export class AgentsWindowExtensionsWidget extends Disposable implements IAICusto
 			const { confirmed, checkboxChecked } = await this.dialogService.confirm({
 				type: 'question',
 				message: localize('agentsWindowExtensions.confirmUninstall', "Do you want to uninstall '{0}'?", extension.displayName),
-				detail: localize('agentsWindowExtensions.confirmUninstallDetail', "Uninstalling it here also uninstalls it from VS Code."),
+				detail: localize('agentsWindowExtensions.confirmUninstallDetail', "Uninstalling it here also uninstalls it from Velocity."),
 				primaryButton: localize({ key: 'agentsWindowExtensions.uninstallButton', comment: ['&& denotes a mnemonic'] }, "&&Uninstall"),
 				checkbox: { label: localize('agentsWindowExtensions.doNotAskAgain', "Do not ask me again") },
 			});

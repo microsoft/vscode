@@ -940,7 +940,7 @@ export class ToolsListWidget extends Disposable {
 			this._createTreeGroupFromEntries(
 				'builtin',
 				localize('builtinToolsGroup', "Built-in"),
-				localize('builtinToolsGroupDescription', "Tools built into VS Code or the agent."),
+				localize('builtinToolsGroupDescription', "Tools built into Velocity or the agent."),
 				localize('builtinToolsGroupEmpty', "No built-in tools are available."),
 				[...this._computeSectionEntries(builtinSets), ...connected.get('application')!],
 				builtinSets.length + connected.get('application')!.filter(entry => entry.depth === 0).length,

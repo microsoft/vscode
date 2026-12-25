@@ -271,7 +271,7 @@ export class AutomationsModalWidget extends Disposable {
 						// All comes first, as in Customizations; Enabled is still the default.
 						kind: 'segments', ariaLabel: localize('automations.modal.filter', "Filter automations by state"), initial: 'enabled', segments: [
 							{ id: 'all', label: localize('automations.modal.anyState', "All"), description: localize('automations.modal.anyStateDescription', "Every automation") },
-							{ id: 'enabled', label: localize('automations.modal.onlyEnabled', "Enabled"), description: localize('automations.modal.onlyEnabledDescription', "Automations that are on and haven't ended, including ones on a host VS Code can't reach right now") },
+							{ id: 'enabled', label: localize('automations.modal.onlyEnabled', "Enabled"), description: localize('automations.modal.onlyEnabledDescription', "Automations that are on and haven't ended, including ones on a host Velocity can't reach right now") },
 							{ id: 'disabled', label: localize('automations.modal.onlyDisabled', "Disabled"), description: localize('automations.modal.onlyDisabledDescription', "Automations that are off or have ended") },
 						],
 					},
@@ -583,7 +583,7 @@ export class AutomationsModalWidget extends Disposable {
 			case 'runs': return { heading: localize('automations.modal.sessionHistoryPage', "Session history"), description: localize('automations.modal.sessionsDescription', "Sessions your automations started, newest first.") };
 			case 'templates': return { heading: localize('automations.modal.templatesPage', "Templates"), description: localize('automations.modal.templatesDescription', "Start from a template. You can change anything before you save it.") };
 			case 'personal': return { heading: localize('automations.modal.personal', "Personal"), description: localize('automations.modal.personalDescription', "Automations that run on this computer or on your remote hosts.") };
-			case 'cloud': return { heading: localize('automations.modal.cloud', "Cloud"), description: localize('automations.modal.cloudDescription', "Your automations that run on GitHub, even when VS Code is closed.") };
+			case 'cloud': return { heading: localize('automations.modal.cloud', "Cloud"), description: localize('automations.modal.cloudDescription', "Your automations that run on GitHub, even when Velocity is closed.") };
 			case 'repository': return { heading: localize('automations.modal.repository', "Repository"), description: localize('automations.modal.repositoryDescription', "Automations shared with everyone who can see the repository.") };
 			default: return { heading: localize('automations.modal.all', "All automations"), description: localize('automations.modal.description', "Automations start agent sessions on a schedule or when something happens.") };
 		}

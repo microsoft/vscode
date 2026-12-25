@@ -245,7 +245,7 @@ export class CloudAutomationTaskConversations extends Disposable implements ICha
 					throw new Error(localize('cloudAutomationTask.incomplete', "GitHub did not return the complete task history."));
 				}
 			}
-			throw new Error(localize('cloudAutomationTask.tooLarge', "This run is too large to open in VS Code. Open it on GitHub."));
+			throw new Error(localize('cloudAutomationTask.tooLarge', "This run is too large to open in Velocity. Open it on GitHub."));
 		});
 		CancellationToken.throwIfCanceled(token);
 		this.publish(resource, task);

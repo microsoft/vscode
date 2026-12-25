@@ -64,7 +64,7 @@ function checkVersion(fenceInfo: string): void {
 			if (Number(version) === NATIVE_COMPONENTS_SCHEMA_VERSION) {
 				return;
 			}
-			throw new MarkupError(localize('nativeComponents.unsupportedVersion', "The block uses schema version {0}, but this version of VS Code supports version {1}.", version, NATIVE_COMPONENTS_SCHEMA_VERSION));
+			throw new MarkupError(localize('nativeComponents.unsupportedVersion', "The block uses schema version {0}, but this version of Velocity supports version {1}.", version, NATIVE_COMPONENTS_SCHEMA_VERSION));
 		}
 	}
 	throw new MarkupError(localize('nativeComponents.fenceInfo', "The fence can only name the language {0}, optionally followed by a schema version such as v{1}.", NATIVE_COMPONENTS_LANGUAGE_ID, NATIVE_COMPONENTS_SCHEMA_VERSION));

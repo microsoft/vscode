@@ -45,7 +45,7 @@ export class OpenAgentsWindowSystemWideKeybindingTip extends SystemWideKeybindin
 				appendOffer: (content, keybindingLabel, enableLink) => {
 					content.appendMarkdown(localize('openAgentsWindowSystemWideKeybinding.tipPrefix', "**Tip:** "));
 					content.appendLink(enableLink, localize('openAgentsWindowSystemWideKeybinding.enable', "Enable {0}", keybindingLabel));
-					content.appendMarkdown(localize('openAgentsWindowSystemWideKeybinding.tipSuffix', " to open the Agents Window from any app while VS Code is running."));
+					content.appendMarkdown(localize('openAgentsWindowSystemWideKeybinding.tipSuffix', " to open the Agents Window from any app while Velocity is running."));
 				},
 				appendEnabled: (content, keybindingLabel, manageLink) => {
 					content.appendMarkdown(localize('openAgentsWindowSystemWideKeybinding.enabled', "**Shortcut enabled:** Press `{0}` from any app to open the Agents Window. ", keybindingLabel));

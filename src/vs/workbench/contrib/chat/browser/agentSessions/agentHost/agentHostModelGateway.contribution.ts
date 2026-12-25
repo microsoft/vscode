@@ -84,7 +84,7 @@ registerAction2(class ManageModelGateways extends Action2 {
 		const { confirmed } = await dialogs.confirm({
 			type: 'warning',
 			message: localize('gateway.confirm', "Share access to {0} with {1}?", gateway.name, host),
-			detail: localize('gateway.details', "VS Code will send a renewable access token to this agent host. Its connected clients can use the models. Continue only if you trust the host and endpoint.\n\nEndpoint: {0}\nAuthentication provider: {1}\nAuthorization server: {2}\nClient: {3}\nScopes: {4}", gateway.baseUrl, gateway.providerId, gateway.authorizationServer, gateway.clientId, gateway.scopes.join(', ')),
+			detail: localize('gateway.details', "Velocity will send a renewable access token to this agent host. Its connected clients can use the models. Continue only if you trust the host and endpoint.\n\nEndpoint: {0}\nAuthentication provider: {1}\nAuthorization server: {2}\nClient: {3}\nScopes: {4}", gateway.baseUrl, gateway.providerId, gateway.authorizationServer, gateway.clientId, gateway.scopes.join(', ')),
 			primaryButton: localize('gateway.signIn', "Sign In"),
 		});
 		if (confirmed) {

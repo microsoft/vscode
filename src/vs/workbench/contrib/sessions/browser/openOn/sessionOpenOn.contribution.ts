@@ -312,7 +312,7 @@ function remoteEnvironmentResolver(accessor: ServicesAccessor): (address: string
 			const name = connectionsService.connections.find(connection => connection.address === address)?.name ?? address;
 			const { confirmed } = await dialogService.confirm({
 				message: localize('continueOn.shareRemote', "Share '{0}' as a GitHub environment?", name),
-				detail: localize('continueOn.shareRemote.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this remote discoverable through your GitHub account."),
+				detail: localize('continueOn.shareRemote.detail', "Connect from Velocity, the browser-based Agents window, or supported Copilot clients. Make this remote discoverable through your GitHub account."),
 				primaryButton: localize({ key: 'continueOn.shareRemote.share', comment: ['&& denotes a mnemonic'] }, "&&Share"),
 			});
 			if (!confirmed) {

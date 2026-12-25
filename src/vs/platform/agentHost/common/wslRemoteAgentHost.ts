@@ -51,11 +51,11 @@ export interface IWSLServerLibraryError {
  */
 export function formatWSLServerLibraryError(distro: string, error: IWSLServerLibraryError): string {
 	if (error.kind === 'missing') {
-		return localize('wslServerLibraryMissing', "The VS Code server can't run in '{0}' because {1} is missing. Install the package that provides it in the distribution as root, then connect again.", distro, error.detail);
+		return localize('wslServerLibraryMissing', "The Velocity server can't run in '{0}' because {1} is missing. Install the package that provides it in the distribution as root, then connect again.", distro, error.detail);
 	}
 	return error.library
-		? localize('wslServerLibraryOutdated', "The VS Code server can't run in '{0}' because the distribution's {1} is too old ({2} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.library, error.detail)
-		: localize('wslServerLibrariesOutdated', "The VS Code server can't run in '{0}' because the distribution's system libraries are too old ({1} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.detail);
+		? localize('wslServerLibraryOutdated', "The Velocity server can't run in '{0}' because the distribution's {1} is too old ({2} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.library, error.detail)
+		: localize('wslServerLibrariesOutdated', "The Velocity server can't run in '{0}' because the distribution's system libraries are too old ({1} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.detail);
 }
 
 /**

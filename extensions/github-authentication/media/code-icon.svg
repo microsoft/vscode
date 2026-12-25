@@ -1,1 +1,17 @@
-<svg id="Layer_1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><style>.st0{fill:#f6f6f6;fill-opacity:0}.st1{fill:#fff}.st2{fill:#167abf}</style><path class="st0" d="M1024 1024H0V0h1024v1024z"/><path class="st1" d="M1024 85.333v853.333H0V85.333h1024z"/><path class="st2" d="M0 85.333h298.667v853.333H0V85.333zm1024 0v853.333H384V85.333h640zm-554.667 160h341.333v-64H469.333v64zm341.334 533.334H469.333v64h341.333l.001-64zm128-149.334H597.333v64h341.333l.001-64zm0-149.333H597.333v64h341.333l.001-64zm0-149.333H597.333v64h341.333l.001-64z"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="vel-blue-fold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#005f99"/>
+      <stop offset="100%" stop-color="#00a8ff"/>
+    </linearGradient>
+    <linearGradient id="vel-red-fold" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9e1b13"/>
+      <stop offset="100%" stop-color="#f0392b"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#vel-blue-fold)" d="M235 162c38 0 64 20 82 54l82 146H294l-59-108z"/>
+  <path fill="url(#vel-red-fold)" d="M789 162c-38 0-64 20-82 54l-82 146h105l59-108z"/>
+  <path fill="#f0392b" d="M512 802L748 362l59-108c18-34 4-92-48-92h150c34 0 53 34 36 65L612 802c-16 28-44 46-78 46h-22z"/>
+  <path fill="#0096e6" d="M472 786h136c-12 20-32 48-68 58-28 8-60 4-82-18z"/>
+  <path fill="#00a8ff" d="M115 162h150c-52 0-66 58-48 92l59 108 260 462c-22 24-52 38-88 38s-68-18-86-50L79 227c-17-31 2-65 36-65z"/>
+</svg>

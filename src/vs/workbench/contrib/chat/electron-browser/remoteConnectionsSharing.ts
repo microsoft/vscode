@@ -218,7 +218,7 @@ export function getOffDetail(): string {
 }
 
 export function getDevTunnelsDetail(): string {
-	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
+	return localize('remoteConnections.devTunnel.detail', "Connect from Velocity or the browser-based Agents window.");
 }
 
 export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability, hostPolicy?: GitHubEnvironmentsHostPolicyState): string {
@@ -230,14 +230,14 @@ export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvai
 	if (availability === 'copilotRequired') {
 		return localize('remoteConnections.githubEnvironment.copilotRequired', "Requires GitHub Copilot. Set up Copilot to enable GitHub Environments, or use Dev Tunnels.");
 	}
-	return localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+	return localize('remoteConnections.githubEnvironment.detail', "Connect from Velocity, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
 }
 
 /** Explains the switch that shares this computer, see {@link RemoteConnectionsSharing.usesSharingSwitch}, given the method that shares it or is being chosen. */
 export function getSharingSwitchDetail(method: RemoteConnectionsMethod): string {
 	return method === 'devTunnel'
 		? localize('remoteConnections.switch.devTunnelDetail', "Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.")
-		: localize('remoteConnections.switch.githubEnvironmentDetail', "Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.");
+		: localize('remoteConnections.switch.githubEnvironmentDetail', "Share as a GitHub environment. Connect from Velocity, the browser-based Agents window, or supported Copilot clients.");
 }
 
 /** Sets up GitHub Copilot without revealing the Chat view, so GitHub Environments can be chosen where it is {@link GitHubEnvironmentsAvailability copilotRequired}. */

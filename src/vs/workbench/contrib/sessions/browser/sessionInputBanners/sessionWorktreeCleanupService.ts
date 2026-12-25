@@ -934,7 +934,7 @@ export class SessionWorktreeCleanupService extends Disposable implements ISessio
 
 		await this._refreshPinnedSessions();
 		if (selected.some(candidate => getWorktreeCleanupSessions(candidate).some(session => this._isSessionPinned(session)))) {
-			throw new Error(localize('worktreeCleanup.pinned', "A selected session is pinned in a VS Code profile. Unpin it before cleaning up its worktree."));
+			throw new Error(localize('worktreeCleanup.pinned', "A selected session is pinned in a Velocity profile. Unpin it before cleaning up its worktree."));
 		}
 
 		const selectedIds = new Set(selected.map(getWorktreeCleanupId));

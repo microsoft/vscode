@@ -93,7 +93,7 @@ export class PluginUrlHandler extends Disposable implements IWorkbenchContributi
 				throw new Error(localize('invalidPluginLinkHarness', "The plugin link must specify at most one harness: 'copilot' or 'vscode'."));
 			}
 			if (isWeb || this.environmentService.remoteAuthority) {
-				throw new Error(localize('pluginLinkLocalWindowRequired', "Open this plugin link in a local VS Code desktop window. Plugin links do not install into a remote workspace or web environment."));
+				throw new Error(localize('pluginLinkLocalWindowRequired', "Open this plugin link in a local Velocity desktop window. Plugin links do not install into a remote workspace or web environment."));
 			}
 
 			await this.hostService.focus(mainWindow);
@@ -103,7 +103,7 @@ export class PluginUrlHandler extends Disposable implements IWorkbenchContributi
 			}
 			const owner = harness === 'copilot'
 				? localize('copilotPluginLinkOwner', "Copilot's user installation on this machine")
-				: localize('vscodePluginLinkOwner', "VS Code's shared plugin installation on this machine");
+				: localize('vscodePluginLinkOwner', "Velocity's shared plugin installation on this machine");
 			const { confirmed } = await this.dialogService.confirm({
 				type: 'warning',
 				message: pluginName
@@ -243,9 +243,9 @@ export class PluginUrlHandler extends Disposable implements IWorkbenchContributi
 			detail: localize('pluginLinkCopilotDetail', "No chat session is required. Does not install for Claude or Codex."),
 		}, {
 			harness: 'vscode',
-			label: localize('pluginLinkVSCode', "VS Code"),
-			description: localize('pluginLinkVSCodeDescription', "VS Code-managed shared plugins on this machine"),
-			detail: localize('pluginLinkVSCodeDetail', "Available to compatible harnesses through VS Code. Does not install into native Claude or Codex inventories."),
+			label: localize('pluginLinkVSCode', "Velocity"),
+			description: localize('pluginLinkVSCodeDescription', "Velocity-managed shared plugins on this machine"),
+			detail: localize('pluginLinkVSCodeDetail', "Available to compatible harnesses through Velocity. Does not install into native Claude or Codex inventories."),
 		}];
 		const picked = await this.quickInputService.pick(picks, {
 			title: localize('pluginLinkSelectHarness', "Choose Where to Install Plugins"),
@@ -272,7 +272,7 @@ export class PluginUrlHandler extends Disposable implements IWorkbenchContributi
 		}
 		if (!this.agentHostService.listPluginMarketplaces || !this.agentHostService.addPluginMarketplace ||
 			(pluginName && (!this.agentHostService.browsePluginMarketplace || !this.agentHostService.installPlugin))) {
-			throw new Error(localize('pluginLinkCopilotUnavailable', "Copilot plugin installation is unavailable in this window. Select VS Code explicitly to use its shared plugin installer."));
+			throw new Error(localize('pluginLinkCopilotUnavailable', "Copilot plugin installation is unavailable in this window. Select Velocity explicitly to use its shared plugin installer."));
 		}
 		const provider = COPILOT_CLI_AGENT_PROVIDER_ID;
 		const marketplaces = await this.agentHostService.listPluginMarketplaces(provider);

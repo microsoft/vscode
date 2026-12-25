@@ -25,7 +25,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[NextActionPredictionNotificationsSettingId]: {
 			type: 'boolean',
-			markdownDescription: localize('chat.nextActionPrediction.notifications.enabled', "Call you from outside VS Code (window attention and an OS notification) when Next Action Prediction suggests a course correction while a session works. Follows `#chat.notifyWindowOnConfirmation#`."),
+			markdownDescription: localize('chat.nextActionPrediction.notifications.enabled', "Call you from outside Velocity (window attention and an OS notification) when Next Action Prediction suggests a course correction while a session works. Follows `#chat.notifyWindowOnConfirmation#`."),
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],

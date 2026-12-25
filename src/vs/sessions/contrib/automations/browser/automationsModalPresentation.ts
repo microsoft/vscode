@@ -140,12 +140,12 @@ function describeCadence(automation: IAutomationDescriptor, oneTimeRun: IAutomat
 			}
 			// The column reads as a label, so it drops the sentence's final full stop.
 			return description === undefined
-				? { label: localize('automations.modal.schedule.cron', "Cron: {0}", schedule.cronExpression ?? ''), sentence: localize('automations.modal.schedule.cronUnknown', "Uses a cron expression that VS Code cannot describe.") }
+				? { label: localize('automations.modal.schedule.cron', "Cron: {0}", schedule.cronExpression ?? ''), sentence: localize('automations.modal.schedule.cronUnknown', "Uses a cron expression that Velocity cannot describe.") }
 				: { label: description.replace(/[.\u3002]$/u, ''), sentence: description };
 		}
 		case 'custom':
 		default:
-			return { label: localize('automations.modal.schedule.custom', "Custom schedule"), sentence: localize('automations.modal.schedule.customSentence', "Uses a schedule that VS Code cannot show.") };
+			return { label: localize('automations.modal.schedule.custom', "Custom schedule"), sentence: localize('automations.modal.schedule.customSentence', "Uses a schedule that Velocity cannot show.") };
 	}
 }
 

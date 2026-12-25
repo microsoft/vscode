@@ -245,7 +245,7 @@ export class ChatPetAchievementsWidget extends Disposable {
 		}
 
 		const experimentalNote = DOM.append(this.collectionContainer, DOM.$('p.chat-pet-achievements-experimental'));
-		experimentalNote.textContent = localize('chatPet.achievements.experimental', "The VS Code pet and achievements are experimental. Features and rewards may change.");
+		experimentalNote.textContent = localize('chatPet.achievements.experimental', "The Velocity pet and achievements are experimental. Features and rewards may change.");
 
 		this.scrollable.scanDomNode();
 		this.layout(this.lastDimension);
@@ -339,15 +339,15 @@ function getHatChangedStatus(target: ChatPetAppearanceTarget, hat: string | unde
 	switch (target) {
 		case 'editor':
 			return hat
-				? localize('chatPet.achievements.hatSelectedInEditor', "VS Code pet is now wearing {0} in editor windows", hat)
-				: localize('chatPet.achievements.hatRemovedInEditor', "VS Code pet hat removed in editor windows");
+				? localize('chatPet.achievements.hatSelectedInEditor', "Velocity pet is now wearing {0} in editor windows", hat)
+				: localize('chatPet.achievements.hatRemovedInEditor', "Velocity pet hat removed in editor windows");
 		case 'agents':
 			return hat
-				? localize('chatPet.achievements.hatSelectedInAgents', "VS Code pet is now wearing {0} in the Agents window", hat)
-				: localize('chatPet.achievements.hatRemovedInAgents', "VS Code pet hat removed in the Agents window");
+				? localize('chatPet.achievements.hatSelectedInAgents', "Velocity pet is now wearing {0} in the Agents window", hat)
+				: localize('chatPet.achievements.hatRemovedInAgents', "Velocity pet hat removed in the Agents window");
 		default:
 			return hat
-				? localize('chatPet.achievements.hatSelected', "VS Code pet is now wearing {0}", hat)
-				: localize('chatPet.achievements.hatRemoved', "VS Code pet hat removed");
+				? localize('chatPet.achievements.hatSelected', "Velocity pet is now wearing {0}", hat)
+				: localize('chatPet.achievements.hatRemoved', "Velocity pet hat removed");
 	}
 }

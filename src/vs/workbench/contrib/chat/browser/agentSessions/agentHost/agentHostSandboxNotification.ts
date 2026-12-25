@@ -583,7 +583,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			throw new Error(localize('agentHost.sandboxCertificate.unavailable', "Sandbox certificate installation is no longer available for this chat."));
 		}
 		if (operation === 'install' && !this._isLocalCertificateHost(resolution.connection)) {
-			throw new Error(localize('agentHost.sandboxCertificate.remoteInstallationUnavailable', "Install the sandbox certificate on the remote agent host. Open a local desktop window of VS Code on that computer and run Sandbox: Manage Trusted CA from the Command Palette."));
+			throw new Error(localize('agentHost.sandboxCertificate.remoteInstallationUnavailable', "Install the sandbox certificate on the remote agent host. Open a local desktop window of Velocity on that computer and run Sandbox: Manage Trusted CA from the Command Palette."));
 		}
 		const connection = resolution.connection;
 		return {

@@ -372,7 +372,7 @@ export const copilotCliConfigSchema = createSchema({
 	[CopilotCliConfigKey.M365Enabled]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.m365Enabled.title', "Microsoft 365 Copilot"),
-		description: localize('agentHost.config.m365Enabled.description', "Requested enablement of Microsoft 365 Copilot access and account choice for Copilot Agent Host sessions. Requires restarting VS Code; changing this value must not switch an active account or service."),
+		description: localize('agentHost.config.m365Enabled.description', "Requested enablement of Microsoft 365 Copilot access and account choice for Copilot Agent Host sessions. Requires restarting Velocity; changing this value must not switch an active account or service."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.RubberDuck]: schemaProperty<boolean>({
@@ -592,7 +592,7 @@ export const copilotCliConfigSchema = createSchema({
 					type: 'array',
 					items: { type: 'string', title: localize('agentHost.config.modelCapabilityOverrides.availableTools.item.title', "Tool Name or Pattern") },
 					title: localize('agentHost.config.modelCapabilityOverrides.availableTools.title', "Available Tools"),
-					description: localize('agentHost.config.modelCapabilityOverrides.availableTools.description', "When set, only matching tools are available to sessions on this model. Patterns: bare tool names, `builtin:*` or `builtin:<name>` (Copilot runtime tools), `mcp:*` or `mcp:<name>` (MCP server tools), and `custom:*` or `custom:<name>` (every tool VS Code registers with the SDK, including the agent host's own terminal tools); a bare `*` expands to all three sources. Applied when the session launches or resumes."),
+					description: localize('agentHost.config.modelCapabilityOverrides.availableTools.description', "When set, only matching tools are available to sessions on this model. Patterns: bare tool names, `builtin:*` or `builtin:<name>` (Copilot runtime tools), `mcp:*` or `mcp:<name>` (MCP server tools), and `custom:*` or `custom:<name>` (every tool Velocity registers with the SDK, including the agent host's own terminal tools); a bare `*` expands to all three sources. Applied when the session launches or resumes."),
 				},
 				excludedTools: {
 					type: 'array',
@@ -634,7 +634,7 @@ export const copilotCliConfigSchema = createSchema({
 	[CopilotCliConfigKey.LocalModelLlamaServerPath]: schemaProperty<string>({
 		type: 'string',
 		title: localize('agentHost.config.localModelLlamaServerPath.title', "llama-server Path"),
-		description: localize('agentHost.config.localModelLlamaServerPath.description', "Absolute path to the llama-server executable that serves on-device models. VS Code doesn't install llama.cpp."),
+		description: localize('agentHost.config.localModelLlamaServerPath.description', "Absolute path to the llama-server executable that serves on-device models. Velocity doesn't install llama.cpp."),
 		default: '',
 	}),
 	[CopilotCliConfigKey.LocalModelAccountGate]: schemaProperty<boolean>({

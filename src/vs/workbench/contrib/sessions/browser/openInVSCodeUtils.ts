@@ -228,10 +228,10 @@ export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string
  */
 async function requestDevTunnelSignIn(address: string, name: string, reason: 'signInRequired' | 'signInRejected', services: IGitHubEnvironmentTunnelAuthorityServices): Promise<void> {
 	const { confirmed } = await services.dialogService.confirm({
-		message: localize('openInVSCode.requestDevTunnelSignIn', "Ask VS Code on '{0}' to sign in to Dev Tunnels?", name),
+		message: localize('openInVSCode.requestDevTunnelSignIn', "Ask Velocity on '{0}' to sign in to Dev Tunnels?", name),
 		detail: reason === 'signInRequired'
-			? localize('openInVSCode.requestDevTunnelSignInDetail', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. VS Code on '{0}' can ask there to sign in with that account. After signing in on '{0}', try again here.", name)
-			: localize('openInVSCode.requestDevTunnelSignInAgainDetail', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. VS Code on '{0}' can ask there to sign in with that account again. After signing in on '{0}', try again here.", name),
+			? localize('openInVSCode.requestDevTunnelSignInDetail', "Velocity on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. Velocity on '{0}' can ask there to sign in with that account. After signing in on '{0}', try again here.", name)
+			: localize('openInVSCode.requestDevTunnelSignInAgainDetail', "Dev Tunnels rejected the sign-in that Velocity on '{0}' has for the GitHub account that '{0}' is shared with, so it can't share '{0}' through a Dev Tunnel. Velocity on '{0}' can ask there to sign in with that account again. After signing in on '{0}', try again here.", name),
 		primaryButton: localize({ key: 'openInVSCode.requestDevTunnelSignInButton', comment: ['&& denotes a mnemonic'] }, "&&Request Sign-In"),
 	});
 	if (!confirmed) {
@@ -240,11 +240,11 @@ async function requestDevTunnelSignIn(address: string, name: string, reason: 'si
 	try {
 		await services.progressService.withProgress({
 			location: ProgressLocation.Notification,
-			title: localize('openInVSCode.requestingDevTunnelSignIn', "Asking VS Code on '{0}' to sign in to Dev Tunnels...", name),
+			title: localize('openInVSCode.requestingDevTunnelSignIn', "Asking Velocity on '{0}' to sign in to Dev Tunnels...", name),
 		}, () => services.devTunnelService.requestSignIn(address));
-		services.notificationService.info(localize('openInVSCode.requestedDevTunnelSignIn', "VS Code on '{0}' now asks to sign in to Dev Tunnels. After signing in on '{0}', try again here.", name));
+		services.notificationService.info(localize('openInVSCode.requestedDevTunnelSignIn', "Velocity on '{0}' now asks to sign in to Dev Tunnels. After signing in on '{0}', try again here.", name));
 	} catch (error) {
-		services.notificationService.error(localize('openInVSCode.requestDevTunnelSignInFailed', "Couldn't ask VS Code on '{0}' to sign in to Dev Tunnels: {1}", name, describeDevTunnelError(error, name)));
+		services.notificationService.error(localize('openInVSCode.requestDevTunnelSignInFailed', "Couldn't ask Velocity on '{0}' to sign in to Dev Tunnels: {1}", name, describeDevTunnelError(error, name)));
 	}
 }
 
@@ -254,17 +254,17 @@ function describeDevTunnelError(error: unknown, name: string): string {
 		case 'notShared':
 			return localize('openInVSCode.devTunnelNotShared', "'{0}' is no longer shared as a GitHub environment.", name);
 		case 'noWindow':
-			return localize('openInVSCode.devTunnelNoWindow', "No VS Code window is open on '{0}'. Open VS Code on '{0}', then try again.", name);
+			return localize('openInVSCode.devTunnelNoWindow', "No Velocity window is open on '{0}'. Open Velocity on '{0}', then try again.", name);
 		case 'timedOut':
 			return localize('openInVSCode.devTunnelTimedOut', "The Dev Tunnel on '{0}' didn't connect in time. Try again, or see the Remote Tunnel Service log on '{0}' for details.", name);
 		case 'shuttingDown':
 			return localize('openInVSCode.devTunnelShuttingDown', "The agent host on '{0}' is shutting down.", name);
 		case 'unsupported':
-			return localize('openInVSCode.devTunnelUnsupportedByVSCode', "VS Code on '{0}' doesn't support Dev Tunnels.", name);
+			return localize('openInVSCode.devTunnelUnsupportedByVSCode', "Velocity on '{0}' doesn't support Dev Tunnels.", name);
 		case 'signInRequired':
-			return localize('openInVSCode.devTunnelSignInRequired', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.", name);
+			return localize('openInVSCode.devTunnelSignInRequired', "Velocity on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.", name);
 		case 'signInRejected':
-			return localize('openInVSCode.devTunnelSignInRejected', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry.", name);
+			return localize('openInVSCode.devTunnelSignInRejected', "Dev Tunnels rejected the sign-in that Velocity on '{0}' has for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry.", name);
 		case 'failed':
 			return localize('openInVSCode.devTunnelFailed', "The Dev Tunnel on '{0}' couldn't start. See the Remote Tunnel Service log on '{0}' for details.", name);
 		default:

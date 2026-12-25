@@ -141,9 +141,6 @@ export async function runBuildFast(repoRoot: string, force: boolean, clientOnly 
 		if (plan.extensions === 'full') {
 			tasks.push(runPnpm(repoRoot, EXTENSION_BUILD_ARGS, 'extensions'));
 		}
-		if (plan.copilot === 'full') {
-			tasks.push(runPnpm(repoRoot, COPILOT_BUILD_ARGS, 'copilot'));
-		}
 
 		await waitForTasks(tasks);
 
@@ -387,12 +384,11 @@ function fullPlan(reason: string, changedPaths: readonly string[], clientOnly: b
 }
 
 async function getOutputStatus(repoRoot: string): Promise<OutputStatus> {
-	const [client, extensions, copilot] = await Promise.all([
+	const [client, extensions] = await Promise.all([
 		pathExists(path.join(repoRoot, 'out', 'main.js')),
 		pathExists(path.join(repoRoot, 'extensions', 'configuration-editing', 'out', 'configurationEditingMain.js')),
-		pathExists(path.join(repoRoot, 'extensions', 'copilot', 'dist', 'extension.js')),
 	]);
-	return { client, extensions, copilot };
+	return { client, extensions, copilot: true };
 }
 
 function validateSelectedOutputs(plan: BuildFastPlan, outputs: OutputStatus): void {
@@ -401,9 +397,6 @@ function validateSelectedOutputs(plan: BuildFastPlan, outputs: OutputStatus): vo
 	}
 	if (plan.extensions !== 'skip' && !outputs.extensions) {
 		throw new Error('Extension build completed without producing the expected configuration-editing output.');
-	}
-	if (plan.copilot !== 'skip' && !outputs.copilot) {
-		throw new Error('Copilot build completed without producing dist/extension.js.');
 	}
 }
 
@@ -419,7 +412,6 @@ async function runAllFull(repoRoot: string, clientOnly: boolean): Promise<void> 
 		runCommand(repoRoot, process.execPath, [path.join(repoRoot, 'build', 'next', 'index.ts'), 'transpile'], 'client'),
 		...(!clientOnly ? [
 			runPnpm(repoRoot, EXTENSION_BUILD_ARGS, 'extensions'),
-			runPnpm(repoRoot, COPILOT_BUILD_ARGS, 'copilot'),
 		] : []),
 	]);
 }
@@ -462,17 +454,13 @@ function logPlan(plan: BuildFastPlan): void {
 	console.log(`[build-fast] client=${plan.client}, extensions=${plan.extensions}, copilot=${plan.copilot}`);
 }
 
-function readEnvironment(repoRoot: string): string {
-	const copilotPackage = JSON.parse(fs.readFileSync(path.join(repoRoot, 'extensions', 'copilot', 'package.json'), 'utf8')) as {
-		readonly devDependencies?: Readonly<Record<string, string>>;
-	};
+function readEnvironment(_repoRoot: string): string {
 	return [
 		`recipe=${BUILD_RECIPE}`,
 		`platform=${process.platform}`,
 		`arch=${process.arch}`,
 		`node=${process.version}`,
 		`esbuild=${esbuild.version}`,
-		`copilot-esbuild=${copilotPackage.devDependencies?.esbuild ?? ''}`,
 	].join(';');
 }
 

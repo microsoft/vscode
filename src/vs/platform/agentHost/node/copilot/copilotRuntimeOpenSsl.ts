@@ -61,7 +61,7 @@ export function toCopilotRuntimeOpenSslErrorInfo(error: unknown): ErrorInfo | un
 function getOpenSslGuidance(runtimeMessage: string): string | undefined {
 	const loadFailure = OPENSSL_LOAD_FAILURE.exec(runtimeMessage)?.groups?.detail;
 	if (loadFailure) {
-		return localize('copilot.openSslLoadFailed', "Copilot couldn't load OpenSSL on this Linux machine: {0}. If you use the VS Code snap, update VS Code; otherwise, reinstall OpenSSL 3. Then restart the agent host.", toDetail(loadFailure));
+		return localize('copilot.openSslLoadFailed', "Copilot couldn't load OpenSSL on this Linux machine: {0}. If you use the Velocity snap, update Velocity; otherwise, reinstall OpenSSL 3. Then restart the agent host.", toDetail(loadFailure));
 	}
 	if (OPENSSL_3_MISSING.test(runtimeMessage)) {
 		return localize('copilot.openSslUnavailable', "Copilot needs OpenSSL 3 on this Linux machine. Install it, for example with the libssl3t64 or libssl3 package on Debian and Ubuntu, or openssl3-libs on Fedora, then restart the agent host.");

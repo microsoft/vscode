@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-title VSCode Dev
+title Javenly Velocity
 
 pushd %~dp0\..
 

@@ -120,7 +120,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			const sessions = await this._authenticationService.getSessions(GITHUB_PROVIDER_ID, scopes, undefined, true);
 			const session = sessions.find(session => session.account.id === accountId);
 			if (!session) {
-				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again."));
+				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "Velocity on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again."));
 			}
 			if (Date.now() >= deadline) {
 				// Don't share the computer for a request that the agent host gave up on.
@@ -152,7 +152,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 	private _getScopes(): string[] {
 		const scopes = this._productService.tunnelApplicationConfig?.authenticationProviders[GITHUB_PROVIDER_ID]?.scopes;
 		if (!scopes) {
-			throw new AgentHostDevTunnelError('unsupported', localize('gitHubEnvironmentDevTunnel.unsupported', "VS Code on the shared computer doesn't support Dev Tunnels."));
+			throw new AgentHostDevTunnelError('unsupported', localize('gitHubEnvironmentDevTunnel.unsupported', "Velocity on the shared computer doesn't support Dev Tunnels."));
 		}
 		return scopes;
 	}
@@ -174,8 +174,8 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 		}
 		this._notificationService.prompt(Severity.Info,
 			account
-				? localize('gitHubEnvironmentDevTunnel.signInRequest', "VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account '{0}', which this computer is shared with?", account.label)
-				: localize('gitHubEnvironmentDevTunnel.signInRequestNoAccount', "VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account that this computer is shared with?"),
+				? localize('gitHubEnvironmentDevTunnel.signInRequest', "Velocity on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account '{0}', which this computer is shared with?", account.label)
+				: localize('gitHubEnvironmentDevTunnel.signInRequestNoAccount', "Velocity on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account that this computer is shared with?"),
 			[{
 				label: localize('gitHubEnvironmentDevTunnel.signIn', "Sign In"),
 				run: () => void this._signIn(accountId, account, scopes),
@@ -220,7 +220,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			return;
 		}
 		this._signInRequested = false;
-		this._notificationService.info(localize('gitHubEnvironmentDevTunnel.signedIn', "VS Code on this computer is now signed in to Dev Tunnels with the GitHub account '{0}'. You can try again on the other computer.", session.account.label));
+		this._notificationService.info(localize('gitHubEnvironmentDevTunnel.signedIn', "Velocity on this computer is now signed in to Dev Tunnels with the GitHub account '{0}'. You can try again on the other computer.", session.account.label));
 	}
 
 	/** The tunnel of a final status, or why there is none; `undefined` when the tunnel didn't connect in time. */
@@ -233,7 +233,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			return tunnel;
 		}
 		if (status.type === 'disconnected' && status.onTokenFailed) {
-			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry."));
+			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that Velocity on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry."));
 		}
 		throw new AgentHostDevTunnelError('failed', localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details."));
 	}

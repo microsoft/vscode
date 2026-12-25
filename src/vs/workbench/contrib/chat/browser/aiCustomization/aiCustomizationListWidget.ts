@@ -1919,7 +1919,7 @@ export class AICustomizationListWidget extends Disposable {
 			...workspaceGroups.map(group => ({ groupKey: group.key, label: localize('workspaceFolderGroup', "Workspace · {0}", group.label), icon: workspaceIcon, description: workspaceDescription, items: [], workspaceFolder: group.uri })),
 			{ groupKey: PromptsStorage.local, label: localize('workspaceGroup', "Workspace"), icon: workspaceIcon, description: workspaceDescription, items: [] },
 			{ groupKey: PromptsStorage.user, label: localize('userGroup', "User"), icon: userIcon, description: localize('userScopeGroupDescription', "Customizations in your home folder or supplied by plugins, extensions, and organizations. Private to you and available across all projects."), items: [] },
-			{ groupKey: BUILTIN_GROUP_KEY, label: localize('builtinGroup', "Built-in"), icon: builtinIcon, description: localize('builtinScopeGroupDescription', "Read-only customizations built into VS Code or the agent."), items: [] },
+			{ groupKey: BUILTIN_GROUP_KEY, label: localize('builtinGroup', "Built-in"), icon: builtinIcon, description: localize('builtinScopeGroupDescription', "Read-only customizations built into Velocity or the agent."), items: [] },
 		];
 
 		for (const item of matchedItems) {

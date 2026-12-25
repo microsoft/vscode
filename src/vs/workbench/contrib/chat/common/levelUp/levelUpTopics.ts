@@ -301,7 +301,7 @@ export function getLevelUpTopics(options?: ILevelUpTopicsOptions): readonly ILev
 			stage: LevelUpStage.ScaleUp,
 			keyword: localize('levelUp.computerUse.keyword', "Computer Use"),
 			title: localize('levelUp.computerUse.title', "Let the agent use your other apps"),
-			summary: localize('levelUp.computerUse.summary', "Some work happens outside VS Code, in apps without a connector, such as a phone simulator or the desktop app you're building. With Computer Use, the agent sees and controls the apps on your computer like you do: it takes screenshots, clicks, and types."),
+			summary: localize('levelUp.computerUse.summary', "Some work happens outside Velocity, in apps without a connector, such as a phone simulator or the desktop app you're building. With Computer Use, the agent sees and controls the apps on your computer like you do: it takes screenshots, clicks, and types."),
 			steps: [
 				{ term: localize('levelUp.computerUse.turnOn', "Turn it on:"), text: localize('levelUp.computerUse.turnOnText', "use the button below, or type /computer on in a Copilot chat. It stays on until you type /computer off.") },
 				{ term: localize('levelUp.computerUse.ask', "Ask for it:"), text: localize('levelUp.computerUse.askText', "\"Run the app in the simulator, and check that signing in works.\"") },

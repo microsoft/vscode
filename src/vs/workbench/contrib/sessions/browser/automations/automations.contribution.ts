@@ -33,7 +33,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			default: false,
 			scope: ConfigurationScope.MACHINE,
-			description: localize('chat.automations.cloud.useCoreHistory', "In Insiders, use VS Code to open confirmed GitHub automation runs from Automations History. Other Cloud chats keep their existing provider."),
+			description: localize('chat.automations.cloud.useCoreHistory', "In Insiders, use Velocity to open confirmed GitHub automation runs from Automations History. Other Cloud chats keep their existing provider."),
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 		},
