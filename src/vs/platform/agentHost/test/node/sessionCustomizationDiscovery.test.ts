@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { CopilotClient } from '@microsoft/copilot-sdk';
-import { spy } from 'sinon';
+import { spy, stub } from 'sinon';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -467,6 +467,44 @@ suite('SessionCustomizationDiscovery', () => {
 			{ path: '/workspace/.claude', excludes: ['worktrees'] },
 			{ path: '/workspace/.github/hooks', excludes: [] },
 		]);
+	});
+
+	test('excludes worktrees when the SDK reports the real workspace or home Claude directory', async () => {
+		const opened = inMemoryPathToUri('/alias');
+		for (const path of ['/alias/.claude', '/workspace/.claude', '/real-home/.CLAUDE']) {
+			await fileService.createFolder(inMemoryPathToUri(path));
+		}
+		const targets = new Map([
+			['/alias/.claude', '/workspace/.claude'],
+			['/home/.claude', '/real-home/.claude'],
+		]);
+		const realpath = stub(fileService, 'realpath').callsFake(async uri => inMemoryPathToUri(targets.get(uri.path) ?? uri.path));
+		disposables.add(toDisposable(() => realpath.restore()));
+		const watch = spy(fileService, 'watch');
+		disposables.add(toDisposable(() => watch.restore()));
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/workspace/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/real-home/.CLAUDE', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [opened], userHome, inMemoryPathToUri));
+		await discovery.discover(client, CancellationToken.None);
+
+		const recursiveWatches = () => watch.args.filter(([, options]) => options?.recursive).map(([uri, options]) => [uri.path, options?.excludes]).sort();
+		const initial = recursiveWatches();
+		watch.resetHistory();
+		targets.set('/alias/.claude', '/other/.claude');
+		await discovery.discover(client, CancellationToken.None);
+		assert.deepStrictEqual({ initial, replaced: recursiveWatches() }, {
+			initial: [
+				['/alias/.claude', ['worktrees']],
+				['/real-home/.CLAUDE', ['worktrees']],
+				['/workspace/.claude', ['worktrees']],
+			],
+			replaced: [['/workspace/.claude', []]],
+		});
 	});
 
 	test('watches COPILOT_HOME settings for hook changes without offering the home as a hook directory', async () => {
