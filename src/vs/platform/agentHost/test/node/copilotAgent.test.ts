@@ -4512,6 +4512,15 @@ suite('CopilotAgent', () => {
 		});
 	});
 
+	test('signed-out customization inventory is unavailable without starting the runtime', async () => {
+		const client = new TestCopilotClient([]);
+		const agent = createTestAgent(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+
+		await assert.rejects(agent.listCustomizationInstallations(AgentSession.uri('copilotcli', 'draft')), /requires authentication/);
+		assert.strictEqual(client.startCallCount, 0);
+	});
+
 	test('customization inventory uses the verified hidden policy session while a chat is live', async () => {
 		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-customization-policy-`);
 		const sessionId = 'visible-chat';
