@@ -279,12 +279,14 @@ suite('AgentsWindowInvitation', () => {
 			onDidChangeSessions: changed.event,
 			getSession: () => upcastPartial<IAgentSession>({ status }),
 		});
-		const h = createHarness({ agentSessionsService: upcastPartial<IAgentSessionsService>({
-			get model() {
-				catalogRead = true;
-				return catalog;
-			},
-		}) });
+		const h = createHarness({
+			agentSessionsService: upcastPartial<IAgentSessionsService>({
+				get model() {
+					catalogRead = true;
+					return catalog;
+				},
+			})
+		});
 		h.otherSession();
 		const chat = h.addChat('/current');
 		chat.send();
@@ -316,12 +318,14 @@ suite('AgentsWindowInvitation', () => {
 	test('stops observing an unresolved session when another window takes ownership', () => runWithFakedTimers({ startTime: 100_000 }, async () => {
 		const changed = store.add(new Emitter<void>());
 		let resolved = false;
-		const h = createHarness({ agentSessionsService: upcastPartial<IAgentSessionsService>({
-			model: upcastPartial<IAgentSessionsModel>({
-				onDidChangeSessions: changed.event,
-				getSession: () => resolved ? upcastPartial<IAgentSession>({ status: AgentSessionStatus.InProgress }) : undefined,
-			}),
-		}) });
+		const h = createHarness({
+			agentSessionsService: upcastPartial<IAgentSessionsService>({
+				model: upcastPartial<IAgentSessionsModel>({
+					onDidChangeSessions: changed.event,
+					getSession: () => resolved ? upcastPartial<IAgentSession>({ status: AgentSessionStatus.InProgress }) : undefined,
+				}),
+			})
+		});
 		const resource = URI.from({ scheme: SessionType.AgentHostCopilot, path: '/unloaded' });
 		h.coordinator.update(1, { kind: 'request', resource, isNewSession: true });
 		await timeout(0);
