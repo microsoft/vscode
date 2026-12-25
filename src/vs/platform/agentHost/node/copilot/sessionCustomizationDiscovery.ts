@@ -33,6 +33,7 @@ import { withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../co
 import { AgentHostHooksEnabledConfigKey, AgentHostWorkspaceTrustConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
+import { CLAUDE_WORKTREES_DIRECTORY } from '../shared/customizationWatcher.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { Promises } from '../../../../base/node/pfs.js';
 
@@ -179,6 +180,7 @@ const enum WatchTrigger {
 interface IWatchSpec {
 	readonly recursive: boolean;
 	readonly resourcesToWatch: ResourceMap<WatchTrigger>;
+	excludeWorktrees?: boolean;
 }
 
 /**
@@ -629,7 +631,41 @@ export class SessionCustomizationDiscovery extends Disposable {
 			}
 		}
 
-		this._reconcileWatchers(nextWatchRootUris);
+		await this._setClaudeWatchExcludes(nextWatchRootUris);
+		throwIfCancelled(token);
+		if (!this._store.isDisposed) {
+			this._reconcileWatchers(nextWatchRootUris);
+		}
+	}
+
+	private async _setClaudeWatchExcludes(watches: ResourceMap<IWatchSpec>): Promise<void> {
+		const roots = [...this._workingDirectories, this._osUserHome].map(root => joinPath(root, '.claude'));
+		let realRoots: Promise<URI[]> | undefined;
+		await Promise.all([...watches].map(async ([uri, watch]) => {
+			if (!watch.recursive) {
+				return;
+			}
+			if (roots.some(root => extUriBiasedIgnorePathCase.isEqual(uri, root))) {
+				watch.excludeWorktrees = true;
+				return;
+			}
+
+			// The SDK can return the real path of a linked folder, or an unrelated skill root named `.claude`.
+			realRoots ??= Promise.all(roots.map(root => this._watchDirectoryIdentity(root)));
+			const real = await this._watchDirectoryIdentity(uri);
+			watch.excludeWorktrees = (await realRoots).some(root => extUriBiasedIgnorePathCase.isEqual(real, root));
+		}));
+	}
+
+	private async _watchDirectoryIdentity(uri: URI): Promise<URI> {
+		try {
+			return await this._fileService.realpath(uri, { strict: true }) ?? uri;
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				this._logService.warn(`[SessionCustomizationDiscovery] Failed to resolve watch directory '${uri.toString()}'`, error);
+			}
+			return uri;
+		}
 	}
 
 
@@ -1395,10 +1431,10 @@ export class SessionCustomizationDiscovery extends Disposable {
 
 
 	private _reconcileWatchers(nextWatchRootUris: ResourceMap<IWatchSpec>): void {
-		// Dispose watchers that are gone or whose recursive flag changed.
+		// A link can change targets without changing the requested watch path.
 		for (const [rootUri, watcher] of this._watchers.entries()) {
 			const next = nextWatchRootUris.get(rootUri);
-			if (!next || next.recursive !== watcher.recursive) {
+			if (!next || next.recursive !== watcher.recursive || next.excludeWorktrees !== watcher.excludeWorktrees) {
 				watcher.disposable.dispose();
 				this._watchers.delete(rootUri);
 			}
@@ -1415,8 +1451,9 @@ export class SessionCustomizationDiscovery extends Disposable {
 				continue;
 			}
 			try {
-				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: [] });
-				this._watchers.set(rootUri, { recursive: next.recursive, resourcesToWatch: next.resourcesToWatch, disposable });
+				const excludes = next.excludeWorktrees ? [CLAUDE_WORKTREES_DIRECTORY] : [];
+				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes });
+				this._watchers.set(rootUri, { ...next, disposable });
 			} catch (err) {
 				this._logService.warn(`[SessionCustomizationDiscovery] Failed to watch '${rootUri.toString()}': ${err instanceof Error ? err.message : String(err)}`);
 			}

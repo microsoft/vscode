@@ -183,7 +183,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.304",
+    "@anthropic-ai/claude-agent-sdk": "0.3.341",
     "@anthropic-ai/sdk": "^0.82.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@openai/codex": "0.174.0",

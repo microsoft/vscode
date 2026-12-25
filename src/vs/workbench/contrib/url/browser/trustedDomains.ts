@@ -10,6 +10,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { isURLSafeForTrust, normalizeURLForTrust } from '../../../../platform/url/common/trustedDomains.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
 import { isCodeEditor } from '../../../../editor/browser/editorBrowser.js';
@@ -74,6 +75,26 @@ export const manageTrustedDomainSettingsCommand = {
 
 type ConfigureTrustedDomainsQuickPickItem = IQuickPickItem & ({ id: 'manage' } | { id: 'trust'; toTrust: string });
 
+/** Find the shortest same-site hostname using the browser's public suffix list, including private suffixes. */
+function getRegistrableDomain(url: URL): string | undefined {
+	const { hostname, protocol } = url;
+	if (typeof Origin === 'undefined' || !/^(?:[\w-]+\.)+[\w-]+\.?$/.test(hostname)) {
+		return undefined;
+	}
+
+	const origin = Origin.from(url);
+	const labels = hostname.split('.');
+	for (let i = labels.length - 2; i > 0; i--) {
+		const parent = labels.slice(i).join('.');
+		if (origin.isSameSite(Origin.from(`${protocol}//${parent}`))) {
+			return parent;
+		}
+	}
+
+	// A public suffix is same-site with itself, but not with a subdomain.
+	return origin.isSameSite(Origin.from(`${protocol}//vscode.${hostname}`)) ? hostname : undefined;
+}
+
 export async function configureOpenerTrustedDomainsHandler(
 	trustedDomains: string[],
 	domainToConfigure: string,
@@ -83,10 +104,6 @@ export async function configureOpenerTrustedDomainsHandler(
 	editorService: IEditorService,
 	telemetryService: ITelemetryService,
 ) {
-	const parsedDomainToConfigure = URI.parse(domainToConfigure);
-	const toplevelDomainSegements = parsedDomainToConfigure.authority.split('.');
-	const domainEnd = toplevelDomainSegements.slice(toplevelDomainSegements.length - 2).join('.');
-	const topLevelDomain = '*.' + domainEnd;
 	const options: ConfigureTrustedDomainsQuickPickItem[] = [];
 
 	options.push({
@@ -97,28 +114,32 @@ export async function configureOpenerTrustedDomainsHandler(
 		picked: true
 	});
 
-	const isIP =
-		toplevelDomainSegements.length === 4 &&
-		toplevelDomainSegements.every(segment =>
-			Number.isInteger(+segment) || Number.isInteger(+segment.split(':')[0]));
-
-	if (isIP) {
-		if (parsedDomainToConfigure.authority.includes(':')) {
-			const base = parsedDomainToConfigure.authority.split(':')[0];
+	// The matcher normalizes separators but compares IPv4 addresses and ports literally.
+	const authority = isURLSafeForTrust(resource) ? normalizeURLForTrust(resource).authority : '';
+	// URL.parse trims trailing C0 controls and spaces that the matcher retains.
+	const url = authority && !/[\x00-\x20]/.test(authority) ? URL.parse(domainToConfigure) : null;
+	if (url && /^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)) {
+		const address = authority.match(/^[\d.]+(?=:\d*$)/)?.[0];
+		if (address) {
 			options.push({
 				type: 'item',
-				label: localize('trustedDomain.trustAllPorts', 'Trust {0} on all ports', base),
-				toTrust: base + ':*',
+				label: localize('trustedDomain.trustAllPorts', 'Trust {0} on all ports', address),
+				toTrust: address + ':*',
 				id: 'trust'
 			});
 		}
-	} else {
-		options.push({
-			type: 'item',
-			label: localize('trustedDomain.trustSubDomain', 'Trust {0} and all its subdomains', domainEnd),
-			toTrust: topLevelDomain,
-			id: 'trust'
-		});
+	} else if (url) {
+		const domain = getRegistrableDomain(url);
+		if (domain) {
+			const port = authority.match(/:\d*$/)?.[0] ?? '';
+			const domainWithPort = domain + port;
+			options.push({
+				type: 'item',
+				label: localize('trustedDomain.trustSubDomain', 'Trust {0} and all its subdomains', domainWithPort),
+				toTrust: '*.' + domainWithPort,
+				id: 'trust'
+			});
+		}
 	}
 
 	options.push({

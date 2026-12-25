@@ -634,6 +634,12 @@ export interface ILanguageModelsGroup {
 	};
 }
 
+/** Whether the setting's schema lists `value` as one that can't be chosen. */
+export function isDisabledEnumValue(value: unknown, schema: { enum?: unknown[]; enumItemDisabled?: boolean[] } & IJSONSchema): boolean {
+	const index = Array.isArray(schema.enum) ? schema.enum.indexOf(value) : -1;
+	return index >= 0 && schema.enumItemDisabled?.[index] === true;
+}
+
 /** Read/write access to model-specific configuration, globally or within one conversation. */
 export interface IModelConfigurationAccess {
 	getModelConfiguration(modelId: string): IStringDictionary<unknown> | undefined;

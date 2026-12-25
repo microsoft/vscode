@@ -48,6 +48,7 @@ import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../
 import { ModelPickerActionItem } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerActionItem.js';
 import { IPricingDisclosure, ModelCard } from '../../../../contrib/chat/browser/languageModels/modelPickerCard.js';
 import { ILanguageModelPickerContext, LanguageModelPicker } from '../../../../contrib/chat/browser/languageModels/languageModelPicker.js';
+import { ModelPickerComparisonMode } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerComparisonMode.js';
 import { getAgentModelPickerInput } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerAgentModels.js';
 import { LocalModelPickerTab } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelTab.js';
 import { createLocalModelPickerPresentation, isLocalModelDirectRow } from '../../../../contrib/chat/browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
@@ -604,7 +605,7 @@ export async function renderPicker(context: ComponentFixtureContext, options: IP
 	}
 	const localModels = options.localModels && createLocalModelPickerPresentation(options.localModels, { run: () => { } }, new Set(options.pendingStops));
 	let pickerContext: ILanguageModelPickerContext = {
-		comparison: options.comparison,
+		mode: options.comparison && instantiationService.createInstance(ModelPickerComparisonMode, options.comparison),
 		...getAgentModelPickerInput(options.agentModelPreferences, instantiationService),
 		models: [...options.models ?? ALL_MODELS, ...options.localModels?.families.map(family => createOnDeviceModel(family, options.onDeviceThinking?.[family.familyId])).filter(isDefined) ?? []],
 		selectedModelId: options.selectedModelId ?? 'copilot/gpt-5-5',
