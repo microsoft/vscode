@@ -1416,7 +1416,9 @@ export class SessionCustomizationDiscovery extends Disposable {
 				continue;
 			}
 			try {
-				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes: customizationWatchExcludes(rootUri) });
+				// A custom SDK skill root can also be named `.claude` and contain a skill named `worktrees`.
+				const excludes = next.recursive && this._isDiscoveryBoundary(uriDirname(rootUri)) ? customizationWatchExcludes(rootUri) : [];
+				const disposable = this._fileService.watch(rootUri, { recursive: next.recursive, excludes });
 				this._watchers.set(rootUri, { recursive: next.recursive, resourcesToWatch: next.resourcesToWatch, disposable });
 			} catch (err) {
 				this._logService.warn(`[SessionCustomizationDiscovery] Failed to watch '${rootUri.toString()}': ${err instanceof Error ? err.message : String(err)}`);

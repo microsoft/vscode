@@ -16,7 +16,7 @@ import { GLOBSTAR, ParsedPattern, patternsEquals } from '../../../../../base/com
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join, resolve } from '../../../../../base/common/path.js';
+import { isAbsolute, normalize, join, resolve } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
@@ -741,7 +741,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 			// However, allow explicit requests to watch folders
 			// that are symbolic links because the Parcel watcher
 			// does not allow to recursively watch symbolic links,
-			// and folders below a literal directory exclude.
+			// and folders below a relative literal directory exclude.
 
 			const requestTrie = TernarySearchTree.forPaths<IRecursiveWatchRequest>(!isLinux);
 
@@ -786,9 +786,9 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 	}
 
 	private async isExcludedByParent(parent: IRecursiveWatchRequest, path: string): Promise<boolean> {
-		// Only literal paths reliably exclude a whole subtree. Leave glob matching to Parcel.
+		// Parcel resolves the watch root through symlinks, but leaves absolute excludes unchanged.
 		const candidates = parent.excludes.filter(exclude =>
-			!/[!*?{}()[\]]/.test(exclude) && isEqualOrParent(path, resolve(parent.path, exclude), !isLinux)
+			!isAbsolute(exclude) && !/[!*?{}()[\]]/.test(exclude) && isEqualOrParent(path, resolve(parent.path, exclude), !isLinux)
 		);
 		if (isLinux || candidates.length === 0) {
 			return candidates.length > 0;

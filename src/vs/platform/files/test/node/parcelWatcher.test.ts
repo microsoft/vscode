@@ -128,28 +128,32 @@ suite('File Watcher (parcel) request deduplication', () => {
 		assert.deepStrictEqual(await watcher.deduplicateRequests([first, second]), [first, second]);
 	});
 
-	test('uncorrelated requests preserve explicit watches below literal directory excludes', async () => {
+	test('uncorrelated requests preserve explicit watches below relative literal directory excludes', async () => {
 		// realcase cannot resolve Windows short names such as RUNNER~1 in the CI temp path.
 		const root = getRandomTestPath(await promises.realpath(tmpdir()), 'vsctests', 'parcelwatcher');
 		const child = join(root, 'worktrees', 'x', '.claude');
 		await promises.mkdir(child, { recursive: true });
 		try {
+			const alias = join(root, 'alias');
+			await promises.symlink(join(root, 'worktrees'), alias, isWindows ? 'junction' : 'dir');
 			const watcher = store.add(new TestParcelWatcher());
-			const watch = async (exclude: string, path = child) => (await watcher.deduplicateRequests([
+			const watch = async (exclude: string, path = child, parent = root) => (await watcher.deduplicateRequests([
 				{ path, excludes: [], recursive: true },
-				{ path: root, excludes: [exclude], recursive: true }
+				{ path: parent, excludes: [exclude], recursive: true }
 			])).map(request => request.path).sort();
 
 			assert.deepStrictEqual({
 				relative: await watch('worktrees'),
-				absolute: await watch(join(root, 'worktrees')),
+				absoluteViaAlias: await watch(join(alias, 'x'), join(alias, 'x'), alias),
+				relativeViaAlias: await watch('x', join(alias, 'x'), alias),
 				prefix: await watch('work'),
 				questionMark: await watch('worktrees/?'),
 				excludeInOtherCase: await watch('Worktrees'),
 				childInOtherCase: await watch('worktrees', join(root, 'Worktrees')),
 			}, {
 				relative: [root, child],
-				absolute: [root, child],
+				absoluteViaAlias: [alias],
+				relativeViaAlias: [alias, join(alias, 'x')],
 				prefix: [root],
 				questionMark: [root],
 				excludeInOtherCase: [root],

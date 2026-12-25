@@ -440,19 +440,30 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
-	test('excludes Claude Code worktrees only from the recursive `.claude` watch', async () => {
+	test('excludes Claude Code worktrees from workspace and home watches but not custom skill roots', async () => {
 		await fileService.createFolder(inMemoryPathToUri('/workspace/.claude/worktrees/topic'));
 		await fileService.createFolder(inMemoryPathToUri('/workspace/.github/hooks'));
+		await fileService.createFolder(inMemoryPathToUri('/home/.claude'));
+		await seed('/custom/.claude/worktrees/SKILL.md', 'skill body');
 		const watch = spy(fileService, 'watch');
 		disposables.add(toDisposable(() => watch.restore()));
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
-		await discovery.discover(hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] })), CancellationToken.None);
+		const client = hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] }));
+		client.rpc.skills.getDiscoveryPaths = async () => ({
+			paths: [
+				{ path: '/home/.claude', scope: 'custom', preferredForCreation: false },
+				{ path: '/custom/.claude', scope: 'custom', preferredForCreation: false },
+			]
+		});
+		await discovery.discover(client, CancellationToken.None);
 
 		const recursiveWatches = watch.args
 			.filter(([, options]) => options?.recursive)
 			.map(([uri, options]) => ({ path: uri.path, excludes: options?.excludes }))
 			.sort((a, b) => a.path.localeCompare(b.path));
 		assert.deepStrictEqual(recursiveWatches, [
+			{ path: '/custom/.claude', excludes: [] },
+			{ path: '/home/.claude', excludes: ['worktrees'] },
 			{ path: '/workspace/.claude', excludes: ['worktrees'] },
 			{ path: '/workspace/.github/hooks', excludes: [] },
 		]);
