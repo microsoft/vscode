@@ -1274,6 +1274,39 @@ suite('AgentHostProtocolClient', () => {
 			});
 		}
 
+		test('unsubscribing releases bundles waiting for credit but preserves sent and shared roots', async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transport } = createClient(undefined, resources);
+			await connectClient(client, transport);
+			const resource = URI.parse(channel);
+			const pending = client.subscribe(resource);
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			const publication = (...names: string[]): SessionActiveClientSetAction => ({
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			const first = publication('sent', 'shared');
+			const windowBytes = JSON.stringify({ jsonrpc: '2.0', method: 'dispatchAction', params: { channel, clientSeq: 1, action: first } }).length * 2;
+			client.dispatch(channel, first);
+			client.dispatch(channel, publication('queued', 'shared'));
+			transport.fireWireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: { flowControl: { ...flowControl, hostReceive: { windowBytes, maxFrameBytes: 4096 } } },
+			});
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: { resource: channel, state, fromSeq: 5 } } });
+			await pending;
+			await flushMicrotasks();
+			const sent = transport.sentMessages.filter(message => hasKey(message, { method: true }) && message.method === 'dispatchAction' && (message.params as DispatchActionParams).channel === channel);
+			const before = [...new Set(held())].sort();
+			client.unsubscribe(resource);
+			await flushMicrotasks();
+			const after = held().sort();
+			client.dispose();
+			assert.deepStrictEqual({ sent: sent.length, before, after, closed: held() }, {
+				sent: 1, before: ['/queued', '/sent', '/shared'], after: ['/sent', '/shared'], closed: [],
+			});
+		});
+
 		test('drops dispatches held by a subscribe when the transport closes', async () => {
 			const { client, transport } = createClient();
 			await connectClient(client, transport);
@@ -3318,6 +3351,50 @@ suite('AgentHostProtocolClient', () => {
 		assert.ok(request);
 		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
 		assert.strictEqual(await creation, session);
+	});
+
+	test('initialization sends a queued create and keeps its bundles until close', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		transport.connectDeferred.complete();
+		await connectClient(client, transport);
+		const request = transport.sentMessages.find((m): m is JsonRpcRequest => 'method' in m && m.method === 'createSession');
+		assert.ok(request);
+		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+		await creation;
+		const published = held();
+		client.dispose();
+		assert.deepStrictEqual({ queued, published, closed: held() }, { queued: ['/queued'], published: ['/queued'], closed: [] });
+	});
+
+	test('incompatible initialization releases an unsent create without closing the client', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		const connecting = client.connect();
+		transport.connectDeferred.complete();
+		while (!transport.sentMessages.length) {
+			await Promise.resolve();
+		}
+		const initialize = transport.sentMessages[0] as JsonRpcRequest;
+		const error = { code: AhpErrorCodes.UnsupportedProtocolVersion, message: 'Unsupported protocol' };
+		const rejected = Promise.all([assertRemoteProtocolError(connecting, error), assertRemoteProtocolError(creation, error)]);
+		transport.fireMessage({ jsonrpc: '2.0', id: initialize.id, error });
+		await rejected;
+		assert.deepStrictEqual({ queued, state: client.connectionState, after: held(), sent: transport.sentMessages }, {
+			queued: ['/queued'], state: AgentHostClientState.Incompatible, after: [], sent: [initialize],
+		});
 	});
 
 	test('a rejected import chunk releases only the bundles held for staging', async () => {
@@ -12244,6 +12321,61 @@ suite('AgentHostProtocolClient', () => {
 				client.dispose();
 			});
 		});
+
+		test('a create waiting for reconnect holds its bundle until the request can be sent', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const { transport, request } = await beginRecovery(client, transports);
+			const creation = client.createSession({
+				provider: 'copilot',
+				activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('waiting')] },
+			});
+			const waiting = held();
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			const create = await waitForRequestAtWithin(transport, 'createSession', 0);
+			transport.fireMessage({ jsonrpc: '2.0', id: create.id, result: null });
+			await creation;
+			const published = held();
+			client.dispose();
+			assert.deepStrictEqual({ waiting, published, closed: held() }, { waiting: ['/waiting'], published: ['/waiting'], closed: [] });
+		}));
+
+		test('a dropped windowed subscribe holds bundles only through replay of surviving publications', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const session = URI.parse('ahp-session:/lost');
+			const live = URI.parse('ahp-session:/live');
+			const publish = (channel: URI, ...names: string[]) => client.dispatch(channel.toString(), {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			publish(live, 'published');
+			disposables.add(client.getSubscription(StateComponents.Session, session, 'test'));
+			await waitForRequest(transports[0], 'subscribe');
+			publish(session, 'published', 'unsent', 'shared');
+			const beforeDrop = held();
+			const { transport, request } = await beginRecovery(client, transports);
+			const reconnecting = held();
+			publish(live, 'shared');
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [session.toString()] } });
+			await waitForConnectedWithin(client);
+			const retry = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			transport.fireMessage({
+				jsonrpc: '2.0', id: retry.id,
+				result: { snapshot: { resource: session.toString(), state: { activeClients: [] }, fromSeq: 6 } },
+			});
+			await flushMicrotasks();
+			const recovered = held();
+			client.dispose();
+			assert.deepStrictEqual({ beforeDrop, reconnecting, recovered, closed: held() }, {
+				beforeDrop: ['/published', '/unsent', '/shared'],
+				reconnecting: ['/published', '/unsent', '/shared'],
+				recovered: ['/published', '/shared'],
+				closed: [],
+			});
+		}));
 
 		test('reconnect drops only unpublished bundles from a missing subscription', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const { resources, held } = trackBundleHolds();

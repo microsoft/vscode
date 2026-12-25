@@ -404,6 +404,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		requests: number;
 		windowed: boolean;
 		readonly messages: { readonly message: ProtocolMessage; readonly bytes: number }[];
+		bundles?: DisposableMap<string>;
 		bufferedBytes: number;
 	}>();
 	private readonly _tcpBudget = new AgentHostTcpBudget();
@@ -2349,7 +2350,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private async _subscribeWindowedChannel(channel: string, receive: ChannelReceiveLimits | undefined, acceptWindow: (flowControl: ChannelFlowControl) => void, options: { readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly view?: CommandMap['subscribe']['params']['view'] } = {}): Promise<SubscribeResult> {
-		const pending = this._pendingChannelSubscriptions.get(channel) ?? { cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bufferedBytes: 0 };
+		const pending = this._pendingChannelSubscriptions.get(channel) ?? { cancellation: new CancellationTokenSource(), requests: 0, windowed: false, messages: [], bundles: undefined, bufferedBytes: 0 };
 		this._pendingChannelSubscriptions.set(channel, pending);
 		pending.requests++;
 		pending.windowed ||= receive !== undefined;
@@ -2371,6 +2372,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					if (pending.requests === 0) {
 						this._pendingChannelSubscriptions.delete(channel);
 						pending.cancellation.dispose();
+						pending.bundles?.dispose();
 					}
 				}
 			}
@@ -2630,18 +2632,27 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		if (customizations) {
 			this._grantImplicitReadsForCustomizations(customizations);
 		}
-		const sendCreateSession = (meta: Record<string, unknown> | undefined) => {
-			this._retainBundles(customizations, this._publishedBundles);
-			return this._traceConnection('session.create', () => this._sendRequest('createSession', {
-				channel: session.toString(),
-				_meta: meta,
-				provider,
-				workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
-				config: config?.config,
-				activeClient: config?.activeClient,
-				progressToken: config?.progressToken,
-			}), session).then(() => session);
-		};
+		const sendCreateSession = (meta: Record<string, unknown> | undefined) => this._traceConnection('session.create', async () => {
+			// A reconnect gates requests outside the outbox. Keep their files alive while waiting for the gate.
+			const waiting = this._state.kind === AgentHostClientState.Reconnecting && customizations?.length ? new DisposableMap<string>() : undefined;
+			try {
+				if (waiting) {
+					this._retainBundles(customizations, waiting);
+				}
+				await this._dispatchRequest('createSession', {
+					channel: session.toString(),
+					_meta: meta,
+					provider,
+					workingDirectories: config?.workingDirectories?.map(d => this._toHostUri(d).toString()),
+					config: config?.config,
+					activeClient: config?.activeClient,
+					progressToken: config?.progressToken,
+				} satisfies CommandMap['createSession']['params'], { customizations });
+				return session;
+			} finally {
+				waiting?.dispose();
+			}
+		}, session);
 		if (config?.importConversation) {
 			const serialized = JSON.stringify(serializeCreateSessionImport(config.importConversation));
 			if (serialized.length > AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS) {
@@ -2663,8 +2674,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				return promise;
 			}
 		}
-		// Use `.then` (not `async`) so the tracked promise and the returned promise are the same object — callers
-		// awaiting via `getInflightSessionCreate` resume on the same microtask queue as direct `createSession()` awaiters.
+		// Track and return the same promise so direct callers and getInflightSessionCreate awaiters resume together.
 		const promise = sendCreateSession(config?.importConversation ? withCreateSessionImportMeta(config._meta, config.importConversation) : config?._meta);
 		this._subscriptionManager.trackSessionCreate(session, promise);
 		return promise;
@@ -3846,21 +3856,26 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
-	private _retainActionBundles(message: ProtocolMessage, target: DisposableMap<string>): void {
-		if (!hasKey(message, { method: true }) || message.method !== 'dispatchAction') {
-			return;
+	private _messageCustomizations(message: ProtocolMessage): readonly ClientPluginCustomization[] | undefined {
+		if (!hasKey(message, { method: true })) {
+			return undefined;
+		}
+		if (message.method === 'createSession') {
+			return message.params.activeClient?.customizations;
+		}
+		if (message.method !== 'dispatchAction') {
+			return undefined;
 		}
 		const { action } = message.params;
 		switch (action.type) {
 			case ActionType.SessionActiveClientSet:
-				this._retainBundles(action.activeClient.customizations, target);
-				break;
+				return action.activeClient.customizations;
 			case ActionType.AutomationCreateRequested:
-				this._retainBundles(action.definition.session.customizations, target);
-				break;
+				return action.definition.session.customizations;
 			case ActionType.AutomationUpdateRequested:
-				this._retainBundles(action.changes.session?.customizations, target);
-				break;
+				return action.changes.session?.customizations;
+			default:
+				return undefined;
 		}
 	}
 
@@ -4549,7 +4564,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		// eslint-disable-next-line local/code-no-dangerous-type-assertions
 		const message = { jsonrpc: '2.0' as const, method, params } as ProtocolMessage;
 		if (isClientTransport(this._transport) && this._state.kind === AgentHostClientState.Connecting && !sendDuringSetup) {
-			this._retainActionBundles(message, this._outboxBundles);
+			this._retainBundles(this._messageCustomizations(message), this._outboxBundles);
 			this._state.outbox.push(message);
 			return;
 		}
@@ -4558,7 +4573,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			// once the soft-reconnect handshake completes. The outbox persists
 			// across failed attempts so a message rides through retry cycles
 			// rather than being silently dropped.
-			this._retainActionBundles(message, this._outboxBundles);
+			this._retainBundles(this._messageCustomizations(message), this._outboxBundles);
 			this._state.reconnect.outbox.push(message);
 			return;
 		}
@@ -4566,7 +4581,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	}
 
 	private _sendMessage(message: ProtocolMessage, bypassSubscribeQueue = false): void {
-		this._retainActionBundles(message, this._publishedBundles);
+		const customizations = this._messageCustomizations(message);
 		if (isJsonRpcNotification(message) && countsAgainstWindow(message.method)) {
 			const pending = this._pendingChannelSubscriptions.get(message.params.channel);
 			if (pending?.windowed && !bypassSubscribeQueue) {
@@ -4577,6 +4592,9 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 					this._transport.dispose();
 					return;
 				}
+				if (customizations?.length) {
+					this._retainBundles(customizations, pending.bundles ??= new DisposableMap<string>());
+				}
 				pending.messages.push({ message, bytes });
 				pending.bufferedBytes += bytes;
 				return;
@@ -4584,11 +4602,26 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const window = this._windowedChannels.get(message.params.channel);
 			// TCP streams send their own data; only state windows carry client notifications.
 			if (window instanceof AgentHostChannelSubscription) {
-				window.send(message);
+				if (!customizations?.length) {
+					window.send(message);
+					return;
+				}
+				// Channel credit can delay delivery beyond the subscription reply.
+				const sending = new DisposableMap<string>();
+				this._retainBundles(customizations, sending);
+				void window.send(message).then(() => {
+					this._retainBundles(customizations, this._publishedBundles);
+				}, () => {
+					// The channel reports send failures. Only a reconnect may replay the action.
+					if (this._state.kind === AgentHostClientState.Reconnecting) {
+						this._retainBundles(customizations, this._outboxBundles);
+					}
+				}).finally(() => sending.dispose());
 				return;
 			}
 		}
 		this._transport.send(message);
+		this._retainBundles(customizations, this._publishedBundles);
 	}
 
 	async openTcpConnection(target: { host: string; port: number }): Promise<IAgentHostTcpConnection> {
@@ -4694,6 +4727,13 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private _closeTransportChannels(error = connectionClosedError(this._address)): void {
 		// Optimistic actions lost with this transport are replayed by _drainAfterReconnect.
 		for (const pending of this._pendingChannelSubscriptions.values()) {
+			if (pending.bundles) {
+				for (const { message } of pending.messages) {
+					this._retainBundles(this._messageCustomizations(message), this._outboxBundles);
+				}
+				pending.bundles.dispose();
+				pending.bundles = undefined;
+			}
 			pending.messages.length = 0;
 			pending.bufferedBytes = 0;
 		}
@@ -4772,7 +4812,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 	private async _dispatchRequest<TResult>(
 		method: string,
 		params: unknown,
-		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly token?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration } = {},
+		options: { readonly bypassInitializeQueue?: boolean; readonly allowIncompatibleUpgrade?: boolean; readonly bypassReconnectGate?: boolean; readonly timeoutMs?: number; readonly acceptResult?: (result: unknown) => void; readonly token?: CancellationToken; readonly modelSource?: IAgentHostModelSourceRegistration; readonly customizations?: readonly ClientPluginCustomization[] } = {},
 	): Promise<TResult> {
 		if (options.token?.isCancellationRequested) {
 			throw new CancellationError();
@@ -4799,6 +4839,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				return this._dispatchRequest<TResult>(method, params, options);
 			}
 			const { request, result } = this._createRequest<TResult>(method, params, options.timeoutMs, options.acceptResult);
+			this._retainBundles(options.customizations, this._outboxBundles);
 			this._state.outbox.push(request as ProtocolMessage);
 			return result;
 		}
@@ -4871,10 +4912,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			const connectionOperation = this._connectionOperation;
 			return traceConnectionOperation(event => this._onDidConnectionDiagnostic.fire({ ...event, attemptId, connectionOperation, requestKind }), 'protocol.firstSessionRequest', async () => {
 				this._transport.send(request);
+				this._retainBundles(options.customizations, this._publishedBundles);
 				return result;
 			});
 		}
 		this._transport.send(request);
+		this._retainBundles(options.customizations, this._publishedBundles);
 		return result;
 	}
 
