@@ -5,18 +5,18 @@
 
 import * as assert from 'assert';
 import * as sinon from 'sinon';
-import { EventEmitter, Uri, window } from 'vscode';
+import { EventEmitter, Uri, window, workspace } from 'vscode';
 import { Model } from '../model';
 import type { Repository } from '../repository';
 
-suite('git submodule limit', () => {
+suite('git submodule and worktree limit', () => {
 	teardown(() => sinon.restore());
 
-	function createRepository(root: string, submodules: { path: string }[] = []) {
+	function createRepository(root: string, submodules: { path: string }[] = [], worktrees: { path: string }[] = []) {
 		const onDidRunGitStatus = new EventEmitter<void>();
 		const none = new EventEmitter<never>().event;
 		const repository = {
-			root: Uri.file(root).fsPath, kind: 'repository', submodules, worktrees: [], mergeChanges: [],
+			root: Uri.file(root).fsPath, kind: 'repository', submodules, worktrees, mergeChanges: [],
 			indexChanges: [], workingTreeChanges: [], operations: { shouldDisableCommands: () => false },
 			sourceControl: { sourceControl: { onDidDisposeParent: none } },
 			attach: () => { }, dispose: () => { },
@@ -34,23 +34,34 @@ suite('git submodule limit', () => {
 		});
 	}
 
-	test('warns once and keeps updating the context keys after each git status', () => {
-		const showWarningMessage = sinon.stub(window, 'showWarningMessage').resolves(undefined);
-		const { repository, onDidRunGitStatus } = createRepository('/repository');
-		const model = createModel();
-		model.open(repository);
-		const updatesWhenOpened = model.onDidChangeActiveTextEditor.callCount;
+	for (const kind of ['submodules', 'worktrees'] as const) {
+		test(`exceeding the limit of ${kind} warns once and keeps updating the context keys after each git status`, () => {
+			const settings: Record<string, unknown> = {
+				detectSubmodules: true, detectSubmodulesLimit: 10,
+				detectWorktrees: true, detectWorktreesLimit: 10
+			};
+			const getConfiguration = workspace.getConfiguration;
+			sinon.stub(workspace, 'getConfiguration').callsFake((section, scope) => {
+				const config = getConfiguration(section, scope);
+				return { ...config, get: (key: string, value?: unknown) => settings[key] ?? config.get(key, value) } as typeof config;
+			});
+			const showWarningMessage = sinon.stub(window, 'showWarningMessage').resolves(undefined);
+			const { repository, onDidRunGitStatus } = createRepository('/repository');
+			const model = createModel();
+			model.open(repository);
+			const updatesWhenOpened = model.onDidChangeActiveTextEditor.callCount;
 
-		// The submodules are known once the first git status ran
-		repository.submodules.push(...Array.from({ length: 11 }, (_, i) => ({ name: `s${i}`, path: `s${i}`, url: '' })));
-		onDidRunGitStatus.fire();
-		onDidRunGitStatus.fire();
-		onDidRunGitStatus.fire();
+			// They are known once the first git status ran
+			(repository[kind] as { path: string }[]).push(...Array.from({ length: 11 }, (_, i) => ({ path: `/${kind}/${i}` })));
+			onDidRunGitStatus.fire();
+			onDidRunGitStatus.fire();
+			onDidRunGitStatus.fire();
 
-		assert.deepStrictEqual({
-			warnings: showWarningMessage.callCount,
-			openedSubmodules: model.eventuallyScanPossibleGitRepository.callCount,
-			updates: model.onDidChangeActiveTextEditor.callCount - updatesWhenOpened
-		}, { warnings: 1, openedSubmodules: 10, updates: 3 });
-	});
+			assert.deepStrictEqual({
+				warnings: showWarningMessage.callCount,
+				opened: model.eventuallyScanPossibleGitRepository.callCount,
+				updates: model.onDidChangeActiveTextEditor.callCount - updatesWhenOpened
+			}, { warnings: 1, opened: 10, updates: 3 });
+		});
+	}
 });
