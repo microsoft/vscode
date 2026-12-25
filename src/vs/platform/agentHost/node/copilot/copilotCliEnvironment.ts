@@ -64,6 +64,13 @@ export function createCopilotCliEnvironment(environment: NodeJS.ProcessEnv = pro
 	env['COPILOT_MCP_APPS'] = 'true';
 	env[AiAgentEnvVar] = AiAgentEnvValue;
 	env['AUTO_APPROVAL'] = 'true';
+	for (const key of Object.keys(env)) {
+		if (key.toLowerCase() === 'npm_config_browser') {
+			delete env[key];
+		}
+	}
+	// Keep npm commands in the shell instead of opening external browser windows by default.
+	env['NPM_CONFIG_BROWSER'] = 'false';
 	env['SKILL_CHAR_BUDGET'] = String(skillCharBudget);
 	env['ANTHROPIC_ADVISOR'] = String(claudeAdvisorEnabled);
 	if (searchSubagentModel) {
