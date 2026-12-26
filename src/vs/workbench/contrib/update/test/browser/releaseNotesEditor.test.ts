@@ -244,6 +244,28 @@ suite('Release notes editor Try This integration', () => {
 		assert.deepStrictEqual({ triggers: telemetry.triggers, productionTelemetry: html.at(-1)!.includes('releaseNotesTelemetrySample') }, { triggers: [], productionTelemetry: false });
 	});
 
+	test('automatic openings render the resolved treatment over a stale default, but not over an explicit preference', async () => {
+		markdown = releaseNotesWithHighlightsVideo;
+		const videos: boolean[] = [];
+		for (const [enabled, explicit, treatment] of [[false, false, true], [true, false, false], [false, true, true]]) {
+			createVideoManager(enabled, explicit);
+			await manager.show('1.147.0', false, 'automaticUpdate', Promise.resolve(treatment));
+			videos.push(html.at(-1)!.includes('<video'));
+		}
+		assert.deepStrictEqual(videos, [!isWeb, false, false]);
+	});
+
+	test('an automatic opening superseded while waiting for the treatment logs no trigger', async () => {
+		markdown = releaseNotesWithHighlightsVideo;
+		const { telemetry } = createVideoManager(false);
+		const treatment = new DeferredPromise<boolean>();
+		const superseded = manager.show('1.147.0', false, 'automaticUpdate', treatment.p);
+		await timeout(50);
+		await manager.show('1.147.0', true);
+		treatment.complete(true);
+		assert.deepStrictEqual({ superseded: await superseded, triggers: telemetry.triggers }, { superseded: false, triggers: [] });
+	});
+
 	test('sizes the highlights player beside the bulleted list while keeping the introduction full-width', async () => {
 		await manager.show('1.100.0', true);
 		const content = releaseNotesWithHighlightsVideo
