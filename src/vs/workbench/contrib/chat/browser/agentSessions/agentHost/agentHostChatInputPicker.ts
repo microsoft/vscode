@@ -549,6 +549,22 @@ export class AgentHostChatInputPicker extends Disposable {
 		return !!this._getModePickerPermissions();
 	}
 
+	async showPermissions(): Promise<void> {
+		const trigger = this._property === SessionConfigKey.AutoApprove ? this._trigger : this._splitTrigger.value?.permissionsButton;
+		if (!trigger) {
+			return;
+		}
+		const canShow = () => {
+			const permissions = this._readContext(SessionConfigKey.AutoApprove);
+			return !!permissions && this._canEdit(permissions) && !this._widget.isReadOnly
+				&& dom.isAncestorOfActiveElement(this._widget.domNode)
+				&& trigger.checkVisibility({ checkVisibilityCSS: true }) && !trigger.closest('[inert], [aria-disabled="true"]');
+		};
+		if (canShow()) {
+			await this._showPicker(trigger, true, canShow);
+		}
+	}
+
 	/**
 	 * Shows the menu with `section` expanded and its header focused. If the combined menu is
 	 * already open, collapses the other section and expands `section` after a short pause, so
@@ -576,7 +592,7 @@ export class AgentHostChatInputPicker extends Disposable {
 		if (token.isCancellationRequested) {
 			return;
 		}
-		await this._showPicker(trigger, section === 'permissions', token);
+		await this._showPicker(trigger, section === 'permissions', () => !token.isCancellationRequested);
 		if (this._pickerVisible && this.combinesPermissions) {
 			this._actionWidgetService.focusItemById(headerId);
 		}
@@ -1087,7 +1103,7 @@ export class AgentHostChatInputPicker extends Disposable {
 		}
 	}
 
-	private async _showPicker(trigger: HTMLElement, openPermissions = false, token = CancellationToken.None): Promise<void> {
+	private async _showPicker(trigger: HTMLElement, openPermissions = false, canShow?: () => boolean): Promise<void> {
 		if (this._actionWidgetService.isVisible) {
 			return;
 		}
@@ -1134,7 +1150,7 @@ export class AgentHostChatInputPicker extends Disposable {
 			}));
 		}
 		const currentContext = this._readContext();
-		if (token.isCancellationRequested || this._actionWidgetService.isVisible || !this._isCurrentTarget(ctx) || !currentContext || !this._canEdit(currentContext)) {
+		if ((canShow && !canShow()) || this._actionWidgetService.isVisible || !this._isCurrentTarget(ctx) || !currentContext || !this._canEdit(currentContext)) {
 			return;
 		}
 		const combinedTrigger = permissions ? this._trigger : undefined;
