@@ -185,7 +185,7 @@ export interface IChatWorkingProgress {
 	announce?: boolean | 'polite';
 	/** Changes when new response activity should be reflected in the generic working phrase. */
 	progressStep?: number;
-	/** Whether prolonged response inactivity should replace the current phrase with the delayed-progress message. */
+	/** Whether prolonged response inactivity should replace the current phrase with a message that reports the wait and the kind of the last activity. */
 	showDelayedProgressMessage?: boolean;
 	/** Rotates painting-themed phrases while an image tool is running. */
 	imageGeneration?: boolean;
