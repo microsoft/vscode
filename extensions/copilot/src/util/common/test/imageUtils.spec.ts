@@ -4,8 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { describe, expect, test } from 'vitest';
-import { getImageDimensionsFromBytes, getImageMimeTypeFromBytes } from '../imageUtils';
+import { extractImageAttributes, getImageDimensionsFromBytes, getImageMimeTypeFromBytes } from '../imageUtils';
 import { nonImages, realImages } from './imageFixtures';
+
+describe('extractImageAttributes', () => {
+	test.each(['![](dropdown.png)\n', '![dropdown](dropdown.png)'])('refines only the alt text under the cursor after %j', prefix => {
+		const markdown = `${prefix}![input control](<input.png>)`;
+		const lineStart = markdown.lastIndexOf('\n') + 1;
+		const image = extractImageAttributes(markdown.slice(lineStart), markdown.indexOf('control') - lineStart);
+		expect(image?.imagePath).toBe('input.png');
+		const range = image!.altTextRange!;
+		expect(markdown.slice(0, lineStart + range.start) + 'Search field' + markdown.slice(lineStart + range.end))
+			.toBe(`${prefix}![Search field](<input.png>)`);
+	});
+});
 
 describe('getImageMimeTypeFromBytes', () => {
 	test('detects the format of real encoded images', () => {
