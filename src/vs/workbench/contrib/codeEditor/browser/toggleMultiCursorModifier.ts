@@ -74,7 +74,11 @@ MenuRegistry.appendMenuItem(MenuId.MenubarSelectionMenu, {
 	group: '4_config',
 	command: {
 		id: ToggleMultiCursorModifierAction.ID,
-		title: localize('miMultiCursorAlt', "Switch to Alt+Click for Multi-Cursor")
+		title: (
+			isMacintosh
+				? localize('miMultiCursorOption', "Switch to Option+Click for Multi-Cursor")
+				: localize('miMultiCursorAlt', "Switch to Alt+Click for Multi-Cursor")
+		)
 	},
 	when: multiCursorModifier.isEqualTo('ctrlCmd'),
 	order: 1
