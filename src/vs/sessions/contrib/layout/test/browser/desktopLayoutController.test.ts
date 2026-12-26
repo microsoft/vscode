@@ -958,6 +958,33 @@ suite('DesktopLayoutController', () => {
 	});
 
 	for (const isCreated of [false, true]) {
+		test(`[desktop] docked Files stays available for the Markdown editor of a workspace file in a ${isCreated ? 'created' : 'draft'} session`, async () => {
+			createDesktopController({ activateAux: true });
+			await timeout(0);
+			const session = makeSession(URI.parse('session:docked-markdown'), { isCreated, status: isCreated ? SessionStatus.Completed : SessionStatus.Untitled });
+			harness.activeSessionObs.set(session, undefined);
+			harness.visibleSessionsObs.set([session], undefined);
+			await timeout(0);
+			const states: { available: unknown; visible: boolean; files: boolean }[] = [];
+			for (const resource of [URI.file('/repo/README.md'), URI.file('/outside/README.md')]) {
+				harness.layoutService.setPartHidden(false, Parts.EDITOR_PART);
+				harness.layoutService.setPartHidden(false, Parts.AUXILIARYBAR_PART);
+				harness.openedViewContainers = [];
+				harness.activeEditorInput = makeCustomEditor(resource, 'vscode.markdown.editor');
+				harness.onDidActiveEditorChange.fire();
+				await timeout(0);
+				states.push({
+					available: harness.contextKeyService.getContextKeyValue(HasDockedDetailsContext.key),
+					visible: harness.layoutService.isVisible(Parts.AUXILIARYBAR_PART),
+					files: harness.openedViewContainers.includes(SESSIONS_FILES_CONTAINER_ID),
+				});
+			}
+			assert.deepStrictEqual(states, [
+				{ available: true, visible: true, files: true },
+				{ available: true, visible: false, files: false },
+			]);
+		});
+
 		for (const viewType of ['vscode.markdown.editor', 'vscode.markdown.preview.editor', 'mainThreadWebview-markdown.preview']) {
 			test(`[desktop] floating Files stays available for ${viewType} in a ${isCreated ? 'created' : 'draft'} session`, async () => {
 				createDesktopController({ activateAux: true, floatingDetails: true });
@@ -1001,7 +1028,8 @@ suite('DesktopLayoutController', () => {
 					floating, docked, restored, explicitlyHidden: harness.layoutService.isVisible(Parts.AUXILIARYBAR_PART),
 				}, {
 					floating: { visible: true, available: true, files: true, hidden: false },
-					docked: false, restored: true, explicitlyHidden: false,
+					// Only Markdown custom editors resolve to a workspace file; the resource-less preview webview has none.
+					docked: viewType !== 'mainThreadWebview-markdown.preview', restored: true, explicitlyHidden: false,
 				});
 			});
 		}
