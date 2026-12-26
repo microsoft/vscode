@@ -187,7 +187,7 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		this._persistent = this._readPersistentEnablement();
 		this._lru = this._readLru();
 		this._reconcileLru();
-		this._register(this._sessionState.onDidRemoveSession(session => this._mcpSkillEnablement.delete(session)));
+		this._register(this._sessionState.onDidRemoveSession(session => this._removeSessionState(session)));
 		this._register(this._sessionState.onDidEmitEnvelope(envelope => {
 			const session = isAhpChatChannel(envelope.channel)
 				? this._chatOwnership.getChatOwner(envelope.channel)
@@ -235,9 +235,33 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		}
 
 		this._sessionsById.set(AgentSession.id(session), session);
-		const load = this._loadSessionEnablement(session);
+		let load!: Promise<void>;
+		load = this._loadSessionEnablement(session, () => this._sessionLoads.get(session) === load);
 		this._sessionLoads.set(session, load);
 		return load;
+	}
+
+	private _removeSessionState(session: string): void {
+		this._clientGlobalEnablement.delete(session);
+		this._sessionEnablement.delete(session);
+		this._mcpSkillEnablement.delete(session);
+		this._sessionLoads.delete(session);
+		const sessionId = AgentSession.id(session);
+		if (this._sessionsById.get(sessionId) === session) {
+			this._sessionsById.delete(sessionId);
+		}
+		this._pendingWorkingDirectoryChanges.delete(session);
+		const prefix = `${session}\u0000`;
+		for (const key of this._pendingMcpOwnership.keys()) {
+			if (key.startsWith(prefix)) {
+				this._pendingMcpOwnership.delete(key);
+			}
+		}
+		for (const key of this._pendingReplacements.keys()) {
+			if (key.startsWith(prefix)) {
+				this._pendingReplacements.delete(key);
+			}
+		}
 	}
 
 	getWorkingDirectoryState(session: string): WorkingDirectoryState {
@@ -601,13 +625,19 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		}
 	}
 
-	private async _loadSessionEnablement(session: string): Promise<void> {
+	private async _loadSessionEnablement(session: string, isCurrent: () => boolean): Promise<void> {
 		const transitioned = !this._sessionEnablement.has(session);
 		try {
 			// Central session state: the session database only holds its mirror.
 			const raw = (await this._sessionStateStore.readWithoutImport(URI.parse(session), [SESSION_METADATA_KEY])).get(SESSION_METADATA_KEY);
+			if (!isCurrent()) {
+				return;
+			}
 			this._sessionEnablement.set(session, this._parseSessionEnablement(raw));
 		} catch (err) {
+			if (!isCurrent()) {
+				return;
+			}
 			this._logService.warn(`[AgentHostCustomizationEnablementService] Failed to read session enablement for ${session}`, err);
 			this._sessionEnablement.set(session, new Map());
 		}
