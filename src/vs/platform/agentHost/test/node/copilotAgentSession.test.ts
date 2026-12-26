@@ -16464,6 +16464,48 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('runtime policy permits managed Assisted MCP approval without derived prompt inference', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'mcp', toolCallId: 'tc-policy-assisted', serverName: 'test-server', toolName: 'lookup', toolTitle: 'Lookup', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual({ result, signals }, {
+				result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+				signals: [],
+			});
+		});
+
+		for (const scenario of ['assisted recommendation', 'allow-all'] as const) {
+			test(`runtime human approval policy overrides ${scenario}`, async () => {
+				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: scenario === 'allow-all' ? 'autoApprove' : 'assisted' },
+				});
+				await session.syncPermissionMode('turn-start');
+				const request = { kind: 'read', toolCallId: 'tc-human-policy', path: '/workspace/file.ts', intention: 'Read a file' } as const;
+				const pending = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId,
+					hostAutoApprovalAllowed: false,
+					canAcceptAssistedApproval: false,
+					requiresHumanApproval: true,
+					promptRequest: { ...request, assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' } },
+				});
+				await waitForSignal(signal => signal.kind === 'pending_confirmation');
+				session.respondToPermissionRequest(request.toolCallId, false);
+				assert.deepStrictEqual({ result: await pending, requirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined }, {
+					result: { kind: 'reject', feedback: 'The user denied permission.' },
+					requirement: AgentApprovalRequirement.Managed,
+				});
+			});
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
@@ -23482,6 +23524,22 @@ Use the attached image as context.
 				session.respondToPermissionRequest(shown.action.toolCallId, true, { selectedOptionId: 'allow-once' });
 				await sent;
 				assert.deepStrictEqual({ turnId: shown.action.turnId, answer: await response, invoked: mockSession.commandInvokeCalls }, { turnId: 'turn-env', answer: { kind: 'approve-once' }, invoked: [{ name: 'env' }] });
+			});
+
+			test('runtime human approval policy ignores saved extension approval and Allow All', async () => {
+				const { session, runtime, signals, rootConfigUpdates } = await createAgentSession(disposables, {
+					configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
+					rootValues: { [AgentHostExtensionPermissionApprovalsConfigKey]: { [identity]: 'allow' } },
+				});
+				await session.send('Hello', undefined, 'turn-consent');
+				const response = runtime.handlePermissionRequest(request, {
+					sessionId: session.sessionId, hostAutoApprovalAllowed: false, canAcceptAssistedApproval: false, requiresHumanApproval: true,
+				});
+				const ready = consentReady(signals);
+				session.respondToPermissionRequest(ready.toolCallId, false, { selectedOptionId: 'not-now', decisionSource: 'human_response' });
+				assert.deepStrictEqual({ result: await response, options: ready.options?.map(option => option.id), rootConfigUpdates }, {
+					result: { kind: 'reject' }, options: ['allow-once', 'not-now'], rootConfigUpdates: [],
+				});
 			});
 
 			test('asks once when the runtime repeats a request that still waits for an answer', async () => {
