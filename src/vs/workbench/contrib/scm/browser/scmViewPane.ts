@@ -2104,7 +2104,8 @@ export class SCMViewPane extends ViewPane {
 			// go backwards from last group
 			for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
 				const groupItem = repository.provider.groups[j];
-				const resource = (this.viewMode === ViewMode.Tree ? groupItem.resourceTree.getNode(uri)?.element : undefined)
+				const treeResource = this.viewMode === ViewMode.Tree ? groupItem.resourceTree.getNode(uri)?.element : undefined;
+				const resource = (treeResource && this.matchesUri(treeResource, uri) ? treeResource : undefined)
 					?? groupItem.resources.find(r => this.matchesUri(r, uri));
 
 				if (resource) {
