@@ -41,7 +41,7 @@ const createNotebookCodeActionsAutoSave = (description: string): IJSONSchema => 
 			nls.localize('explicit', 'Triggers Code Actions only when explicitly saved.'),
 			nls.localize('never', 'Never triggers Code Actions on save.'),
 			nls.localize('explicitBoolean', 'Triggers Code Actions only when explicitly saved. This value will be deprecated in favor of "explicit".'),
-			nls.localize('neverBoolean', 'Triggers Code Actions only when explicitly saved. This value will be deprecated in favor of "never".')
+			nls.localize('neverBoolean', 'Never triggers Code Actions on save. This value will be deprecated in favor of "never".')
 		],
 		default: 'explicit',
 		description: description
