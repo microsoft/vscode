@@ -4,16 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
-import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT } from '../../../platform/window/common/window.js';
-import { NotificationsPosition, NotificationsSettings } from '../../common/notifications.js';
 import { Codicon } from '../../../base/common/codicons.js';
+import { upcastPartial } from '../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../platform/actions/common/actions.js';
+import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
+import { Context } from '../../../platform/contextkey/browser/contextKeyService.js';
+import { NotificationsFilter } from '../../../platform/notification/common/notification.js';
+import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT } from '../../../platform/window/common/window.js';
 import { hideIcon, hideUpIcon, getNotificationExpandIcon, getNotificationCollapseIcon } from '../../browser/parts/notifications/notificationsActions.js';
+import { registerNotificationCommands, TOGGLE_NOTIFICATIONS_CENTER } from '../../browser/parts/notifications/notificationsCommands.js';
+import { NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../common/notifications.js';
 
 suite('Notifications Position', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	suite('Configuration', () => {
 
@@ -42,6 +47,39 @@ suite('Notifications Position', () => {
 			await configurationService.setUserConfiguration(NotificationsSettings.NOTIFICATIONS_POSITION, NotificationsPosition.BOTTOM_RIGHT);
 			const position = configurationService.getValue<NotificationsPosition>(NotificationsSettings.NOTIFICATIONS_POSITION);
 			assert.strictEqual(position, NotificationsPosition.BOTTOM_RIGHT);
+		});
+	});
+
+	test('title bar bell follows only global Do Not Disturb and respects visibility settings', () => {
+		const model = store.add(new NotificationsModel());
+		model.setFilter({ global: NotificationsFilter.ERROR });
+		store.add(registerNotificationCommands(upcastPartial({}), upcastPartial({}), model));
+
+		const context = new Context(0, null);
+		const visibleIcons = (position = NotificationsPosition.TOP_RIGHT, show = true) => {
+			context.setValue(`config.${NotificationsSettings.NOTIFICATIONS_POSITION}`, position);
+			context.setValue(`config.${NotificationsSettings.NOTIFICATIONS_BUTTON}`, show);
+			return MenuRegistry.getMenuItems(MenuId.TitleBar).filter(isIMenuItem)
+				.filter(item => item.command.id === TOGGLE_NOTIFICATIONS_CENTER && item.when?.evaluate(context) !== false)
+				.map(item => item.command.icon);
+		};
+
+		const initial = visibleIcons();
+		model.setFilter({ global: NotificationsFilter.OFF });
+		const normal = visibleIcons();
+		model.setFilter({ sources: new Map([['source', NotificationsFilter.ERROR]]) });
+		const sourceOnly = visibleIcons();
+		model.setFilter({ global: NotificationsFilter.ERROR });
+		const muted = visibleIcons();
+		model.setFilter({ sources: new Map() });
+		assert.deepStrictEqual({
+			initial, normal, sourceOnly, muted, sourceCleared: visibleIcons(),
+			hidden: visibleIcons(NotificationsPosition.TOP_RIGHT, false),
+			statusBar: visibleIcons(NotificationsPosition.BOTTOM_RIGHT)
+		}, {
+			initial: [Codicon.bellSlash], normal: [Codicon.bell], sourceOnly: [Codicon.bell],
+			muted: [Codicon.bellSlash], sourceCleared: [Codicon.bellSlash],
+			hidden: [], statusBar: []
 		});
 	});
 

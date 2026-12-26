@@ -17,7 +17,8 @@ import { INotificationService, INotificationSourceFilter, NotificationsFilter } 
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ActionRunner, IAction, WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification } from '../../../../base/common/actions.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
-import { DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Event } from '../../../../base/common/event.js';
+import { DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -357,19 +358,28 @@ export function registerNotificationCommands(center: INotificationsCenterControl
 	registrations.add(MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command: { id: FOCUS_NOTIFICATION_TOAST, title: localize2('focusNotificationToasts', 'Focus Notification Toast'), category }, when: NotificationsToastsVisibleContext }));
 
 	// Bell icon in the title bar (when notifications are positioned at top-right)
-	registrations.add(MenuRegistry.appendMenuItem(MenuId.TitleBar, {
-		command: {
-			id: TOGGLE_NOTIFICATIONS_CENTER,
-			title: localize('toggleNotifications', "Toggle Notifications"),
-			icon: Codicon.bell,
-		},
-		group: 'navigation',
-		order: 10000,
-		when: ContextKeyExpr.and(
-			ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_POSITION}`, NotificationsPosition.TOP_RIGHT),
-			ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_BUTTON}`, true)
-		)
-	}));
+	const titleBarBell = registrations.add(new MutableDisposable());
+	registrations.add(Event.runAndSubscribe(model.onDidChangeFilter, ({ global }) => {
+		if (global === undefined) {
+			return;
+		}
+
+		const doNotDisturb = global === NotificationsFilter.ERROR;
+		titleBarBell.value = MenuRegistry.appendMenuItem(MenuId.TitleBar, {
+			command: {
+				id: TOGGLE_NOTIFICATIONS_CENTER,
+				title: localize('toggleNotifications', "Toggle Notifications"),
+				tooltip: doNotDisturb ? localize('toggleNotificationsMuted', "Toggle Notifications (Do Not Disturb Mode is Enabled)") : undefined,
+				icon: doNotDisturb ? Codicon.bellSlash : Codicon.bell,
+			},
+			group: 'navigation',
+			order: 10000,
+			when: ContextKeyExpr.and(
+				ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_POSITION}`, NotificationsPosition.TOP_RIGHT),
+				ContextKeyExpr.equals(`config.${NotificationsSettings.NOTIFICATIONS_BUTTON}`, true)
+			)
+		});
+	}, { global: model.globalFilter }));
 	return registrations;
 }
 
