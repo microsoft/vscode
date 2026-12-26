@@ -12710,7 +12710,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		// Shutdown forgets every chat as disposing it would, scope binding included.
 		assert.deepStrictEqual(
 			await forkWhileSourceTornDown(agent => agent.shutdown()),
-			{ model: undefined, permissionMode: undefined, agent: undefined },
+			{ model: 'claude-opus-4.6', permissionMode: 'default', agent: 'claude-internal:/agent/DecoyAgent' },
 		);
 	});
 
