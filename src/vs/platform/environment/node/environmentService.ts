@@ -8,6 +8,7 @@ import { NativeParsedArgs } from '../common/argv.js';
 import { IDebugParams } from '../common/environment.js';
 import { AbstractNativeEnvironmentService, parseDebugParams } from '../common/environmentService.js';
 import { getUserDataPath } from './userDataPath.js';
+import { getArgvConfigPath } from './argvPath.js';
 import { IProductService } from '../../product/common/productService.js';
 
 export class NativeEnvironmentService extends AbstractNativeEnvironmentService {
@@ -18,6 +19,7 @@ export class NativeEnvironmentService extends AbstractNativeEnvironmentService {
 			homeDir,
 			tmpDir: tmpdir(),
 			userDataDir: getUserDataPath(args, productService.nameShort),
+			argvPath: getArgvConfigPath(productService.dataFolderName, process.env, homeDir),
 		}, productService);
 	}
 }
