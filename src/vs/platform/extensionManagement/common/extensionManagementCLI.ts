@@ -44,8 +44,8 @@ export class ExtensionManagementCLI {
 		const categories = EXTENSION_CATEGORIES.map(c => c.toLowerCase());
 		if (category && category !== '') {
 			if (categories.indexOf(category.toLowerCase()) < 0) {
-				this.logger.info('Invalid category please enter a valid category. To list valid categories run --category without a category specified');
-				return;
+				this.logger.error('Invalid category please enter a valid category. To list valid categories run --category without a category specified');
+				throw new Error('Invalid extension category');
 			}
 			extensions = extensions.filter(e => {
 				if (e.manifest.categories) {

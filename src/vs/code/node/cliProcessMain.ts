@@ -5,6 +5,7 @@
 
 import { setDefaultResultOrder } from 'dns';
 import * as fs from 'fs';
+import * as process from 'process';
 import { hostname, release } from 'os';
 import { raceTimeout } from '../../base/common/async.js';
 import { toErrorMessage } from '../../base/common/errorMessage.js';
@@ -315,7 +316,13 @@ class CliMain extends Disposable {
 
 		// List Extensions
 		if (this.argv['list-extensions']) {
-			return instantiationService.createInstance(ExtensionManagementCLI, [], new ConsoleLogger(LogLevel.Info, false)).listExtensions(!!this.argv['show-versions'], this.argv['category'], profileLocation);
+			try {
+				await instantiationService.createInstance(ExtensionManagementCLI, [], new ConsoleLogger(LogLevel.Info, false)).listExtensions(!!this.argv['show-versions'], this.argv['category'], profileLocation);
+			} catch (e) {
+				// Set exit code to 2 for invalid category error
+				process.exitCode = 2;
+				throw e;
+			}
 		}
 
 		// Install Extension
