@@ -5,12 +5,16 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { encodeBase64, streamToBuffer, VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { isWindows, OperatingSystem } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AgentHostFileSystemProvider, IRemoteFilesystemConnection } from '../../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
+import { AGENT_HOST_SCHEME, toAgentHostContentUri, toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { ContentEncoding, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceType } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { createFileSystemProviderError, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileRealpathOptions, IFileService, IStat } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -674,5 +678,154 @@ suite('Webview Resource Loading - resolved links', () => {
 			{ resource: '/c:/ws/inner-link/inner.svg', type: 'Failed' },
 			{ resource: '/c:/ws/outside-link/canary.svg', type: 'AccessDenied' },
 		]);
+	});
+});
+
+suite('Webview Resource Loading - agent host resources', () => {
+	const disposableStore = ensureNoDisposablesAreLeakedInTestSuite();
+
+	const hostFile = (path: string, authority = 'test-host') => toAgentHostUri(URI.file(path), authority);
+	const withoutMetadata = (resource: URI) => resource.with({ query: '' });
+	const withMetadata = (path: string, metadata: object) => hostFile(path).with({ query: `_ah=${encodeBase64(VSBuffer.fromString(JSON.stringify(metadata)), false, true)}` });
+
+	/** A host on which every file exists. `links` maps the path of a link to its target. */
+	class TestHostConnection extends mock<IRemoteFilesystemConnection>() {
+		readonly reads: string[] = [];
+
+		constructor(private readonly links: ReadonlyMap<string, string>) {
+			super();
+		}
+
+		override async resourceResolve(params: ResourceResolveParams): Promise<ResourceResolveResult> {
+			const resource = URI.parse(params.uri);
+			const link = [...this.links].find(([link]) => resource.path === link || resource.path.startsWith(link + '/'));
+			const resolved = link ? resource.with({ path: link[1] + resource.path.substring(link[0].length) }) : resource;
+			return { uri: resolved.toString(), type: ResourceType.File, size: 7 };
+		}
+
+		override async resourceRead(resource: URI): Promise<ResourceReadResult> {
+			this.reads.push(resource.toString());
+			return { data: 'content', encoding: ContentEncoding.Utf8 };
+		}
+	}
+
+	/** Loads a resource through the real agent host file system, and reports what the host was asked to read. */
+	async function load(resource: URI, roots: readonly URI[], links: ReadonlyMap<string, string> = new Map()) {
+		const connection = new TestHostConnection(links);
+		const provider = disposableStore.add(new AgentHostFileSystemProvider());
+		for (const authority of ['test-host', 'other-host']) {
+			disposableStore.add(provider.registerAuthority(authority, connection));
+		}
+		const fileService = disposableStore.add(new FileService(new NullLogService()));
+		disposableStore.add(fileService.registerProvider(AGENT_HOST_SCHEME, provider));
+		const instantiationService = disposableStore.add(new TestInstantiationService());
+		instantiationService.stub(ILogService, NullLogService);
+		instantiationService.stub(IFileService, fileService);
+		instantiationService.stub(IUriIdentityService, disposableStore.add(new UriIdentityService(fileService)));
+
+		const result = await instantiationService.invokeFunction(accessor => loadLocalResource(
+			accessor,
+			resource,
+			{ ifNoneMatch: undefined, roots },
+			CancellationToken.None
+		));
+		if (result.type === WebviewResourceResponse.Type.Success) {
+			await streamToBuffer(result.stream);
+		}
+		return { type: WebviewResourceResponse.Type[result.type], reads: connection.reads };
+	}
+
+	test('Loads host files with and without routing metadata below a root with and without it', async () => {
+		const root = hostFile('/repo');
+		const pdf = hostFile('/repo/docs/file.pdf');
+		assert.deepStrictEqual({
+			sameMetadata: await load(pdf, [root]),
+			rootWithTrailingSlash: await load(pdf, [hostFile('/repo/docs/')]),
+			// Relative urls in a document do not inherit the query of its base url.
+			requestWithoutMetadata: await load(withoutMetadata(pdf), [root]),
+			requestWithOtherQuery: await load(pdf.with({ query: 'version=1' }), [root]),
+			requestWithMetadataAndOtherQuery: await load(pdf.with({ query: `${pdf.query}&version=1` }), [root]),
+			rootWithoutMetadata: await load(pdf, [withoutMetadata(root)]),
+			neitherWithMetadata: await load(withoutMetadata(pdf), [withoutMetadata(root)]),
+			windowsHost: await load(hostFile('/c:/repo/file.pdf'), [hostFile('/c:/repo')]),
+		}, {
+			sameMetadata: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			rootWithTrailingSlash: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			requestWithoutMetadata: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			requestWithOtherQuery: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			requestWithMetadataAndOtherQuery: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			rootWithoutMetadata: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			neitherWithMetadata: { type: 'Success', reads: ['file:///repo/docs/file.pdf'] },
+			windowsHost: { type: 'Success', reads: ['file:///c%3A/repo/file.pdf'] },
+		});
+	});
+
+	test('Denies resources outside of a host file root', async () => {
+		const root = hostFile('/repo');
+		const denied = { type: 'AccessDenied', reads: [] };
+		assert.deepStrictEqual({
+			outside: await load(hostFile('/other/file.pdf'), [root]),
+			sibling: await load(hostFile('/repo-other/file.pdf'), [root]),
+			rootItself: await load(root, [root]),
+			rootItselfWithoutMetadata: await load(withoutMetadata(root), [root]),
+			traversal: await load(root.with({ path: '/repo/../other/file.pdf' }), [root]),
+			windowsTraversal: await load(root.with({ path: '/c:/repo/..\\other\\file.pdf' }), [hostFile('/c:/repo')]),
+			otherHost: await load(hostFile('/repo/file.pdf', 'other-host'), [root]),
+			otherScheme: await load(URI.file('/repo/file.pdf'), [root]),
+		}, {
+			outside: denied,
+			sibling: denied,
+			rootItself: denied,
+			rootItselfWithoutMetadata: denied,
+			traversal: denied,
+			windowsTraversal: denied,
+			otherHost: denied,
+			otherScheme: denied,
+		});
+	});
+
+	test('Denies metadata that reads something else than the host file at the displayed path', async () => {
+		const root = hostFile('/repo');
+		const denied = { type: 'AccessDenied', reads: [] };
+		assert.deepStrictEqual({
+			otherPath: await load(withMetadata('/repo/file.pdf', { scheme: 'file', path: '/other/secret' }), [root]),
+			otherAuthority: await load(withMetadata('/repo/file.pdf', { scheme: 'file', authority: 'server' }), [root]),
+			otherScheme: await load(withMetadata('/repo/file.pdf', { scheme: 'git-blob' }), [root]),
+			contentReference: await load(toAgentHostContentUri(URI.parse('git-blob:/blob'), 'test-host', URI.file('/repo/file.pdf')), [root]),
+			malformed: await load(root.with({ path: '/repo/file.pdf', query: '_ah=malformed' }), [root]),
+			rootOfOtherScheme: await load(hostFile('/repo/file.pdf'), [withMetadata('/repo', { scheme: 'git-blob' })]),
+			rootOfOtherPath: await load(hostFile('/repo/file.pdf'), [withMetadata('/repo', { scheme: 'file', path: '/other' })]),
+		}, {
+			otherPath: denied,
+			otherAuthority: denied,
+			otherScheme: denied,
+			contentReference: denied,
+			malformed: denied,
+			rootOfOtherScheme: denied,
+			rootOfOtherPath: denied,
+		});
+	});
+
+	test('Keeps loading content references below a root without metadata', async () => {
+		// The media player uses such roots, also for videos of a diff.
+		const resource = toAgentHostContentUri(URI.parse('git-blob:/blob'), 'test-host', URI.file('/repo/video.mp4'));
+		assert.deepStrictEqual(await load(resource, [withoutMetadata(hostFile('/repo'))]), { type: 'Success', reads: ['git-blob:/blob'] });
+	});
+
+	test('Checks the resolved path of host files', async () => {
+		const links = new Map([
+			['/repo/outside-link', '/other'],
+			['/repo/inner-link', '/repo/docs'],
+			['/linked-repo', '/real-repo'],
+		]);
+		assert.deepStrictEqual({
+			linkToOutside: await load(hostFile('/repo/outside-link/file.pdf'), [hostFile('/repo')], links),
+			linkToInside: await load(hostFile('/repo/inner-link/file.pdf'), [hostFile('/repo')], links),
+			linkedRoot: await load(hostFile('/linked-repo/file.pdf'), [hostFile('/linked-repo')], links),
+		}, {
+			linkToOutside: { type: 'AccessDenied', reads: [] },
+			linkToInside: { type: 'Success', reads: ['file:///repo/inner-link/file.pdf'] },
+			linkedRoot: { type: 'Success', reads: ['file:///linked-repo/file.pdf'] },
+		});
 	});
 });
