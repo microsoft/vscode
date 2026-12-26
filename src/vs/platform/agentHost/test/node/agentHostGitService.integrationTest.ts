@@ -728,6 +728,21 @@ suite('AgentHostGitService - getSessionGitState (real git)', () => {
 		});
 	});
 
+	(hasGit ? test : test.skip)('reports the full ref of a remote and a local upstream', async () => {
+		const dir = initRepo({ remote: 'https://github.com/base-owner/repo.git' });
+		cp.execFileSync('git', ['checkout', '-q', '-b', 'feature'], { cwd: dir, stdio: 'pipe' });
+		cp.execFileSync('git', ['update-ref', 'refs/remotes/origin/feature', 'HEAD'], { cwd: dir, stdio: 'pipe' });
+		cp.execFileSync('git', ['branch', '--set-upstream-to', 'origin/feature'], { cwd: dir, stdio: 'pipe' });
+		const remote = await svc!.getSessionGitState(URI.file(dir));
+		cp.execFileSync('git', ['branch', '--set-upstream-to', 'main'], { cwd: dir, stdio: 'pipe' });
+		const local = await svc!.getSessionGitState(URI.file(dir));
+
+		assert.deepStrictEqual([remote, local].map(state => ({ upstreamBranchName: state?.upstreamBranchName, upstreamBranchRef: state?.upstreamBranchRef })), [
+			{ upstreamBranchName: 'origin/feature', upstreamBranchRef: 'refs/remotes/origin/feature' },
+			{ upstreamBranchName: 'main', upstreamBranchRef: 'refs/heads/main' },
+		]);
+	});
+
 	(hasGit ? test : test.skip)('reports the GitHub owner of a branch push remote without an upstream', async () => {
 		const dir = initRepo({ remote: 'https://github.com/base-owner/repo.git' });
 		cp.execFileSync('git', ['checkout', '-q', '-b', 'feature'], { cwd: dir, stdio: 'pipe' });

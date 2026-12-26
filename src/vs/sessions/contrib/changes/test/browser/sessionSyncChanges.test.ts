@@ -7,6 +7,7 @@ import assert from 'assert';
 import { $, append, getWindow } from '../../../../../base/browser/dom.js';
 import { Action, ActionRunner } from '../../../../../base/common/actions.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -34,6 +35,8 @@ import { ISessionsService } from '../../../../../workbench/contrib/sessions/brow
 import { IChat, ISession, ISessionChangeset, ISessionChangesetOperation, ISessionFolder, ISessionGitRepository, ISessionWorkspace, SessionChangesetOperationScope, SessionChangesetOperationStatus, UNCOMMITTED_CHANGES_CHANGESET_ID } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionInputPickerVisibility, SessionInputPickerVisibility } from '../../../../../workbench/contrib/sessions/common/sessionPickerVisibility.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
+import { INotificationService, NotificationMessage } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { SessionSyncChangesActionViewItem, SessionSyncChangesContribution } from '../../browser/sessionSyncChanges.js';
 import '../../../../../base/browser/ui/actionbar/actionbar.css';
 import '../../../../../workbench/browser/media/style.css';
@@ -127,10 +130,17 @@ suite('Session Sync Changes', () => {
 		const contribution = store.add(new SessionSyncChangesContribution(sessionsService, actionViewItemService));
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ISessionsService, sessionsService);
+		const reportedErrors: NotificationMessage[] = [];
+		instantiationService.stub(INotificationService, new class extends TestNotificationService {
+			override error(error: NotificationMessage) {
+				reportedErrors.push(error);
+				return super.error(error);
+			}
+		}());
 		stubMissingSessionHostsFromSessionsService(instantiationService);
 		const invoke = async (...args: unknown[]) => instantiationService.invokeFunction(CommandsRegistry.getCommand(commandId)!.handler, ...args);
 		return {
-			contribution, visibleSessions, activeSession, invoke,
+			contribution, visibleSessions, activeSession, invoke, reportedErrors,
 			getFactory: () => {
 				assert.ok(factory);
 				return factory;
@@ -406,13 +416,16 @@ suite('Session Sync Changes', () => {
 		assert.deepStrictEqual(data.invocations, []);
 	});
 
-	test('allows retries and propagates operation failures', async () => {
+	test('allows retries, reports operation failures and propagates them', async () => {
 		const data = createSession('first');
-		const failure = new Error('Sync failed');
+		const failures = [new Error('Sync failed'), new CancellationError()];
 		data.operations.set([{ ...data.operation, status: SessionChangesetOperationStatus.Error }], undefined);
-		data.changesets.set([{ ...data.changeset, invokeOperation: async () => { throw failure; } }], undefined);
-		const { invoke } = setup([data.session]);
-		await assert.rejects(invoke(), error => error === failure);
+		const { invoke, reportedErrors } = setup([data.session]);
+		for (const failure of failures) {
+			data.changesets.set([{ ...data.changeset, invokeOperation: async () => { throw failure; } }], undefined);
+			await assert.rejects(invoke(), error => error === failure);
+		}
+		assert.deepStrictEqual(reportedErrors, [failures[0]]);
 	});
 
 	test('does not fall back to the active session when the originating session is unavailable', async () => {

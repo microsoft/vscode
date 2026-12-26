@@ -40,6 +40,11 @@ export class AgentHostSyncOperationContribution extends Disposable implements IC
 			return undefined;
 		}
 
+		// Sync pulls from and pushes to a remote, which a local upstream does not have
+		if (gitState.upstreamBranchRef && !gitState.upstreamBranchRef.startsWith('refs/remotes/')) {
+			return undefined;
+		}
+
 		// No incoming/outgoing changes
 		const incomingChanges = gitState?.incomingChanges ?? 0;
 		const outgoingChanges = gitState?.outgoingChanges ?? 0;
