@@ -54,18 +54,18 @@ export class URLHandlerRouter implements IClientRouter<string> {
 			this.logService.trace('URLHandlerRouter#routeCall() with URI argument', uri.toString(true));
 
 			if (uri.query) {
-				const match = /\bwindowId=(\d+)/.exec(uri.query);
+				const match = /(?:^|&)windowId=(\d+)(?:&|$)/.exec(uri.query);
 
 				if (match) {
 					const windowId = match[1];
 
 					this.logService.trace(`URLHandlerRouter#routeCall(): found windowId query parameter with value "${windowId}"`, uri.toString(true));
 
-					const regex = new RegExp(`window:${windowId}`);
+					const targetContext = `window:${windowId}`;
 					const connection = hub.connections.find(c => {
 						this.logService.trace('URLHandlerRouter#routeCall(): testing connection', c.ctx);
 
-						return regex.test(c.ctx);
+						return c.ctx === targetContext;
 					});
 					if (connection) {
 						this.logService.trace('URLHandlerRouter#routeCall(): found a connection to route', uri.toString(true));
