@@ -48,7 +48,7 @@ async function previewHtml(initialContent: string): Promise<string> {
 				data-state="{}"
 				data-initial-md-content="${escapeAttribute(initialContent)}">
 			<script nonce="${nonce}">
-				window.acquireVsCodeApi = () => ({ getState: () => undefined, setState: () => { }, postMessage: () => { } });
+				window.acquireVsCodeApi = () => ({ getState: () => undefined, setState: () => { }, postMessage: message => (window.postedMessages = window.postedMessages || []).push(message) });
 			</script>
 			<script nonce="${nonce}">${escapeScript(await bundle('pre.ts'))}</script>
 		</head>
@@ -103,6 +103,30 @@ it('takes the direction of the preview root from its content', async () => {
 		directions.push(await rootDirection());
 
 		assert.deepStrictEqual(directions, ['rtl', 'rtl', 'rtl']);
+	} finally {
+		await browser.close();
+	}
+});
+
+it('asks VS Code to open clicked links to Windows drive paths and file URIs', async () => {
+	const hrefs = ['c:/notes/todo.md', 'C:%5Cnotes%5Ctodo.md', '/c:/notes/todo.md', 'file:///c:/notes/todo.md', './todo.md', 'https://example.com/'];
+	const links = hrefs.map((href, i) => `<a id="link${i}" href="${escapeAttribute(href)}" data-href="${escapeAttribute(href)}">link</a>`);
+
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(await previewHtml(`<div class="markdown-body"><p>${links.join(' ')}</p></div>`));
+		await page.waitForSelector(`#link${hrefs.length - 1}`);
+		// Keep the page in place when a link is not handled by the preview.
+		await page.evaluate(() => window.addEventListener('click', event => event.preventDefault()));
+		for (let i = 0; i < hrefs.length; i++) {
+			await page.click(`#link${i}`);
+		}
+
+		const opened = await page.evaluate(() => ((window as unknown as { postedMessages?: { type: string; href?: string }[] }).postedMessages ?? [])
+			.filter(message => message.type === 'openLink')
+			.map(message => message.href));
+		assert.deepStrictEqual(opened, hrefs.slice(0, -1));
 	} finally {
 		await browser.close();
 	}
