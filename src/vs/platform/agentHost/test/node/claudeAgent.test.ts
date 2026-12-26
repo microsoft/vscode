@@ -12698,6 +12698,29 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		});
 	});
 
+	test('a fork from a materialized chat reads the source overlay under the host-supplied resource, not the chat URI', async () => {
+		const { agent, sdk, instantiationService } = createTestContext(disposables, { sessionDataService: createPerResourceSessionDataService() });
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const source = URI.parse(buildChatUri(created.session.toString(), 'materialized-source'));
+		const storage = URI.parse('test-storage:/materialized-source');
+		const metaStore = instantiationService.createInstance(ClaudeSessionMetadataStore);
+		await metaStore.write(storage, { model: { id: 'claude-sonnet-4.6' }, permissionMode: 'plan', agent: { uri: 'claude-internal:/agent/StoredAgent' } });
+		await metaStore.write(source, { model: { id: 'claude-opus-4.6' }, permissionMode: 'default', agent: { uri: 'claude-internal:/agent/DecoyAgent' } });
+		await agent.materializeChat!(source, chatContext(source, { owner: fixedChatOwnerRef(created.session), resource: storage }), JSON.stringify({ sdkSessionId: 'materialized-sdk' }));
+		sdk.sessionMessagesById.set('materialized-sdk', forkSourceMessages('materialized-sdk'));
+		sdk.forkSessionResult = { sessionId: 'forked-materialized' };
+		sdk.sessionList = [{ sessionId: 'forked-materialized', summary: 'fork', lastModified: 1, cwd: URI.file('/fork-work').fsPath }];
+
+		const fork = URI.parse(buildChatUri(created.session.toString(), 'materialized-fork'));
+		await agent.chats.createChat(fork, created.session, { fork: { source, turnId: 'u1' } });
+
+		const overlay = await metaStore.read(fork);
+		assert.deepStrictEqual({ model: overlay.model?.id, permissionMode: overlay.permissionMode, agent: overlay.agent?.uri }, {
+			model: 'claude-sonnet-4.6', permissionMode: 'plan', agent: 'claude-internal:/agent/StoredAgent',
+		});
+	});
+
 	test('cold peer-chat fork inherits model/agent/permissionMode/workingDirectories from the source PEER chat, not the session-wide scope (regression)', async () => {
 		// Regression coverage for the bug where a fork sourced from a peer
 		// (non-default) chat read the shared session-wide configuration scope
