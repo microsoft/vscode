@@ -505,11 +505,11 @@ function applyChangeIndicators(lineChanges: MarkdownPreviewLineChanges | undefin
 			continue;
 		}
 
-		let isFirst = true;
+		// Share one tooltip across the rendered elements of a single change.
+		const tooltip = createDiffTooltip(block.indicator);
 		for (const element of block.elements) {
 			element.classList.add('code-line-diff-modified');
-			addModificationGutterBar(element, isFirst ? block.indicator : undefined);
-			isFirst = false;
+			addModificationGutterBar(element, tooltip);
 		}
 	}
 }
@@ -568,14 +568,13 @@ function createChangeIndicatorElement(indicator: MarkdownPreviewChangeIndicator)
 	return wrapper;
 }
 
-function addModificationGutterBar(element: HTMLElement, indicator?: MarkdownPreviewChangeIndicator): void {
+function addModificationGutterBar(element: HTMLElement, tooltip: HTMLElement): void {
 	const gutter = document.createElement('div');
 	gutter.className = 'diff-modification-gutter';
 
-	if (indicator) {
-		const tooltip = createDiffTooltip(indicator);
+	gutter.addEventListener('mouseenter', () => {
 		gutter.appendChild(tooltip);
-	}
+	});
 
 	element.style.position = 'relative';
 	element.appendChild(gutter);

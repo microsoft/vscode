@@ -180,6 +180,10 @@ body.showEditorSelection .code-line {
 	cursor: pointer;
 }
 
+.diff-modification-gutter:hover {
+	z-index: 10;
+}
+
 .diff-modification-gutter:hover > .diff-change-indicator-tooltip,
 .diff-modification-gutter > .diff-change-indicator-tooltip:hover {
 	display: block;
