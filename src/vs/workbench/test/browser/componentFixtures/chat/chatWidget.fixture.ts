@@ -387,6 +387,9 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 	configService.setUserConfiguration('editor', { fontFamily: 'monospace', fontLigatures: false });
 	instantiationService.get(IMarkdownRendererService).setDefaultCodeBlockRenderer(instantiationService.createInstance(EditorMarkdownCodeBlockRenderer));
 	configService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, true);
+	if (options.linkPresentationService) {
+		configService.setUserConfiguration(ChatConfiguration.RichLinks, true);
+	}
 	if (options.persistentProgress !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.PersistentProgress, options.persistentProgress);
 	}

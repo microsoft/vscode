@@ -111,12 +111,13 @@ export default defineThemedFixtureGroup({ path: 'chat/' }, {
 			width: 720,
 			height: 320,
 			inputVisible: false,
+			agentHostSession: true,
 			linkPresentationService: createLinkPresentationService(githubPullRequestPresentation),
 			messages: [{
-				user: 'What is open?',
+				user: 'Which review comments need follow-up?',
 				assistant: [{
 					kind: 'markdown',
-					text: '## Open\n\n- [#7 — Validate schemas through declared meta-schemas](https://github.com/hediet/demo-json-schema-validator/pull/7) — **Draft**',
+					text: '## Review comments\n\n- [Handle missing schemas](https://github.com/hediet/demo-json-schema-validator/pull/7#discussion_r101)\n- [Test invalid input](https://github.com/hediet/demo-json-schema-validator/pull/7#discussion_r202)\n\nPull request: [#7](https://github.com/hediet/demo-json-schema-validator/pull/7)',
 				}],
 			}],
 		}),

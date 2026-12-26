@@ -66,9 +66,11 @@ export class ChatRichLink implements IDisposable {
 		this.element.classList.toggle('chat-rich-link-loading', presentation.isLoading === true);
 		this.element.setAttribute('aria-busy', String(presentation.isLoading === true));
 		this._icon.className = `chat-rich-link-icon codicon codicon-${richLinkIcons[presentation.kind]}`;
-		this.authoredLabel.hidden = Boolean(presentation.title);
-		this._title.textContent = presentation.title ?? '';
-		this._title.hidden = !presentation.title;
+		const customLabel = this._getCustomLabel(presentation);
+		const title = customLabel ? undefined : presentation.title;
+		this.authoredLabel.hidden = Boolean(title);
+		this._title.textContent = title ?? '';
+		this._title.hidden = !title;
 		this._detail.textContent = presentation.detail ?? '';
 		this._detail.hidden = !presentation.detail;
 		this._reference.textContent = presentation.reference ?? '';
@@ -80,7 +82,9 @@ export class ChatRichLink implements IDisposable {
 			? [this._status.root, this.authoredLabel, this._title, this._detail, this._reference, this._changes.root, this._secondaryStatus.root]
 			: [this._icon, this.authoredLabel, this._title, this._detail, this._reference, this._changes.root, this._status.root, this._secondaryStatus.root]);
 		if (presentation.ariaLabel) {
-			this.element.setAttribute('aria-label', presentation.ariaLabel);
+			this.element.setAttribute('aria-label', customLabel
+				? localize('chat.richLink.customLabel', "{0}, {1}", customLabel, presentation.ariaLabel)
+				: presentation.ariaLabel);
 		} else {
 			this.element.removeAttribute('aria-label');
 		}
@@ -90,6 +94,18 @@ export class ChatRichLink implements IDisposable {
 	dispose(): void {
 		disposeRichLinkStatus(this._status);
 		disposeRichLinkStatus(this._secondaryStatus);
+	}
+
+	private _getCustomLabel(presentation: IChatLinkPresentation): string | undefined {
+		if (presentation.kind !== 'issue' && presentation.kind !== 'pullRequest') {
+			return undefined;
+		}
+		const label = this.authoredLabel.textContent?.trim();
+		if (!label || label === presentation.title || label === presentation.reference || label === (this.element.dataset.href ?? this.element.getAttribute('href'))) {
+			return undefined;
+		}
+		const number = /^(?:(?:pr|pull request|issue)\s*#?|[\w.-]+\/[\w.-]+#|#)?(?<number>\d+)$/i.exec(label)?.groups?.number;
+		return number && (!presentation.reference || presentation.reference === `#${number}`) ? undefined : label;
 	}
 
 	private _setDefaultOrder(): void {
