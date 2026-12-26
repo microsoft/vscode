@@ -242,7 +242,7 @@ The `surface.*` colors provide shared framing defaults, not a replacement for ev
 
 Inside the panel, the existing `panelSection.border` separates horizontally arranged views and `panelSectionHeader.border` separates vertically stacked views. Neither controls the outer floating frame. Side bar section dividers use `sideBarSectionHeader.border`. High contrast border defaults use `contrastBorder`, but explicit theme overrides remain effective.
 
-Resize grip dots mark only boundaries between top-level parts, not modal editor frames, editor splits, or view resizers. They appear with `window.density.layout` set to `default` and are hidden in `compact` density. On hover or drag, the dots yield to the sash highlight controlled by `sash.hoverBorder`.
+Resize grip dots mark only boundaries between top-level parts, not editor splits, view resizers, or the resize edges of widgets shown above the workbench, such as a modal editor or a suggestion list. They appear with `window.density.layout` set to `default` and are hidden in `compact` density. On hover or drag, the dots yield to the sash highlight controlled by `sash.hoverBorder`.
 
 The editor and Agents windows share `modernSash.gripForeground` for their resting grip dots, with no additional opacity reduction. This includes the Agents window's session-grid, side-pane, and bottom-panel grips.
 

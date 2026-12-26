@@ -587,17 +587,23 @@
 	}
 }
 
+/*
+ * The rules below place the sashes between the cards. They match only the sashes of the
+ * workbench grid, not those of widgets shown above it such as a modal editor. `:where()`
+ * adds that condition without changing the specificity of the rules.
+ */
+
 /* Leading card margins shift the visible gap away from the logical grid boundary. */
-.monaco-workbench.floating-panels .monaco-sash.vertical:not(.part .monaco-sash) {
+.monaco-workbench.floating-panels > :where(.monaco-grid-view) .monaco-sash.vertical:not(.part .monaco-sash) {
 	transform: translateX(calc((var(--modern-ui-floating-card-margin) - var(--modern-ui-floating-card-inner-margin)) / 2));
 }
 
-.monaco-workbench.floating-panels:not(.nopanel) .monaco-sash.horizontal:not(.part .monaco-sash) {
+.monaco-workbench.floating-panels:not(.nopanel) > :where(.monaco-grid-view) .monaco-sash.horizontal:not(.part .monaco-sash) {
 	transform: translateY(calc((var(--modern-ui-floating-card-margin) - var(--modern-ui-floating-card-inner-margin)) / 2));
 }
 
 /* Exterior ends stop at card gutters; junction markers instead meet the adjoining gap center. */
-.monaco-workbench.floating-panels .monaco-sash.vertical:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels > :where(.monaco-grid-view) .monaco-sash.vertical:not(.part .monaco-sash)::before {
 	top: var(--workbench-sash-highlight-start, var(--modern-ui-floating-card-inner-margin));
 	bottom: var(--workbench-sash-highlight-end, var(--modern-ui-floating-card-statusbar-margin));
 	height: auto;
@@ -605,7 +611,7 @@
 
 /* At the top window edge the cards take the outer gutter. Inset the sash
  * highlight to match so it doesn't overshoot above the cards. */
-.monaco-workbench.floating-panels.top-window-edge .monaco-sash.vertical:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels.top-window-edge > :where(.monaco-grid-view) .monaco-sash.vertical:not(.part .monaco-sash)::before {
 	top: var(--workbench-sash-highlight-start, var(--modern-ui-floating-card-outer-margin));
 }
 
@@ -616,24 +622,24 @@
  * bottom panel is present, since then the side/aux bars abut the panel card and keep
  * the normal zero trailing margin.
  */
-.monaco-workbench.floating-panels.nostatusbar:is(:not(.panel-position-bottom), .nopanel) .monaco-sash.vertical:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels.nostatusbar:is(:not(.panel-position-bottom), .nopanel) > :where(.monaco-grid-view) .monaco-sash.vertical:not(.part .monaco-sash)::before {
 	bottom: var(--workbench-sash-highlight-end, var(--modern-ui-floating-card-outer-margin));
 }
 
 /* Interior ends reach gap midpoints; window-facing ends retain their perimeter gutter. */
-.monaco-workbench.floating-panels:not(.nopanel) .monaco-sash.horizontal:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels:not(.nopanel) > :where(.monaco-grid-view) .monaco-sash.horizontal:not(.part .monaco-sash)::before {
 	left: var(--workbench-sash-highlight-start, calc(var(--modern-ui-floating-card-margin) / 2));
 	right: var(--workbench-sash-highlight-end, calc(-1 * var(--modern-ui-floating-card-margin) / 2));
 	width: auto;
 }
 
 /* Panel owns the left cluster edge; match its outer gutter. */
-.monaco-workbench.floating-panels:not(.nopanel).floating-panel-outer-left .monaco-sash.horizontal:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels:not(.nopanel).floating-panel-outer-left > :where(.monaco-grid-view) .monaco-sash.horizontal:not(.part .monaco-sash)::before {
 	left: var(--workbench-sash-highlight-start, var(--modern-ui-floating-card-outer-margin));
 }
 
 /* Panel owns the right cluster edge; match its outer gutter. */
-.monaco-workbench.floating-panels:not(.nopanel).floating-panel-outer-right .monaco-sash.horizontal:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels:not(.nopanel).floating-panel-outer-right > :where(.monaco-grid-view) .monaco-sash.horizontal:not(.part .monaco-sash)::before {
 	right: var(--workbench-sash-highlight-end, var(--modern-ui-floating-card-outer-margin));
 }
 
@@ -647,6 +653,6 @@
  * region. Scoped to `.nopanel` so a panel resized to its minimum (still visible, its
  * sash fully on-screen) keeps its highlight centered on the real boundary.
  */
-.monaco-workbench.floating-panels.nopanel .monaco-sash.horizontal.maximum:not(.part .monaco-sash)::before {
+.monaco-workbench.floating-panels.nopanel > :where(.monaco-grid-view) .monaco-sash.horizontal.maximum:not(.part .monaco-sash)::before {
 	top: calc(50% - (var(--vscode-sash-hover-size) / 2) - (var(--vscode-sash-size) / 2));
 }
