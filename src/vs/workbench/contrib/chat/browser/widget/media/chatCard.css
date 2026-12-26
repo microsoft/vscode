@@ -54,25 +54,25 @@
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: var(--vscode-spacing-size80);
-	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size80) var(--vscode-spacing-size80) var(--vscode-spacing-size160);
+	padding: var(--vscode-spacing-size100) var(--vscode-spacing-size120) var(--vscode-spacing-size100) var(--vscode-spacing-size160);
 	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
 	flex-shrink: 0;
+	line-height: max(22px, calc(var(--vscode-fontSize-heading3) * 1.4));
 }
 
 .chat-card-title {
-	align-self: center;
 	flex: 1;
 	min-width: 0;
 	margin: 0;
 	font-size: var(--vscode-fontSize-heading3);
 	font-weight: var(--vscode-fontWeight-semiBold);
-	line-height: 1.4;
 	overflow-wrap: anywhere;
 }
 
 .chat-card-header-actions {
 	display: flex;
 	align-items: center;
+	min-height: 1lh;
 	gap: var(--vscode-spacing-size40);
 	flex-shrink: 0;
 }
@@ -115,4 +115,76 @@
 .monaco-button.chat-card-icon-button.chat-card-icon-button-padded {
 	width: auto;
 	padding: 0 var(--vscode-spacing-size60);
+}
+
+.chat-card-header .chat-card-title-icon.codicon {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	height: 1lh;
+	line-height: inherit;
+	color: var(--vscode-agentSessionNeedsInput-foreground);
+}
+
+/* Footer of a large card: the pager at the start, actions at the end. */
+.chat-card-footer {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size160);
+	flex-shrink: 0;
+}
+
+.chat-card-footer-actions {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	margin-left: auto;
+}
+
+/* Footer buttons size to their labels instead of stretching like a stand alone text button. */
+.chat-card-footer-actions .monaco-button {
+	width: auto;
+	white-space: nowrap;
+}
+
+.chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button {
+	padding: 0 var(--vscode-spacing-size40);
+}
+
+.chat-card-footer-actions .monaco-button-dropdown > .monaco-button.monaco-dropdown-button.codicon[class*='codicon-'] {
+	font-size: var(--vscode-codiconFontSize-compact);
+}
+
+.chat-card-pager {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	/* Align the chevron's icon, not the padded button, to the content gutter. */
+	margin-inline-start: calc((var(--vscode-codiconFontSize) - 22px) / 2);
+}
+
+.chat-card-pager-label,
+.chat-question-collapsed-step {
+	padding: 0 var(--vscode-spacing-size20);
+	font-size: var(--vscode-chat-font-size-body-s);
+	font-variant-numeric: tabular-nums;
+	color: var(--vscode-descriptionForeground);
+	white-space: nowrap;
+}
+
+/*
+ * The least prominent footer action, such as Skip: a text button without a fill. Like the icon
+ * buttons it is built with `chatCardButtonStyles`, so its colors come from here.
+ */
+.monaco-button.chat-card-quiet-button,
+.chat-card-quiet-button .monaco-button {
+	border: none;
+	background: transparent;
+	color: var(--vscode-foreground);
+}
+
+.monaco-button.chat-card-quiet-button:hover:not(.disabled),
+.chat-card-quiet-button .monaco-button:hover:not(.disabled) {
+	background: var(--vscode-toolbar-hoverBackground);
 }

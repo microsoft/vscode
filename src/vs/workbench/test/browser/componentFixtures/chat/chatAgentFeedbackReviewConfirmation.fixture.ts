@@ -155,10 +155,10 @@ function renderConfirmations(context: ComponentFixtureContext, commentSets: read
 		},
 	});
 
-	const toolPartFactory: ToolInvocationPartFactory = (tool) => instantiationService.createInstance(
+	const toolPartFactory: ToolInvocationPartFactory = (tool, confirmationButtonsHost) => instantiationService.createInstance(
 		ChatToolInvocationPart,
 		tool,
-		contextByToolCallId.get(tool.toolCallId)!,
+		{ ...contextByToolCallId.get(tool.toolCallId)!, confirmationButtonsHost },
 		undefined!, // renderer — unused by the agent feedback confirmation sub part
 		undefined!, // listPool — unused by the agent feedback confirmation sub part
 		undefined!, // editorPool — unused by the agent feedback confirmation sub part
@@ -167,7 +167,7 @@ function renderConfirmations(context: ComponentFixtureContext, commentSets: read
 		0,
 	);
 
-	const carousel = disposableStore.add(new ChatToolConfirmationCarouselPart(toolPartFactory, tools));
+	const carousel = disposableStore.add(instantiationService.createInstance(ChatToolConfirmationCarouselPart, toolPartFactory, tools));
 
 	container.style.width = '680px';
 	container.style.padding = '8px';

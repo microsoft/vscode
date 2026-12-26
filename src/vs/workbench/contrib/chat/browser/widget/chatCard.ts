@@ -3,9 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as dom from '../../../../../base/browser/dom.js';
 import { Button, IButtonStyles } from '../../../../../base/browser/ui/button/button.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { localize } from '../../../../../nls.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import './media/chatCard.css';
 
@@ -74,4 +77,66 @@ export function createChatCardIconButton(store: DisposableStore, container: HTML
 	}
 
 	return button;
+}
+
+export interface IChatCardPagerOptions {
+	readonly ariaLabel: string;
+	readonly previousLabel: string;
+	readonly nextLabel: string;
+}
+
+export interface IChatCardPager {
+	readonly domNode: HTMLElement;
+	readonly label: HTMLElement;
+	readonly previousButton: Button;
+	readonly nextButton: Button;
+	/** Shows `index + 1` of `count`, and hides the pager when there is nothing to page through. */
+	update(index: number, count: number, canGoPrevious: boolean, canGoNext: boolean): void;
+}
+
+export function formatChatCardStep(index: number, count: number): string {
+	return localize('chatCardPager.position', "{0}/{1}", index + 1, count);
+}
+
+/**
+ * Creates the previous, `n/N`, next pager that sits at the start of a card's footer, so every card that steps
+ * through pending requests pages the same way and in the same place.
+ */
+export function createChatCardPager(store: DisposableStore, container: HTMLElement, hoverService: IHoverService, options: IChatCardPagerOptions): IChatCardPager {
+	const domNode = dom.append(container, dom.$('.chat-card-pager'));
+	domNode.setAttribute('role', 'navigation');
+	domNode.setAttribute('aria-label', options.ariaLabel);
+
+	const previousButton = createChatCardIconButton(store, domNode, hoverService, {
+		icon: Codicon.chevronLeft,
+		ariaLabel: options.previousLabel,
+		hoverContent: options.previousLabel,
+		variant: 'strong',
+	});
+	const label = dom.append(domNode, dom.$('.chat-card-pager-label'));
+	const nextButton = createChatCardIconButton(store, domNode, hoverService, {
+		icon: Codicon.chevronRight,
+		ariaLabel: options.nextLabel,
+		hoverContent: options.nextLabel,
+		variant: 'strong',
+	});
+
+	return {
+		domNode,
+		label,
+		previousButton,
+		nextButton,
+		update(index, count, canGoPrevious, canGoNext) {
+			dom.setVisibility(count > 1, domNode);
+			label.textContent = count > 1 ? formatChatCardStep(index, count) : '';
+			previousButton.enabled = canGoPrevious;
+			nextButton.enabled = canGoNext;
+		},
+	};
+}
+
+export function createChatCardTitleIcon(): HTMLElement {
+	const icon = dom.$('span.chat-card-title-icon', { 'aria-hidden': 'true' });
+	icon.classList.add(...ThemeIcon.asClassNameArray(Codicon.reportQuestion));
+	return icon;
 }

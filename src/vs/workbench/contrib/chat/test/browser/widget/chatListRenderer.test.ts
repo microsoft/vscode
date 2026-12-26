@@ -16817,6 +16817,12 @@ suite('ChatListRenderer', () => {
 	});
 
 	suite('model-driven tool confirmations', () => {
+		// Inline approvals keep their buttons; the carousel shows them in its footer.
+		const confirmationButtons = '.chat-confirmation-widget-buttons .monaco-button, .chat-tool-carousel-footer-actions .monaco-button';
+		const primaryConfirmationButton = ['.chat-confirmation-widget-buttons', '.chat-tool-carousel-footer-actions']
+			.map(container => `${container} .monaco-button:not(.secondary):not(.monaco-dropdown-button)`).join(', ');
+		const skipConfirmationButton = '.chat-confirmation-widget-buttons .monaco-button.secondary, .chat-tool-carousel-footer-actions .monaco-button.secondary:not(.chat-tool-carousel-allow-all-button)';
+
 		function createConfirmationRenderer() {
 			const carousels = store.add(new DisposableMap<string, ChatToolConfirmationCarouselPart>());
 			const confirmationContainer = dom.$('.test-confirmations');
@@ -16838,13 +16844,13 @@ suite('ChatListRenderer', () => {
 					const [tool, factory, subagentId, title, reveal, revealLabel, toolPart] = args;
 					assert.ok(currentViewModel);
 					const key = currentViewModel.sessionResource.toString();
-					const itemFactory: typeof factory = invocation => {
+					const itemFactory: typeof factory = (invocation, buttonsHost) => {
 						factoriesUsed.push([tool.toolCallId, invocation.toolCallId]);
-						return factory(invocation);
+						return factory(invocation, buttonsHost);
 					};
 					let carousel = carousels.get(key);
 					if (!carousel) {
-						carousel = new ChatToolConfirmationCarouselPart(itemFactory, []);
+						carousel = new ChatToolConfirmationCarouselPart(itemFactory, [], NullHoverService);
 						carousels.set(key, carousel);
 						confirmationContainer.appendChild(carousel.domNode);
 						const part = carousel;
@@ -16999,7 +17005,7 @@ suite('ChatListRenderer', () => {
 				title: confirmationContainer.querySelector('.chat-tool-carousel-agent-label')?.textContent,
 				transcriptRendered: context.template.currentElement !== undefined,
 			};
-			const allow = confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+			const allow = confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton);
 			assert.ok(allow, 'An offscreen approval must expose its real Allow button');
 			allow.click();
 			const afterFirst = {
@@ -17009,7 +17015,7 @@ suite('ChatListRenderer', () => {
 				second: second.state.get().type,
 				title: confirmationContainer.querySelector('.chat-tool-carousel-agent-label')?.textContent,
 			};
-			const allowSecond = confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+			const allowSecond = confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton);
 			assert.ok(allowSecond);
 			allowSecond.click();
 
@@ -17068,10 +17074,10 @@ suite('ChatListRenderer', () => {
 					footer: template.value.querySelector('.chat-working-progress .progress-step')?.textContent?.replace(/\s+/g, ' ').trim(),
 					pending: context.carousel?.pendingCount,
 					toolOutput: template.value.textContent?.replace(/\s+/g, ' ').includes('Inspect the component output'),
-					approvalAvailable: !!confirmationContainer.querySelector('.chat-confirmation-widget-buttons .monaco-button'),
+					approvalAvailable: !!confirmationContainer.querySelector(confirmationButtons),
 				});
 			}
-			const allow = confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+			const allow = confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton);
 			assert.ok(allow);
 			allow.click();
 			context.render();
@@ -17156,7 +17162,7 @@ suite('ChatListRenderer', () => {
 			context.model.acceptResponseProgress(context.request, second);
 			const firstCommand = context.getConfirmationEditor().getValue();
 			context.getConfirmationEditor().setValue('echo edited');
-			context.confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button')?.click();
+			context.confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton)?.click();
 			assert.deepStrictEqual({
 				firstCommand, secondCommand: context.getConfirmationEditor().getValue(),
 				firstEdited: firstData.commandLine.userEdited, secondEdited: secondData.commandLine.userEdited,
@@ -17214,9 +17220,9 @@ suite('ChatListRenderer', () => {
 						readOnly: editor.getRawOptions().readOnly,
 						ariaLabel: editor.getRawOptions().ariaLabel,
 					};
-					const primary = container.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+					const primary = container.querySelector<HTMLElement>(primaryConfirmationButton);
 					const dropdown = container.querySelector<HTMLElement>('.monaco-dropdown-button');
-					const skip = container.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button.secondary');
+					const skip = container.querySelector<HTMLElement>(skipConfirmationButton);
 					assert.ok(primary && dropdown && skip);
 					const labels = [primary, skip].map(button => button.textContent?.replaceAll('\u00a0', ' '));
 					dropdown.click();
@@ -17313,9 +17319,9 @@ suite('ChatListRenderer', () => {
 					context.render();
 
 					const container = carousel ? context.confirmationContainer : context.template.value;
-					const primary = container.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+					const primary = container.querySelector<HTMLElement>(primaryConfirmationButton);
 					const dropdown = container.querySelector<HTMLElement>('.monaco-dropdown-button');
-					const skip = container.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button.secondary');
+					const skip = container.querySelector<HTMLElement>(skipConfirmationButton);
 					assert.ok(primary && dropdown && skip);
 					const labels = [primary, skip].map(button => button.textContent?.replaceAll('\u00a0', ' '));
 					const hasFilePreview = !!container.querySelector('.chat-modified-files-confirmation-list');
@@ -17380,7 +17386,7 @@ suite('ChatListRenderer', () => {
 				const savedAfterRestoringOriginal = data.commandLine.userEdited;
 				context.getConfirmationEditor().setValue('echo edited');
 				const displayedBeforeApproval = context.getConfirmationEditor().getValue();
-				const allow = context.confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+				const allow = context.confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton);
 				assert.ok(allow);
 				allow.click();
 
@@ -17445,7 +17451,7 @@ suite('ChatListRenderer', () => {
 
 					const container = carousel ? context.confirmationContainer : context.template.value;
 					const editor = context.instantiationService.get(ICodeEditorService).listCodeEditors().find(editor => container.contains(editor.getDomNode()));
-					const buttons = Array.from(container.querySelectorAll<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button'));
+					const buttons = Array.from(container.querySelectorAll<HTMLElement>(confirmationButtons));
 					const explain = buttons.find(button => button.textContent === 'Explain');
 					explain?.click();
 					explain?.click();
@@ -17468,7 +17474,8 @@ suite('ChatListRenderer', () => {
 						title: 'Run in terminal: Find *.ts files outside node_modules',
 						editorAriaLabel: 'Run in terminal: Find *.ts files outside node_modules',
 						repeatedBelowCommand: false,
-						labels: sideChatSupported ? ['Allow Once', 'Skip', 'Explain'] : ['Allow Once', 'Skip'],
+						// The carousel footer shows the primary action last.
+						labels: [...(carousel ? [] : ['Allow Once']), 'Skip', ...(sideChatSupported ? ['Explain'] : []), ...(carousel ? ['Allow Once'] : [])],
 						asked: sideChatSupported ? [{
 							sessionResource: context.model.sessionResource.toString(),
 							query: `Explain what this terminal command will do. Do not run it.\n\n\`${command}\``,
@@ -17497,7 +17504,7 @@ suite('ChatListRenderer', () => {
 			context.model.acceptResponseProgress(context.request, tool);
 			await timeout(0);
 			context.getConfirmationEditor().setValue('npm ci');
-			const explain = Array.from(context.confirmationContainer.querySelectorAll<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button'))
+			const explain = Array.from(context.confirmationContainer.querySelectorAll<HTMLElement>(confirmationButtons))
 				.find(button => button.textContent === 'Explain');
 			assert.ok(explain);
 			explain.click();
@@ -17548,25 +17555,137 @@ suite('ChatListRenderer', () => {
 				], true, 'form'), undefined, { shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
 			carousel.addQuestion(question);
 			context.model.acceptResponseProgress(context.request, second);
-			const next = () => carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
-			const allowAll = () => carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-allow-all-button')!;
-			const mixedBulkHidden = allowAll().offsetHeight === 0;
-			next();
+			// Every card has its own pager in its footer; the last pager button pages forward.
+			const page = (forward: boolean) => carousel.domNode.querySelector<HTMLElement>(`.chat-card-pager > .monaco-button:${forward ? 'last' : 'first'}-child`)!.click();
+			const allowAll = () => carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-allow-all-button');
+			const mixedBulkHidden = !allowAll()?.offsetHeight;
+			page(true);
 			question.navigateToNextQuestion();
 			context.getConfirmationEditor().setValue('In progress');
-			next();
+			page(true);
 			const active = carousel.activeToolConfirmation?.toolCallId;
-			carousel.domNode.querySelector<HTMLElement>('[aria-label="Previous Request"]')!.click();
+			page(false);
+			// Paging back into the questions lands on the last one.
 			const draft = context.getConfirmationEditor().getValue();
 			const title = question.domNode.querySelector('.chat-question-title')?.textContent?.trim();
 			carousel.removeQuestion(question);
-			const bulkVisible = allowAll().offsetHeight > 0;
-			allowAll().click();
+			const bulkVisible = !!allowAll()?.offsetHeight;
+			const footer = [...carousel.domNode.querySelectorAll('.chat-tool-carousel-footer-actions > *')].map(action => action.textContent);
+			const dismiss = carousel.domNode.querySelector('.chat-tool-carousel-dismiss-button')?.getAttribute('aria-label');
+			allowAll()!.click();
 			assert.deepStrictEqual({
-				mixedBulkHidden, active, title, draft, bulkVisible, states: [first, second].map(tool => tool.state.get().type),
+				mixedBulkHidden, active, title, draft, bulkVisible, footer, dismiss, states: [first, second].map(tool => tool.state.get().type),
 			}, {
 				mixedBulkHidden: true, active: 'second', title: 'Why?', draft: 'In progress', bulkVisible: true,
+				footer: ['Skip', 'Allow All', 'Allow Once'], dismiss: 'Skip All',
 				states: [IChatToolInvocation.StateKind.Executing, IChatToolInvocation.StateKind.Executing],
+			});
+		});
+
+		test('question navigation commands cross both request boundaries', () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([{ id: 'q', type: 'text', title: 'Which file?' }], true, 'question'), undefined,
+				{ shouldAutoFocus: false, onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			const nextRequest = () => carousel.domNode.querySelector<HTMLElement>('[aria-label="Next Request"]')!.click();
+			nextRequest();
+			question.domNode.focus();
+			const movedBack = question.navigateToPreviousQuestion();
+			const previousRequest = carousel.activeToolConfirmation?.toolCallId;
+			const focusStayedInCarousel = carousel.domNode.contains(dom.getActiveElement());
+			nextRequest();
+			const movedForward = question.navigateToNextQuestion();
+			assert.deepStrictEqual({ movedBack, previousRequest, focusStayedInCarousel, movedForward, nextRequest: carousel.activeToolConfirmation?.toolCallId }, {
+				movedBack: true, previousRequest: 'first', focusStayedInCarousel: true, movedForward: true, nextRequest: 'second',
+			});
+		});
+
+		test('paging backwards into a different question keeps focus on the pager after rendering', async () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const question = store.add(context.instantiationService.createInstance(ChatQuestionCarouselPart,
+				new ChatQuestionCarouselData([
+					{ id: 'file', type: 'text', title: 'Which file?' },
+					{ id: 'reason', type: 'text', title: 'Why?' },
+				], true, 'form'), undefined, { onSubmit: () => assert.fail('Question submitted') }));
+			carousel.addQuestion(question);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			const previous = carousel.domNode.querySelector<HTMLElement>('[aria-label="Previous Request"]')!;
+			previous.focus();
+			previous.click();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			assert.deepStrictEqual({
+				title: question.domNode.querySelector('.chat-question-title')?.textContent?.trim(),
+				pagerFocused: dom.getActiveElement() === question.domNode.querySelector('.chat-question-nav-prev'),
+			}, { title: 'Why?', pagerFocused: true });
+		});
+
+		test('adding an approval keeps the active footer action focused', () => {
+			const context = createConfirmationRenderer();
+			context.model.acceptResponseProgress(context.request, createPendingTool('first'));
+			const carousel = context.carousel!;
+			const action = carousel.domNode.querySelector<HTMLElement>(primaryConfirmationButton)!;
+			action.focus();
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			assert.deepStrictEqual({
+				focused: dom.getActiveElement() === action,
+				footer: [...carousel.domNode.querySelectorAll('.chat-tool-carousel-footer-actions > *')].map(button => button.textContent),
+			}, { focused: true, footer: ['Skip', 'Allow All', 'Allow Once'] });
+		});
+
+		test('narrow approval footer keeps long labels and the scope dropdown inside the card', () => {
+			const context = createConfirmationRenderer();
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size40', '4px');
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size80', '8px');
+			context.confirmationContainer.style.setProperty('--vscode-spacing-size160', '16px');
+			const label = 'Allow this request with an unusually long translated label';
+			context.model.acceptResponseProgress(context.request, createPendingTool('first', undefined, {
+				confirmationMessages: {
+					title: 'Approve first', message: 'Approve this request?',
+					customOptions: [
+						{ id: 'approve-once', label, kind: ConfirmationOptionKind.Approve },
+						{ id: 'approve-session', label: 'Allow for Session', kind: ConfirmationOptionKind.Approve },
+					],
+				},
+			}));
+			context.model.acceptResponseProgress(context.request, createPendingTool('second'));
+			const carousel = context.carousel!;
+			const footer = carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-footer')!;
+			const actions = [...footer.querySelectorAll<HTMLElement>('.chat-tool-carousel-footer-actions .monaco-button')];
+			const labelButton = actions.find(button => button.textContent === label)!;
+			const wideHeight = labelButton.offsetHeight;
+			const wideSingleRow = new Set(actions.map(action => action.getBoundingClientRect().top)).size === 1;
+			context.confirmationContainer.style.width = '200px';
+			const bounds = footer.getBoundingClientRect();
+			assert.deepStrictEqual({
+				wideSingleRow, labelWrapped: labelButton.offsetHeight > wideHeight,
+				clipped: actions.flatMap(action => {
+					const rect = action.getBoundingClientRect();
+					return rect.width > 0 && rect.left >= bounds.left && rect.right <= bounds.right ? [] : [{ label: action.textContent, left: rect.left - bounds.left, right: rect.right - bounds.right }];
+				}),
+				dropdownVisible: actions.some(action => action.classList.contains('monaco-dropdown-button')),
+			}, { wideSingleRow: true, labelWrapped: true, clipped: [], dropdownVisible: true });
+		});
+
+		test('stacked approvals: footer Skip skips only the active tool and the dismiss button skips all', () => {
+			const context = createConfirmationRenderer();
+			const tools = ['first', 'second', 'third'].map(id => createPendingTool(id));
+			for (const tool of tools) {
+				context.model.acceptResponseProgress(context.request, tool);
+			}
+			const carousel = context.carousel!;
+			const states = () => tools.map(tool => tool.state.get().type);
+			[...carousel.domNode.querySelectorAll<HTMLElement>('.chat-tool-carousel-footer-actions > *')].find(action => action.textContent === 'Skip')!.click();
+			const afterSkip = states();
+			carousel.domNode.querySelector<HTMLElement>('.chat-tool-carousel-dismiss-button')!.click();
+			assert.deepStrictEqual({ afterSkip, afterDismiss: states() }, {
+				afterSkip: [IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.WaitingForConfirmation, IChatToolInvocation.StateKind.WaitingForConfirmation],
+				afterDismiss: [IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.Cancelled, IChatToolInvocation.StateKind.Cancelled],
 			});
 		});
 
@@ -17678,7 +17797,7 @@ suite('ChatListRenderer', () => {
 				}
 
 				context.carousel?.activateFirstToolForSubagent('clicked-agent');
-				const primaryButton = context.confirmationContainer.querySelector<HTMLElement>('.chat-confirmation-widget-buttons .monaco-button');
+				const primaryButton = context.confirmationContainer.querySelector<HTMLElement>(primaryConfirmationButton);
 				assert.ok(primaryButton);
 				const displayedLabel = primaryButton.textContent?.replaceAll('\u00a0', ' ');
 				primaryButton.click();

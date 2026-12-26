@@ -428,11 +428,12 @@ suite('ChatInputPart', () => {
 				{ id: 'reason', type: 'text', title: 'Why?' },
 			], true, 'queued'), undefined, { shouldAutoFocus: true, onSubmit })!;
 
-			const next = requests.querySelector<HTMLElement>('[aria-label="Next Request"]')!;
+			const next = requests.querySelector<HTMLElement>('.chat-question-nav-next')!;
 			next.focus();
 			next.click();
 			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
-			const navigationFocused = mainWindow.document.activeElement === next;
+			// Each card has its own pager; paging moves focus to the same pager button on the next card.
+			const navigationFocused = mainWindow.document.activeElement === queued.domNode.querySelector('.chat-question-nav-next');
 			const answer = () => queued.domNode.querySelector<HTMLElement>('.native-edit-context, textarea')!;
 			answer().focus();
 			answer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -471,34 +472,40 @@ suite('ChatInputPart', () => {
 
 		const page = () => ({
 			cards: requests.querySelectorAll('.chat-card-large').length,
-			step: requests.querySelector('.chat-tool-carousel-step-indicator')?.textContent,
+			step: requests.querySelector('.chat-card-pager-label')?.textContent,
 			active: input.questionCarousel?.carousel.resolveId ?? input.activeToolConfirmation?.toolCallId,
 		});
+		// The pager of whichever card is showing; its last button pages forward.
+		const next = () => requests.querySelector<HTMLElement>('.chat-card-pager > .monaco-button:last-child')!;
 		const initial = page();
-		const next = requests.querySelector<HTMLElement>('[aria-label="Next Request"]')!;
-		next.focus();
-		next.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
-		const second = page();
+		next().focus();
+		next().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+		const focusedAfterPaging = mainWindow.document.activeElement === next();
+		const second = { ...page(), focused: focusedAfterPaging };
 		input.clearQuestionCarousel(undefined, 'first');
-		const afterRemoval = { ...page(), focused: mainWindow.document.activeElement === next };
+		const afterRemoval = { ...page(), focused: mainWindow.document.activeElement === next() };
 		requests.querySelector<HTMLElement>('.chat-question-list-item')!.click();
 		const afterAnswer = page();
-		next.click();
+		next().click();
 		const confirmation = page();
+		// Paging past the last request wraps around to the first, as request paging always has.
+		next().click();
+		const wrapped = page();
 		input.clearToolConfirmationCarousel();
-		const remaining = { ...page(), navigationHidden: requests.querySelector<HTMLElement>('.chat-request-navigation')?.offsetHeight === 0 };
+		const remaining = { ...page(), navigationHidden: requests.querySelector<HTMLElement>('.chat-card-pager')?.offsetHeight === 0 };
 		input.clearQuestionCarousel();
 		assert.deepStrictEqual({
-			reused: duplicate === first, initial, second, afterRemoval, afterAnswer, confirmation, remaining,
+			reused: duplicate === first, initial, second, afterRemoval, afterAnswer, confirmation, wrapped, remaining,
 			submitted, pending: tool.state.get().type, empty: !requests.childElementCount, inputFocused: editor === mainWindow.document.activeElement,
 		}, {
 			reused: true,
 			initial: { cards: 1, step: '1/4', active: 'first' },
-			second: { cards: 1, step: '2/4', active: 'second' },
+			second: { cards: 1, step: '2/4', active: 'second', focused: true },
 			afterRemoval: { cards: 1, step: '1/3', active: 'second', focused: true },
 			afterAnswer: { cards: 1, step: '1/2', active: 'third' },
 			confirmation: { cards: 1, step: '2/2', active: 'fetch' },
-			remaining: { cards: 1, step: '1/1', active: 'third', navigationHidden: true },
+			wrapped: { cards: 1, step: '1/2', active: 'third' },
+			remaining: { cards: 1, step: '', active: 'third', navigationHidden: true },
 			submitted: ['second:answered'], pending: IChatToolInvocation.StateKind.WaitingForConfirmation, empty: true, inputFocused: true,
 		});
 	});
