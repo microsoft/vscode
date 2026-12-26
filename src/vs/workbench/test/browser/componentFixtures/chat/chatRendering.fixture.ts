@@ -396,7 +396,7 @@ async function renderConversationSections(context: ComponentFixtureContext, comp
 }
 
 /**
- * Whether the chevron of each laid out, closed Conversation header starts on the header's left edge,
+ * Whether the chevron of each laid out, closed Conversation header starts on the section's left edge,
  * where the response's text starts. A chevron's glyph is narrower than its box, so this measures its ink.
  */
 function conversationChevronsStartOnTextEdge(container: HTMLElement): boolean {
@@ -416,7 +416,8 @@ function conversationChevronsStartOnTextEdge(container: HTMLElement): boolean {
 		const glyph = targetWindow.getComputedStyle(chevron, '::before');
 		canvas.font = `${glyph.fontSize} ${glyph.fontFamily}`;
 		const ink = canvas.measureText(glyph.content.replace(/["']/g, ''));
-		return Math.abs(box.left - ink.actualBoundingBoxLeft - header.getBoundingClientRect().left) < 0.5;
+		const section = header.parentElement?.classList.contains('completed-response-conversation') ? header.parentElement : header;
+		return Math.abs(box.left - ink.actualBoundingBoxLeft - section.getBoundingClientRect().left) < 0.5;
 	});
 }
 
