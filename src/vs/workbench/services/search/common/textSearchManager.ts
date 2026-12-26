@@ -143,6 +143,25 @@ export class TextSearchManager {
 			() => true
 		);
 
+		// Coalesce consecutive sibling checks while the directory read is pending.
+		// A later batch may see a different set of siblings.
+		let pending: { directory: URI; hasSibling: (name: string) => Promise<boolean> } | undefined;
+		const checkSibling = (uri: URI, name: string) => {
+			const directory = resources.dirname(uri);
+			if (!pending || !resources.isEqual(pending.directory, directory)) {
+				const listing = this.fileUtils.readdir(directory);
+				const hasSibling = hasSiblingPromiseFn(() => listing)!;
+				pending = { directory, hasSibling };
+				const clear = () => {
+					if (pending?.hasSibling === hasSibling) {
+						pending = undefined;
+					}
+				};
+				listing.then(clear, clear);
+			}
+			return pending.hasSibling(name);
+		};
+
 		const testingPs: Promise<void>[] = [];
 		const progress = {
 			report: (result: TextSearchResult2 | AISearchResult) => {
@@ -155,9 +174,7 @@ export class TextSearchManager {
 					const folderQuery = folderMappings.findQueryFragmentAwareSubstr(result.uri);
 					if (folderQuery?.folder?.scheme) {
 						const hasSibling = folderQuery.folder.scheme === Schemas.file ?
-							hasSiblingPromiseFn(() => {
-								return this.fileUtils.readdir(resources.dirname(result.uri));
-							}) :
+							(name: string) => checkSibling(result.uri, name) :
 							undefined;
 
 						const relativePath = resources.relativePath(folderQuery.folder, result.uri);

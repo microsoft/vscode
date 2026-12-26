@@ -10,9 +10,51 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Progress } from '../../../../../platform/progress/common/progress.js';
 import { DEFAULT_MAX_SEARCH_RESULTS, IFileMatch, ITextQuery, ITextSearchMatch, QueryType } from '../../common/search.js';
 import { ProviderResult, Range, TextSearchComplete2, TextSearchMatch2, TextSearchProviderOptions, TextSearchProvider2, TextSearchQuery2, TextSearchResult2 } from '../../common/searchExtTypes.js';
+import { TextSearchManager } from '../../common/textSearchManager.js';
 import { NativeTextSearchManager } from '../../node/textSearchManager.js';
 
 suite('NativeTextSearchManager', () => {
+	test('shares sibling lookups only while a directory read is pending', async () => {
+		const query: ITextQuery = {
+			type: QueryType.Text,
+			contentPattern: { pattern: 'a' },
+			folderQueries: [{ folder: URI.file('/folder') }],
+			excludePattern: { '**/*.js': { when: '$(basename).ts' } }
+		};
+		let files = ['a.js', 'a.ts', 'b.js'];
+		const provider: TextSearchProvider2 = {
+			async provideTextSearchResults(_query, _options, progress) {
+				const range = new Range(0, 0, 0, 1);
+				const report = (file: string) => {
+					progress.report(new TextSearchMatch2(URI.file('/folder/' + file), [{ sourceRange: range, previewRange: range }], 'a'));
+				};
+				report('sub/a.js');
+				report('a.js');
+				report('b.js');
+				report('a.js');
+
+				await Promise.resolve();
+				files = ['a.js', 'b.js', 'b.ts'];
+				report('a.js');
+				report('b.js');
+				return null;
+			}
+		};
+		const reads: string[] = [];
+		const manager = new TextSearchManager({ query, provider }, {
+			readdir: async directory => {
+				reads.push(directory.path);
+				return directory.path === '/folder' ? files : ['a.js'];
+			},
+			toCanonicalName: encoding => encoding
+		}, 'searchProcess');
+
+		const matches: IFileMatch[] = [];
+		await manager.search(results => matches.push(...results), CancellationToken.None);
+		assert.deepStrictEqual(matches.map(match => match.resource.path).sort(), ['/folder/a.js', '/folder/b.js', '/folder/sub/a.js']);
+		assert.deepStrictEqual(reads, ['/folder/sub', '/folder', '/folder']);
+	});
+
 	test('fixes encoding', async () => {
 		let correctEncoding = false;
 		const provider: TextSearchProvider2 = {
