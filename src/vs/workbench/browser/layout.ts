@@ -1732,7 +1732,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (zenModeExitInfo.wasVisible.sideBar) {
-				this.setSideBarHidden(false);
+				this.setSideBarHidden(false, true);
 			}
 
 			this.setActivityBarHidden(this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN, true));
@@ -2457,7 +2457,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		]);
 	}
 
-	private setSideBarHidden(hidden: boolean): void {
+	/**
+	 * @param isSideEffect whether the side bar is shown or hidden as part of another layout change, such as leaving Zen Mode,
+	 * rather than because it was asked for. When `true`, the view container that showing it opens does not take focus.
+	 */
+	private setSideBarHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (!hidden && this.setAuxiliaryBarMaximized(false) && this.isVisible(Parts.SIDEBAR_PART)) {
 			return; // return: leaving maximised auxiliary bar made this part visible
 		}
@@ -2487,7 +2491,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		else if (!hidden && !this.paneCompositeService.getActivePaneComposite(ViewContainerLocation.Sidebar)) {
 			const viewletToOpen = this.paneCompositeService.getLastActivePaneCompositeId(ViewContainerLocation.Sidebar);
 			if (viewletToOpen) {
-				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen);
+				this.openViewContainer(ViewContainerLocation.Sidebar, viewletToOpen, !isSideEffect);
 			}
 		}
 	}
@@ -2671,7 +2675,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		this._onDidChangePanelAlignment.fire(alignment);
 	}
 
-	private setPanelHidden(hidden: boolean, skipLayout?: boolean): void {
+	/**
+	 * @param isSideEffect whether the panel is shown or hidden as part of another layout change, such as the grid showing it,
+	 * rather than because it was asked for. When `true`, the view container that showing it opens does not take focus and
+	 * the panel keeps its maximized state.
+	 */
+	private setPanelHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (!this.workbenchGrid) {
 			return; // Return if not initialized fully (https://github.com/microsoft/vscode/issues/105480)
 		}
@@ -2729,7 +2738,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (panelToOpen) {
-				this.openViewContainer(ViewContainerLocation.Panel, panelToOpen, !skipLayout);
+				this.openViewContainer(ViewContainerLocation.Panel, panelToOpen, !isSideEffect);
 			}
 		}
 
@@ -2740,7 +2749,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 
 		// If in process of showing, toggle whether or not panel is maximized
 		if (!hidden) {
-			if (!skipLayout && isPanelMaximized !== panelOpensMaximized) {
+			if (!isSideEffect && isPanelMaximized !== panelOpensMaximized) {
 				this.toggleMaximizedPanel();
 			}
 		} else {
@@ -2861,7 +2870,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 					this.restoreChatPartAfterLayout();
 				}
 				this.setPanelHidden(!state?.panelVisible);		// helps in restoring the previous view
-				this.setSideBarHidden(!state?.sideBarVisible);	// sizes we had
+				this.setSideBarHidden(!state?.sideBarVisible, true);	// sizes we had
 				this.restoreChatPartAfterLayout();
 
 				const size = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
@@ -2936,7 +2945,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 		return panelOpensMaximized === PartOpensMaximizedOptions.ALWAYS || (panelOpensMaximized === PartOpensMaximizedOptions.REMEMBER_LAST && panelLastIsMaximized);
 	}
 
-	private setAuxiliaryBarHidden(hidden: boolean, skipLayout?: boolean): void {
+	/**
+	 * @param isSideEffect whether the secondary side bar is shown or hidden as part of another layout change, such as the grid
+	 * showing it, rather than because it was asked for. When `true`, the view container that showing it opens does not take focus.
+	 */
+	private setAuxiliaryBarHidden(hidden: boolean, isSideEffect?: boolean): void {
 		if (hidden && this.setAuxiliaryBarMaximized(false) && !this.isVisible(Parts.AUXILIARYBAR_PART)) {
 			return; // return: leaving maximised auxiliary bar made this part hidden
 		}
@@ -2972,7 +2985,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			}
 
 			if (viewletToOpen) {
-				this.openViewContainer(ViewContainerLocation.AuxiliaryBar, viewletToOpen, !skipLayout);
+				this.openViewContainer(ViewContainerLocation.AuxiliaryBar, viewletToOpen, !isSideEffect);
 			}
 		}
 	}
@@ -3025,14 +3038,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
 			return;
 		}
 
-		// Only a change for the editor area and the panel: the grid hides a hidden editor area again with its branch, as when the chat part beside it hides
-		if ((part === Parts.EDITOR_PART || part === Parts.PANEL_PART) && this.isVisible(part) === visible) {
+		// Only a change: the grid hides a hidden editor area again with its branch, as when the chat part beside it hides, and a part
+		// that the layout shows itself is already up to date, where showing it again would open its view container without focus
+		if (this.isVisible(part) === visible) {
 			return;
 		}
 
 		switch (part) {
 			case Parts.SIDEBAR_PART:
-				this.setSideBarHidden(!visible);
+				this.setSideBarHidden(!visible, true);
 				break;
 			case Parts.PANEL_PART:
 				this.setPanelHidden(!visible, true);
