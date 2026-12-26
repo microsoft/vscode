@@ -394,8 +394,16 @@ export function getJavaScriptMode(documentRegions: LanguageModelCache<HTMLDocume
 			const edits = jsLanguageService.getFormattingEditsForRange(jsDocument.uri, start, end, formatSettings);
 			if (edits) {
 				const result = [];
+				const replacedOffsets = new Set<number>();
 				for (const edit of edits) {
+					// TypeScript can trim a whitespace-only line between trailing comments that an earlier edit already replaces
+					if (edit.newText === '' && replacedOffsets.has(edit.span.start)) {
+						continue;
+					}
 					if (edit.span.start >= start && edit.span.start + edit.span.length <= end) {
+						if (edit.span.length > 0) {
+							replacedOffsets.add(edit.span.start);
+						}
 						result.push({
 							range: convertRange(jsDocument, edit.span),
 							newText: edit.newText
