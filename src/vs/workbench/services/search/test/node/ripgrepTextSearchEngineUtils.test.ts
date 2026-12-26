@@ -360,7 +360,8 @@ suite('RipgrepTextSearchEngine', () => {
 
 			([
 				[['a/*', 'b/*'], ['-g', '!*', '-g', '/a', '-g', '/a/*', '-g', '/b', '-g', '/b/*']],
-				[['**/a/*', 'b/*'], ['-g', '!*', '-g', '/b', '-g', '/b/*', '-g', '**/a/*']],
+				[['**/a/*', 'b/*'], ['-g', '/b', '-g', '/b/*', '-g', '**/a/*']],
+				[['b/*', '**/a/*'], ['-g', '/b', '-g', '/b/*', '-g', '**/a/*']],
 				[['**/a/*', '**/b/*'], ['-g', '**/a/*', '-g', '**/b/*']],
 				[['foo/*bar/something/**'], ['-g', '!*', '-g', '/foo', '-g', '/foo/*bar', '-g', '/foo/*bar/something', '-g', '/foo/*bar/something/**']],
 			].forEach(([includes, expectedFromIncludes]) => testGetRgArgs(<string[]>includes, <string[]>expectedFromIncludes)));
