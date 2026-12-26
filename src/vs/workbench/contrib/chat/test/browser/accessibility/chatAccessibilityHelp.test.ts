@@ -36,6 +36,12 @@ suite('Chat Accessibility Help', () => {
 		assert.ok(!help.includes('Suggest Next Message'));
 	});
 
+	test('explains how to reach next actions where the chat shows them', () => {
+		assert.deepStrictEqual((['panelChat', 'agentView', 'editsView', 'quickChat', 'inlineChat'] as const).map(type =>
+			getAccessibilityHelpText(type, new MockKeybindingService(), true).includes('Use Shift+Tab from the chat input to reach them and Enter or Space to run one')
+		), [true, true, true, false, false]);
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({

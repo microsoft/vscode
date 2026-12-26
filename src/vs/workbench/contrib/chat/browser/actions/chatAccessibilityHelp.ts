@@ -178,6 +178,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 	if (!isSessionsWindow && type !== 'inlineChat' && type !== 'quickChat') {
 		content.push(localize('chat.localHarnessPolicy', "When your organization disables Local, it remains in the harness picker as a disabled option. Use Tab to reach its Learn why link and Enter to open policy guidance. Its hover also includes a Learn why Local is disabled link. Disabled options cannot be selected."));
 		content.push(localize('chat.copilotHarnessIntroduction', "In a Copilot introduction above the input, use Tab to reach its feedback, Learn More, or dismissal actions and Enter or Space to activate them."));
+		content.push(localize('chat.suggestNext.help', "When a response offers next actions, such as handoffs to another agent, a status message lists them. Use Shift+Tab from the chat input to reach them and Enter or Space to run one. Tab returns to the input."));
 		content.push(localize('chat.harnessSwitchFeedbackSurvey', "Use Shift+Tab to reach a feedback survey above the input. Use Up and Down Arrow to choose an answer, then Enter or Space to submit. Dismiss Survey or Escape closes it."));
 		content.push(localize('chat.agentsWindowInvitation', "In an Agents Window invitation above the input, use Tab or Shift+Tab to reach Open, Don't Show Again, or Dismiss notification. During its tour, Tab reaches highlighted controls and guide actions; Understood or Escape dismisses the guide."));
 	}
