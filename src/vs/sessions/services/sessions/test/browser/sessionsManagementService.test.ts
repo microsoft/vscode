@@ -10434,6 +10434,23 @@ suite('SessionsManagementService', () => {
 			return session.chats.get().filter(c => closed.includes(c.resource.toString())).map(c => c.title.get());
 		};
 
+		test('opening a specific chat does not first show the default or last active chat', async () => {
+			const peer = chat('peer');
+			const sessionA = multiChatSession('A', [chat('mainA'), peer]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view } = setup([sessionA, sessionB]);
+
+			await view.openSession(sessionB.resource);
+			const seen: (string | undefined)[] = [];
+			disposables.add(autorun(reader => seen.push(activeChatOf(view, reader)?.title.read(reader))));
+
+			await view.openChat(sessionA, peer.resource);
+			await view.openSession(sessionB.resource);
+			await view.openChat(sessionA, sessionA.mainChat.get().resource);
+
+			assert.deepStrictEqual(seen, ['mainB', 'peer', 'mainB', 'mainA']);
+		});
+
 		test('the active side chat is restored after switching sessions', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('sideA', SessionStatus.Completed, ChatOriginKind.SideChat)]);
 			const sessionB = multiChatSession('B', [chat('mainB')]);
