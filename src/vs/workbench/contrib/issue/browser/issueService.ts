@@ -54,7 +54,7 @@ export class BrowserIssueService implements IWorkbenchIssueService {
 			// If we don't have a extensionId, treat this as a Core issue
 			if (!extensionId) {
 				if (this.productService.reportIssueUrl) {
-					const uri = this.getIssueUriFromStaticContent(this.productService.reportIssueUrl);
+					const uri = this.getIssueUriFromStaticContent(this.productService.reportIssueUrl, options.issueBody);
 					await this.openerService.open(uri, { openExternal: true });
 					return;
 				}
@@ -66,8 +66,9 @@ export class BrowserIssueService implements IWorkbenchIssueService {
 			if (!extensionGitHubUrl) {
 				throw new Error(`Unable to find issue reporting url for ${extensionId}`);
 			}
-			const uri = this.getIssueUriFromStaticContent(`${extensionGitHubUrl}/issues/new`, selectedExtension);
+			const uri = this.getIssueUriFromStaticContent(`${extensionGitHubUrl}/issues/new`, options.issueBody, selectedExtension);
 			await this.openerService.open(uri, { openExternal: true });
+			return;
 		}
 
 		if (this.productService.reportIssueUrl) {
@@ -173,8 +174,8 @@ export class BrowserIssueService implements IWorkbenchIssueService {
 		return repositoryUrl;
 	}
 
-	private getIssueUriFromStaticContent(baseUri: string, extension?: IExtensionDescription): string {
-		const issueDescription = `ADD ISSUE DESCRIPTION HERE
+	private getIssueUriFromStaticContent(baseUri: string, issueBody: string | undefined, extension?: IExtensionDescription): string {
+		const issueDescription = `${issueBody || 'ADD ISSUE DESCRIPTION HERE'}
 
 Version: ${this.productService.version}
 Commit: ${this.productService.commit ?? 'unknown'}
