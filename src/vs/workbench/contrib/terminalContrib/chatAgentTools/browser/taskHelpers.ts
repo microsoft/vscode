@@ -169,6 +169,10 @@ export async function resolveDependencyTasks(parentTask: Task, workspaceFolder: 
 	return dependencyTasks.filter((t: Task | undefined): t is Task => t !== undefined);
 }
 
+export function getTaskTerminals(taskService: ITaskService, task: Task, dependencyTasks?: Task[]): URI[] | undefined {
+	return taskService.getTerminalsForTasks(dependencyTasks?.length ? [task, ...dependencyTasks] : task);
+}
+
 /**
  * Collects output, polling duration, and idle status for all terminals.
  */

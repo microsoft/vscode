@@ -11,9 +11,9 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IToolInvocationContext } from '../../../../chat/common/tools/languageModelToolsService.js';
-import { Task } from '../../../../tasks/common/taskService.js';
+import { ITaskService, Task } from '../../../../tasks/common/taskService.js';
 import { ITerminalInstance } from '../../../../terminal/browser/terminal.js';
-import { collectTerminalResults } from '../../browser/taskHelpers.js';
+import { collectTerminalResults, getTaskTerminals } from '../../browser/taskHelpers.js';
 import { IExecution, OutputMonitorState } from '../../browser/tools/monitoring/types.js';
 
 suite('Task Helpers', () => {
@@ -261,5 +261,37 @@ suite('Task Helpers', () => {
 		assert.strictEqual(results.length, 1);
 		assert.strictEqual(results[0].output, 'new output line 1\nnew output line 2\n* Terminal will be reused by tasks, press any key to close it.');
 		assert.strictEqual(defaultMarkerDisposed, false);
+	});
+
+	test('getTaskTerminals looks up the parent task together with its dependencies', () => {
+		const task = { _label: 'Chain' } as Task;
+		const dependencyTask = { _label: 'Base' } as Task;
+		const terminalUri = URI.file('/task-terminal');
+		let requestedTasks: Task | Task[] | undefined;
+		const tasksService = {
+			getTerminalsForTasks: (tasks: Task | Task[]) => {
+				requestedTasks = tasks;
+				return [terminalUri];
+			}
+		} as unknown as ITaskService;
+
+		const result = getTaskTerminals(tasksService, task, [dependencyTask]);
+
+		assert.deepStrictEqual({ requestedTasks, result }, { requestedTasks: [task, dependencyTask], result: [terminalUri] });
+	});
+
+	test('getTaskTerminals looks up only the task when it has no dependencies', () => {
+		const task = { _label: 'Build' } as Task;
+		let requestedTasks: Task | Task[] | undefined;
+		const tasksService = {
+			getTerminalsForTasks: (tasks: Task | Task[]) => {
+				requestedTasks = tasks;
+				return undefined;
+			}
+		} as unknown as ITaskService;
+
+		const result = getTaskTerminals(tasksService, task, []);
+
+		assert.deepStrictEqual({ requestedTasks, result }, { requestedTasks: task, result: undefined });
 	});
 });
