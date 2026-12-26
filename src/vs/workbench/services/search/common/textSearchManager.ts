@@ -6,6 +6,7 @@
 import { isThenable } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import * as path from '../../../../base/common/path.js';
 import * as resources from '../../../../base/common/resources.js';
@@ -143,6 +144,16 @@ export class TextSearchManager {
 			() => true
 		);
 
+		const siblingChecks = new ResourceMap<(name: string) => Promise<boolean>>();
+		const hasSiblingInDirectory = (directory: URI, name: string) => {
+			let siblingCheck = siblingChecks.get(directory);
+			if (!siblingCheck) {
+				siblingCheck = hasSiblingPromiseFn(() => this.fileUtils.readdir(directory))!;
+				siblingChecks.set(directory, siblingCheck);
+			}
+			return siblingCheck(name);
+		};
+
 		const testingPs: Promise<void>[] = [];
 		const progress = {
 			report: (result: TextSearchResult2 | AISearchResult) => {
@@ -155,9 +166,7 @@ export class TextSearchManager {
 					const folderQuery = folderMappings.findQueryFragmentAwareSubstr(result.uri);
 					if (folderQuery?.folder?.scheme) {
 						const hasSibling = folderQuery.folder.scheme === Schemas.file ?
-							hasSiblingPromiseFn(() => {
-								return this.fileUtils.readdir(resources.dirname(result.uri));
-							}) :
+							(name: string) => hasSiblingInDirectory(resources.dirname(result.uri), name) :
 							undefined;
 
 						const relativePath = resources.relativePath(folderQuery.folder, result.uri);
@@ -165,12 +174,13 @@ export class TextSearchManager {
 							// This method is only async when the exclude contains sibling clauses
 							const included = folderQuery.queryTester.includedInQuery(relativePath, path.basename(relativePath), hasSibling);
 							if (isThenable(included)) {
-								testingPs.push(
-									included.then(isIncluded => {
-										if (isIncluded) {
-											onResult(result, folderQuery.folderIdx);
-										}
-									}));
+								const testing = included.then(isIncluded => {
+									if (isIncluded) {
+										onResult(result, folderQuery.folderIdx);
+									}
+								});
+								testing.catch(() => { /* reported by Promise.all below */ });
+								testingPs.push(testing);
 							} else if (included) {
 								onResult(result, folderQuery.folderIdx);
 							}
