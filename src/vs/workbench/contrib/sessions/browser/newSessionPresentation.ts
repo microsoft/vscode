@@ -31,6 +31,8 @@ export interface INewSessionPresentationController extends IDisposable {
 
 export interface INewSessionPresentation {
 	readonly searchWorkspaceTargetDirectly?: boolean;
+	/** Start workspace-less drafts only on the selected place's advertised creation provider. */
+	readonly useHostQuickChatTarget?: boolean;
 	/** Place notices and the separate provider, repository and status controls row above the prompt. */
 	readonly separateSessionControls?: boolean;
 	getAccessibilityHelp(screenReaderOptimized: boolean, agentPickerInAttachContextMenu: boolean): readonly string[];
