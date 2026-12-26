@@ -28,7 +28,7 @@ import { DisposableStore, MutableDisposable, toDisposable } from '../../../../ba
 import { ITelemetryData, ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { DeferredPromise, Promises, RunOnceWorker } from '../../../../base/common/async.js';
 import { EventType as TouchEventType, GestureEvent } from '../../../../base/browser/touch.js';
-import { IEditorGroupsView, IEditorGroupView, fillActiveEditorViewState, EditorServiceImpl, IEditorGroupTitleHeight, IInternalEditorOpenOptions, IInternalMoveCopyOptions, IInternalEditorCloseOptions, IEditorPartsView, IEditorGroupViewOptions } from './editor.js';
+import { IEditorGroupsView, IEditorGroupView, fillActiveEditorViewState, EditorServiceImpl, IEditorGroupTitleHeight, IInternalEditorOpenOptions, IInternalMoveCopyOptions, IInternalEditorCloseOptions, IInternalEditorTitleControlOptions, IEditorPartsView, IEditorGroupViewOptions } from './editor.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { Separator, SubmenuAction } from '../../../../base/common/actions.js';
@@ -38,6 +38,7 @@ import { getActionBarActions, PrimaryAndSecondaryActions } from '../../../../pla
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { createEditorTypeActions, getAvailableEditorTypes } from './editorTypePicker.js';
+import { swallowMiddleClickPaste } from './swallowMiddleClickPaste.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { ITextModel } from '../../../../editor/common/model.js';
@@ -63,7 +64,6 @@ import { IHostService } from '../../../services/host/browser/host.js';
 import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 import { getEditorTransferVetoDetail } from './editorTransferVeto.js';
-import { getEditorTelemetryId } from './editorTelemetry.js';
 
 export class EditorGroupView extends Themable implements IEditorGroupView {
 
@@ -122,9 +122,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 	private readonly model: EditorGroupModel;
 
 	private active: boolean | undefined;
-	private editorOpenOperation: object | undefined;
-	get isOpeningEditor(): boolean { return this.editorOpenOperation !== undefined; }
-
 	private lastLayout: IDomNodePagePosition | undefined;
 
 	private readonly scopedInstantiationService: IInstantiationService;
@@ -146,11 +143,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 	 * `0` (default) is a no-op for all other layouts.
 	 */
 	private _contentRightInset = 0;
-	private _contentLeftInset = 0;
-	private _contentTopInset = 0;
-	private _contentBottomInset = 0;
-
-	private readonly headerSpansContentInset: IEditorGroupViewOptions['headerSpansContentInset'];
 
 	private readonly _onDidRelayout = this._register(new Emitter<void>());
 	readonly onDidRelayout = this._onDidRelayout.event;
@@ -160,6 +152,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 	private readonly mapEditorToPendingConfirmation = new Map<EditorInput, Promise<boolean>>();
 
 	private readonly containerToolBarMenuDisposable = this._register(new MutableDisposable());
+	private readonly middleClickPasteGuard = this._register(new MutableDisposable());
 
 	private readonly whenRestoredPromise = new DeferredPromise<void>();
 	readonly whenRestored = this.whenRestoredPromise.p;
@@ -191,8 +184,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		@IModelService private readonly modelService: IModelService
 	) {
 		super(themeService);
-
-		this.headerSpansContentInset = options?.headerSpansContentInset;
 
 		if (from instanceof EditorGroupView) {
 			this.model = this._register(from.model.clone());
@@ -337,9 +328,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 						};
 						listeners.add(this.modelService.onModelAdded(updateIfUntitledModel));
 						listeners.add(this.modelService.onModelLanguageChanged(e => updateIfUntitledModel(e.model)));
-						listeners.add(activeEditor.onDidChangeCapabilities(() => {
-							applyAvailableEditorIds(groupActiveEditorAvailableEditorIds, activeEditor, this.editorResolverService, this.modelService);
-						}));
 					}
 				} else {
 					groupActiveEditorCanSplitInGroupContext.set(false);
@@ -439,7 +427,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 				this.editorService.openEditor({
 					resource: undefined,
-					untitledOrigin: 'emptyGroupDoubleClick',
 					options: {
 						pinned: true,
 						override: DEFAULT_EDITOR_ASSOCIATION.id
@@ -448,12 +435,19 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			}
 		}));
 
-		// Close empty editor group via middle mouse click
+		// Open a new terminal when middle-clicking empty editor group space
 		this._register(addDisposableListener(this.element, EventType.AUXCLICK, e => {
 			if (this.isEmpty && e.button === 1 /* Middle Button */) {
 				EventHelper.stop(e, true);
 
-				this.groupsView.removeGroup(this);
+				// Activate this group so the terminal opens here, not in whatever
+				// group was active before the middle-click.
+				this.groupsView.activateGroup(this.id);
+
+				// Swallow the Linux middle-click paste that the browser would
+				// otherwise deliver into the newly focused terminal input.
+				this.middleClickPasteGuard.value = swallowMiddleClickPaste(getWindow(this.element));
+				this.commandService.executeCommand('workbench.action.createTerminalEditor');
 			}
 		}));
 	}
@@ -617,7 +611,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		// Show active editor (intentionally not using async to keep
 		// `restoreEditors` from executing in same stack)
-		const result = this.withEditorActionsPending(() => this.doShowEditor(activeEditor, { active: true, isNew: false /* restored */ }, options, internalOptions)).then(() => {
+		const result = this.doShowEditor(activeEditor, { active: true, isNew: false /* restored */ }, options, internalOptions).then(() => {
 
 			// Set focused now if this is the active group and focus has
 			// not changed meanwhile. This prevents focus from being
@@ -788,12 +782,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	private toEditorTelemetryDescriptor(editor: EditorInput): ITelemetryData {
 		const descriptor = editor.getTelemetryDescriptor();
-		descriptor.editorId = getEditorTelemetryId(editor.editorId);
-		/* __GDPR__FRAGMENT__
-			"EditorTelemetryDescriptor" : {
-				"editorId" : { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The ID of the editor (for example the text editor or a custom editor) if it is a known editor, 'other' for any other editor, 'none' if the editor has no ID." }
-			}
-		*/
 
 		const resource = EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
 		if (URI.isUri(resource)) {
@@ -888,11 +876,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			if (this.model.activeEditor) {
 				this.titleControl.openEditors(this.model.getEditors(EditorsOrder.SEQUENTIAL));
 			}
-		}
-
-		// A single tab shows the active editor's title only, which an editor can provide where the part asks for it
-		if (event.oldPartOptions.showTabs !== event.newPartOptions.showTabs) {
-			this.updateTitleProvidedByEditor();
 		}
 
 		// Styles
@@ -1004,16 +987,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 	private titleProvidedByEditor = false;
 
 	/**
-	 * A group whose active editor's pane renders its own title does not show its
-	 * title area while it holds only that editor, or, where its part asks for it
-	 * as it is created (`ICreateEditorPartOptions.singleTabTitleProvidedByEditor`), while it shows the
-	 * title of its active editor only, as with a single tab. Otherwise, it shows
-	 * as usual, and the editor does not show its own title.
+	 * A group that holds exactly one editor whose pane renders its own title
+	 * does not show its title area. With more editors, it shows as usual, and
+	 * the editor does not show its own title.
 	 */
 	private updateTitleProvidedByEditor(): void {
 		const activeEditorPane = this.editorPane.activeEditorPane;
 		const paneProvidesTitle = activeEditorPane instanceof EditorPane && activeEditorPane.input === this.activeEditor && activeEditorPane.providesTitle;
-		const titleProvidedByEditor = paneProvidesTitle && (this.count === 1 || (this.groupsView.partOptions.showTabs === 'single' && !!this.groupsView.singleTabTitleProvidedByEditor));
+		const titleProvidedByEditor = this.count === 1 && paneProvidesTitle;
 		if (paneProvidesTitle) {
 			activeEditorPane.setProvidedTitleVisible(titleProvidedByEditor);
 		}
@@ -1338,58 +1319,34 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			}
 		}
 
-		const showEditor = () => {
-			// Update model and make sure to continue to use the editor we get from
-			// the model. It is possible that the editor was already opened and we
-			// want to ensure that we use the existing instance in that case.
-			const { editor: openedEditor, isNew } = this.model.openEditor(editor, openEditorOptions);
+		// Update model and make sure to continue to use the editor we get from
+		// the model. It is possible that the editor was already opened and we
+		// want to ensure that we use the existing instance in that case.
+		const { editor: openedEditor, isNew } = this.model.openEditor(editor, openEditorOptions);
 
-			// Conditionally lock the group
-			if (
-				isNew &&								// only if this editor was new for the group
-				this.count === 1 &&						// only when this editor was the first editor in the group
-				this.editorPartsView.groups.length > 1 	// only allow auto locking if more than 1 group is opened
-			) {
-				// only when the editor identifier is configured as such
-				if (openedEditor.editorId && this.groupsView.partOptions.autoLockGroups?.has(openedEditor.editorId)) {
-					this.lock(true);
-				}
-			}
-
-			// Show editor
-			const showEditorResult = this.doShowEditor(openedEditor, { active: !!openEditorOptions.active, isNew }, options, internalOptions);
-
-			// Finally make sure the group is active or restored as instructed
-			if (activateGroup) {
-				this.groupsView.activateGroup(this);
-			} else if (restoreGroup) {
-				this.groupsView.restoreGroup(this);
-			}
-
-			return showEditorResult;
-		};
-
-		const editorToOpen = this.model.findEditor(editor, openEditorOptions)?.[0] ?? editor;
-		if (openEditorOptions.active && (!this.activeEditorPane?.input?.matches(editorToOpen) || options?.forceReload)) {
-			return this.withEditorActionsPending(showEditor);
-		}
-
-		return showEditor();
-	}
-
-	private async withEditorActionsPending(openEditor: () => Promise<IEditorPane | undefined>): Promise<IEditorPane | undefined> {
-		const operation = this.editorOpenOperation = {};
-		this.titleControl.updateEditorActions();
-		try {
-			return await openEditor();
-		} finally {
-			if (this.editorOpenOperation === operation) {
-				this.editorOpenOperation = undefined;
-				if (!this.disposed) {
-					this.titleControl.updateEditorActions();
-				}
+		// Conditionally lock the group
+		if (
+			isNew &&								// only if this editor was new for the group
+			this.count === 1 &&						// only when this editor was the first editor in the group
+			this.editorPartsView.groups.length > 1 	// only allow auto locking if more than 1 group is opened
+		) {
+			// only when the editor identifier is configured as such
+			if (openedEditor.editorId && this.groupsView.partOptions.autoLockGroups?.has(openedEditor.editorId)) {
+				this.lock(true);
 			}
 		}
+
+		// Show editor
+		const showEditorResult = this.doShowEditor(openedEditor, { active: !!openEditorOptions.active, isNew }, options, internalOptions);
+
+		// Finally make sure the group is active or restored as instructed
+		if (activateGroup) {
+			this.groupsView.activateGroup(this);
+		} else if (restoreGroup) {
+			this.groupsView.restoreGroup(this);
+		}
+
+		return showEditorResult;
 	}
 
 	private doShowEditor(editor: EditorInput, context: { active: boolean; isNew: boolean }, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
@@ -1509,18 +1466,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		let moveFailed = false;
 
 		const movedEditors = new Set<EditorInput>();
-		let previousEditor: EditorInput | undefined;
 		for (const { editor, options } of editors) {
-			if (this === target) {
-				this.doMoveEditorInsideGroup(editor, options);
+			if (this.moveEditor(editor, target, options, internalOptions)) {
 				movedEditors.add(editor);
-				continue;
-			}
-
-			const movedEditor = this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: false }, previousEditor);
-			if (movedEditor) {
-				movedEditors.add(editor);
-				previousEditor = target.lastOfEditors(previousEditor, movedEditor);
 			} else {
 				moveFailed = true;
 			}
@@ -1536,40 +1484,6 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		return !moveFailed;
 	}
 
-	/**
-	 * Places `editor` right after `previousEditor` in this group, so that editors
-	 * that are moved or copied into this group together keep their order. Does
-	 * nothing if an index is given or this group already shows the editor.
-	 */
-	private withIndexAfter(previousEditor: EditorInput | undefined, editor: EditorInput, options: IEditorOptions | undefined): IEditorOptions | undefined {
-		if (!previousEditor || typeof options?.index === 'number' || this.contains(editor)) {
-			return options;
-		}
-
-		const previousIndex = this.getIndexOfEditor(previousEditor);
-		if (previousIndex === -1) {
-			return options;
-		}
-
-		// An index within the sticky editors would make the editor sticky
-		const index = options?.sticky ? previousIndex + 1 : Math.max(previousIndex + 1, this.stickyCount);
-
-		return { ...options, index };
-	}
-
-	/**
-	 * Of two editors in this group, returns the one further right. An editor
-	 * that this group showed already stays where it is, so it only becomes the
-	 * editor that the next ones go after if it is further right.
-	 */
-	private lastOfEditors(previousEditor: EditorInput | undefined, editor: EditorInput): EditorInput {
-		if (!previousEditor || this.getIndexOfEditor(editor) > this.getIndexOfEditor(previousEditor)) {
-			return editor;
-		}
-
-		return previousEditor;
-	}
-
 	moveEditor(editor: EditorInput, target: EditorGroupView, options?: IEditorOptions, internalOptions?: IInternalMoveCopyOptions): boolean {
 
 		// Move within same group
@@ -1580,7 +1494,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		// Move across groups
 		else {
-			return !!this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: false });
+			return this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: false });
 		}
 	}
 
@@ -1621,13 +1535,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 	}
 
-	/**
-	 * @param previousEditor an editor in the target group to place the editor
-	 * right after, unless the options give an index.
-	 * @returns the editor that opened in the target group, which is a copy of
-	 * the editor when copying, or `undefined` when the move was vetoed.
-	 */
-	private doMoveOrCopyEditorAcrossGroups(editor: EditorInput, target: EditorGroupView, openOptions?: IEditorOpenOptions, internalOptions?: IInternalMoveCopyOptions, previousEditor?: EditorInput): EditorInput | undefined {
+	private doMoveOrCopyEditorAcrossGroups(editor: EditorInput, target: EditorGroupView, openOptions?: IEditorOpenOptions, internalOptions?: IInternalMoveCopyOptions): boolean {
 		const keepCopy = internalOptions?.keepCopy;
 
 		// Validate that we can move
@@ -1636,19 +1544,18 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			if (typeof canMoveVeto === 'string') {
 				this.dialogService.error(canMoveVeto, getEditorTransferVetoDetail({ dirty: editor.isDirty() }));
 
-				return undefined;
+				return false;
 			}
 		}
 
 		// When moving/copying an editor, try to preserve as much view state as possible
 		// by checking for the editor to be a text editor and creating the options accordingly
 		// if so
-		const targetEditor = keepCopy ? editor.copy() : editor;
-		const options = fillActiveEditorViewState(this, editor, target.withIndexAfter(previousEditor, targetEditor, {
+		const options = fillActiveEditorViewState(this, editor, {
 			...openOptions,
 			pinned: true, 																// always pin moved editor
 			sticky: openOptions?.sticky ?? (!keepCopy && this.model.isSticky(editor))	// preserve sticky state only if editor is moved or explicitly wanted (https://github.com/microsoft/vscode/issues/99035)
-		}));
+		});
 
 		// Indicate will move event
 		if (!keepCopy) {
@@ -1660,14 +1567,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// A move to another group is an open first...
-		target.doOpenEditor(targetEditor, options, internalOptions);
+		target.doOpenEditor(keepCopy ? editor.copy() : editor, options, internalOptions);
 
 		// ...and a close afterwards (unless we copy)
 		if (!keepCopy) {
 			this.doCloseEditor(editor, true /* do not focus next one behind if any */, { ...internalOptions, context: EditorCloseContext.MOVE });
 		}
 
-		return targetEditor;
+		return true;
 	}
 
 	//#endregion
@@ -1685,17 +1592,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 			skipTitleUpdate: this !== target
 		};
 
-		let previousEditor: EditorInput | undefined;
 		for (const { editor, options } of editors) {
-			if (this === target) {
-				this.copyEditor(editor, target, options, internalOptions);
-				continue;
-			}
-
-			const copiedEditor = this.doMoveOrCopyEditorAcrossGroups(editor, target, options, { ...internalOptions, keepCopy: true }, previousEditor);
-			if (copiedEditor) {
-				previousEditor = target.lastOfEditors(previousEditor, copiedEditor);
-			}
+			this.copyEditor(editor, target, options, internalOptions);
 		}
 
 		// Update the title control all at once with all editors
@@ -1706,7 +1604,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 	}
 
-	copyEditor(editor: EditorInput, target: EditorGroupView, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): void {
+	copyEditor(editor: EditorInput, target: EditorGroupView, options?: IEditorOptions, internalOptions?: IInternalEditorTitleControlOptions): void {
 
 		// Move within same group because we do not support to show the same editor
 		// multiple times in the same group
@@ -1724,8 +1622,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	//#region closeEditor()
 
-	async closeEditor(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
-		return this.doCloseEditorWithConfirmationHandling(editor, options, internalOptions);
+	async closeEditor(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions): Promise<boolean> {
+		return this.doCloseEditorWithConfirmationHandling(editor, options);
 	}
 
 	private async doCloseEditorWithConfirmationHandling(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
@@ -1738,7 +1636,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		if (!internalOptions?.skipConfirmation && await this.handleCloseConfirmation([editor], !internalOptions?.context)) {
+		const veto = await this.handleCloseConfirmation([editor]);
+		if (veto) {
 			return false;
 		}
 
@@ -1872,28 +1771,12 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		this.model.closeEditor(editor, internalOptions?.context);
 	}
 
-	private async handleCloseConfirmation(editors: EditorInput[], waitForSave = false): Promise<boolean /* veto */> {
+	private async handleCloseConfirmation(editors: EditorInput[]): Promise<boolean /* veto */> {
 		if (!editors.length) {
 			return false; // no veto
 		}
 
 		const editor = editors.shift()!;
-
-		// Keep single-editor save waits out of the confirmation cache: a batch may have already checked other editors.
-		if (waitForSave && !editor.closeHandler && !this.mapEditorToPendingConfirmation.has(editor)) {
-			const pendingSave = this.shouldConfirmCloseInGroup(editor) && editor.joinPendingSave();
-			if (pendingSave) {
-				try {
-					await pendingSave;
-				} catch (error) {
-					this.logService.error(error);
-				}
-
-				if (!this.contains(editor, { strictEquals: true })) {
-					return true;
-				}
-			}
-		}
 
 		// To prevent multiple confirmation dialogs from showing up one after the other
 		// we check if a pending confirmation is currently showing and if so, join that
@@ -1938,9 +1821,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		});
 	}
 
-	private shouldConfirmCloseInGroup(editor: EditorInput): boolean {
+	private async doHandleCloseConfirmation(editor: EditorInput, options?: { skipAutoSave: boolean }): Promise<boolean /* veto */> {
 		if (!this.shouldConfirmClose(editor)) {
-			return false;
+			return false; // no veto
 		}
 
 		if (editor instanceof SideBySideEditorInput && this.model.contains(editor.primary)) {
@@ -1954,12 +1837,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		// The only exception is when the same editor is opened on both sides of a side
 		// by side editor (https://github.com/microsoft/vscode/issues/138442)
 
-		return !this.isOpenedInOtherGroup(editor);
-	}
-
-	private async doHandleCloseConfirmation(editor: EditorInput, options?: { skipAutoSave: boolean }): Promise<boolean /* veto */> {
-		if (!this.shouldConfirmCloseInGroup(editor)) {
-			return false; // no veto
+		if (this.isOpenedInOtherGroup(editor)) {
+			return false; // editor is still editable somewhere else
 		}
 
 		// In some cases trigger save before opening the dialog depending
@@ -2101,7 +1980,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		}
 
 		// Check for confirmation and veto
-		const veto = await this.handleCloseConfirmation(editors.slice(0), editors.length === 1);
+		const veto = await this.handleCloseConfirmation(editors.slice(0));
 		if (veto) {
 			return false;
 		}
@@ -2169,7 +2048,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 	//#region closeAllEditors()
 
-	closeAllEditors(options: { excludeConfirming: true; force?: boolean; context?: EditorCloseContext }): boolean;
+	closeAllEditors(options: { excludeConfirming: true; force?: boolean }): boolean;
 	closeAllEditors(options?: ICloseAllEditorsOptions): Promise<boolean>;
 	closeAllEditors(options?: ICloseAllEditorsOptions): boolean | Promise<boolean> {
 		if (this.isEmpty) {
@@ -2216,7 +2095,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		const editorsToClose: EditorInput[] = [];
 		for (const editor of editors) {
 			if (!this.isActive(editor)) {
-				this.doCloseInactiveEditor(editor, { context: options?.context });
+				this.doCloseInactiveEditor(editor);
 			}
 
 			editorsToClose.push(editor);
@@ -2224,7 +2103,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 
 		// Close active editor last (unless we skip it, e.g. because it is sticky)
 		if (this.activeEditor && editorsToClose.includes(this.activeEditor)) {
-			this.doCloseActiveEditor(undefined, { context: options?.context });
+			this.doCloseActiveEditor();
 		}
 
 		// Forward to title control
@@ -2429,30 +2308,24 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 		this.lastLayout = { width, height, top, left };
 		this.element.classList.toggle('max-height-478px', height <= 478);
 
-		const contentWidth = Math.max(0, width - this._contentLeftInset - this._contentRightInset);
-		const headerSpansContentInset = (this._contentLeftInset > 0 || this._contentRightInset > 0) && this.headerSpansContentInset?.(this.activeEditor ?? undefined) === true;
-		const headerWidth = headerSpansContentInset ? width : contentWidth;
-		const headerLeft = headerSpansContentInset ? 0 : this._contentLeftInset;
-		this.titleContainer.classList.toggle('header-spans-content-inset', headerSpansContentInset);
-		this.titleContainer.style.setProperty('--title-border-bottom-width', `${headerWidth}px`);
-		this.titleContainer.style.setProperty('--title-border-bottom-left', `${headerLeft}px`);
+		const contentWidth = Math.max(0, width - this._contentRightInset);
+		this.titleContainer.style.setProperty('--title-border-bottom-width', `${contentWidth}px`);
 
-		// Keep tabs full-width while the editor pane follows the content inset, and the
-		// header does too unless it spans the inset.
+		// Keep tabs full-width while the header and editor pane follow the content inset.
 		const titleControlSize = this.titleProvidedByEditor ? new Dimension(width, 0) : this.titleControl.layout({
 			container: new Dimension(width, height),
 			available: new Dimension(width, height - this.editorPane.minimumHeight)
-		}, headerWidth, headerLeft);
+		}, contentWidth);
 
 		// Update progress bar location
 		this.progressBar.getContainer().style.top = `${Math.max(this.titleHeight.offset - 2, 0)}px`;
 
-		const editorHeight = Math.max(0, height - titleControlSize.height - this._contentTopInset - this._contentBottomInset);
+		// The editor pane is inset on the right by `_contentRightInset` so a docked
+		// panel can sit beside it under the full-width title (0 = fill the group).
+		const editorHeight = Math.max(0, height - titleControlSize.height);
 		this.editorContainer.style.width = `${contentWidth}px`;
 		this.editorContainer.style.height = `${editorHeight}px`;
-		this.editorContainer.style.marginTop = this._contentTopInset > 0 ? `${this._contentTopInset}px` : '';
-		this.editorContainer.style.marginLeft = this._contentLeftInset > 0 ? `${this._contentLeftInset}px` : '';
-		this.editorPane.layout({ width: contentWidth, height: editorHeight, top: top + titleControlSize.height + this._contentTopInset, left: left + this._contentLeftInset });
+		this.editorPane.layout({ width: contentWidth, height: editorHeight, top: top + titleControlSize.height, left });
 	}
 
 	/**
@@ -2460,30 +2333,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
 	 * `0` restores the default full-width content.
 	 */
 	setContentRightInset(inset: number): void {
-		this.setContentHorizontalInsets(this._contentLeftInset, inset);
-	}
-
-	/** Reserves space beside the editor header and pane while tabs remain full-width. */
-	setContentHorizontalInsets(left: number, right: number): void {
-		const nextLeft = Math.max(0, Math.round(left));
-		const nextRight = Math.max(0, Math.round(right));
-		if (nextLeft === this._contentLeftInset && nextRight === this._contentRightInset) {
+		const next = Math.max(0, Math.round(inset));
+		if (next === this._contentRightInset) {
 			return;
 		}
-		this._contentLeftInset = nextLeft;
-		this._contentRightInset = nextRight;
-		this.relayout();
-	}
-
-	/** Reserves space above and below editor content without moving its tabs or header. */
-	setContentVerticalInsets(top: number, bottom: number): void {
-		const nextTop = Math.max(0, Math.round(top));
-		const nextBottom = Math.max(0, Math.round(bottom));
-		if (nextTop === this._contentTopInset && nextBottom === this._contentBottomInset) {
-			return;
-		}
-		this._contentTopInset = nextTop;
-		this._contentBottomInset = nextBottom;
+		this._contentRightInset = next;
 		this.relayout();
 	}
 
