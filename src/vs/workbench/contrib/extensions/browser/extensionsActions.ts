@@ -2021,7 +2021,7 @@ class DisableAIFeaturesGloballyAction extends ExtensionAction {
 	}
 
 	override async run(): Promise<void> {
-		await this.configurationService.updateValue(ChatAIDisabledSettingId, true);
+		await this.configurationService.updateValue(ChatAIDisabledSettingId, true, ConfigurationTarget.USER);
 	}
 }
 
