@@ -2267,8 +2267,9 @@ suite('DefaultAccountProvider sign in scopes', () => {
 	/**
 	 * Sessions persist after sign-in, and the account preference follows the sign-in like in the product.
 	 * @param signInAccount The account the user signs in with in the browser.
+	 * @param lookupError Fails every session lookup before the sign-in.
 	 */
-	function createSignInProvider(configuration: Record<string, boolean | string> = {}, sessionsByProvider: Record<string, readonly AuthenticationSession[]> = {}, signInAccount = octocat) {
+	function createSignInProvider(configuration: Record<string, boolean | string> = {}, sessionsByProvider: Record<string, readonly AuthenticationSession[]> = {}, signInAccount = octocat, lookupError?: Error) {
 		const calls: ICreateSessionCall[] = [];
 		const sessions = new Map(Object.entries(sessionsByProvider).map(([providerId, providerSessions]) => [providerId, [...providerSessions]]));
 		let preferredAccountName: string | undefined;
@@ -2278,8 +2279,12 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			declaredProviders: [],
 			isAuthenticationProviderRegistered: () => true,
 			getAccounts: async (providerId: string) => distinct((sessions.get(providerId) ?? []).map(session => session.account), account => account.id),
-			getSessions: async (providerId: string, _scopes?: readonly string[], options?: { account?: AuthenticationSessionAccount }) =>
-				(sessions.get(providerId) ?? []).filter(session => !options?.account || session.account.id === options.account.id),
+			getSessions: async (providerId: string, _scopes?: readonly string[], options?: { account?: AuthenticationSessionAccount }) => {
+				if (lookupError && calls.length === 0) {
+					throw lookupError;
+				}
+				return (sessions.get(providerId) ?? []).filter(session => !options?.account || session.account.id === options.account.id);
+			},
 			createSession: async (providerId: string, scopes: readonly string[], sessionOptions: Record<string, unknown>) => {
 				calls.push({ scopes: [...scopes], options: sessionOptions });
 				const session: AuthenticationSession = { id: `session-${calls.length}`, accessToken: 'token', account: signInAccount, scopes: [...scopes] };
@@ -2374,6 +2379,7 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			defaultScopesGranted: await signIn(agentHost, {}, { github: [settingsSync, copilot] }),
 			signedOut: await signIn(agentHost),
 			minimalOnAnotherProvider: await signIn(agentHost, { 'github.copilot.advanced.authProvider': 'github-enterprise' }, { github: [settingsSync] }),
+			minimalWithAnotherAcceptedScope: await signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true }, {}, { github: [session('profile', ['read:user'])] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2382,8 +2388,16 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			signedOut: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
 			// A sign-in to a provider without a session is a new sign-in, which asks for the default scopes.
 			minimalOnAnotherProvider: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
+			// The scopes kept are those the existing sign-in was accepted for, not the first minimal set.
+			minimalWithAnotherAcceptedScope: [{ scopes: ['read:user', 'repo'], options: {} }],
 		});
 	});
+
+	test('asks for the default scopes when the existing sign-in cannot be checked', () => runWithFakedTimers({}, async () => {
+		const { provider, calls } = createSignInProvider({}, { github: [session('settings-sync', ['user:email'])] }, octocat, new Error('Sessions unavailable'));
+		await provider.signIn({ additionalScopes: ['read:user', 'user:email'], keepMinimalSignIn: true });
+		assert.deepStrictEqual(calls, [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }]);
+	}));
 
 	test('keeps a default account when a minimal sign-in is authorized with another account', async () => {
 		const { provider, calls } = createSignInProvider({}, { github: [session('settings-sync', ['user:email'])] }, { id: 'hubot-id', label: 'hubot' });
