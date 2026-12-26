@@ -14,6 +14,10 @@ const lastKnownWorkspaceNodeStorageKey = 'typescript.lastKnownWorkspaceNode';
 type UseWorkspaceNodeState = undefined | boolean;
 type LastKnownWorkspaceNodeState = undefined | string;
 
+interface NodePickItem extends vscode.QuickPickItem {
+	run(): Promise<void>;
+}
+
 export class NodeVersionManager extends Disposable {
 	private _currentVersion: string | undefined;
 
@@ -125,6 +129,82 @@ export class NodeVersionManager extends Disposable {
 		if (version !== undefined) {
 			this.updateActiveVersion(version);
 		}
+	}
+
+	public async promptUserForNodeVersion(): Promise<void> {
+		const workspaceVersion = this.configuration.localNodePath;
+		const globalVersion = this.configuration.globalNodePath;
+
+		const items: NodePickItem[] = [];
+
+		// 1. Built-in Node (default)
+		const isBuiltInActive = !this.currentVersion;
+		items.push({
+			label: (isBuiltInActive ? '• ' : '') + vscode.l10n.t("Use Built-in Node"),
+			description: vscode.l10n.t("Bundled with VS Code"),
+			detail: vscode.l10n.t("Run TS Server using the default Node.js installation bundled with VS Code"),
+			run: async () => {
+				if (workspaceVersion) {
+					await this.setUseWorkspaceNodeState(false, workspaceVersion);
+				}
+				this.updateActiveVersion(globalVersion || undefined);
+			}
+		});
+
+		// 2. Workspace Node (if configured)
+		if (workspaceVersion) {
+			const isWorkspaceActive = this.currentVersion === workspaceVersion;
+			items.push({
+				label: (isWorkspaceActive ? '• ' : '') + vscode.l10n.t("Use Workspace Node"),
+				description: workspaceVersion,
+				detail: vscode.l10n.t("Defined by 'typescript.tsserver.nodePath' in workspace settings"),
+				run: async () => {
+					if (!vscode.workspace.isTrusted) {
+						vscode.window.showWarningMessage(vscode.l10n.t("The workspace must be trusted to use the workspace Node installation."));
+						return;
+					}
+					await this.setUseWorkspaceNodeState(true, workspaceVersion);
+					this.updateActiveVersion(workspaceVersion);
+				}
+			});
+		}
+
+		// 3. User Setting Node (if configured and different from local)
+		if (globalVersion && globalVersion !== workspaceVersion) {
+			const isGlobalActive = this.currentVersion === globalVersion;
+			items.push({
+				label: (isGlobalActive ? '• ' : '') + vscode.l10n.t("Use User Setting Node"),
+				description: globalVersion,
+				detail: vscode.l10n.t("Defined by 'typescript.tsserver.nodePath' in user settings"),
+				run: async () => {
+					if (workspaceVersion) {
+						await this.setUseWorkspaceNodeState(false, workspaceVersion);
+					}
+					this.updateActiveVersion(globalVersion);
+				}
+			});
+		}
+
+		// 4. Configure in settings action
+		items.push(
+			{
+				kind: vscode.QuickPickItemKind.Separator,
+				label: '',
+				run: async () => { /* noop */ },
+			},
+			{
+				label: vscode.l10n.t("Configure 'typescript.tsserver.nodePath' in Settings..."),
+				run: async () => {
+					await vscode.commands.executeCommand('workbench.action.openSettings', 'typescript.tsserver.nodePath');
+				}
+			}
+		);
+
+		const selected = await vscode.window.showQuickPick<NodePickItem>(items, {
+			placeHolder: vscode.l10n.t("Select the Node.js version used for TS Server"),
+		});
+
+		return selected?.run();
 	}
 
 	private updateActiveVersion(pickedVersion: string | undefined): void {
