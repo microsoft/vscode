@@ -3,11 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { isValidBasename } from '../../../../../base/common/extpath.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { normalizePath } from '../../../../../base/common/resources.js';
 import { isString } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { MessageAttachmentKind, type MessageAttachment } from '../../state/protocol/state.js';
+
+export const ChatFileSnapshotMetadata = {
+	FileName: 'vscode.chat.attachment.fileName',
+	/** Preserves explicit-file sendability when its content is snapshotted as text. */
+	FileSnapshot: 'vscode.chat.attachment.fileSnapshot',
+} as const;
+
+/** The host may use Windows naming rules or limit a path component to 255 UTF-8 bytes. */
+export function isValidSnapshotFileName(fileName: string): boolean {
+	return isValidBasename(fileName, true) && VSBuffer.byteLength(fileName) <= 255;
+}
+
+/** A suggested basename for a client-supplied snapshot, distinct from its display label. */
+export function readFileSnapshotName(attachment: MessageAttachment): string | undefined {
+	if (attachment._meta?.[ChatFileSnapshotMetadata.FileSnapshot] !== true) {
+		return undefined;
+	}
+	const fileName = attachment._meta[ChatFileSnapshotMetadata.FileName];
+	return isString(fileName) && isValidSnapshotFileName(fileName) ? fileName : undefined;
+}
 
 /**
  * Namespaced `_meta` slot recording the host-space `file:` URI that an embedded attachment (such

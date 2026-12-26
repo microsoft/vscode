@@ -4,4 +4,4 @@
  *--------------------------------------------------------------------------------------------*/
 
 export type { IHostSnapshotAttachmentMetadata } from './vscode/agentSnapshotAttachmentMeta.js';
-export { AttachmentSourceUriMetadataKey, HostSnapshotAttachmentMetadataKey, toAttachmentSourceUriMeta, readAttachmentSourceUri, toHostSnapshotAttachmentMeta, readHostSnapshotAttachmentMeta, isHostSnapshotAttachment, withoutHostSnapshotAttachmentMeta } from './vscode/agentSnapshotAttachmentMeta.js';
+export { ChatFileSnapshotMetadata, isValidSnapshotFileName, readFileSnapshotName, AttachmentSourceUriMetadataKey, HostSnapshotAttachmentMetadataKey, toAttachmentSourceUriMeta, readAttachmentSourceUri, toHostSnapshotAttachmentMeta, readHostSnapshotAttachmentMeta, isHostSnapshotAttachment, withoutHostSnapshotAttachmentMeta } from './vscode/agentSnapshotAttachmentMeta.js';

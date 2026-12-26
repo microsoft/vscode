@@ -62,8 +62,11 @@ import { FolderThemeIcon, IThemeService } from '../../../../../platform/theme/co
 import { isDark } from '../../../../../platform/theme/common/theme.js';
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
 import { fillEditorsDragData } from '../../../../browser/dnd.js';
+import { computeEditorHoverTitle } from '../../../../browser/editor.js';
 import { IFileLabelOptions, IResourceLabel, ResourceLabels } from '../../../../browser/labels.js';
 import { StaticResourceContextKey } from '../../../../common/contextkeys.js';
+import { GroupModelChangeKind } from '../../../../common/editor.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, SIDE_GROUP } from '../../../../services/editor/common/editorService.js';
 import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
@@ -85,7 +88,7 @@ import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/
 import { AGENT_HOST_CHAT_OWNER_TIMEOUT_MS, resolveAgentHostChatOwner } from '../agentSessions/agentHost/agentHostChatOwner.js';
 import { coerceImageBuffer } from '../../common/chatImageExtraction.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IDebugSessionVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, ITestResultVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
+import { ChatPasteAttachmentMetadata, getImageAttachmentLimit, isPastedTextArtifact, IChatRequestPasteVariableEntry, IChatRequestVariableEntry, IBrowserViewVariableEntry, IChatRequestChatReferenceVariableEntry, IChatRequestTranscriptContextVariableEntry, IDebugSessionVariableEntry, IElementVariableEntry, INotebookOutputVariableEntry, IPromptFileVariableEntry, IPromptTextVariableEntry, ISCMHistoryItemVariableEntry, ITestResultVariableEntry, OmittedState, PromptFileVariableKind, ChatRequestToolReferenceEntry, ISCMHistoryItemChangeVariableEntry, ISCMHistoryItemChangeRangeVariableEntry, ITerminalVariableEntry, isStringVariableEntry, resolveChatContextIcon, ChatContextIconPath } from '../../common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAutoLanguageModel } from '../../common/languageModels.js';
 import { ILanguageModelToolsService, isToolSet } from '../../common/tools/languageModelToolsService.js';
 import { getCleanPromptName } from '../../common/promptSyntax/config/promptFileLocations.js';
@@ -327,6 +330,13 @@ export function getEffectiveImageOmittedState(omittedState: OmittedState | undef
 }
 
 
+/** Restored comparisons can be paste drafts or files materialized by the agent host. */
+function isDiffSnapshot(attachment: IChatRequestVariableEntry): boolean {
+	return attachment._meta?.[ChatPasteAttachmentMetadata.FileSnapshot] === true
+		&& attachment._meta[ChatPasteAttachmentMetadata.TextArtifact] === true
+		&& attachment._meta[ChatPasteAttachmentMetadata.Language] === 'diff';
+}
+
 export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 
 	constructor(
@@ -359,6 +369,9 @@ export class FileAttachmentWidget extends AbstractChatAttachmentWidget {
 		if (attachment.omittedState === OmittedState.Full) {
 			ariaLabel = localize('chat.omittedFileAttachment', "Omitted this file: {0}", attachment.name);
 			this.renderOmittedWarning(friendlyName, ariaLabel);
+		} else if (isDiffSnapshot(attachment)) {
+			ariaLabel = localize('chat.diffAttachment', "Attached comparison, {0}", attachment.name);
+			this.label.setResource({ resource, name: attachment.name, range }, { fileKind: FileKind.FILE });
 		} else {
 			const fileOptions: IFileLabelOptions = { hidePath: true, title: correspondingContentReference?.options?.status?.description };
 			this.label.setFile(resource, attachment.kind === 'file' ? {
@@ -1018,8 +1031,47 @@ export class PasteAttachmentWidget extends AbstractChatAttachmentWidget {
 		@IConfigurationService configurationService: IConfigurationService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IEditorService editorService: IEditorService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@IModelService modelService: IModelService,
 	) {
 		super(attachment, options, container, contextResourceLabels, currentLanguageModel, commandService, openerService, configurationService);
+
+		if (attachment.diff || isDiffSnapshot(attachment)) {
+			const editor = attachment.diff?.editor;
+			this.element.ariaLabel = this.appendDeletionHint(localize('chat.diffAttachment', "Attached comparison, {0}", attachment.name));
+			const updateLabel = () => {
+				const isPreview = !!editor && editorGroupsService.groups.some(group => group.previewEditor?.matches(editor));
+				this.label.setResource({
+					name: attachment.name,
+					description: attachment.diff?.description,
+					resource: editor ? { primary: editor.modified.resource, secondary: editor.original.resource } : undefined,
+				}, {
+					title: computeEditorHoverTitle(attachment.diff?.title ?? attachment.name, isPreview),
+					italic: isPreview,
+					extraClasses: editor ? undefined : ['file-icon', 'diff-lang-file-icon'],
+					hideIcon: configurationService.getValue('workbench.editor.showIcons') === false,
+				});
+			};
+			updateLabel();
+			if (editor) {
+				this._register(editorService.onDidEditorsChange(({ event }) => {
+					if ((event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE || event.kind === GroupModelChangeKind.EDITOR_PIN) && event.editor?.matches(editor)) {
+						updateLabel();
+					}
+				}));
+			}
+			this.element.style.cursor = 'pointer';
+			this._register(registerOpenEditorListeners(this.element, async ({ editorOptions, openToSide }) => {
+				// Don't create new untitled buffers for a content-only drop or a discarded comparison.
+				if (!editor || [editor.original, editor.modified].some(({ resource }) => !resource || (resource.scheme === Schemas.untitled && !modelService.getModel(resource)))) {
+					await this.instantiationService.invokeFunction(openPastedTextArtifact, attachment);
+					return;
+				}
+				await editorService.openEditor({ ...editor, options: editorOptions }, openToSide ? SIDE_GROUP : undefined);
+			}));
+			return;
+		}
 
 		const ariaLabel = localize('chat.attachment', "Attached context, {0}", attachment.name);
 		this.element.ariaLabel = this.appendDeletionHint(ariaLabel);

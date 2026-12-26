@@ -20,6 +20,7 @@ import { observableValue } from '../../../../../../../base/common/observable.js'
 import { ExtensionIdentifier } from '../../../../../../../platform/extensions/common/extensions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/timeTravelScheduler.js';
+import { IModelService } from '../../../../../../../editor/common/services/model.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { HoverService } from '../../../../../../../platform/hover/browser/hoverService.js';
@@ -30,8 +31,14 @@ import { NullHoverService } from '../../../../../../../platform/hover/test/brows
 import { ILabelService } from '../../../../../../../platform/label/common/label.js';
 import { asCssVariableName, getSizeRegistry, sizeValueToCss } from '../../../../../../../platform/theme/common/sizeRegistry.js';
 import { TestColorTheme } from '../../../../../../../platform/theme/test/common/testThemeService.js';
-import { TestFileService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { TestEditorInput, TestFileService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../../../browser/labels.js';
+import { GroupModelChangeKind } from '../../../../../../common/editor.js';
+import { DiffEditorInput } from '../../../../../../common/editor/diffEditorInput.js';
+import { EditorInput } from '../../../../../../common/editor/editorInput.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../../../services/editor/common/editorGroupsService.js';
+import { IEditorsChangeEvent, IEditorService } from '../../../../../../services/editor/common/editorService.js';
+import { ChatAttachmentResolveService } from '../../../../browser/attachments/chatAttachmentResolveService.js';
 import { BrowserViewAttachmentWidget, DefaultChatAttachmentWidget, ImageAttachmentWidget, PasteAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
 import { IBrowserViewWorkbenchService } from '../../../../../browserView/common/browserView.js';
 import { getGitHubIssueOrPullRequestAttachments } from '../../../../browser/widget/input/editor/chatPasteProviders.js';
@@ -45,7 +52,7 @@ import { IContextMenuService } from '../../../../../../../platform/contextview/b
 import { IOpenerService, OpenOptions } from '../../../../../../../platform/opener/common/opener.js';
 import { IWebWorkerService } from '../../../../../../../platform/webWorker/browser/webWorkerService.js';
 import { ChatAttachmentsContentPart } from '../../../../browser/widget/chatContentParts/chatAttachmentsContentPart.js';
-import { AgentHostCompletionReferenceKind, IChatRequestVariableEntry, OmittedState, toAgentHostCompletionVariableEntry, toPasteVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
+import { AgentHostCompletionReferenceKind, IChatRequestVariableEntry, OmittedState, restorePasteVariableEntryFromAttachment, toAgentHostCompletionVariableEntry, toPasteVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../../common/languageModels.js';
 import '../../../../browser/widget/media/chat.css';
 import '../../../../browser/widget/input/editor/media/chatInlineAttachments.css';
@@ -64,6 +71,79 @@ suite('ChatAttachmentsContentPart', () => {
 	teardown(() => {
 		sinon.restore();
 		disposables.dispose();
+	});
+
+	test('a dropped comparison follows the tab preview state and opens both sides in the original order', () => {
+		const changes = disposables.add(new Emitter<IEditorsChangeEvent>());
+		instantiationService.stub(IEditorService, 'onDidEditorsChange', changes.event);
+		const open = sinon.spy(instantiationService.get(IEditorService), 'openEditor');
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const original = { resource: URI.file('/a.txt') };
+		const modified = { resource: URI.file('/b.ts') };
+		const editor = { original, modified };
+		const input = upcastPartial<EditorInput>({ matches: candidate => candidate === editor });
+		const group: { previewEditor: EditorInput | null } = { previewEditor: input };
+		instantiationService.stub(IEditorGroupsService, { groups: [upcastPartial<IEditorGroup>(group)] });
+		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, {
+			...toPasteVariableEntry('a.txt ↔ b.ts', 'patch', { language: 'diff' }),
+			diff: { editor, title: '/a.txt ↔ /b.ts' },
+		}, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
+		const preview = widget.label.element.classList.contains('italic');
+		group.previewEditor = null;
+		changes.fire({ groupId: 0, event: { kind: GroupModelChangeKind.EDITOR_PIN, editor: input } });
+		widget.element.click();
+
+		assert.deepStrictEqual({
+			label: widget.label.element.textContent,
+			italic: [preview, widget.label.element.classList.contains('italic')],
+			fileIcon: widget.label.element.classList.contains('ts-ext-file-icon'),
+			opened: open.firstCall.args[0],
+		}, {
+			label: 'a.txt ↔ b.ts',
+			italic: [true, false],
+			fileIcon: true,
+			opened: { original, modified, options: { preserveFocus: true, pinned: false } },
+		});
+	});
+
+	test('restored drafts and snapshot files display the comparison title, not the storage name', async () => {
+		instantiationService.stub(IBrowserViewWorkbenchService, {});
+		const resolver = instantiationService.createInstance(ChatAttachmentResolveService);
+		const name = 'forecast.ts (Working Tree)';
+		const attachment = await resolver.resolveDiffEditorAttachContext({
+			label: name,
+			original: { resource: URI.parse('git:/forecast.ts'), contents: '' },
+			modified: { resource: URI.file('/forecast.ts'), contents: 'new' },
+		});
+		assert.ok(attachment?.kind === 'paste');
+		const draft = restorePasteVariableEntryFromAttachment({ label: name, modelRepresentation: attachment.code, _meta: attachment._meta });
+		assert.ok(draft);
+		const file = { ...createFileEntry(name, URI.file('/attachments/id/forecast.ts.diff')), _meta: attachment._meta };
+		const part = disposables.add(instantiationService.createInstance(ChatAttachmentsContentPart, { variables: [draft, file], sessionResource: undefined }));
+		assert.deepStrictEqual(Array.from(part.domNode!.querySelectorAll('.chat-attached-context-attachment'), pill => pill.textContent), [name, name]);
+	});
+
+	test('repeatedly opening a dropped dirty untitled comparison reuses its original buffer', async () => {
+		instantiationService.stub(IBrowserViewWorkbenchService, {});
+		const resolver = instantiationService.createInstance(ChatAttachmentResolveService);
+		const original = disposables.add(new TestEditorInput(URI.file('/a.txt'), 'text'));
+		const modified = disposables.add(new TestEditorInput(URI.parse('untitled:Untitled-1'), 'text'));
+		disposables.add(instantiationService.get(IModelService).createModel('unsaved', null, modified.resource));
+		const source = disposables.add(instantiationService.createInstance(DiffEditorInput, 'a.txt ↔ Untitled-1', undefined, original, modified, undefined));
+		const attachment = await resolver.resolveDiffEditorAttachContext({
+			original: { resource: original.resource, contents: '' },
+			modified: { resource: undefined, contents: 'unsaved', forceUntitled: true },
+		}, source);
+		assert.ok(attachment?.kind === 'paste');
+
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
+		const open = sinon.spy(instantiationService.get(IEditorService), 'openEditor');
+		widget.element.click();
+		widget.element.click();
+
+		const expected = { original: { resource: original.resource }, modified: { resource: modified.resource }, label: undefined, description: undefined, options: { preserveFocus: true, pinned: false } };
+		assert.deepStrictEqual({ name: attachment.name, inputs: open.getCalls().map(call => call.args[0]) }, { name: source.getName(), inputs: [expected, expected] });
 	});
 
 	suite('Browser attachments', () => {
