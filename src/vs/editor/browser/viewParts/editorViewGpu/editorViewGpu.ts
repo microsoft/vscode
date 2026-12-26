@@ -10,6 +10,7 @@ import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fa
 import { Color } from '../../../../base/common/color.js';
 import { equals } from '../../../../base/common/arrays.js';
 import { getErrorMessage, onUnexpectedError } from '../../../../base/common/errors.js';
+import { containsRTL } from '../../../../base/common/strings.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { markAsSingleton, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { resolveAmdNodeModulePath } from '../../../../amdX.js';
@@ -19,6 +20,7 @@ import { editorActiveLineNumber, editorDimmedLineNumber, editorGutter, editorGut
 import { EditorFontLigatures, EditorOption, editorGpuAcceleration, RenderLineNumbersType, TextEditorCursorBlinkingStyle, TextEditorCursorStyle } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import { TokenizationRegistry } from '../../../common/languages.js';
+import { TextDirection } from '../../../common/model.js';
 import { HorizontalGuidesState } from '../../../common/textModelGuides.js';
 import type { IViewLineTokens } from '../../../common/tokens/lineTokens.js';
 import type * as viewEvents from '../../../common/viewEvents.js';
@@ -39,6 +41,7 @@ import type { IEditorViewLineWidthProvider } from '../viewLines/viewLines.js';
 import type { IViewLineHitTestProvider } from '../../controller/mouseHandler.js';
 import { EditorMouseEvent, type CoordinatesRelativeToEditor } from '../../editorDom.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { EditorViewContentLabels, type IContentLabel, type IContentLabelRequest, type IPlacedContentLabel } from './editorViewContentLabels.js';
 import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editorViewGuides.js';
 import { EditorViewLineState } from './editorViewLineState.js';
 import { EditorViewMinimapPainter } from './editorViewMinimap.js';
@@ -133,6 +136,17 @@ interface ILineTextStyle {
 	/** Width-only injected text: CSS px of space before 0-based `column`. */
 	readonly gaps: readonly { readonly column: number; readonly width: number }[];
 	readonly key: string;
+}
+
+/** Before content in the DOM layer that a line leaves space for with an inline box. */
+interface IReservedContentLabel {
+	readonly label: IContentLabel;
+	/** 0-based column of the text after it. */
+	readonly column: number;
+	/** CSS px between it and that text: the padding and border of the text's own box. */
+	readonly trailing: number;
+	/** Where it starts on a line without text, which has no column to measure it from. */
+	readonly left?: number;
 }
 
 export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
@@ -283,8 +297,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * canvas. `undefined` until the first frame.
 	 */
 	private _canvasPlacement: { top: number; margin: number } | undefined;
-	/** The scroll position of the last frame. */
-	private _presentedScrollTop: number | undefined;
+	/** The scroll position for which {@link _syncStyles} last ran. */
+	private _styledScrollTop: number | undefined;
 	/**
 	 * Whether anything besides the vertical scroll position may have changed
 	 * since the last frame drew; see {@link _moveCanvas}.
@@ -326,6 +340,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private readonly _lineState = new EditorViewLineState();
 	/** Text-style key of lines built by `_buildLine`, recorded when they are sent. */
 	private readonly _builtTextStyle = new WeakMap<LineInput, string>();
+	private readonly _contentLabels: EditorViewContentLabels;
+	/** The before content each view line leaves space for, as last sent. */
+	private _sentContentLabels: (readonly IReservedContentLabel[] | undefined)[] = [];
+	/** That of lines built by `_buildLine`, recorded when they are sent. */
+	private readonly _builtContentLabels = new WeakMap<LineInput, readonly IReservedContentLabel[]>();
 	/**
 	 * Inline decorations (`inlineClassName`) with paint the renderer can apply,
 	 * by 1-based view line, from the last decoration query. Lines in
@@ -416,6 +435,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._viewLinesDomNode = viewLinesDomNode;
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
 		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
+		this._contentLabels = new EditorViewContentLabels(editorRoot);
+		this._contentLabels.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
 		const readIncrementalRendering = () => configurationService.getValue(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) !== false;
 		const readOverscan = () => configurationService.getValue(EditorViewGpu.OVERSCAN_SETTING) !== false;
@@ -466,7 +487,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 			this._deviceCanvasSize = { cssWidth: css.width, cssHeight: css.height, dpr: this._measure().dpr, width, height };
 			// Observed after layout, before paint: the frame shows sized right.
-			if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height) {
+			// An editor that was hidden can now measure its before content.
+			if (this.canvas.domNode.width !== width || this.canvas.domNode.height !== height || this._contentLabels.unmeasured) {
 				this._present();
 			}
 		};
@@ -503,6 +525,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		void this._initialize();
 	}
 
+	/** Draws the before content that text follows; `View` mounts it right above the canvas. */
+	public get contentLabelsDomNode(): FastDomNode<HTMLElement> {
+		return this._contentLabels.domNode;
+	}
+
 	/** Paints the minimap on the renderer's device; see `Minimap`. */
 	public get minimapPainter(): IMinimapPainter {
 		return this._minimapPainter;
@@ -530,6 +557,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _setReady(ready: boolean): void {
 		if (this._ready !== ready) {
 			this._ready = ready;
+			this._contentLabels.domNode.setDisplay(ready ? 'block' : 'none');
 			if (!ready) {
 				this._minimapPainter.reset();
 				this._overviewRulerPainter.reset();
@@ -976,8 +1004,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _buildLine(viewLineNumber: number, colorMap: number[], defaultForeground: number): LineInput {
 		const lineData = this._context.viewModel.getViewLineData(viewLineNumber);
 		const textStyle = this._lineTextStyle(viewLineNumber, lineData);
-		const tokens = this._buildTokens(lineData.tokens, colorMap, defaultForeground, textStyle);
+		const before = this._contentLabelsBefore(viewLineNumber, lineData);
+		let tokens = this._buildTokens(lineData.tokens, colorMap, defaultForeground, textStyle);
+		if (before.length) {
+			// The DOM splits the text's spans, and so their boxes, around the content.
+			tokens = applyTextStyleRuns(tokens, before.map(({ column }, i) => ({ start: column, end: before[i + 1]?.column ?? lineData.content.length, style: {} })));
+		}
 		const inlineBoxes = this._buildInlineBoxes(tokens, textStyle);
+		const contentLabels = this._reserveContentLabels(before, lineData, tokens, textStyle, inlineBoxes);
 		const line: LineInput = {
 			text: lineData.content,
 			tokens,
@@ -988,11 +1022,105 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			fauxIndentLength: lineData.minColumn - 1,
 			// Re-sending a line replaces its folding control too.
 			foldingControl: this._foldingControls.get(viewLineNumber - 1),
-			endLabels: this._endLabels(viewLineNumber, lineData),
+			endLabels: this._endLabels(viewLineNumber, lineData, contentLabels.length > 0),
 			...(inlineBoxes.length ? { inlineBoxes } : {}),
 		};
 		this._builtTextStyle.set(line, textStyle.key);
+		if (contentLabels.length) {
+			this._builtContentLabels.set(line, contentLabels);
+		}
 		return line;
+	}
+
+	/**
+	 * The `beforeContentClassName` content of a 1-based view line, by 0-based
+	 * column, that text follows or that is on an empty line. Content at the end
+	 * of other lines, and `afterContentClassName` content, are left to
+	 * {@link _endLabels}: a caret or selection at a column with after content
+	 * ends before it, but the renderer puts all space at a column before it.
+	 */
+	private _beforeContent(viewLineNumber: number): { column: number; request: IContentLabelRequest }[] {
+		const decorations = this._inlineDecorations.get(viewLineNumber)?.filter(decoration => decoration.type === InlineDecorationType.Before);
+		if (!decorations?.length || !this._decorationResolver.inlineBoxes) {
+			return [];
+		}
+		const viewModel = this._context.viewModel;
+		const maxColumn = viewModel.getLineMaxColumn(viewLineNumber);
+		const classNames = new Map<number, string[]>();
+		for (const { startColumn, className } of LineDecoration.filter(decorations, viewLineNumber, viewModel.getLineMinColumn(viewLineNumber), maxColumn).sort(LineDecoration.compare)) {
+			if (startColumn < maxColumn || maxColumn === 1) {
+				const atColumn = classNames.get(startColumn);
+				if (atColumn) {
+					atColumn.push(className);
+				} else {
+					classNames.set(startColumn, [className]);
+				}
+			}
+		}
+		return Array.from(classNames, ([column, atColumn]) => ({
+			column: column - 1,
+			request: { classNames: atColumn, atLineStart: column === 1, atLineEnd: maxColumn === 1 },
+		}));
+	}
+
+	/** The {@link _beforeContent} of a line that the DOM layer can draw: none in right-to-left text, where a column's offset doesn't tell which side it is on. */
+	private _contentLabelsBefore(viewLineNumber: number, lineData: ViewLineData): { column: number; label: IContentLabel }[] {
+		const content = this._beforeContent(viewLineNumber);
+		if (content.length === 0 || containsRTL(lineData.content) || this._context.viewModel.getTextDirection(viewLineNumber) === TextDirection.RTL) {
+			return [];
+		}
+		const labels: { column: number; label: IContentLabel }[] = [];
+		for (const { column, request } of content) {
+			const label = this._contentLabels.get(request);
+			if (label) {
+				labels.push({ column, label });
+			}
+		}
+		return labels;
+	}
+
+	/** Add space for `labels` to a line's `inlineBoxes`, except before collapsed text, whose columns are measured after it. */
+	private _reserveContentLabels(labels: readonly { column: number; label: IContentLabel }[], lineData: ViewLineData, tokens: readonly TokenInput[], textStyle: ILineTextStyle, inlineBoxes: InlineBoxInput[]): IReservedContentLabel[] {
+		const reserved: IReservedContentLabel[] = [];
+		for (const { column, label } of labels) {
+			if (tokens.some(token => token.startColumn === column && token.collapsed)) {
+				continue;
+			}
+			const box = inlineBoxes.find(box => box.startColumn === column && box.endColumn > column);
+			reserved.push({
+				label,
+				column,
+				trailing: (box?.paddingLeft ?? 0) + (box?.borderWidths?.[3] ?? 0),
+				...(lineData.content.length === 0 ? { left: textStyle.gaps.reduce((sum, gap) => sum + gap.width, 0) } : {}),
+			});
+		}
+		for (const { column, label } of reserved) {
+			inlineBoxes.push({ startColumn: column, endColumn: column, width: label.width });
+		}
+		return reserved;
+	}
+
+	/** Where before content starts, in CSS px from the start of its 0-based line. */
+	private _contentLabelLeft(editorView: EditorView, line: number, { label, column, trailing, left }: IReservedContentLabel): number {
+		return left ?? editorView.columnOffset(line, column) - trailing - label.width;
+	}
+
+	/** Place the before content of the lines the canvas shows, where the renderer left space for it. */
+	private _showContentLabels(editorView: EditorView, { start, end }: { start: number; end: number }, canvas: { top: number; height: number }, scrollLeft: number): void {
+		const viewLayout = this._context.viewLayout;
+		const placed: IPlacedContentLabel[] = [];
+		for (let line = start; line < end; line++) {
+			for (const reserved of this._sentContentLabels[line] ?? []) {
+				placed.push({
+					label: reserved.label,
+					left: this._contentLabelLeft(editorView, line, reserved),
+					top: viewLayout.getVerticalOffsetForLineNumber(line + 1) - canvas.top,
+					height: viewLayout.getLineHeightForLineNumber(line + 1),
+				});
+			}
+		}
+		const layoutInfo = this._context.configuration.options.get(EditorOption.layoutInfo);
+		this._contentLabels.show(placed, { left: layoutInfo.contentLeft, width: layoutInfo.contentWidth, height: canvas.height, scrollLeft });
 	}
 
 	/**
@@ -1000,20 +1128,22 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * its `beforeContentClassName` and `afterContentClassName` decorations at
 	 * the line's end, in the DOM's order (`LineDecoration.compare`). Their white
 	 * space collapses as in the view line, whose own spaces are `&nbsp;`.
-	 * Content before the end would push the text after it, so it isn't drawn.
+	 * Content before the end would push the text after it: the DOM layer draws
+	 * it, and an empty line's before content, when the line `reserved` space.
 	 */
-	private _endLabels(viewLineNumber: number, lineData: ViewLineData): LineLabelInput[] | undefined {
+	private _endLabels(viewLineNumber: number, lineData: ViewLineData, reserved: boolean): LineLabelInput[] | undefined {
 		const decorations = this._inlineDecorations.get(viewLineNumber);
 		if (!decorations) {
 			return undefined;
 		}
+		const beforeDrawn = reserved && lineData.content.length === 0;
 		const atEnd = LineDecoration.filter(decorations, viewLineNumber, lineData.minColumn, lineData.maxColumn)
-			.filter(decoration => (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After)
+			.filter(decoration => ((decoration.type === InlineDecorationType.Before && !beforeDrawn) || decoration.type === InlineDecorationType.After)
 				&& decoration.startColumn === lineData.maxColumn)
 			.sort(LineDecoration.compare);
 		const labels: LineLabelInput[] = [];
 		// Collapsible space is removed at the start of the line and after another.
-		let afterSpace = lineData.content.length === 0;
+		let afterSpace = lineData.content.length === 0 && !beforeDrawn;
 		let lastCollapsible = -1;
 		for (const decoration of atEnd) {
 			const label = this._decorationResolver.resolveContentLabel(decoration.className, decoration.type === InlineDecorationType.Before ? '::before' : '::after');
@@ -1115,7 +1245,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			key += `${decoration.inlineClassName}:${decoration.type}:${start}-${end},`;
 			if (decoration.type === InlineDecorationType.Before || decoration.type === InlineDecorationType.After) {
 				// Labels resolve again after font and theme changes.
-				key += `${this._decorationResolver.labelGeneration},`;
+				key += `${this._decorationResolver.labelGeneration}:${this._contentLabels.generation},`;
 			}
 		}
 		return key;
@@ -1417,6 +1547,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
 				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
+				this._sentContentLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtContentLabels.get(line)));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
 			}
 		} catch (err) {
@@ -1446,6 +1577,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
 		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
 		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
+		spliceUnsent(this._sentContentLabels, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
 	}
 
@@ -1569,6 +1701,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._sentGutterLabelForegrounds = [];
 			this._sentGutterLabelAligns = [];
 			this._sentTextStyle = [];
+			this._sentContentLabels = [];
 			this._lineState.reset();
 			this._lineStateDirty = true;
 			this._spliceLines(0, 0, this._context.viewModel.getLineCount());
@@ -1586,6 +1719,37 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._sentTextStyle[line - 1] = undefined;
 			}
 		}
+	}
+
+	/**
+	 * Send what decorations and other lines decide about the lines in `range`,
+	 * which the canvas shows with the editor scrolled to `scrollTop`.
+	 */
+	private _syncStyles(range: { start: number; end: number }, scrollTop: number): void {
+		this._syncModel();
+		// Before re-sending lines, which carry their folding control and label.
+		this._syncDecorations(range, this._visibleRange(), scrollTop !== this._styledScrollTop);
+		this._styledScrollTop = scrollTop;
+		this._syncLineDerivedState(range);
+	}
+
+	/**
+	 * Bring the lines on screen up to date before measuring them: the cursors,
+	 * the edit context and `ViewLines` measure earlier in a frame than it
+	 * presents, and keep what they measured, while decorations and scrolling
+	 * can bring content that moves the text.
+	 */
+	private _syncMeasuredLines(): void {
+		this._syncModel();
+		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
+		if ((!this._decorationsDirty && !this._lineStateDirty && scrollTop === this._styledScrollTop)
+			// Measured between two view events, before the mirror learned of an edit.
+			|| this._sentTextStyle.length !== this._context.viewModel.getLineCount()) {
+			return;
+		}
+		const { height, dpr } = this._measure();
+		const { top, margin } = this._canvasPlacementAt(scrollTop, height, dpr);
+		this._syncStyles(this._rendererLineRange(top, height + 2 * margin), scrollTop);
 	}
 
 	private _syncGuides({ start, end }: { start: number; end: number }): void {
@@ -1650,7 +1814,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		const { width, height, dpr } = this._measure();
 		this._editorView.setConfig(this._buildConfig());
-		this._syncModel();
+		this._syncMeasuredLines();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
 		const lines = this._rendererLineRange(scrollTop, height);
@@ -1700,6 +1864,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 
+		// The frame draws even if it otherwise only scrolls.
+		this._changedBesidesScrollTop = true;
 		const viewModel = this._context.viewModel;
 		const narrow = covered && !stale && visible !== undefined;
 		let start: number;
@@ -1767,13 +1933,15 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._mouseCursorLine = undefined;
 		this._decorationsDirty = false;
 		this._lineStateDirty = true;
+		this._contentLabels.measure(Array.from(inlineDecorations.keys()).flatMap(line => this._beforeContent(line).map(content => content.request)));
 	}
 
 	/**
 	 * Add `decoration`'s inline paint to the 1-based view lines `[start, end]`
 	 * it covers, as VS Code's `InlineModelDecorationsComputer` does, if the
 	 * renderer can paint its class. Its before/after content goes on the line
-	 * it starts/ends on, if the renderer can draw it as a label.
+	 * it starts/ends on, if the renderer can draw it as a label, or, for before
+	 * content, leave space for it.
 	 */
 	private _collectInlineDecoration(decoration: ViewModelDecoration, start: number, end: number, result: Map<number, InlineDecoration[]>): void {
 		const options = decoration.options;
@@ -1787,7 +1955,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		};
 		const content = (className: string | null | undefined, line: number, column: number, type: InlineDecorationType, pseudo: '::before' | '::after') => {
-			if (className && line >= start && line <= end && this._decorationResolver.resolveContentLabel(className, pseudo)) {
+			if (className && line >= start && line <= end
+				&& ((type === InlineDecorationType.Before && this._decorationResolver.inlineBoxes) || this._decorationResolver.resolveContentLabel(className, pseudo))) {
 				add(line, new InlineDecoration(new Range(line, column, line, column), className, type));
 			}
 		};
@@ -1987,10 +2156,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		this._editorView.setConfig(this._buildConfig());
 		const styleLines = this._rendererLineRange(canvas.top, canvas.height);
-		this._syncModel();
-		// Before re-sending lines, which carry their folding control and label.
-		this._syncDecorations(styleLines, this._visibleRange(), scrollTop !== this._presentedScrollTop);
-		this._syncLineDerivedState(styleLines);
+		if (this._contentLabels.unmeasured) {
+			this._decorationsDirty = true;
+		}
+		this._syncStyles(styleLines, scrollTop);
 		this._syncGuides(styleLines);
 		this._editorView.setViewport({
 			width,
@@ -1999,11 +2168,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			scrollLeft,
 			devicePixelRatio: dpr,
 		});
-		this._presentedScrollTop = scrollTop;
 
 		let shown: boolean;
 		try {
 			shown = this._editorView.render();
+			this._showContentLabels(this._editorView, styleLines, canvas, scrollLeft);
 		} catch (err) {
 			this._failRenderer(err);
 			return;
@@ -2037,7 +2206,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return false;
 		}
 		this._offsetCanvas(placement.top, scrollTop, dpr);
-		this._presentedScrollTop = scrollTop;
 		return true;
 	}
 
@@ -2062,7 +2230,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const editorView = this._editorView;
 		const anchor = (position: number) => editorView?.scrollAnchor?.(position, dpr) ?? Math.round(position * dpr);
 		const offset = (anchor(top) - anchor(scrollTop)) / dpr;
-		this.canvas.domNode.style.transform = offset === 0 ? '' : `translate3d(0px, ${offset}px, 0px)`;
+		const transform = offset === 0 ? '' : `translate3d(0px, ${offset}px, 0px)`;
+		this.canvas.domNode.style.transform = transform;
+		this._contentLabels.domNode.domNode.style.transform = transform;
 	}
 
 	/**
@@ -2075,6 +2245,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * scroll. See the README.
 	 */
 	private _placeCanvas(scrollTop: number, height: number, dpr: number): { top: number; height: number } {
+		this._canvasPlacement = this._canvasPlacementAt(scrollTop, height, dpr);
+		return { top: this._canvasPlacement.top, height: height + 2 * this._canvasPlacement.margin };
+	}
+
+	/** The {@link _canvasPlacement} that {@link _placeCanvas} gives the canvas. */
+	private _canvasPlacementAt(scrollTop: number, height: number, dpr: number): { top: number; margin: number } {
 		const margin = this._canOverscan(dpr) ? Math.ceil(height / 4) : 0;
 		const previous = this._canvasPlacement;
 		let top: number;
@@ -2087,8 +2263,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		} else {
 			top = scrollTop - 2 * margin;
 		}
-		this._canvasPlacement = { top: margin > 0 ? Math.max(0, Math.round(top)) : scrollTop, margin };
-		return { top: this._canvasPlacement.top, height: height + 2 * margin };
+		return { top: margin > 0 ? Math.max(0, Math.round(top)) : scrollTop, margin };
 	}
 
 	/**
@@ -2118,10 +2293,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	// --- horizontal metrics (IEditorViewLineWidthProvider) -------------------
 	//
 	// `ViewLines.renderText` runs in the render phase *before* our
-	// `render()` → `_present()`, so ensure the model mirror is current before
-	// measuring. `_syncModel` reads the final view-model state and is idempotent
-	// (a subsequent `_present` in the same frame takes an empty plan), so calling
-	// it here does not double-apply edits. The configuration is sent when it
+	// `render()` → `_present()`, so ensure the model mirror and what decorations
+	// add to its lines are current before measuring. `_syncMeasuredLines` reads
+	// the final view-model state and is idempotent (a subsequent `_present` in the
+	// same frame finds nothing to send), so calling it here does not double-apply
+	// edits. The configuration is sent when it
 	// changes (`_sendConfig`), so these needn't send it.
 
 	/**
@@ -2132,7 +2308,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncMeasuredLines();
 		const lineCount = this._context.viewModel.getLineCount();
 		const start = Math.max(0, Math.min(startLineNumber, lineCount) - 1);
 		const end = Math.max(0, Math.min(endLineNumber, lineCount) - 1);
@@ -2150,8 +2326,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView || lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncMeasuredLines();
 		this._fillLines(lineNumber - 1, lineNumber);
+		const emptyLine = this._sentContentLabels[lineNumber - 1]?.[0];
+		if (emptyLine?.left !== undefined) {
+			// After its before content, as `ViewLine` does. The renderer ends a line's text before the space there.
+			return emptyLine.left + emptyLine.label.width;
+		}
 		return this._editorView.columnOffset(lineNumber - 1, column - 1);
 	}
 
@@ -2178,10 +2359,21 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._editorView || lineNumber < 1 || lineNumber > this._context.viewModel.getLineCount()) {
 			return undefined;
 		}
-		this._syncModel();
+		this._syncMeasuredLines();
 		this._fillLines(lineNumber - 1, lineNumber);
-		const column = this._editorView.columnAtOffset(lineNumber - 1, mouseContentHorizontalOffset);
-		return column === undefined ? undefined : new Position(lineNumber, column + 1);
+		let column = this._editorView.columnAtOffset(lineNumber - 1, mouseContentHorizontalOffset);
+		if (column === undefined) {
+			return undefined;
+		}
+		for (const reserved of this._sentContentLabels[lineNumber - 1] ?? []) {
+			// The renderer halves the space between two columns. The DOM halves the
+			// character before the content, and the content belongs to the column after it.
+			if (column < reserved.column
+				&& mouseContentHorizontalOffset > (this._editorView.columnOffset(lineNumber - 1, column) + this._contentLabelLeft(this._editorView, lineNumber - 1, reserved)) / 2) {
+				column = reserved.column;
+			}
+		}
+		return new Position(lineNumber, column + 1);
 	}
 
 	// --- events --------------------------------------------------------------
@@ -2220,12 +2412,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (e.hasChanged(EditorOption.editorClassName)) {
 			this._sync.scheduleFullReload();
 			this._decorationResolver.clear();
+			this._contentLabels.clear();
 			this._decorationsDirty = true;
 		}
 		if (e.hasChanged(EditorOption.fontInfo)) {
 			// Before/after content labels and inline styles resolve in the
 			// editor's font, and lines keep what they resolved.
 			this._decorationResolver.setFontInfo(this._context.configuration.options.get(EditorOption.fontInfo));
+			this._contentLabels.setFontInfo(this._context.configuration.options.get(EditorOption.fontInfo));
 			this._sync.scheduleFullReload();
 			this._decorationsDirty = true;
 		}
@@ -2316,6 +2510,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// colors are baked into per-line tokens, so rebuild them all.
 		this._sync.scheduleFullReload();
 		this._decorationResolver.clear();
+		this._contentLabels.clear();
 		this._bracketGuideColors = undefined;
 		this._decorationsDirty = true;
 		this._lineStateDirty = true;
@@ -2343,6 +2538,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._editorView = undefined;
 		this._ready = false;
 		this.canvas.domNode.remove();
+		this._contentLabels.domNode.domNode.remove();
 		// The view lines stay, for the DOM renderer or the next one.
 		if (this._mouseCursor !== undefined) {
 			this._viewLinesDomNode.style.cursor = '';

@@ -425,6 +425,7 @@ export class View extends ViewEventHandler {
 			// fallback decorations stay above it (their backgrounds turn transparent
 			// once the renderer is ready, see editorViewGpu.css).
 			this._mountRendererNode(overflowGuard, this._editorViewGpu.canvas.domNode, this._margin.getDomNode().domNode);
+			this._mountRendererNode(overflowGuard, this._editorViewGpu.contentLabelsDomNode.domNode, this._margin.getDomNode().domNode);
 		}
 		const overlayWidgets = this._overlayWidgets.getDomNode().domNode;
 		if (this._viewGpuContext) {

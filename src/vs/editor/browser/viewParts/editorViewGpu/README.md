@@ -320,9 +320,39 @@ columns. A second probe, `.view-lines > .view-line > span > span.className` in
 the editor's font, reads the pseudo-element's computed style: its `content`
 strings, color and opacity, bold, italic, and left and right margins (`em`
 margins resolve in the editor's font, so labels resolve again when it changes).
-White space collapses as in the view line. Content that paints a box, uses
-another font or size, a text decoration, an image or a generated value, and
-content before a line's end (which would push the text after it), is not drawn.
+White space collapses as in the view line. End labels that paint a box, use
+another font or size, a text decoration, an image or a generated value are not
+drawn.
+
+`beforeContentClassName` content that text follows, such as a blame annotation
+at the start of each line, moves that text, and end labels can't. The adapter
+leaves its space with an inline box that covers no text, and
+[`EditorViewContentLabels`](./editorViewContentLabels.ts) draws it in a DOM
+layer right above the canvas. The browser measures and paints it with the
+class's own rules, so it can have a box or another font. Before content of an
+empty line is drawn there too, with the caret after it, as in the DOM. The
+renderer's `columnOffset` gives its position, so columns, selections and
+scroll width include its space, and a click on it lands at its column. It shows
+the lines the canvas shows, and moves with the canvas when that scrolls by
+compositor. The content is part of no line's text, so it is never copied.
+What decorations add to the lines on screen is sent before the frame's first
+measurement, not only when it presents, so the caret doesn't stay where the
+text was. A selection of a whole line starts after the content here, and before
+it in the DOM.
+
+Not drawn there: images (`contentIconPath`), whose size isn't known until they
+load; generated values; content out of the line's flow; content on a line with
+right-to-left text, where a column's offset doesn't tell which side of the
+content the text is on; and content before collapsed text.
+
+`afterContentClassName` content before a line's end is not drawn either. In the
+DOM, a caret, selection or decoration at its column ends before it. The
+renderer puts all the space at a column before the column's offset, so they
+would cover the content. Drawing it needs a field on `InlineBoxInput` that puts
+the space of a box that covers no text after its column's offset, for
+`columnOffset`, `columnAtOffset`, `hitTest`, `decorationRanges`, selections and
+decorations.
+
 As in the DOM, the line's width (`getLineWidth`) includes the labels, so
 clicking a folded line's `⋯` unfolds it.
 
