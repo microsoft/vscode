@@ -69,7 +69,13 @@ export function parseGitBlobUri(raw: string): IGitBlobUriFields | undefined {
 	}
 	try {
 		const query = JSON.parse(parsed.query) as Partial<IGitBlobUriQuery>;
-		if (typeof query.sessionUri === 'string' && typeof query.sha === 'string' && typeof query.repoRelativePath === 'string') {
+		if (
+			typeof query.sessionUri === 'string'
+			&& typeof query.sha === 'string'
+			&& isValidGitBlobRef(query.sha)
+			&& typeof query.repoRelativePath === 'string'
+			&& !query.repoRelativePath.includes('\0')
+		) {
 			return {
 				sessionUri: query.sessionUri,
 				sha: query.sha,
@@ -81,4 +87,9 @@ export function parseGitBlobUri(raw: string): IGitBlobUriFields | undefined {
 		return undefined;
 	}
 	return undefined;
+}
+
+/** Validates a git revision/SHA carried in a `git-blob:` URI so CLI option flags cannot be injected into `git show`. */
+export function isValidGitBlobRef(ref: string): boolean {
+	return ref.length > 0 && !ref.startsWith('-') && !/[\0\r\n\s:]/.test(ref);
 }
