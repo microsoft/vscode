@@ -259,6 +259,9 @@ export type IDelayedHoverOptions = Omit<IHoverOptions, 'target'>;
 export type IDelayedHoverAtMouseOptions = Omit<IDelayedHoverOptions, 'position' | 'appearance'> & { appearance?: Omit<IHoverAppearanceOptions, 'showPointer'> };
 
 export interface IHoverLifecycleOptions {
+	/** The fallback container for a delayed hover when its options do not set one. */
+	container?: HTMLElement;
+
 	/**
 	 * The group ID of the hover. If the group ID is the same as the currently shown hover, the
 	 * hover will be shown immediately, skipping the delay.
