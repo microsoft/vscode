@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { suite, test, type TestContext } from 'node:test';
-import { create } from 'tar';
+import { createSync } from 'tar';
 import { ensureNpmPackage, materializeNpmPackageVersion, type EnsureNpmPackageOptions } from '../npmPackage.ts';
 import { writePnpmLockfile } from './pnpmLockfileFixture.ts';
 
@@ -24,7 +24,7 @@ function createFixture(t: TestContext, fromLockfile: boolean) {
 	fs.mkdirSync(packageRoot);
 	fs.writeFileSync(path.join(packageRoot, 'package.json'), JSON.stringify({ version }));
 	const tarball = path.join(root, 'package.tgz');
-	create({ file: tarball, cwd: root, gzip: true, sync: true }, ['package']);
+	createSync({ file: tarball, cwd: root, gzip: true }, ['package']);
 	const integrity = 'sha512-' + createHash('sha512').update(fs.readFileSync(tarball)).digest('base64');
 	const nodeModulesRoot = path.join(root, 'node_modules');
 	const targetDir = path.join(nodeModulesRoot, ...packageName.split('/'));
