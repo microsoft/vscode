@@ -24,6 +24,7 @@ import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '.
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
+import { copilotCredentialBaselineScopes } from '../../../../platform/github/common/connectors/connectors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -1752,7 +1753,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		const defaultAccountScopes = this.defaultAccountConfig.authenticationProvider.scopes[0];
 		let scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
 		if (keepMinimalSignIn) {
-			const minimalScopes = await this.getMinimalSignInScopes(authProvider.id);
+			const minimalScopes = await this.getMinimalSignInScopes(authProvider.id, additionalScopes ?? []);
 			if (minimalScopes) {
 				this.logService.info('[DefaultAccount] Requesting the scopes of the existing sign-in instead of the default scopes because it was signed in without them');
 				// Unlike the additional scopes alone, these keep the new session usable as the default account's, whichever account signs in.
@@ -1768,10 +1769,11 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	/**
-	 * The accepted scopes of an existing sign-in the default account can use, when the provider has no session that grants
-	 * the default scopes, as after signing in through Settings Sync.
+	 * The scopes to keep from an existing sign-in the default account can use, when the provider has no session that grants
+	 * the default scopes, as after signing in through Settings Sync: those of the credential that already grants the
+	 * requested scopes, so that renewing it does not narrow it, and otherwise the accepted scopes of the sign-in.
 	 */
-	private async getMinimalSignInScopes(authProviderId: string): Promise<string[] | undefined> {
+	private async getMinimalSignInScopes(authProviderId: string, requestedScopes: readonly string[]): Promise<readonly string[] | undefined> {
 		const allScopes = this.defaultAccountConfig.authenticationProvider.scopes;
 		const [defaultScopes, ...minimalScopeSets] = allScopes;
 		try {
@@ -1779,7 +1781,8 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			if (!sessions || sessions.some(session => this.scopesMatch(session.scopes, defaultScopes))) {
 				return undefined;
 			}
-			return minimalScopeSets.find(minimalScopes => sessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
+			return copilotCredentialBaselineScopes(sessions, requestedScopes)
+				?? minimalScopeSets.find(minimalScopes => sessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
 		} catch (error) {
 			this.logService.warn('[DefaultAccount] Unable to check the scopes of the existing sign-in; requesting the default scopes', getErrorMessage(error));
 			return undefined;

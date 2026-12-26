@@ -2376,11 +2376,12 @@ suite('DefaultAccountProvider sign in scopes', () => {
 		assert.deepStrictEqual({
 			minimal: await signIn(agentHost, {}, { github: [settingsSync] }),
 			minimalWithoutOption: await signIn({ additionalScopes: agentHost.additionalScopes }, {}, { github: [settingsSync] }),
-			defaultScopesGranted: await signIn(agentHost, {}, { github: [settingsSync, copilot] }),
+			defaultScopesGranted: await signIn(agentHost, {}, { github: [settingsSync, session('profile', ['read:user', 'user:email']), copilot] }),
 			signedOut: await signIn(agentHost),
 			minimalOnAnotherProvider: await signIn(agentHost, { 'github.copilot.advanced.authProvider': 'github-enterprise' }, { github: [settingsSync] }),
 			minimalWithAnotherAcceptedScope: await signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true }, {}, { github: [session('profile', ['read:user'])] }),
 			minimalWithoutRequestedScopes: await signIn({ additionalScopes: [], keepMinimalSignIn: true }, {}, { github: [settingsSync] }),
+			renewalOfCredentialWithOtherGrants: await signIn(agentHost, {}, { github: [settingsSync, session('older-sign-in', ['read:user', 'user:email', 'workflow'])] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2393,6 +2394,8 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalWithAnotherAcceptedScope: [{ scopes: ['read:user', 'repo'], options: {} }],
 			// Nothing more to ask for, as when a resource without scopes renews a rejected token: still no default scopes.
 			minimalWithoutRequestedScopes: [{ scopes: ['user:email'], options: {} }],
+			// A sign-in that already grants the requested scopes is being renewed: it keeps what it grants beyond them.
+			renewalOfCredentialWithOtherGrants: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
 		});
 	});
 
