@@ -137,6 +137,9 @@ suite('Copilot Agent credential sponsorship', function () {
 					refresh_in: 1800,
 					endpoints: { api: endpoint, proxy: endpoint, telemetry: endpoint },
 				});
+			} else if (path === '/copilot-connectors/api/v1/connectors' && request.method === 'GET') {
+				connectorTokens.push(authorization);
+				json({ connectors: [] });
 			} else if (path === '/copilot-connectors/api/v1/plugins' && request.method === 'GET') {
 				connectorTokens.push(authorization);
 				json({ plugins: [] });
