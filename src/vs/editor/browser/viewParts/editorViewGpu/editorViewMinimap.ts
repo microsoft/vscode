@@ -80,6 +80,11 @@ export class EditorViewMinimapPainter implements IMinimapPainter {
 		this._surface.release(this._host.getEditorView(), canvas);
 	}
 
+	/** Free the canvas's GPU memory once the renderer is disposed for good. */
+	public releaseCanvas(): void {
+		this._surface.releaseCanvas();
+	}
+
 	private _paint(view: EditorView, canvas: HTMLCanvasElement, frame: IMinimapPainterFrame): boolean {
 		let changed = this._surface.prepare(view, canvas, frame.width, frame.height) || frame.invalidated;
 

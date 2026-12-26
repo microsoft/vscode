@@ -59,6 +59,11 @@ export class EditorViewOverviewRulerPainter implements IOverviewRulerPainter {
 		this._surface.release(this._host.getEditorView(), canvas);
 	}
 
+	/** Free the canvas's GPU memory once the renderer is disposed for good. */
+	public releaseCanvas(): void {
+		this._surface.releaseCanvas();
+	}
+
 	private _paint(view: EditorView, canvas: HTMLCanvasElement, frame: IOverviewRulerPainterFrame): boolean {
 		this._surface.prepare(view, canvas, frame.width, frame.height);
 

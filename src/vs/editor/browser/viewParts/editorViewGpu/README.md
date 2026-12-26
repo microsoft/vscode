@@ -368,6 +368,19 @@ no renderer can be created, for example when the browser has disabled WebGPU
 after repeated GPU crashes or does not restore a WebGL2 context within five
 seconds, the editor falls back to DOM rendering as after a failed start.
 
+## Releasing GPU memory
+
+The device's `lost` promise stays pending while the device lives, which with a
+shared device is as long as the window, and the package (0.0.8) keeps a disposed
+renderer and its canvas reachable from it. VS Code builds a view per model, so
+every tab switch would keep a canvas's swap buffers. After disposing the
+renderer the adapter therefore unconfigures the WebGPU context of the main, the
+minimap's and the overview ruler's canvas and shrinks them to one pixel.
+Shrinking alone isn't enough: Chromium keeps the pooled swap buffers of the old
+size until the next frame. It does so in a later task, as the renderer submits a
+task's frames at the end of it, and never while `EditorView.create` is pending.
+The loss callback the package keeps doesn't hold the adapter once disposed.
+
 ## One device per window
 
 The editors of a window share one WebGPU device and glyph atlas through the
