@@ -207,12 +207,18 @@ function getContentBounds(codeLineElement: CodeLineElement): {
 }
 
 /**
- * Attempt to reveal the element for a source line in the editor.
+ * Reveal a source line when automatic preview/editor synchronization is enabled.
  */
 export function scrollToRevealSourceLine(line: number, documentVersion: number, settingsManager: SettingsManager) {
 	if (!settingsManager.settings?.scrollPreviewWithEditor) {
 		return;
 	}
+
+	revealSourceLine(line, documentVersion);
+}
+
+/** Reveals a source line regardless of automatic preview/editor synchronization settings. */
+export function revealSourceLine(line: number, documentVersion: number): void {
 
 	if (line <= 0) {
 		window.scroll(window.scrollX, 0);

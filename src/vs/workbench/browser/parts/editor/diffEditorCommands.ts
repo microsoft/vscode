@@ -8,7 +8,7 @@ import { localize, localize2 } from '../../../../nls.js';
 import { MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { ActiveCompareEditorCanSwapContext, ActiveCustomEditorDiffCanToggleLayoutContext, TextCompareEditorActiveContext, TextCompareEditorVisibleContext } from '../../../common/contextkeys.js';
+import { ActiveCompareEditorCanSwapContext, ActiveCustomEditorDiffCanNavigateContext, ActiveCustomEditorDiffCanToggleLayoutContext, TextCompareEditorActiveContext, TextCompareEditorVisibleContext } from '../../../common/contextkeys.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { DiffEditorViewMode } from '../../../../editor/common/config/editorOptions.js';
 import { FocusTextDiffEditorMode, IDiffEditorCommandsService } from './diffEditorCommandsService.js';
@@ -46,7 +46,7 @@ export function registerDiffEditorCommands(): void {
 	KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: GOTO_NEXT_CHANGE,
 		weight: KeybindingWeight.WorkbenchContrib,
-		when: TextCompareEditorVisibleContext,
+		when: ContextKeyExpr.or(TextCompareEditorVisibleContext, ActiveCustomEditorDiffCanNavigateContext),
 		primary: KeyMod.Alt | KeyCode.F5,
 		handler: (accessor, ...args) => accessor.get(IDiffEditorCommandsService).navigateInDiffEditor(args, true)
 	});
@@ -61,7 +61,7 @@ export function registerDiffEditorCommands(): void {
 	KeybindingsRegistry.registerCommandAndKeybindingRule({
 		id: GOTO_PREVIOUS_CHANGE,
 		weight: KeybindingWeight.WorkbenchContrib,
-		when: TextCompareEditorVisibleContext,
+		when: ContextKeyExpr.or(TextCompareEditorVisibleContext, ActiveCustomEditorDiffCanNavigateContext),
 		primary: KeyMod.Alt | KeyMod.Shift | KeyCode.F5,
 		handler: (accessor, ...args) => accessor.get(IDiffEditorCommandsService).navigateInDiffEditor(args, false)
 	});

@@ -35,6 +35,14 @@ declare module 'vscode' {
 		readonly modified: WebviewPanel;
 	}
 
+	/** The direction in which to navigate between the changes of a custom editor diff. */
+	export enum CustomEditorDiffChangeDirection {
+		/** Navigate to the next change. */
+		Next = 1,
+		/** Navigate to the previous change. */
+		Previous = 2
+	}
+
 	export interface CustomReadonlyEditorProvider<T extends CustomDocument = CustomDocument> {
 
 		/**
@@ -83,5 +91,12 @@ declare module 'vscode' {
 		 * @returns Thenable indicating that the custom diff editor has been resolved.
 		 */
 		resolveCustomTextEditorSideBySideDiff?(documents: CustomEditorDiffDocuments<TextDocument>, webviewPanels: CustomEditorSideBySideDiffWebviewPanels, token: CancellationToken): Thenable<void> | void;
+
+		/**
+		 * Navigate to the next or previous change of a custom editor diff, e.g. via Go to Next Change.
+		 * @param webviewPanel The panel of the diff: the inline diff's panel, or the modified panel of a side-by-side diff.
+		 */
+		// eslint-disable-next-line local/vscode-dts-provider-naming
+		navigateCustomTextEditorDiffChange?(webviewPanel: WebviewPanel, direction: CustomEditorDiffChangeDirection, token: CancellationToken): Thenable<void> | void;
 	}
 }
