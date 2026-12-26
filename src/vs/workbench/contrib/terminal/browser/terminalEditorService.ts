@@ -241,7 +241,7 @@ export class TerminalEditorService extends Disposable implements ITerminalEditor
 
 	reviveInput(deserializedInput: IDeserializedTerminalEditorInput): EditorInput {
 		const newDeserializedInput = { ...deserializedInput, findRevivedId: true };
-		const instance = this._terminalInstanceService.createInstance({ attachPersistentProcess: newDeserializedInput }, TerminalLocation.Editor);
+		const instance = this._terminalInstanceService.createInstance({ attachPersistentProcess: newDeserializedInput, cwd: deserializedInput.cwd || undefined }, TerminalLocation.Editor);
 		const input = this._instantiationService.createInstance(TerminalEditorInput, instance.resource, instance);
 		this._registerInstance(instance.resource.path, input, instance);
 		return input;

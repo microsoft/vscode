@@ -11,6 +11,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { IShellLaunchConfig, TitleEventSource } from '../../../../../platform/terminal/common/terminal.js';
 import { EditorCloseContext, IEditorCloseEvent } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { EditorService } from '../../../../services/editor/browser/editorService.js';
@@ -28,11 +29,13 @@ suite('Workbench - TerminalEditorService', () => {
 	let onDidActiveEditorChange: Emitter<void>;
 	let onDidCloseEditor: Emitter<IEditorCloseEvent>;
 	let activeEditor: EditorInput | undefined;
+	let launchConfigs: IShellLaunchConfig[];
 
 	setup(() => {
 		onDidActiveEditorChange = store.add(new Emitter<void>());
 		onDidCloseEditor = store.add(new Emitter<IEditorCloseEvent>());
 		activeEditor = undefined;
+		launchConfigs = [];
 
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
@@ -43,14 +46,19 @@ suite('Workbench - TerminalEditorService', () => {
 			activeEditorPane: undefined,
 			visibleEditors: [],
 		}));
-		instantiationService.stub(ITerminalInstanceService, {});
+		instantiationService.stub(ITerminalInstanceService, upcastPartial<ITerminalInstanceService>({
+			createInstance: launchConfig => {
+				launchConfigs.push(launchConfig);
+				return createTerminalInstance(launchConfigs.length);
+			},
+		}));
 
 		terminalEditorService = store.add(instantiationService.createInstance(TerminalEditorService));
 	});
 
-	function createEditorTerminal(instanceId: number): EditorInput {
+	function createTerminalInstance(instanceId: number): ITerminalInstance {
 		const resource = URI.from({ scheme: Schemas.vscodeTerminal, path: `/${instanceId}` });
-		const instance = upcastPartial<ITerminalInstance>({
+		return upcastPartial<ITerminalInstance>({
 			instanceId,
 			resource,
 			waitOnExit: undefined,
@@ -64,6 +72,11 @@ suite('Workbench - TerminalEditorService', () => {
 			capabilities: upcastPartial<ITerminalInstance['capabilities']>({ onDidChangeCapabilities: Event.None }),
 			dispose: () => { },
 		});
+	}
+
+	function createEditorTerminal(instanceId: number): EditorInput {
+		const instance = createTerminalInstance(instanceId);
+		const resource = instance.resource;
 		terminalEditorService.resolveResource(instance);
 		const input = store.add(terminalEditorService.getInputFromResource(resource));
 		activeEditor = input;
@@ -94,6 +107,12 @@ suite('Workbench - TerminalEditorService', () => {
 		onDidCloseEditor.fire({ editor: input, groupId: 1, index: 0, sticky: false, context: EditorCloseContext.UNKNOWN });
 
 		deepStrictEqual(getState(), { instances: [], activeInstance: undefined });
+	});
+
+	test('restores a terminal editor in its saved cwd in case its process is gone', () => {
+		store.add(terminalEditorService.reviveInput({ id: 5, pid: 10, title: 'bash', titleSource: TitleEventSource.Process, cwd: '/saved/dir', icon: undefined, color: undefined, shellIntegrationNonce: '' }));
+
+		deepStrictEqual(launchConfigs.map(config => ({ cwd: config.cwd, attachId: config.attachPersistentProcess?.id })), [{ cwd: '/saved/dir', attachId: 5 }]);
 	});
 });
 
