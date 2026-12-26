@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { createAttributedPermissionResult, type AttributedPermissionResult, type PermissionDecisionSource, type PermissionRequestResult, type PermissionResult } from '@microsoft/copilot-sdk';
+import { acceptAssistedApproval, createAttributedPermissionResult, type AttributedPermissionResult, type PermissionDecisionSource, type PermissionRequestResult, type PermissionResult } from '@microsoft/copilot-sdk';
 import type { IAgentHostToolApprovalReport } from '../agentHostTelemetryReporter.js';
 
 /**
@@ -13,6 +13,9 @@ import type { IAgentHostToolApprovalReport } from '../agentHostTelemetryReporter
 export function attributePermissionResult(result: PermissionRequestResult, source: PermissionDecisionSource | undefined, userFeedback?: string): PermissionRequestResult | AttributedPermissionResult {
 	if (!source || result.kind === 'no-result') {
 		return result;
+	}
+	if (source === 'assisted_approval' && result.kind === 'approve-once') {
+		return acceptAssistedApproval();
 	}
 	if (source === 'human_response') {
 		return createAttributedPermissionResult(result, {
