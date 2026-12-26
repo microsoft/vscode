@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { deepStrictEqual } from 'assert';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -131,6 +132,18 @@ suite('Workbench - TerminalUriLinkDetector', () => {
 			{ range: [[1, 1], [28, 1]], uri: URI.parse('file:///c:/folder/file') }
 		]);
 	});
+	test('limits file resolution without dropping subsequent web links', async () => {
+		const files = Array.from({ length: 11 }, (_, i) => URI.file(`/${i}`));
+		validResources = files;
+		const web = URI.parse('https://vscode.dev');
+		const text = [...files, web].map(uri => uri.toString()).join(' ');
+		await new Promise<void>(resolve => xterm.write(text, resolve));
+		const endLine = xterm.buffer.active.cursorY;
+		const lines = Array.from({ length: endLine + 1 }, (_, i) => xterm.buffer.active.getLine(i)!);
+		const links = await detector.detect(lines, 0, endLine);
+		deepStrictEqual(links.map(link => link.uri?.toString()), [...files.slice(0, 10), web].map(uri => uri.toString()));
+	});
+
 	test('should filter out https:// link that exceed 4096 characters', async () => {
 		// 8 + 200 * 10 = 2008 characters
 		await assertLink(TerminalBuiltinLinkType.Url, `https://${'foobarbaz/'.repeat(200)}`, [{
