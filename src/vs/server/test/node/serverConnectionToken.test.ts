@@ -30,6 +30,17 @@ suite('parseServerConnectionToken', () => {
 		assert.ok(result.type === ServerConnectionTokenType.Mandatory);
 	});
 
+	test('MandatoryServerConnectionToken.validate rejects mismatched, wrong-length, and non-string tokens', () => {
+		const token = new MandatoryServerConnectionToken('secret-token-123');
+		assert.deepStrictEqual([
+			token.validate('secret-token-123'),
+			token.validate('secret-token-124'),
+			token.validate('secret-token'),
+			token.validate(['secret-token-123']),
+			token.validate(undefined),
+		], [true, false, false, false, false]);
+	});
+
 	test('--without-connection-token', async () => {
 		const result = await parseServerConnectionToken({ 'without-connection-token': true } as ServerParsedArgs, async () => 'defaultTokenValue');
 		assert.ok(!(result instanceof ServerConnectionTokenParseError));
