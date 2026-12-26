@@ -51,7 +51,7 @@ export function update(numString: string, delta: number): string {
 
 	if (/^\-?\./.test(numString)) {
 		// omit integer part
-		output = output.replace(/^(\-?)0+/, '$1');
+		output = output.replace(/^(-?)0\./, '$1.');
 	}
 
 	return output;
