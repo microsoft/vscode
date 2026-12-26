@@ -146,6 +146,27 @@ suite('importedTurnsFromChatModel', () => {
 		]);
 	});
 
+	test('preserves provider prefix for BYOK models when resolving imported Copilot models', () => {
+		const languageModels = {
+			lookupLanguageModel: (identifier: string) => {
+				switch (identifier) {
+					case 'oaicopilot/deepseek-flash::zh':
+						return { id: 'deepseek-flash::zh', vendor: 'oaicopilot', isBYOK: true };
+					case 'oaicopilot/Work/deepseek-flash::zh':
+						return { id: 'deepseek-flash::zh', vendor: 'oaicopilot', isBYOK: true };
+					case 'copilotcli:oaicopilot/deepseek-flash::zh':
+						return { id: 'oaicopilot/deepseek-flash::zh', vendor: 'copilotcli', isBYOK: true, targetChatSessionType: 'copilotcli' };
+					default:
+						return undefined;
+				}
+			},
+		} as unknown as ILanguageModelsService;
+
+		assert.deepStrictEqual(resolveImportedCopilotModel(languageModels, 'oaicopilot/deepseek-flash::zh'), { id: 'oaicopilot/deepseek-flash::zh' });
+		assert.deepStrictEqual(resolveImportedCopilotModel(languageModels, 'oaicopilot/Work/deepseek-flash::zh'), { id: 'oaicopilot/Work/deepseek-flash::zh' });
+		assert.deepStrictEqual(resolveImportedCopilotModel(languageModels, 'copilotcli:oaicopilot/deepseek-flash::zh'), { id: 'oaicopilot/deepseek-flash::zh' });
+	});
+
 	test('labels a migrated image by its bytes when the entry has no MIME type', () => {
 		const jpeg = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
 		const png = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
