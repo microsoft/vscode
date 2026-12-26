@@ -345,6 +345,11 @@ export class BrowserSession {
 		return this._network;
 	}
 
+	/** Whether outgoing requests from this session are restricted by network filtering. */
+	get isNetworkFilterEnabled(): boolean {
+		return this._networkFilterEnabled;
+	}
+
 	/** Whether the file system of this session's remote network distinguishes paths by case (strict if unknown), or `undefined` for the local network, which follows the client. */
 	get isPathCaseSensitive(): boolean | undefined {
 		return this._network && (BrowserSession._remoteFileAccess.get(this._network.authority)?.caseSensitive ?? true);

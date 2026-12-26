@@ -8,7 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CDPBrowserProxy } from '../../../common/cdp/proxy.js';
-import { CDPBrowserVersion, CDPCookie, CDPEvent, CDPTargetInfo, CDPWindowBounds, ICDPBrowserTarget, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../../../common/cdp/types.js';
+import { CDPBrowserVersion, CDPCookie, CDPErrorCode, CDPEvent, CDPMethodNotFoundError, CDPTargetInfo, CDPWindowBounds, ICDPBrowserTarget, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../../../common/cdp/types.js';
 
 class TestConnection extends Disposable implements ICDPConnection {
 
@@ -108,6 +108,7 @@ class TestBrowserTarget extends TestTarget implements ICDPBrowserTarget {
 	readonly disposedContexts: string[] = [];
 	readonly requestedCookieContexts: (string | undefined)[] = [];
 	cookies: CDPCookie[] = [];
+	getCookiesError: Error | undefined;
 	createdTarget: TestTarget | undefined;
 
 	constructor() {
@@ -164,6 +165,9 @@ class TestBrowserTarget extends TestTarget implements ICDPBrowserTarget {
 
 	async getCookies(browserContextId?: string): Promise<CDPCookie[]> {
 		this.requestedCookieContexts.push(browserContextId);
+		if (this.getCookiesError) {
+			throw this.getCookiesError;
+		}
 		return this.cookies;
 	}
 }
@@ -555,5 +559,23 @@ suite('CDPBrowserProxy', () => {
 			requestedCookieContexts: [undefined, 'context-1', 'context-1'],
 			pageCommands: [{ method: 'Storage.getCookies', params: { browserContextId: 'context-1' } }],
 		});
+	});
+
+	test('preserves CDPMethodNotFoundError from Storage.getCookies', async () => {
+		const { browserTarget, proxy } = createProxy();
+		browserTarget.getCookiesError = new CDPMethodNotFoundError('Storage.getCookies');
+		const responses: unknown[] = [];
+		store.add(proxy.onMessage(message => responses.push(message)));
+
+		await proxy.sendMessage({ id: 1, method: 'Storage.getCookies', params: { browserContextId: 'context-1' } });
+
+		assert.deepStrictEqual(responses, [{
+			id: 1,
+			error: {
+				code: CDPErrorCode.MethodNotFound,
+				message: 'Method not found: Storage.getCookies',
+			},
+			sessionId: undefined,
+		}]);
 	});
 });
