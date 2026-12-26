@@ -1588,6 +1588,13 @@ export interface IEditorCommentsOptions {
 	 */
 	insertSpace?: boolean;
 	/**
+	 * The character inserted after the line comment token when `insertSpace` is enabled:
+	 * always a space, or the file's indentation character (a tab when indenting with tabs).
+	 * Block comments always use a space.
+	 * Defaults to 'space'.
+	 */
+	lineCommentSpaceCharacter?: 'space' | 'indentation';
+	/**
 	 * Ignore empty lines when inserting line comments.
 	 * Defaults to true.
 	 */
@@ -1604,6 +1611,7 @@ class EditorComments extends BaseEditorOption<EditorOption.comments, IEditorComm
 	constructor() {
 		const defaults: EditorCommentsOptions = {
 			insertSpace: true,
+			lineCommentSpaceCharacter: 'space',
 			ignoreEmptyLines: true,
 		};
 		super(
@@ -1613,6 +1621,16 @@ class EditorComments extends BaseEditorOption<EditorOption.comments, IEditorComm
 					type: 'boolean',
 					default: defaults.insertSpace,
 					description: nls.localize('comments.insertSpace', "Controls whether a space character is inserted when commenting.")
+				},
+				'editor.comments.lineCommentSpaceCharacter': {
+					type: 'string',
+					enum: ['space', 'indentation'],
+					enumDescriptions: [
+						nls.localize('comments.lineCommentSpaceCharacter.space', "Insert a space after the line comment token."),
+						nls.localize('comments.lineCommentSpaceCharacter.indentation', "Insert the indentation character after the line comment token: a tab when indenting with tabs, otherwise a space."),
+					],
+					default: defaults.lineCommentSpaceCharacter,
+					markdownDescription: nls.localize('comments.lineCommentSpaceCharacter', "Controls which character is inserted after the line comment token when {0} is enabled. Block comments always use a space.", '`#editor.comments.insertSpace#`')
 				},
 				'editor.comments.ignoreEmptyLines': {
 					type: 'boolean',
@@ -1630,6 +1648,7 @@ class EditorComments extends BaseEditorOption<EditorOption.comments, IEditorComm
 		const input = _input as Unknown<IEditorCommentsOptions>;
 		return {
 			insertSpace: boolean(input.insertSpace, this.defaultValue.insertSpace),
+			lineCommentSpaceCharacter: stringSet<'space' | 'indentation'>(input.lineCommentSpaceCharacter, this.defaultValue.lineCommentSpaceCharacter, ['space', 'indentation']),
 			ignoreEmptyLines: boolean(input.ignoreEmptyLines, this.defaultValue.ignoreEmptyLines),
 		};
 	}

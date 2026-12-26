@@ -9,7 +9,7 @@ import { Selection, ISelection } from '../../common/core/selection.js';
 import { ICommand, IEditOperationBuilder } from '../../common/editorCommon.js';
 import { ITextModel } from '../../common/model.js';
 import { instantiateTestCodeEditor, createCodeEditorServices } from './testCodeEditor.js';
-import { instantiateTextModel } from '../common/testTextModel.js';
+import { instantiateTextModel, IRelaxedTextModelCreationOptions } from '../common/testTextModel.js';
 import { ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { ISingleEditOperation } from '../../common/core/editOperation.js';
@@ -22,14 +22,15 @@ export function testCommand(
 	expectedLines: string[],
 	expectedSelection: Selection,
 	forceTokenization?: boolean,
-	prepare?: (accessor: ServicesAccessor, disposables: DisposableStore) => void
+	prepare?: (accessor: ServicesAccessor, disposables: DisposableStore) => void,
+	modelOptions?: IRelaxedTextModelCreationOptions
 ): void {
 	const disposables = new DisposableStore();
 	const instantiationService = createCodeEditorServices(disposables);
 	if (prepare) {
 		instantiationService.invokeFunction(prepare, disposables);
 	}
-	const model = disposables.add(instantiateTextModel(instantiationService, lines.join('\n'), languageId));
+	const model = disposables.add(instantiateTextModel(instantiationService, lines.join('\n'), languageId, modelOptions));
 	const editor = disposables.add(instantiateTestCodeEditor(instantiationService, model));
 	const viewModel = editor.getViewModel()!;
 
