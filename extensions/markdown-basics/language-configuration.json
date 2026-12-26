@@ -39,7 +39,9 @@
 			"open": "<",
 			"close": ">",
 			"notIn": [
-				"string"
+				"string",
+				"scope:meta.math.inline.delimited.markdown",
+				"scope:meta.math.block.double-dollar.markdown"
 			]
 		},
 	],

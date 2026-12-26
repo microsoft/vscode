@@ -214,6 +214,10 @@ export interface IAutoClosingPair {
 }
 
 export interface IAutoClosingPairConditional extends IAutoClosingPair {
+	/**
+	 * Exclude standard token types (`string`, `comment`, `regex`) or an exact TextMate scope (`scope:<name>`) of the typed character.
+	 * Scope exclusions are ignored when TextMate scopes are unavailable.
+	 */
 	notIn?: string[];
 	beforeText?: RegExp;
 }
@@ -290,6 +294,7 @@ export class StandardAutoClosingPairConditional {
 	readonly open: string;
 	readonly close: string;
 	readonly beforeText: RegExp | undefined;
+	readonly notInScopes: ReadonlySet<string> | undefined;
 	private readonly _inString: boolean;
 	private readonly _inComment: boolean;
 	private readonly _inRegEx: boolean;
@@ -306,6 +311,7 @@ export class StandardAutoClosingPairConditional {
 		this._inComment = true;
 		this._inRegEx = true;
 
+		let notInScopes: Set<string> | undefined;
 		if (Array.isArray(source.notIn)) {
 			for (let i = 0, len = source.notIn.length; i < len; i++) {
 				const notIn: string = source.notIn[i];
@@ -319,9 +325,14 @@ export class StandardAutoClosingPairConditional {
 					case 'regex':
 						this._inRegEx = false;
 						break;
+					default:
+						if (typeof notIn === 'string' && notIn.startsWith('scope:')) {
+							(notInScopes ??= new Set()).add(notIn.slice('scope:'.length));
+						}
 				}
 			}
 		}
+		this.notInScopes = notInScopes;
 	}
 
 	public shouldAutoCloseBefore(text: string): boolean {

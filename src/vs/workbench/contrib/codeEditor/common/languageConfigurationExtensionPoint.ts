@@ -611,9 +611,12 @@ const schema: IJSONSchema = {
 						},
 						notIn: {
 							type: 'array',
-							description: nls.localize('schema.autoClosingPairs.notIn', 'Defines a list of scopes where the auto pairs are disabled.'),
+							description: nls.localize('schema.autoClosingPairs.notIn', 'Defines where the pair is disabled. Use `scope:<name>` to match an exact TextMate scope of the typed character. Scope exclusions are ignored when TextMate scopes are unavailable.'),
 							items: {
-								enum: ['string', 'comment']
+								anyOf: [
+									{ enum: ['string', 'comment', 'regex'] },
+									{ type: 'string', pattern: '^scope:\\S+$' }
+								]
 							}
 						},
 						beforeText: {

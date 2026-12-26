@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import sinon from 'sinon';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
@@ -1268,7 +1269,7 @@ suite('Editor Controller', () => {
 		}));
 	}
 
-	function setupAutoClosingLanguageTokenization() {
+	function setupAutoClosingLanguageTokenization(getTokenScopes?: ITokenizationSupport['getTokenScopes']) {
 		class BaseState implements IState {
 			constructor(
 				public readonly parent: State | null = null
@@ -1307,6 +1308,7 @@ suite('Editor Controller', () => {
 		const encodedLanguageId = languageService.languageIdCodec.encodeLanguageId(autoClosingLanguageId);
 		disposables.add(TokenizationRegistry.register(autoClosingLanguageId, {
 			getInitialState: () => new BaseState(),
+			getTokenScopes,
 			tokenize: undefined!,
 			tokenizeEncoded: function (line: string, hasEOL: boolean, _state: IState): EncodedTokenizationResult {
 				let state = <State>_state;
@@ -4918,6 +4920,57 @@ suite('Editor Controller', () => {
 				['\tbegi', ['[2,6 -> 2,6]']],
 			]);
 		});
+	});
+
+	test('autoClosingPairs - check the scope of the inserted character, not the adjacent token', () => {
+		const scopeQueries: string[] = [];
+		setupAutoClosingLanguageTokenization((line, offset) => {
+			scopeQueries.push(line[offset]);
+			return line.slice(offset - 1, offset + 1) === '<<' ? ['source.test', 'keyword.operator.shift'] : undefined;
+		});
+		disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+			autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift'] }, { open: '(', close: ')' }]
+		}));
+		usingCursor({ text: ['x <  1'], languageId: autoClosingLanguageId }, (editor, model, viewModel) => {
+			assertType(editor, model, viewModel, 1, 4, '<', '<', 'the second < makes a shift operator');
+			assertType(editor, model, viewModel, 1, 5, '<', '<>', 'unknown scopes leave pairing alone');
+			assertType(editor, model, viewModel, 1, 4, '(', '()', 'other pairs do not query scopes');
+			assert.deepStrictEqual(scopeQueries, ['<', '<']);
+		});
+	});
+
+	test('autoClosingPairs - unavailable scopes do not override standard token exclusions', () => {
+		setupAutoClosingLanguageTokenization();
+		disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+			autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift', 'string'] }]
+		}));
+		usingCursor({ text: ['x < 1; "x  y"'], languageId: autoClosingLanguageId }, (editor, model, viewModel) => {
+			assertType(editor, model, viewModel, 1, 4, '<', '<>', 'without scope support the angle pair still closes');
+			assertType(editor, model, viewModel, 1, 11, '<', '<', 'the string exclusion still applies');
+		});
+	});
+
+	test('autoClosingPairs - scope queries share the typing budget across cursors', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+		try {
+			const budgets: number[] = [];
+			setupAutoClosingLanguageTokenization((_line, _offset, _state, timeLimit) => {
+				budgets.push(timeLimit);
+				clock.tick(budgets.length === 1 ? 1 : timeLimit);
+				return undefined;
+			});
+			disposables.add(languageConfigurationService.register(autoClosingLanguageId, {
+				autoClosingPairs: [{ open: '<', close: '>', notIn: ['scope:keyword.operator.shift'] }]
+			}));
+			usingCursor({ text: ['a', 'b', 'c'], languageId: autoClosingLanguageId }, (_editor, model, viewModel) => {
+				model.tokenization.forceTokenization(3);
+				viewModel.setSelections('test', [1, 2, 3].map(line => new Selection(line, 2, line, 2)));
+				viewModel.type('<', 'keyboard');
+				assert.deepStrictEqual({ budgets, lines: model.getLinesContent() }, { budgets: [5, 4], lines: ['a<>', 'b<>', 'c<>'] });
+			});
+		} finally {
+			clock.restore();
+		}
 	});
 
 	test('autoClosingPairs - beforeText', () => {
