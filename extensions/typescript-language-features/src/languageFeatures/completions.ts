@@ -390,8 +390,9 @@ class MyCompletionItem extends vscode.CompletionItem {
 	}
 
 	private getFilterText(line: string, insertText: string | undefined): string | undefined {
-		// Handle private field completions
-		if (this.tsEntry.name.startsWith('#')) {
+		// Handle private field completions. Entries with a replacement span are skipped: these are either string contents,
+		// which must keep their leading `#`, or accesses such as `?.#foo`, which already use the insert text. #354625
+		if (this.tsEntry.name.startsWith('#') && !this.tsEntry.replacementSpan) {
 			const wordRange = this.completionContext.wordRange;
 			const wordStart = wordRange ? line.charAt(wordRange.start.character) : undefined;
 			if (insertText) {

@@ -178,6 +178,42 @@ suite.skip('TypeScript Completions', () => {
 			));
 	});
 
+	test('Should complete string literals that start with `#`. #354625', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
+				`type Pointer = '#/details/bic' | '#/details/iban';`,
+				`const p: Pointer = '#/details/b$0';`,
+			);
+
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
+
+			assertEditorContents(editor,
+				joinLines(
+					`type Pointer = '#/details/bic' | '#/details/iban';`,
+					`const p: Pointer = '#/details/bic';`,
+				),
+				`Config: ${config}`);
+		});
+	});
+
+	test('Should complete quoted property names that start with `#`. #354625', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
+				`const obj = { '#/details/bic': 1, '#/details/iban': 2 };`,
+				`obj['#/details/b$0'];`,
+			);
+
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
+
+			assertEditorContents(editor,
+				joinLines(
+					`const obj = { '#/details/bic': 1, '#/details/iban': 2 };`,
+					`obj['#/details/bic'];`,
+				),
+				`Config: ${config}`);
+		});
+	});
+
 	test('completeFunctionCalls should complete function parameters when at end of word', async () => {
 		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
@@ -409,39 +445,22 @@ suite.skip('TypeScript Completions', () => {
 			));
 	});
 
-	test('Accepting string completion inside string using `insert` mode should insert', async () => {
-		await updateConfig(testDocumentUri, { [Config.insertMode]: 'insert' });
-
-		const editor = await createTestEditor(testDocumentUri,
-			`const abc = { 'xy z': 123 }`,
-			`abc["x$0y w"]`
-		);
-
-		await acceptFirstSuggestion(testDocumentUri, _disposables);
-
-		assertEditorContents(editor,
-			joinLines(
+	test('Accepting string completion inside string should replace the entire string', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
 				`const abc = { 'xy z': 123 }`,
-				`abc["xy zy w"]`
-			));
-	});
+				`abc["x$0y w"]`
+			);
 
-	// Waiting on https://github.com/microsoft/TypeScript/issues/35602
-	test.skip('Accepting string completion inside string using insert mode should insert', async () => {
-		await updateConfig(testDocumentUri, { [Config.insertMode]: 'replace' });
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
 
-		const editor = await createTestEditor(testDocumentUri,
-			`const abc = { 'xy z': 123 }`,
-			`abc["x$0y w"]`
-		);
-
-		await acceptFirstSuggestion(testDocumentUri, _disposables);
-
-		assertEditorContents(editor,
-			joinLines(
-				`const abc = { 'xy z': 123 }`,
-				`abc["xy w"]`
-			));
+			assertEditorContents(editor,
+				joinLines(
+					`const abc = { 'xy z': 123 }`,
+					`abc["xy z"]`
+				),
+				`Config: ${config}`);
+		});
 	});
 
 	test('Private field completions on `this.#` should work', async () => {
@@ -548,54 +567,30 @@ suite.skip('TypeScript Completions', () => {
 		});
 	});
 
-	test('Accepting a completion for async property in `insert` mode should insert and add await', async () => {
-		await updateConfig(testDocumentUri, { [Config.insertMode]: 'insert' });
-
-		const editor = await createTestEditor(testDocumentUri,
-			`class A {`,
-			`  xyz = Promise.resolve({ 'abc': 1 });`,
-			`  async foo() {`,
-			`    this.xyz.ab$0c`,
-			`  }`,
-			`}`,
-		);
-
-		await acceptFirstSuggestion(testDocumentUri, _disposables);
-
-		assertEditorContents(editor,
-			joinLines(
+	test('Accepting a completion for async property should replace and add await', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
 				`class A {`,
 				`  xyz = Promise.resolve({ 'abc': 1 });`,
 				`  async foo() {`,
-				`    (await this.xyz).abcc`,
+				`    this.xyz.ab$0c`,
 				`  }`,
 				`}`,
-			));
-	});
+			);
 
-	test('Accepting a completion for async property in `replace` mode should replace and add await', async () => {
-		await updateConfig(testDocumentUri, { [Config.insertMode]: 'replace' });
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
 
-		const editor = await createTestEditor(testDocumentUri,
-			`class A {`,
-			`  xyz = Promise.resolve({ 'abc': 1 });`,
-			`  async foo() {`,
-			`    this.xyz.ab$0c`,
-			`  }`,
-			`}`,
-		);
-
-		await acceptFirstSuggestion(testDocumentUri, _disposables);
-
-		assertEditorContents(editor,
-			joinLines(
-				`class A {`,
-				`  xyz = Promise.resolve({ 'abc': 1 });`,
-				`  async foo() {`,
-				`    (await this.xyz).abc`,
-				`  }`,
-				`}`,
-			));
+			assertEditorContents(editor,
+				joinLines(
+					`class A {`,
+					`  xyz = Promise.resolve({ 'abc': 1 });`,
+					`  async foo() {`,
+					`    (await this.xyz).abc`,
+					`  }`,
+					`}`,
+				),
+				`Config: ${config}`);
+		});
 	});
 
 	test.skip('Accepting a completion for async string property should add await plus brackets', async () => {
