@@ -283,4 +283,20 @@ suite('Editor Modes - Link Computer', () => {
 			`          https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/withResolvers                       `,
 		);
 	});
+
+	test('resets square-bracket state after a terminated link with an unclosed [', () => {
+		assert.deepStrictEqual(
+			myComputeLinks(['"https://a.com/[x" https://b.com/hello world']),
+			[
+				{
+					range: { startLineNumber: 1, startColumn: 2, endLineNumber: 1, endColumn: 18 },
+					url: 'https://a.com/[x'
+				},
+				{
+					range: { startLineNumber: 1, startColumn: 20, endLineNumber: 1, endColumn: 39 },
+					url: 'https://b.com/hello'
+				}
+			]
+		);
+	});
 });
