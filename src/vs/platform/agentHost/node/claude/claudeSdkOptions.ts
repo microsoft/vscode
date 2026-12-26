@@ -8,6 +8,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { tmpdir } from 'os';
 import { delimiter, dirname, normalize } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { isWindows } from '../../../../base/common/platform.js';
 import { rgDiskPath } from '../../../../base/node/ripgrep.js';
 import { AiAgentEnvValue, AiAgentEnvVar } from '../../../chat/common/aiAgentEnv.js';
 import { ClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
@@ -105,9 +106,10 @@ export interface IBuildOptionsInput {
  * Deterministic over its declared inputs plus three ambient reads:
  *   1. `process.env.PATH` (composed into `Options.settings.env.PATH`
  *      so ripgrep wins over any system install),
- *   2. `process.env` keys via {@link buildSubprocessEnv} (used to
- *      strip `VSCODE_*` / `ELECTRON_*` / `NODE_OPTIONS` /
- *      `ANTHROPIC_API_KEY` from the spawn env),
+ *   2. `process.env` keys via {@link buildSubprocessEnv} (inherits the
+ *      host environment while removing VS Code/Electron runtime internals
+ *      and, in proxy mode, personal Claude credentials, alternate-provider
+ *      routing, and ambient telemetry, plus adding loopback to `NO_PROXY`),
  *   3. the memoized `rgDiskPath()` lookup.
  * The returned options carry the caller-supplied `abortController` so a
  * racing dispose unwinds `sdk.startup()` cleanly.
@@ -294,36 +296,6 @@ export function buildModelEnumerationOptions(): Options {
 	};
 }
 
-/**
- * Build the {@link Options.env} payload for the Claude subprocess.
- *
- * SDK >= 0.3 **replaces** the subprocess environment with `Options.env` — it is
- * NOT merged with `process.env` (sdk.d.ts:1402-1405: "this value REPLACES the
- * subprocess environment entirely … Spread `process.env` yourself"). Keys whose
- * value is `undefined` are dropped from the spawned env.
- *
- * Two modes, gated by `proxied`:
- *
- * - **Proxied (Copilot-routed), `true` (default):** a *sparse* env. Credentials
- *   reach the CLI via `settings.env` (the per-session proxy bearer), so the
- *   subprocess env stays minimal and the user's personal `ANTHROPIC_API_KEY`
- *   must not leak to the Copilot proxy (stripped). `PATH` for ripgrep is
- *   supplied through `settings.env`, not here.
- *
- * - **Native (BYO-Anthropic), `false`:** inherit the real `process.env` so the
- *   user's own credentials (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`,
- *   or `ANTHROPIC_API_KEY`) and `PATH` actually reach the `claude` subprocess.
- *   Without this spread, replace semantics wipe the inherited token and the CLI
- *   reports "Not logged in".
- *
- * In both modes the agent host's own `NODE_OPTIONS`, `ELECTRON_*`, and
- * `VSCODE_*` variables are stripped (they break the Electron-node subprocess),
- * `ELECTRON_RUN_AS_NODE=1` is set, and `AI_AGENT` is pinned so the sparse
- * proxied env still announces the originating VS Code surface. Mirror of the
- * strip pattern in `CopilotAgent._ensureClient()`.
- *
- * Exported for unit testing as a pure function over `process.env`.
- */
 export function buildClaudeTelemetryEnv(config: IAgentHostNativeOTelConfig | undefined, traceContext?: IAgentHostTraceContext): Record<string, string> {
 	if (!config) {
 		return {};
@@ -384,30 +356,139 @@ function resolveSignalEndpoint(endpoint: string, signal: 'logs' | 'metrics', pro
 	}
 }
 
-export function buildSubprocessEnv(proxied: boolean = true): Record<string, string | undefined> {
-	// Proxy mode: a sparse env (creds arrive via settings.env), and the user's
-	// personal ANTHROPIC_API_KEY must not leak to the Copilot proxy.
-	// Native mode: inherit the real env so the user's own credentials + PATH
-	// reach the subprocess (replace semantics wipe anything not present here).
-	const env: Record<string, string | undefined> = proxied
-		? {
-			ELECTRON_RUN_AS_NODE: '1',
-			NODE_OPTIONS: undefined,
-			ANTHROPIC_API_KEY: undefined,
-			HOME: process.env['HOME'],
-			USERPROFILE: process.env['USERPROFILE'],
-			// Load rules from additional directories https://code.claude.com/docs/en/memory#load-from-additional-directories
-			CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1'
+const proxyExcludedEnvPrefixes = [
+	'VSCODE_',
+	'ELECTRON_',
+	'ANTHROPIC_',
+	'CLAUDE_CODE_OAUTH_',
+	'OTEL_',
+	'ANT_OTEL_',
+	'CLAUDE_CODE_OTEL_',
+] as const;
+
+// Provider selectors are explicit: CLAUDE_CODE_USE_* also contains tool preferences.
+const proxyExcludedEnvVars = new Set([
+	'CLAUDE_CODE_USE_BEDROCK',
+	'CLAUDE_CODE_USE_VERTEX',
+	'CLAUDE_CODE_USE_FOUNDRY',
+	'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+	'CLAUDE_CODE_USE_MANTLE',
+	'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+	'CLAUDE_CODE_USE_GATEWAY',
+	'AWS_BEARER_TOKEN_BEDROCK',
+	'CLAUDE_CODE_API_BASE_URL',
+	'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR',
+	'CLAUDE_CODE_GATEWAY_TOKEN',
+	'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
+	'CLAUDE_CODE_CLIENT_CERT',
+	'CLAUDE_CODE_CLIENT_KEY',
+	'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+	'CLAUDE_CODE_EXTRA_BODY',
+	// Host telemetry is applied separately by buildOptions, after filtering.
+	'CLAUDE_CODE_ENABLE_TELEMETRY',
+	'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA',
+	'ENABLE_ENHANCED_TELEMETRY_BETA',
+	'TRACEPARENT',
+	'TRACESTATE',
+	'BETA_TRACING_ENDPOINT',
+	'ENABLE_BETA_TRACING_DETAILED',
+]);
+
+const loopbackNoProxyEntries = ['127.0.0.1', 'localhost', '::1'] as const;
+
+function isRemovedFromProxyEnv(name: string): boolean {
+	return name === 'NODE_OPTIONS'
+		|| name === AiAgentEnvVar
+		|| name === 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD'
+		|| proxyExcludedEnvVars.has(name)
+		|| proxyExcludedEnvPrefixes.some(prefix => name.startsWith(prefix));
+}
+
+function addLoopbackToNoProxy(env: Record<string, string | undefined>): void {
+	const hasLowercaseNoProxy = !isWindows && Object.prototype.hasOwnProperty.call(env, 'no_proxy');
+	const rawValues: string[] = [];
+	if (isWindows) {
+		for (const key of Object.keys(env)) {
+			if (key.toUpperCase() === 'NO_PROXY') {
+				if (env[key]) {
+					rawValues.push(env[key]);
+				}
+				delete env[key];
+			}
 		}
-		: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: undefined };
-	// Replace semantics mean the sparse (proxied) env would otherwise drop the
-	// agent host's own marker, so set it in both modes. See `AiAgentEnvVar`.
-	env[AiAgentEnvVar] = AiAgentEnvValue;
-	for (const key of Object.keys(process.env)) {
-		if (key === 'ELECTRON_RUN_AS_NODE') { continue; }
-		if (key.startsWith('VSCODE_') || key.startsWith('ELECTRON_')) {
-			env[key] = undefined;
+	} else {
+		if (env.NO_PROXY) {
+			rawValues.push(env.NO_PROXY);
+		}
+		if (env.no_proxy) {
+			rawValues.push(env.no_proxy);
 		}
 	}
+
+	const entries: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of rawValues) {
+		for (const part of raw.split(',')) {
+			const trimmed = part.trim();
+			if (!trimmed) {
+				continue;
+			}
+			const normalized = trimmed.toLowerCase();
+			if (!seen.has(normalized)) {
+				seen.add(normalized);
+				entries.push(trimmed);
+			}
+		}
+	}
+
+	const merged = seen.has('*')
+		? '*'
+		: [
+			...entries,
+			...loopbackNoProxyEntries.filter(host =>
+				!seen.has(host) && !(host === '::1' && seen.has('[::1]'))
+			),
+		].join(',');
+
+	env.NO_PROXY = merged;
+	if (hasLowercaseNoProxy) {
+		env.no_proxy = merged;
+	}
+}
+
+/**
+ * Build Options.env, which the SDK uses to replace the subprocess environment.
+ * Both transports inherit OS and tool configuration. Proxy mode removes personal
+ * Claude credentials, provider routing and ambient telemetry, and adds loopback
+ * hosts to NO_PROXY; buildOptions supplies the host's proxy credentials,
+ * telemetry and ripgrep PATH through settings.env. Native mode preserves the
+ * user's authentication and existing runtime filtering.
+ */
+export function buildSubprocessEnv(proxied: boolean = true): Record<string, string | undefined> {
+	const env: Record<string, string | undefined> = { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: undefined };
+	env[AiAgentEnvVar] = AiAgentEnvValue;
+	if (!proxied) {
+		for (const key of Object.keys(process.env)) {
+			if (key === 'ELECTRON_RUN_AS_NODE') { continue; }
+			if (key.startsWith('VSCODE_') || key.startsWith('ELECTRON_')) {
+				env[key] = undefined;
+			}
+		}
+		return env;
+	}
+	for (const key of Object.keys(process.env)) {
+		const name = isWindows ? key.toUpperCase() : key;
+		if (isRemovedFromProxyEnv(name)) {
+			// Delete aliases before stamping host-owned keys: Windows child envs
+			// deduplicate names case-insensitively, including undefined entries.
+			delete env[key];
+		}
+	}
+	env.ELECTRON_RUN_AS_NODE = '1';
+	env.NODE_OPTIONS = undefined;
+	env[AiAgentEnvVar] = AiAgentEnvValue;
+	// Load rules from additional directories, as in the existing proxy transport.
+	env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD = '1';
+	addLoopbackToNoProxy(env);
 	return env;
 }
