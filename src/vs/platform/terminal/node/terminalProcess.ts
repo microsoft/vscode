@@ -75,6 +75,7 @@ const generalShellTypeMap = new Map<string, GeneralShellType>([
 	['commandcode', GeneralShellType.CommandCode],
 	['copilot', GeneralShellType.Copilot],
 	['gemini', GeneralShellType.Gemini],
+	['kiro-cli', GeneralShellType.Kiro],
 	['pwsh', GeneralShellType.PowerShell],
 	['powershell', GeneralShellType.PowerShell],
 	['python', GeneralShellType.Python],
