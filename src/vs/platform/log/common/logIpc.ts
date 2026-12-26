@@ -9,8 +9,12 @@ import { IChannel, IServerChannel } from '../../../base/parts/ipc/common/ipc.js'
 import { AbstractLoggerService, AbstractMessageLogger, AdapterLogger, DidChangeLoggersEvent, ILogger, ILoggerOptions, ILoggerResource, ILoggerService, isLogLevel, LogLevel } from './log.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { IURITransformer } from '../../../base/common/uriIpc.js';
+import { ResourceSet } from '../../../base/common/map.js';
 
 export class LoggerChannelClient extends AbstractLoggerService implements ILoggerService {
+
+	/** Loggers registered by this client. Only this client may remove them. */
+	private readonly localLoggerResources = new ResourceSet();
 
 	constructor(private readonly windowId: number | undefined, logLevel: LogLevel, logsHome: URI, loggers: ILoggerResource[], private readonly channel: IChannel) {
 		super(logLevel, logsHome, loggers);
@@ -27,7 +31,11 @@ export class LoggerChannelClient extends AbstractLoggerService implements ILogge
 				super.registerLogger({ ...loggerResource, resource: URI.revive(loggerResource.resource) });
 			}
 			for (const loggerResource of removed) {
-				super.deregisterLogger(loggerResource.resource);
+				const resource = URI.revive(loggerResource.resource);
+				// A removal can be a stale echo of an earlier local deregistration, so it must not remove a local replacement
+				if (!this.localLoggerResources.has(resource)) {
+					super.deregisterLogger(resource);
+				}
 			}
 		}));
 	}
@@ -41,12 +49,14 @@ export class LoggerChannelClient extends AbstractLoggerService implements ILogge
 	}
 
 	override registerLogger(logger: ILoggerResource): void {
+		this.localLoggerResources.add(logger.resource);
 		super.registerLogger(logger);
 		this.channel.call('registerLogger', [logger, this.windowId]);
 	}
 
 	override deregisterLogger(idOrResource: URI | string): void {
 		const resource = this.toResource(idOrResource);
+		this.localLoggerResources.delete(resource);
 		super.deregisterLogger(resource);
 		this.channel.call('deregisterLogger', [resource, this.windowId]);
 	}
@@ -168,7 +178,7 @@ export class RemoteLoggerChannelClient extends Disposable {
 				loggerService.registerLogger({ ...loggerResource, resource: URI.revive(loggerResource.resource) });
 			}
 			for (const loggerResource of removed) {
-				loggerService.deregisterLogger(loggerResource.resource);
+				loggerService.deregisterLogger(URI.revive(loggerResource.resource));
 			}
 		}));
 
