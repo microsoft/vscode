@@ -11,6 +11,7 @@ import { MarkdownContributionProvider } from './markdownExtensions';
 import { MarkdownPreviewConfiguration } from './preview/previewConfig';
 import { ISlugifier, SlugBuilder } from './slugify';
 import { ITextDocument } from './types/textDocument';
+import { getDocumentIdentity } from './util/documentIdentity';
 import { WebviewResourceProvider } from './util/resources';
 import { isOfScheme, Schemes } from './util/schemes';
 
@@ -46,7 +47,7 @@ type MarkdownItConfig = Readonly<Required<Pick<MarkdownIt.Options, 'breaks' | 'l
 
 class TokenCache {
 	#cachedDocument?: {
-		readonly uri: vscode.Uri;
+		readonly identity: number;
 		readonly version: number;
 		readonly config: MarkdownItConfig;
 	};
@@ -54,7 +55,7 @@ class TokenCache {
 
 	public tryGetCached(document: ITextDocument, config: MarkdownItConfig): MarkdownIt.Token[] | undefined {
 		if (this.#cachedDocument
-			&& this.#cachedDocument.uri.toString() === document.uri.toString()
+			&& this.#cachedDocument.identity === getDocumentIdentity(document)
 			&& document.version >= 0 && this.#cachedDocument.version === document.version
 			&& this.#cachedDocument.config.breaks === config.breaks
 			&& this.#cachedDocument.config.linkify === config.linkify
@@ -66,7 +67,7 @@ class TokenCache {
 
 	public update(document: ITextDocument, config: MarkdownItConfig, tokens: MarkdownIt.Token[]) {
 		this.#cachedDocument = {
-			uri: document.uri,
+			identity: getDocumentIdentity(document),
 			version: document.version,
 			config,
 		};

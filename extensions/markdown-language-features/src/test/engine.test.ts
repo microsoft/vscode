@@ -117,4 +117,20 @@ suite('markdown.engine', () => {
 			assert.ok(!html.includes('<table class="frontmatter">'), `Expected no frontmatter table. Got: ${html}`);
 		});
 	});
+
+	suite('token-cache', () => {
+		test('Does not reuse tokens when a closed file is opened again at the same version', async () => {
+			const engine = createNewMarkdownEngine();
+			await engine.tokenize(new InMemoryDocument(testFileName, '# old', 1));
+
+			const tokens = await engine.tokenize(new InMemoryDocument(testFileName, '# new', 1));
+			assert.deepStrictEqual(tokens.filter(token => token.type === 'inline').map(token => token.content), ['new']);
+		});
+
+		test('Reuses tokens for the same document and version', async () => {
+			const engine = createNewMarkdownEngine();
+			const doc = new InMemoryDocument(testFileName, '# hello', 1);
+			assert.strictEqual(await engine.tokenize(doc), await engine.tokenize(doc));
+		});
+	});
 });
