@@ -165,6 +165,12 @@ suite('Strings', () => {
 		assert.strictEqual(strings.format2('Foo {foo} Bar {bar}{boo}', { foo: 'bar', bar: 'undefined' }), 'Foo bar Bar undefined{boo}');
 		assert.strictEqual(strings.format2('Foo {foo} Bar {bar}{boo}', { foo: 'bar', bar: '5', boo: false }), 'Foo bar Bar 5false');
 		assert.strictEqual(strings.format2('Foo {foo} Bar. {bar}', { foo: '(foo)', bar: '.test' }), 'Foo (foo) Bar. .test');
+		// properties inherited from Object.prototype are not values and must leave the placeholder untouched
+		assert.strictEqual(strings.format2('Foo {toString} Bar', { foo: 'bar' }), 'Foo {toString} Bar');
+		assert.strictEqual(strings.format2('Foo {constructor} Bar {hasOwnProperty}', { foo: 'bar' }), 'Foo {constructor} Bar {hasOwnProperty}');
+		assert.strictEqual(strings.format2('Foo {__proto__} Bar', { foo: 'bar' }), 'Foo {__proto__} Bar');
+		// ...but own properties with such names are still resolved
+		assert.strictEqual(strings.format2('Foo {toString} Bar', { toString: 'baz' }), 'Foo baz Bar');
 	});
 
 	test('lcut', () => {
