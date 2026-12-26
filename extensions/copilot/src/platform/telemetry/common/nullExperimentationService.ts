@@ -57,6 +57,26 @@ export interface IExperimentationService {
 
 export const IExperimentationService = createServiceIdentifier<IExperimentationService>('IExperimentationService');
 
+/**
+ * Reports that behavior depended on a treatment variable. Deduped against the update that was current when
+ * the reporter was created.
+ */
+export type TreatmentExposureReporter = (name: string, value: boolean | number | string | undefined) => void;
+
+/**
+ * An experimentation service that reports an exposure when behavior depends on a treatment variable.
+ * `getTreatmentVariable` reports, so a snapshot that copies variables must read them with
+ * `peekTreatmentVariable` and report through a reporter from `createExposureReporter`, created with the snapshot.
+ */
+export interface IExposureReportingExperimentationService extends IExperimentationService {
+	peekTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined;
+	createExposureReporter(): TreatmentExposureReporter;
+}
+
+export function isExposureReportingExperimentationService(service: IExperimentationService): service is IExposureReportingExperimentationService {
+	return 'peekTreatmentVariable' in service && 'createExposureReporter' in service;
+}
+
 
 export class NullExperimentationService implements IExperimentationService {
 	declare readonly _serviceBrand: undefined;

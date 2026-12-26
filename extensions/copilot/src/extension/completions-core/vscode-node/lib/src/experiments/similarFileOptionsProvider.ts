@@ -43,7 +43,7 @@ export function getNumberOfSnippets(exp: TelemetryWithExp, langId: string): numb
 
 export function useSubsetMatching(accessor: ServicesAccessor, telemetryWithExp: TelemetryWithExp): boolean {
 	return (
-		((telemetryWithExp.filtersAndExp.exp.variables[ExpTreatmentVariables.UseSubsetMatching] as boolean) ||
+		((telemetryWithExp.filtersAndExp.exp.getVariable(ExpTreatmentVariables.UseSubsetMatching) as boolean) ||
 			getConfig(accessor, ConfigKey.UseSubsetMatching)) ??
 		false
 	);
