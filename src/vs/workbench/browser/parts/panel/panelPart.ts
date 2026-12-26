@@ -195,7 +195,11 @@ export class PanelPart extends AbstractPaneCompositePart {
 		]);
 	}
 
+	private gridLayoutDimension: Dimension | undefined;
+
 	override layout(width: number, height: number, top: number, left: number): void {
+		this.gridLayoutDimension = new Dimension(width, height);
+
 		let dimensions = new Dimension(width, height);
 		if (!this.layoutService.isFloatingPanelsEnabled()) {
 			switch (this.layoutService.getPanelPosition()) {
@@ -210,6 +214,11 @@ export class PanelPart extends AbstractPaneCompositePart {
 
 		// Layout contents
 		super.layout(dimensions.width, dimensions.height, top, left);
+	}
+
+	protected override getRelayoutDimension(): Dimension | undefined {
+		// Relayout from the grid allocation, the border is subtracted again in `layout()`
+		return this.gridLayoutDimension ?? super.getRelayoutDimension();
 	}
 
 	protected override shouldShowCompositeBar(): boolean {

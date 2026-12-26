@@ -23,6 +23,7 @@ import { IComposite } from '../../../common/composite.js';
 import { Composite } from '../../../browser/composite.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { PanelPart } from '../../../browser/parts/panel/panelPart.js';
+import { COMPACT_CONNECTED_EDITOR_TABS_CLASS } from '../../../browser/parts/editor/editor.js';
 import { CompositeBar } from '../../../browser/parts/compositeBar.js';
 import { CompositeBarAction } from '../../../browser/parts/compositeBarActions.js';
 import { IWorkbenchLayoutService, LayoutSettings, Parts, Position } from '../../../services/layout/browser/layoutService.js';
@@ -101,6 +102,15 @@ class TestPanelPart extends PanelPart {
 
 	get floatingContentDimension() {
 		return assertReturnsDefined(this.contentDimension);
+	}
+
+	get contentAreaSizeForTesting(): string {
+		const contentArea = assertReturnsDefined(this.contentArea);
+		return `${contentArea.style.width} ${contentArea.style.height}`;
+	}
+
+	setHeaderAreaForTesting(): void {
+		this.setHeaderArea($('.composite-bar-container'));
 	}
 
 	updateTitleForTesting(id: string, title: string): void {
@@ -334,6 +344,98 @@ suite('Pane composite part layout', () => {
 				outerEdges: { left: false, right: false, top: false, bottom: false },
 			},
 		});
+	});
+
+	function createCompactConnectedTabsTestPart(configureLayout: (layoutService: TestPaneCompositeLayoutService) => void) {
+		const root = append(mainWindow.document.body, $('.monaco-workbench'));
+		store.add(toDisposable(() => root.remove()));
+		const container = append(root, $('.part.panel'));
+		const layoutService = new TestPaneCompositeLayoutService(root);
+		configureLayout(layoutService);
+		const configurationService = new TestConfigurationService();
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(IWorkbenchLayoutService, layoutService);
+		instantiationService.stub(IViewDescriptorService, new TestViewDescriptorService());
+		instantiationService.stub(IConfigurationService, configurationService);
+		const part = store.add(instantiationService.createInstance(TestPanelPart));
+		part.create(container);
+		part.floatingBorderWidth = 0;
+
+		// Toggles the compact connected editor tabs class like the Modern UI contribution does for the given setting change.
+		const toggleCompactConnectedTabs = async (compact: boolean, changedSetting: string) => {
+			root.classList.toggle(COMPACT_CONNECTED_EDITOR_TABS_CLASS, compact);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(setting: string): boolean {
+					return setting === changedSetting;
+				}
+			});
+			await timeout(0);
+		};
+
+		return { part, toggleCompactConnectedTabs };
+	}
+
+	async function collectContentAreaSizes(part: TestPanelPart, toggleCompactConnectedTabs: (compact: boolean, changedSetting: string) => Promise<void>, changedSetting: string, toggles: boolean[]): Promise<string[]> {
+		const sizes = [part.contentAreaSizeForTesting];
+		for (const compact of toggles) {
+			await toggleCompactConnectedTabs(compact, changedSetting);
+			sizes.push(part.contentAreaSizeForTesting);
+		}
+		return sizes;
+	}
+
+	test('lines up the title with compact connected editor tabs once the editor tab height changes', async () => {
+		const { part, toggleCompactConnectedTabs } = createCompactConnectedTabsTestPart(layoutService => {
+			layoutService.floatingPanelsEnabled = true;
+			layoutService.modernUICompact = true;
+		});
+		part.layout(300, 200, 0, 0);
+
+		const sizes = await collectContentAreaSizes(part, toggleCompactConnectedTabs, 'window.density.editorTabHeight', [true, false]);
+
+		assert.deepStrictEqual(sizes, ['300px 168px', '300px 172px', '300px 168px']);
+	});
+
+	test('lines up the title with compact connected editor tabs once Modern UI is toggled', async () => {
+		const { part, toggleCompactConnectedTabs } = createCompactConnectedTabsTestPart(layoutService => {
+			layoutService.floatingPanelsEnabled = true;
+			layoutService.modernUICompact = true;
+		});
+		part.layout(300, 200, 0, 0);
+
+		const sizes = await collectContentAreaSizes(part, toggleCompactConnectedTabs, LayoutSettings.MODERN_UI, [true, false]);
+
+		assert.deepStrictEqual(sizes, ['300px 168px', '300px 172px', '300px 168px']);
+	});
+
+	test('relayouts a classic top or right panel from its grid allocation without subtracting its border again', async () => {
+		const collectClassicPanelSizes = async (panelPosition: Position) => {
+			const { part, toggleCompactConnectedTabs } = createCompactConnectedTabsTestPart(layoutService => layoutService.panelPosition = panelPosition);
+			part.layout(300, 200, 0, 0);
+			return collectContentAreaSizes(part, toggleCompactConnectedTabs, LayoutSettings.MODERN_UI, [true, false, true, false]);
+		};
+
+		const top = await collectClassicPanelSizes(Position.TOP);
+		const right = await collectClassicPanelSizes(Position.RIGHT);
+
+		assert.deepStrictEqual({ top, right }, {
+			top: ['300px 164px', '300px 171px', '300px 164px', '300px 171px', '300px 164px'],
+			right: ['299px 165px', '299px 172px', '299px 165px', '299px 172px', '299px 165px'],
+		});
+	});
+
+	test('lines up a top Activity Bar header with compact connected editor tabs', async () => {
+		const { part, toggleCompactConnectedTabs } = createCompactConnectedTabsTestPart(layoutService => {
+			layoutService.floatingPanelsEnabled = true;
+			layoutService.modernUICompact = true;
+		});
+		part.setHeaderAreaForTesting();
+		part.layout(300, 200, 0, 0);
+
+		const sizes = await collectContentAreaSizes(part, toggleCompactConnectedTabs, 'window.density.editorTabHeight', [true, false]);
+
+		assert.deepStrictEqual(sizes, ['300px 136px', '300px 144px', '300px 136px']);
 	});
 
 	test('when the active composite is deregistered, opens a composite the user has not hidden, or hides the part', () => {

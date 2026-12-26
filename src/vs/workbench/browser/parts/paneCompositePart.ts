@@ -13,7 +13,7 @@ import { IPaneComposite } from '../../common/panecomposite.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../common/views.js';
 import { DisposableStore, IDisposable, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { IView } from '../../../base/browser/ui/grid/grid.js';
-import { IWorkbenchLayoutService, Parts, SINGLE_WINDOW_PARTS, getFloatingOuterGutterEdges, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPaneCompositeVerticalOuterEdges } from '../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, LayoutSettings, Parts, SINGLE_WINDOW_PARTS, getFloatingOuterGutterEdges, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPaneCompositeVerticalOuterEdges } from '../../services/layout/browser/layoutService.js';
 import { CompositePart, ICompositePartOptions, ICompositeTitleLabel } from './compositePart.js';
 import { getPinnedViewContainers, IPaneCompositeBarOptions, onDidChangePinnedViewContainers, PaneCompositeBar, setWindowPinnedViewContainers } from './paneCompositeBar.js';
 import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
@@ -41,7 +41,8 @@ import { getActionBarActions } from '../../../platform/actions/browser/menuEntry
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../platform/actions/browser/toolbar.js';
-import { DeferredPromise } from '../../../base/common/async.js';
+import { DeferredPromise, RunOnceScheduler } from '../../../base/common/async.js';
+import { COMPACT_CONNECTED_EDITOR_TABS_CLASS } from './editor/editor.js';
 
 export enum CompositeBarPosition {
 	TOP,
@@ -126,6 +127,11 @@ export interface IPaneCompositePart extends IView {
 export abstract class AbstractPaneCompositePart extends CompositePart<PaneComposite> implements IPaneCompositePart {
 
 	private static readonly MIN_COMPOSITE_BAR_WIDTH = 50;
+	/**
+	 * The height of a row of compact connected editor tabs, see {@link COMPACT_CONNECTED_EDITOR_TABS_CLASS}.
+	 * KEEP IN SYNC WITH: modernUI/browser/media/connectedPaneTabs.css
+	 */
+	private static readonly COMPACT_CONNECTED_TITLE_HEIGHT = 28;
 
 	get snap(): boolean {
 		// Always allow snapping closed
@@ -156,6 +162,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 	private blockOpening: DeferredPromise<PaneComposite | undefined> | undefined = undefined;
 	protected contentDimension: Dimension | undefined;
 	private floatingLayoutDimension: Dimension | undefined;
+	private layoutCompactConnectedTitleHeight: number | undefined;
 
 	constructor(
 		readonly partId: SINGLE_WINDOW_PARTS,
@@ -201,9 +208,17 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 			titleForegroundColor,
 			titleBorderColor,
 			partId,
-			partOptions
+			{
+				titleHeight: () => AbstractPaneCompositePart.getCompactConnectedTitleHeight(layoutService),
+				headerHeight: () => AbstractPaneCompositePart.getCompactConnectedTitleHeight(layoutService),
+				...partOptions
+			}
 		);
 		this.registerListeners();
+	}
+
+	private static getCompactConnectedTitleHeight(layoutService: IWorkbenchLayoutService): number | undefined {
+		return layoutService.mainContainer.classList.contains(COMPACT_CONNECTED_EDITOR_TABS_CLASS) ? AbstractPaneCompositePart.COMPACT_CONNECTED_TITLE_HEIGHT : undefined;
 	}
 
 	private registerListeners(): void {
@@ -237,6 +252,19 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 		this._register(this.extensionService.onDidRegisterExtensions(() => {
 			this.layoutCompositeBar();
+		}));
+
+		// Relayout after the Modern UI contribution has applied the new title height for compact connected editor tabs,
+		// unless the part has already been laid out with it.
+		const relayoutTitle = this._register(new RunOnceScheduler(() => {
+			if (AbstractPaneCompositePart.getCompactConnectedTitleHeight(this.layoutService) !== this.layoutCompactConnectedTitleHeight) {
+				this.relayout();
+			}
+		}, 0));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(LayoutSettings.MODERN_UI) || e.affectsConfiguration('window.density.editorTabHeight') || e.affectsConfiguration(LayoutSettings.MODERN_UI_EDITOR_TAB_STYLE)) {
+				relayoutTitle.schedule();
+			}
 		}));
 	}
 
@@ -687,6 +715,7 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		// applied) so relayouts triggered by internal changes (title/header/footer) feed
 		// back this original dimension instead of a repeatedly shrunk one.
 		this.floatingLayoutDimension = new Dimension(width, height);
+		this.layoutCompactConnectedTitleHeight = AbstractPaneCompositePart.getCompactConnectedTitleHeight(this.layoutService);
 
 		// When the floating panels experiment is enabled, shrink the content to
 		// leave room for the card margin and border applied via CSS on the part.
