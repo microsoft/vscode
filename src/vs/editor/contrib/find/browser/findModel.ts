@@ -236,6 +236,14 @@ export class FindModelBoundToEditorModel {
 		}
 	}
 
+	/**
+	 * Matches are recomputed with a delay after an edit; navigating before that
+	 * would use the stale ranges and could land on the text that was just edited.
+	 */
+	private _flushPendingDecorationsUpdate(): void {
+		this._updateDecorationsScheduler.flush();
+	}
+
 	private _hasMatches(): boolean {
 		return (this._state.matchesCount > 0);
 	}
@@ -355,6 +363,7 @@ export class FindModelBoundToEditorModel {
 	}
 
 	public moveToPrevMatch(): void {
+		this._flushPendingDecorationsUpdate();
 		this._moveToPrevMatch(this._editor.getSelection().getStartPosition());
 	}
 
@@ -457,6 +466,7 @@ export class FindModelBoundToEditorModel {
 	}
 
 	public moveToNextMatch(): void {
+		this._flushPendingDecorationsUpdate();
 		this._moveToNextMatch(this._editor.getSelection().getEndPosition());
 	}
 
