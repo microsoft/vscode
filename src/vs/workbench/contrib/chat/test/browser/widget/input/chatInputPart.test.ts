@@ -58,7 +58,8 @@ import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, IL
 import { IChatSessionsService, SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { ChatMode, IChatMode } from '../../../../common/chatModes.js';
-import { IChatModelInputState } from '../../../../common/model/chatModel.js';
+import { IChatModel, IChatModelInputState, IChatPendingRequest, IChatRequestModel } from '../../../../common/model/chatModel.js';
+import { IChatRequestViewModel, IChatViewModel } from '../../../../common/model/chatViewModel.js';
 import { emptySessionEntryDiff, hasUndecidedChatEditingResourceContextKey, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ModifiedFileEntryState } from '../../../../common/editing/chatEditingService.js';
 import { LocalChatSessionUri } from '../../../../common/model/chatUri.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry, IChatImageAttachmentEditor } from '../../../../browser/attachments/chatAttachmentWidgetRegistry.js';
@@ -69,7 +70,7 @@ import { MockChatModel } from '../../../common/model/mockChatModel.js';
 import { ChatQuestionCarouselData } from '../../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { ChatPlanReviewData } from '../../../../common/model/chatProgressTypes/chatPlanReviewData.js';
 import { ChatToolInvocation } from '../../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { IChatToolInvocation } from '../../../../common/chatService/chatService.js';
+import { ChatRequestQueueKind, IChatToolInvocation } from '../../../../common/chatService/chatService.js';
 import { ToolDataSource } from '../../../../common/tools/languageModelToolsService.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatToolInvocationPart } from '../../../../browser/widget/chatContentParts/toolInvocationParts/chatToolInvocationPart.js';
@@ -216,6 +217,90 @@ suite('ChatInputPart', () => {
 			}
 		});
 	}
+
+	test('busy dropdown removes the edited queued request of its own widget and ignores stale selections', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const config = new TestConfigurationService({ [ChatConfiguration.RequestQueueingDefaultAction]: 'queue' });
+		const contextKeyService = store.add(new ContextKeyService(config));
+		ChatContextKeys.inputHasText.bindTo(contextKeyService).set(true);
+		instantiationService.stub(IConfigurationService, config);
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		// Another widget has focus and edits another queued request: it must never be the target.
+		instantiationService.stub(IChatWidgetService, { lastFocusedWidget: upcastPartial<IChatWidget>({ viewModel: upcastPartial<IChatViewModel>({ model: upcastPartial<IChatModel>({ sessionResource: URI.parse('test:///other') }), editing: upcastPartial<IChatRequestViewModel>({ id: 'other', pendingKind: ChatRequestQueueKind.Queued }) }) }) });
+		const calls: unknown[] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T | undefined> {
+				calls.push([id, ...args]);
+				return undefined;
+			}
+		});
+		instantiationService.stub(IMenuService, store.add(instantiationService.createInstance(MenuService)));
+		let labels: (string | undefined)[] = [];
+		let enabled: boolean[] = [];
+		let selectLast: (() => void) | undefined;
+		instantiationService.stub(IActionWidgetService, {
+			hide() { },
+			show: (_user, _preview, items, delegate) => {
+				labels = items.map(item => item.label);
+				enabled = items.map(item => !item.disabled);
+				const last = items.at(-1)?.item;
+				selectLast = () => last && delegate.onSelect(last);
+				delegate.onHide?.();
+			},
+		});
+		const sessionResource = URI.parse('test:///chat');
+		let editing: Partial<IChatRequestViewModel> | undefined;
+		let pending = ['q1', 'q2'];
+		const widget = upcastPartial<IChatWidget>({
+			get viewModel() {
+				return upcastPartial<IChatViewModel>({
+					sessionResource,
+					editing: editing && upcastPartial<IChatRequestViewModel>(editing),
+					model: upcastPartial<IChatModel>({ getPendingRequests: () => pending.map(id => upcastPartial<IChatPendingRequest>({ request: upcastPartial<IChatRequestModel>({ id }) })) }),
+				});
+			},
+			finishedEditing: () => { calls.push('finishedEditing'); },
+		});
+		const item = store.add(instantiationService.createInstance(ChatQueuePickerActionItem, store.add(new Action('test.queue', 'Queue')), {}));
+		item.setActionContext({ widget });
+		const container = dom.append(mainWindow.document.body, dom.$('.action-item'));
+		store.add(toDisposable(() => container.remove()));
+		item.render(container);
+		const dropdown = container.querySelector<HTMLElement>('.dropdown-action-container .action-label')!;
+		const open = (state: Partial<IChatRequestViewModel> | undefined) => {
+			editing = state;
+			dropdown.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
+			return labels.at(-1);
+		};
+		const queued = { id: 'q1', pendingKind: ChatRequestQueueKind.Queued };
+		const offered = [open(undefined), open({ id: 'sent' }), open({ id: 's1', pendingKind: ChatRequestQueueKind.Steering }), open(queued)];
+
+		// Opened while editing q1, selected after the edit moved on or q1 left the queue.
+		editing = { id: 'q2', pendingKind: ChatRequestQueueKind.Queued };
+		selectLast?.();
+		editing = queued;
+		pending = ['q2'];
+		selectLast?.();
+		await timeout(0);
+		const staleCalls = [...calls];
+
+		pending = ['q1', 'q2'];
+		selectLast?.();
+		await timeout(0);
+
+		// With its content cleared, the edited message can still be removed but nothing can be sent.
+		ChatContextKeys.inputHasText.bindTo(contextKeyService).set(false);
+		open(queued);
+		const enabledWithoutContent = enabled;
+		open(undefined);
+		assert.deepStrictEqual({ offered, staleCalls, calls, enabledWithoutContent, enabledWithoutContentOrEdit: enabled }, {
+			enabledWithoutContent: [false, false, false, true],
+			enabledWithoutContentOrEdit: [true, false, false],
+			offered: ['Steer with Message', 'Steer with Message', 'Remove from Queue', 'Remove from Queue'],
+			staleCalls: [],
+			calls: ['finishedEditing', ['workbench.action.chat.removePendingRequest', { sessionResource, pendingRequestId: 'q1' }]],
+		});
+	});
 
 	test('component metrics override the configured chat font size', () => {
 		assert.deepStrictEqual([

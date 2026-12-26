@@ -126,6 +126,20 @@ suite('Queue/Steer keybinding resolution', () => {
 		});
 		assert.deepStrictEqual(visible, [false, true]);
 	});
+
+	test('the queue dropdown stays visible for an edited queued or steering message without content', () => {
+		const context = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const submenu = MenuRegistry.getMenuItems(MenuId.ChatExecute).find(item => isISubmenuItem(item) && item.submenu === MenuId.ChatExecuteQueue);
+		assert.ok(submenu);
+		const visible = [undefined, ChatContextKeys.EditingRequestType.Sent, ChatContextKeys.EditingRequestType.Queue, ChatContextKeys.EditingRequestType.Steer].map(editing => context.createOverlay([
+			[ChatContextKeys.inputHasText.key, false],
+			[ChatContextKeys.inputHasSendableContent.key, false],
+			[ChatContextKeys.requestInProgress.key, true],
+			[ChatContextKeys.transcriptProgressActive.key, false],
+			[ChatContextKeys.editingRequestType.key, editing],
+		]).contextMatchesRules(submenu.when));
+		assert.deepStrictEqual(visible, [false, false, true, true]);
+	});
 });
 
 suite('ChatSteerWithMessageAction', () => {
