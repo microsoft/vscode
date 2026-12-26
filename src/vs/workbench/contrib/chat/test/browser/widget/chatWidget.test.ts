@@ -70,6 +70,7 @@ import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicatorState, getImmediateSilentSlashCommandPart, IChatWidgetRequestAcceptedEvent, layoutChatWidgetForInputHeight, saveAllBeforeChatSend, shouldShowChatTip, shouldShowChatWelcome, shouldUnlockChatPetQueueOrSteeringMessage, shouldUnlockChatPetRequestRevision } from '../../../browser/widget/chatWidget.js';
 import { IChatListItemTemplate } from '../../../browser/widget/chatListRenderer.js';
 import { ChatViewPaneTarget, IChatAcceptInputOptions, IChatListItemRendererOptions, IChatScrollAnchor, IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent, IChatWidgetViewOptions } from '../../../browser/chat.js';
+import { ChatImplicitContexts } from '../../../browser/attachments/chatImplicitContext.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { createPastedTextArtifact } from '../../../browser/widget/input/editor/chatPasteProviders.js';
 import { ChatRequestVariableSet, ChatSessionReferenceVariableId } from '../../../common/attachments/chatVariableEntries.js';
@@ -3263,6 +3264,37 @@ suite('ChatWidget - acceptInput submission', () => {
 		});
 		const options: IChatAcceptInputOptions = { preserveInput: true };
 		return { widget, widgetStore, viewOptions, options, original, input, inputPartDisposable, configurationService, editorService, chatService, chatWidgetService, chatSessionsService, chatSubmitRequestHandlerService, customizationHarnessService, parser, parts, parsedInput, pasteController, policyRequiresAgentHost, contextKeyService, attachments, contribs, response, sent, acceptedRequests };
+	}
+
+	for (const selection of [false, true]) {
+		test(`submission omits the implicit duplicate of an attached ${selection ? 'selection' : 'file'}`, async () => {
+			const fixture = createSubmissionWidget(undefined, 'Explain');
+			const uri = URI.file('/workspace/file.ts');
+			const range = new Range(1, 2, 1, 5);
+			const explicit = [
+				{ kind: 'file', id: 'first', name: 'file.ts', value: selection ? { uri, range } : uri },
+				{ kind: 'file', id: 'second', name: 'file.ts', value: { uri, range: new Range(1, 6, 1, 8) } },
+			] as const;
+			const implicit = store.add(new ChatImplicitContexts());
+			implicit.setEnabled(true);
+			implicit.setValues([
+				{ value: selection ? { uri, range: new Range(1, 2, 1, 5) } : uri, isSelection: selection },
+				{ value: { uri, handle: 1, name: 'Provider', value: 'provider' }, isSelection: false },
+				{ value: { uri: URI.file('/other/file.ts'), range }, isSelection: false },
+			]);
+			const input: ChatInputPart = Object.assign(Object.create(ChatInputPart.prototype), {
+				_attachmentModel: { attachments: explicit },
+				_implicitContext: implicit,
+				configurationService: fixture.configurationService,
+				chatContextService: { getWorkspaceContextItems: () => [] },
+			});
+			fixture.input.getAttachedAndImplicitContext.callsFake(() => input.getAttachedAndImplicitContext());
+
+			await fixture.widget.acceptInput();
+
+			const options: IChatSendRequestOptions = fixture.chatService.sendRequest.firstCall.args[2];
+			assert.deepStrictEqual(options.attachedContext?.map(entry => entry.id), ['first', 'second', 'vscode.implicit.string', 'vscode.implicit.viewport']);
+		});
 	}
 
 	for (const customHandler of [false, true]) {
