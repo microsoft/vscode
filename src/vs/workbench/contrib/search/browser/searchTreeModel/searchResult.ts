@@ -6,6 +6,7 @@
 import { Event, PauseableEmitter } from '../../../../../base/common/event.js';
 import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -82,7 +83,11 @@ export class SearchResultImpl extends Disposable implements ISearchResult {
 	async batchReplace(elementsToReplace: RenderableMatch[]) {
 		try {
 			this._onChange.pause();
-			await Promise.all(elementsToReplace.map(async (elem) => {
+			// A file replaces its matches one after another, and each replace moves the text after it.
+			// Replacing from the last match to the first keeps the ranges of the remaining matches valid.
+			const matches = elementsToReplace.filter(isSearchTreeMatch).sort((a, b) => Range.compareRangesUsingStarts(b.range(), a.range()));
+			const others = elementsToReplace.filter(elem => !isSearchTreeMatch(elem));
+			await Promise.all([...others, ...matches].map(async (elem) => {
 				const parent = elem.parent();
 
 				if ((isSearchTreeFolderMatch(parent) || isSearchTreeFileMatch(parent)) && arrayContainsElementOrParent(parent, elementsToReplace)) {
