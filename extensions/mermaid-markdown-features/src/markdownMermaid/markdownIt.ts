@@ -146,7 +146,8 @@ export function extendMarkdownItWithMermaid(md: MarkdownIt, config: { languageId
  * the content that follows the diagram on every update, which makes the preview's scroll position jump.
  */
 function renderMermaidBlock(tagName: 'div' | 'pre', attributes: string, source: string): string {
-	return `<${tagName}${attributes}><div class="${mermaidLanguageId}">${preProcess(source)}</div></${tagName}>`;
+	// Keep the source available through textContent without painting it before Mermaid loads.
+	return `<${tagName}${attributes}><div class="${mermaidLanguageId}"><span hidden>${preProcess(source)}</span></div></${tagName}>`;
 }
 
 function preProcess(source: string): string {
