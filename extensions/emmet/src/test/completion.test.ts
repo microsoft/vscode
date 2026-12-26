@@ -82,7 +82,15 @@ suite('Tests for completion in CSS embedded in HTML', () => {
 suite('Emmet completions in JSX and TSX', () => {
 	teardown(closeAllEditors);
 
-	const modulePaths = [
+	const excludedContexts = [
+		{ context: 'a multiline named import list', extension: 'tsx', contents: `import {\n    i|\n} from '#utils/match.ts';` },
+		{ context: 'a single-line named import list', extension: 'jsx', contents: `import { i| } from './utils';` },
+		{ context: 'an unfinished named import list', extension: 'tsx', contents: `import { match, i|` },
+		{ context: 'an alias after a default import', extension: 'jsx', contents: `import utils, { isMobileViewport as i| } from './utils';` },
+		{ context: 'a type-only named import', extension: 'tsx', contents: `import type { i| } from './types';` },
+		{ context: 'a named import after a type and a comment', extension: 'tsx', contents: `import { type Match, /* shared */ i| } from './utils';` },
+		{ context: 'a named import with delimiters in comments', extension: 'tsx', contents: `import /* ; */ { /* } */ i| } from './utils';` },
+		{ context: 'a named import after a quoted name', extension: 'jsx', contents: `import { '}' as brace,\n i| } from './utils';` },
 		{ context: 'a parenthesized require function', extension: 'tsx', contents: `(require)('./space|` },
 		{ context: 'an optional require call', extension: 'tsx', contents: `require?.('./space|` },
 		{ context: 'an optional call on a parenthesized require function', extension: 'tsx', contents: `(require)?.('./space|` },
@@ -127,13 +135,18 @@ suite('Emmet completions in JSX and TSX', () => {
 		{ context: 'a typeof import query', extension: 'tsx', contents: `let editor: typeof import('./editor|` }
 	];
 
-	for (const { context, extension, contents } of modulePaths) {
+	for (const { context, extension, contents } of excludedContexts) {
 		test(`microsoft/vscode#333403, no Emmet completions in ${context}`, async () => {
 			await testCompletionProvider(extension, contents, undefined);
 		});
 	}
 
 	const abbreviationCases = [
+		{ context: 'a completed named import', contents: `import { match } from './utils'; const view = <div>span</div>`, abbreviation: 'span' },
+		{ context: 'import before a JSX expression', contents: `const view = <div>import{ span }</div>`, abbreviation: 'span' },
+		{ context: 'a property named import', contents: `const obj = { import: { span } };`, abbreviation: 'span' },
+		{ context: 'a class field named import', contents: `class C { import\nstatic { span } }`, abbreviation: 'span' },
+		{ context: 'import text in a string', contents: `const text = 'import { span`, abbreviation: 'span' },
 		{ context: 'a method named require', contents: `obj.require('div.card` },
 		{ context: 'a method named import', contents: `obj?.import('div.card` },
 		{ context: 'a closed import', contents: `import './space'; const view = <div>div.card</div>` },
@@ -164,17 +177,17 @@ suite('Emmet completions in JSX and TSX', () => {
 		{ context: 'require in a JSX attribute', contents: `const view = <div title="require('sample">div.card</div>` }
 	];
 
-	for (const { context, contents } of abbreviationCases) {
+	for (const { context, contents, abbreviation = 'div.card' } of abbreviationCases) {
 		test(`microsoft/vscode#333403, Emmet abbreviations still work after ${context}`, async () => {
 			await withRandomFileEditor(contents, 'tsx', async (_editor, document) => {
-				const position = document.positionAt(contents.indexOf('div.card') + 'div.card'.length);
+				const position = document.positionAt(contents.indexOf(abbreviation) + abbreviation.length);
 				const source = new CancellationTokenSource();
 				try {
 					const result = await completionProvider.provideCompletionItems(document, position, source.token, {
 						triggerKind: CompletionTriggerKind.Invoke,
 						triggerCharacter: undefined
 					});
-					assert.ok(result?.items.some(item => item.label === 'div.card'));
+					assert.ok(result?.items.some(item => item.label === abbreviation));
 				} finally {
 					source.dispose();
 				}

@@ -168,7 +168,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		// Check for document symbols in js/ts/jsx/tsx and avoid triggering emmet for abbreviations of the form symbolName.sometext
 		// Presence of > or * or + in the abbreviation denotes valid abbreviation that should trigger emmet
 		if (!isStyleSheet(syntax) && (document.languageId === 'javascript' || document.languageId === 'javascriptreact' || document.languageId === 'typescript' || document.languageId === 'typescriptreact')) {
-			if (isInModulePath(lsDoc.getText(), offset, document.languageId)) {
+			if (isInNamedImportOrModulePath(lsDoc.getText(), offset, document.languageId)) {
 				return;
 			}
 
@@ -217,17 +217,17 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 	}
 }
 
-/** Only tokenize up to the cursor so an auto-inserted closing quote is ignored. */
-function isInModulePath(text: string, offset: number, languageId: string): boolean {
-	// A short suffix can rule out a path, but cannot tell us whether it is JSX text.
+/** Stop at the cursor so that auto-inserted closing quotes and braces are ignored. */
+function isInNamedImportOrModulePath(text: string, offset: number, languageId: string): boolean {
+	// A short suffix can rule out both contexts, but cannot tell us whether this is JSX text.
 	const recent = text.slice(Math.max(0, offset - 500), offset);
 	const quote = Math.max(recent.lastIndexOf('\''), recent.lastIndexOf('"'));
-	if (quote < 0 || !/\b(?:import|from|require)\b/.test(recent.slice(0, quote))) {
-		return false;
-	}
-
 	// A string can cross a line break only with a backslash continuation.
-	if (recent.lastIndexOf('\n') > quote && !recent.includes('\\', quote)) {
+	const possiblePath = quote >= 0 && /\b(?:import|from|require)\b/.test(recent.slice(0, quote))
+		&& (recent.lastIndexOf('\n') < quote || recent.includes('\\', quote));
+	// Let the tokenizer handle comments and quoted names, which can contain '}' or ';'.
+	const possibleNames = recent.includes('{') && /\bimport\b[^;{}'"]*(?:\/[*/]|\{[^;}]*(?:['"/]|$))/.test(recent);
+	if (!possiblePath && !possibleNames) {
 		return false;
 	}
 
@@ -247,12 +247,14 @@ function isInModulePath(text: string, offset: number, languageId: string): boole
 	let groupDepth = 0;
 	let optionalRequire = false;
 	let inDeclaration = false;
+	let importClause: 'beforeList' | 'inList' | undefined;
 	let expectsPath = false;
 	const tokens = languageId === 'typescript' ? jsTokens(prefix) : jsTokens(prefix, { jsx: true });
 	for (const token of tokens) {
 		end += token.value.length;
 		if (end === offset) {
-			return expectsPath && token.type === 'StringLiteral' && !token.closed;
+			return (importClause === 'inList' && token.type === 'IdentifierName')
+				|| (expectsPath && token.type === 'StringLiteral' && !token.closed);
 		}
 
 		if (isTrivia(token.type)) {
@@ -262,6 +264,21 @@ function isInModulePath(text: string, offset: number, languageId: string): boole
 		// Exclude property names such as obj.require and obj?.import.
 		const isMember = previous === '.' || previous === '?.';
 		const value = isMember && token.type === 'IdentifierName' ? '' : token.value;
+
+		// Named imports can include keywords and quoted names. Skip them until the closing brace.
+		if (importClause === 'inList' && (token.type === 'IdentifierName' || token.type === 'StringLiteral' || value === ',')) {
+			continue;
+		}
+
+		// Allow a type modifier or default binding before the list. Other punctuation
+		// ends the clause, including the '(' in import() and the '.' in import.meta.
+		if (token.type === 'IdentifierName' && value === 'import') {
+			importClause = 'beforeList';
+		} else if (token.type !== 'IdentifierName' && value !== ',') {
+			const opensList = value === '{' && (previous === 'import' || previous === 'type' || previous === ',');
+			importClause = importClause === 'beforeList' && opensList ? 'inList' : undefined;
+		}
+
 		if (value === 'import' || value === 'export') {
 			inDeclaration = true;
 		} else if (value === ';' || value === '(' || value === '=' || (expectsPath && token.type === 'StringLiteral')) {
