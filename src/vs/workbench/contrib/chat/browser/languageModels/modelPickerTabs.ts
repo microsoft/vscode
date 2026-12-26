@@ -72,7 +72,7 @@ export interface IModelPickerSections {
 	readonly other: readonly ILanguageModelChatMetadataAndIdentifier[];
 	/** Curated models the user cannot select yet, shown alongside the recommended ones. */
 	readonly unavailable: readonly IModelPickerUnavailableEntry[];
-	/** Selectable speed pairs, shared with the model cards. */
+	/** Selectable speed groups, shared with the model cards. */
 	readonly speedVariants: ReadonlyMap<string, IModelSpeedVariants>;
 }
 
@@ -194,8 +194,8 @@ export function buildModelPickerSections(options: IModelPickerSectionsOptions): 
 	const byIdentifier = new Map<string, ILanguageModelChatMetadataAndIdentifier>();
 	const byMetadataId = new Map<string, ILanguageModelChatMetadataAndIdentifier>();
 	for (const model of selectable) {
-		const pair = speedVariants.get(model.identifier);
-		for (const variant of pair ? [pair.standard, pair.fast] : [model]) {
+		const group = speedVariants.get(model.identifier);
+		for (const variant of group ? [group.standard, group.fast, group.ultrafast].filter(isDefined) : [model]) {
 			byIdentifier.set(variant.identifier, model);
 			byMetadataId.set(variant.metadata.id, model);
 		}
@@ -291,7 +291,7 @@ const MULTIPLIER_COST_MEASURES: readonly CostMeasure[] = [multiplierCost, tokenP
  * Keeps each brand's models together, brands in name order, and lists a brand's models
  * from most to least expensive so its cost hierarchy reads top to bottom. A brand's
  * models are ranked by the first of the cost measures all of them report, and by name
- * when costs tie or are unknown. A speed pair is ranked by its standard twin, so its
+ * when costs tie or are unknown. A speed group is ranked by its standard model, so its
  * row stays put when its speed changes.
  */
 function sortByBrandThenCost(
