@@ -248,6 +248,24 @@ suite('MarkersView', () => {
 					rendered: view.element.textContent?.includes('first')
 				}, { viewMode, selection: 0, rendered: true });
 			});
+
+			test('applies the severity and source filters to the problems of a file matching the filter text', async () => {
+				const { view, markerService } = createView(viewMode);
+				const changed = Event.toPromise(view['markersModel'].onDidChange);
+				markerService.changeOne('test', resources[0], [
+					{ ...marker('error'), source: 'ts' },
+					{ ...marker('warning'), source: 'ts', severity: MarkerSeverity.Warning },
+					{ ...marker('lint error'), source: 'eslint' }
+				]);
+				await changed;
+				const filterChanged = Event.toPromise(view.filterWidget.onDidChangeFilterText);
+				view.filterWidget.setFilterText('first.ts @source:ts');
+				await filterChanged;
+
+				view.filters.showWarnings = false;
+
+				assert.deepStrictEqual(view.getFilterStats(), { total: 3, filtered: 1 });
+			});
 		});
 	}
 	/* eslint-enable local/code-no-bracket-notation-for-identifiers */
