@@ -40,10 +40,11 @@ import { NotebookTextModel } from '../../../../notebook/common/model/notebookTex
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
 import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
 import { ChatEditingMultiDiffSourceResolver, ChatEditingService } from '../../../browser/chatEditing/chatEditingServiceImpl.js';
+import { ChatEditingModifiedDocumentEntry } from '../../../browser/chatEditing/chatEditingModifiedDocumentEntry.js';
 import { ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
 import { awaitStatsForSession, getStatsForSession } from '../../../common/chat.js';
 import { ChatAgentService, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
-import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
+import { ChatEditKind, ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ISnapshotEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatService } from '../../../common/chatService/chatServiceImpl.js';
@@ -589,5 +590,68 @@ suite('ChatEditingMultiDiffSourceResolver', () => {
 			kept: [['snapshot:/deleted.bin', undefined]],
 			empty: [],
 		});
+	});
+});
+
+suite('ChatEditingModifiedDocumentEntry', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('hasDiskDivergedFromSnapshot detects externally modified disk content and preserves it when restoreToDisk is false', async () => {
+		const instantiation = workbenchInstantiationService(undefined, store);
+		const textModelService = instantiation.get(ITextModelService);
+		const modelService = instantiation.get(IModelService);
+
+		const uri = URI.parse('test:///diverged-file.ts');
+		store.add(textModelService.registerTextModelContentProvider('test', {
+			async provideTextContent(resource) {
+				return store.add(modelService.createModel('newer external disk content', null, resource, false));
+			},
+		}));
+
+		const ref = store.add(await textModelService.createModelReference(uri));
+		const entry = store.add(instantiation.createInstance(
+			ChatEditingModifiedDocumentEntry,
+			ref,
+			{ collapse: () => { } },
+			{
+				agentId: 'testAgent',
+				command: undefined,
+				modelId: undefined,
+				requestId: 'req-1',
+				sessionResource: URI.parse('vscode-chat-session://local/session-1'),
+				modeId: undefined,
+				applyCodeBlockSuggestionId: undefined,
+				feature: undefined,
+			},
+			ChatEditKind.Modified,
+			undefined
+		));
+
+		const divergedSnapshot: ISnapshotEntry = {
+			resource: uri,
+			languageId: 'plaintext',
+			snapshotUri: URI.parse('chat-editing-snapshot:///diverged-file.ts'),
+			original: 'original content',
+			current: 'stale snapshot content',
+			state: ModifiedFileEntryState.Modified,
+			telemetryInfo: entry.telemetryInfo,
+		};
+
+		assert.strictEqual(entry.hasDiskDivergedFromSnapshot(divergedSnapshot), true);
+
+		const matchingCurrentSnapshot: ISnapshotEntry = {
+			...divergedSnapshot,
+			current: 'newer external disk content',
+		};
+		assert.strictEqual(entry.hasDiskDivergedFromSnapshot(matchingCurrentSnapshot), false);
+
+		const matchingOriginalSnapshot: ISnapshotEntry = {
+			...divergedSnapshot,
+			original: 'newer external disk content',
+		};
+		assert.strictEqual(entry.hasDiskDivergedFromSnapshot(matchingOriginalSnapshot), false);
+
+		await entry.restoreFromSnapshot(divergedSnapshot, false);
+		assert.strictEqual(entry.getCurrentContents(), 'newer external disk content');
 	});
 });
