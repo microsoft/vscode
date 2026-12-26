@@ -363,7 +363,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 
 		this._grammarFactory?.setTheme(this._currentTheme, this._currentTokenColorMap);
 		const colorMap = toColorMap(this._currentTokenColorMap);
-		const colorCssRules = generateTokensCSSForColorMap(colorMap);
+		const colorCssRules = generateTokensCSSForColorMap(colorMap, true);
 		const fontCssRules = generateTokensCSSForFontMap(this._currentTokenFontMap);
 
 		this._styleElement.textContent = colorCssRules + fontCssRules;
