@@ -10,7 +10,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { ensureNoDisposablesAreLeakedInTestSuite, toResource } from '../../../../../base/test/common/utils.js';
 import { workbenchInstantiationService, TestServiceAccessor, ITestTextFileEditorModelManager } from '../../../../test/browser/workbenchTestServices.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { FileOperation } from '../../../../../platform/files/common/files.js';
+import { FileOperation, IFileCopyProgress } from '../../../../../platform/files/common/files.js';
 import { TestWorkingCopy } from '../../../../test/common/workbenchTestServices.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { ICopyOperation, WorkingCopyFileOperationCancellationError } from '../../common/workingCopyFileService.js';
@@ -282,6 +282,26 @@ suite('WorkingCopyFileService', () => {
 		await promise;
 		assert.strictEqual(canceled, true);
 		canceled = false;
+	});
+
+
+	test('copy - forwards file progress to the file service', async function () {
+		const source = toResource.call(this, '/path/progress-source.txt');
+		const target = toResource.call(this, '/path/progress-target.txt');
+
+		const reports: IFileCopyProgress[] = [];
+		const originalCopy = accessor.fileService.copy;
+		try {
+			accessor.fileService.copy = async (src, tgt, overwrite, token, progress) => {
+				progress?.({ resource: src, bytesCopied: 42 });
+				return originalCopy.call(accessor.fileService, src, tgt, overwrite, token, progress);
+			};
+			await accessor.workingCopyFileService.copy([{ file: { source, target } }], CancellationToken.None, undefined, progress => reports.push(progress));
+		} finally {
+			accessor.fileService.copy = originalCopy;
+		}
+
+		assert.deepStrictEqual(reports, [{ resource: source, bytesCopied: 42 }]);
 	});
 
 	async function testEventsMoveOrCopy(files: ICopyOperation[], move?: boolean): Promise<number> {

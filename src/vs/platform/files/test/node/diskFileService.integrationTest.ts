@@ -16,7 +16,7 @@ import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Promises } from '../../../../base/node/pfs.js';
 import { flakySuite, getRandomTestPath } from '../../../../base/test/node/testUtils.js';
-import { etag, IFileAtomicReadOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, hasFileAtomicReadCapability, hasOpenReadWriteCloseCapability, IFileStat, IFileStatWithMetadata, IReadFileOptions, IStat, NotModifiedSinceFileOperationError, TooLargeFileOperationError, IFileAtomicOptions } from '../../common/files.js';
+import { etag, IFileAtomicReadOptions, FileOperation, FileOperationError, FileOperationEvent, FileOperationResult, FilePermission, FileSystemProviderCapabilities, hasFileAtomicReadCapability, hasOpenReadWriteCloseCapability, IFileCopyProgress, IFileStat, IFileStatWithMetadata, IReadFileOptions, IStat, NotModifiedSinceFileOperationError, TooLargeFileOperationError, IFileAtomicOptions } from '../../common/files.js';
 import { FileService } from '../../common/fileService.js';
 import { DiskFileSystemProvider } from '../../node/diskFileSystemProvider.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -1038,6 +1038,72 @@ flakySuite('Disk File Service', function () {
 		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
 
 		await doTestCopy('lorem.txt');
+	});
+
+	test('copy - reports progress (buffered)', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
+
+		await doTestCopyProgress('lorem.txt', 3 /* initial zero report + file is larger than one copy buffer */);
+	});
+
+	test('copy - reports progress (unbuffered)', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileReadWrite);
+
+		await doTestCopyProgress('lorem.txt', 2 /* initial zero report + one report for the whole file */);
+	});
+
+	async function doTestCopyProgress(sourceName: string, minimumEvents: number): Promise<void> {
+		const source = URI.file(join(testDir, sourceName));
+		const sourceSize = statSync(source.fsPath).size;
+		const target = URI.file(join(testDir, 'other.html'));
+
+		const events: IFileCopyProgress[] = [];
+		await service.copy(source, target, undefined, undefined, progress => events.push(progress));
+
+		assert.ok(events.length >= minimumEvents, `Expected at least ${minimumEvents} progress events, got ${events.length}`);
+		assert.ok(events.every(event => event.resource.toString() === source.toString()));
+		assert.strictEqual(events[0].bytesCopied, 0, 'Expected the transfer to report its start with 0 bytes');
+		for (let i = 1; i < events.length; i++) {
+			assert.ok(events[i].bytesCopied > events[i - 1].bytesCopied, 'Expected bytesCopied to increase monotonically');
+		}
+		assert.strictEqual(events[events.length - 1].bytesCopied, sourceSize);
+		assert.strictEqual(statSync(target.fsPath).size, sourceSize);
+	}
+
+	test('copy - reports progress (folder)', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
+
+		const source = URI.file(join(testDir, 'deep'));
+		const target = URI.file(join(testDir, 'deep-copy'));
+
+		const events: IFileCopyProgress[] = [];
+		await service.copy(source, target, undefined, undefined, progress => events.push(progress));
+
+		const bytesCopiedPerResource = new Map<string, number>();
+		for (const event of events) {
+			bytesCopiedPerResource.set(event.resource.toString(), event.bytesCopied);
+		}
+
+		const copiedFiles = readdirSync(target.fsPath);
+		assert.strictEqual(bytesCopiedPerResource.size, copiedFiles.length);
+		for (const file of copiedFiles) {
+			assert.strictEqual(bytesCopiedPerResource.get(URI.file(join(source.fsPath, file)).toString()), statSync(join(target.fsPath, file)).size);
+		}
+	});
+
+	test('copy - reports progress for empty files (buffered)', async () => {
+		setCapabilities(fileProvider, FileSystemProviderCapabilities.FileOpenReadWriteClose);
+
+		const source = URI.file(join(testDir, 'empty.txt'));
+		writeFileSync(source.fsPath, '');
+		const target = URI.file(join(testDir, 'other.html'));
+
+		const events: IFileCopyProgress[] = [];
+		await service.copy(source, target, undefined, undefined, progress => events.push(progress));
+
+		assert.strictEqual(events.length, 1);
+		assert.strictEqual(events[0].resource.toString(), source.toString());
+		assert.strictEqual(events[0].bytesCopied, 0);
 	});
 
 	function setCapabilities(provider: TestDiskFileSystemProvider, capabilities: FileSystemProviderCapabilities): void {

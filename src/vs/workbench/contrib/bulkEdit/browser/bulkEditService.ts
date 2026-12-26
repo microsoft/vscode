@@ -10,6 +10,7 @@ import { ResourceMap, ResourceSet } from '../../../../base/common/map.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ICodeEditor, isCodeEditor, isDiffEditor } from '../../../../editor/browser/editorBrowser.js';
 import { IBulkEditOptions, IBulkEditPreviewHandler, IBulkEditResult, IBulkEditService, IBulkEditStep, ResourceEdit, ResourceFileEdit, ResourceTextEdit } from '../../../../editor/browser/services/bulkEditService.js';
+import { IFileCopyProgressCallback } from '../../../../platform/files/common/files.js';
 import { EditorOption } from '../../../../editor/common/config/editorOptions.js';
 import { WorkspaceEdit } from '../../../../editor/common/languages.js';
 import { localize } from '../../../../nls.js';
@@ -61,6 +62,7 @@ class BulkEdit {
 		private readonly _editor: ICodeEditor | undefined,
 		private readonly _progress: IProgress<IProgressStep>,
 		private readonly _token: CancellationToken,
+		private readonly _fileProgress: IFileCopyProgressCallback | undefined,
 		private readonly _edits: ResourceEdit[],
 		private readonly _undoRedoGroup: UndoRedoGroup,
 		private readonly _undoRedoSource: UndoRedoSource | undefined,
@@ -154,7 +156,7 @@ class BulkEdit {
 
 	private async _performFileEdits(edits: ResourceFileEdit[], undoRedoGroup: UndoRedoGroup, undoRedoSource: UndoRedoSource | undefined, confirmBeforeUndo: boolean, progress: IProgress<void>): Promise<readonly URI[]> {
 		this._logEdits('_performFileEdits', edits);
-		const model = this._instaService.createInstance(BulkFileEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', undoRedoGroup, undoRedoSource, confirmBeforeUndo, progress, this._token, edits);
+		const model = this._instaService.createInstance(BulkFileEdits, this._label || localize('workspaceEdit', "Workspace Edit"), this._code || 'undoredo.workspaceEdit', undoRedoGroup, undoRedoSource, confirmBeforeUndo, progress, this._token, this._fileProgress, edits);
 		return await model.apply();
 	}
 
@@ -269,6 +271,7 @@ export class BulkEditService extends Disposable implements IBulkEditService {
 			codeEditor,
 			options?.progress ?? Progress.None,
 			options?.token ?? CancellationToken.None,
+			options?.fileProgress,
 			edits,
 			undoRedoGroup,
 			options?.undoRedoSource,

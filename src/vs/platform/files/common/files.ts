@@ -175,9 +175,13 @@ export interface IFileService {
 	 * the contents are being copied. A cancelled move leaves the source in place, removes
 	 * the partially copied target and rejects with a `CancellationError`.
 	 *
+	 * The optional progress callback is invoked as bytes are being copied when the move
+	 * is performed by copying across file system providers, in the same way as for `copy`.
+	 * It is not invoked for a move within one provider.
+	 *
 	 * Emits a `FileOperation.MOVE` file operation event when successful.
 	 */
-	move(source: URI, target: URI, overwrite?: boolean, options?: { readonly atomic?: boolean }, token?: CancellationToken): Promise<IFileStatWithMetadata>;
+	move(source: URI, target: URI, overwrite?: boolean, options?: { readonly atomic?: boolean }, token?: CancellationToken, progress?: IFileCopyProgressCallback): Promise<IFileStatWithMetadata>;
 
 	/**
 	 * Find out if a move operation is possible given the arguments. No changes on disk will
@@ -194,9 +198,15 @@ export interface IFileService {
 	 * removes the partially copied target and rejects with a `CancellationError`. Copies
 	 * that a file system provider performs natively cannot be stopped once started.
 	 *
+	 * The optional progress callback is invoked as bytes are being copied whenever file
+	 * contents are streamed between providers: once with `0` bytes when the transfer of
+	 * a file begins and subsequently with the cumulative number of bytes copied for that
+	 * file. It is not invoked when the copy is delegated to a provider that supports
+	 * copying natively.
+	 *
 	 * Emits a `FileOperation.COPY` file operation event when successful.
 	 */
-	copy(source: URI, target: URI, overwrite?: boolean, token?: CancellationToken): Promise<IFileStatWithMetadata>;
+	copy(source: URI, target: URI, overwrite?: boolean, token?: CancellationToken, progress?: IFileCopyProgressCallback): Promise<IFileStatWithMetadata>;
 
 	/**
 	 * Find out if a copy operation is possible given the arguments. No changes on disk will
@@ -1428,6 +1438,21 @@ export interface IReadFileOptions extends IBaseReadFileOptions {
 	 */
 	readonly atomic?: boolean;
 }
+
+export interface IFileCopyProgress {
+
+	/**
+	 * The source resource of the file that is being copied.
+	 */
+	readonly resource: URI;
+
+	/**
+	 * The total number of bytes copied so far for this file.
+	 */
+	readonly bytesCopied: number;
+}
+
+export type IFileCopyProgressCallback = (progress: IFileCopyProgress) => void;
 
 export interface IWriteFileOptions {
 

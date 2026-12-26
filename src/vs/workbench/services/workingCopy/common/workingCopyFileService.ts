@@ -10,7 +10,7 @@ import { Promises } from '../../../../base/common/async.js';
 import { insert } from '../../../../base/common/arrays.js';
 import { URI } from '../../../../base/common/uri.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { IFileService, FileOperation, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
+import { IFileService, FileOperation, IFileCopyProgressCallback, IFileStatWithMetadata } from '../../../../platform/files/common/files.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { IWorkingCopyService } from './workingCopyService.js';
@@ -262,7 +262,7 @@ export interface IWorkingCopyFileService {
 	 * skipped and the returned promise rejects with a `WorkingCopyFileOperationCancellationError`
 	 * that contains the results of the operations that completed.
 	 */
-	move(operations: IMoveOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<readonly IFileStatWithMetadata[]>;
+	move(operations: IMoveOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<readonly IFileStatWithMetadata[]>;
 
 	/**
 	 * Will copy working copies matching the provided resources and corresponding children
@@ -275,7 +275,7 @@ export interface IWorkingCopyFileService {
 	 * skipped and the returned promise rejects with a `WorkingCopyFileOperationCancellationError`
 	 * that contains the results of the operations that completed.
 	 */
-	copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<readonly IFileStatWithMetadata[]>;
+	copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<readonly IFileStatWithMetadata[]>;
 
 	/**
 	 * Will delete working copies matching the provided resources and children
@@ -408,15 +408,15 @@ export class WorkingCopyFileService extends Disposable implements IWorkingCopyFi
 		return stats;
 	}
 
-	async move(operations: IMoveOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<IFileStatWithMetadata[]> {
-		return this.doMoveOrCopy(operations, true, token, undoInfo);
+	async move(operations: IMoveOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<IFileStatWithMetadata[]> {
+		return this.doMoveOrCopy(operations, true, token, undoInfo, progress);
 	}
 
-	async copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<IFileStatWithMetadata[]> {
-		return this.doMoveOrCopy(operations, false, token, undoInfo);
+	async copy(operations: ICopyOperation[], token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<IFileStatWithMetadata[]> {
+		return this.doMoveOrCopy(operations, false, token, undoInfo, progress);
 	}
 
-	private async doMoveOrCopy(operations: IMoveOperation[] | ICopyOperation[], move: boolean, token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo): Promise<IFileStatWithMetadata[]> {
+	private async doMoveOrCopy(operations: IMoveOperation[] | ICopyOperation[], move: boolean, token: CancellationToken, undoInfo?: IFileOperationUndoRedoInfo, progress?: IFileCopyProgressCallback): Promise<IFileStatWithMetadata[]> {
 		const stats: IFileStatWithMetadata[] = [];
 
 		// validate move/copy operation before starting
@@ -452,9 +452,9 @@ export class WorkingCopyFileService extends Disposable implements IWorkingCopyFi
 
 				// now we can rename the source to target via file operation
 				if (move) {
-					stats.push(await this.fileService.move(source, target, overwrite, undefined, token));
+					stats.push(await this.fileService.move(source, target, overwrite, undefined, token, progress));
 				} else {
-					stats.push(await this.fileService.copy(source, target, overwrite, token));
+					stats.push(await this.fileService.copy(source, target, overwrite, token, progress));
 				}
 			}
 		} catch (error) {
