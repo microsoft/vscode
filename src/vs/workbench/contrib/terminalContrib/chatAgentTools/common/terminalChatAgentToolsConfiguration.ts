@@ -381,7 +381,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 		order: 30,
 		keywords: ['Sandbox', 'sandboxing'],
 		tags: ['chatPermissions'],
-		markdownDescription: localize('agentSandbox.allowUnsandboxedCommands2', "Controls whether agent mode terminal commands can run outside the sandbox after user confirmation when a sandboxed command fails or when sandbox restrictions would block the command."),
+		markdownDescription: localize('agentSandbox.allowUnsandboxedCommands2', "Allow the agent to request running a terminal command outside the sandbox if the command fails or a sandbox restriction would block it. Whether you see a prompt depends on the session's approval mode. Sandbox rules for allowed and denied domains apply only to commands that run inside the sandbox."),
 		type: 'boolean',
 		default: true,
 		restricted: true,
