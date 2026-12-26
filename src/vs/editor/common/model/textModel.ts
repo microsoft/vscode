@@ -1833,7 +1833,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	}
 
 	public getOverviewRulerDecorations(ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {
-		return this._decorationsTree.getAll(this, ownerId, filterOutValidation, filterFontDecorations, true, false);
+		return this._decorationsTree.getAll(this, ownerId, filterOutValidation, filterFontDecorations, true);
 	}
 
 	public getInjectedTextDecorations(ownerId: number = 0): model.IModelDecoration[] {
@@ -1867,14 +1867,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	}
 
 	public getAllDecorations(ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {
-		let result = this._decorationsTree.getAll(this, ownerId, filterOutValidation, filterFontDecorations, false, false);
+		let result = this._decorationsTree.getAll(this, ownerId, filterOutValidation, filterFontDecorations, false);
 		result = result.concat(this._decorationProvider.getAllDecorations(ownerId, filterOutValidation));
 		result = result.concat(this._fontTokenDecorationsProvider.getAllDecorations(ownerId, filterOutValidation));
 		return result;
 	}
 
 	public getAllMarginDecorations(ownerId: number = 0): model.IModelDecoration[] {
-		return this._decorationsTree.getAll(this, ownerId, false, false, false, true);
+		return this._decorationsTree.getAllMarginDecorations(this, ownerId);
 	}
 
 	private _getDecorationsInRange(filterRange: Range, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMarginDecorations: boolean): model.IModelDecoration[] {
@@ -1970,6 +1970,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			this._decorationsTree.insert(node);
 		} else {
 			node.setOptions(options);
+			this._decorationsTree.updateMarginDecoration(node);
 		}
 	}
 
@@ -2211,6 +2212,12 @@ class DecorationsTrees {
 	 */
 	private readonly _injectedTextDecorationsTree: IntervalTree;
 
+	/**
+	 * The decorations, from all trees, that render in the glyph margin.
+	 * Allows to find them without visiting all other decorations.
+	 */
+	private readonly _marginDecorations = new Set<IntervalNode>();
+
 	constructor() {
 		this._decorationsTree0 = new IntervalTree();
 		this._decorationsTree1 = new IntervalTree();
@@ -2218,7 +2225,7 @@ class DecorationsTrees {
 	}
 
 	public ensureAllNodesHaveRanges(host: IDecorationsTreesHost): void {
-		this.getAll(host, 0, false, false, false, false);
+		this.getAll(host, 0, false, false, false);
 	}
 
 	private _ensureNodesHaveRanges(host: IDecorationsTreesHost, nodes: IntervalNode[]): model.IModelDecoration[] {
@@ -2263,7 +2270,7 @@ class DecorationsTrees {
 
 	public getAllCustomLineHeights(host: IDecorationsTreesHost, filterOwnerId: number): model.IModelDecoration[] {
 		const versionId = host.getVersionId();
-		const result = this._search(filterOwnerId, false, false, false, versionId, false);
+		const result = this._search(filterOwnerId, false, false, false, versionId);
 		return this._ensureNodesHaveRanges(host, result).filter((i) => typeof i.options.lineHeight === 'number');
 	}
 
@@ -2273,19 +2280,34 @@ class DecorationsTrees {
 		return this._ensureNodesHaveRanges(host, result).filter((i) => typeof i.options.lineHeight === 'number');
 	}
 
-	public getAll(host: IDecorationsTreesHost, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean, onlyMarginDecorations: boolean): model.IModelDecoration[] {
+	public getAll(host: IDecorationsTreesHost, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean): model.IModelDecoration[] {
 		const versionId = host.getVersionId();
-		const result = this._search(filterOwnerId, filterOutValidation, filterFontDecorations, overviewRulerOnly, versionId, onlyMarginDecorations);
+		const result = this._search(filterOwnerId, filterOutValidation, filterFontDecorations, overviewRulerOnly, versionId);
 		return this._ensureNodesHaveRanges(host, result);
 	}
 
-	private _search(filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean, cachedVersionId: number, onlyMarginDecorations: boolean): IntervalNode[] {
+	/**
+	 * The result is not sorted.
+	 */
+	public getAllMarginDecorations(host: IDecorationsTreesHost, filterOwnerId: number): model.IModelDecoration[] {
+		const result: IntervalNode[] = [];
+		for (const node of this._marginDecorations) {
+			if (filterOwnerId && node.ownerId && node.ownerId !== filterOwnerId) {
+				continue;
+			}
+			this.getNodeRange(host, node); // ensures that `node.range` is up to date
+			result.push(node);
+		}
+		return <model.IModelDecoration[]>result;
+	}
+
+	private _search(filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean, cachedVersionId: number): IntervalNode[] {
 		if (overviewRulerOnly) {
-			return this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
+			return this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, false);
 		} else {
-			const r0 = this._decorationsTree0.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-			const r1 = this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-			const r2 = this._injectedTextDecorationsTree.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
+			const r0 = this._decorationsTree0.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, false);
+			const r1 = this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, false);
+			const r2 = this._injectedTextDecorationsTree.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, false);
 			return r0.concat(r1).concat(r2);
 		}
 	}
@@ -2312,6 +2334,7 @@ class DecorationsTrees {
 		} else {
 			this._decorationsTree0.insert(node);
 		}
+		this.updateMarginDecoration(node);
 	}
 
 	public delete(node: IntervalNode): void {
@@ -2321,6 +2344,18 @@ class DecorationsTrees {
 			this._decorationsTree1.delete(node);
 		} else {
 			this._decorationsTree0.delete(node);
+		}
+		this._marginDecorations.delete(node);
+	}
+
+	/**
+	 * Must be called when the options of a node change while the node is in a tree.
+	 */
+	public updateMarginDecoration(node: IntervalNode): void {
+		if (node.options.glyphMarginClassName !== null) {
+			this._marginDecorations.add(node);
+		} else {
+			this._marginDecorations.delete(node);
 		}
 	}
 
