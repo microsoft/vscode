@@ -6,6 +6,7 @@
 import { isThenable } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import * as path from '../../../../base/common/path.js';
 import * as resources from '../../../../base/common/resources.js';
@@ -143,23 +144,14 @@ export class TextSearchManager {
 			() => true
 		);
 
-		// Coalesce consecutive sibling checks while the directory read is pending.
-		// A later batch may see a different set of siblings.
-		let pending: { directory: URI; hasSibling: (name: string) => Promise<boolean> } | undefined;
-		const checkSibling = (uri: URI, name: string) => {
-			const directory = resources.dirname(uri);
-			if (!pending || !resources.isEqual(pending.directory, directory)) {
-				const listing = this.fileUtils.readdir(directory);
-				const hasSibling = hasSiblingPromiseFn(() => listing)!;
-				pending = { directory, hasSibling };
-				const clear = () => {
-					if (pending?.hasSibling === hasSibling) {
-						pending = undefined;
-					}
-				};
-				listing.then(clear, clear);
+		const siblingChecks = new ResourceMap<(name: string) => Promise<boolean>>();
+		const hasSiblingInDirectory = (directory: URI, name: string) => {
+			let siblingCheck = siblingChecks.get(directory);
+			if (!siblingCheck) {
+				siblingCheck = hasSiblingPromiseFn(() => this.fileUtils.readdir(directory))!;
+				siblingChecks.set(directory, siblingCheck);
 			}
-			return pending.hasSibling(name);
+			return siblingCheck(name);
 		};
 
 		const testingPs: Promise<void>[] = [];
@@ -174,7 +166,7 @@ export class TextSearchManager {
 					const folderQuery = folderMappings.findQueryFragmentAwareSubstr(result.uri);
 					if (folderQuery?.folder?.scheme) {
 						const hasSibling = folderQuery.folder.scheme === Schemas.file ?
-							(name: string) => checkSibling(result.uri, name) :
+							(name: string) => hasSiblingInDirectory(resources.dirname(result.uri), name) :
 							undefined;
 
 						const relativePath = resources.relativePath(folderQuery.folder, result.uri);
@@ -182,12 +174,13 @@ export class TextSearchManager {
 							// This method is only async when the exclude contains sibling clauses
 							const included = folderQuery.queryTester.includedInQuery(relativePath, path.basename(relativePath), hasSibling);
 							if (isThenable(included)) {
-								testingPs.push(
-									included.then(isIncluded => {
-										if (isIncluded) {
-											onResult(result, folderQuery.folderIdx);
-										}
-									}));
+								const testing = included.then(isIncluded => {
+									if (isIncluded) {
+										onResult(result, folderQuery.folderIdx);
+									}
+								});
+								testing.catch(() => { /* reported by Promise.all below */ });
+								testingPs.push(testing);
 							} else if (included) {
 								onResult(result, folderQuery.folderIdx);
 							}

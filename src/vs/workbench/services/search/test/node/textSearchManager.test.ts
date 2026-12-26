@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -14,29 +15,20 @@ import { TextSearchManager } from '../../common/textSearchManager.js';
 import { NativeTextSearchManager } from '../../node/textSearchManager.js';
 
 suite('NativeTextSearchManager', () => {
-	test('shares sibling lookups only while a directory read is pending', async () => {
+	test('reads each directory once to check sibling clauses', async () => {
 		const query: ITextQuery = {
 			type: QueryType.Text,
 			contentPattern: { pattern: 'a' },
 			folderQueries: [{ folder: URI.file('/folder') }],
 			excludePattern: { '**/*.js': { when: '$(basename).ts' } }
 		};
-		let files = ['a.js', 'a.ts', 'b.js'];
 		const provider: TextSearchProvider2 = {
 			async provideTextSearchResults(_query, _options, progress) {
 				const range = new Range(0, 0, 0, 1);
-				const report = (file: string) => {
-					progress.report(new TextSearchMatch2(URI.file('/folder/' + file), [{ sourceRange: range, previewRange: range }], 'a'));
-				};
-				report('sub/a.js');
-				report('a.js');
-				report('b.js');
-				report('a.js');
-
-				await Promise.resolve();
-				files = ['a.js', 'b.js', 'b.ts'];
-				report('a.js');
-				report('b.js');
+				const report = (file: string) => progress.report(new TextSearchMatch2(URI.file(`/folder/${file}`), [{ sourceRange: range, previewRange: range }], 'a'));
+				['a.js', 'sub/a.js', 'b.js', 'sub/b.js'].forEach(report);
+				await timeout(0);
+				['a.js', 'sub/a.js', 'c.ts'].forEach(report);
 				return null;
 			}
 		};
@@ -44,15 +36,48 @@ suite('NativeTextSearchManager', () => {
 		const manager = new TextSearchManager({ query, provider }, {
 			readdir: async directory => {
 				reads.push(directory.path);
-				return directory.path === '/folder' ? files : ['a.js'];
+				return directory.path === '/folder' ? ['a.js', 'a.ts', 'b.js', 'c.ts', 'sub'] : ['a.js', 'b.js', 'b.ts'];
 			},
 			toCanonicalName: encoding => encoding
 		}, 'searchProcess');
 
-		const matches: IFileMatch[] = [];
-		await manager.search(results => matches.push(...results), CancellationToken.None);
-		assert.deepStrictEqual(matches.map(match => match.resource.path).sort(), ['/folder/a.js', '/folder/b.js', '/folder/sub/a.js']);
-		assert.deepStrictEqual(reads, ['/folder/sub', '/folder', '/folder']);
+		const matches: string[] = [];
+		await manager.search(results => matches.push(...results.map(result => result.resource.path)), CancellationToken.None);
+		assert.deepStrictEqual({ matches: [...new Set(matches)].sort(), reads }, {
+			matches: ['/folder/b.js', '/folder/c.ts', '/folder/sub/a.js'],
+			reads: ['/folder', '/folder/sub']
+		});
+	});
+
+	test('reports a failed directory read only through the search', async () => {
+		const query: ITextQuery = {
+			type: QueryType.Text,
+			contentPattern: { pattern: 'a' },
+			folderQueries: [{ folder: URI.file('/folder') }],
+			excludePattern: { '**/*.js': { when: '$(basename).ts' } }
+		};
+		const provider: TextSearchProvider2 = {
+			async provideTextSearchResults(_query, _options, progress) {
+				const range = new Range(0, 0, 0, 1);
+				progress.report(new TextSearchMatch2(URI.file('/folder/a.js'), [{ sourceRange: range, previewRange: range }], 'a'));
+				await timeout(0);
+				return null;
+			}
+		};
+		const manager = new TextSearchManager({ query, provider }, {
+			readdir: async () => { throw new Error('read failed'); },
+			toCanonicalName: encoding => encoding
+		}, 'searchProcess');
+
+		const unhandledRejections: unknown[] = [];
+		const onUnhandledRejection = (reason: unknown) => unhandledRejections.push(reason);
+		process.on('unhandledRejection', onUnhandledRejection);
+		try {
+			await assert.rejects(manager.search(() => { }, CancellationToken.None), new Error('read failed'));
+			assert.deepStrictEqual(unhandledRejections, []);
+		} finally {
+			process.off('unhandledRejection', onUnhandledRejection);
+		}
 	});
 
 	test('fixes encoding', async () => {
