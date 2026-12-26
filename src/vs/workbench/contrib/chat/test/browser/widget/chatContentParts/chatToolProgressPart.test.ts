@@ -6,7 +6,7 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { $ } from '../../../../../../../base/browser/dom.js';
-import { retry, timeout } from '../../../../../../../base/common/async.js';
+import { DeferredPromise, retry, timeout } from '../../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { Event } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
@@ -22,10 +22,15 @@ import { IHoverService } from '../../../../../../../platform/hover/browser/hover
 import { IMarkdownRenderer } from '../../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IOpenerService } from '../../../../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
+import { IFileService } from '../../../../../../../platform/files/common/files.js';
+import { STREAMING_TOOL_DISPLAY_INTERVAL_MS } from '../../../../../../../platform/agentHost/common/streamingToolCallDisplay.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { createFileStat } from '../../../../../../test/common/workbenchTestServices.js';
+import { ExplorerFolderContext } from '../../../../../files/common/files.js';
 import { IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatProgressContentPart } from '../../../../browser/widget/chatContentParts/chatProgressContentPart.js';
@@ -235,6 +240,7 @@ suite('ChatToolProgressSubPart', () => {
 
 	teardown(() => {
 		disposables.dispose();
+		sinon.restore();
 	});
 
 	function renderToolInvocation(toolInvocation: IChatToolInvocation | IChatToolInvocationSerialized, renderer = mockMarkdownRenderer): ChatToolInvocationPart {
@@ -807,6 +813,91 @@ suite('ChatToolProgressSubPart', () => {
 		));
 
 		assert.strictEqual(part.domNode.querySelector('.shimmer-progress'), null);
+	});
+
+	function renderStreamingPatch() {
+		const tool = ChatToolInvocation.createStreaming({
+			toolCallId: 'patch',
+			toolId: 'apply_patch',
+			toolData: { id: 'apply_patch', source: ToolDataSource.Internal, displayName: 'Apply Patch', modelDescription: 'Apply Patch' },
+		});
+		const update = (path: string) => tool.updateStreamingMessage(rawMarkdownToString(`Editing [a](file:///src/a.ts), [b](file:///src/${path})`, 'remote-host'));
+		update('b');
+		const part = disposables.add(instantiationService.createInstance(
+			ChatToolStreamingSubPart, tool, createRenderContext(), instantiationService.createInstance(ChatContentMarkdownRenderer)
+		));
+		return { part, update };
+	}
+
+	test('only resolves surviving agent host links when a streaming patch pauses', () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const stat = sinon.spy(instantiationService.get(IFileService), 'stat');
+		const { part, update } = renderStreamingPatch();
+		clock.tick(STREAMING_TOOL_DISPLAY_INTERVAL_MS);
+		update('b.ts');
+		const labels = Array.from(part.domNode.querySelectorAll('.icon-label'), node => node.textContent);
+		clock.tick(1000);
+		update('c');
+		clock.tick(STREAMING_TOOL_DISPLAY_INTERVAL_MS);
+		update('c.ts');
+		clock.tick(1000);
+		update('d');
+		part.dispose();
+		clock.tick(1000);
+
+		assert.deepStrictEqual({ labels, paths: stat.args.map(([uri]) => uri.path) }, {
+			labels: ['a.ts', 'b.ts'],
+			paths: ['/src/a.ts', '/src/b.ts', '/src/a.ts', '/src/c.ts'],
+		});
+	});
+
+	test('streaming link menus open immediately and use folder metadata once available', async () => {
+		const resolved = new DeferredPromise<void>();
+		sinon.stub(instantiationService.get(IFileService), 'stat').callsFake(async uri => {
+			if (uri.path === '/src/b') {
+				resolved.complete();
+			}
+			return createFileStat(uri, false, false, true);
+		});
+		const folders: (boolean | undefined)[] = [];
+		instantiationService.stub(IContextMenuService, {
+			showContextMenu: (delegate: IContextMenuMenuDelegate) => folders.push(delegate.contextKeyService?.getContextKeyValue<boolean>(ExplorerFolderContext.key))
+		});
+		const { part } = renderStreamingPatch();
+		const anchor = part.domNode.querySelectorAll('a')[1];
+		const openMenu = () => anchor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		openMenu();
+		const immediate = folders.length;
+		await resolved.p;
+		await timeout(0);
+		openMenu();
+
+		assert.deepStrictEqual({ immediate, folders, fileIcon: !!anchor.querySelector('.file-icon') }, {
+			immediate: 1, folders: [false, true], fileIcon: false,
+		});
+	});
+
+	test('replacing a streaming row does not swallow a menu request or update the old icon', async () => {
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const reply = new DeferredPromise<ReturnType<typeof createFileStat>>();
+		const stat = sinon.stub(instantiationService.get(IFileService), 'stat').returns(reply.p);
+		const showContextMenu = sinon.stub(instantiationService.get(IContextMenuService), 'showContextMenu');
+		const { part, update } = renderStreamingPatch();
+		const anchor = part.domNode.querySelector('a')!;
+		const icon = anchor.querySelector('.icon')!;
+		const initialIcon = icon.className;
+		clock.tick(1000);
+		anchor.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		update('b.ts');
+		const menusBeforeReply = showContextMenu.callCount;
+		part.dispose();
+		clock.restore();
+		await reply.complete(createFileStat(stat.firstCall.args[0], false, false, true));
+		await timeout(0);
+
+		assert.deepStrictEqual({ menusBeforeReply, menus: showContextMenu.callCount, icon: icon.className }, {
+			menusBeforeReply: 1, menus: 1, icon: initialIcon,
+		});
 	});
 
 	test('shimmers only the leading verb of standalone streaming progress, but not inside a thinking part', async () => {

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ModelInfo } from '@anthropic-ai/claude-agent-sdk';
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelGroupMeta } from '../../common/agentModelSource.js';
 import { CLAUDE_PROVIDER_ANTHROPIC, CLAUDE_PROVIDER_COPILOT } from '../../common/claudeProviders.js';
@@ -63,6 +64,23 @@ export function toClaudeSdkModelId(model: ModelSelection | undefined): string | 
 		return undefined;
 	}
 	return toSdkModelId(parseClaudeModelSelection(model).modelId);
+}
+
+/**
+ * The SDK's synthetic "use whatever the CLI is configured to use" row:
+ * `supportedModels()` projects the CLI's `null`-valued default option to
+ * `value: 'default'`, displayed as "Default (recommended)".
+ */
+export const SDK_DEFAULT_MODEL_VALUE = 'default';
+
+/**
+ * The concrete model that the SDK runs for `sdkModelId`, the model a session asked the SDK for. An alias such as
+ * `opus` stands for a model, and no model at all means the SDK's default. `models` is what the SDK's
+ * `supportedModels()` lists. A model that it does not list, such as a Copilot model, is already concrete.
+ */
+export function resolveSdkModelId(models: readonly ModelInfo[], sdkModelId: string | undefined): string | undefined {
+	const selected = sdkModelId ?? SDK_DEFAULT_MODEL_VALUE;
+	return models.find(model => model.value === selected)?.resolvedModel ?? sdkModelId;
 }
 
 /**

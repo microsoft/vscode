@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { spy } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { DataTransfers } from '../../../../../base/browser/dnd.js';
 import { ITreeNode } from '../../../../../base/browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
@@ -20,8 +21,10 @@ import { ColorThemeData } from '../../../../services/themes/common/colorThemeDat
 import { CompressedNavigationController, ExplorerCompressionDelegate, ExplorerDataSource, ExplorerDelegate, ExplorerFindProvider, FileDragAndDrop, FilesFilter, FilesRenderer, FileSorter, ICompressedNavigationController } from '../../browser/views/explorerViewer.js';
 import * as dom from '../../../../../base/browser/dom.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { provideDecorations } from '../../browser/views/explorerDecorationsProvider.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { CodeDataTransfers } from '../../../../../platform/dnd/browser/dnd.js';
 import { NullFilesConfigurationService, TestContextService, TestFileService } from '../../../../test/common/workbenchTestServices.js';
 import { TestEnvironmentService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
@@ -231,7 +234,7 @@ suite('Files - ExplorerView', () => {
 		]);
 	});
 
-	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+	function renderRenameInput() {
 		const instantiationService = workbenchInstantiationService(undefined, ds);
 		instantiationService.stub(IExplorerService, {
 			getEditableData: () => ({ validationMessage: () => null, onFinish: async () => { } }),
@@ -239,9 +242,6 @@ suite('Files - ExplorerView', () => {
 		const labels = ds.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
 		const container = dom.append(document.body, $('.show-file-icons.explorer-folders-view'));
 		ds.add(toDisposable(() => container.remove()));
-		container.style.width = '300px';
-		const stylesheet = dom.append(container, $('style'));
-		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
 		const renderer = ds.add(instantiationService.createInstance(FilesRenderer, container, labels, undefined!, () => { }));
 		const templateDisposables = ds.add(new DisposableStore());
 		const template = {
@@ -256,9 +256,52 @@ suite('Files - ExplorerView', () => {
 		const node = new class extends mock<ITreeNode<ExplorerItem, FuzzyScore>>() { override readonly element = stat; };
 		renderer.renderElement(node, 0, template);
 		const edited = container.querySelector<HTMLElement>('.explorer-item-edited')!;
+		return { container, edited, input: edited.querySelector<HTMLInputElement>('input')!, templateDisposables };
+	}
+
+	test('rename input keeps native text drops but leaves resource and editor drags to the Explorer', async () => {
+		const { container, input, templateDisposables } = renderRenameInput();
+		const types = [dom.EventType.DRAG_OVER, dom.EventType.DROP];
+		for (const type of types) {
+			ds.add(dom.addDisposableListener(container, type, e => e.preventDefault()));
+		}
+		const nativeDefaults = (dataTransfer: DataTransfer) => types.map(type =>
+			input.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true })));
+
+		const text = new DataTransfer();
+		text.setData(DataTransfers.TEXT, 'notes');
+		const file = new DataTransfer();
+		file.setData(DataTransfers.TEXT, 'file.txt');
+		file.items.add(new File(['contents'], 'file.txt'));
+		const editor = new DataTransfer();
+		editor.setData(DataTransfers.TEXT, 'editor.txt');
+		editor.setData(CodeDataTransfers.EDITORS, '[]');
+		const folder = URI.from({ scheme: Schemas.vscodeRemote, authority: 'remote', path: '/workspace/folder' });
+		const remoteFolder = new DataTransfer();
+		remoteFolder.setData(DataTransfers.TEXT, folder.path);
+		remoteFolder.setData(DataTransfers.INTERNAL_URI_LIST, folder.toString());
+		assert.deepStrictEqual({
+			text: nativeDefaults(text),
+			file: nativeDefaults(file),
+			editor: nativeDefaults(editor),
+			remoteFolder: nativeDefaults(remoteFolder),
+		}, {
+			text: [true, true],
+			file: [false, false],
+			editor: [false, false],
+			remoteFolder: [false, false],
+		});
+		templateDisposables.dispose();
+		await timeout(0);
+	});
+
+	test('renaming keeps masked and legacy file icons and a full-width input', async () => {
+		const { container, edited, input, templateDisposables } = renderRenameInput();
+		container.style.width = '300px';
+		const stylesheet = dom.append(container, $('style'));
+		stylesheet.textContent = '.show-file-icons .monaco-file-icon { --file-icon-display: inline-block; }';
 		const icon = edited.querySelector<HTMLElement>('.monaco-file-icon')!;
 		const label = edited.querySelector<HTMLElement>('.monaco-icon-label-container')!;
-		const input = edited.querySelector<HTMLInputElement>('input')!;
 		const snapshot = () => ({
 			icon: mainWindow.getComputedStyle(icon).display,
 			legacyIcon: mainWindow.getComputedStyle(edited, '::before').content,

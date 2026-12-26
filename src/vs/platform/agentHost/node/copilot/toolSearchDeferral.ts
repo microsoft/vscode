@@ -19,31 +19,15 @@ export const TOOL_SEARCH_DEFER_THRESHOLD = 1;
 /** Most tools one request to an OpenAI-compatible API may carry; the API rejects larger requests. */
 export const OPENAI_COMPATIBLE_MAX_TOOLS = 128;
 
-export interface IHostToolSearchResult {
-	readonly toolNames: readonly string[];
-	readonly textResultForLlm: string;
-}
+const CLIENT_TOOLS_UNAVAILABLE = 'No client is connected, so client tools are unavailable.';
 
-const HOST_TOOL_SEARCH_PREAMBLE = 'No client is connected, so tool search only matches exact tool names and client tools are unavailable.';
-
-/** `candidates` must already exclude client tools, which cannot run without a client. */
-export function searchToolsWithoutClient(query: string, candidates: readonly IToolSearchCandidate[]): IHostToolSearchResult {
-	const namesByLowerCase = new Map(candidates.map(candidate => [candidate.name.toLowerCase(), candidate.name]));
-	const toolNames = new Set<string>();
-	for (const word of query.split(/[^\w.\-/]+/)) {
-		const name = namesByLowerCase.get(word.replace(/^[.\-/]+|[.\-/]+$/g, '').toLowerCase());
-		if (name) {
-			toolNames.add(name);
-		}
+/** Describes a search to the model. `candidates` must exclude the client tools that `clientToolsUnavailable` reports. */
+export function describeToolSearchResult(toolNames: readonly string[], candidates: readonly IToolSearchCandidate[], clientToolsUnavailable: boolean): string {
+	if (toolNames.length > 0) {
+		return clientToolsUnavailable ? `${CLIENT_TOOLS_UNAVAILABLE} Loaded: ${toolNames.join(', ')}.` : JSON.stringify(toolNames);
 	}
-	if (toolNames.size > 0) {
-		return { toolNames: [...toolNames], textResultForLlm: `${HOST_TOOL_SEARCH_PREAMBLE} Loaded: ${[...toolNames].join(', ')}.` };
-	}
-	if (candidates.length === 0) {
-		return { toolNames: [], textResultForLlm: `${HOST_TOOL_SEARCH_PREAMBLE} No other deferred tools can be loaded.` };
-	}
-	return {
-		toolNames: [],
-		textResultForLlm: `${HOST_TOOL_SEARCH_PREAMBLE} No tool name matched. Search again with the exact name of one of these tools: ${candidates.map(candidate => candidate.name).join(', ')}.`,
-	};
+	const outcome = candidates.length === 0
+		? 'No other deferred tools can be loaded.'
+		: `No tool matched. Search again with the exact name of one of these tools: ${candidates.map(candidate => candidate.name).join(', ')}.`;
+	return clientToolsUnavailable ? `${CLIENT_TOOLS_UNAVAILABLE} ${outcome}` : outcome;
 }

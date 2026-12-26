@@ -102,6 +102,10 @@
 	align-items: center;
 }
 
+.action-label.chat-feedback-survey-pill .chat-feedback-survey-pill-icon {
+	justify-content: center;
+}
+
 .action-label.chat-feedback-survey-pill .chat-feedback-survey-pill-icon::before {
 	font-size: var(--vscode-codiconFontSize-compact);
 }

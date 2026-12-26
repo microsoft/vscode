@@ -7,6 +7,7 @@ import assert from 'assert';
 import * as sinon from 'sinon';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -64,12 +65,14 @@ suite('Workbench - MCP - Discovery Policy', () => {
 		};
 		await update(mcpAllowedServersConfig, [{ serverName: 'user-only' }], false);
 		await update(mcpAllowedServersConfig, [{ serverName: 'managed' }], true);
+		await update(ChatAIDisabledSettingId, true, false);
+		await update(ChatAIDisabledSettingId, false, false);
 		await update(mcpAllowedServersConfig, [], true);
 		await update(mcpAllowedServersConfig, undefined, true);
 		await update(COPILOT_ALLOW_MANAGED_MCP_SERVERS_ONLY_CONFIG, true, true);
 		await update(mcpAccessConfig, McpAccessValue.None, true);
 		assert.deepStrictEqual(snapshots, [
-			['gallery'], ['gallery'], ['gallery', 'other'], ['gallery', 'other'],
+			['gallery'], ['gallery'], ['gallery', 'other'], [], ['gallery', 'other'], ['gallery', 'other'],
 			['gallery'], ['gallery', 'other'], [],
 		]);
 	});

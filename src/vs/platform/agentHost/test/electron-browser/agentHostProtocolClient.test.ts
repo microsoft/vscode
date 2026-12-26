@@ -3659,6 +3659,28 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('delivers both bare and wrapped resource watch batches to action observers', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport);
+		const channel = 'ahp-resource-watch:/opaque-watch';
+		const added = { uri: 'file:///workspace/new.txt', type: ResourceChangeType.Added };
+		const deleted = { uri: 'file:///workspace/old.txt', type: ResourceChangeType.Deleted };
+		const actions: ActionEnvelope['action'][] = [];
+		disposables.add(client.onDidAction(envelope => actions.push(envelope.action)));
+
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 1, action: { type: ActionType.ResourceWatchChanged, changes: [added, deleted] } },
+		});
+		transport.fireWireMessage({
+			jsonrpc: '2.0', method: 'action', params: { channel, serverSeq: 2, action: { type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } } },
+		});
+
+		assert.deepStrictEqual(actions, [
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [added, deleted] } },
+			{ type: ActionType.ResourceWatchChanged, changes: { items: [deleted] } },
+		]);
+	});
+
 	test('preserves JSON-RPC error code and data', async () => {
 		const { client, transport } = createClient();
 		const resultPromise = client.resourceRead(URI.file('/missing'));
@@ -9818,6 +9840,36 @@ suite('AgentHostProtocolClient', () => {
 				state: AgentHostClientState.Closed,
 				transportCount: 1,
 			});
+		});
+
+		test('explicit disconnect closes the transport and waits for re-enablement before reconnecting', async () => {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);
+			await completeHandshake(transports[0], client.connect());
+			const disposed = sinon.spy(transports[0], 'dispose');
+			client.disconnect();
+			assert.deepStrictEqual({
+				closed: client.connectionState,
+				disposed: disposed.calledOnce,
+				retryScheduled: client.nextReconnectAt,
+			}, { closed: AgentHostClientState.Closed, disposed: true, retryScheduled: undefined });
+			assert.strictEqual(client.reconnectFromClosed(), true);
+			await waitForTransport(transports, 1);
+		});
+
+		test('disconnecting as initialize completes cannot publish a connected client', async () => {
+			const { client, transports } = createFactoryClient(undefined, undefined, undefined, immediateReconnectPolicy);
+			const connecting = client.connect();
+			const transport = transports[0];
+			transport.connectDeferred.complete();
+			const initialize = await waitForRequest(transport, 'initialize');
+			transport.fireMessage({
+				jsonrpc: '2.0',
+				id: initialize.id,
+				result: { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] },
+			});
+			client.disconnect();
+			await assert.rejects(connecting);
+			assert.deepStrictEqual({ state: client.connectionState, retry: client.nextReconnectAt }, { state: AgentHostClientState.Closed, retry: undefined });
 		});
 
 		test('can reconnect a terminal connection after an explicit host restart', async function () {

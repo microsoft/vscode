@@ -1155,7 +1155,7 @@ Every tool definition the model can see is input tokens on every request of ever
 
 "It is handy", "it is read-only", "it is small", "the model will not find it otherwise" and "the previous tool in this group was eager" are not reasons. A quality-of-life tool is exactly the kind that should load on demand. If the model does not find a deferred tool, fix its description so tool search ranks it, not its deferral.
 
-Tool search requires the client to forward its `toolSearch` tool, which users turn off with the Search Tools toggle in Chat Customizations. It is not gated on the session's model: the runtime decides per request for the serving model, and subagents inherit the session's setting. A session whose client forwards tools without `toolSearch` loads **everything eagerly**, and a launch with no client tools leaves search to the runtime's default, so an eager-by-default tool is an eager tool almost everywhere. Do not reason as if deferral were the common case.
+Tool search is on for every Copilot session, whatever its client forwards, and has no user setting. Only a per-model tool filter that excludes it or the runtime's `TOOL_SEARCH_DISABLED=true` environment variable turns it off, and then **everything loads eagerly**. It is not gated on the session's model: the runtime decides per request for the serving model, and a model without tool search support still gets every tool eagerly. Subagents inherit the session's setting.
 
 ### Where each kind of tool is controlled
 
@@ -1166,7 +1166,7 @@ Tool search requires the client to forward its `toolSearch` tool, which users tu
 | Client tool (workbench `ILanguageModelToolsService` tool forwarded to the host) | Any `vscode.lm` tool in an enabled tool set; forwarded by `agentHostActiveClientService._getClientTools` | `NON_DEFERRED_CLIENT_TOOL_NAMES` in `node/copilot/toolSearchDeferral.ts` | Deferred. Only names in that set are eager. |
 | MCP tool | Workspace, plugin or connector MCP configuration | Always deferred; routed through the per-server proxy tool | Deferred. |
 | Runtime GitHub MCP tool | The runtime's own `github-mcp-server` (not configured by the host) | Runtime-owned; matched by `mcp:*`, not by the built-in allow-list | `github-mcp-server-*` tools are deferred; the runtime exposes `web_search` without the prefix and keeps it eager. |
-| Copilot extension tool | `node/copilot/copilotExtensionTools.ts` | `defer` on the SDK `Tool` | Eager (`defer: 'never'`, it overrides a built-in). |
+| Copilot-owned override (`extensions_reload`, `tool_search_tool`) | `node/copilot/copilotExtensionTools.ts`, `node/copilot/copilotToolSearchTool.ts` | `defer` on the SDK `Tool` | Eager (`defer: 'never'`, it overrides a built-in). |
 | Per-model tool filter | `chat.agentHost.copilot.modelCapabilityOverrides` (`availableTools` / `excludedTools`) | Experiment and debugging knob | Not a substitute for the code-level default. |
 
 The Copilot session maps `deferLoading: false` to the SDK's `defer: 'never'` and everything else to `'auto'`, matching the SDK's own default. Claude and Codex own deferral for their runtimes; the host only forwards an explicit value to Claude.

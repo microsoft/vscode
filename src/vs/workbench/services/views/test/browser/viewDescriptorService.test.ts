@@ -276,6 +276,38 @@ suite('ViewDescriptorService', () => {
 		assert.strictEqual(testObject.getViewLocationById(viewDescriptors[2].id), ViewContainerLocation.Panel, 'View should be located in the panel');
 	});
 
+	test('a moved view uses its single pane title only when it is the only visible view', () => {
+		const service = aViewDescriptorService();
+		const [graph, repositories]: IViewDescriptor[] = ['Graph', 'Repositories'].map(name => ({
+			id: name,
+			name: { value: name, original: name },
+			ctorDescriptor: null!,
+			canMoveView: true,
+			canToggleVisibility: true,
+			containerTitle: 'Source Control',
+			singleViewPaneContainerTitle: `Source Control ${name}`
+		}));
+		ViewsRegistry.registerViews([graph, repositories], sidebarContainer);
+
+		service.moveViewToLocation(graph, ViewContainerLocation.Panel);
+		const sidebar = service.getViewContainerModel(sidebarContainer).title;
+		const panel = assertReturnsDefined(service.getViewContainerByViewId(graph.id));
+		const model = service.getViewContainerModel(panel);
+		const graphOnly = model.title;
+		service.moveViewsToContainer([repositories], panel);
+		const together = model.title;
+		model.setVisible(graph.id, false);
+		const repositoriesOnly = model.title;
+		service.moveViewsToContainer([graph, repositories], sidebarContainer);
+
+		assert.deepStrictEqual({ sidebar, graphOnly, together, repositoriesOnly }, {
+			sidebar: sidebarContainer.title.value,
+			graphOnly: 'Source Control Graph',
+			together: 'Source Control',
+			repositoriesOnly: 'Source Control Repositories'
+		});
+	});
+
 	test('move view events', async function () {
 		const testObject = aViewDescriptorService();
 		const viewDescriptors: IViewDescriptor[] = [

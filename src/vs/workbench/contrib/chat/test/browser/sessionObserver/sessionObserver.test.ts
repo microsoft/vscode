@@ -7,12 +7,17 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
-import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatSuggestedOption, IChatInputSuggestionEvent, IChatInputSuggestionService, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId, NextActionPredictionSuggestOnRequestSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
+import { CoreNavigationCommands } from '../../../../../../editor/browser/coreCommands.js';
 import { InlineCompletionEndOfLifeReasonKind, InlineCompletionTriggerKind } from '../../../../../../editor/common/languages.js';
 import { LanguageFeaturesService } from '../../../../../../editor/common/services/languageFeaturesService.js';
+import { ILanguageFeaturesService } from '../../../../../../editor/common/services/languageFeatures.js';
+import { EditorOption, IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
+import { Range } from '../../../../../../editor/common/core/range.js';
+import { MockInlineCompletionsProvider, withAsyncTestCodeEditorAndInlineCompletionsModel } from '../../../../../../editor/contrib/inlineCompletions/test/browser/utils.js';
 import { createTextModel } from '../../../../../../editor/test/common/testTextModel.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
@@ -24,7 +29,7 @@ import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContent
 import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { ChatNotificationKind, getChatNotificationDedupeKey } from '../../../common/chatNotification.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
 import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessionObserver.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -143,6 +148,16 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(drafts.editingSuggestedRequest(session), undefined);
 	});
 
+	test('drafts: a draft an input holds to edit never shows again as a row beside it', () => {
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const session = URI.parse('copilotcli:/s1');
+		const draft = { id: 'd1', session, text: 'Stop retrying the same test', label: 'Suggested', createdAt: 1 };
+		drafts.setSuggestedRequest(draft);
+		drafts.takeForEditing('d1');
+		drafts.setSuggestedRequest({ ...draft, createdAt: 2 });
+		assert.deepStrictEqual([drafts.getSuggestedRequests(session), drafts.editingSuggestedRequest(session)?.id], [[], 'd1']);
+	});
+
 	test('input suggestions: ghost text on an empty input or a prefix, and a submission tied to the accept', async () => {
 		const session = URI.parse('copilotcli:/s1');
 		const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-1' })));
@@ -194,6 +209,48 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(service.getSuggestion(session), undefined);
 	});
 
+	test('input suggestions: Next Action Prediction\'s draft shows no toolbar on hover, while word accept and Tab still take it; another provider\'s ghost text keeps its toolbar', async () => {
+		const session = URI.parse('copilotcli:/toolbar');
+		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-toolbar' })));
+		const other = new MockInlineCompletionsProvider();
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider: other }, async ({ editor, model, instantiationService }) => {
+			const widget = {
+				viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
+				inputEditor: { getModel: () => input, onDidFocusEditorText: Event.None, updateOptions: (o: IEditorOptions) => editor.updateOptions(o), getContribution: () => ({ model: constObservable(model) }) },
+			} as unknown as IChatWidget;
+			const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
+			const service = new ChatInputSuggestionService(instantiationService.get(ILanguageFeaturesService), widgets, { onDidAcceptRequest: Event.None } as unknown as IChatService, new TestConfigurationService(), store.add(new ChatSuggestedRequestService()));
+			try {
+				const states: string[] = [];
+				store.add(service.onDidChangeSuggestionState(e => states.push(e.state)));
+				const shown = () => [editor.getValue(), model.primaryGhostText.get()?.renderForScreenReader(editor.getValue()) ?? '', editor.getOption(EditorOption.inlineSuggest).showToolbar];
+
+				other.setReturnValue({ insertText: 'fix the bug', range: new Range(1, 1, 1, 1) });
+				model.triggerExplicitly();
+				await timeout(1000);
+				const ofOther = shown();
+				model.stop();
+				other.setReturnValue(undefined);
+
+				service.setSuggestion(session, { id: 'r1', text: 'Run the full suite' });
+				await timeout(1000);
+				const ofDraft = shown();
+				await model.acceptNextWord();
+				const afterWord = shown();
+				await model.accept(editor);
+				assert.deepStrictEqual({ ofOther, ofDraft, afterWord, afterTab: editor.getValue(), states }, {
+					ofOther: ['', 'fix the bug', 'onHover'],
+					ofDraft: ['', 'Run the full suite', 'never'],
+					afterWord: ['Run', ' the full suite', 'never'],
+					afterTab: 'Run the full suite',
+					states: ['accepted', 'accepted'],
+				});
+			} finally {
+				service.dispose();
+			}
+		});
+	});
+
 	function suggestionHarness(session: URI, model?: Pick<IChatModel, 'onDidChange' | 'lastRequest'>) {
 		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-2' })));
 		const widget = {
@@ -219,9 +276,9 @@ suite('chatSessionObserver', () => {
 			get: () => ({ getFocusedCodeEditor: () => ({ getContribution: () => ({ model: { get: () => ({ stop: () => provider.handleEndOfLifetime?.({ items: [item] }, item, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never) }) } }) }) }),
 		} as unknown as ServicesAccessor);
 		/** An answer box of a carousel, bound to its surface as the carousel binds it. */
-		const answerBox = (claim: IChatInputAnswerSurface, index = 0, count = 1) => {
+		const answerBox = (claim: IChatInputAnswerSurface, index = 0, count = 1, options?: readonly IChatSuggestedOption[]) => {
 			const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/box-${index}`, query: session.toString() })));
-			store.add(claim.bindAnswerBox(model, index, count));
+			store.add(claim.bindAnswerBox(model, index, count, options));
 			return model;
 		};
 		return { service, states, submissions, provide, provider, escape, input, accepted, answerBox, configuration, drafts, chatService };
@@ -248,6 +305,15 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(session, { id: 'a2', answer: { questionId: 'q2', selectedOptions: ['vitest'], freeform: 'with coverage' } });
 		store.add(service.claimAnswerSurface(session, 'answer', 'q2')).submit(['mocha'], 'no coverage');
 		assert.strictEqual(submissions[1].fromSuggestion, undefined, 'an answer that takes nothing of the suggestion is the user\'s own');
+	});
+
+	test('answer surfaces: an answer box offers none of the words the agent\'s recommendation hides in its question, even when asked for them', async () => {
+		const session = URI.parse('agent-host-copilotcli:/agent-first-words');
+		const { service, provide, answerBox } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'w', answer: { questionId: 'q1', freeform: 'jest' } });
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		const box = answerBox(claim, 0, 1, [{ label: 'mocha', recommended: true }, { label: 'vitest' }]);
+		assert.strictEqual(await provide(box), undefined);
 	});
 
 	test('answer surfaces: an answer box that loses focus or goes away clears the focus only while it is still its question\'s', () => {
@@ -376,6 +442,22 @@ suite('chatSessionObserver', () => {
 		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), ['yes', 'false', undefined, 'value']);
 	});
 
+	test('answer surfaces: a pick the agent\'s recommendation hides on one question of a carousel never goes with the suggestion, also while another question shows its pick', () => {
+		const session = URI.parse('agent-host-copilotcli:/agent-first');
+		const { service, submissions } = suggestionHarness(session);
+		const runners = [{ label: 'mocha', recommended: true }, { label: 'vitest' }];
+		const features = [{ label: 'Subtasks' }, { label: 'Reminders' }];
+		const answer = (id: string, feature: string) => {
+			service.setSuggestion(session, { id, answer: { questionId: id, questions: [{ selectedOptions: ['vitest'] }, { selectedOptions: ['Reminders'] }] } });
+			const claim = store.add(service.claimAnswerSurface(session, 'answer', id));
+			claim.reportInteraction('shown');
+			claim.submit(['vitest', feature], '', [{ selected: ['vitest'], words: '', options: runners }, { selected: [feature], words: '', options: features }]);
+		};
+		answer('hidden', 'Subtasks');
+		answer('shown', 'Reminders');
+		assert.deepStrictEqual(submissions.map(s => s.fromSuggestion?.id), [undefined, 'shown']);
+	});
+
 	test('answer surfaces: a carousel answer goes with the suggestion whose words any question took, whatever they became', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s12');
 		const { service, submissions, provide, provider, answerBox } = suggestionHarness(session);
@@ -493,6 +575,50 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(await provide(), undefined);
 		noId.submit([], 'Answer');
 		assert.strictEqual((await provide())?.insertText, 'Follow up');
+	});
+
+	test('input suggestions: selecting and deleting a typed prefix never blanks the suggestion', async () => {
+		const session = URI.parse('agent-host-copilotcli:/select-all');
+		const { service, input, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'can you run the tests?' });
+
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider }, async ({ editor, model, context }) => {
+			await model.trigger();
+			context.keyboardType('can yo');
+			await timeout(1000);
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.cursorRight();
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.leftDelete();
+			await timeout(1000);
+
+			assert.deepStrictEqual(context.getAndClearViewStates(), [
+				'',
+				'[can you run the tests?]',
+				'can yo[u run the tests?]',
+				'[can you run the tests?]',
+			]);
+		});
+	});
+
+	test('input suggestions: clearing a partially accepted reply does not bring it back', async () => {
+		const session = URI.parse('agent-host-copilotcli:/partial-accept');
+		const { service, input, provider } = suggestionHarness(session);
+		service.setSuggestion(session, { id: 'r1', text: 'Run the tests' });
+
+		await withAsyncTestCodeEditorAndInlineCompletionsModel(input, { fakeClock: true, provider }, async ({ editor, model, context }) => {
+			await model.trigger();
+			await model.acceptNextWord();
+			const accepted = input.getValue();
+			editor.runCommand(CoreNavigationCommands.SelectAll);
+			context.getAndClearViewStates();
+			context.leftDelete();
+			await timeout(1000);
+
+			assert.deepStrictEqual({ accepted, cleared: input.getValue(), updates: context.getAndClearViewStates() }, {
+				accepted: 'Run', cleared: '', updates: [],
+			});
+		});
 	});
 
 	test('input suggestions: only Esc dismisses it, for good; only a newer one shows again', async () => {

@@ -1765,13 +1765,17 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 
 		harness.activeSessionObs.set(sessionA, undefined);
 		await settle();
-		harness.visibleEditorsList = [{} as never];
+		const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+		harness.activeGroupEditors = [fileA];
+		harness.visibleEditorsList = [fileA];
 
 		harness.activeSessionObs.set(sessionB, undefined);
 		await settle();
 		assert.deepStrictEqual(harness.applyWorkingSetCalls, ['empty'], 'B\'s first visit starts with an empty working set');
 		assert.deepStrictEqual(harness.saveWorkingSetCalls, ['session-working-set:session:a'], 'switching away from A must save A\'s working set');
-		harness.visibleEditorsList = [{} as never];
+		const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+		harness.activeGroupEditors = [fileB];
+		harness.visibleEditorsList = [fileB];
 
 		harness.visibleSessionsObs.set([sessionA, sessionB], undefined);
 		await settle();
@@ -1782,7 +1786,7 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		await settle();
 		assert.deepStrictEqual(harness.saveWorkingSetCalls, ['session-working-set:session:b'], 'switching focus to A while both remain visible must still save B\'s outgoing working set');
 		assert.deepStrictEqual(harness.applyWorkingSetCalls, [{ id: 'session-working-set:session:a', name: 'session-working-set:session:a' }], 'switching focus to A while both remain visible must apply A\'s own saved working set');
-		harness.visibleEditorsList = [{} as never];
+		harness.visibleEditorsList = harness.activeGroupEditors;
 		harness.applyWorkingSetCalls = [];
 		harness.saveWorkingSetCalls = [];
 
@@ -2426,6 +2430,9 @@ suite('Chat-owned layout (R1/R5/R8/R13)', () => {
 		const draftPeer = addPeerChat(draft, URI.parse('chat:shared'));
 		harness.activeSessionObs.set(draft, undefined);
 		await settle();
+		const draftMainFile = store.add(new TestStubEditorInput(URI.file('/draft-main-handle.txt')));
+		harness.activeGroupEditors = [draftMainFile];
+		harness.visibleEditorsList = [draftMainFile];
 		setActiveChat(draft, draftPeer);
 		await settle();
 		const draftMainWorkingSet = controller.capturedWorkingSet(draft.resource);

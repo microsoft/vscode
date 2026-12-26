@@ -51,7 +51,7 @@ import type { ClaudeTransport } from './claudeProxyService.js';
 import { SessionMcpDiscovery } from '../shared/sessionMcpDiscovery.js';
 import { parsePlugin, type IMcpServerDefinition } from '../../../agentPlugins/common/pluginParsers.js';
 import { hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd } from '../../common/meta/clientPluginCustomizationMeta.js';
-import { ClaudeSdkPipeline, IRematerializer, type ISdkResolvedCustomizations } from './claudeSdkPipeline.js';
+import { ClaudeSdkPipeline, IRematerializer, type IClaudeLaunch, type ISdkResolvedCustomizations } from './claudeSdkPipeline.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
 import { getSdkMcpServerEnablement, isCustomizationSdkEligible, resolveCustomizationEnablement } from '../shared/customizationEnablementGate.js';
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
@@ -212,8 +212,8 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * The additional (non-primary) working directories this session's agent is
 	 * granted tool access to, in order (they follow index 0 = the primary
 	 * {@link workingDirectory}). Workspace-folder reconciliation can replace
-	 * this tail; the applied snapshot advances only after the rebuilt query and
-	 * its cold-resume metadata both succeed.
+	 * this tail; the applied snapshot advances only once the pipeline adopts the
+	 * rebuilt query (see {@link acceptLaunch}).
 	 */
 	private _desiredAdditionalDirectories: readonly URI[];
 	private _appliedAdditionalDirectories: readonly URI[];
@@ -352,8 +352,9 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * the flag makes the next {@link send} pre-flight rebind. The agent resolves
 	 * the new transport at send time and hands it in via `switchTransport` (kept
 	 * in {@link _pendingSwitchTransport}); the rematerializer rebuilds onto it and
-	 * clears both on success. A failed rebuild leaves them set so the following
-	 * send retries. Exposed via {@link hasPendingTransportSwitch} so the agent
+	 * {@link acceptLaunch} clears both once the pipeline adopts that rebuild. A
+	 * failed or discarded rebuild leaves them set so the following send retries.
+	 * Exposed via {@link hasPendingTransportSwitch} so the agent
 	 * resolves a transport only when one is actually pending.
 	 */
 	private _pendingTransportSwitch = false;
@@ -365,7 +366,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * pushed in through {@link send}'s `switchTransport` at send time (when the
 	 * live proxy handle is current and a signed-out proxy switch throws). Consumed
 	 * by the next rebuild in preference to {@link _materializedTransport}, then
-	 * cleared once the new subprocess is live. `undefined` between the deferring
+	 * cleared once the pipeline adopts the new subprocess. `undefined` between the deferring
 	 * {@link setModel} and the send that supplies it.
 	 */
 	private _pendingSwitchTransport: ClaudeTransport | undefined;
@@ -758,7 +759,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	}
 
 	/** Rebuilds the SDK subprocess with the external inputs captured at materialization. */
-	async rematerialize(_reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController }> {
+	async rematerialize(_reason: 'restart' | 'recover'): Promise<{ readonly warm: WarmQuery; readonly abortController: AbortController; readonly launch: IClaudeLaunch }> {
 		if (!this._rebuildContext) {
 			throw new Error(`Cannot rebuild Claude session ${this.sessionId}: not materialized`);
 		}
@@ -781,18 +782,8 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			});
 			this._logService.info(`[Claude] session ${this.sessionId}: rebuild isResume=${!!options.resume} agent=${options.agent ?? '(none)'}`);
 			rebuildWarm = await this._sdkService.startup({ options });
-			this._pendingResumeSessionAt = undefined;
-			this._appliedMcpLaunchEnablementRevision = mcpLaunchEnablementRevision;
-			this._appliedAdditionalDirectories = this._desiredAdditionalDirectories;
-			this._transportKind = transport.kind;
-			this._materializedTransport = transport;
-			if (this._pendingSwitchTransport) {
-				this._pendingTransportSwitch = false;
-				this._pendingSwitchTransport = undefined;
-			}
-			this._materializedOwner = launchOwner;
 			ctx.serverToolHost?.advertise(launchOwner.toString());
-			return { warm: rebuildWarm, abortController: rebuildAbort };
+			return { warm: rebuildWarm, abortController: rebuildAbort, launch: { transport, owner: launchOwner, mcpLaunchEnablementRevision } };
 		} catch (err) {
 			rebuildAbort.abort();
 			await rebuildWarm?.[Symbol.asyncDispose]();
@@ -800,6 +791,20 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			this.clientCustomizationsDiff.markDirty();
 			throw err;
 		}
+	}
+
+	/** Records what an adopted rebuild launched with, so the next send compares against it. */
+	acceptLaunch(launch: IClaudeLaunch): void {
+		this._pendingResumeSessionAt = undefined;
+		this._appliedMcpLaunchEnablementRevision = launch.mcpLaunchEnablementRevision;
+		this._appliedAdditionalDirectories = this._desiredAdditionalDirectories;
+		this._transportKind = launch.transport.kind;
+		this._materializedTransport = launch.transport;
+		if (this._pendingSwitchTransport) {
+			this._pendingTransportSwitch = false;
+			this._pendingSwitchTransport = undefined;
+		}
+		this._materializedOwner = launch.owner;
 	}
 
 	private async _prepareLaunch(
@@ -1249,8 +1254,8 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			// pinned to the old transport/credential, and pushing the new model onto
 			// it may 400 on a model that transport doesn't serve. Flag the switch and
 			// skip the hot-swap — the next `send` pre-flight rebuilds on the new
-			// transport (conversation preserved via the resume rebuild), and the
-			// rematerializer clears the flag once the new subprocess is live.
+			// transport (conversation preserved via the resume rebuild), and the flag
+			// is cleared once the pipeline adopts the new subprocess.
 			this._pendingTransportSwitch = true;
 			// Advance the pipeline's DESIRED model/effort (without touching the
 			// doomed old-transport Query) so the rebuild's config replay re-asserts

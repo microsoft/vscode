@@ -3597,13 +3597,15 @@ export class ActionListWidget<T> extends Disposable {
 
 			if (this._delegate.onHover && !element.disabled && element.kind === ActionListItemKind.Action && this._currentSubmenuElement !== element) {
 				const result = await this._delegate.onHover(element.item, this.cts.token);
+				if (this._store.isDisposed || this.cts.token.isCancellationRequested || typeof e.index !== 'number'
+					|| this._visibleMenuItems[e.index] !== element || this._list.getFocus()[0] !== e.index) {
+					return;
+				}
 				const canPreview = result ? result.canPreview : undefined;
 				if (canPreview !== element.canPreview) {
 					element.canPreview = canPreview;
-					if (typeof e.index === 'number') {
-						this._list.splice(e.index, 1, [element]);
-						this._list.setFocus([e.index]);
-					}
+					this._list.splice(e.index, 1, [element]);
+					this._list.setFocus([e.index]);
 				}
 			}
 		} else if (element && element.hover?.content && typeof e.index === 'number') {

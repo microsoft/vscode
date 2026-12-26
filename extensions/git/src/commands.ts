@@ -20,7 +20,7 @@ import { ApiRepository } from './api/api1';
 import { getRemoteSourceActions, pickRemoteSource } from './remoteSource';
 import { RemoteSourceAction } from './typings/git-base';
 import { CloneManager } from './cloneManager';
-import { getGitErrorHint, getSafeNotificationMessage } from './notification';
+import { getGitErrorHint, getSafeNotificationMessage, isGitHubFileSizeLimitError } from './notification';
 
 abstract class CheckoutCommandItem implements QuickPickItem {
 	abstract get label(): string;
@@ -409,6 +409,14 @@ async function categorizeResourceByResolution(resources: Resource[]): Promise<{ 
 	];
 
 	return { merge, resolved, unresolved, deletionConflicts };
+}
+
+function getStageFileConflictMessage(resource: Resource, selectionSize: number): string {
+	if (selectionSize === 1 && (resource.type === Status.ADDED_BY_US || resource.type === Status.ADDED_BY_THEM)) {
+		return l10n.t('Stage "{0}" to accept this path and mark the conflict as resolved?', workspace.asRelativePath(resource.resourceUri));
+	}
+
+	return l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(resource.resourceUri.fsPath));
 }
 
 async function createCheckoutItems(repository: Repository, detached = false): Promise<QuickPickItem[]> {
@@ -1576,7 +1584,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', unresolved.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(unresolved[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(unresolved[0], selection.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
@@ -1698,7 +1706,7 @@ export class CommandCenter {
 		if (unresolved.length > 0) {
 			const message = unresolved.length > 1
 				? l10n.t('Are you sure you want to stage {0} files with merge conflicts?', merge.length)
-				: l10n.t('Are you sure you want to stage {0} with merge conflicts?', path.basename(merge[0].resourceUri.fsPath));
+				: getStageFileConflictMessage(merge[0], merge.length);
 
 			const yes = l10n.t('Yes');
 			const pick = await window.showWarningMessage(message, { modal: true }, yes);
@@ -5654,7 +5662,9 @@ export class CommandCenter {
 						message = l10n.t('Please clean your repository working tree before checkout.');
 						break;
 					case GitErrorCodes.PushRejected:
-						message = l10n.t('Can\'t push refs to remote. Try running "Pull" first to integrate your changes.');
+						message = isGitHubFileSizeLimitError(err.stderr)
+							? l10n.t('GitHub rejected the push because one or more files exceed the file size limit. Remove them from the commits you\'re pushing or migrate them to Git LFS.')
+							: l10n.t('Can\'t push refs to remote. Try running "Pull" first to integrate your changes.');
 						break;
 					case GitErrorCodes.ForcePushWithLeaseRejected:
 					case GitErrorCodes.ForcePushWithLeaseIfIncludesRejected:

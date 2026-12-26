@@ -100,6 +100,7 @@ const TOOL_ROWS: { readonly [toolName: string]: ClaudeToolRow } = {
 
 	// network tools
 	WebFetch: { permissionKind: AgentPermissionKind.Url, pathField: 'url' },
+	WebSearch: { permissionKind: AgentPermissionKind.CustomTool },
 
 	// host-routed / custom
 	Task: { permissionKind: AgentPermissionKind.CustomTool, toolKind: 'subagent' },
@@ -124,9 +125,9 @@ const claudeSdkBuiltinTools = {
 	Agent: true, Artifact: true, AskUserQuestion: true, Bash: true, ClaudeDesign: true, CronCreate: true, CronDelete: true, CronList: true,
 	Edit: true, EndConversation: true, EnterPlanMode: true, EnterWorktree: true, ExitPlanMode: true, ExitWorktree: true, Glob: true, Grep: true,
 	ListAgents: true, ListMcpResourcesTool: true, LSP: true, Monitor: true, NotebookEdit: true, OfferChromeSetup: true, PowerShell: true,
-	Projects: true, propose_skills: true, ProposeGoal: true, PushNotification: true, Read: true, ReadMcpResourceDirTool: true,
+	Projects: true, propose_skills: true, PushNotification: true, Read: true, ReadMcpResourceDirTool: true,
 	ReadMcpResourceTool: true, ReadNotifications: true, RemoteTrigger: true, ReportFindings: true, ScheduleWakeup: true, SendFeedback: true,
-	SendMessage: true, SendUserFile: true, SendUserMessage: true, ShareOnboardingGuide: true, ShowOnboardingRolePicker: true, Skill: true,
+	SendMessage: true, SendUserFile: true, SendUserMessage: true, SetGoal: true, ShareOnboardingGuide: true, ShowOnboardingRolePicker: true, Skill: true,
 	SubagentHandback: true, TaskCreate: true, TaskGet: true, TaskList: true, TaskStop: true, TaskUpdate: true, TodoWrite: true, ToolSearch: true,
 	WaitForMcpServers: true, WebFetch: true, WebSearch: true, Workflow: true, Write: true,
 } satisfies Record<typeof BUILTIN_TOOL_NAMES[number], true>;
@@ -175,6 +176,7 @@ export function getClaudeToolDisplayName(toolName: string): string {
 		case 'NotebookEdit': return localize('claude.tool.notebookEdit', "Edit notebook");
 		case 'TodoWrite': return localize('claude.tool.todoWrite', "Update todo list");
 		case 'WebFetch': return localize('claude.tool.webFetch', "Fetch URL");
+		case 'WebSearch': return localize('claude.tool.webSearch', "Search the web");
 		case 'Task':
 		case 'Agent': return localize('claude.tool.task', "Run subagent task");
 		case 'ExitPlanMode': return localize('claude.tool.exitPlanMode', "Ready to code?");
@@ -429,6 +431,13 @@ export function getClaudeInvocationMessage(
 			}
 			return localize('claude.toolInvoke.webFetchGeneric', "Fetching URL");
 		}
+		case 'WebSearch': {
+			const query = readStringField(input, 'query');
+			if (query) {
+				return md(localize('claude.toolInvoke.webSearchQuery', "Searching the web for {0}", appendEscapedMarkdownInlineCode(truncate(query, 80))));
+			}
+			return localize('claude.toolInvoke.webSearch', "Searching the web");
+		}
 		case 'Task':
 		case 'Agent': {
 			const description = readStringField(input, 'description');
@@ -540,6 +549,13 @@ export function getClaudePastTenseMessage(
 				return md(localize('claude.toolComplete.webFetch', "Fetched {0}", `[${escapeMarkdownLinkLabel(truncate(url, 80))}](${url})`));
 			}
 			return localize('claude.toolComplete.webFetchGeneric', "Fetched URL");
+		}
+		case 'WebSearch': {
+			const query = readStringField(input, 'query');
+			if (query) {
+				return md(localize('claude.toolComplete.webSearchQuery', "Searched the web for {0}", appendEscapedMarkdownInlineCode(truncate(query, 80))));
+			}
+			return localize('claude.toolComplete.webSearch', "Searched the web");
 		}
 		case 'Task':
 		case 'Agent':

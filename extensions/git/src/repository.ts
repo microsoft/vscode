@@ -1032,16 +1032,7 @@ export class Repository implements Disposable {
 			|| e.affectsConfiguration('git.similarityThreshold', root)
 		)(() => this.updateModelState(), this, sourceControlDisposables);
 
-		// Don't allow auto-fetch in untrusted workspaces
-		if (workspace.isTrusted) {
-			sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
-		} else {
-			const trustDisposable = workspace.onDidGrantWorkspaceTrust(() => {
-				trustDisposable.dispose();
-				sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
-			});
-			sourceControlDisposables.push(trustDisposable);
-		}
+		sourceControlDisposables.push(new AutoFetcher(this, this.globalState));
 
 		this._onDidAttach.fire();
 
@@ -2636,7 +2627,7 @@ export class Repository implements Disposable {
 	}
 
 	getObjectFiles(ref: string): Promise<LsTreeElement[]> {
-		return this.run(Operation.GetObjectFiles, () => this.repository.lstree(ref));
+		return this.run(Operation.GetObjectFiles, () => this.repository.lstree(ref, undefined, { recursive: true }));
 	}
 
 	getObjectDetails(ref: string, path: string): Promise<{ mode: string; object: string; size: number }> {

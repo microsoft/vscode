@@ -3805,29 +3805,35 @@ suite('Sessions - Chat View', () => {
 		});
 	});
 
-	test('matches the empty composer voice gap without changing other windows', () => {
+	test('spaces session pickers, voice and send evenly without changing other layouts', () => {
 		const layouts = [
-			{ sessions: true, phone: false, gap: 8 },
+			{ sessions: true, phone: false, gap: 4 },
 			{ sessions: true, phone: true, gap: 2 },
 			{ sessions: false, phone: false, gap: 2 },
 		];
+		const gap = (left: HTMLElement, right: HTMLElement) => right.getBoundingClientRect().left - left.getBoundingClientRect().right;
 		const gaps = layouts.map(({ sessions, phone }) => {
 			const workbench = dom.append(document.body, dom.$('.monaco-workbench'));
 			disposables.add(toDisposable(() => workbench.remove()));
 			workbench.classList.toggle('agent-sessions-workbench', sessions);
 			workbench.classList.toggle('phone-layout', phone);
-			workbench.style.setProperty('--vscode-spacing-size80', '8px');
+			workbench.style.cssText = '--vscode-spacing-size20: 2px; --vscode-spacing-size40: 4px; --vscode-spacing-size80: 8px;';
 			const session = dom.append(workbench, dom.$('.interactive-session'));
 			const toolbars = dom.append(session, dom.$('.chat-input-toolbars'));
 			toolbars.style.width = '400px';
 			const pickers = dom.append(toolbars, dom.$('.chat-input-toolbar'));
 			const execute = dom.append(toolbars, dom.$('.chat-execute-toolbar'));
-			execute.style.width = '82px';
+			const actionBar = dom.append(execute, dom.$('.monaco-action-bar'));
+			const actions = dom.append(actionBar, dom.$('ul.actions-container'));
+			const voice = dom.append(actions, dom.$('li.action-item.chat-voice-input-mode-item', undefined, 'Voice'));
+			const send = dom.append(actions, dom.$('li.action-item.chat-submit-button', undefined, 'Send'));
 
-			return execute.getBoundingClientRect().left - pickers.getBoundingClientRect().right;
+			const withVoice = [gap(pickers, voice), gap(voice, send)];
+			voice.remove();
+			return { withVoice, withoutVoice: gap(pickers, send) };
 		});
 
-		assert.deepStrictEqual(gaps, layouts.map(layout => layout.gap));
+		assert.deepStrictEqual(gaps, layouts.map(layout => ({ withVoice: [layout.gap, 4], withoutVoice: layout.gap })));
 	});
 
 	for (const theme of ['vs', 'vs-dark', 'hc-black', 'hc-light']) {

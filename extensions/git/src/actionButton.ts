@@ -190,11 +190,6 @@ export class ActionButton {
 			return [];
 		}
 
-		// Not a branch (tag, detached)
-		if (this.state.HEAD?.type === RefType.Tag || !this.state.HEAD?.name) {
-			return [];
-		}
-
 		// Commit
 		const commandGroups: Command[][] = [];
 		for (const commands of this.postCommitCommandCenter.getSecondaryCommands()) {

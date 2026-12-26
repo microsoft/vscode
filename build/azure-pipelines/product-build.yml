@@ -142,6 +142,8 @@ variables:
   # The universal job only merges and signs the x64 and arm64 clients, so dev builds skip it.
   - name: VSCODE_BUILD_STAGE_MACOS_UNIVERSAL
     value: ${{ and(eq(variables.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_BUILD_MACOS, true), eq(parameters.VSCODE_BUILD_MACOS_ARM64, true), eq(parameters.VSCODE_BUILD_MACOS_UNIVERSAL, true)) }}
+  # Nested templates can't read this variable during expansion. Pass its effective value
+  # as a parameter so they include CDN credentials exactly when the runtime uploads.
   - name: VSCODE_PUBLISH
     value: ${{ and(eq(variables.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}
   - name: VSCODE_WINDOWS_POOL
@@ -285,6 +287,7 @@ extends:
           - template: build/azure-pipelines/product-quality-checks.yml@self
             parameters:
               VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+              VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_WINDOWS'], true) }}:
         - stage: Windows
@@ -307,6 +310,7 @@ extends:
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_RUN_TESTS: true
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
             # Same test jobs as the Windows CI jobs of product-build-ci.yml
@@ -394,6 +398,7 @@ extends:
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_LINUX_X64'], true) }}:
@@ -418,6 +423,7 @@ extends:
                 VSCODE_RUN_TESTS: true
                 VSCODE_BUILD_LINUX_SNAP: ${{ parameters.VSCODE_BUILD_LINUX_SNAP }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
             # Same test jobs as the Linux CI jobs of product-build-ci.yml
@@ -502,6 +508,7 @@ extends:
                 VSCODE_ARCH: arm64
                 VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_ALPINE'], true) }}:
@@ -514,6 +521,7 @@ extends:
                   VSCODE_ARCH: x64
                   VSCODE_POOL_NAME: ${{ variables.VSCODE_UBUNTU_POOL }}
                   VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                  VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
               - template: build/azure-pipelines/alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: x64
@@ -525,6 +533,7 @@ extends:
                   VSCODE_ARCH: arm64
                   VSCODE_POOL_NAME: ${{ variables.VSCODE_UBUNTU_POOL }}
                   VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                  VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
               - template: build/azure-pipelines/alpine/product-build-alpine-cli.yml@self
                 parameters:
                   VSCODE_ARCH: arm64
@@ -554,6 +563,7 @@ extends:
                 VSCODE_ARCH: x64
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
       - ${{ if eq(variables['VSCODE_BUILD_STAGE_MACOS_ARM64'], true) }}:
@@ -580,6 +590,7 @@ extends:
                 VSCODE_CIBUILD: ${{ variables.VSCODE_CIBUILD }}
                 VSCODE_RUN_TESTS: true
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
                 VSCODE_PACKAGE_UNSIGNED: true
 
             # Same test jobs as the macOS CI jobs of product-build-ci.yml
@@ -663,6 +674,7 @@ extends:
               parameters:
                 VSCODE_POOL_NAME: ${{ variables.VSCODE_UBUNTU_POOL }}
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
 
       - ${{ if eq(parameters.VSCODE_BUILD_WEB_MOBILE, true) }}:
         - stage: Mobile
@@ -673,6 +685,7 @@ extends:
                 VSCODE_POOL_NAME: ${{ variables.VSCODE_UBUNTU_POOL }}
                 mobile: true
                 VSCODE_PRIVILEGED_CONNECTIONS: ${{ variables.VSCODE_PRIVILEGED_CONNECTIONS }}
+                VSCODE_PUBLISH: ${{ variables.VSCODE_PUBLISH }}
 
       - ${{ if eq(variables['VSCODE_PUBLISH'], true) }}:
         - stage: Publish

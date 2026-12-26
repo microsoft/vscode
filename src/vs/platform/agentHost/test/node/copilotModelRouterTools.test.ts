@@ -86,7 +86,7 @@ suite('check_model_router', () => {
 					{ severity: 'warning', message: 'Route 2: Opus is being retired. Retires soon. Add a newer model to its `model` list.' },
 				],
 				routes: [
-					{ route: 1, model: 'haiku', matched: 'haiku', supportedEfforts: ['low', 'high'] },
+					{ route: 1, model: 'haiku', matched: 'haiku', supportedEfforts: ['low', 'high'], fallback: true },
 					{ route: 2, model: 'opus', matched: 'opus', supportedEfforts: [], retiring: 'Retires soon.' },
 				],
 			},
@@ -104,7 +104,7 @@ suite('check_model_router', () => {
 		assert.deepStrictEqual({ diagnostics: result.router.diagnostics, routes: result.router.routes }, {
 			diagnostics: [],
 			routes: [
-				{ route: 1, name: 'feature', model: 'haiku', matched: 'haiku', supportedEfforts: ['low', 'high'] },
+				{ route: 1, name: 'feature', model: 'haiku', matched: 'haiku', supportedEfforts: ['low', 'high'], fallback: true },
 				{ route: 2, name: 'quick', model: 'haiku', matched: 'haiku', supportedEfforts: ['low', 'high'] },
 			],
 		});

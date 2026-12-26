@@ -50,9 +50,9 @@ import { AgentHostLanguageModelProvider } from '../../../browser/agentSessions/a
 import { CloudSandboxApiService } from '../../../browser/remoteAgentHost/cloudSandboxApiService.js';
 import { CloudSandboxLifecycleTelemetry } from '../../../browser/remoteAgentHost/cloudSandboxLifecycleTelemetry.js';
 import { ICloudSandboxTelemetryService, type ICloudSandboxDiscoveryTelemetryData } from '../../../browser/remoteAgentHost/cloudSandboxTelemetry.js';
-import { ModelCard } from '../../../browser/widget/input/modelPicker/modelPickerCard.js';
-import { createModelAction } from '../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
-import { getModelConfigSummary } from '../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
+import { ModelCard } from '../../../browser/languageModels/modelPickerCard.js';
+import { createModelAction } from '../../../browser/languageModels/modelPickerItemPrimitives.js';
+import { getModelConfigSummary } from '../../../browser/languageModels/modelPickerModelConfig.js';
 
 function jsonResponse(body: unknown, statusCode = 200, headers: Record<string, string | string[]> = {}): IRequestContext {
 	return {

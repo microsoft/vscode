@@ -102,7 +102,8 @@ import { readAgentCustomizationMeta } from '../../common/meta/agentCustomization
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
 import { findOwnedMcpInstallationId } from './customizations/copilotCustomizationInstallations.js';
 import type { ICopilotCreatedWorktree, ICopilotProjectExtensionTrustReconciliation } from './copilotProjectExtensionLaunchPolicy.js';
-import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNTIME_TOOL_SEARCH_TOOL_NAME, searchToolsWithoutClient } from './toolSearchDeferral.js';
+import { createCopilotToolSearchTool, type CopilotToolSearchArgs } from './copilotToolSearchTool.js';
+import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, describeToolSearchResult, NON_DEFERRED_CLIENT_TOOL_NAMES, RUNTIME_TOOL_SEARCH_TOOL_NAME } from './toolSearchDeferral.js';
 import { ActiveClientToolSet, structuralToolsEqual } from '../activeClientState.js';
 import { IAgentHostClientConnectionService } from '../agentHostClientConnectionService.js';
 import { readCanvasIcon, withCanvasIcon } from '../../common/meta/agentCanvasIconMeta.js';
@@ -136,6 +137,7 @@ import { imageGenerationToolMetaKey } from '../../common/meta/agentImageGenerati
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, copilotSdkPathToUri, createCopilotSdkPathMapper, resolveCopilotSdkPath, toCopilotWorkspace, type ICopilotSdkPathMapper } from './copilotWorkspace.js';
 import { toAgentClientUri } from '../../common/agentClientUri.js';
 import { FileEditTracker } from '../shared/fileEditTracker.js';
+import { IAgentHostToolSearchService } from '../shared/agentHostToolSearchService.js';
 import { ICopilotApiService, resolveCopilotChatTelemetryContext, type IRestrictedTelemetryContext } from '../shared/copilotApiService.js';
 import type { IAgentHostRestrictedTelemetryContext } from '../agentHostRestrictedTelemetry.js';
 import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, isCopilotSdkHookError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
@@ -2777,6 +2779,7 @@ export class CopilotAgentSession extends Disposable {
 		@IAgentHostStorageService storageService: IAgentHostStorageService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ICopilotApiService private readonly _copilotApiService: ICopilotApiService,
+		@IAgentHostToolSearchService private readonly _toolSearchService: IAgentHostToolSearchService,
 		@IAgentHostOTelService private readonly _otelService: IAgentHostOTelService,
 		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IAgentHostFileEditCoordinator private readonly _fileEditCoordinator: IAgentHostFileEditCoordinator,
@@ -4044,9 +4047,9 @@ export class CopilotAgentSession extends Disposable {
 
 	/**
 	 * Resolves the owning client for a chat-scoped tool call, honoring host-published chat membership.
-	 * When `hostCanRun` is set and no candidate is connected, returns `undefined` so the host runs the tool instead of waiting on a disconnected client.
+	 * With `connectedOnly`, a client in its disconnect grace period does not count as an owner.
 	 */
-	private _resolveClientToolOwner(toolName: string, hostCanRun: boolean): string | undefined {
+	private _resolveClientToolOwner(toolName: string, connectedOnly = false): string | undefined {
 		const chat = this._chatChannelUri;
 		const applied = this._getClientToolDefinition(toolName);
 		const toolSet = this._currentActiveClientToolSet() ?? this._activeClientToolSet;
@@ -4056,14 +4059,13 @@ export class CopilotAgentSession extends Disposable {
 		const candidates = [...toolSet.clientIds()]
 			.filter(clientId => this._clientReachesChat(clientId, chat) && provides(clientId));
 		const connected = candidates.filter(clientId => this._clientConnections.isClientConnected(clientId));
-		const owners = connected.length > 0 || hostCanRun ? connected : candidates;
+		const owners = connected.length > 0 || connectedOnly ? connected : candidates;
 		return preferred && owners.includes(preferred) ? preferred : owners[0];
 	}
 
 	private _getToolCallContributor(toolName: string, mcpServerName: string | undefined): ToolCallContributor | undefined {
-		const clientToolName = this._clientToolName(toolName);
-		if (this._clientToolNames.has(clientToolName)) {
-			const clientId = this._resolveClientToolOwner(clientToolName, this._isToolSearchActive() && toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME);
+		if (this._clientToolNames.has(toolName)) {
+			const clientId = this._resolveClientToolOwner(toolName);
 			return clientId ? { kind: ToolCallContributorKind.Client, clientId } : undefined;
 		}
 		if (mcpServerName) {
@@ -4076,9 +4078,8 @@ export class CopilotAgentSession extends Disposable {
 	private _createToolCallMeta(toolName: string, parameters: Record<string, unknown> | undefined): Mutable<IToolCallMeta> {
 		const toolKind = getToolKind(toolName, parameters);
 		const subagentMeta = toolKind === 'subagent' ? getSubagentMetadata(parameters) : undefined;
-		const clientToolName = this._clientToolName(toolName);
-		const networkRestrictions = this._clientToolNames.has(clientToolName)
-			? getCopilotBrowserSandboxNetworkRestrictions(this._configurationService, this._configTarget(), clientToolName) : undefined;
+		const networkRestrictions = this._clientToolNames.has(toolName)
+			? getCopilotBrowserSandboxNetworkRestrictions(this._configurationService, this._configTarget(), toolName) : undefined;
 		return {
 			...(networkRestrictions ? {
 				'vscode.copilotSandboxNetworkRestrictions': networkRestrictions,
@@ -4600,7 +4601,7 @@ export class CopilotAgentSession extends Disposable {
 		if (mcpServerName) {
 			return 'mcp';
 		}
-		if (this._clientToolNames.has(this._clientToolName(toolName))) {
+		if (this._clientToolNames.has(toolName)) {
 			return 'client';
 		}
 		return 'internal';
@@ -4849,7 +4850,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	private _holdClientToolCall(toolName: string, toolCallId: string, agentId?: string, replacement = this._pendingClientToolReplacement): ICopilotHeldClientToolCall | undefined {
-		if (!replacement || replacement.accepted !== undefined || !replacement.toolNames.has(this._clientToolName(toolName)) || this._activeToolCalls.has(toolCallId)) {
+		if (!replacement || replacement.accepted !== undefined || !replacement.toolNames.has(toolName) || this._activeToolCalls.has(toolCallId)) {
 			return undefined;
 		}
 		let call = replacement.calls.get(toolCallId);
@@ -4865,7 +4866,7 @@ export class CopilotAgentSession extends Disposable {
 		if (replacement?.accepted !== false) {
 			replacement = this._pendingClientToolReplacement ?? replacement;
 		}
-		if (!replacement || !replacement.toolNames.has(this._clientToolName(toolName)) || this._activeToolCalls.has(toolCallId)) {
+		if (!replacement || !replacement.toolNames.has(toolName) || this._activeToolCalls.has(toolCallId)) {
 			return undefined;
 		}
 		if (replacement.accepted !== undefined) {
@@ -5037,58 +5038,14 @@ export class CopilotAgentSession extends Disposable {
 		const reservedHostToolNames = hostToolNames ?? new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		const mcpRoutingProxies = new Map<string, IMcpRoutingProxy>();
 		const proxyTools = toolSearchActive ? this._createMcpRoutingProxyTools(mcpRoutingProxies) : [];
-		const tools = definitions.filter(tool =>
-			!reservedHostToolNames.has(tool.name) && !this._isClientToolShadowedByRuntime(tool) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
-		const sessionTools = toolSearchActive
-			? tools
-			: tools.filter(def => def.name !== CLIENT_TOOL_SEARCH_REFERENCE_NAME || readAgentToolOrigin(def) === 'mcpApp');
+		// The host runs tool search itself; clients still forward theirs for older hosts.
+		const isForwardedToolSearch = (tool: ToolDefinition) => tool.name === CLIENT_TOOL_SEARCH_REFERENCE_NAME && readAgentToolOrigin(tool) !== 'mcpApp';
+		const sessionTools = definitions.filter(tool =>
+			!isForwardedToolSearch(tool) && !reservedHostToolNames.has(tool.name) && !this._isClientToolShadowedByRuntime(tool) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
 		const clientToolNames = new Set(sessionTools.map(tool => tool.name));
 		let playwrightSandboxed: boolean | undefined;
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		const sdkTools = sessionTools.map((def): Tool<any> => {
-			if (toolSearchActive && def.name === CLIENT_TOOL_SEARCH_REFERENCE_NAME && readAgentToolOrigin(def) !== 'mcpApp') {
-				return {
-					name: RUNTIME_TOOL_SEARCH_TOOL_NAME,
-					description: def.description ?? '',
-					parameters: def.inputSchema ?? { type: 'object' as const, properties: {} },
-					overridesBuiltInTool: true,
-					defer: 'never',
-					skipPermission: true,
-					handler: this._guarded(async (args: Record<string, unknown>, invocation) => {
-						try {
-							const pending = this._waitForClientToolReplacement(invocation.toolName, invocation.toolCallId, replacement ?? this._pendingClientToolReplacement);
-							if (pending && !await pending) {
-								return this._pendingClientToolCalls.hasBufferedResult(invocation.toolCallId)
-									? this._pendingClientToolCalls.register(invocation.toolCallId)
-									: this._toolSearchFailure('Tool call cancelled: client tool replacement was not applied');
-							}
-							this._surfaceUnobservedClientToolStart(invocation);
-							const mcpUsage = this._currentTurn.value?.mcpUsage;
-							const candidates = this._toToolSearchCandidates(invocation.availableTools);
-							const tracked = this._activeToolCalls.get(invocation.toolCallId);
-							if (tracked && !tracked.contributor) {
-								const result = this._searchToolsOnHost(args, candidates);
-								if (result.resultType === 'success') {
-									mcpUsage?.recordSearch(result.toolReferences?.some(name => this._mcpRoutingProxies.has(name)) ?? false);
-								}
-								return result;
-							}
-							const clientResult = await this._pendingClientToolCalls.registerAndFire(
-								invocation.toolCallId,
-								() => this._emitToolSearchReady(invocation.toolCallId, candidates),
-							);
-							const result = this._toToolSearchResult(clientResult, invocation.availableTools);
-							if (result.resultType === 'success') {
-								mcpUsage?.recordSearch(result.toolReferences?.some(name => this._mcpRoutingProxies.has(name)) ?? false);
-							}
-							return result;
-						} catch (error) {
-							this._logService.error(error, `[Copilot:${this.sessionId}] Failed in tool-search handler: toolCallId=${invocation.toolCallId}`);
-							return this._toolSearchFailure(getErrorMessage(error));
-						}
-					}, this._toolSearchFailure('Tool call cancelled: session is aborting'), 'tool-search'),
-				};
-			}
 			const defer: 'auto' | 'never' | undefined = toolSearchActive
 				? (readAgentToolOrigin(def) !== 'mcpApp' && NON_DEFERRED_CLIENT_TOOL_NAMES.has(def.name) ? 'never' : 'auto')
 				: undefined;
@@ -5410,13 +5367,6 @@ export class CopilotAgentSession extends Disposable {
 		};
 	}
 
-	private _clientToolName(toolName: string): string {
-		return this._isToolSearchActive()
-			&& toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME
-			? CLIENT_TOOL_SEARCH_REFERENCE_NAME
-			: toolName;
-	}
-
 	private _toToolSearchCandidates(availableTools: readonly CurrentToolMetadata[] | undefined): readonly IToolSearchCandidate[] {
 		return (availableTools ?? [])
 			.filter(tool => tool.deferLoading && this._isMcpRoutingProxyNeeded(tool.name, availableTools))
@@ -5424,24 +5374,6 @@ export class CopilotAgentSession extends Disposable {
 				name: tool.name,
 				description: tool.description ?? '',
 			}));
-	}
-
-	private _emitToolSearchReady(toolCallId: string, candidates: readonly IToolSearchCandidate[]): void {
-		const tracked = this._activeToolCalls.get(toolCallId);
-		if (!tracked) {
-			throw new Error(`Tool-search call '${toolCallId}' was not tracked.`);
-		}
-		this._emitAction({
-			type: ActionType.ChatToolCallReady,
-			turnId: this._turnId,
-			toolCallId,
-			...(tracked.contributor ? { contributor: tracked.contributor } : {}),
-			...(tracked.intention !== undefined ? { intention: tracked.intention } : {}),
-			invocationMessage: getInvocationMessage(tracked.toolName, tracked.displayName, tracked.parameters, path => this._resolveDisplayFilePath(path), this._resolveAgentName, this._resolveSubagentChat),
-			toolInput: getToolInputString(tracked.toolName, tracked.parameters, tracked.parameters ? tryStringify(tracked.parameters) : undefined),
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-			_meta: toToolCallMeta({ ...(tracked.meta ?? {}), toolSearchCandidates: candidates }),
-		}, tracked.parentToolCallId);
 	}
 
 	private _emitPendingImageReady(tracked: ICopilotActiveToolCall): void {
@@ -5456,36 +5388,29 @@ export class CopilotAgentSession extends Disposable {
 		return { textResultForLlm: message, resultType: 'failure', error: message, toolReferences: [] };
 	}
 
-	private _searchToolsOnHost(args: Record<string, unknown>, candidates: readonly IToolSearchCandidate[]): ToolResultObject {
+	private _createToolSearchTool(): Tool<CopilotToolSearchArgs> {
+		return createCopilotToolSearchTool(this._guarded(async (args, invocation) => {
+			try {
+				return await this._searchTools(args, this._toToolSearchCandidates(invocation.availableTools));
+			} catch (error) {
+				this._logService.error(error, `[Copilot:${this.sessionId}] Failed in tool-search handler: toolCallId=${invocation.toolCallId}`);
+				return this._toolSearchFailure(getErrorMessage(error));
+			}
+		}, this._toolSearchFailure('Tool call cancelled: session is aborting'), 'tool-search'));
+	}
+
+	private async _searchTools(args: CopilotToolSearchArgs, deferredTools: readonly IToolSearchCandidate[]): Promise<ToolResultObject> {
 		const query = isString(args.query) ? args.query.trim() : '';
 		if (!query) {
 			return this._toolSearchFailure('Error: query parameter is required');
 		}
-		const hostCandidates = candidates.filter(candidate => !this._clientToolNames.has(candidate.name));
-		const { toolNames, textResultForLlm } = searchToolsWithoutClient(query, hostCandidates);
-		this._logService.info(`[Copilot:${this.sessionId}] tool_search override: no connected client, matched [${toolNames.join(', ')}] among ${hostCandidates.length} host-runnable deferred tools`);
-		return { textResultForLlm, resultType: 'success', toolReferences: [...toolNames] };
-	}
-
-	private _toToolSearchResult(clientResult: ToolResultObject, availableTools: readonly CurrentToolMetadata[] | undefined): ToolResultObject {
-		const deferred = new Map<string, string>();
-		for (const tool of availableTools ?? []) {
-			if (tool.deferLoading && this._isMcpRoutingProxyNeeded(tool.name, availableTools)) {
-				deferred.set(tool.name, tool.name);
-				if (tool.namespacedName) {
-					deferred.set(tool.namespacedName, tool.name);
-				}
-			}
-		}
-		const parsedClientNames = this._parseToolSearchNames(clientResult.textResultForLlm);
-		const clientNames = parsedClientNames ?? [];
-		const toolReferences = [...new Set(clientNames.map(name => deferred.get(name)).filter(isDefined))];
-		this._logService.info(`[Copilot:${this.sessionId}] tool_search override: availableTools=${availableTools?.length ?? 0}, deferred=${deferred.size}, clientMatched=[${clientNames.join(', ')}] -> toolReferences=[${toolReferences.join(', ')}]`);
-		return {
-			...clientResult,
-			...(clientResult.resultType === 'success' && parsedClientNames !== undefined ? { textResultForLlm: JSON.stringify(toolReferences) } : {}),
-			toolReferences,
-		};
+		const mcpUsage = this._currentTurn.value?.mcpUsage;
+		const candidates = deferredTools.filter(tool => !this._clientToolNames.has(tool.name) || this._resolveClientToolOwner(tool.name, true) !== undefined);
+		const clientToolsUnavailable = candidates.length < deferredTools.length;
+		const { toolNames, strategy } = await this._toolSearchService.search(query, candidates, this._currentGitHubToken, this._abortToken);
+		this._logService.info(`[Copilot:${this.sessionId}] tool search: strategy=${strategy}, candidates=${candidates.length}/${deferredTools.length} -> [${toolNames.join(', ')}]`);
+		mcpUsage?.recordSearch(toolNames.some(name => this._mcpRoutingProxies.has(name)));
+		return { textResultForLlm: describeToolSearchResult(toolNames, candidates, clientToolsUnavailable), resultType: 'success', toolReferences: [...toolNames] };
 	}
 
 	private _isMcpRoutingProxyNeeded(toolName: string, availableTools: readonly CurrentToolMetadata[] | undefined): boolean {
@@ -5561,15 +5486,6 @@ export class CopilotAgentSession extends Disposable {
 			void this._refreshMcpToolRoutingCache(serverName).catch(error => {
 				this._logService.warn(`[Copilot:${this.sessionId}] Failed to refresh MCP tool routing metadata for '${serverName}'`, error);
 			});
-		}
-	}
-
-	private _parseToolSearchNames(text: string): string[] | undefined {
-		try {
-			const parsed = JSON.parse(text);
-			return Array.isArray(parsed) ? parsed.filter((name): name is string => typeof name === 'string') : undefined;
-		} catch {
-			return undefined;
 		}
 	}
 
@@ -6012,7 +5928,7 @@ export class CopilotAgentSession extends Disposable {
 
 	async listExtensions(): Promise<readonly IAgentExtensionInfo[]> {
 		const { extensions } = await this._listRuntimeExtensions(this._wrapper);
-		return extensions.map(({ id, name, source, status }) => ({ id, name, source, status }));
+		return extensions.map(({ id, name, source, status, resource }) => ({ id, name, source, status, ...(resource ? { resource } : {}) }));
 	}
 
 	private async _listRuntimeExtensions(wrapper: CopilotSessionWrapper): Promise<ICopilotRuntimeExtensionInventory> {
@@ -6045,11 +5961,20 @@ export class CopilotAgentSession extends Disposable {
 				this._logService.warn(`[Copilot:${this.sessionId}] Live extension inventory entry '${extension.id}' has unsupported status '${extension.status}'`);
 				complete = false;
 			}
+			let resource: URI | undefined;
+			if (source === 'project' && extension.modulePath !== undefined) {
+				if (typeof extension.modulePath === 'string' && isAbsolute(extension.modulePath)) {
+					resource = URI.file(extension.modulePath);
+				} else {
+					this._logService.warn(`[Copilot:${this.sessionId}] Ignoring invalid module path for live extension inventory entry at index ${index}`);
+				}
+			}
 			return [{
 				id: extension.id,
 				name: extension.name,
 				source,
 				status,
+				...(resource ? { resource } : {}),
 				...(typeof extension.pid === 'number' ? { pid: extension.pid } : {}),
 			}];
 		});
@@ -7204,6 +7129,7 @@ export class CopilotAgentSession extends Disposable {
 			createServerSdkTools: toolSearchActive => this._createServerSdkTools(toolSearchActive),
 			createComputerUseActivationTools: () => this._computerUseActivation.createTools(),
 			createModelRouterTools: () => this._modelRouterTools?.() ?? [],
+			createToolSearchTool: () => this._createToolSearchTool(),
 			reloadExtensions: () => this.reloadExtensions(),
 			handlePreToolUse: async input => {
 				const output = await this._handlePreToolUse(input);
@@ -10486,7 +10412,7 @@ export class CopilotAgentSession extends Disposable {
 			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
-					&& this._clientToolNames.has(this._clientToolName(request.toolName))
+					&& this._clientToolNames.has(request.toolName)
 				) {
 					const trackedToolCall = this._activeToolCalls.get(toolCallId);
 					const displayName = trackedToolCall?.displayName ?? getToolDisplayName(request.toolName);
@@ -10610,7 +10536,7 @@ export class CopilotAgentSession extends Disposable {
 
 			if (!managedApprovalRequired && request.kind === 'custom-tool'
 				&& typeof request.toolName === 'string'
-				&& this._clientToolNames.has(this._clientToolName(request.toolName))
+				&& this._clientToolNames.has(request.toolName)
 				&& this._pendingClientToolCalls.hasBufferedResult(toolCallId)
 			) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving client tool ${request.toolName} because its result arrived before the permission request`);
@@ -13037,7 +12963,7 @@ export class CopilotAgentSession extends Disposable {
 			if (toolName && this._holdClientToolCall(toolName, e.data.toolCallId, e.agentId)) {
 				return;
 			}
-			if (!toolName || isHiddenTool(toolName) || isTaskCompleteTool(toolName) || this._clientToolNames.has(this._clientToolName(toolName))) {
+			if (!toolName || isHiddenTool(toolName) || isTaskCompleteTool(toolName) || this._clientToolNames.has(toolName)) {
 				return;
 			}
 			if (!streaming.started) {
@@ -13115,10 +13041,8 @@ export class CopilotAgentSession extends Disposable {
 				return;
 			}
 			const parentToolCallId = streamed?.parentToolCallId ?? this._parentToolCallIdForSubagentEvent(e) ?? this._fusionPhaseParentToolCallId(e.agentId, e.data.fusion);
-			const clientToolName = this._clientToolName(e.data.toolName);
-			const blockedPlaywright = this._sandbox.playwright.blocksCall(clientToolName, e.data.toolCallId);
-			const isClientTool = replacementFailure !== undefined || (!blockedPlaywright && this._clientToolNames.has(clientToolName));
-			const isToolSearch = this._isToolSearchActive() && e.data.toolName === RUNTIME_TOOL_SEARCH_TOOL_NAME;
+			const blockedPlaywright = this._sandbox.playwright.blocksCall(e.data.toolName, e.data.toolCallId);
+			const isClientTool = replacementFailure !== undefined || (!blockedPlaywright && this._clientToolNames.has(e.data.toolName));
 			const contributor = replacementFailure === undefined && !blockedPlaywright ? this._getToolCallContributor(e.data.toolName, mcpServerName) : undefined;
 			const intention = getToolIntention(e.data.toolName, parameters, intentionSummary);
 			const isSubagent = parentToolCallId !== undefined && !this._fusionPhases.has(parentToolCallId);
@@ -13219,7 +13143,7 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			// Failed replacements and calls without a matching client must settle without client execution.
-			if (replacementFailure !== undefined || (isClientTool && !contributor && !isToolSearch)) {
+			if (replacementFailure !== undefined || (isClientTool && !contributor)) {
 				this._logService.warn(replacementFailure
 					? `[Copilot:${sessionId}] Failing held client tool '${e.data.toolName}': ${replacementFailure}`
 					: `[Copilot:${sessionId}] Client tool '${e.data.toolName}' started with no connected client matching its advertised definition; failing it immediately.`);
@@ -13256,15 +13180,12 @@ export class CopilotAgentSession extends Disposable {
 			}
 
 			const clientToolAutoApproved = contributor?.kind === ToolCallContributorKind.Client && this._lastAppliedPermissionMode === 'allow-all';
-			if (isToolSearch && clientToolAutoApproved) {
-				meta.autoApproveBySetting = true;
-			}
-			const definition = this._getClientToolDefinition(clientToolName);
+			const definition = this._getClientToolDefinition(e.data.toolName);
 			const sdkPolicy = getClientToolSdkPolicy(definition);
 			const isTrustedCoordinationTool = readAgentToolOrigin(definition) !== 'mcpApp' && isAgentCoordinationTool(e.data.toolName);
 			const shouldWaitForClientToolReady = contributor?.kind === ToolCallContributorKind.Client
 				&& !isTrustedCoordinationTool
-				&& (isToolSearch || (!sdkPolicy.skipPermission && !clientToolAutoApproved));
+				&& !sdkPolicy.skipPermission && !clientToolAutoApproved;
 
 			const ready: ChatToolCallReadyAction = {
 				type: ActionType.ChatToolCallReady,
@@ -13278,9 +13199,7 @@ export class CopilotAgentSession extends Disposable {
 				_meta: toToolCallMeta(clientToolAutoApproved ? { ...meta, autoApproveBySetting: true } : meta),
 			};
 			if (shouldWaitForClientToolReady) {
-				if (!isToolSearch) {
-					this._holdClientToolReady(e.data.toolCallId, ready, parentToolCallId);
-				}
+				this._holdClientToolReady(e.data.toolCallId, ready, parentToolCallId);
 				return;
 			}
 			const pendingPermission = this._pendingPermissions.getMetadata(e.data.toolCallId);

@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { filterConfigurationToSchema } from '../../chat/browser/widget/input/chatModelConfigurationLogic.js';
-import { getModelConfigProperty, getModelConfigValueLabel, MODEL_CONFIG_GROUP_EFFORT } from '../../chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { isModelComparisonSupported } from '../../chat/browser/widget/input/modelPicker/modelPickerPresentation.js';
+import { getModelConfigProperty, getModelConfigValueLabel, MODEL_CONFIG_GROUP_EFFORT } from '../../chat/browser/languageModels/modelPickerModelConfig.js';
+import { isModelComparisonSupported } from '../../chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../chat/common/languageModels.js';
 import { localize } from '../../../../nls.js';
 import { ISessionType } from '../../../services/sessions/common/session.js';
