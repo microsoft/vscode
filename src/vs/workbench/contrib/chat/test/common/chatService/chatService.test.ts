@@ -664,6 +664,23 @@ suite('ChatService', () => {
 		}
 	}
 
+	test('only the retry passes the original request ID for replacement', async () => {
+		const invoke = spy(chatAgentService, 'invokeAgent');
+		testDisposables.add(toDisposable(() => invoke.restore()));
+		const service = createChatService();
+		const model = testDisposables.add(startSessionModel(service)).object;
+		const sent = await service.sendRequest(model.sessionResource, 'original');
+		ChatSendResult.assertSent(sent);
+		await sent.data.responseCompletePromise;
+		const original = model.getRequests()[0];
+		await service.resendRequest(original);
+		const followUp = await service.sendRequest(model.sessionResource, 'follow up');
+		ChatSendResult.assertSent(followUp);
+		await followUp.data.responseCompletePromise;
+
+		assert.deepStrictEqual(invoke.getCalls().map(call => call.args[1].replacedRequestIds), [undefined, [original.id], undefined]);
+	});
+
 	test('acceptance counts submissions once, not rejections, system messages, retries or queue drains', async () => {
 		const service = createChatService();
 		const model = startSessionModel(service).object;
