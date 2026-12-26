@@ -11,7 +11,7 @@ import { Position } from '../../../../common/core/position.js';
 import { Range } from '../../../../common/core/range.js';
 import { Selection } from '../../../../common/core/selection.js';
 import { PieceTreeTextBufferBuilder } from '../../../../common/model/pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
-import { FindModelBoundToEditorModel } from '../../browser/findModel.js';
+import { FindModelBoundToEditorModel, MATCHES_LIMIT } from '../../browser/findModel.js';
 import { FindReplaceState } from '../../browser/findState.js';
 import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 
@@ -2107,6 +2107,58 @@ suite('FindModel', () => {
 		findModel.dispose();
 		findState.dispose();
 	});
+
+	for (const { name, lines, change, expected } of [
+		{
+			name: 'a negated class does not reach the next line',
+			lines: ['KEEP/001', 'KEEP/001', 'REPLACE/ME/23'],
+			change: { searchString: '^[^/]+?/[^/]+?/(\\d+).*$', replaceString: '$1', isRegex: true },
+			expected: ['KEEP/001', 'KEEP/001', '23']
+		},
+		{
+			name: 'whole word skips text inside a word',
+			lines: ['cat concat'],
+			change: { searchString: 'cat', replaceString: 'dog', wholeWord: true },
+			expected: ['dog concat']
+		},
+		{
+			name: 'a lookahead match does not split a surrogate pair',
+			lines: ['a😀'],
+			change: { searchString: '(?!.)', replaceString: ';', isRegex: true },
+			expected: ['a;😀;']
+		},
+		{
+			name: 'matches next to a lone surrogate do not repeat text',
+			lines: ['\uD800a'],
+			change: { searchString: '\\uD800|(?=a)', replaceString: 'X', isRegex: true },
+			expected: ['XX']
+		},
+		{
+			name: 'adjacent match after a lone surrogate keeps both replacements',
+			lines: ['\uD800a'],
+			change: { searchString: '\\uD800|a', replaceString: '[$&]', isRegex: true },
+			expected: ['[\uD800][a]']
+		},
+	]) {
+		test(`issue #237975 replaceAll over the matches limit: ${name}`, () => {
+			withTestCodeEditor(Array(MATCHES_LIMIT).fill(lines).flat(), {}, (_editor) => {
+				const editor = _editor as IActiveCodeEditor;
+				const model = editor.getModel();
+				const findState = disposables.add(new FindReplaceState());
+				findState.change(change, false);
+				const findModel = disposables.add(new FindModelBoundToEditorModel(editor, findState));
+
+				findModel.replaceAll();
+				// Compare the distinct blocks, a diff of all the lines would be too big to print
+				const actual = model.getLinesContent();
+				const blocks = new Set<string>();
+				for (let i = 0; i < actual.length; i += expected.length) {
+					blocks.add(actual.slice(i, i + expected.length).join('\n'));
+				}
+				assert.deepStrictEqual([actual.length, ...blocks], [MATCHES_LIMIT * expected.length, expected.join('\n')]);
+			});
+		});
+	}
 
 	findTest('issue #18711 replaceAll with empty string', (editor) => {
 		const findState = disposables.add(new FindReplaceState());

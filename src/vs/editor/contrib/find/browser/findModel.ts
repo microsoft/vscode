@@ -7,6 +7,7 @@ import { findFirstIdxMonotonousOrArrLen } from '../../../../base/common/arraysFi
 import { RunOnceScheduler, TimeoutTimer } from '../../../../base/common/async.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { DisposableStore, dispose } from '../../../../base/common/lifecycle.js';
+import * as strings from '../../../../base/common/strings.js';
 import { Constants } from '../../../../base/common/uint.js';
 import { IActiveCodeEditor } from '../../../browser/editorBrowser.js';
 import { ReplaceCommand, ReplaceCommandThatPreservesSelection } from '../../../common/commands/replaceCommand.js';
@@ -16,8 +17,8 @@ import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
 import { ICommand, ScrollType } from '../../../common/editorCommon.js';
-import { EndOfLinePreference, FindMatch, ITextModel } from '../../../common/model.js';
-import { SearchParams } from '../../../common/model/textModelSearch.js';
+import { EndOfLinePreference, FindMatch, ITextModel, SearchData } from '../../../common/model.js';
+import { Searcher, SearchParams } from '../../../common/model/textModelSearch.js';
 import { FindDecorations } from './findDecorations.js';
 import { FindReplaceState, FindReplaceStateChangedEvent } from './findState.js';
 import { ReplaceAllCommand } from './replaceAllCommand.js';
@@ -536,17 +537,12 @@ export class FindModelBoundToEditorModel {
 			return;
 		}
 
-		let searchRegex = searchData.regex;
-		if (!searchRegex.multiline) {
-			let mod = 'mu';
-			if (searchRegex.ignoreCase) {
-				mod += 'i';
-			}
-			if (searchRegex.global) {
-				mod += 'g';
-			}
-			searchRegex = new RegExp(searchRegex.source, mod);
+		if (!searchData.regex.multiline) {
+			// Find searches line by line, so over the whole text `[^a]` or a lookahead would reach other lines
+			this._largeReplaceAllLineByLine(searchData);
+			return;
 		}
+		const searchRegex = searchData.regex;
 
 		const model = this._editor.getModel();
 		const modelText = model.getValue(EndOfLinePreference.LF);
@@ -566,6 +562,46 @@ export class FindModelBoundToEditorModel {
 		}
 
 		const command = new ReplaceCommandThatPreservesSelection(fullModelRange, resultText, this._editor.getSelection());
+		this._executeEditorCommand('replaceAll', command);
+	}
+
+	private _largeReplaceAllLineByLine(searchData: SearchData): void {
+		const replacePattern = this._getReplacePattern();
+		const preserveCase = this._state.preserveCase;
+		const staticReplaceString = replacePattern.hasReplacementPatterns || preserveCase ? null : replacePattern.buildReplaceString(null);
+		// The same matching as Find, including whole word, without an object for every match
+		const searcher = new Searcher(searchData.wordSeparators, searchData.regex);
+
+		const model = this._editor.getModel();
+		const lines = model.getLinesContent();
+		for (let i = 0, len = lines.length; i < len; i++) {
+			const line = lines[i];
+			let result = '';
+			let copiedLength = 0;
+			let match: RegExpExecArray | null;
+			searcher.reset(0);
+			while ((match = searcher.next(line))) {
+				let start = match.index;
+				let end = start + match[0].length;
+				if (strings.isHighSurrogate(line.charCodeAt(start - 1)) || strings.isHighSurrogate(line.charCodeAt(end - 1))) {
+					// Like an edit of the match, never split a surrogate pair (a lookahead can match inside one).
+					// With /u, a non-empty match cannot end inside a valid surrogate pair, only after a lone high
+					// surrogate; if validateRange then pulls an adjacent match's start below copiedLength, still
+					// emitting its replacement matches ReplaceAllCommand merging touching raw ranges first.
+					const range = model.validateRange(new Range(i + 1, start + 1, i + 1, end + 1));
+					start = range.startColumn - 1;
+					end = range.endColumn - 1;
+				}
+				if (start > copiedLength) {
+					result += line.slice(copiedLength, start);
+				}
+				result += staticReplaceString ?? replacePattern.buildReplaceString(match, preserveCase);
+				copiedLength = Math.max(copiedLength, end);
+			}
+			lines[i] = result + line.slice(copiedLength);
+		}
+
+		const command = new ReplaceCommandThatPreservesSelection(model.getFullModelRange(), lines.join('\n'), this._editor.getSelection());
 		this._executeEditorCommand('replaceAll', command);
 	}
 
