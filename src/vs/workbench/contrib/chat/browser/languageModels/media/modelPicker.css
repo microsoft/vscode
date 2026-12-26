@@ -1258,7 +1258,6 @@
 	background: transparent;
 	cursor: pointer;
 	color: var(--vscode-descriptionForeground);
-	font: inherit;
 }
 
 .model-picker-comparison .chat-model-card-comparison-variant-remove:hover {
