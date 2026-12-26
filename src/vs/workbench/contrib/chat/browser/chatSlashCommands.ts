@@ -47,7 +47,7 @@ import { CHAT_PET_BLOBBY_COMMAND_ID } from './chatPetColors.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../platform/chat/common/sessionArchiveActions.js';
 
 /** Registers `/clear`, which `clear` runs for the chat it is submitted in, described in the configured archive wording. */
-export function registerClearSlashCommand(slashCommandService: IChatSlashCommandService, configurationService: IConfigurationService, options: Pick<IChatSlashData, 'silent'>, clear: (sessionResource: URI) => Promise<void>): IDisposable {
+export function registerClearSlashCommand(slashCommandService: IChatSlashCommandService, configurationService: IConfigurationService, options: Pick<IChatSlashData, 'silent' | 'bypassesRequest'>, clear: (sessionResource: URI) => Promise<void>): IDisposable {
 	const store = new DisposableStore();
 	const registration = store.add(new MutableDisposable());
 	const register = () => {
