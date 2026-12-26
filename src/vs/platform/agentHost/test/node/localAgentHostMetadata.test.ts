@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { spawn, spawnSync } from 'child_process';
+import { execFile, spawn, spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
+import { promisify } from 'util';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
@@ -86,7 +87,29 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		assert.strictEqual(createLocalAgentHostEndpointMetadata(userDataPath).protocolVersion, PROTOCOL_VERSION);
 	});
 
-	if (process.platform !== 'win32') {
+	if (process.platform === 'win32') {
+		test('publishes metadata without spawning child processes', async () => {
+			await promisify(execFile)(process.execPath, [
+				'--permission-audit', '--allow-addons', '--input-type=module', '--eval', `
+					import assert from 'assert';
+					import { execFileSync } from 'child_process';
+					import { subscribe } from 'diagnostics_channel';
+					import { createLocalAgentHostEndpointMetadata, publishLocalAgentHostEndpointMetadata } from ${JSON.stringify(new URL('../../node/localAgentHostMetadata.js', import.meta.url).href)};
+
+					const children = [];
+					subscribe('node:permission-model:child', ({ resource }) => children.push(resource));
+					execFileSync(process.execPath, ['--version'], { windowsHide: true });
+					assert.deepStrictEqual(children.splice(0), [process.execPath]);
+
+					const userDataPath = process.argv[1];
+					await publishLocalAgentHostEndpointMetadata(userDataPath, createLocalAgentHostEndpointMetadata(userDataPath));
+					assert.deepStrictEqual(children, []);
+				`, userDataPath,
+			], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true });
+
+			assert.strictEqual((await readEntryFileNames()).length, 1);
+		});
+	} else {
 		test('uses a bounded path under the system temporary directory', () => {
 			const deeplyNested = join(userDataPath, ...Array.from({ length: 40 }, (_, index) => `deep-${index}`));
 			const metadata = createLocalAgentHostEndpointMetadata(deeplyNested);
