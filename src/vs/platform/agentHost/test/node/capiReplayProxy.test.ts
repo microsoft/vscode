@@ -20,6 +20,18 @@ suite('CapiReplayProxy', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('serves Connector discovery without consuming recorded model traffic', async () => {
+		const proxy = new CapiReplayProxy({ fixturePath: fileURLToPath(new URL('./e2e/captures/empty.yaml', import.meta.url)), mode: 'replay' });
+		try {
+			const url = await proxy.start();
+			const response = await fetch(`${url}/copilot-connectors/api/v1/connectors`);
+			assert.deepStrictEqual({ status: response.status, body: await response.json() }, { status: 200, body: { connectors: [] } });
+			proxy.assertNoReplayMismatches();
+		} finally {
+			await proxy.stop();
+		}
+	});
+
 	test('serves the same model catalog through models and meta without replay traffic', async () => {
 		const proxy = new CapiReplayProxy({ fixturePath: fileURLToPath(new URL('./e2e/captures/empty.yaml', import.meta.url)), mode: 'replay' });
 		try {
