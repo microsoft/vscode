@@ -5,6 +5,7 @@
 
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../../../base/common/errors.js';
+import { localize } from '../../../../../../nls.js';
 import type { ILogService } from '../../../../../../platform/log/common/log.js';
 import { ICustomizationHarnessService, type AgentFileToolAvailability } from '../../customizationHarnessService.js';
 import { Target } from '../promptTypes.js';
@@ -39,7 +40,7 @@ export async function resolveAgentFileTools(target: Target, harnessService: ICus
 	}));
 	const tools: IAgentFileTool[] = [
 		...knownGithubCopilotTools.map(tool => ({ ...tool, availability: 'available' as const, harnessId: 'github-copilot' })),
-		{ name: '*', availability: 'available', harnessId: 'github-copilot' },
+		{ name: '*', description: localize('githubCopilot.allTools', "Selects all available tools"), availability: 'available', harnessId: 'github-copilot' },
 		...knownGithubCopilotToolNamespaces.map(tool => ({ ...tool, availability: 'available' as const, harnessId: 'github-copilot' })),
 	];
 	const staticToolNames = new Set(tools.map(tool => tool.name));

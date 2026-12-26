@@ -446,6 +446,19 @@ suite('PromptHoverProvider', () => {
 			assert.strictEqual(hoverEdit, 'Read files');
 		});
 
+		for (const tools of ['tools: [*]', 'tools: ["*"]']) {
+			test(`hover on the github-copilot all-tools wildcard in ${tools}`, async () => {
+				const content = ['---', 'description: Test', 'target: github-copilot', tools, '---'].join('\n');
+				const hover = await getHover(content, 4, tools.indexOf('*') + 1, PromptsType.agent);
+				assert.strictEqual(hover, 'Selects all available tools');
+			});
+		}
+
+		test('hover on an unknown github-copilot tool falls back to the tools attribute', async () => {
+			const content = '---\ndescription: Test\ntarget: github-copilot\ntools: [unknown]\n---';
+			assert.strictEqual(await getHover(content, 4, 9, PromptsType.agent), 'The tools available to the custom agent. Use a comma-separated string or an array of tool names.');
+		});
+
 		test('hover on spec-defined github-copilot namespaces uses static descriptions', async () => {
 			copilotToolInventory = [
 				{ name: 'github/*', description: 'Provider GitHub tools', availability: 'disabled' },
