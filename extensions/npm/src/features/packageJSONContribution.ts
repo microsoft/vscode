@@ -280,11 +280,15 @@ export class PackageJSONContribution implements IJSONContribution {
 		}
 		let info: ViewPackageInfo | undefined;
 		let installedVersion: string | undefined;
-		if (this.npmCommandPath) {
-			([info, installedVersion] = await Promise.all([
-				this.npmView(this.npmCommandPath, pack, resource),
-				this.npmListInstalledVersion(this.npmCommandPath, pack, resource)
-			]));
+		if (this.npmCommandPath && resource?.scheme === 'file') {
+			const cwd = dirname(resource.fsPath);
+			// npm uses the project configuration in its working directory.
+			if (await workspace.isResourceTrusted(Uri.file(cwd))) {
+				([info, installedVersion] = await Promise.all([
+					this.npmView(this.npmCommandPath, pack, cwd),
+					this.npmListInstalledVersion(this.npmCommandPath, pack, cwd)
+				]));
+			}
 		}
 		if (!info && this.onlineEnabled()) {
 			info = await this.npmjsView(pack);
@@ -298,14 +302,11 @@ export class PackageJSONContribution implements IJSONContribution {
 
 	/**
 	 * Runs an npm command and returns its stdout, or undefined if the command fails.
-	 * Sets up cwd from resource, applies corepack env vars, and handles win32 shell quoting.
-	 * Pass ignoreError=true to return stdout even when the command exits with a non-zero code.
+	 * The working directory must already have been checked for trust.
 	 */
-	private async runNpmCommand(npmCommandPath: string, args: string[], resource: Uri | undefined): Promise<string | undefined> {
+	private async runNpmCommand(npmCommandPath: string, args: string[], cwd: string): Promise<string | undefined> {
 		const cp = await import('child_process');
 		return new Promise((resolve, _reject) => {
-			const cwd = resource && resource.scheme === 'file' ? dirname(resource.fsPath) : undefined;
-
 			// corepack npm wrapper would automatically update package.json. disable that behavior.
 			// COREPACK_ENABLE_AUTO_PIN disables the package.json overwrite, and
 			// COREPACK_ENABLE_PROJECT_SPEC makes the npm view command succeed
@@ -317,15 +318,16 @@ export class PackageJSONContribution implements IJSONContribution {
 				options = { cwd, env, shell: true };
 				commandPath = `"${npmCommandPath}"`;
 			}
-			cp.execFile(commandPath, args, options, (error, stdout) => {
+			// Keep npm from discovering a project root above the trusted directory.
+			cp.execFile(commandPath, ['--prefix=.', ...args], options, (error, stdout) => {
 				resolve(error ? undefined : stdout.toString());
 			});
 		});
 	}
 
-	private async npmView(npmCommandPath: string, pack: string, resource: Uri | undefined): Promise<ViewPackageInfo | undefined> {
-		const args = ['view', '--json', '--', pack, 'description', 'dist-tags.latest', 'homepage', 'version', 'time'];
-		const stdout = await this.runNpmCommand(npmCommandPath, args, resource);
+	private async npmView(npmCommandPath: string, pack: string, cwd: string): Promise<ViewPackageInfo | undefined> {
+		const args = ['view', '--json', '--ignore-scripts', '--', pack, 'description', 'dist-tags.latest', 'homepage', 'version', 'time'];
+		const stdout = await this.runNpmCommand(npmCommandPath, args, cwd);
 		return stdout ? parseNpmViewOutput(stdout) : undefined;
 	}
 
@@ -351,9 +353,9 @@ export class PackageJSONContribution implements IJSONContribution {
 		return undefined;
 	}
 
-	private async npmListInstalledVersion(npmCommandPath: string, pack: string, resource: Uri | undefined): Promise<string | undefined> {
-		const args = ['ls', '--json', '--depth=0', '--', pack];
-		const stdout = await this.runNpmCommand(npmCommandPath, args, resource);
+	private async npmListInstalledVersion(npmCommandPath: string, pack: string, cwd: string): Promise<string | undefined> {
+		const args = ['ls', '--json', '--depth=0', '--ignore-scripts', '--', pack];
+		const stdout = await this.runNpmCommand(npmCommandPath, args, cwd);
 		if (stdout) {
 			try {
 				const content = JSON.parse(stdout);
