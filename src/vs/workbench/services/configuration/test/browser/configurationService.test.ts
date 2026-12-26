@@ -861,9 +861,7 @@ suite('ConfigurationDefaultOverridesContribution', () => {
 			}),
 		} as unknown as IWorkbenchAssignmentService;
 		const extensionService = { whenInstalledExtensionsRegistered: async () => true } as unknown as IExtensionService;
-		// The constructor's initial resolution ends by reloading the defaults.
-		const initialResolution = new DeferredPromise<void>();
-		const workspaceService = { reloadConfiguration: async () => { initialResolution.complete(); } } as unknown as WorkspaceService;
+		const workspaceService = upcastPartial<WorkspaceService>({ reloadConfiguration: async () => { } });
 		const environmentService = { isSessionsWindow: false } as unknown as IWorkbenchEnvironmentService;
 
 		configurationRegistry.registerConfiguration(startupConfiguration);
@@ -883,7 +881,7 @@ suite('ConfigurationDefaultOverridesContribution', () => {
 			configurationRegistry.deregisterConfigurations([startupConfiguration]);
 		}));
 		// The constructor's initial resolution finds no value, so the setting becomes pending.
-		await initialResolution.p;
+		await experimentalSettingsService.whenInitialDefaultsApplied;
 		const afterInitial = { default: readDefault(), pending: internals.pendingStartupExperimentalSettings.has(startupSetting), assigned: experimentalSettingsService.hasAssignment(startupSetting) };
 
 		// A value arrives; firing the event must re-resolve the pending setting through the wiring.

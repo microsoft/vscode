@@ -9,7 +9,7 @@ import { safeSetInnerHtml, sanitizeHtml } from '../../../../base/browser/domSani
 import { mainWindow } from '../../../../base/browser/window.js';
 import { allowedMarkdownHtmlAttributes, allowedMarkdownHtmlTags } from '../../../../base/browser/markdownRenderer.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { raceTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { Event } from '../../../../base/common/event.js';
@@ -26,6 +26,7 @@ import { generateTokensCSSForColorMap } from '../../../../editor/common/language
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { tokenizeToString } from '../../../../editor/common/languages/textToHtmlTokenizer.js';
 import * as nls from '../../../../nls.js';
+import { IExperimentalSettingsService } from '../../../services/configuration/common/experimentalSettings.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -83,6 +84,7 @@ interface IHighlightsVideoOptions {
 }
 
 const highlightsVideoSetting = 'update.showReleaseHighlightsVideo';
+const highlightsVideoBlock = /<!--\s*%IF\s+HIGHLIGHTS_VIDEO\s*%([\s\S]*?)%ENDIF\s*%\s*-->/gi;
 
 export class ReleaseNotesManager extends Disposable {
 	private readonly _simpleSettingRenderer: SimpleSettingRenderer;
@@ -104,6 +106,7 @@ export class ReleaseNotesManager extends Disposable {
 		@IOpenerService private readonly _openerService: IOpenerService,
 		@IRequestService private readonly _requestService: IRequestService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@IExperimentalSettingsService private readonly _experimentalSettingsService: IExperimentalSettingsService,
 		@IEditorService private readonly _editorService: IEditorService,
 		@IEditorGroupsService private readonly _editorGroupService: IEditorGroupsService,
 		@ICodeEditorService private readonly _codeEditorService: ICodeEditorService,
@@ -171,7 +174,7 @@ export class ReleaseNotesManager extends Disposable {
 			getTryout: index => context.tryouts?.getTelemetryState(index),
 		});
 		try {
-			const result = await this.showContent(version, useCurrentFile, telemetry, context);
+			const result = await this.showContent(version, useCurrentFile, source, telemetry, context);
 			telemetry?.opened(result ? 'rendered' : 'superseded');
 			if (!result) {
 				telemetry?.dispose();
@@ -184,7 +187,7 @@ export class ReleaseNotesManager extends Disposable {
 		}
 	}
 
-	private async showContent(version: string, useCurrentFile: boolean, telemetry: ReleaseNotesTelemetry | undefined, context: { tryouts?: ReleaseNotesTryouts }): Promise<boolean> {
+	private async showContent(version: string, useCurrentFile: boolean, source: ReleaseNotesSource, telemetry: ReleaseNotesTelemetry | undefined, context: { tryouts?: ReleaseNotesTryouts }): Promise<boolean> {
 		const request = ++this._showRequest;
 		this._pendingDocument.clear();
 		const releaseNotes = await this.loadReleaseNotes(version, useCurrentFile);
@@ -193,6 +196,10 @@ export class ReleaseNotesManager extends Disposable {
 			telemetry.failureStage = 'render';
 		}
 		const base = await this.getBase(useCurrentFile);
+		// The initial render is the only time we choose between text and video.
+		if (source === 'automaticUpdate' && !useCurrentFile && this.supportsHighlightsVideo && releaseNotes.text.search(highlightsVideoBlock) !== -1 && !this.hasHighlightsVideoPreference()) {
+			await raceTimeout(this._experimentalSettingsService.whenInitialDefaultsApplied, 5000, () => this._logService.warn('[ReleaseNotes] Timed out waiting for experiment defaults'));
+		}
 		if (request !== this._showRequest || this._store.isDisposed) {
 			return false;
 		}
@@ -500,15 +507,22 @@ export class ReleaseNotesManager extends Disposable {
 		return uri;
 	}
 
+	private get supportsHighlightsVideo(): boolean {
+		return !isWeb && !this._environmentService.isSessionsWindow;
+	}
+
+	private hasHighlightsVideoPreference(): boolean {
+		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
+		return isConfigured(preference) || preference.policyValue !== undefined || preference.memoryValue !== undefined;
+	}
+
 	private async renderBody(fileContent: { text: string; base: URI; mediaBaseUrl?: string; isPreview: boolean }, tryouts: ReleaseNotesTryouts, codeBlocks: IReleaseNotesCodeBlock[], telemetry?: ReleaseNotesTelemetry) {
 		const nonce = generateUuid();
 
-		const supported = !isWeb && !this._environmentService.isSessionsWindow;
-		const preference = this._configurationService.inspect<boolean>(highlightsVideoSetting);
 		const processedContent = await renderReleaseNotesMarkdown(fileContent.text, this._extensionService, this._languageService, this._simpleSettingRenderer, this._productService.quality, tryouts, codeBlocks, telemetry, fileContent.mediaBaseUrl, {
-			enabled: supported && this._configurationService.getValue<boolean>(highlightsVideoSetting) === true,
+			enabled: this.supportsHighlightsVideo && this._configurationService.getValue<boolean>(highlightsVideoSetting) === true,
 			onDidResolve: available => {
-				if (available && supported && !fileContent.isPreview && !isConfigured(preference) && preference.policyValue === undefined && preference.memoryValue === undefined) {
+				if (available && this.supportsHighlightsVideo && !fileContent.isPreview && !this.hasHighlightsVideoPreference()) {
 					logSettingExperimentTrigger(this._telemetryService, highlightsVideoSetting);
 				}
 			},
@@ -1155,7 +1169,7 @@ export async function renderReleaseNotesMarkdown(
 
 	let videoAvailable = false;
 	/* eslint-disable eslint-js/no-restricted-syntax -- Inspect only authored release-note HTML in an inert document. */
-	text = text.replace(/<!--\s*%IF\s+HIGHLIGHTS_VIDEO\s*%([\s\S]*?)%ENDIF\s*%\s*-->/gi, (_match, block: string) => {
+	text = text.replace(highlightsVideoBlock, (_match, block: string) => {
 		if (!block.trim()) {
 			return '';
 		}
