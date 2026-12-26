@@ -438,9 +438,37 @@ export class MissionControlEnvironment extends Disposable {
 		if (this._canonicalOwner && this._canonicalOwner !== owner) {
 			throw new MissionControlOwnerMismatchError('Credential does not match the Agent Host owner');
 		}
-		const resolveDirectory = (path: string) => withErrorCategory('AgentHostFileSystem', 'Mission Control could not resolve a shared directory', () => this._host.realpath ? this._host.realpath(path) : realpath(path));
+		const resolveRawDirectory = (path: string) => this._host.realpath ? this._host.realpath(path) : realpath(path);
+		const resolveDirectory = (path: string) => withErrorCategory('AgentHostFileSystem', 'Mission Control could not resolve a shared directory', () => resolveRawDirectory(path));
+		const hasExplicitScope = options.projects !== undefined || options.defaultDirectory !== undefined;
+		const explicitRoots = new Set([
+			...(options.projects ?? []),
+			...(options.defaultDirectory !== undefined ? [options.defaultDirectory] : []),
+		]);
+		const resolvedRoots: string[] = [];
+		for (const root of options.roots) {
+			if (!hasExplicitScope || explicitRoots.has(root)) {
+				resolvedRoots.push(await resolveDirectory(root));
+			} else {
+				try {
+					resolvedRoots.push(await resolveRawDirectory(root));
+				} catch (error) {
+					emitConnectionDiagnostic(this._host.onDiagnostic, {
+						operationId: '',
+						phase: 'configureResolveRoot',
+						timestamp: Date.now(),
+						outcome: 'failed',
+						detail: `root=${root}`,
+						error: getConnectionDiagnosticError(error),
+					});
+				}
+			}
+		}
+		if (options.roots.length > 0 && resolvedRoots.length === 0) {
+			throw new CategorizedConnectionError('AgentHostFileSystem', 'Mission Control could not resolve a shared directory');
+		}
 		const resolved = {
-			roots: await Promise.all(options.roots.map(resolveDirectory)),
+			roots: resolvedRoots,
 			projects: options.projects === undefined ? undefined : await Promise.all(options.projects.map(resolveDirectory)),
 			defaultDirectory: options.defaultDirectory === undefined ? undefined : await resolveDirectory(options.defaultDirectory),
 		};
