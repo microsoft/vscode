@@ -246,7 +246,10 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		this._sessionEnablement.delete(session);
 		this._mcpSkillEnablement.delete(session);
 		this._sessionLoads.delete(session);
-		this._sessionsById.delete(AgentSession.id(session));
+		const sessionId = AgentSession.id(session);
+		if (this._sessionsById.get(sessionId) === session) {
+			this._sessionsById.delete(sessionId);
+		}
 		this._pendingWorkingDirectoryChanges.delete(session);
 		const prefix = `${session}\u0000`;
 		for (const key of this._pendingMcpOwnership.keys()) {

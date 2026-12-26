@@ -1306,9 +1306,9 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('clears all per-session state when a session is removed', async () => {
-		const unownedMcp = targetForUnownedMcpServer('http://localhost:8080/mcp', 'Local MCP');
+		const unownedMcp = targetForUnownedMcpServer('Local MCP');
 		const pendingSession = AgentSession.uri('copilot', 'pending-remove').toString();
-		state.createSession(makeSummary(pendingSession, undefined, withSessionWorkspaceless({})));
+		state.createSession(makeSummary(pendingSession, undefined, withSessionWorkspaceless(undefined, true)));
 
 		service.setEnablement(session, plugin, CustomizationEnablementKind.Session, false);
 		service.setEnablement(pendingSession, plugin, CustomizationEnablementKind.Session, false);
@@ -1324,17 +1324,27 @@ suite('AgentHostCustomizationEnablementService', () => {
 
 		// Resolving the stale load must not repopulate removed session state or fire notifications.
 		const changes: string[][] = [];
-		const listener = service.onDidChangeDecisions(sessions => changes.push([...sessions]));
-		resolveMetadata(JSON.stringify({ [getCustomizationEnablementKey(plugin)]: false }));
-		await loadPromise;
-		listener.dispose();
-		sessionData.metadataLoad = undefined;
+		const listener = disposables.add(service.onDidChange(event => changes.push([...event.sessions])));
+		try {
+			resolveMetadata(JSON.stringify({ [getCustomizationEnablementKey(plugin, CustomizationEnablementKind.Session)]: false }));
+			await loadPromise;
+		} finally {
+			sessionData.metadataLoad = undefined;
+			listener.dispose();
+		}
 
 		assert.deepStrictEqual(changes, []);
 		assert.deepStrictEqual(
 			service.resolve(pendingSession, plugin),
-			{ kind: 'pending', workingDirectory: { kind: 'pending' } },
+			{ kind: 'pending', reason: 'session' },
 		);
+
+		// Recreating and re-initializing pendingSession must not replay queued replacements from before removal.
+		state.createSession(makeSummary(pendingSession, undefined, withSessionWorkspaceless(undefined, true)));
+		await service.initializeSession(pendingSession);
+		const reloadedPending = service.resolve(pendingSession, plugin);
+		assert.strictEqual(reloadedPending.kind, 'resolved');
+		assert.strictEqual(reloadedPending.enabled, true);
 
 		// Removing session clears its cached enablement and load promise so re-init reloads.
 		state.createSession(makeSummary(session, [workspace.toString()]));
