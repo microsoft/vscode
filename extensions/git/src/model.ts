@@ -1052,6 +1052,10 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			return repositories[0].repository;
 		}
 
+		// Sort repositories by workspace folder order, then by path
+		const folderIndex = (repository: Repository) => workspace.getWorkspaceFolder(Uri.file(repository.root))?.index ?? Number.MAX_SAFE_INTEGER;
+		repositories.sort((a, b) => folderIndex(a.repository) - folderIndex(b.repository) || a.repository.root.localeCompare(b.repository.root));
+
 		const active = window.activeTextEditor;
 		const picks = repositories
 			.map(r => new RepositoryPick(r.repository))
