@@ -115,6 +115,12 @@ if (parsedArgs['agent-host-ca'] !== undefined) {
 		return remoteExtensionHostAgentServer.handleUpgrade(req, socket);
 	});
 	server.on('error', async (err) => {
+		if (address === null) {
+			// Write synchronously: on Windows TTYs and POSIX pipes stderr writes are
+			// async, so a plain console.error() can be lost when process.exit() runs.
+			fs.writeSync(2, `${err?.stack ?? err}\n`);
+			process.exit(1);
+		}
 		const remoteExtensionHostAgentServer = await getRemoteExtensionHostAgentServer();
 		return remoteExtensionHostAgentServer.handleServerError(err);
 	});
