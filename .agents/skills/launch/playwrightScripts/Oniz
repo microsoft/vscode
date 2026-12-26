@@ -1,0 +1,143 @@
+/* eslint-disable local/code-no-unused-expressions, @stylistic/semi -- playwright-cli requires a bare, unterminated function expression. */
+async page => {
+	const SELECTORS = [
+		'.session-view.is-active .new-chat-input-area :is(.native-edit-context, textarea.inputarea)',
+		'.session-view.is-active .sessions-chat-editor :is(.native-edit-context, textarea.inputarea)',
+		'.session-view.is-active .interactive-session .chat-input-container :is(.native-edit-context, textarea.inputarea)',
+		'.monaco-workbench .interactive-session .chat-input-container :is(.native-edit-context, textarea.inputarea)'
+	];
+
+	const FIND_TIMEOUT_MS = 1_000;
+	const POLL_INTERVAL_MS = 100;
+	const FOCUS_TIMEOUT_MS = 1_000;
+
+	const findVisibleChatInput = async () => {
+		let activeMatch;
+		let firstVisibleMatch;
+
+		for (const selector of SELECTORS) {
+			const candidates = page.locator(selector);
+
+			for (let index = 0; index < await candidates.count(); index++) {
+				const input = candidates.nth(index);
+				const isUsable = await input.evaluate(element =>
+					!element.closest('.inline-chat-widget, .automation-form-prompt-host') &&
+					element.ownerDocument.contains(element)
+				);
+
+				if (!isUsable || !await input.isVisible()) {
+					continue;
+			}
+
+				const match = { input, selector };
+				if (await input.evaluate(element => document.activeElement === element)) {
+					activeMatch ??= match;
+				} else {
+					firstVisibleMatch ??= match;
+				}
+			}
+		}
+
+		return activeMatch ?? firstVisibleMatch;
+	};
+
+	const waitForVisibleChatInput = async (timeoutMs = FIND_TIMEOUT_MS) => {
+		const deadline = Date.now() + timeoutMs;
+
+		while (Date.now() < deadline) {
+			const match = await findVisibleChatInput();
+			if (match) {
+				return match;
+			}
+			await page.waitForTimeout(POLL_INTERVAL_MS);
+		}
+
+		return undefined;
+	};
+
+	const isFocused = input =>
+		input.evaluate(element => document.activeElement === element);
+
+	const focusIfNeeded = async input => {
+		if (await isFocused(input)) {
+			return false;
+		}
+
+		await input.focus();
+
+		const deadline = Date.now() + FOCUS_TIMEOUT_MS;
+		while (Date.now() < deadline) {
+			if (await isFocused(input)) {
+				return true;
+			}
+			await page.waitForTimeout(POLL_INTERVAL_MS);
+		}
+
+		throw new Error('Chat input did not retain focus');
+	};
+
+	let match = await findVisibleChatInput();
+	if (match) {
+		const focusChanged = await focusIfNeeded(match.input);
+		return {
+			focused: true,
+			focusChanged,
+			focusInvoked: focusChanged,
+			shortcutInvoked: false,
+			commandPaletteFallbackInvoked: false,
+			selector: match.selector
+		};
+	}
+
+	const platform = await page.evaluate(() =>
+		navigator.userAgentData?.platform ?? navigator.platform
+	);
+	const shortcut = /^mac/i.test(platform) ? 'Control+Meta+i' : 'Control+Alt+i';
+
+	await page.keyboard.press(shortcut);
+	match = await waitForVisibleChatInput();
+
+	let shortcutInvoked = true;
+	let commandPaletteFallbackInvoked = false;
+
+	if (!match) {
+		commandPaletteFallbackInvoked = true;
+		const isAgentsWindow = await page.locator('.agent-sessions-workbench').count() > 0;
+		const commandId = isAgentsWindow
+			? 'sessions.focusActiveSession'
+			: 'workbench.action.chat.open';
+
+		await page.keyboard.press('F1');
+
+		const commandPaletteInput =
+			page.locator('.quick-input-widget .quick-input-box input');
+
+		try {
+			await commandPaletteInput.waitFor({ state: 'visible', timeout: 1_000 });
+		} catch {
+			throw new Error(
+				'F1 did not open the Command Palette; check the cloned profile keybindings'
+			);
+		}
+
+		await commandPaletteInput.fill(`>${commandId}`);
+		await page.keyboard.press('Enter');
+		match = await waitForVisibleChatInput(5_000);
+	}
+
+	if (!match) {
+		throw new Error(
+			`No visible chat input found after invoking ${shortcut} and the command palette fallback`
+		);
+	}
+
+	const focusChanged = await focusIfNeeded(match.input);
+	return {
+		focused: true,
+		focusChanged,
+		focusInvoked: focusChanged,
+		shortcutInvoked,
+		commandPaletteFallbackInvoked,
+		selector: match.selector
+	};
+}
