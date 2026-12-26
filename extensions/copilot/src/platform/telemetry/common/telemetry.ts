@@ -82,22 +82,29 @@ export class TelemetryUserConfigImpl implements ITelemetryUserConfig {
 
 export type TelemetryProperties = { [key: string]: string };
 
+const trackingIdGetters = new WeakMap<ICopilotTokenStore, () => string | undefined>();
+
 /**
- * Creates a getter that returns the tracking ID from the token store.
- * The cache is:
- * - initialized from the current token (if available) when the getter is created
+ * Returns the token store's tracking ID getter, shared by the telemetry senders so that they and the exposure logger
+ * agree on it. The cache is:
+ * - initialized from the current token (if available) when the getter is first created
  * - updated whenever the token store changes
  * - returned even when the token is temporarily unavailable
  */
 export function createTrackingIdGetter(tokenStore: ICopilotTokenStore): () => string | undefined {
-	let cachedTrackingId = tokenStore.copilotToken?.getTokenValue('tid');
-	tokenStore.onDidStoreUpdate(() => {
-		const trackingId = tokenStore.copilotToken?.getTokenValue('tid');
-		if (trackingId) {
-			cachedTrackingId = trackingId;
-		}
-	});
-	return () => cachedTrackingId;
+	let getter = trackingIdGetters.get(tokenStore);
+	if (!getter) {
+		let cachedTrackingId = tokenStore.copilotToken?.getTokenValue('tid');
+		tokenStore.onDidStoreUpdate(() => {
+			const trackingId = tokenStore.copilotToken?.getTokenValue('tid');
+			if (trackingId) {
+				cachedTrackingId = trackingId;
+			}
+		});
+		getter = () => cachedTrackingId;
+		trackingIdGetters.set(tokenStore, getter);
+	}
+	return getter;
 }
 
 export type TelemetryDestination = {
