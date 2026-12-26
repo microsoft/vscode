@@ -105,6 +105,7 @@ import { resolvePromptToContentBlocks } from '../../node/claude/claudePromptReso
 import { CopilotApiService, ICopilotApiService, type ICopilotApiServiceRequestOptions } from '../../node/shared/copilotApiService.js';
 import { AGENT_MERGE_GITHUB_TOOL_RESTRICTION } from '../../node/shared/agentMergeToolRestrictions.js';
 import { createAgentChatContext } from '../../node/agentChatContext.js';
+import { decodeProviderData, encodeProviderData } from '../../node/agentChatBackings.js';
 import { createNoopGitService, createNullSessionDataService, createSessionDataService, RecordingCheckpointService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
 import { mintedTestChatOwner, requireMintedTestChatOwner, isMintedTestDefaultChat } from '../common/mintedChatUri.js';
@@ -334,6 +335,8 @@ class FakeAgentPluginManager implements IAgentPluginManager {
 
 	syncResult: readonly ISyncedCustomization[] | undefined;
 	syncCalls: { clientId: string; customizations: readonly ClientPluginCustomization[] }[] = [];
+	/** Optional hook awaited after a sync is recorded, so a test can hold the chat queue a sync runs on. */
+	syncAdvance: (() => Promise<void>) | undefined;
 
 	async syncCustomizations(
 		clientId: string,
@@ -341,6 +344,7 @@ class FakeAgentPluginManager implements IAgentPluginManager {
 		progress?: (status: PluginCustomization) => void,
 	): Promise<ISyncedCustomization[]> {
 		this.syncCalls.push({ clientId, customizations: [...customizations] });
+		await this.syncAdvance?.();
 		if (this.syncResult) {
 			if (progress) {
 				for (const synced of this.syncResult) {
@@ -704,9 +708,12 @@ class FakeClaudeAgentSdkService implements IClaudeAgentSdkService {
 	forkSessionCalls: { sessionId: string; options: ForkSessionOptions | undefined }[] = [];
 	forkSessionResult: ForkSessionResult | undefined;
 	forkSessionRejection: Error | undefined;
+	/** Optional hook awaited after a fork is recorded and before it resolves, so a test can act while a fork is in flight. */
+	forkSessionAdvance: (() => Promise<void>) | undefined;
 
 	async forkSession(sessionId: string, options?: ForkSessionOptions): Promise<ForkSessionResult> {
 		this.forkSessionCalls.push({ sessionId, options });
+		await this.forkSessionAdvance?.();
 		if (this.forkSessionRejection) {
 			throw this.forkSessionRejection;
 		}
@@ -5768,6 +5775,23 @@ suite('ClaudeAgent', () => {
 		await agent.shutdown();
 	});
 
+	test('shutdown forgets the backing of a restored chat that never became resident', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		const session = AgentSession.uri('claude', 'cold-never-resident');
+		const chat = defaultChatUri(session);
+		sdk.sessionMessagesById.set('cold-sdk', forkSourceMessages('cold-sdk'));
+		await agent.materializeChat!(chat, chatContext(chat), encodeProviderData({ sdkSessionId: 'cold-sdk', model: { id: 'claude-opus-4.6' } }));
+		const read = async () => ({ model: agent.chats.getModel!(chat, chatContext(chat)), turns: (await agent.chats.getMessages(chat, chatContext(chat))).length });
+		const before = await read();
+
+		await agent.shutdown();
+
+		assert.deepStrictEqual({ before, after: await read() }, {
+			before: { model: { id: 'claude-opus-4.6' }, turns: 2 },
+			after: { model: undefined, turns: 0 },
+		});
+	});
+
 	test('tearing down a chat of an unknown session is a safe no-op', async () => {
 		const { agent } = createTestContext(disposables);
 		await disposeSession(agent, URI.parse('claude:/never-created'));
@@ -10295,19 +10319,112 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 			const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
 			const handle = getOrCreateActiveClient(agent, defaultChatUri(created.session), 'client-1');
+			const unbackedHandle = getOrCreateActiveClient(agent, URI.parse(buildChatUri(created.session.toString(), 'unbacked')), 'client-2');
 			if (terminal === 'shutdown') {
 				await agent.shutdown();
 			} else {
 				agent.dispose();
 			}
-			handle.tools = [{ name: 'stale', inputSchema: { type: 'object' } }];
-			handle.customizations = [makeClientCustomization('https://stale', 'Stale')];
+			for (const stale of [handle, unbackedHandle]) {
+				stale.tools = [{ name: 'stale', inputSchema: { type: 'object' } }];
+				stale.customizations = [makeClientCustomization('https://stale', 'Stale')];
+			}
 			await tick();
 			snapshots.push({ terminal, registrations: agent['_activeClientHandles'].size, syncCalls: pm.syncCalls });
 		}
 		assert.deepStrictEqual(snapshots, [
 			{ terminal: 'shutdown', registrations: 0, syncCalls: [] },
 			{ terminal: 'dispose', registrations: 0, syncCalls: [] },
+		]);
+	});
+
+	test('disposing a chat detaches only that chat\'s active-client handles, even without a backing', async () => {
+		const pm = new FakeAgentPluginManager();
+		const { agent } = buildCtxWith(pm);
+		const session = AgentSession.uri('claude', 'handles-only');
+		const chatA = URI.parse(buildChatUri(session.toString(), 'a'));
+		const chatB = URI.parse(buildChatUri(session.toString(), 'b'));
+		const handleA = getOrCreateActiveClient(agent, chatA, 'client-1');
+		const handleB = getOrCreateActiveClient(agent, chatB, 'client-1');
+
+		await agent.chats.disposeChat(chatA, chatContext(chatA));
+		const customizations = [makeClientCustomization('https://bundle', 'Bundle')];
+		handleA.customizations = customizations;
+		handleB.customizations = customizations;
+		await tick();
+
+		assert.deepStrictEqual({
+			syncCalls: pm.syncCalls,
+			sameA: getOrCreateActiveClient(agent, chatA, 'client-1') === handleA,
+			sameB: getOrCreateActiveClient(agent, chatB, 'client-1') === handleB,
+		}, {
+			syncCalls: [{ clientId: 'client-1', customizations }],
+			sameA: false,
+			sameB: true,
+		});
+	});
+
+	/**
+	 * Materializes a session's default chat, then holds that chat's queue in a
+	 * client customization sync until the returned `release` is called.
+	 */
+	async function holdChatQueue() {
+		const pm = new FakeAgentPluginManager();
+		const ctx = buildCtxWith(pm);
+		await ctx.agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/work')] });
+		const chat = defaultChatUri(created.session);
+		ctx.sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await ctx.agent.chats.sendMessage(chat, 'first', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		const holding = new DeferredPromise<void>();
+		const released = new DeferredPromise<void>();
+		pm.syncAdvance = async () => {
+			holding.complete();
+			await released.p;
+		};
+		const sync = ctx.agent.syncClientCustomizations(chat, chatContext(chat), 'client-1', []).then(() => 'synced', (err: Error) => err.message);
+		await holding.p;
+		const release = async () => {
+			released.complete();
+			return sync;
+		};
+		return { ...ctx, chat, release };
+	}
+
+	function sendOutcome(send: Promise<void>): Promise<string> {
+		return send.then(() => 'completed', (err: Error) => isCancellationError(err) ? 'cancelled' : err.message.replace(/ahp-chat:\S*/, '<chat>'));
+	}
+
+	test('a send queued behind a chat\'s disposal fails for its missing backing and is never submitted', async () => {
+		const { agent, sdk, chat, release } = await holdChatQueue();
+		const disposed = agent.chats.disposeChat(chat, chatContext(chat));
+		const send = sendOutcome(agent.chats.sendMessage(chat, 'late', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat)));
+		const sync = await release();
+		await disposed;
+
+		assert.deepStrictEqual({ sync, send: await send, startups: sdk.startupCallCount }, {
+			sync: 'synced',
+			send: '[Claude] no backing chat for chat <chat>',
+			startups: 1,
+		});
+	});
+
+	test('a send queued when the agent shuts down is cancelled by an abort, and otherwise fails for its missing backing', async () => {
+		const outcomes = [];
+		for (const abort of [true, false]) {
+			const { agent, sdk, chat, release } = await holdChatQueue();
+			const send = sendOutcome(agent.chats.sendMessage(chat, 'late', undefined, undefined, 'turn-2', undefined, undefined, chatContext(chat)));
+			await agent.shutdown();
+			if (abort) {
+				await agent.chats.abort(chat, chatContext(chat));
+			}
+			await release();
+			outcomes.push({ abort, send: await send, startups: sdk.startupCallCount });
+		}
+
+		assert.deepStrictEqual(outcomes, [
+			{ abort: true, send: 'cancelled', startups: 1 },
+			{ abort: false, send: '[Claude] no backing chat for chat <chat>', startups: 1 },
 		]);
 	});
 
@@ -12496,6 +12613,55 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		assert.deepStrictEqual(meta?.workingDirectories?.map(d => d.fsPath), [repoA.fsPath, URI.file('/peer-only').fsPath]);
 	});
 
+	/**
+	 * Forks a session's default chat and runs `tearDown` on that source while the
+	 * SDK fork is in flight, then returns what the fork persisted as inherited.
+	 * The source stores in its session, not under its own URI, so the result
+	 * shows whether the fork still read the source's recorded scope.
+	 */
+	async function forkWhileSourceTornDown(tearDown: (agent: ClaudeAgent, source: URI) => Promise<void>) {
+		const { agent, sdk, instantiationService } = createTestContext(disposables, { sessionDataService: createPerResourceSessionDataService() });
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const source = defaultChatUri(created.session);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(source, 'hi', undefined, undefined, 'turn-1', undefined, undefined, chatContext(source));
+		const metaStore = instantiationService.createInstance(ClaudeSessionMetadataStore);
+		await metaStore.write(created.session, {
+			model: { id: 'claude-sonnet-4.6' },
+			permissionMode: 'plan',
+			agent: { uri: 'claude-internal:/agent/SourceAgent' },
+		});
+		await agent.chats.releaseChat(source, chatContext(source));
+		sdk.sessionMessagesById.set(created.sdkSessionId, forkSourceMessages(created.sdkSessionId));
+		sdk.forkSessionResult = { sessionId: 'forked-late' };
+		sdk.sessionList = [{ sessionId: 'forked-late', summary: 'fork', lastModified: 1, cwd: URI.file('/fork-work').fsPath }];
+		const forking = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		sdk.forkSessionAdvance = async () => {
+			forking.complete();
+			await release.p;
+		};
+		const fork = URI.parse(buildChatUri(created.session.toString(), 'late-fork'));
+		const forked = agent.chats.createChat(fork, created.session, { fork: { source, turnId: 'u1' } });
+		await forking.p;
+		await tearDown(agent, source);
+		release.complete();
+		await forked;
+		const overlay = await metaStore.read(fork);
+		return { model: overlay.model?.id, permissionMode: overlay.permissionMode, agent: overlay.agent?.uri };
+	}
+
+	test('a fork whose source chat is disposed mid-fork no longer reads the source\'s recorded scope', async () => {
+		assert.deepStrictEqual({
+			released: await forkWhileSourceTornDown(async () => { }),
+			disposed: await forkWhileSourceTornDown((agent, source) => agent.chats.disposeChat(source, chatContext(source))),
+		}, {
+			released: { model: 'claude-sonnet-4.6', permissionMode: 'plan', agent: 'claude-internal:/agent/SourceAgent' },
+			disposed: { model: undefined, permissionMode: undefined, agent: undefined },
+		});
+	});
+
 	test('cold peer-chat fork inherits model/agent/permissionMode/workingDirectories from the source PEER chat, not the session-wide scope (regression)', async () => {
 		// Regression coverage for the bug where a fork sourced from a peer
 		// (non-default) chat read the shared session-wide configuration scope
@@ -13203,6 +13369,34 @@ suite('ClaudeAgent — host seams', () => {
 			agent.getSessionForTesting(created.chat!.backingSession!)!.getClientTools('c1').map(tool => tool.name),
 			['echo'],
 		);
+	});
+
+	test('an active client on a chat the provider does not back does not make that chat exist', async () => {
+		const { agent } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const chat = URI.parse(buildChatUri(created.session.toString(), 'client-first'));
+		const handle = getOrCreateActiveClient(agent, chat, 'c1');
+
+		const beforeCreate = {
+			model: agent.chats.getModel!(chat, chatContext(chat)),
+			turns: await agent.chats.getMessages(chat, chatContext(chat)),
+			recovered: await agent.recoverLegacyChat(chat, chatContext(chat)).then(() => 'recovered', () => 'refused'),
+		};
+		const result = await agent.chats.createChat(chat, created.session, { ...resolvedChatOptions() });
+		const backing = decodeProviderData(result!.providerData!);
+
+		assert.deepStrictEqual({
+			beforeCreate,
+			provisional: result?.provisional,
+			ownConversation: backing?.sdkSessionId === AgentSession.id(result!.backingSession!) && backing?.sdkSessionId !== created.sdkSessionId,
+			handleKept: getOrCreateActiveClient(agent, chat, 'c1') === handle,
+		}, {
+			beforeCreate: { model: undefined, turns: [], recovered: 'refused' },
+			provisional: true,
+			ownConversation: true,
+			handleKept: true,
+		});
 	});
 
 	test('remove-all truncation works on a legacy default chat recovered by materializeChat', async () => {
