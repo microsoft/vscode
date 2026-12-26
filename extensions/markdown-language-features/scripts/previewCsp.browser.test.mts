@@ -107,3 +107,31 @@ it('takes the direction of the preview root from its content', async () => {
 		await browser.close();
 	}
 });
+
+it('copies only the fenced code after hovering its diff gutter', async () => {
+	const browser = await chromium.launch();
+	try {
+		const page = await browser.newPage();
+		await page.setContent(await previewHtml('<div class="markdown-body"></div>'));
+		await page.addStyleTag({ path: path.join(extensionDir, 'media', 'markdown.css') });
+		const code = 'const value = 2;\n';
+		const content = `<div class="markdown-body"><h2 class="code-line" data-line="0">Example</h2><pre><code class="code-line" data-line="2">${code}</code></pre></div>`;
+		await page.evaluate(({ source, content, code }) => {
+			Object.defineProperty(navigator, 'clipboard', {
+				value: { writeText: async (text: string) => { document.body.dataset.copied = text; } },
+			});
+			const changeIndicators = [{
+				type: 'modification', modifiedLine: 0, modifiedLineCount: 5, originalLineCount: 5,
+				originalContent: 'const value = 1;', modifiedContent: code,
+			}];
+			window.postMessage({ type: 'updateContent', source, content, lineChanges: { changeIndicators } }, '*');
+		}, { source, content, code });
+
+		await page.locator('pre .diff-modification-gutter').hover();
+		await page.locator('pre .diff-change-indicator-tooltip').waitFor({ state: 'visible' });
+		await page.locator('.code-block-copy-button').click();
+		assert.strictEqual(await page.evaluate(() => document.body.dataset.copied), code);
+	} finally {
+		await browser.close();
+	}
+});
