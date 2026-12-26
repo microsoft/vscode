@@ -381,6 +381,8 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * racing each other's writes to {@link _models}.
 	 */
 	private _modelRefreshInFlight: Promise<void> | undefined;
+	private _lastKnownProxyModels: readonly IAgentModelInfo[] = [];
+	private _lastKnownNativeModels: readonly IAgentModelInfo[] = [];
 
 	private _githubToken: string | undefined;
 	private _gitHubEndpointGeneration = 0;
@@ -800,6 +802,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			this._proxyHandle = undefined;
 			oldHandle?.dispose();
 			if (changed) {
+				this._lastKnownProxyModels = [];
 				this._models.set([], undefined);
 				void this._startModelRefresh();
 			}
@@ -855,6 +858,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 				staleHandle.dispose();
 				// Drop the superseded account's entitlements; the refresh below re-lists
 				// native-only (no handle) and republishes the protected resources.
+				this._lastKnownProxyModels = [];
 				this._models.set([], undefined);
 			}
 			this._logService.warn('[Claude] Copilot proxy start failed; Copilot-routed models unavailable until the next sign-in', err);
@@ -872,6 +876,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		oldHandle?.dispose();
 		// A replacement invalidates the previous account's catalog; first sign-in must preserve the native catalog.
 		if (oldHandle) {
+			this._lastKnownProxyModels = [];
 			this._models.set([], undefined);
 		}
 		void this._startModelRefresh();
@@ -911,10 +916,8 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * provider-qualified list via {@link mergeClaudeModelCatalogs}. Each source is
 	 * optional — the proxy catalog needs a GitHub token, the native catalog needs the
 	 * SDK on disk — so a source we can't attempt contributes an empty list rather
-	 * than failing the whole refresh. {@link Promise.allSettled} tolerates one source
-	 * erroring; only when *every* source we attempted fails do we keep the last
-	 * known-good catalog instead of blanking, so a transient double failure never
-	 * wipes the picker.
+	 * than failing the whole refresh. A source that rejects keeps its last known-good
+	 * models.
 	 *
 	 * Gating the native half on the SDK's own account report is deliberate and
 	 * load-bearing, not just an optimization. `supportedModels()` returns a *static*
@@ -950,29 +953,18 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		if (this._githubToken !== tokenAtStart) {
 			return;
 		}
-		const attempted = (tokenAtStart ? 1 : 0) + (canAttemptNative ? 1 : 0);
-		const failed = (proxyOutcome.status === 'rejected' ? 1 : 0) + (nativeOutcome.status === 'rejected' ? 1 : 0);
-		if (attempted > 0 && failed === attempted) {
-			// Every source we attempted failed — keep the last known-good catalog
-			// rather than blanking. Sources we didn't attempt resolve fulfilled-empty
-			// and are not counted as failures.
-			this._logService.error('[Claude] All attempted model sources failed (merged refresh); keeping last known-good catalog');
-		} else {
-			// Unwrap each settled fetch: its models on success, or an empty list on
-			// rejection (logged) so the other provider's catalog still publishes.
-			const settledCatalog = (outcome: PromiseSettledResult<readonly IAgentModelInfo[]>, label: string): readonly IAgentModelInfo[] => {
-				if (outcome.status === 'fulfilled') {
-					return outcome.value;
-				}
-				this._logService.error(outcome.reason, `[Claude] Failed to fetch ${label} models (merged refresh); keeping the other provider`);
-				return [];
-			};
-			const proxyModels = settledCatalog(proxyOutcome, 'proxy');
-			const nativeModels = settledCatalog(nativeOutcome, 'native');
-			const merged = mergeClaudeModelCatalogs(proxyModels, nativeModels);
-			this._logService.info(`[Claude] Models refreshed (merged). Count: ${merged.length}, ${merged.map(m => m.name).join(', ')}`);
-			this._models.set(merged, undefined);
-		}
+		const settledCatalog = (outcome: PromiseSettledResult<readonly IAgentModelInfo[]>, lastKnownModels: readonly IAgentModelInfo[], label: string): readonly IAgentModelInfo[] => {
+			if (outcome.status === 'fulfilled') {
+				return outcome.value;
+			}
+			this._logService.error(outcome.reason, `[Claude] Failed to fetch ${label} models (merged refresh); keeping its ${lastKnownModels.length} last known-good models`);
+			return lastKnownModels;
+		};
+		this._lastKnownProxyModels = settledCatalog(proxyOutcome, this._lastKnownProxyModels, 'proxy');
+		this._lastKnownNativeModels = settledCatalog(nativeOutcome, this._lastKnownNativeModels, 'native');
+		const merged = mergeClaudeModelCatalogs(this._lastKnownProxyModels, this._lastKnownNativeModels);
+		this._logService.info(`[Claude] Models refreshed (merged). Count: ${merged.length}, ${merged.map(m => m.name).join(', ')}`);
+		this._models.set(merged, undefined);
 		// Last, never first: announcing `ready` before the catalog lands is exactly
 		// how the window renders "no account found".
 		this._sdkSetupChannel.refresh();
