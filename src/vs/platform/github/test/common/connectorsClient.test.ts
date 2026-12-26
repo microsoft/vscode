@@ -223,6 +223,64 @@ for (const remote of [false, true]) {
 			});
 		}
 
+		async function requestFailure(request: Promise<unknown>): Promise<GitHubRequestError> {
+			try {
+				await request;
+			} catch (error) {
+				assert.ok(error instanceof GitHubRequestError);
+				return error;
+			}
+			assert.fail('Expected a GitHub request failure');
+		}
+
+		test('only classifies documented PUT conflicts without forwarding the response', async () => {
+			for (const { body, conflict } of [
+				{ body: 'Connection changed; retry the request\n', conflict: 'connectionChanged' },
+				{ body: 'Consent already in progress\n', conflict: 'consentInProgress' },
+				{ body: 'Connection changed; retry the request\nprivate', conflict: undefined },
+			]) {
+				const fixture = await setup({ fetch: async () => new Response(body, { status: 409 }) });
+				const connect = await requestFailure(fixture.client.connectors.connect('mail', cancellationToken()));
+				const disconnect = await requestFailure(fixture.client.connectors.disconnect('mail', cancellationToken()));
+				assert.deepStrictEqual([connect, disconnect].map(error => ({
+					status: error.statusCode,
+					conflict: error.responseMetadata?.connectorConflict,
+					body: error.responseBody,
+					messageIncludesBody: error.message.includes(body.trim()),
+				})), [
+					{ status: 409, conflict, body: undefined, messageIncludesBody: false },
+					{ status: 409, conflict: undefined, body: undefined, messageIncludesBody: false },
+				]);
+			}
+		});
+
+		test('limits SSO recovery to marked refusals and trusted GitHub SSO pages', async () => {
+			const page = 'https://github.com/orgs/example/sso?authorization_request=sample';
+			const refuse = async (status: number, reason?: string, header?: string, url?: string) => {
+				const fixture = await setup({
+					fetch: async () => Response.json({ error: reason, message: 'private', sso_owner: { id: 123 }, sso_url: url }, {
+						status, headers: { 'X-GitHub-SSO': header ?? '', 'X-GitHub-Request-Id': 'private' },
+					}),
+				});
+				const error = await requestFailure(fixture.client.connectors.connect('mail', cancellationToken()));
+				assert.ok(!JSON.stringify(error).includes('private'));
+				return error.responseMetadata;
+			};
+			const withoutUrl = { ssoRequired: true };
+			const withUrl = { ssoRequired: true, ssoAuthorizationUrl: page };
+			assert.deepStrictEqual([
+				await refuse(403, 'sso_required', 'required'),
+				await refuse(403, undefined, 'required'),
+				await refuse(403, undefined, `required; url=${page}`),
+				await refuse(403, 'sso_required', undefined, page),
+				await refuse(403, 'sso_required', 'required; url=https://example.org/orgs/example/sso', 'https://github.com/login'),
+				await refuse(403, 'sso_required', undefined, 'https://user@github.com/orgs/example/sso'),
+				await refuse(403, 'payer_selection_required'),
+				await refuse(403, undefined, 'partial-results; organizations=123', page),
+				await refuse(503, 'sso_required', 'required'),
+			], [withoutUrl, withoutUrl, withUrl, withUrl, withoutUrl, withoutUrl, undefined, undefined, undefined]);
+		});
+
 		test('rejects malformed catalog JSON and shapes', async () => {
 			for (const body of ['{invalid', '{"plugins":null}']) {
 				const fixture = await setup({ fetch: async () => new Response(body) });

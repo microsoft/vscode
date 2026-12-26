@@ -16,7 +16,7 @@ import { DomScrollableElement } from '../../../../../base/browser/ui/scrollbar/s
 import { Action, IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
 import { equals } from '../../../../../base/common/arrays.js';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
-import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { equalSets } from '../../../../../base/common/collections.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
@@ -67,6 +67,7 @@ import { IAICustomizationWelcomePageImplementation, ICustomizationMarketplaceOri
 import { CustomizationMarketplaceSourceWarnings } from './customizationMarketplaceSourceWarnings.js';
 import { getTeamProvidedMarketplaceName, getTeamProvidedMarketplaceTooltip, TeamProvidedTag } from './customizationTeamProvenance.js';
 import { createCustomizationCardPrimaryAction } from './customizationCardList.js';
+import { notifyConnectorError } from './connectorPresentation.js';
 import { ICopilotConnector, ICopilotConnectorsService, toCopilotConnectorMarketplaceEntry } from './copilotConnectorsService.js';
 import { createWorkbenchMcpServerDetailInput, IMcpServerDetailInput } from './embeddedMcpServerDetail.js';
 import { getPluginCustomizationMarketplaceSourceId } from './pluginCustomizationMarketplaceProvider.js';
@@ -966,6 +967,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 	private readonly descriptionDisposables = this._register(new DisposableStore());
 	private readonly searchActionDisposables = this._register(new DisposableStore());
 	private readonly sourceHover = this._register(new MutableDisposable());
+	private readonly lifetimeToken = cancelOnDispose(this._store);
 	private readonly request = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly linkedSearchRequest = this._register(new MutableDisposable<CancellationTokenSource>());
 	private readonly searchScheduler = this._register(new RunOnceScheduler(() => void this.loadCatalog(false), searchDelay));
@@ -2950,7 +2952,10 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 				const message = connector
 					? localize('customizationDiscovery.connectorConnectFailed', "Could not connect {0}. {1}", resource.displayName, getErrorMessage(error))
 					: localize('customizationDiscovery.installFailed', "Could not install {0}. {1}", resource.displayName, getErrorMessage(error));
-				this.notificationService.error(message);
+				notifyConnectorError(this.notificationService, error, message, {
+					run: () => void this.install(resource), token: this.lifetimeToken,
+					marketplace: { service: this.installService, resource, kind: 'available' },
+				});
 			}
 		} finally {
 			this.pendingInstalls.delete(resourceKey);
@@ -2992,7 +2997,10 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 				const message = connector
 					? localize('customizationDiscovery.connectorReconnectFailed', "Could not reconnect {0}. {1}", resource.displayName, getErrorMessage(error))
 					: localize('customizationDiscovery.repairFailed', "Could not repair {0}. {1}", resource.displayName, getErrorMessage(error));
-				this.notificationService.error(message);
+				notifyConnectorError(this.notificationService, error, message, {
+					run: () => void this.repair(resource), token: this.lifetimeToken,
+					marketplace: { service: this.installService, resource, kind: 'missing' },
+				});
 			}
 		} finally {
 			if (!this._store.isDisposed) {
@@ -3110,7 +3118,7 @@ export class AICustomizationDiscoveryPage extends Disposable implements IAICusto
 				const message = connector
 					? localize('customizationDiscovery.connectorDisconnectFailed', "Could not disconnect {0}. {1}", resource.displayName, getErrorMessage(error))
 					: localize('customizationDiscovery.uninstallFailed', "Could not uninstall {0}. {1}", resource.displayName, getErrorMessage(error));
-				this.notificationService.error(message);
+				notifyConnectorError(this.notificationService, error, message);
 			}
 		} finally {
 			this.pendingUninstalls.delete(resourceKey);

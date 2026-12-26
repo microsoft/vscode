@@ -3,8 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
-import { CopilotConnectorConnectionStatus, ICopilotConnector } from './copilotConnectorsService.js';
+import { ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { INotificationService, IPromptChoice, Severity } from '../../../../../platform/notification/common/notification.js';
+import { ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
+import { CopilotConnectorConnectionStatus, CopilotConnectorsError, ICopilotConnector } from './copilotConnectorsService.js';
 
 type ConnectorPrimaryAction = 'connect' | 'disconnect' | 'reconnect' | 'refresh';
 export type ConnectorRowAction = 'check' | 'connect' | 'sign_in' | 'reconnect' | 'review' | 'retry' | 'more';
@@ -15,6 +21,78 @@ interface IConnectorRowPresentation {
 	readonly statusIcon?: ConnectorRowStatusIcon;
 	readonly action?: ConnectorRowAction;
 	readonly actionLabel?: string;
+}
+
+interface IConnectorRetry {
+	readonly run: () => void;
+	readonly token: CancellationToken;
+	readonly marketplace?: {
+		readonly service: ICustomizationMarketplaceInstallService;
+		readonly resource: ICustomizationMarketplaceResource;
+		readonly kind: 'available' | 'missing';
+	};
+}
+
+export function notifyConnectorError(notifications: INotificationService, error: unknown, message: string, retry?: IConnectorRetry): void {
+	if (!(error instanceof CopilotConnectorsError) || !error.recovery) {
+		notifications.error(message);
+		return;
+	}
+	const recovery = error.recovery;
+	if (recovery.context.isCancellationRequested || retry?.token.isCancellationRequested) {
+		return;
+	}
+	const choices: IPromptChoice[] = [];
+	if (recovery.kind === 'sso') {
+		const run = async (action: () => Promise<void | boolean>, failure: string) => {
+			try {
+				if (await action() === false) {
+					notifications.error(failure);
+				}
+			} catch (error) {
+				if (!isCancellationError(error)) {
+					notifications.error(error instanceof CopilotConnectorsError ? error.message : failure);
+				}
+			}
+		};
+		const authorize = recovery.authorize;
+		if (authorize) {
+			choices.push({
+				label: localize('connectors.authorizeSso', "Authorize SSO"),
+				run: () => run(authorize, localize('connectors.openSsoFailed', "Could not open the GitHub single sign-on page.")),
+			});
+		}
+		choices.push({
+			label: localize('connectors.signInAgain', "Sign In to GitHub Again"),
+			run: () => run(recovery.signIn, localize('connectors.signInFailed', "Could not sign in to GitHub.")),
+		});
+	} else if (retry) {
+		choices.push({ label: localize('connectors.retry', "Retry"), run: retry.run });
+	} else {
+		notifications.error(message);
+		return;
+	}
+	const handle = notifications.prompt(Severity.Error, recovery.kind === 'sso' ? error.message : message, choices);
+	const lifetime = new DisposableStore();
+	const close = () => {
+		lifetime.dispose();
+		handle.close();
+	};
+	lifetime.add(recovery.context.onCancellationRequested(close));
+	if (recovery.kind === 'retry' && retry) {
+		lifetime.add(retry.token.onCancellationRequested(close));
+		lifetime.add(recovery.onDidRetry(close));
+		if (retry.marketplace) {
+			const { service, resource, kind } = retry.marketplace;
+			lifetime.add(service.onDidChange(() => {
+				const state = service.getInstallState(resource);
+				if (state.kind !== kind || (state.kind === 'missing' && state.repairUnavailableMessage)) {
+					close();
+				}
+			}));
+		}
+	}
+	lifetime.add(handle.onDidClose(() => lifetime.dispose()));
 }
 
 export function getConnectorStatusLabel(connectionStatus: CopilotConnectorConnectionStatus): string {
