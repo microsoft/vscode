@@ -878,9 +878,10 @@ suite('AbstractAgentHostCustomizationService', () => {
 	}
 
 	test('lazily subscribes revealed MCP diagnostics and routes only owned channels at their severity', async () => {
-		const { sut, session, loggerService, operations, records, emit } = createMcpLogsSut(LogLevel.Info);
+		const { sut, session, loggerService, operations, records, emit, logs } = createMcpLogsSut(LogLevel.Info);
 		const [first] = sut.getMcpServers(session);
 		const beforeReveal = [...operations];
+		const listeningBeforeReveal = logs.hasListeners();
 		await sut.showMcpServerLog(session, first.id);
 		sut.getMcpServers(session);
 		sut.getMcpServers(session);
@@ -891,11 +892,13 @@ suite('AbstractAgentHostCustomizationService', () => {
 			{ severityNumber: 17, body: 'rpc:error' });
 		assert.deepStrictEqual({
 			beforeReveal,
+			listeningBeforeReveal,
 			operations,
 			records: records.filter(record => record.message.startsWith('rpc:')),
 			level: loggerService.getLogger(first.logOutputChannelId!)?.getLevel(),
 		}, {
 			beforeReveal: [],
+			listeningBeforeReveal: false,
 			operations: ['subscribe:other-logs://tenant/first%20diagnostics/info?opaque%3Dvalue'],
 			records: [{ level: LogLevel.Warning, message: 'rpc:warning' }, { level: LogLevel.Error, message: 'rpc:error' }],
 			level: LogLevel.Info,
