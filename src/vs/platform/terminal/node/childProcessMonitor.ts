@@ -7,8 +7,7 @@ import { RunOnceScheduler } from '../../../base/common/async.js';
 import { parse } from '../../../base/common/path.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
-import { ProcessItem } from '../../../base/common/processes.js';
-import { listProcesses } from '../../../base/node/ps.js';
+import { listChildCommands } from '../../../base/node/ps.js';
 import { ILogService } from '../../log/common/log.js';
 
 const enum Constants {
@@ -96,10 +95,9 @@ export class ChildProcessMonitor extends Disposable {
 			return;
 		}
 		try {
-			const processItem = await listProcesses(this._pid);
-			this.hasChildProcesses = this._processContainsChildren(processItem);
+			this.hasChildProcesses = this._containsChildren(await listChildCommands(this._pid));
 		} catch (e) {
-			this._logService.debug('ChildProcessMonitor: Fetching process tree failed', e);
+			this._logService.debug('ChildProcessMonitor: Fetching child processes failed', e);
 		}
 	}
 
@@ -108,30 +106,25 @@ export class ChildProcessMonitor extends Disposable {
 		this._refreshActiveScheduler.schedule();
 	}
 
-	private _processContainsChildren(processItem: ProcessItem): boolean {
-		// No child processes
-		if (!processItem.children) {
-			return false;
-		}
-
+	private _containsChildren(commands: string[]): boolean {
 		// A single child process, handle special cases
-		if (processItem.children.length === 1) {
-			const item = processItem.children[0];
+		if (commands.length === 1) {
+			const command = commands[0];
 			let cmd: string;
-			if (item.cmd.startsWith(`"`)) {
-				cmd = item.cmd.substring(1, item.cmd.indexOf(`"`, 1));
+			if (command.startsWith(`"`)) {
+				cmd = command.substring(1, command.indexOf(`"`, 1));
 			} else {
-				const spaceIndex = item.cmd.indexOf(` `);
+				const spaceIndex = command.indexOf(` `);
 				if (spaceIndex === -1) {
-					cmd = item.cmd;
+					cmd = command;
 				} else {
-					cmd = item.cmd.substring(0, spaceIndex);
+					cmd = command.substring(0, spaceIndex);
 				}
 			}
 			return ignoreProcessNames.indexOf(parse(cmd).name) === -1;
 		}
 
 		// Fallback, count child processes
-		return processItem.children.length > 0;
+		return commands.length > 0;
 	}
 }
