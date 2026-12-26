@@ -89,6 +89,24 @@ flakySuite('FileSearch-integration', function () {
 		return doSearchTest(config, 2);
 	});
 
+	test('File - more includes and excludes than fit on a command line', async () => {
+		const many = (prefix: string) => Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`${prefix}-${i}.js`, true]));
+		const config: IFileQuery = {
+			type: QueryType.File,
+			folderQueries: ROOT_FOLDER_QUERY,
+			includePattern: { '**/examples/**': true, ...many('**/missing-include') },
+			excludePattern: { ...many('**/missing-exclude'), '**/NullPoinderException.js': true }
+		};
+
+		assert.deepStrictEqual(await getRelativePaths(config, TEST_FIXTURES), [
+			'examples/company.js',
+			'examples/employee.js',
+			'examples/small.js',
+			'examples/subfolder/anotherfolder/anotherfile.txt',
+			'examples/subfolder/subfile.txt'
+		]);
+	});
+
 	test('File - multiroot', () => {
 		const config: IFileQuery = {
 			type: QueryType.File,

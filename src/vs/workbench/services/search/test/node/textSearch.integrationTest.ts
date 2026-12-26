@@ -484,6 +484,23 @@ flakySuite('TextSearch-integration', function () {
 		}
 	});
 
+	test('Text: more includes and excludes than fit on a command line', async () => {
+		const many = (prefix: string) => Array.from({ length: 2000 }, (_, i) => `${prefix}-${i}.js`);
+		const config: ITextQuery = {
+			type: QueryType.Text,
+			folderQueries: ROOT_FOLDER_QUERY,
+			contentPattern: { pattern: 'e' },
+			includePattern: makeExpression('**/examples/**', ...many('**/missing-include')),
+			excludePattern: makeExpression(...many('**/missing-exclude'), '**/NullPoinderException.js')
+		};
+
+		const results = await doSearchTest(config, (count: number) => count > 0);
+
+		assert.deepStrictEqual(
+			[...new Set(results.map(result => path.basename(result.path!)))].sort(),
+			['company.js', 'employee.js', 'small.js']);
+	});
+
 	suite('error messages', () => {
 		test('invalid encoding', () => {
 			const config: ITextQuery = {
