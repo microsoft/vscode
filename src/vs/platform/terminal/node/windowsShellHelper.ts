@@ -196,6 +196,9 @@ export class WindowsShellHelper extends Disposable implements IWindowsShellHelpe
 				return GeneralShellType.Copilot;
 			case 'gemini.exe':
 				return GeneralShellType.Gemini;
+			case 'vibe.exe':
+			case 'vibe-rs.exe':
+				return GeneralShellType.Vibe;
 			case 'wsl.exe':
 			case 'ubuntu.exe':
 			case 'ubuntu1804.exe':
