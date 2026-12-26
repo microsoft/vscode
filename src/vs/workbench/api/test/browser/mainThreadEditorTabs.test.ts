@@ -28,6 +28,7 @@ import { MediaPlayerEditorInput } from '../../../contrib/mediaPreview/browser/me
 import { MultiDiffEditorInput } from '../../../contrib/multiDiffEditor/browser/multiDiffEditorInput.js';
 import { IMultiDiffSourceResolverService, MultiDiffEditorItem } from '../../../contrib/multiDiffEditor/browser/multiDiffSourceResolverService.js';
 import { IOverlayWebview } from '../../../contrib/webview/browser/webview.js';
+import { WebviewInput } from '../../../contrib/webviewPanel/browser/webviewEditorInput.js';
 import { EditorService } from '../../../services/editor/browser/editorService.js';
 import { GroupDirection, IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorsChangeEvent, IEditorService } from '../../../services/editor/common/editorService.js';
@@ -36,7 +37,7 @@ import { TestEditorInput, TestEditorParts, workbenchInstantiationService } from 
 import { MainThreadEditorTabs } from '../../browser/mainThreadEditorTabs.js';
 import { IEditorTabGroupDto, MainThreadEditorTabsShape, TabModelOperationKind } from '../../common/extHost.protocol.js';
 import { ExtHostEditorTabs } from '../../common/extHostEditorTabs.js';
-import { CustomEditorTabInput } from '../../common/extHostTypes.js';
+import { CustomEditorTabInput, WebviewEditorTabInput } from '../../common/extHostTypes.js';
 import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 suite('MainThreadEditorTabs', () => {
@@ -276,6 +277,54 @@ suite('MainThreadEditorTabs', () => {
 			{ uri: video.toString(), viewType: VIDEO_PREVIEW_EDITOR_ID },
 			{ uri: audio.toString(), viewType: AUDIO_PREVIEW_EDITOR_ID },
 		]);
+	});
+
+	test('webview tabs report the view type of the webview panel', async () => {
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const createWebview = () => new class extends mock<IOverlayWebview>() {
+			override dispose() { }
+		}();
+		const editors: EditorInput[] = [
+			disposables.add(instantiationService.createInstance(WebviewInput, { viewType: 'mainThreadWebview-myWebview', providedId: undefined, name: 'Extension webview', iconPath: undefined }, createWebview())),
+			disposables.add(instantiationService.createInstance(WebviewInput, { viewType: 'internalWebview', providedId: undefined, name: 'Internal webview', iconPath: undefined }, createWebview())),
+		];
+
+		const group = new class extends mock<IEditorGroup>() {
+			override readonly id = 1;
+			override get editors() { return editors; }
+			override isSticky() { return false; }
+			override isPinned() { return true; }
+			override isActive(editor: EditorInput) { return editor === editors[0]; }
+		}();
+		const editorGroupsService = new class extends mock<IEditorGroupsService>() {
+			override readonly onDidAddGroup = Event.None;
+			override readonly onDidRemoveGroup = Event.None;
+			override readonly onDidChangeActiveGroup = Event.None;
+			override readonly whenReady = Promise.resolve();
+			override readonly activeModalEditorPart = undefined;
+			override get groups(): readonly IEditorGroup[] { return [group]; }
+			override getGroups(): readonly IEditorGroup[] { return [group]; }
+			override get activeGroup(): IEditorGroup { return group; }
+			override getGroup(): IEditorGroup | undefined { return group; }
+		}();
+		const editorService = new class extends mock<IEditorService>() {
+			override readonly onDidEditorsChange = Event.None;
+		}();
+
+		const extHostEditorTabs = new ExtHostEditorTabs(
+			SingleProxyRPCProtocol(new class extends mock<MainThreadEditorTabsShape>() { })
+		);
+		disposables.add(new MainThreadEditorTabs(
+			SingleProxyRPCProtocol(extHostEditorTabs),
+			editorGroupsService,
+			new TestConfigurationService(),
+			new NullLogService(),
+			editorService,
+		));
+		await Promise.resolve();
+
+		const viewTypes = extHostEditorTabs.tabGroups.all.flatMap(g => g.tabs).map(tab => tab.input instanceof WebviewEditorTabInput ? tab.input.viewType : undefined);
+		assert.deepStrictEqual(viewTypes, ['myWebview', 'internalWebview']);
 	});
 
 	test('multi diff tab whose resources changed does not become the active tab', async () => {
