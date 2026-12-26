@@ -16464,6 +16464,57 @@ suite('CopilotAgentSession', () => {
 			});
 		});
 
+		test('runtime Assisted approval policy settles a managed MCP request without legacy prompt context', async () => {
+			const { session, runtime, signals } = await createAgentSession(disposables, {
+				configValues: { [SessionConfigKey.AutoApprove]: 'assisted' },
+			});
+			await session.syncPermissionMode('turn-start');
+			const result = await runtime.handleAttributedPermissionRequest({
+				kind: 'mcp', serverName: 'example', toolName: 'lookup', toolTitle: 'Lookup', toolCallId: 'tc-policy-assisted', managedApprovalRequired: true,
+			}, {
+				sessionId: session.sessionId,
+				hostAutoApprovalAllowed: false,
+				canAcceptAssistedApproval: true,
+				requiresHumanApproval: false,
+			});
+			assert.deepStrictEqual({ result, signals }, {
+				result: { kind: 'attributed', result: { kind: 'approve-once' }, decisionContext: { source: 'assisted_approval', surface: 'sdk', outcome: 'auto_approved' } },
+				signals: [],
+			});
+		});
+
+		for (const autoApprove of ['assisted', 'autoApprove'] as const) {
+			for (const kind of ['read', 'mcp'] as const) {
+				test(`runtime human approval policy prevents ${autoApprove} ${kind} auto-approval`, async () => {
+					const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
+						configValues: { [SessionConfigKey.AutoApprove]: autoApprove },
+					});
+					await session.syncPermissionMode('turn-start');
+					const toolCallId = 'tc-policy-human';
+					const request: TestPermissionRequest = kind === 'read'
+						? { kind, path: '/workspace/file.ts', toolCallId }
+						: { kind, serverName: 'example', toolName: 'lookup', toolTitle: 'Lookup', toolCallId, permissionRecommendation: 'approve' };
+					const pending = runtime.handlePermissionRequest(request, {
+						sessionId: session.sessionId,
+						hostAutoApprovalAllowed: false,
+						canAcceptAssistedApproval: false,
+						requiresHumanApproval: true,
+						promptRequest: { kind: 'read', path: '/workspace/file.ts', intention: '', toolCallId, assistedApproval: { recommendation: 'approve', reason: 'Legacy recommendation' } },
+					});
+					await waitForSignal(signal => signal.kind === 'pending_confirmation');
+					assert.deepStrictEqual({
+						approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
+						responded: session.respondToPermissionRequest(toolCallId, false),
+						result: await pending,
+					}, {
+						approvalRequirement: AgentApprovalRequirement.Managed,
+						responded: true,
+						result: { kind: 'reject', feedback: 'The user denied permission.' },
+					});
+				});
+			}
+		}
+
 		for (const kind of ['read', 'write', 'shell'] as const) {
 			test(`managed Assisted ${kind} approval uses the derived callback once without prompting`, async () => {
 				const { session, runtime, signals, waitForSignal } = await createAgentSession(disposables, {
