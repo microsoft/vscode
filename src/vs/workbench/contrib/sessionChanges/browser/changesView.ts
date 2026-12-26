@@ -83,7 +83,7 @@ import { Orientation } from '../../../../base/browser/ui/sash/sash.js';
 import { IView, LayoutPriority, Sizing, SplitView } from '../../../../base/browser/ui/splitview/splitview.js';
 import { Color } from '../../../../base/common/color.js';
 import { PANEL_SECTION_BORDER } from '../../../common/theme.js';
-import { EditorResourceAccessor, SideBySideEditor } from '../../../common/editor.js';
+import { EditorResourceAccessor, IEditorPane, SideBySideEditor } from '../../../common/editor.js';
 import { logChangesViewFileSelect, logChangesViewVersionModeChange, logChangesViewViewModeChange } from '../../sessions/common/sessionsTelemetry.js';
 import { ChangesEmptyState } from './changesEmptyState.js';
 import { ChecksViewModel } from './checksViewModel.js';
@@ -163,6 +163,24 @@ export function createChangesSessionScope(changesViewService: IChangesViewServic
 	const isMainWindow = windowHost.kind === SessionHostKind.MainWindow;
 	const { session, chat } = windowHost;
 	return { session, chat, isMainWindow, hostCommandContext: windowHost.commandContext, changes: isMainWindow ? getActiveSessionChanges(changesViewService) : changesViewService.getSessionChanges(session, chat) };
+}
+
+/**
+ * The Changes editor, which shows the diffs of the changes of a session one after another. While it is the active editor
+ * and shows the changes of the session of a Changes view, that view selects the file the user is looking at in it.
+ */
+export interface IChangesEditorPane {
+	/**
+	 * The session whose changes its diffs show, from its input. In the main window its scope is the session the window shows
+	 * instead, which it keeps showing the diffs of until it is given another input.
+	 */
+	readonly shownSession: IObservable<URI | undefined>;
+	/** The file of the diff the user is looking at, as {@link IChangesFileItem.uri} names it. */
+	readonly currentFile: IObservable<URI | undefined>;
+}
+
+function isChangesEditorPane(pane: IEditorPane | undefined): pane is IEditorPane & IChangesEditorPane {
+	return pane?.getId() === SessionChangesEditorInput.EDITOR_ID;
 }
 
 /**
@@ -916,6 +934,8 @@ export class ChangesViewPane extends ViewPane {
 	private changesProgressBar!: ProgressBar;
 	private tree: WorkbenchCompressibleObjectTree<ChangesTreeElement> | undefined;
 	private renderedTreeState: { readonly sessionResource: URI; readonly viewMode: ChangesViewMode } | undefined;
+	/** The file rows of the tree by URI: those of a repository's or section's files are copies of the items. */
+	private readonly renderedFileRows = observableValue<ResourceMap<IChangesFileItem>>(this, new ResourceMap());
 	/** Folder the rendered rows' relative paths were computed against. */
 	private renderedTreeFolder: URI | undefined;
 	private detailsViewStateTransfer: IChangesDetailsViewStateTransfer | undefined;
@@ -1395,6 +1415,40 @@ export class ChangesViewPane extends ViewPane {
 			this.fireTreePaneSizeChange();
 			this.layoutSplitView();
 		}));
+
+		this.renderDisposables.add(this.followChangesEditor());
+	}
+
+	/**
+	 * Selects the file the user is looking at in the active Changes editor of this session, which changes as they scroll its
+	 * diffs, also once the tree is rebuilt, which restores the selection it last had.
+	 */
+	private followChangesEditor(): IDisposable {
+		const activeEditorPane = observableFromEvent(this, this.editorService.onDidActiveEditorChange, () => this.editorService.activeEditorPane);
+		return autorun(reader => {
+			const pane = activeEditorPane.read(reader);
+			if (!isChangesEditorPane(pane) || !isEqual(pane.shownSession.read(reader), this.scope.changes.resourceObs.read(reader))) {
+				return;
+			}
+			const file = pane.currentFile.read(reader);
+			const row = file && this.renderedFileRows.read(reader).get(file);
+			if (row) {
+				this.selectFileRow(row);
+			}
+		});
+	}
+
+	/** Selects, focuses and reveals `row` without opening it, unless it is selected already, possibly with other rows. */
+	private selectFileRow(row: IChangesFileItem): void {
+		if (!this.tree) {
+			return;
+		}
+		if (this.tree.getSelection().includes(row)) {
+			return;
+		}
+		this.tree.setFocus([row]);
+		this.tree.setSelection([row]);
+		this.tree.reveal(row);
 	}
 
 	override saveState(): void {
@@ -1422,6 +1476,12 @@ export class ChangesViewPane extends ViewPane {
 
 		const elementsById = new Map<string, ChangesTreeElement>();
 		const restoredChildren = this.applyDetailsViewState(children, state, elementsById);
+		const fileRows = new ResourceMap<IChangesFileItem>();
+		for (const element of elementsById.values()) {
+			if (isChangesFileItem(element)) {
+				fileRows.set(element.uri, element);
+			}
+		}
 
 		this.renderedTreeState = undefined;
 		this.tree.setChildren(null, restoredChildren);
@@ -1429,6 +1489,7 @@ export class ChangesViewPane extends ViewPane {
 		this.tree.setSelection(state ? Array.from(state.selection, id => elementsById.get(id)).filter(element => element !== undefined) : []);
 		this.tree.scrollTop = state?.scrollTop ?? 0;
 		this.renderedTreeState = sessionResource ? { sessionResource, viewMode } : undefined;
+		this.renderedFileRows.set(fileRows, undefined);
 	}
 
 	private applyDetailsViewState(

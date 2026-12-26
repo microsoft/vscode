@@ -227,6 +227,19 @@ export class MultiDiffEditorWidget extends Disposable {
 	 */
 	public readonly visibleDiffItems: IObservable<readonly DocumentDiffItemViewModel[]> = derived(this, reader => this._widgetImpl.read(reader).visibleDiffItems.read(reader));
 
+	/**
+	 * The diff item the user is looking at: the active item while it is on screen (e.g. a revealed file near the end that
+	 * cannot be scrolled to the top), otherwise the topmost visible item.
+	 */
+	public readonly currentDiffItem: IObservable<DocumentDiffItemViewModel | undefined> = derived(this, reader => {
+		const activeItem = this._viewModel.read(reader)?.activeDiffItem.read(reader);
+		const visibleItems = this.visibleDiffItems.read(reader);
+		if (activeItem && visibleItems.includes(activeItem)) {
+			return activeItem;
+		}
+		return visibleItems[0] ?? activeItem;
+	});
+
 	public getActiveControl(): DiffEditorWidget | undefined {
 		return this._activeControl.get();
 	}

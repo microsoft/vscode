@@ -289,17 +289,6 @@ export class MultiDiffEditorFileList extends Disposable {
 
 		const items = derived(this, reader => this._multiDiffEditorWidget.viewModel.read(reader)?.items.read(reader) ?? []);
 
-		// The active item wins while it is on screen (e.g. a revealed file near the
-		// end that cannot be scrolled to the top), otherwise the topmost visible item.
-		const currentItem = derived(this, reader => {
-			const activeItem = this._multiDiffEditorWidget.viewModel.read(reader)?.activeDiffItem.read(reader);
-			const visibleItems = this._multiDiffEditorWidget.visibleDiffItems.read(reader);
-			if (activeItem && visibleItems.includes(activeItem)) {
-				return activeItem;
-			}
-			return visibleItems[0] ?? activeItem;
-		});
-
 		// A single autorun keeps the tree contents and selection consistent with each other.
 		this._register(autorun(reader => {
 			const currentItems = items.read(reader);
@@ -318,7 +307,7 @@ export class MultiDiffEditorFileList extends Disposable {
 				this._renderFiles();
 			}
 
-			const current = currentItem.read(reader);
+			const current = this._multiDiffEditorWidget.currentDiffItem.read(reader);
 			if (!current || !currentItems.includes(current)) {
 				this._tree.setSelection([]);
 				return;
