@@ -227,6 +227,19 @@ suite('Streamed working copy backups', () => {
 		}, { content: 'fallback', renames: 0 });
 	});
 
+	test('discovers backups with multibyte metadata after restart', async () => {
+		const identifier = { resource: joinPath(root, 'document.txt'), typeId: 'custom' };
+		const meta = { state: '界'.repeat(4000), backupId: 'draft' };
+		await service.backup(identifier, bufferToReadable(VSBuffer.fromString('unsaved')), 1, meta);
+
+		const restarted = disposables.add(new TestBackupService(joinPath(root, 'backups'), fileService, new NullLogService()));
+		assert.deepStrictEqual(snapshotIdentifiers(await restarted.getBackups()), snapshotIdentifiers([identifier]));
+		const restored = await restarted.resolve(identifier);
+		assert.ok(restored);
+		assert.deepStrictEqual(restored.meta, meta);
+		assert.strictEqual((await streamToBuffer(restored.value)).toString(), 'unsaved');
+	});
+
 	test('recovery ignores abandoned temporary files with or without a previous backup', async () => {
 		const identifier = { resource: joinPath(root, 'document.txt'), typeId: '' };
 		await service.backup(identifier, bufferToReadable(VSBuffer.fromString('previous')), 1);
