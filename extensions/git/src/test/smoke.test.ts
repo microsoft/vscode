@@ -590,6 +590,69 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('checkout honors autoStash by stashing and restoring local changes', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-autostash-')));
+		const filePath = path.join(repositoryPath, 'autostash.txt');
+		const config = workspace.getConfiguration('git');
+		const previous = config.get<boolean>('autoStash');
+		cp.execSync('git init -b main', { cwd: repositoryPath });
+		cp.execSync('git config user.name testuser', { cwd: repositoryPath });
+		cp.execSync('git config user.email monacotools@example.com', { cwd: repositoryPath });
+		cp.execSync('git config commit.gpgsign false', { cwd: repositoryPath });
+		cp.execSync('git config core.autocrlf false', { cwd: repositoryPath });
+		fs.writeFileSync(filePath, 'line1\nline2\nline3\nline4\nline5\n');
+		cp.execSync('git add autostash.txt', { cwd: repositoryPath });
+		cp.execSync('git commit -m "initial"', { cwd: repositoryPath });
+		cp.execSync('git checkout -b feature', { cwd: repositoryPath });
+		fs.writeFileSync(filePath, 'feature1\nline2\nline3\nline4\nline5\n');
+		cp.execSync('git commit -am "feature"', { cwd: repositoryPath });
+		cp.execSync('git checkout main', { cwd: repositoryPath });
+		fs.writeFileSync(filePath, 'line1\nline2\nline3\nline4\nlocal5\n');
+		cp.execSync('git add autostash.txt', { cwd: repositoryPath });
+
+		const sandbox = sinon.createSandbox();
+		let tempRepository: Repository | null | undefined;
+		try {
+			await config.update('autoStash', true, ConfigurationTarget.Global);
+			tempRepository = await git.openRepository(Uri.file(repositoryPath));
+			assert.ok(tempRepository);
+			await tempRepository.status();
+
+			const error = sandbox.stub(window, 'showErrorMessage').resolves(undefined);
+			const warning = sandbox.stub(window, 'showWarningMessage').resolves(undefined);
+			const input = sandbox.stub(window, 'showInputBox').resolves('should not be used');
+
+			await commands.executeCommand('git.checkout', tempRepository, 'feature');
+			await tempRepository.status();
+
+			assert.deepStrictEqual({
+				errors: error.getCalls().map(call => call.args[0]),
+				warnings: warning.getCalls().map(call => call.args),
+				inputBoxCalls: input.callCount,
+				branch: tempRepository.state.HEAD?.name,
+				content: fs.readFileSync(filePath, 'utf8'),
+				indexChanges: tempRepository.state.indexChanges.map(change => path.basename(change.uri.path)),
+				stashes: cp.execSync('git stash list', { cwd: repositoryPath, encoding: 'utf8' }).trim()
+			}, {
+				errors: [],
+				warnings: [],
+				inputBoxCalls: 0,
+				branch: 'feature',
+				content: 'feature1\nline2\nline3\nline4\nlocal5\n',
+				indexChanges: ['autostash.txt'],
+				stashes: ''
+			});
+		} finally {
+			sandbox.restore();
+			await config.update('autoStash', previous, ConfigurationTarget.Global);
+			if (tempRepository) {
+				model.close(model.getRepository(repositoryPath)!);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	// diabled because of https://github.com/microsoft/vscode/issues/327142
 	test.skip('opens notebook diff and file from active notebook editor', async function () {
 		const committed = JSON.stringify({ cells: [{ cell_type: 'code', source: ['x = 1'], metadata: {}, outputs: [], execution_count: null }], metadata: {}, nbformat: 4, nbformat_minor: 5 });
