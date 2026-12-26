@@ -39,6 +39,7 @@ import { EditorPartModalCanMaximizeContext, EditorPartModalCanMoveToEditorAreaCo
 import { EditorCloseMethod, EditorInputCapabilities, EditorResourceAccessor, IEditorCommandsContext, preventEditorClose, SideBySideEditor, Verbosity } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { ResourceLabel } from '../../labels.js';
+import { isPhoneLayout } from '../sessions/mobileLayout.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { mainWindow } from '../../../../base/browser/window.js';
@@ -250,7 +251,6 @@ export class ModalEditorPart {
 		disposables.add(toDisposable(() => resizableElement.dispose()));
 		resizableElement.domNode.classList.add('modal-editor-resizable');
 		const effectiveMinWidth = MODAL_MIN_WIDTH + (options?.sidebar ? MODAL_SIDEBAR_MIN_WIDTH : 0);
-		resizableElement.minSize = new Dimension(effectiveMinWidth, MODAL_MIN_HEIGHT);
 		modalElement.appendChild(resizableElement.domNode);
 
 		const shadowElement = resizableElement.domNode.appendChild($('.modal-editor-shadow'));
@@ -931,7 +931,11 @@ export class ModalEditorPart {
 
 			// The minimum height is for resizing, which a modal that fits its content does not allow: content shorter than it gets
 			// a modal as tall as the content
-			resizableElement.minSize = new Dimension(resizableElement.minSize.width, editorPart.fitsContent && contentSize ? 0 : MODAL_MIN_HEIGHT);
+			const minHeight = editorPart.fitsContent && contentSize ? 0 : MODAL_MIN_HEIGHT;
+			const phoneLayout = isPhoneLayout(this.layoutService);
+			resizableElement.minSize = phoneLayout
+				? new Dimension(Math.min(effectiveMinWidth, containerDimension.width), Math.min(minHeight, availableHeight))
+				: new Dimension(effectiveMinWidth, minHeight);
 
 			let width: number;
 			let height: number;
@@ -961,6 +965,11 @@ export class ModalEditorPart {
 			}
 
 			height = Math.min(height, availableHeight); // Ensure the modal never exceeds available height (below the title bar)
+			if (phoneLayout) {
+				// Position the modal at the size the resizable wrapper will actually give it.
+				width = Math.max(width, resizableElement.minSize.width);
+				height = Math.max(height, resizableElement.minSize.height);
+			}
 
 			// On first layout, clamp sidebar width if it would leave the editor too narrow, and so after a modal that fitted its
 			// content, which can give the sidebar more room than this modal has
