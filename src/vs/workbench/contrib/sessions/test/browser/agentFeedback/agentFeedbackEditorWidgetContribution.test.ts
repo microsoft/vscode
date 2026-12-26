@@ -57,6 +57,7 @@ suite('AgentFeedbackEditorWidgetContribution', () => {
 			override isAgentHostSession(): boolean { return true; }
 			override hasLoadedFeedback(): boolean { return true; }
 			override getChatChanges() { return []; }
+			override isFeedbackFileDeleted(): boolean { return false; }
 			override getNavigationBearing() { return { activeIdx, totalCount: feedback.length }; }
 		});
 		const prState = constObservable<IPRReviewState>({ kind: PRReviewStateKind.None });
@@ -165,6 +166,7 @@ suite('AgentFeedbackEditorWidgetContribution', () => {
 			override isAgentHostSession(): boolean { return true; }
 			override hasLoadedFeedback(): boolean { return true; }
 			override getChatChanges() { return []; }
+			override isFeedbackFileDeleted(): boolean { return false; }
 			override getNavigationBearing() { return { activeIdx, totalCount: feedback.length, reveal }; }
 		});
 		const prState = constObservable<IPRReviewState>({ kind: PRReviewStateKind.None });
@@ -256,6 +258,7 @@ suite('AgentFeedbackEditorWidgetContribution', () => {
 			override isAgentHostSession(): boolean { return true; }
 			override hasLoadedFeedback(): boolean { return true; }
 			override getChatChanges() { return []; }
+			override isFeedbackFileDeleted(): boolean { return false; }
 			override getNavigationBearing() { return { activeIdx: -1, totalCount: feedback.length }; }
 		});
 		const prState = constObservable<IPRReviewState>({ kind: PRReviewStateKind.None });
@@ -328,6 +331,7 @@ suite('AgentFeedbackEditorWidgetContribution', () => {
 					override isAgentHostSession(): boolean { return true; }
 					override hasLoadedFeedback(): boolean { return true; }
 					override getChatChanges() { return []; }
+					override isFeedbackFileDeleted(): boolean { return false; }
 					override getNavigationBearing() { return { activeIdx: -1, totalCount: feedback.length }; }
 					override updateFeedback(_session: URI, _id: string, text: string): void { mutations.push(`edit:${text}`); }
 					override addReply(_session: URI, _id: string, text: string): void { mutations.push(`reply:${text}`); }

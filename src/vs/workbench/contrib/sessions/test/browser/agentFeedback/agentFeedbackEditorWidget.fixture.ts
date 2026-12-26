@@ -322,6 +322,7 @@ function renderViaContribution(context: ComponentFixtureContext, code: string, c
 		override getChatChanges(): readonly ISessionFileChange[] {
 			return [];
 		}
+		override isFeedbackFileDeleted(): boolean { return false; }
 
 		override getFeedbackSessionResource(resourceUri: URI): URI | undefined {
 			return resourceUri.toString() === fileResource.toString() ? sessionResource : undefined;

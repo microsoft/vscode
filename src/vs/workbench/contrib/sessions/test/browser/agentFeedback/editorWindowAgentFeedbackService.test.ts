@@ -11,10 +11,13 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
+import { ITextModel } from '../../../../../../editor/common/model.js';
+import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyExpression, IContextKeyChangeEvent, IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../../../../services/editor/common/editorService.js';
 import { IVisibleEditorPane } from '../../../../../common/editor.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
@@ -96,6 +99,13 @@ suite('EditorWindowAgentFeedbackService', () => {
 		};
 
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IFileService, new class extends mock<IFileService>() {
+			override onDidFilesChange = Event.None;
+			override hasProvider(): boolean { return false; }
+		});
+		instantiationService.stub(IModelService, new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return null; }
+		});
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(IContextKeyService, new class extends mock<IContextKeyService>() {
 			override onDidChangeContext = onDidChangeContext.event;

@@ -149,7 +149,7 @@ class NavigateFeedbackAction extends AgentFeedbackEditorAction {
 			return;
 		}
 
-		await agentFeedbackService.revealSessionComment(sessionResource, comment.id, comment.resourceUri, comment.range);
+		await agentFeedbackService.revealSessionComment(sessionResource, comment.id, comment.resourceUri, comment.range, comment.codeSelection);
 	}
 }
 
@@ -276,7 +276,8 @@ export class ActiveSessionFeedbackContextContribution extends Disposable impleme
 			menuRegistration.clear();
 			const sessionResource = agentFeedbackService.activeFeedbackSessionResource.read(reader);
 			const feedback = agentFeedbackService.getFeedback(sessionResource);
-			const count = feedback.filter(item => item.state === AgentFeedbackState.Accepted).length;
+			const changes = agentFeedbackService.getChatChanges(sessionResource, reader);
+			const count = feedback.filter(item => item.state === AgentFeedbackState.Accepted && !agentFeedbackService.isFeedbackFileDeleted(item.resourceUri, changes, reader)).length;
 			contextKey.set(count > 0);
 
 			if (count > 0) {

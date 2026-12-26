@@ -188,7 +188,8 @@ export class AgentFeedbackOverlayController {
 				);
 				if (comments.length > 0) {
 					navigationBearings = agentFeedbackService.getNavigationBearing(sessionResource, comments);
-					acceptedFeedbackCount = getAcceptedAgentFeedbackCommentCount(comments);
+					const changes = agentFeedbackService.getChatChanges(sessionResource, r);
+					acceptedFeedbackCount = getAcceptedAgentFeedbackCommentCount(comments.filter(comment => !agentFeedbackService.isFeedbackFileDeleted(comment.resourceUri, changes, r)));
 					break;
 				}
 			}
