@@ -143,8 +143,8 @@ export interface IChatEditingSession extends IChatEditReviewSession {
 	readonly supportsKeepUndo: IObservable<boolean>;
 	/** Provider-owned review files without editor entries, such as deleted or binary files. */
 	readonly additionalReviewFiles?: IObservable<readonly IEditSessionEntryDiff[]>;
-	/** Waits for provider-owned entries to catch up before opening a review editor. */
-	resolveEntry?(uri: URI): Promise<IModifiedFileEntry | undefined>;
+	/** Waits for provider-owned entries to catch up. For a recorded diff, only resolves a review of that same change. */
+	resolveEntry?(resource: URI | IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined>;
 	readonly state: IObservable<ChatEditingSessionState>;
 	/** Requests disabled by undo/redo in the session */
 	readonly requestDisablement: IObservable<IChatRequestDisablement[]>;

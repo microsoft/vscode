@@ -13,6 +13,7 @@ import { Disposable, DisposableResourceMap, DisposableStore, IReference } from '
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { autorun, constObservable, derived, derivedOpts, IObservable, IReader, ITransaction, observableFromEvent, observableSignalFromEvent, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../../base/common/resources.js';
+import { StopWatch } from '../../../../../../base/common/stopwatch.js';
 import { stripUTF8BOM } from '../../../../../../base/common/strings.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -359,8 +360,7 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 	}
 
 	getEntry(uri: URI): IModifiedFileEntry | undefined {
-		const entry = this._entries.get(uri);
-		return entry && this._isFileVisible(entry) ? entry : undefined;
+		return this._getVisibleEntry(uri);
 	}
 
 	setCheckpointReview(review: AgentHostCheckpointReview): void {
@@ -368,18 +368,52 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		this._checkpointReview.set(review, undefined);
 	}
 
-	async resolveEntry(uri: URI): Promise<IModifiedFileEntry | undefined> {
-		const workingSet = this._workingSet.get();
-		if (workingSet && !await whenReady(workingSet.subscription)) {
-			throw new Error(localize('agentHostEditReview.notReady', "The session's changes couldn't be checked. Try again."));
+	async resolveEntry(resource: URI | IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined> {
+		const timer = StopWatch.create();
+		while (timer.elapsed() < WORKING_SET_READY_TIMEOUT_MS) {
+			const workingSet = this._workingSet.get();
+			const remaining = WORKING_SET_READY_TIMEOUT_MS - timer.elapsed();
+			const state = workingSet && await raceCancellationError(whenReady(workingSet.subscription, remaining), this._lifetimeToken);
+			if (workingSet && !state) {
+				break;
+			}
+			await raceCancellationError(this._updates.queue(async () => { }), this._lifetimeToken);
+			// A new publication cancels the old update and queues its replacement behind our barrier.
+			if (workingSet === this._workingSet.get() && state === workingSet?.subscription.value) {
+				return URI.isUri(resource) ? this.getEntry(resource) : this._resolveMatchingEntry(resource);
+			}
 		}
-		await raceCancellationError(this._updates.queue(async () => { }), this._lifetimeToken);
-		return this.getEntry(uri);
+		throw new Error(localize('agentHostEditReview.notReady', "The session's changes couldn't be checked. Try again."));
+	}
+
+	private async _resolveMatchingEntry(resource: IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined> {
+		const entry = this._getVisibleEntry(resource.modifiedURI);
+		if (!entry || entry.isAgentEditing || resource.isDeleted || !resource.modifiedSnapshotURI || !!resource.isCreated !== !!entry.file.diff.isCreated) {
+			return undefined;
+		}
+		const file = entry.file;
+		if (isEqual(resource.originalURI, file.diff.originalURI) && isEqual(resource.modifiedSnapshotURI, file.diff.modifiedSnapshotURI)) {
+			return entry;
+		}
+		// A Git checkpoint and the Working Set can name the same contents with different URIs.
+		const workingSet = this._workingSet.get();
+		const state = workingSet?.subscription.value;
+		const contents = await this._readContents(resource);
+		if (!contents || workingSet !== this._workingSet.get() || state !== workingSet?.subscription.value
+			|| !this._isReviewing(entry) || entry.file !== file || entry.isAgentEditing) {
+			return undefined;
+		}
+		return withLineEndings(contents.baseline, '\n') === withLineEndings(file.baseline, '\n')
+			&& withLineEndings(contents.current, '\n') === withLineEndings(file.current, '\n') ? entry : undefined;
 	}
 
 	readEntry(uri: URI, reader: IReader): IModifiedFileEntry | undefined {
 		this._entriesObs.read(reader);
-		const entry = this._entries.get(uri);
+		return this._getVisibleEntry(uri, reader);
+	}
+
+	private _getVisibleEntry(uri: URI, reader?: IReader): AgentHostEditReviewEntry | undefined {
+		const entry = this._entries.get(this._uriIdentityService.asCanonicalUri(uri));
 		return entry && this._isFileVisible(entry, reader) ? entry : undefined;
 	}
 
@@ -841,7 +875,7 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 			// The agent host disables operations it can't run while a turn runs.
 			throw new Error(localize('agentHostEditReview.busy', "Try again once the agent has finished working."));
 		}
-		const resource = workingSet.connection.resourceUris.toAgentHost(entry.modifiedURI).toString();
+		const resource = workingSet.connection.resourceUris.toAgentHost(shown.diff.modifiedURI).toString();
 		let range: TextRange | undefined;
 		if (change) {
 			const modelVersion = entry.modifiedModel.getVersionId();
@@ -913,33 +947,32 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		const original = entry.originalURI;
 		const referencesOriginal = ({ editor }: IEditorIdentifier) => isDiffEditorInput(editor) && isEqual(editor.original.resource, original);
 		const diffEditors = editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(referencesOriginal);
-		if (diffEditors.length === 0) {
+		if (diffEditors.length === 0 && !entry.originalModel.isAttachedToEditor()) {
 			entry.dispose();
 			return;
 		}
 		// The open editors own this lifetime, including when closing is vetoed or the review itself is disposed.
 		const lifetime = new DisposableStore();
 		lifetime.add(entry);
-		const releaseIfClosed = () => {
-			if (!editorService.getEditors(EditorsOrder.SEQUENTIAL).some(referencesOriginal)) {
+		const releaseIfClosed = (disposing?: IEditorIdentifier['editor']) => {
+			if (!lifetime.isDisposed && !entry.originalModel.isAttachedToEditor() && !editorService.getEditors(EditorsOrder.SEQUENTIAL)
+				.some(candidate => candidate.editor !== disposing && !candidate.editor.isDisposed() && referencesOriginal(candidate))) {
 				lifetime.dispose();
 			}
 		};
-		lifetime.add(editorService.onDidCloseEditor(releaseIfClosed));
+		// Closing the input can precede the diff widget detaching both sides and resetting its model.
+		lifetime.add(entry.originalModel.onDidChangeAttached(() => queueMicrotask(() => releaseIfClosed())));
+		lifetime.add(editorService.onDidCloseEditor(() => releaseIfClosed()));
 		for (const editor of new Set(diffEditors.map(identifier => identifier.editor))) {
-			lifetime.add(Event.once(editor.onWillDispose)(() => {
-				if (!editorService.getEditors(EditorsOrder.SEQUENTIAL).some(candidate => candidate.editor !== editor && !candidate.editor.isDisposed() && referencesOriginal(candidate))) {
-					lifetime.dispose();
-				}
-			}));
+			lifetime.add(Event.once(editor.onWillDispose)(() => releaseIfClosed(editor)));
 		}
-		if (closeEditors) {
+		if (closeEditors && diffEditors.length > 0) {
 			const logService = this._logService;
 			// The Working Set may already have moved keyboard focus to the next file.
 			const group = editorService.activeEditorPane?.group;
 			const focused = getActiveElement();
 			const preserveFocus = group instanceof EditorGroupView && focused && focused !== focused.ownerDocument.body && !isAncestor(focused, group.element);
-			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(releaseIfClosed, error => {
+			void editorService.closeEditors(diffEditors, preserveFocus ? { preserveFocus: true } : undefined).then(() => releaseIfClosed(), error => {
 				logService.error('[AgentHostEditReview] Could not close review diff editors', error);
 				releaseIfClosed();
 			});
@@ -951,9 +984,10 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 	 * can be kept or undone: as in local chat, not while the agent writes the file.
 	 */
 	private _getEntries(uris: readonly URI[]): readonly AgentHostEditReviewEntry[] {
+		const resources = new ResourceSet(uris.map(uri => this._uriIdentityService.asCanonicalUri(uri)));
 		return [...this._entries.values()]
 			.filter(entry => this._isFileVisible(entry))
-			.filter(entry => uris.length === 0 || uris.some(uri => isEqual(entry.modifiedURI, uri)))
+			.filter(entry => !resources.size || resources.has(entry.modifiedURI))
 			.filter(entry => !entry.isCurrentlyBeingModifiedBy.get())
 			.filter(entry => entry.state.get() === ModifiedFileEntryState.Modified);
 	}
@@ -1097,13 +1131,13 @@ function toWorkingSetFileChanges(state: ChangesetState, workingSet: IWorkingSet)
 }
 
 /** The Working Set once it's up to date, or `undefined` if it fails or doesn't update in time. */
-async function whenReady(subscription: IAgentSubscription<ChangesetState>): Promise<ChangesetState | undefined> {
+async function whenReady(subscription: IAgentSubscription<ChangesetState>, timeout = WORKING_SET_READY_TIMEOUT_MS): Promise<ChangesetState | undefined> {
 	const isSettled = (state: ChangesetState | Error | undefined) => state instanceof Error || state?.status === ChangesetStatus.Ready || state?.status === ChangesetStatus.Error;
 	let state = subscription.value;
 	if (!isSettled(state)) {
 		const settled = Event.toPromise(Event.filter(Event.any(subscription.onDidChange, subscription.onDidError ?? Event.None), () => isSettled(subscription.value)));
 		try {
-			await raceTimeout(settled, WORKING_SET_READY_TIMEOUT_MS, () => settled.cancel());
+			await raceTimeout(settled, timeout, () => settled.cancel());
 		} finally {
 			settled.cancel();
 		}

@@ -14,7 +14,7 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../../../nls.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
-import { IChatRendererContent, IChatTurnPillsPart } from '../../../common/model/chatViewModel.js';
+import { IChatRendererContent, IChatTurnPillsPart, isResponseVM } from '../../../common/model/chatViewModel.js';
 import { ChatTreeItem } from '../../chat.js';
 import { AUTHORITATIVE_EMPTY_CHAT_RESPONSE_FILE_CHANGES, IChatResponseFileChangesService } from '../../chatResponseFileChangesService.js';
 import { EMPTY_DIFF_STATS, IDiffStats } from '../chatTurnPills.js';
@@ -44,7 +44,7 @@ export class ChatTurnPillsContentPart extends Disposable implements IChatContent
 
 	constructor(
 		private readonly _content: IChatTurnPillsPart,
-		_context: IChatContentPartRenderContext,
+		context: IChatContentPartRenderContext,
 		listPool: ChangesSummaryFileListPool,
 		disclosureState: IChatTurnPillsDisclosureState,
 		@IChatResponseFileChangesService private readonly _chatResponseFileChangesService: IChatResponseFileChangesService,
@@ -98,7 +98,12 @@ export class ChatTurnPillsContentPart extends Disposable implements IChatContent
 		this._register(dom.addDisposableListener(header, 'click', () => {
 			this.domNode.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
 		}));
-		this._register(listPool.renderOnFirstExpand(details, this._diffs));
+		const model = _content.isLastTurn && !context.readOnly && isResponseVM(context.element) ? context.element.session.model : undefined;
+		this._register(listPool.renderOnFirstExpand(details, this._diffs, model ? async diff => {
+			const session = model.editingSession;
+			const entry = await session?.resolveEntry?.(diff);
+			return model.lastRequest?.id === _content.requestId && model.editingSession === session ? entry : undefined;
+		} : undefined));
 
 		this._register(autorun(reader => {
 			this.domNode.hidden = !showChanges.read(reader);

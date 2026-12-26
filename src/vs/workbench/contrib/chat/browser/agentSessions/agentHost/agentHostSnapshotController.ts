@@ -466,8 +466,8 @@ export class AgentHostSnapshotController extends Disposable implements IChatEdit
 	getEntry(uri: URI): IModifiedFileEntry | undefined {
 		return this._review.get()?.getEntry(uri);
 	}
-	async resolveEntry(uri: URI): Promise<IModifiedFileEntry | undefined> {
-		return this._review.get()?.resolveEntry(uri);
+	async resolveEntry(resource: URI | IEditSessionEntryDiff): Promise<IModifiedFileEntry | undefined> {
+		return this._review.get()?.resolveEntry(resource);
 	}
 	readEntry(uri: URI, reader: IReader): IModifiedFileEntry | undefined {
 		return this._review.read(reader)?.readEntry(uri, reader);
