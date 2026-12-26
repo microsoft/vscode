@@ -15,6 +15,7 @@ import type { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { sealMissionControlCredential } from './missionControl/missionControlAuthentication.js';
 import { MissionControlEnvironment } from './missionControl/missionControlEnvironment.js';
 import { ISessionDataService } from '../common/sessionDataService.js';
+import type { IPolicyHelperState } from '../common/meta/agentPolicyHelperMeta.js';
 import { IAgentHostMacAccessibilityTrustService } from './agentHostMacAccessibilityTrustService.js';
 import { IAgentHostSystemWakeService } from './agentHostSystemWakeService.js';
 import { flushAgentHostTelemetry } from './agentHostTelemetryService.js';
@@ -213,6 +214,17 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 			throw new Error('Copilot Connector session refresh is unavailable');
 		}
 		return this._runMutation(() => this._agentService.refreshCopilotConnectorSessions!(forceConnectorName));
+	}
+
+	async getPolicyHelperState(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		return await this._agentService.getPolicyHelperState?.(provider, session);
+	}
+
+	recheckPolicyHelper(provider: AgentProvider, session: URI): Promise<IPolicyHelperState | undefined> {
+		if (!this._agentService.recheckPolicyHelper) {
+			return Promise.resolve(undefined);
+		}
+		return this._runMutation(() => this._agentService.recheckPolicyHelper!(provider, session));
 	}
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
