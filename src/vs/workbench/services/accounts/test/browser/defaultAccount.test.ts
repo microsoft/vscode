@@ -2385,6 +2385,7 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			renewalOfCredentialWithOtherGrants: await signIn(agentHost, {}, { github: [settingsSync, session('older-sign-in', ['read:user', 'user:email', 'workflow'])] }),
 			renewalOfConnectorCredential: await signIn(agentHost, {}, { github: [settingsSync, session('connectors', ['read:user', 'user:email', 'workflow', copilotConnectorsScope])] }),
 			renewalBesideConnectorCredential: await signIn(agentHost, {}, { github: [session('gists', ['read:user', 'user:email', 'gist']), session('connectors', ['read:user', 'user:email', copilotConnectorsScope])] }),
+			credentialOfAnotherAccount: await signIn(agentHost, {}, { github: [settingsSync, { ...session('other-account', ['read:user', 'user:email', 'workflow']), account: { id: 'hubot-id', label: 'hubot' } }] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2403,6 +2404,8 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			renewalOfConnectorCredential: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
 			// A credential without Connector authorization is the one renewed, whatever a Connector-authorized one grants.
 			renewalBesideConnectorCredential: [{ scopes: ['read:user', 'user:email', 'gist'], options: {} }],
+			// Another account's credential is not the one renewed: nobody is asked for what only that account granted.
+			credentialOfAnotherAccount: [{ scopes: ['user:email', 'read:user'], options: {} }],
 		});
 	});
 
