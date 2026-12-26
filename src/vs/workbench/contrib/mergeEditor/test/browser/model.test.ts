@@ -225,6 +225,31 @@ suite('merge editor model', () => {
 		);
 	});
 
+	test('accept all does not duplicate equal edits', async () => {
+		await testMergeModel(
+			{
+				'languageId': 'plaintext',
+				'base': 'a\nb\nc\nd',
+				'input1': 'A1\nb\nc\nd\nSAME',
+				'input2': 'A2\nb\nc\nd\nSAME',
+				'result': '',
+				resetResult: true,
+			},
+			model => {
+				model.acceptAll(2);
+				const acceptedInput2 = model.getResult();
+
+				// A real conflict still combines both sides
+				model.acceptAll(1);
+
+				assert.deepStrictEqual(
+					{ acceptedInput2, acceptedBoth: model.getResult() },
+					{ acceptedInput2: 'A2\nb\nc\nd\nSAME', acceptedBoth: 'A2\nA1\nb\nc\nd\nSAME' }
+				);
+			}
+		);
+	});
+
 	test('auto-solve equal edits', async () => {
 		await testMergeModel(
 			{
@@ -396,6 +421,15 @@ class MergeModelInterface extends Disposable {
 		const state = this.mergeModel.getState(baseRange).get();
 		transaction(tx => {
 			this.mergeModel.setState(baseRange, state.toggle(inputNumber), true, tx);
+		});
+	}
+
+	acceptAll(inputNumber: 1 | 2): void {
+		transaction(tx => {
+			for (const baseRange of this.mergeModel.modifiedBaseRanges.get()) {
+				const state = this.mergeModel.getState(baseRange).get();
+				this.mergeModel.setState(baseRange, baseRange.getStateWithAcceptedInput(state, inputNumber), true, tx);
+			}
 		});
 	}
 
