@@ -107,6 +107,57 @@ suite('Editor Contrib - Line Operations', () => {
 				});
 		});
 
+		test('should sort the unsorted selections when another selection is already sorted', function () {
+			withTestCodeEditor(
+				[
+					'omicron',
+					'beta',
+					'alpha',
+					'',
+					'alpha',
+					'beta',
+					'omicron'
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const sortLinesAscendingAction = new SortLinesAscendingAction();
+
+					editor.setSelections([new Selection(1, 1, 3, 5), new Selection(5, 1, 7, 7), new Selection(4, 1, 4, 1)]);
+					executeAction(sortLinesAscendingAction, editor);
+					assert.deepStrictEqual(model.getLinesContent(), [
+						'alpha',
+						'beta',
+						'omicron',
+						'',
+						'alpha',
+						'beta',
+						'omicron'
+					]);
+				});
+		});
+
+		test('should sort a selection that shares a line with an already sorted selection', function () {
+			withTestCodeEditor(
+				[
+					'alpha',
+					'beta',
+					'aardvark'
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const sortLinesAscendingAction = new SortLinesAscendingAction();
+
+					editor.setSelections([new Selection(1, 1, 2, 2), new Selection(2, 3, 3, 9)]);
+					executeAction(sortLinesAscendingAction, editor);
+					assert.deepStrictEqual({ lines: model.getLinesContent(), selections: editor.getSelections() }, {
+						lines: [
+							'alpha',
+							'aardvark',
+							'beta'
+						],
+						selections: [new Selection(1, 1, 2, 2), new Selection(2, 3, 3, 5)]
+					});
+				});
+		});
+
 		test('applies to whole document when selection is single line', function () {
 			withTestCodeEditor(
 				[
