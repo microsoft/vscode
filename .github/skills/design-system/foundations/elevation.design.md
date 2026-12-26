@@ -41,7 +41,9 @@ Depth is a combination of cues. A shadow alone cannot explain ownership, interac
 
 ### Fill and foreground
 
-Pair the component's background and foreground so underlying text does not show through. Higher does not always mean lighter; accent color communicates action or state.
+Pair the component's background and foreground so underlying text does not interfere with the surface content. Higher does not always mean lighter; accent color communicates action or state.
+
+Modern UI's frosted glass (`workbench.modernUIFrostedGlass`) can make inherited backgrounds transparent while painting the material only within the host's bounds. Give a child surface extending beyond that host its own fill and blur when glass is intended, instead of relying on the inherited background. Preserve the theme's non-glass surface when glass is disabled, unsupported, or suppressed by reduced transparency or high-contrast settings.
 
 ### Boundary and shape
 
@@ -257,6 +259,8 @@ Reuse host layout instead of per-frame polling or repeated synchronous scroll me
 - The surface supports a named task with the least intrusive relationship.
 - The owning component supplies one coherent fill, boundary, shadow, and close path.
 - Separation and focus remain clear across all four theme types and customized colors.
+- On desktop, including macOS, inspect floating surfaces and expanded flyouts over busy content with glass active at a translucent opacity and with glass disabled.
+- Verify the reduced-transparency fallback.
 - Turning off part shadows preserves overlay separation without restoring decorative part shadows.
 - Zoom, narrow windows, scrolling, and viewport edges leave triggers and actions reachable.
 - Sibling and child popups preserve keyboard entry, visible focus, dismissal order, and return focus.
@@ -274,6 +278,7 @@ Reuse host layout instead of per-frame polling or repeated synchronous scroll me
 - [Menu styling](../../../../src/vs/base/browser/ui/menu/menu.ts)
 - [Notification toast styles](../../../../src/vs/workbench/browser/parts/notifications/media/notificationsToasts.css)
 - [Modern UI part-shadow treatment](../../../../src/vs/workbench/contrib/modernUI/browser/media/shadows.css)
+- [Modern UI frosted-glass treatment](../../../../src/vs/workbench/contrib/modernUI/browser/media/frostedGlass.css)
 - [Shared widget styles](../../../../src/vs/platform/theme/browser/defaultStyles.ts)
 - [Context view hosting and lifecycle](../../../../src/vs/platform/contextview/browser/contextViewService.ts)
 - [Context view positioning and popover implementation](../../../../src/vs/base/browser/ui/contextview/contextview.ts)
