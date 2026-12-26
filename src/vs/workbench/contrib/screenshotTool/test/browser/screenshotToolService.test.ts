@@ -141,8 +141,9 @@ suite('ScreenshotTool', () => {
 			element.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, pointerId: 1, bubbles: true, cancelable: true }));
 		}
 
-		function key(element: HTMLElement, keyName: string, keyCode: number, modifiers?: { ctrlKey?: boolean; shiftKey?: boolean }): void {
-			element.dispatchEvent(new KeyboardEvent('keydown', { key: keyName, keyCode, ...modifiers, bubbles: true, cancelable: true }));
+		/** Presses a key and returns whether its default handling remains allowed. */
+		function key(element: HTMLElement, keyName: string, keyCode: number, init?: { ctrlKey?: boolean; shiftKey?: boolean; isComposing?: boolean }): boolean {
+			return element.dispatchEvent(new KeyboardEvent('keydown', { key: keyName, keyCode, ...init, bubbles: true, cancelable: true }));
 		}
 
 		/** Clicks the button with a label in an element, such as Cancel and Done in the header of a markup. */
@@ -499,6 +500,43 @@ suite('ScreenshotTool', () => {
 			states.push(enabledUndoRedo(markUp));
 			assert.deepStrictEqual({ states, reached }, {
 				states: [['Undo'], ['Undo'], ['Redo'], ['Redo'], ['Undo']],
+				reached: [],
+			});
+		});
+
+		test('Escape and Ctrl+Enter end a text edit, unless an IME is still composing', async () => {
+			const { service, container } = createService();
+			const reached = recordKeysReaching(container);
+			const original = await createScreenshotToolImage(createImage(40, 30, '#00ff00'), 'image/png');
+			store.add(service.markUp(container, { original, annotationState: undefined }, ScreenshotToolSurface.Chat));
+			const markUp = await waitForMarkUp(container);
+			markUp.querySelector<HTMLElement>('.tool-btn[aria-label="Text"]')!.click();
+			const startText = () => {
+				pressAndDrag(markUp, [0.25, 0.25], [0.75, 0.75])();
+				const editor = markUp.querySelector('textarea')!;
+				editor.value = '한';
+				editor.dispatchEvent(new Event('input'));
+				return editor;
+			};
+
+			let editor = startText();
+			const composing = [
+				key(editor, 'Escape', 27, { isComposing: true }),
+				key(editor, 'Enter', 13, { isComposing: true, ctrlKey: true }),
+				// Safari ends the composition before this keydown, which only the key code tells apart.
+				key(editor, 'Escape', 229),
+				key(editor, 'Enter', 229, { ctrlKey: true }),
+			];
+			const openWhileComposing = editor.isConnected && markUp.isConnected;
+
+			const escape = { allowed: key(editor, 'Escape', 27), open: editor.isConnected, undoRedo: enabledUndoRedo(markUp) };
+			editor = startText();
+			const ctrlEnter = { allowed: key(editor, 'Enter', 13, { ctrlKey: true }), open: editor.isConnected, undoRedo: enabledUndoRedo(markUp) };
+			assert.deepStrictEqual({ composing, openWhileComposing, escape, ctrlEnter, reached }, {
+				composing: [true, true, true, true],
+				openWhileComposing: true,
+				escape: { allowed: false, open: false, undoRedo: [] },
+				ctrlEnter: { allowed: false, open: false, undoRedo: ['Undo'] },
 				reached: [],
 			});
 		});
