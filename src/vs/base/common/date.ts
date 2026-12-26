@@ -66,6 +66,8 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		return localize('date.fromNow.now', 'now');
 	}
 
+	// Each unit is used only while its rounded value stays below the next unit, so 59.5 minutes
+	// reads as "1 hr" rather than "60 mins".
 	let value: number;
 	if (seconds < minute) {
 		value = seconds;
@@ -93,7 +95,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < hour) {
+	if (Math.round(seconds / minute) < 60) {
 		value = Math.round(seconds / minute);
 		if (appendAgoLabel) {
 			if (value === 1) {
@@ -118,7 +120,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < day) {
+	if (Math.round(seconds / hour) < 24) {
 		value = Math.round(seconds / hour);
 		if (appendAgoLabel) {
 			if (value === 1) {
@@ -143,7 +145,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < week) {
+	if (Math.round(seconds / day) < 7) {
 		value = Math.round(seconds / day);
 		if (appendAgoLabel) {
 			return value === 1
@@ -181,7 +183,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < year) {
+	if (Math.round(seconds / month) < 12) {
 		value = Math.round(seconds / month);
 		if (appendAgoLabel) {
 			if (value === 1) {

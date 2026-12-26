@@ -47,6 +47,17 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, false), 'now');
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, true), '5 secs');
 		});
+		test('moves to the next unit when the rounded value reaches it', () => {
+			const minute = 60 * 1000;
+			const hour = 60 * minute;
+			const day = 24 * hour;
+			strictEqual(fromNow(Date.now() - (59 * minute + 45 * 1000), true), '1 hr ago');
+			strictEqual(fromNow(Date.now() - (23 * hour + 40 * minute), true), '1 day ago');
+			strictEqual(fromNow(Date.now() - (6 * day + 18 * hour), true), '1 wk ago');
+			strictEqual(fromNow(Date.now() - 350 * day, true), '1 yr ago');
+			strictEqual(fromNow(Date.now() - (59 * minute + 15 * 1000), true), '59 mins ago');
+			strictEqual(fromNow(Date.now() - (23 * hour + 20 * minute), true), '23 hrs ago');
+		});
 	});
 
 	suite('fromNowByDay', () => {
