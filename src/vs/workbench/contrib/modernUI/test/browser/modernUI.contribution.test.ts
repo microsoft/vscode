@@ -53,6 +53,7 @@ import '../../../../browser/parts/editor/media/modalEditorPart.css';
 import '../../../../browser/parts/media/paneCompositePart.css';
 import '../../../../browser/parts/sidebar/media/sidebarpart.css';
 import '../../../../browser/parts/auxiliarybar/media/auxiliaryBarPart.css';
+import '../../../preferences/browser/media/settingsWidgets.css';
 import '../../../chat/browser/widget/media/chatViewWelcome.css';
 import '../../../chat/browser/widget/media/chat.css';
 import '../../../chat/browser/widget/input/media/chatInputStack.css';
@@ -5693,6 +5694,35 @@ suite('ModernUIContribution', () => {
 				left: { radius: '4px 0px 0px', alignment: 'center', targetWidth: '24px', actionBarWidth: '24px' },
 			},
 		});
+	});
+
+	test('distinguishes the selected settings scope from keyboard focus', function () {
+		if (!document.hasFocus()) {
+			this.skip();
+		}
+
+		const root = appendElement(document.body, 'monaco-workbench modern-ui-tabs');
+		store.add(toDisposable(() => root.remove()));
+		root.style.setProperty('--vscode-focusBorder', '#13579b');
+		root.style.setProperty('--vscode-strokeThickness', '1px');
+
+		const editor = appendElement(root, 'settings-editor');
+		const widget = appendElement(editor, 'settings-tabs-widget');
+		const bar = store.add(new ActionBar(widget, { ariaRole: 'tablist' }));
+		const user = store.add(new Action('user', 'User'));
+		const remote = store.add(new Action('remote', 'Remote'));
+		user.checked = true;
+		remote.checked = false;
+		bar.push([user, remote]);
+
+		const [userTab, remoteTab] = widget.querySelectorAll<HTMLElement>('[role="tab"]');
+		remoteTab.focus({ focusVisible: true });
+		const userStyle = getWindow(userTab).getComputedStyle(userTab);
+		const remoteStyle = getWindow(remoteTab).getComputedStyle(remoteTab);
+		assert.deepStrictEqual(
+			[userStyle.textDecorationLine, remoteStyle.textDecorationLine, remoteStyle.outlineStyle, remoteStyle.outlineColor],
+			['underline', 'none', 'solid', 'rgb(19, 87, 155)']
+		);
 	});
 
 	test('uses the registered modern tab colors', () => {
