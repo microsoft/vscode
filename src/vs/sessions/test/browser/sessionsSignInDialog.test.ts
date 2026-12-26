@@ -15,6 +15,7 @@ import { IHostService } from '../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../workbench/services/layout/browser/layoutService.js';
 import { showMobileDialogSheet } from '../../browser/parts/dialogs/mobileDialogSheet.js';
 import { createSessionsSignInDialogOptions, SessionsSigningInDialog } from '../../browser/sessionsSignInDialog.js';
+import '../../browser/media/phoneLayout.css';
 import '../../browser/media/workbench.css';
 
 suite('Sessions - Sign-In Dialog', () => {
@@ -60,6 +61,28 @@ suite('Sessions - Sign-In Dialog', () => {
 				continueCount: 1,
 			},
 		});
+	});
+
+	test('centers the sign-in dialog in the phone layout', () => {
+		const container = dom.append(mainWindow.document.body, dom.$('.monaco-workbench.agent-sessions-workbench.phone-layout'));
+		container.style.cssText = 'position: fixed; inset: 0; width: 390px; height: 600px; contain: layout;';
+		store.add(toDisposable(() => container.remove()));
+		const layoutService = new class extends mock<IWorkbenchLayoutService>() {
+			override readonly mainContainer = container;
+			override readonly activeContainer = container;
+		}();
+		const hostService = new class extends mock<IHostService>() {
+			override async setWindowDimmed(): Promise<void> { }
+		}();
+		store.add(new SessionsSigningInDialog(() => { }, new MockKeybindingService(), layoutService, hostService));
+
+		const dialog = container.querySelector<HTMLElement>('.monaco-dialog-box')!;
+		for (const width of [390, 320]) {
+			container.style.width = `${width}px`;
+			const viewport = container.getBoundingClientRect();
+			const bounds = dialog.getBoundingClientRect();
+			assert.deepStrictEqual([bounds.left - viewport.left, viewport.right - bounds.right], [16, 16]);
+		}
 	});
 
 	for (const chosenButton of [0, 1]) {
