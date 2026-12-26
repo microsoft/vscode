@@ -1475,10 +1475,10 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 			if (options && options.attachProblemMatcher && this._shouldAttachProblemMatcher(task) && !InMemoryTask.is(task)) {
 				const taskToExecute = await this._attachProblemMatcher(task);
 				if (taskToExecute) {
-					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource, options?.onDidSelectInstance);
+					executeTaskResult = await this._executeTask(taskToExecute, resolver, runSource, options?.onDidSelectInstance, options?.inputValues);
 				}
 			} else {
-				executeTaskResult = await this._executeTask(task, resolver, runSource, options?.onDidSelectInstance);
+				executeTaskResult = await this._executeTask(task, resolver, runSource, options?.onDidSelectInstance, options?.inputValues);
 			}
 			return executeTaskResult;
 		} catch (error) {
@@ -2090,7 +2090,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		return true;
 	}
 
-	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource, onDidSelectInstance?: (task: Task) => void): Promise<ITaskSummary> {
+	private async _executeTask(task: Task, resolver: ITaskResolver, runSource: TaskRunSource, onDidSelectInstance?: (task: Task) => void, inputValues?: ReadonlyMap<string, string>): Promise<ITaskSummary> {
 		let taskToRun: Task = task;
 		if (await this._saveBeforeRun()) {
 			await this._configurationService.reloadConfiguration();
@@ -2106,7 +2106,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
 		}
 		await ProblemMatcherRegistry.onReady();
 		assertTaskWorkspaceTrust(this._workspaceTrustManagementService);
-		const executeResult = runSource === TaskRunSource.Reconnect ? this._getTaskSystem().reconnect(taskToRun, resolver) : this._getTaskSystem().run(taskToRun, resolver);
+		const executeResult = runSource === TaskRunSource.Reconnect ? this._getTaskSystem().reconnect(taskToRun, resolver) : this._getTaskSystem().run(taskToRun, resolver, undefined, inputValues);
 		if (executeResult) {
 			onDidSelectInstance?.(executeResult.task);
 			return this._handleExecuteResult(executeResult, runSource);

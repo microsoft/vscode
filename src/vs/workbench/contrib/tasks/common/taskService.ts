@@ -43,6 +43,10 @@ export interface ITaskRunOptions extends IProblemMatcherRunOptions {
 	 * instance stops the run, even before its terminal is attached.
 	 */
 	onDidSelectInstance?(task: Task): void;
+	/**
+	 * Values for the inputs of the task and its dependencies, keyed by input id. The user is not prompted for these.
+	 */
+	inputValues?: ReadonlyMap<string, string>;
 }
 
 export interface ICustomizationProperties {

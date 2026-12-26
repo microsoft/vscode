@@ -14,7 +14,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkerData } from '../../../../../platform/markers/common/markers.js';
 import { IToolInvocationContext, ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
-import { ConfiguringTask, ITaskDependency, Task } from '../../../tasks/common/tasks.js';
+import { ConfiguringTask, InMemoryTask, ITaskDependency, Task } from '../../../tasks/common/tasks.js';
 import { ITaskService } from '../../../tasks/common/taskService.js';
 import { ITerminalInstance } from '../../../terminal/browser/terminal.js';
 import { getOutput } from './outputHelpers.js';
@@ -23,6 +23,7 @@ import { IExecution, IPollingResult, OutputMonitorState } from './tools/monitori
 import { Event } from '../../../../../base/common/event.js';
 import { IReconnectionTaskData } from '../../../tasks/browser/terminalTaskSystem.js';
 import { isString } from '../../../../../base/common/types.js';
+import { ConfiguredInput } from '../../../../services/configurationResolver/common/configurationResolver.js';
 import type { IMarker as IXtermMarker } from '@xterm/xterm';
 
 
@@ -167,6 +168,40 @@ export async function resolveDependencyTasks(parentTask: Task, workspaceFolder: 
 		return await getTaskForTool(depId, { taskLabel: depId }, workspaceFolder, configurationService, taskService);
 	}));
 	return dependencyTasks.filter((t: Task | undefined): t is Task => t !== undefined);
+}
+
+type PickStringInput = Extract<ConfiguredInput, { type: 'pickString' }>;
+
+/**
+ * Gets the `pickString` inputs that are used by a task and its dependencies.
+ */
+export async function getPickStringInputs(task: Task, configurationService: IConfigurationService, taskService: ITaskService): Promise<PickStringInput[]> {
+	const tasksConfig = configurationService.getValue<{ inputs?: ConfiguredInput[] } | undefined>('tasks', { resource: task.getWorkspaceFolder()?.uri });
+	// The last input with an id is the one that gets resolved
+	const inputs = new Map((tasksConfig?.inputs ?? []).map(input => [input.id, input]));
+	const pickStringInputs = Array.from(inputs.values()).filter((input): input is PickStringInput => input.type === 'pickString' && Array.isArray(input.options) && input.options.length > 0);
+	if (pickStringInputs.length === 0) {
+		return [];
+	}
+
+	const activeTasks = new Set((await taskService.getActiveTasks()).map(getTaskKey));
+	const usedInputs = new Set<string>();
+	// Dependencies are added while iterating
+	const tasks = new Map([[getTaskKey(task), task]]);
+	for (const current of tasks.values()) {
+		const command = InMemoryTask.is(current) ? undefined : current.command;
+		for (const match of JSON.stringify(command ?? {}).matchAll(/\$\{input:(?<id>.*?)\}/g)) {
+			usedInputs.add(match.groups!.id);
+		}
+		for (const dependency of current.configurationProperties.dependsOn ?? []) {
+			const dependencyTask = dependency.task && await taskService.getTask(dependency.uri.toString(), dependency.task);
+			// Active dependencies are reused, so they don't need their inputs again
+			if (dependencyTask && !activeTasks.has(getTaskKey(dependencyTask))) {
+				tasks.set(getTaskKey(dependencyTask), dependencyTask);
+			}
+		}
+	}
+	return pickStringInputs.filter(input => usedInputs.has(input.id));
 }
 
 /**
