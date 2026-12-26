@@ -41,13 +41,14 @@ import { ILogService } from '../../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
 import { AccessibilityVerbositySettingId } from '../../../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
+import { moveFileDynamicVariable, moveFileVariableEntry } from '../../../../common/attachments/chatAttachmentMove.js';
 import { canOpenAttachment, canShowAttachmentInline, getAttachmentLabel, getAttachmentMention, getAttachmentPromptText, GITHUB_CONTEXT_ATTACHMENT_ID_PREFIX, IInlineAttachmentAnchor, IInlineAttachmentProjection, INLINE_ATTACHMENT_ANCHOR, isInlineAttachmentCandidate, projectInlineAttachments, toRelativeRange } from '../../../../common/attachments/chatInlineAttachments.js';
 import { IChatRequestSessionLinkVariableEntry, IChatRequestVariableEntry, isSessionLinkVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
 import { IDynamicVariable, toAttachedContextDynamicVariable } from '../../../../common/attachments/chatVariables.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
 import { ChatRequestDynamicVariablePart, ChatRequestToolPart, ChatRequestToolSetPart, IParsedChatRequest, IParsedChatRequestPart, chatAgentLeader, chatSubcommandLeader, chatVariableLeader } from '../../../../common/requestParser/chatParserTypes.js';
 import { IChatWidget } from '../../../chat.js';
-import { ChatAttachmentModel } from '../../../attachments/chatAttachmentModel.js';
+import { ChatAttachmentModel, IChatAttachmentMoveEvent } from '../../../attachments/chatAttachmentModel.js';
 import { IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry } from '../../../attachments/chatAttachmentWidgetRegistry.js';
 import { ChatDynamicVariableModel } from '../../../attachments/chatDynamicVariables.js';
 import { updateChatAttachmentActions } from '../../../attachments/chatAttachmentWidgets.js';
@@ -68,6 +69,15 @@ interface IInlineAttachmentPillData {
 	readonly entry: IChatRequestVariableEntry;
 	/** Whether the prompt says {@link text} exactly where the pill is, see {@link IInlineAttachmentAnchor.verbatim}. */
 	readonly verbatim?: boolean;
+	/** Whether the pill was inserted for its attachment, rather than replacing text of the prompt, so that its text mentions the attachment by its name. */
+	readonly isInserted?: boolean;
+	/**
+	 * Whether the pill is a reference to a file that was moved onto a file that
+	 * is attached, which it stands for: the attachment stays where it is shown,
+	 * and goes with the pill only when no other pill and nothing above the
+	 * input shows it.
+	 */
+	readonly refersToAttachment?: boolean;
 }
 
 /** A pill that was removed by editing the input, kept so that undo and redo can restore it. */
@@ -197,6 +207,7 @@ export class ChatInlineAttachments extends Disposable {
 	 */
 	private _pendingAnchors: readonly IInlineAttachmentAnchor[] = [];
 	private _needsRender = false;
+	private _needsParsedInputRefresh = false;
 	private _change: IInputChange | undefined;
 	/**
 	 * The alternative version of the input when the pills were last reconciled
@@ -346,6 +357,10 @@ export class ChatInlineAttachments extends Disposable {
 		}));
 
 		this._register(this._attachmentModel.onDidChange(() => this._scheduleReconcile()));
+		this._register(this._attachmentModel.onDidMoveResource(e => this._moveResources(e)));
+		// A file that is moved does not take the id of an attachment that undo or redo can restore, such as the snapshot of an image.
+		this._register(this._attachmentModel.registerReservedIdProvider(() => this._removedPills.flatMap(removed =>
+			removed.attachment && removed.attachment.kind !== 'file' && removed.attachment.kind !== 'directory' ? [removed.attachment.id] : [])));
 		this._register(toDisposable(() => this._clearPills()));
 
 		// The pills are not tab stops, so the keys that open the context menu of a pill with focus open the menu of
@@ -773,8 +788,10 @@ export class ChatInlineAttachments extends Disposable {
 		this._announceActivatedPill(previousActive);
 		this._recordPills(model);
 		this._version = model.getAlternativeVersionId();
-		if (changed) {
-			// Pills that undo or redo restored, which their text would not, change the prompt without changing the input.
+		if (changed || this._needsParsedInputRefresh) {
+			// Pills that undo or redo restored, which their text would not, change the prompt without changing the input,
+			// as do pills that followed a file that was moved.
+			this._needsParsedInputRefresh = false;
 			widget?.refreshParsedInput();
 			this._onDidChange.fire();
 		}
@@ -798,6 +815,74 @@ export class ChatInlineAttachments extends Disposable {
 				pill.lastLine = model.getLineContent(range.startLineNumber);
 			}
 			pill.attachment = attachments.get(pill.data.id) ?? pill.attachment;
+		}
+	}
+
+	/**
+	 * Makes the pills follow a file or folder that was moved, each where it is
+	 * in the input: the pill of an attachment stands for the attachment that
+	 * followed the move, and the pill of a reference, such as `#file:index.ts`,
+	 * refers to where the move took its resource. Pills that undo and redo
+	 * bring back follow as well.
+	 */
+	private _moveResources(e: IChatAttachmentMoveEvent): void {
+		const move = (data: IInlineAttachmentPillData, attachment: IChatRequestVariableEntry | undefined): { readonly data: IInlineAttachmentPillData; readonly attachment: IChatRequestVariableEntry | undefined } | undefined => {
+			if (!data.reference?.isAttachmentReference) {
+				const reference = data.reference && moveFileDynamicVariable(data.reference, e.getMovedResource, e.isReservedId);
+				if (!reference) {
+					return undefined;
+				}
+				// A reference that was moved onto a resource that is attached stands for that attachment, and keeps its text.
+				const existing = this._attachmentModel.attachments.find(candidate => candidate.id === reference.id && !candidate.range);
+				return existing
+					? { data: { ...toAttachmentPillData(existing), text: data.text, refersToAttachment: true }, attachment }
+					: { data: { ...data, id: reference.id, reference, entry: moveFileVariableEntry(data.entry, e.getMovedResource, e.isReservedId) ?? data.entry }, attachment };
+			}
+			// The snapshot of an image is not the file that was moved, even when a reference to that file has its id.
+			const previous = attachment ?? data.entry;
+			if (previous.kind !== 'file' && previous.kind !== 'directory') {
+				return undefined;
+			}
+			// An attachment that went before its pill, which undo restores, is not among those that followed the move.
+			const movedSnapshot = moveFileVariableEntry(previous, e.getMovedResource, e.isReservedId);
+			const id = e.renamed.get(data.id);
+			if (id === undefined && !movedSnapshot) {
+				return undefined;
+			}
+			const movedAttachment = this._attachmentModel.attachments.find(candidate => candidate.id === (id ?? data.id)) ?? movedSnapshot;
+			if (!movedAttachment) {
+				return undefined;
+			}
+			// The text that a pill replaced stays as it was typed, which undo brings back.
+			const movedData = toAttachmentPillData(movedAttachment);
+			return { data: data.isInserted ? { ...movedData, isInserted: true } : { ...movedData, text: data.text, refersToAttachment: data.refersToAttachment }, attachment: attachment && movedAttachment };
+		};
+
+		let changed = false;
+		for (const pill of this._pills) {
+			const moved = move(pill.data, pill.attachment);
+			if (moved) {
+				pill.data = moved.data;
+				pill.attachment = moved.attachment;
+				changed = true;
+			}
+		}
+		this._removedPills = this._removedPills.map(removed => {
+			const moved = move(removed.data, removed.attachment);
+			return moved ? { ...removed, ...moved } : removed;
+		});
+		for (const [previousId, id] of e.renamed) {
+			for (const ids of [this._attachmentsShownAbove, this._expandedByUndoRedo]) {
+				if (ids.delete(previousId)) {
+					ids.add(id);
+				}
+			}
+		}
+		if (changed) {
+			// The input is parsed again once its other references followed the move as well.
+			this._needsRender = true;
+			this._needsParsedInputRefresh = true;
+			this._scheduleReconcile();
 		}
 	}
 
@@ -935,7 +1020,8 @@ export class ChatInlineAttachments extends Disposable {
 				}
 			}
 			const ownedAttachment = this._getAttachmentOwnedByPill(pill.data);
-			if (ownedAttachment && !expandedRange && !this._hasPillFor(ownedAttachment.id)) {
+			// An attachment that is shown above the input stays when a reference that was moved onto it goes.
+			if (ownedAttachment && !expandedRange && !this._hasPillFor(ownedAttachment.id) && !this._attachmentsShownAbove.has(ownedAttachment.id)) {
 				attachmentsToDelete.set(ownedAttachment.id, ownedAttachment);
 			}
 			// An attachment that went before its pill, as pasted text does, is restored along with the pill.
@@ -1045,10 +1131,12 @@ export class ChatInlineAttachments extends Disposable {
 		// at the cursor, while an attachment that the input carried over when it
 		// was replaced as a whole stays above it.
 		const insertions: IInlineAttachmentPillData[] = [];
-		const pilledIds = new Set<string>([...this._pills].map(pill => pill.data.id));
+		const pilledIds = new Set<string>([...this._pills].filter(pill => !pill.data.refersToAttachment).map(pill => pill.data.id));
 		for (const item of pending) {
 			pilledIds.add(item.data.id);
 		}
+		// A reference that was moved onto an attachment leaves the attachment where it is shown.
+		const referredIds = new Set<string>([...this._pills].filter(pill => pill.data.refersToAttachment).map(pill => pill.data.id));
 		const attachmentIds = new Set<string>();
 		let changedShownAbove = false;
 		for (const attachment of this._attachmentModel.attachments) {
@@ -1058,7 +1146,7 @@ export class ChatInlineAttachments extends Disposable {
 				changedShownAbove = this._attachmentsShownAbove.delete(attachment.id) || changedShownAbove;
 				continue;
 			}
-			if (!isInlineAttachmentCandidate(attachment) || this._expandedByUndoRedo.has(attachment.id)) {
+			if (!isInlineAttachmentCandidate(attachment) || this._expandedByUndoRedo.has(attachment.id) || referredIds.has(attachment.id)) {
 				continue;
 			}
 			pilledIds.add(attachment.id);
@@ -1074,7 +1162,7 @@ export class ChatInlineAttachments extends Disposable {
 				changedShownAbove = !this._attachmentsShownAbove.has(attachment.id) || changedShownAbove;
 				this._attachmentsShownAbove.add(attachment.id);
 			} else if (!this._attachmentsShownAbove.has(attachment.id)) {
-				insertions.push(data);
+				insertions.push({ ...data, isInserted: true });
 			}
 		}
 		for (const id of this._attachmentsShownAbove) {
@@ -1623,7 +1711,8 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 
 	constructor(
 		private readonly _editor: ICodeEditor,
-		readonly data: IInlineAttachmentPillData,
+		/** What the pill stands for, which follows its resource when that is moved. */
+		public data: IInlineAttachmentPillData,
 		range: Range,
 		offset: number,
 		private readonly _onRemove: () => void,
