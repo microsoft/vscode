@@ -984,13 +984,14 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('models working-directory states without treating pending as workspace-less', () => {
-		state.deleteSession(session);
+		worktree.pending.add(AgentSession.id(session));
 		assert.deepStrictEqual(service.getWorkingDirectoryState(session), { kind: 'pending' });
 		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'workingDirectory' });
 		assert.deepStrictEqual(service.setEnablement(session, plugin, CustomizationEnablementKind.Global, false), { kind: 'pending', reason: 'workingDirectory' });
 		assert.deepStrictEqual(storage.get('customizationEnablement'), { global: { 'file:///plugins/example': false } });
 
-		state.createSession(makeSummary(session, undefined, withSessionWorkspaceless(undefined, true)));
+		worktree.pending.delete(AgentSession.id(session));
+		state.setSessionMeta(session, withSessionWorkspaceless(undefined, true));
 		assert.deepStrictEqual(service.getWorkingDirectoryState(session), { kind: 'workspaceless' });
 
 		state.setSessionMeta(session, undefined);
@@ -1029,10 +1030,10 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('queues a workspace replacement while the working directory is pending and applies it when registered', () => {
-		state.deleteSession(session);
+		worktree.pending.add(AgentSession.id(session));
 		const replacement = service.replaceEnablement(session, plugin, [{ kind: CustomizationEnablementKind.Workspace, uri: workspace.toString(), enabled: false }]);
-		state.createSession(makeSummary(session));
-		state.dispatchServerAction(session, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
+		worktree.pending.delete(AgentSession.id(session));
+		worktree.firePendingChange(AgentSession.id(session));
 
 		assert.deepStrictEqual({
 			replacement,
@@ -1050,10 +1051,10 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('queues a workspace write while the working directory is pending and applies it when registered', () => {
-		state.deleteSession(session);
+		worktree.pending.add(AgentSession.id(session));
 		const write = service.setEnablement(session, plugin, CustomizationEnablementKind.Workspace, false);
-		state.createSession(makeSummary(session));
-		state.dispatchServerAction(session, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
+		worktree.pending.delete(AgentSession.id(session));
+		worktree.firePendingChange(AgentSession.id(session));
 
 		assert.deepStrictEqual({
 			write,
@@ -1093,8 +1094,7 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('rejects workspace writes for workspace-less sessions', () => {
-		state.deleteSession(session);
-		state.createSession(makeSummary(session, undefined, withSessionWorkspaceless(undefined, true)));
+		state.setSessionMeta(session, withSessionWorkspaceless(undefined, true));
 
 		assert.throws(
 			() => service.setEnablement(session, plugin, CustomizationEnablementKind.Workspace, false),
@@ -1125,13 +1125,13 @@ suite('AgentHostCustomizationEnablementService', () => {
 	});
 
 	test('announces working-directory and worktree-pending transitions', () => {
-		state.deleteSession(session);
+		worktree.pending.add(AgentSession.id(session));
 		const changes: string[][] = [];
 		disposables.add(service.onDidChange(event => changes.push([...event.sessions])));
 		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'workingDirectory' });
 
-		state.createSession(makeSummary(session));
-		state.dispatchServerAction(session, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
+		worktree.pending.delete(AgentSession.id(session));
+		worktree.firePendingChange(AgentSession.id(session));
 		assert.strictEqual(service.resolve(session, plugin).kind, 'resolved');
 		state.dispatchServerAction(session, {
 			type: ActionType.SessionWorkingDirectoryReplaced,
