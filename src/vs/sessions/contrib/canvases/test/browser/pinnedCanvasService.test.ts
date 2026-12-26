@@ -518,6 +518,8 @@ suite('PinnedCanvasService', () => {
 		});
 
 		setArchiveState(true, true);
+		// Mark as Done can complete while the archive is pending, e.g. one deferred while a Dev Container is stopped.
+		harness.sessionArchived.fire(session);
 		const whilePending = titles();
 		setArchiveState(false, false);
 		const afterRejection = titles();

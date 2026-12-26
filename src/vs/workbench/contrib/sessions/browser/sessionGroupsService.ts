@@ -577,6 +577,10 @@ export class SessionGroupsService extends Disposable implements ISessionGroupsSe
 		}));
 
 		this._register(this.sessionsManagementService.onDidArchiveSession(session => {
+			// A pending archive, which its host may still reject, ungroups the session once confirmed, see removeArchivedMembership.
+			if (session.archivePending?.get()) {
+				return;
+			}
 			const membershipDeleted = this._membership.delete(session.sessionId);
 			const ungroupedAdded = this.markExplicitlyUngrouped(session.sessionId);
 			if (membershipDeleted || ungroupedAdded) {
