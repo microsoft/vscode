@@ -74,6 +74,7 @@ const generalShellTypeMap = new Map<string, GeneralShellType>([
 	['codex', GeneralShellType.Codex],
 	['commandcode', GeneralShellType.CommandCode],
 	['copilot', GeneralShellType.Copilot],
+	['fx', GeneralShellType.Fx],
 	['gemini', GeneralShellType.Gemini],
 	['pwsh', GeneralShellType.PowerShell],
 	['powershell', GeneralShellType.PowerShell],

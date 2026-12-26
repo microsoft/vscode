@@ -632,6 +632,24 @@ suite('Workbench - TerminalInstance', () => {
 			strictEqual(instance.shellType, GeneralShellType.CommandCode);
 		});
 
+		test('should detect fx agent shell type from its OSC title', async () => {
+			const instance = await createTerminalInstance() as TerminalInstance;
+			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
+
+			strictEqual(instance.shellType, undefined);
+			onTitleChange('fx v0.0.18 | my-project');
+			strictEqual(instance.shellType, GeneralShellType.Fx);
+		});
+
+		test('should detect fx agent shell type from a session OSC title', async () => {
+			const instance = await createTerminalInstance() as TerminalInstance;
+			const onTitleChange = (title: string) => (instance as unknown as Record<string, (value: string) => void>)['_onTitleChange'](title);
+
+			strictEqual(instance.shellType, undefined);
+			onTitleChange('\u280b fx / Fix auth middleware');
+			strictEqual(instance.shellType, GeneralShellType.Fx);
+		});
+
 		test('runCommand should wait for prompt input when command detection already exists', async () => {
 			const instance = await createTerminalInstance();
 			await writeP(instance.xterm!.raw, '\x1b]633;A\x07');
@@ -1102,6 +1120,11 @@ suite('Workbench - TerminalInstance', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
 			terminalLabelComputer.refreshLabel(createInstance({ capabilities, shellType: GeneralShellType.CommandCode, sequence: 'Fix Parser Bug', processName: 'node' }));
 			strictEqual(terminalLabelComputer.title, 'Fix Parser Bug');
+		});
+		test('should use ${sequence} for fx agent CLI shell type', () => {
+			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
+			terminalLabelComputer.refreshLabel(createInstance({ capabilities, shellType: GeneralShellType.Fx, sequence: 'fx / Fix auth middleware', processName: 'fx' }));
+			strictEqual(terminalLabelComputer.title, 'fx / Fix auth middleware');
 		});
 		test('should prefer shellLaunchConfig.titleTemplate over agent CLI shell type override', () => {
 			const terminalLabelComputer = createLabelComputer({ terminal: { integrated: { tabs: { separator: ' - ', title: '${process}', description: '${cwd}', allowAgentCliTitle: true } } } });
