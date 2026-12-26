@@ -426,6 +426,10 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 	/** Gets the tools that should be callable by the model. */
 	protected abstract getAvailableTools(outputStream: ChatResponseStream | undefined, token: CancellationToken): Promise<LanguageModelToolInformation[]>;
 
+	private getPromptHistory() {
+		return this.options.conversation.turns.slice(0, -1).filter(turn => turn.responseStatus !== TurnStatus.PromptFiltered);
+	}
+
 	/** Creates the prompt context for the request. */
 	protected createPromptContext(availableTools: LanguageModelToolInformation[], outputStream: ChatResponseStream | undefined): Mutable<IBuildPromptContext> {
 		const { request } = this.options;
@@ -446,13 +450,11 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 		} else {
 			query = this.turn.request.message;
 		}
-		// exclude turns from the history that errored due to prompt filtration
-		const history = this.options.conversation.turns.slice(0, -1).filter(turn => turn.responseStatus !== TurnStatus.PromptFiltered);
 
 		return {
 			requestId: this.turn.id,
 			query,
-			history,
+			history: this.getPromptHistory(),
 			toolCallResults: this.toolCallResults,
 			toolCallRounds: this.toolCallRounds,
 			editedFileEvents: this.options.request.editedFileEvents,
@@ -943,6 +945,19 @@ export abstract class ToolCallingLoop<TOptions extends IToolCallingLoopOptions =
 				const result = this.toolCallResults[toolCall.id];
 				if (result) {
 					toolCallResults[toolCall.id] = result;
+				}
+			}
+		}
+
+		// When the loop stops at the tool limit, its last calls run in the next turn.
+		// SummarizedConversationHistory reads their results from that turn on replay.
+		const previous = this.getPromptHistory().at(-1);
+		const metadata = previous?.resultMetadata;
+		const pending = metadata?.toolCallRounds?.at(-1);
+		if (previous?.responseStatus === TurnStatus.Success && metadata?.maxToolCallsExceeded && pending && !pending.summary) {
+			for (const { id } of pending.toolCalls) {
+				if (id && !(id in toolCallResults) && !metadata.toolCallResults?.[id] && Object.hasOwn(this.toolCallResults, id) && this.toolCallResults[id]) {
+					toolCallResults[id] = this.toolCallResults[id];
 				}
 			}
 		}

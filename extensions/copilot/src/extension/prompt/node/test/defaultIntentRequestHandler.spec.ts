@@ -32,7 +32,7 @@ import { ToolCallingLoop } from '../../../intents/node/toolCallingLoop';
 import { ToolResultMetadata } from '../../../prompts/node/panel/toolCalling';
 import { createExtensionUnitTestingServices } from '../../../test/node/services';
 import { ToolName } from '../../../tools/common/toolNames';
-import { Conversation, Turn } from '../../common/conversation';
+import { Conversation, IResultMetadata, Turn, TurnStatus } from '../../common/conversation';
 import { IBuildPromptContext } from '../../common/intents';
 import { ToolCallRound } from '../../common/toolCallRound';
 import { ChatTelemetryBuilder } from '../chatParticipantTelemetry';
@@ -459,6 +459,50 @@ suite('defaultIntentRequestHandler', () => {
 		// Wait for event loop to finish as we often fire off telemetry without properly awaiting it as it doesn't matter when it is sent
 		await new Promise(setImmediate);
 		expect(getDerandomizedTelemetry()).toMatchSnapshot();
+	});
+
+	test.each([
+		{ name: 'after continuing', filtered: false, exceeded: true },
+		{ name: 'across a prompt-filtered turn', filtered: true, exceeded: true },
+		{ name: 'without hitting the limit', filtered: false, exceeded: false },
+	])('persists only results deferred by the tool limit $name', async ({ filtered, exceeded }) => {
+		const call = (id: string) => ({ id, name: 'my_func', arguments: '{}' });
+		const toolResult = (id: string) => new LanguageModelToolResult([new LanguageModelTextPart(id)]);
+		const metadata: Partial<IResultMetadata> = {
+			maxToolCallsExceeded: exceeded,
+			toolCallRounds: [
+				new ToolCallRound('', [call('older')], 0),
+				new ToolCallRound('', [call('a'), call('b'), call('missing'), call('saved')], 0),
+			],
+			toolCallResults: { saved: toolResult('original') },
+		};
+		const previous = new Turn('prior', { type: 'user', message: 'task' });
+		previous.setResponse(TurnStatus.Success, undefined, undefined, { metadata });
+		const turns = [previous];
+		if (filtered) {
+			const skipped = new Turn('skipped', { type: 'user', message: 'filtered' });
+			skipped.setResponse(TurnStatus.PromptFiltered, undefined, undefined, {});
+			turns.push(skipped);
+		}
+
+		// The renderer reports results from history as well as the calls just executed.
+		chatResponse[0] = 'done';
+		promptResult = {
+			...nullRenderPromptResult(),
+			messages: [{ role: Raw.ChatRole.User, content: [toTextPart('continue')] }],
+			metadata: promptResultMetadata(['older', 'a', 'b', 'saved', 'unrelated'].map(id => new ToolResultMetadata(id, toolResult(id)))),
+		};
+
+		const result = await makeHandler({ turns }).getResult();
+		expect({
+			response: result.errorDetails,
+			persisted: result.metadata?.toolCallResults,
+			previous: previous.resultMetadata?.toolCallResults,
+		}).toEqual({
+			response: undefined,
+			persisted: exceeded ? { a: toolResult('a'), b: toolResult('b') } : undefined,
+			previous: { saved: toolResult('original') },
+		});
 	});
 
 	test('ChatResult metadata after multiple turns only has tool results from current turn', async () => {
