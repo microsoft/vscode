@@ -174,3 +174,5 @@ packageExtensions:
       '@microsoft/applicationinsights-common': ^3.3.4
 patchedDependencies:
   foundry-local-sdk: build/npm/patches/foundry-local-sdk.patch
+  # The ESM entry point of vscode-uri has no default export.
+  vscode-markdown-languageservice@0.5.0: build/npm/patches/vscode-markdown-languageservice.patch
