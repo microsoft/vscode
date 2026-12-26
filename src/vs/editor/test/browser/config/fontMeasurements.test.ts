@@ -159,12 +159,23 @@ suite('FontMeasurements', () => {
 		assertLigatureClassification('===', 0.006, false);
 	});
 
+	test('measures the fullwidth character width with a CJK ideograph', () => {
+		sinon.stub(CharWidthRequest.prototype, 'fulfill').callsFake(function (this: CharWidthRequest) {
+			// U+FF4D (fullwidth m) stands in for a glyph that falls back to another font.
+			this.width = this.chr === '一' ? 16 : this.chr === 'ｍ' ? 12 : 8 * this.chr.length;
+		});
+		const fontMeasurements = store.add(new FontMeasurementsImpl());
+		const fontInfo = fontMeasurements.readFontInfo(mainWindow, new FontInfo(restoredFontInfo, false));
+
+		assert.strictEqual(fontInfo.typicalFullwidthCharacterWidth, 16);
+	});
+
 	test('measures fullwidth characters without wrapping at high editor zoom', () => {
 		const fontMeasurements = store.add(new FontMeasurementsImpl());
 		const options = new FontInfo({ ...restoredFontInfo, fontSize: 300, lineHeight: 400 }, false);
 		const reference = document.createElement('span');
 		applyFontInfo(reference, options);
-		reference.textContent = '\uff4d';
+		reference.textContent = '\u4e00';
 		document.body.appendChild(reference);
 		store.add(toDisposable(() => reference.remove()));
 
