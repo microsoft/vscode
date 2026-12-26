@@ -82,13 +82,14 @@ export class HoverColorPickerParticipant implements IEditorHoverParticipant<Colo
 			return [];
 		}
 		for (const d of lineDecorations) {
-			if (!colorDetector.isColorDecoration(d)) {
+			if (!colorDetector.isColorDecoration(d) || d.range.isEmpty()) {
 				continue;
 			}
 
 			const colorData = colorDetector.getColorData(d.range.getStartPosition());
 			if (colorData) {
-				const colorHover = ColorHover.fromBaseColor(this, await createColorHover(this._editor.getModel(), colorData.colorInfo, colorData.provider));
+				const colorInfo = { color: colorData.colorInfo.color, range: d.range };
+				const colorHover = ColorHover.fromBaseColor(this, await createColorHover(this._editor.getModel(), colorInfo, colorData.provider));
 				return [colorHover];
 			}
 
