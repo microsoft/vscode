@@ -940,12 +940,19 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 		const modelStart = this.convertViewPositionToModelPosition(range.startLineNumber, range.startColumn);
 		const modelEnd = this.convertViewPositionToModelPosition(range.endLineNumber, range.endColumn);
 
-		if (modelEnd.lineNumber - modelStart.lineNumber <= range.endLineNumber - range.startLineNumber) {
-			// most likely there are no hidden lines => fast path
-			// fetch decorations from column 1 to cover the case of wrapped lines that have whole line decorations at column 1
-			return new Range(modelStart.lineNumber, 1, modelEnd.lineNumber, modelEnd.column);
+		if (modelEnd.lineNumber - modelStart.lineNumber > range.endLineNumber - range.startLineNumber) {
+			return null;
 		}
-		return null;
+		if (this.hiddenAreasDecorationIds.length > 0) {
+			// Wrapped lines can add enough view lines to hide a gap between the two counts.
+			for (let lineNumber = modelStart.lineNumber + 1; lineNumber < modelEnd.lineNumber; lineNumber++) {
+				if (!this.modelLineProjections[lineNumber - 1].isVisible()) {
+					return null;
+				}
+			}
+		}
+		// Include decorations at column 1 even when the viewport starts on a wrapped continuation.
+		return new Range(modelStart.lineNumber, 1, modelEnd.lineNumber, modelEnd.column);
 	}
 
 	public getDecorationsInRange(range: Range, ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean): IModelDecoration[] {
@@ -966,20 +973,20 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			if (line.isVisible()) {
 				// merge into previous request
 				if (reqStart === null) {
-					reqStart = new Position(modelLineIndex + 1, modelLineIndex === modelStartLineIndex ? modelStart.column : 1);
+					reqStart = new Position(modelLineIndex + 1, 1);
 				}
 			} else {
 				// hit invisible line => flush request
 				if (reqStart !== null) {
 					const maxLineColumn = this.model.getLineMaxColumn(modelLineIndex);
-					result = result.concat(this.model.getDecorationsInRange(new Range(reqStart.lineNumber, reqStart.column, modelLineIndex, maxLineColumn), ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations));
+					result = result.concat(this.model.getDecorationsInRange(new Range(reqStart.lineNumber, reqStart.column, modelLineIndex, maxLineColumn), ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations, onlyMarginDecorations));
 					reqStart = null;
 				}
 			}
 		}
 
 		if (reqStart !== null) {
-			result = result.concat(this.model.getDecorationsInRange(new Range(reqStart.lineNumber, reqStart.column, modelEnd.lineNumber, modelEnd.column), ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations));
+			result = result.concat(this.model.getDecorationsInRange(new Range(reqStart.lineNumber, reqStart.column, modelEnd.lineNumber, modelEnd.column), ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations, onlyMarginDecorations));
 			reqStart = null;
 		}
 
