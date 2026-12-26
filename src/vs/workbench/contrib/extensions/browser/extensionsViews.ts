@@ -308,11 +308,11 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 		}
 
 		if (ExtensionsListView.isSearchPopularQuery(query.value)) {
-			query.value = query.value.replace('@popular', '');
+			query.value = query.value.replace(/@popular/gi, '');
 			options.sortBy = !options.sortBy ? GallerySortBy.InstallCount : options.sortBy;
 		}
 		else if (ExtensionsListView.isSearchRecentlyPublishedQuery(query.value)) {
-			query.value = query.value.replace('@recentlyPublished', '');
+			query.value = query.value.replace(/@recentlyPublished/gi, '');
 			options.sortBy = !options.sortBy ? GallerySortBy.PublishedDate : options.sortBy;
 		}
 
@@ -469,7 +469,7 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 	private filterInstalledExtensions(local: IExtension[], runningExtensions: readonly IExtensionDescription[], query: Query, options: IQueryOptions): IExtension[] {
 		let { value, includedCategories, excludedCategories } = this.parseCategories(query.value);
 
-		value = value.replace(/@installed/g, '').replace(/@sort:(\w+)(-\w*)?/g, '').trim().toLowerCase();
+		value = value.replace(/@installed/gi, '').replace(/@sort:(\w+)(-\w*)?/gi, '').trim().toLowerCase();
 
 		const matchingText = (e: IExtension) => (e.name.toLowerCase().indexOf(value) > -1 || e.displayName.toLowerCase().indexOf(value) > -1 || e.description.toLowerCase().indexOf(value) > -1)
 			&& this.filterExtensionByCategory(e, includedCategories, excludedCategories);
@@ -545,7 +545,7 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 	private filterOutdatedExtensions(local: IExtension[], query: Query, options: IQueryOptions): IExtension[] {
 		let { value, includedCategories, excludedCategories } = this.parseCategories(query.value);
 
-		value = value.replace(/@outdated/g, '').replace(/@sort:(\w+)(-\w*)?/g, '').trim().toLowerCase();
+		value = value.replace(/@outdated/gi, '').replace(/@sort:(\w+)(-\w*)?/gi, '').trim().toLowerCase();
 
 		const result = local
 			.sort((e1, e2) => e1.displayName.localeCompare(e2.displayName))
@@ -649,7 +649,7 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 	}
 
 	private filterDeprecatedExtensions(local: IExtension[], query: Query, options: IQueryOptions): IExtension[] {
-		const value = query.value.replace(/@deprecated/g, '').replace(/@sort:(\w+)(-\w*)?/g, '').trim().toLowerCase();
+		const value = query.value.replace(/@deprecated/gi, '').replace(/@sort:(\w+)(-\w*)?/gi, '').trim().toLowerCase();
 		local = local.filter(e => e.deprecationInfo && (!value || e.name.toLowerCase().indexOf(value) > -1 || e.displayName.toLowerCase().indexOf(value) > -1));
 		return this.sortExtensions(local, options);
 	}
@@ -659,7 +659,7 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 		const currentTime = Date.now();
 		local = local.filter(e => !e.isBuiltin && !e.outdated && e.local?.updated && e.local?.installedTimestamp !== undefined && currentTime - e.local.installedTimestamp < ExtensionsListView.RECENT_UPDATE_DURATION);
 
-		value = value.replace(/@recentlyUpdated/g, '').replace(/@sort:(\w+)(-\w*)?/g, '').trim().toLowerCase();
+		value = value.replace(/@recentlyUpdated/gi, '').replace(/@sort:(\w+)(-\w*)?/gi, '').trim().toLowerCase();
 
 		const result = local.filter(e =>
 			(e.name.toLowerCase().indexOf(value) > -1 || e.displayName.toLowerCase().indexOf(value) > -1)
@@ -1342,7 +1342,7 @@ export class OutdatedExtensionsView extends ExtensionsListView {
 	override async show(query: string): Promise<IPagedModel<IExtension>> {
 		query = query ? query : '@outdated';
 		if (ExtensionsListView.isSearchExtensionUpdatesQuery(query)) {
-			query = query.replace('@updates', '@outdated');
+			query = query.replace(/@updates/gi, '@outdated');
 		}
 		return super.show(query.trim());
 	}
@@ -1359,7 +1359,7 @@ export class RecentlyUpdatedExtensionsView extends ExtensionsListView {
 	override async show(query: string): Promise<IPagedModel<IExtension>> {
 		query = query ? query : '@recentlyUpdated';
 		if (ExtensionsListView.isSearchExtensionUpdatesQuery(query)) {
-			query = query.replace('@updates', '@recentlyUpdated');
+			query = query.replace(/@updates/gi, '@recentlyUpdated');
 		}
 		return super.show(query.trim());
 	}
