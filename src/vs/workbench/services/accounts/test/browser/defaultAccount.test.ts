@@ -2384,6 +2384,7 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalWithoutRequestedScopes: await signIn({ additionalScopes: [], keepMinimalSignIn: true }, {}, { github: [settingsSync] }),
 			renewalOfCredentialWithOtherGrants: await signIn(agentHost, {}, { github: [settingsSync, session('older-sign-in', ['read:user', 'user:email', 'workflow'])] }),
 			renewalOfConnectorCredential: await signIn(agentHost, {}, { github: [settingsSync, session('connectors', ['read:user', 'user:email', 'workflow', copilotConnectorsScope])] }),
+			renewalBesideConnectorCredential: await signIn(agentHost, {}, { github: [session('gists', ['read:user', 'user:email', 'gist']), session('connectors', ['read:user', 'user:email', copilotConnectorsScope])] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2398,8 +2399,10 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalWithoutRequestedScopes: [{ scopes: ['user:email'], options: {} }],
 			// A sign-in that already grants the requested scopes is being renewed: it keeps what it grants beyond them.
 			renewalOfCredentialWithOtherGrants: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
-			// The Connector scope is only requested by an explicit Connector action; the rest of that credential is kept.
+			// With no other credential, a Connector-authorized one is renewed without its Connector scope, which only an explicit Connector action requests.
 			renewalOfConnectorCredential: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
+			// A credential without Connector authorization is the one renewed, whatever a Connector-authorized one grants.
+			renewalBesideConnectorCredential: [{ scopes: ['read:user', 'user:email', 'gist'], options: {} }],
 		});
 	});
 

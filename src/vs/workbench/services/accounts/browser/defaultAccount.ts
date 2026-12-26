@@ -1781,9 +1781,10 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			if (!sessions || sessions.some(session => this.scopesMatch(session.scopes, defaultScopes))) {
 				return undefined;
 			}
-			// The Connector scope is only requested by an explicit Connector action, so a Connector-authorized credential counts without it.
-			const credentials = sessions.map(session => ({ scopes: session.scopes.filter(scope => scope !== copilotConnectorsScope) }));
-			return copilotCredentialBaselineScopes(credentials, requestedScopes)
+			// Only without another credential is a Connector-authorized one renewed, and then without its Connector scope, which only an explicit Connector action requests.
+			const withoutConnectorScope = sessions.map(session => ({ scopes: session.scopes.filter(scope => scope !== copilotConnectorsScope) }));
+			return copilotCredentialBaselineScopes(sessions, requestedScopes)
+				?? copilotCredentialBaselineScopes(withoutConnectorScope, requestedScopes)
 				?? minimalScopeSets.find(minimalScopes => sessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
 		} catch (error) {
 			this.logService.warn('[DefaultAccount] Unable to check the scopes of the existing sign-in; requesting the default scopes', getErrorMessage(error));
