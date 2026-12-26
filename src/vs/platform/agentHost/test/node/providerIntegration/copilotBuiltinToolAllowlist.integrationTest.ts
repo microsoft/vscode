@@ -64,6 +64,10 @@ const NOT_EXERCISED: Readonly<Record<string, string>> = {
 	open_canvas: 'canvases setting',
 	invoke_canvas_action: 'canvases setting',
 	submit_security_review_scope: 'security-review subagent only, with the SECURITY_REVIEW_FINE_TUNED_MODEL feature flag',
+	session_artifacts: 'context management and infinite session rollover',
+	get_context_remaining: 'context management and infinite session rollover',
+	session_history: 'context management and infinite session rollover',
+	new_context: 'context management and infinite session rollover',
 };
 
 /**
