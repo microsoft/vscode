@@ -460,6 +460,44 @@ export class Limiter<T> {
 }
 
 /**
+ * Limits how many tasks run at the same time. Among the waiting tasks, the ones whose key is a priority key at the time
+ * a task completes run first.
+ */
+export class PriorityLimiter<K> {
+
+	private running = 0;
+	private readonly waiting: { readonly key: K; readonly start: () => void }[] = [];
+
+	constructor(private readonly limit: number, private readonly getPriorityKeys: () => readonly K[]) { }
+
+	async queue<T>(key: K, task: () => Promise<T>): Promise<T> {
+		if (this.running < this.limit) {
+			this.running++;
+		} else {
+			await new Promise<void>(start => this.waiting.push({ key, start }));
+		}
+
+		try {
+			return await task();
+		} finally {
+			this.startNext();
+		}
+	}
+
+	private startNext(): void {
+		if (this.waiting.length === 0) {
+			this.running--;
+			return;
+		}
+
+		// The next task takes over the place of the completed one
+		const priorityKeys = this.getPriorityKeys();
+		const index = this.waiting.findIndex(({ key }) => priorityKeys.includes(key));
+		this.waiting.splice(Math.max(index, 0), 1)[0].start();
+	}
+}
+
+/**
  * Tracks in-flight operations so that callers can wait until
  * all of them, including ones started while waiting, have finished.
  */

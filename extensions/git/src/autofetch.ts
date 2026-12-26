@@ -117,18 +117,19 @@ export class AutoFetcher {
 
 	private async run(): Promise<void> {
 		while (this.enabled) {
-			await this.repository.whenIdleAndFocused();
-
-			if (!this.enabled) {
-				return;
-			}
-
 			try {
-				if (this._fetchAll) {
-					await this.repository.fetchAll({ silent: true });
-				} else {
-					await this.repository.fetchDefault({ silent: true });
-				}
+				await this.repository.runBackgroundFetch(async () => {
+					// Auto fetch can be disabled while waiting
+					if (!this.enabled) {
+						return;
+					}
+
+					if (this._fetchAll) {
+						await this.repository.fetchAll({ silent: true });
+					} else {
+						await this.repository.fetchDefault({ silent: true });
+					}
+				});
 			} catch (err) {
 				if (err.gitErrorCode === GitErrorCodes.AuthenticationFailed) {
 					this.disable();

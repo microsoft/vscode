@@ -25,7 +25,7 @@ import { CommitCommandsCenter, IPostCommitCommandsProviderRegistry } from './pos
 import { IPushErrorHandlerRegistry } from './pushError';
 import { IRemoteSourcePublisherRegistry } from './remotePublisher';
 import { toGitUri } from './uri';
-import { anyEvent, combinedDisposable, dispose, EmptyDisposable, eventToPromise, filterEvent, find, getCommitShortHash, IDisposable, isDescendant, isLinuxSnap, isRemote, isWindows, Limiter, pathEquals, relativePath } from './util';
+import { anyEvent, combinedDisposable, dispose, EmptyDisposable, eventToPromise, filterEvent, find, getCommitShortHash, IDisposable, isDescendant, isLinuxSnap, isRemote, isWindows, Limiter, pathEquals, PriorityLimiter, relativePath } from './util';
 import { IFileWatcher, watch } from './watch';
 import { ISourceControlHistoryItemDetailsProviderRegistry } from './historyItemDetailsProvider';
 import { RepositoryCache } from './repositoryCache';
@@ -657,6 +657,14 @@ export interface IRepositoryResolver {
 	getRepository(hint: SourceControl | SourceControlResourceGroup | Uri | string): Repository | undefined;
 }
 
+/**
+ * Limit the background work of all repositories.
+ */
+export interface IBackgroundLimiters {
+	readonly backgroundStatusLimiter: PriorityLimiter<Repository>;
+	readonly backgroundFetchLimiter: PriorityLimiter<Repository>;
+}
+
 export class Repository implements Disposable {
 	static readonly WORKTREE_ROOT_STORAGE_KEY = 'worktreeRoot';
 
@@ -921,7 +929,7 @@ export class Repository implements Disposable {
 
 	constructor(
 		private readonly repository: BaseRepository,
-		private readonly repositoryResolver: IRepositoryResolver,
+		private readonly repositoryResolver: IRepositoryResolver & IBackgroundLimiters,
 		private pushErrorHandlerRegistry: IPushErrorHandlerRegistry,
 		private readonly remoteSourcePublisherRegistry: IRemoteSourcePublisherRegistry,
 		postCommitCommandsProviderRegistry: IPostCommitCommandsProviderRegistry,
@@ -3311,9 +3319,34 @@ export class Repository implements Disposable {
 
 	@throttle
 	private async updateWhenIdleAndWait(): Promise<void> {
-		await this.whenIdleAndFocused();
-		await this.status();
+		await this.runInBackground(this.repositoryResolver.backgroundStatusLimiter, () => this.status());
 		await timeout(5000);
+	}
+
+	/**
+	 * Runs `fetch` once the repository is idle, its window is focused, and not too many other repositories are fetching.
+	 */
+	runBackgroundFetch(fetch: () => Promise<void>): Promise<void> {
+		return this.runInBackground(this.repositoryResolver.backgroundFetchLimiter, fetch);
+	}
+
+	private async runInBackground(limiter: PriorityLimiter<Repository>, task: () => Promise<void>): Promise<void> {
+		let didRun = false;
+		while (!didRun) {
+			await this.whenIdleAndFocused();
+			await limiter.queue(this, async () => {
+				// This can have changed while other repositories were running. Wait again in that case, without
+				// keeping other repositories from running.
+				if (this.isIdleAndFocused()) {
+					didRun = true;
+					await task();
+				}
+			});
+		}
+	}
+
+	isIdleAndFocused(): boolean {
+		return this.isAttached && this.operations.isIdle() && window.state.focused;
 	}
 
 	/**
