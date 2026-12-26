@@ -14,7 +14,7 @@ import { TextEdit } from '../../../common/languages.js';
 import { DefaultLinesDiffComputer } from '../../../common/diff/defaultLinesDiffComputer/defaultLinesDiffComputer.js';
 import { StringEdit } from '../../../common/core/edits/stringEdit.js';
 import { ILinesDiffComputer, LinesDiff } from '../../../common/diff/linesDiffComputer.js';
-import { resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
+import { ResolvableDiffBackend, resolveLinesDiffComputerWithFallback } from '../../../common/diff/linesDiffWithFallback.js';
 import { EditorWorker } from '../../../common/services/editorWebWorker.js';
 import { DiffAlgorithmName } from '../../../common/services/editorWorker.js';
 import { IDiffTiming } from '../../../common/services/diffTiming.js';
@@ -30,6 +30,11 @@ suite('EditorWebWorker', () => {
 
 		getModel(uri: string) {
 			return this._getModel(uri);
+		}
+
+		// These tests cover the worker's plumbing; the `@vscode/diff` backends are covered by the fixture tests.
+		protected override _resolveLinesDiffComputer(backend: ResolvableDiffBackend): ILinesDiffComputer | Promise<ILinesDiffComputer> {
+			return backend === 'legacy' ? super._resolveLinesDiffComputer(backend) : new DefaultLinesDiffComputer();
 		}
 
 		private _modelCount = 0;
@@ -83,55 +88,86 @@ suite('EditorWebWorker', () => {
 		});
 	}
 
-	suite('diff fallback to the built-in algorithm', () => {
+	suite('diff backend fallback', () => {
 		const original = ['a', 'b', 'c'];
 		const modified = ['a', 'B', 'c'];
 		const options = { ignoreTrimWhitespace: false, maxComputationTimeMs: 0, computeMoves: false };
-		const builtinDiff = new DefaultLinesDiffComputer().computeDiff(original, modified, options);
+		const validDiff = new DefaultLinesDiffComputer().computeDiff(original, modified, options);
 		const invalidDiff = new LinesDiff([], [], false);
-		const fakeComputer = (computeDiff: () => LinesDiff): ILinesDiffComputer => ({ computeDiff });
-		const run = async (algorithm: DiffAlgorithmName, computer: ILinesDiffComputer, verify: boolean) => {
-			const computeDiff = await resolveLinesDiffComputerWithFallback(algorithm, () => computer);
-			const { result, validity, fallback } = computeDiff(original, modified, options, verify);
-			return { usesBuiltin: JSON.stringify(result) === JSON.stringify(builtinDiff), validity, fallback };
+
+		type FakeBackend = LinesDiff | 'throws' | 'failsToLoad';
+		const run = async (algorithm: DiffAlgorithmName, backends: Partial<Record<ResolvableDiffBackend, FakeBackend>>, verify: boolean) => {
+			const errors: string[] = [];
+			const previousHandler = errorHandler.getUnexpectedErrorHandler();
+			setUnexpectedErrorHandler(e => errors.push((e as Error).message));
+			try {
+				const computeDiff = await resolveLinesDiffComputerWithFallback(algorithm, backend => {
+					const fake = backends[backend];
+					if (fake === undefined) {
+						throw new Error(`unexpected backend ${backend}`);
+					}
+					if (fake === 'failsToLoad') {
+						return Promise.reject(new Error(`${backend} load failed`));
+					}
+					return { computeDiff: () => { if (fake === 'throws') { throw new Error(`${backend} failed`); } return fake; } };
+				});
+				const { result, validity, fallback, backend } = computeDiff(original, modified, options, verify);
+				return { backend, fallback, validity, valid: JSON.stringify(result) === JSON.stringify(validDiff), errors };
+			} finally {
+				setUnexpectedErrorHandler(previousHandler);
+			}
 		};
 
-		test('falls back when the package throws', async () => {
-			const errors: unknown[] = [];
-			const previousHandler = errorHandler.getUnexpectedErrorHandler();
-			setUnexpectedErrorHandler(e => errors.push(e));
-			try {
-				const result = await run('advanced-wasm', fakeComputer(() => { throw new Error('wasm failed'); }), false);
-				assert.deepStrictEqual({ result, errors: errors.map(e => (e as Error).message) }, {
-					result: { usesBuiltin: true, validity: undefined, fallback: 'compute' },
-					errors: ['wasm failed'],
-				});
-			} finally {
-				setUnexpectedErrorHandler(previousHandler);
-			}
+		test('advanced prefers wasm, then the TypeScript backend, and uses the built-in algorithm only if the package cannot be loaded', async () => {
+			assert.deepStrictEqual({
+				wasm: await run('advanced', { wasm: validDiff, ts: invalidDiff }, true),
+				wasmThrows: await run('advanced', { wasm: 'throws', ts: validDiff }, false),
+				wasmInvalid: await run('advanced', { wasm: invalidDiff, ts: validDiff }, true),
+				wasmInvalidUnverified: await run('advanced', { wasm: invalidDiff, ts: validDiff }, false),
+				wasmFailsToLoad: await run('advanced', { wasm: 'failsToLoad', ts: validDiff }, false),
+				packageFailsToLoad: await run('advanced', { wasm: 'failsToLoad', ts: 'failsToLoad' }, true),
+				advancedWasm: await run('advanced-wasm', { wasm: 'throws', ts: validDiff }, false),
+				advancedExternal: await run('advanced-external', { ts: validDiff }, false),
+			}, {
+				wasm: { backend: 'wasm', fallback: undefined, validity: 'valid', valid: true, errors: [] },
+				wasmThrows: { backend: 'ts', fallback: 'compute', validity: undefined, valid: true, errors: ['wasm failed'] },
+				wasmInvalid: { backend: 'ts', fallback: 'invalid', validity: 'valid', valid: true, errors: [] },
+				wasmInvalidUnverified: { backend: 'wasm', fallback: undefined, validity: undefined, valid: false, errors: [] },
+				wasmFailsToLoad: { backend: 'ts', fallback: 'load', validity: undefined, valid: true, errors: ['wasm load failed'] },
+				packageFailsToLoad: { backend: 'builtin', fallback: 'load', validity: 'valid', valid: true, errors: ['wasm load failed', 'ts load failed'] },
+				advancedWasm: { backend: 'ts', fallback: 'compute', validity: undefined, valid: true, errors: ['wasm failed'] },
+				advancedExternal: { backend: 'ts', fallback: undefined, validity: undefined, valid: true, errors: [] },
+			});
 		});
 
-		test('falls back when a verified package diff is invalid, but only checks when verifying', async () => {
-			const computer = fakeComputer(() => invalidDiff);
-			assert.deepStrictEqual([
-				await run('advanced-external', computer, true),
-				await run('advanced-external', computer, false),
-			], [
-				{ usesBuiltin: true, validity: 'valid', fallback: 'invalid' },
-				{ usesBuiltin: false, validity: undefined, fallback: undefined },
-			]);
+		test('the diff of the last package backend is used as is', async () => {
+			assert.deepStrictEqual(await run('advanced', { wasm: invalidDiff, ts: invalidDiff }, true),
+				{ backend: 'ts', fallback: 'invalid', validity: 'invalid', valid: false, errors: [] });
+			await assert.rejects(run('advanced', { wasm: 'throws', ts: 'throws' }, false), /ts failed/);
 		});
 
-		test('falls back when the package fails to load', async () => {
-			const previousHandler = errorHandler.getUnexpectedErrorHandler();
-			setUnexpectedErrorHandler(() => { });
-			try {
-				const computeDiff = await resolveLinesDiffComputerWithFallback('advanced-wasm', () => Promise.reject(new Error('wasm load failed')));
-				const { result, fallback } = computeDiff(original, modified, options, false);
-				assert.deepStrictEqual({ usesBuiltin: JSON.stringify(result) === JSON.stringify(builtinDiff), fallback }, { usesBuiltin: true, fallback: 'load' });
-			} finally {
-				setUnexpectedErrorHandler(previousHandler);
-			}
+		test('the fallback only gets the time that the previous backend left', async () => {
+			const budgets: number[] = [];
+			const computeDiff = await resolveLinesDiffComputerWithFallback('advanced', backend => ({
+				computeDiff: (_original, _modified, backendOptions) => {
+					if (backend === 'wasm') {
+						const start = Date.now();
+						while (Date.now() - start < 50) { }
+						return invalidDiff;
+					}
+					budgets.push(backendOptions.maxComputationTimeMs);
+					return validDiff;
+				}
+			}));
+			const hitTimeout = [1000, 0, 10].map(maxComputationTimeMs => computeDiff(original, modified, { ...options, maxComputationTimeMs }, true).result.hitTimeout);
+			assert.deepStrictEqual({
+				budgets: budgets.map(b => b === 0 ? 'no limit' : 0 < b && b < 1000 ? 'remaining time' : b),
+				hitTimeout,
+			}, {
+				budgets: ['remaining time', 'no limit', 'remaining time'],
+				// wasm used up the 10 ms already.
+				hitTimeout: [false, false, true],
+			});
 		});
 
 		test('diffs the model state after the backend has loaded', async () => {
@@ -147,7 +183,7 @@ suite('EditorWebWorker', () => {
 			const originalModel = slowWorker.addModel(['same']);
 			const modifiedModel = slowWorker.addModel(['same']);
 
-			const diff = slowWorker.$computeDiff(originalModel.uri.toString(), modifiedModel.uri.toString(), options, 'advanced-wasm');
+			const diff = slowWorker.$computeDiff(originalModel.uri.toString(), modifiedModel.uri.toString(), options, 'advanced');
 			// An edit arrives while the backend is still loading.
 			slowWorker.$acceptModelChanged(modifiedModel.uri.toString(), {
 				changes: [{ range: new Range(1, 1, 1, 5), rangeOffset: 0, rangeLength: 4, text: 'edited' }],
@@ -156,16 +192,14 @@ suite('EditorWebWorker', () => {
 			finishLoading();
 
 			const result = (await diff)!;
-			assert.deepStrictEqual({ identical: result.identical, changes: result.changes.length }, { identical: false, changes: 1 });
+			assert.deepStrictEqual({ identical: result.identical, changes: result.changes.length, backend: result.backend }, { identical: false, changes: 1, backend: 'wasm' });
 		});
 
-		test('never falls back for the built-in algorithms', async () => {
-			await assert.rejects(run('advanced', fakeComputer(() => { throw new Error('built-in failed'); }), true), /built-in failed/);
-			await assert.rejects(resolveLinesDiffComputerWithFallback('advanced', () => Promise.reject(new Error('built-in load failed'))), /built-in load failed/);
-			assert.deepStrictEqual(await run('advanced', fakeComputer(() => invalidDiff), true), { usesBuiltin: false, validity: 'invalid', fallback: undefined });
+		test('never falls back for legacy', async () => {
+			await assert.rejects(run('legacy', { legacy: 'throws' }, true), /legacy failed/);
+			await assert.rejects(run('legacy', { legacy: 'failsToLoad' }, true), /legacy load failed/);
 		});
 	});
-
 	setup(() => {
 		worker = new WorkerWithModels();
 		model = worker.addModel([
