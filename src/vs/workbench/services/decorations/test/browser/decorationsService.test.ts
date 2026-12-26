@@ -136,6 +136,42 @@ suite('DecorationsService', function () {
 		problems.dispose();
 	});
 
+	test('Keeps the badge and tooltip of a folder when its children bubble #354854', function () {
+		const folder = URI.parse('file:///folder/');
+		const child = URI.parse('file:///folder/child.txt');
+		const plainFolder = URI.parse('file:///plain/');
+		const plainChild = URI.parse('file:///plain/child.txt');
+		const decorationData = new Map<string, IDecorationData>([
+			[folder.toString(), { letter: 'S', tooltip: 'Submodule' }],
+			[child.toString(), { letter: 'U', tooltip: 'Untracked', weight: 10, bubble: true }],
+			[plainChild.toString(), { letter: 'U', tooltip: 'Untracked', weight: 10, bubble: true }],
+		]);
+		store.add(service.registerDecorationsProvider({
+			label: 'Test',
+			onDidChange: Event.None,
+			provideDecorations: resource => decorationData.get(resource.toString()),
+		}));
+		const describe = (uri: URI) => {
+			const decoration = store.add(service.getDecoration(uri, true)!);
+			const element = document.createElement('div');
+			element.className = decoration.badgeClassName;
+			document.body.appendChild(element);
+			const content = DOM.getWindow(element).getComputedStyle(element, '::after').content;
+			element.remove();
+			return { content, badgeText: decoration.badgeText, tooltip: decoration.tooltip };
+		};
+
+		const alone = describe(folder);
+		describe(child);
+		describe(plainChild);
+
+		assert.deepStrictEqual([alone, describe(folder), describe(plainFolder)], [
+			{ content: '"S"', badgeText: 'S', tooltip: 'Submodule' },
+			{ content: '"S \u2022"', badgeText: 'S \u2022', tooltip: 'Submodule \u2022 Contains emphasized items' },
+			{ content: '"\uea71"', badgeText: undefined, tooltip: 'Contains emphasized items' },
+		]);
+	});
+
 	test('Falls back to lower-weight decoration color when a theme color is undefined', function () {
 
 		const uri = URI.parse('foo:/folder/file');
