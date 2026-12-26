@@ -343,7 +343,36 @@ function loadImageUrl(serviceUrl: string, hash: string): string {
 	return `${serviceUrl.replace(/\/$/, '')}/images/${hash}`;
 }
 
-function generateMarkdown(
+function overflowGroupSummary(hiddenCount: number, kind: string): string {
+	return `<details><summary>${hiddenCount} more ${kind} fixture${hiddenCount === 1 ? '' : 's'}</summary>`;
+}
+
+/**
+ * Renders the first {@link EXPAND_FIRST_N} entries expanded and folds the rest
+ * into a single collapsed group so long reports stay short to scroll past.
+ */
+function pushFixtureEntries<T extends DiffEntry>(lines: string[], entries: readonly T[], kind: string, renderContent: (entry: T) => string): void {
+	for (let i = 0; i < entries.length; i++) {
+		if (i === EXPAND_FIRST_N) {
+			lines.push(overflowGroupSummary(entries.length - EXPAND_FIRST_N, kind));
+			lines.push('');
+		}
+		const entry = entries[i];
+		const open = i < EXPAND_FIRST_N ? ' open' : '';
+		lines.push(`<details${open}><summary><code>${entry.fixtureId}</code></summary>`);
+		lines.push('');
+		lines.push(renderContent(entry));
+		lines.push('');
+		lines.push('</details>');
+		lines.push('');
+	}
+	if (entries.length > EXPAND_FIRST_N) {
+		lines.push('</details>');
+		lines.push('');
+	}
+}
+
+export function generateMarkdown(
 	diff: DiffResult,
 	serviceUrl: string,
 	baseSha: string | null,
@@ -382,18 +411,11 @@ function generateMarkdown(
 		if (significantChanged.length > 0) {
 			lines.push(`### Changed (${significantChanged.length})`);
 			lines.push('');
-			for (let i = 0; i < significantChanged.length; i++) {
-				const entry = significantChanged[i];
-				const open = i < EXPAND_FIRST_N ? ' open' : '';
-				lines.push(`<details${open}><summary><code>${entry.fixtureId}</code></summary>`);
-				lines.push('');
-				lines.push('| Before | After |');
-				lines.push('|--------|-------|');
-				lines.push(`| ![before](${loadImageUrl(serviceUrl, entry.beforeHash)}) | ![after](${loadImageUrl(serviceUrl, entry.afterHash)}) |`);
-				lines.push('');
-				lines.push('</details>');
-				lines.push('');
-			}
+			pushFixtureEntries(lines, significantChanged, 'changed', entry => [
+				'| Before | After |',
+				'|--------|-------|',
+				`| ![before](${loadImageUrl(serviceUrl, entry.beforeHash)}) | ![after](${loadImageUrl(serviceUrl, entry.afterHash)}) |`,
+			].join('\n'));
 		}
 		if (insignificantChangedCount > 0) {
 			lines.push(`_${insignificantChangedCount} insignificant change(s) omitted (\u2264${MAX_INSIGNIFICANT_PIXELS} px, \u0394\u2264${MAX_INSIGNIFICANT_CHANNEL_DELTA}). See CI logs for details._`);
@@ -404,31 +426,13 @@ function generateMarkdown(
 	if (added.length > 0) {
 		lines.push(`### Added (${added.length})`);
 		lines.push('');
-		for (let i = 0; i < added.length; i++) {
-			const entry = added[i];
-			const open = i < EXPAND_FIRST_N ? ' open' : '';
-			lines.push(`<details${open}><summary><code>${entry.fixtureId}</code></summary>`);
-			lines.push('');
-			lines.push(`![current](${loadImageUrl(serviceUrl, entry.afterHash)})`);
-			lines.push('');
-			lines.push('</details>');
-			lines.push('');
-		}
+		pushFixtureEntries(lines, added, 'added', entry => `![current](${loadImageUrl(serviceUrl, entry.afterHash)})`);
 	}
 
 	if (removed.length > 0) {
 		lines.push(`### Removed (${removed.length})`);
 		lines.push('');
-		for (let i = 0; i < removed.length; i++) {
-			const entry = removed[i];
-			const open = i < EXPAND_FIRST_N ? ' open' : '';
-			lines.push(`<details${open}><summary><code>${entry.fixtureId}</code></summary>`);
-			lines.push('');
-			lines.push(`![baseline](${loadImageUrl(serviceUrl, entry.beforeHash)})`);
-			lines.push('');
-			lines.push('</details>');
-			lines.push('');
-		}
+		pushFixtureEntries(lines, removed, 'removed', entry => `![baseline](${loadImageUrl(serviceUrl, entry.beforeHash)})`);
 	}
 
 	if (errored.length > 0) {
@@ -439,7 +443,13 @@ function generateMarkdown(
 		const reservedForFooter = 200;
 		const usedBytes = () => Buffer.byteLength(lines.join('\n'), 'utf8');
 		let truncatedAt = -1;
+		let overflowGroupOpened = false;
 		for (let i = 0; i < errored.length; i++) {
+			if (i === EXPAND_FIRST_N) {
+				lines.push(overflowGroupSummary(errored.length - EXPAND_FIRST_N, 'errored'));
+				lines.push('');
+				overflowGroupOpened = true;
+			}
 			const entry = errored[i];
 			const open = i < EXPAND_FIRST_N ? ' open' : '';
 			const headerMessage = entry.errorMessage.split('\n').map(l => l.trim()).find(l => l.length > 0) ?? entry.errorMessage;
@@ -482,6 +492,10 @@ function generateMarkdown(
 		}
 		if (truncatedAt !== -1) {
 			lines.push(`_…and ${errored.length - truncatedAt} more errored fixture(s) omitted to stay under the ${Math.round(MAX_BODY_BYTES / 1024)}KB body limit. See workflow logs for the full list._`);
+			lines.push('');
+		}
+		if (overflowGroupOpened) {
+			lines.push('</details>');
 			lines.push('');
 		}
 	}
@@ -543,7 +557,9 @@ async function main(): Promise<void> {
 	process.stdout.write(`${COMMENT_MARKER}\n${markdown}`);
 }
 
-main().catch((err) => {
-	console.error(err);
-	process.exit(1);
-});
+if (import.meta.main) {
+	main().catch((err) => {
+		console.error(err);
+		process.exit(1);
+	});
+}
