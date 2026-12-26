@@ -13,6 +13,7 @@ import { IObservable, IReader } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
+import { ByteSize } from '../../../../platform/files/common/files.js';
 import { getGitHubRepositoryId, getPullRequestUrlKey, parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../platform/github/common/githubUrls.js';
 import { localize } from '../../../../nls.js';
 import { getHighestPriorityPullRequestIcon } from '../../../common/chatPullRequest.js';
@@ -996,6 +997,11 @@ export interface IChat {
 	 * Providers that cannot determine this omit the observable.
 	 */
 	readonly changesSummary?: IObservable<ISessionChangesSummary | undefined>;
+	/** Last measured size of this chat's saved history. Reading it never loads the chat or touches the file. */
+	readonly historySize?: {
+		readonly bytes: IObservable<number | undefined>;
+		refresh(): Promise<void>;
+	};
 	/**
 	 * File changes produced by the chat's **last turn** only (as opposed to the
 	 * cumulative chat {@link changes}). Derived from the chat's live output
@@ -1075,6 +1081,11 @@ export function isSideChatOf(chat: IChat, parentChat: URI): boolean {
 	return chat.origin?.kind === ChatOriginKind.SideChat
 		&& !!chat.origin.parentChat
 		&& isEqual(chat.origin.parentChat, parentChat);
+}
+
+export function getLargeChatHistorySize(chat: IChat, reader: IReader | undefined): string | undefined {
+	const bytes = chat.historySize?.bytes.read(reader);
+	return bytes !== undefined && bytes > ByteSize.GB ? ByteSize.formatSize(bytes) : undefined;
 }
 
 /** The harness a chat of `session` uses: its own, or the session's when it reports none. */

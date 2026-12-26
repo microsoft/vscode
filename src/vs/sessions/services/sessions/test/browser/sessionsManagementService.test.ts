@@ -5285,7 +5285,7 @@ suite('SessionsManagementService', () => {
 			const { customViewService, view, sessionsPartService } = createSessionsManagementService(session, disposables, provider);
 
 			await view.openSession(session.resource);
-			const opening = view.openNewChatInSession(session, { forceNew: true });
+			const opening = view.openNewChatInSession(session, { forceNew: true, onWillOpen: () => assert.fail('superseded chat must not be prefilled') });
 			await creationStarted.p;
 			showTestCustomView(customViewService, disposables);
 			const focusCount = sessionsPartService.focusedSessions.length;

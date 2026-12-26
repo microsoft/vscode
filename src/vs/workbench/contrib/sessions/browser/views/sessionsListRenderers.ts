@@ -64,7 +64,7 @@ import { logSettingExperimentTrigger } from '../../../../../platform/telemetry/c
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
-import { BRANCH_CHANGES_CHANGESET_ID, getChatCapabilities, getGitHubRepositoryOfRemoteFile, getSessionPresentationWorkspace, getSessionStatusMessage, getSessionWorkspaceKind, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionWorkspace, SessionStatus, SessionWorkspaceKind, hasMixedChatHarnesses } from '../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, getChatCapabilities, getGitHubRepositoryOfRemoteFile, getLargeChatHistorySize, getSessionPresentationWorkspace, getSessionStatusMessage, getSessionWorkspaceKind, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionWorkspace, SessionStatus, SessionWorkspaceKind, hasMixedChatHarnesses } from '../../../../services/sessions/common/session.js';
 import { ISessionChangesStats, readChatChangesStats } from '../../../../services/sessions/common/sessionChangesStatsCache.js';
 import { acquireCanvasIconClasses } from '../../../canvases/browser/canvasIcons.js';
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
@@ -382,6 +382,26 @@ function appendSessionMetaItem<T extends HTMLElement>(row: HTMLElement, item: T)
 	}
 	item.classList.add('session-meta-item');
 	return DOM.append(row, item);
+}
+
+function renderHistorySize(size: string | undefined, row: HTMLElement, inlineStore?: DisposableStore): void {
+	if (!size) {
+		return;
+	}
+	const item = $('span.session-meta-item.session-history-size', { 'aria-hidden': 'true' });
+	appendSessionMetaIcon(item, Codicon.warning);
+	item.append(size);
+	if (inlineStore) {
+		row.before(item);
+		inlineStore.add(toDisposable(() => item.remove()));
+	} else {
+		appendSessionMetaItem(row, item);
+	}
+}
+
+function withHistorySizeLabel(label: string, chat: IChat, reader: IReader): string {
+	const size = getLargeChatHistorySize(chat, reader);
+	return size ? localize('largeChatHistoryAria', "{0}, large chat history, {1}", label, size) : label;
 }
 
 export const INSET_ROW_GAP = 2;
@@ -912,6 +932,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 			// While searching, a done chat on its own row names the field it matched in that its row doesn't show: in its
 			// details row, or next to its title when it has none.
 			const searchHint = element.standalone ? this.rowConfig.getSearchHint?.(element, showsFolder && folderLabel ? [folderLabel] : []) : undefined;
+			const historySize = getLargeChatHistorySize(element.chat, reader);
 			DOM.clearNode(template.titleSearchHint);
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !showDetailsRow);
 			if (searchHint && !showDetailsRow) {
@@ -971,6 +992,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				if (searchHint) {
 					renderSearchHint(appendSessionMetaItem(row, $('span.session-search-hint')), searchHint, reader.store);
 				}
+				renderHistorySize(historySize, row);
 				return;
 			}
 
@@ -1001,6 +1023,11 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 					DOM.append(template.folderRow, $('span.session-chat-separator', undefined, '\u00B7'));
 				}
 				renderTime(DOM.append(template.folderRow, $('span.session-chat-time')), updatedAt);
+			}
+			if (showDetailsRow) {
+				renderHistorySize(historySize, template.folderRow);
+			} else {
+				renderHistorySize(historySize, template.titleSearchHint, reader.store);
 			}
 		}));
 		template.elementDisposables.add(autorun(reader => {
@@ -2177,25 +2204,20 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			// While searching, name the field the session matched in that its row and section headers don't show: in the
 			// details row, also while the session is active, or next to the title when the row has no details row.
 			const nestedStatus = this.rowConfig.nestedStatus;
-			const nestedEnabled = !!nestedStatus?.enabled.read(reader) && !isTitleOnlySession(element, reader, this.rowConfig);
+			const nestedEnabled = !!nestedStatus?.enabled.read(reader) && hasDetailsRow;
 			const searchHint = this.rowConfig.getSearchHint?.(element, hasDetailsRow && !hideDetails && badgeLabel ? [badgeLabel] : []);
+			const mainChat = element.mainChat.read(reader);
+			const historySize = getLargeChatHistorySize(mainChat, reader);
 			template.titleSearchHint.classList.toggle('visible', !!searchHint && !hasDetailsRow);
 			if (searchHint && !hasDetailsRow) {
 				renderSearchHint(template.titleSearchHint, searchHint, reader.store);
 			}
 
-			// Title-only rows have no details row.
-			if (isTitleOnlySession(element, reader, this.rowConfig)) {
+			if (!hasDetailsRow) {
 				descriptionDisposable.clear();
 				timeDisposable.clear();
-				return;
-			}
-
-			if (this.rowConfig.compact()) {
-				descriptionDisposable.clear();
-				timeDisposable.clear();
-
-				if (workspaceBadgeLabel) {
+				renderHistorySize(historySize, template.titleSearchHint, reader.store);
+				if (workspaceBadgeLabel && !isTitleOnlySession(element, reader, this.rowConfig)) {
 					DOM.append(template.compactHoverDescription, $('span.session-badge', undefined, workspaceBadgeLabel));
 				}
 				return;
@@ -2208,11 +2230,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			};
 
 			const showsMainChatDiffStats = this.rowConfig.deriveStatusFromMainChat && (workspace?.folders.length ?? 0) > 1;
-			rowObservesMainChatBranchChanges = !!showsMainChatDiffStats && isOpenChat(element, element.mainChat.read(reader), this.options.mainWindowShown, reader);
+			rowObservesMainChatBranchChanges = !!showsMainChatDiffStats && isOpenChat(element, mainChat, this.options.mainWindowShown, reader);
 			const diffStats = showsMainChatDiffStats
-				? getSessionListChatDiffStats(element, element.mainChat.read(reader), this.options.mainWindowShown, reader)
+				? getSessionListChatDiffStats(element, mainChat, this.options.mainWindowShown, reader)
 				: getSessionDiffStats(element, reader);
-			const mainChat = element.mainChat.read(reader);
 			const timeDate = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), this.rowConfig.showMetadataWhileActive?.(element));
 			const statusMessage = getSessionStatusMessage(sessionStatus, description)
 				?? (sessionStatus === SessionStatus.Completed ? this.rowConfig.getCompletedStatusMessage?.(element, reader) : undefined);
@@ -2298,6 +2319,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (searchHint) {
 					renderSearchHint(appendSessionMetaItem(row, $('span.session-search-hint')), searchHint, reader.store);
 				}
+				renderHistorySize(historySize, row);
 				return;
 			}
 
@@ -2345,6 +2367,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				renderTime(DOM.append(template.detailsRow, $('span.session-time')), timeDate);
 			} else {
 				timeDisposable.clear();
+			}
+			if (historySize) {
+				appendSeparator();
+				renderHistorySize(historySize, template.detailsRow);
 			}
 		}));
 
@@ -3976,6 +4002,7 @@ export class SessionsAccessibilityProvider {
 				if (diffStats) {
 					label = localize('sessionChatItemChangesAria', "{0}, {1} lines added, {2} lines removed", label, diffStats.insertions, diffStats.deletions);
 				}
+				label = withHistorySizeLabel(label, element.chat, reader);
 				const harnessLabel = this.options?.getChatHarnessLabel?.(element.session, element.chat, reader);
 				if (harnessLabel) {
 					label = localize('sessionChatItemHarnessAria', "{0}, uses harness {1}", label, harnessLabel);
@@ -4108,6 +4135,7 @@ export class SessionsAccessibilityProvider {
 			} else {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
+			label = withHistorySizeLabel(label, mainChat, reader);
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
 			const attention = this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig, reader));
 			if (attention) {

@@ -332,9 +332,10 @@ export class EditorWindowSessionsService extends Disposable implements ISessions
 	async openNewChatInSession(session: ISession, options?: IOpenNewChatInSessionOptions): Promise<void> {
 		// A later open supersedes this one while its provider creates the chat, and it supersedes an earlier one, as the Agents window's does
 		const token = this._open.start();
-		const { from: _from, ...createOptions } = options ?? {};
+		const { from: _from, onWillOpen, ...createOptions } = options ?? {};
 		const chat = await this._sessionsManagementService.createNewChatInSession(session, Object.keys(createOptions).length ? createOptions : undefined);
 		if (chat && !token.isCancellationRequested) {
+			onWillOpen?.(chat);
 			await this._presenter.openChat(session, chat.resource);
 		}
 	}

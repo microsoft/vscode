@@ -242,7 +242,10 @@ export interface IOpenChatOptions extends IOpenSessionOptions, INavigationOrigin
 	readonly referenceChatResource?: URI;
 }
 
-export interface IOpenNewChatInSessionOptions extends ICreateNewChatInSessionOptions, INavigationOrigin { }
+export interface IOpenNewChatInSessionOptions extends ICreateNewChatInSessionOptions, INavigationOrigin {
+	/** Seeds a fresh chat's draft after creation, only if this open still owns navigation. */
+	readonly onWillOpen?: (chat: IChat) => void;
+}
 
 export interface IOpenSessionsOptions extends IOpenSessionOptions {
 	readonly activate?: 'first' | 'last' | false;
@@ -2471,16 +2474,20 @@ export class SessionsService extends Disposable implements ISessionsService {
 		this._cancelRestore();
 		this._beginNavigation('explicit');
 		const token = this._startOpenSession();
-		const { from, ...createOptions } = options ?? {};
+		const { from, onWillOpen, ...createOptions } = options ?? {};
 		const chat = await this.sessionsManagementService.createNewChatInSession(session, Object.keys(createOptions).length ? createOptions : undefined);
 		if (!chat || token.isCancellationRequested) {
 			return;
 		}
 
+		onWillOpen?.(chat);
 		const navigation = this._navigation.beginSessionOpen('explicit', token);
 		try {
-			this._activate(this._navigationTarget(session, from), undefined, 'explicit');
+			this._activate(this._navigationTarget(session, from), !!onWillOpen, 'explicit');
 			this._visibility.setActiveChat(session, chat);
+			if (onWillOpen) {
+				this._focusActivePane();
+			}
 			navigation.complete();
 		} finally {
 			navigation.cancel();

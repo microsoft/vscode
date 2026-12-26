@@ -39,6 +39,7 @@ import { EDITOR_DRAG_AND_DROP_BACKGROUND } from '../../../../common/theme.js';
 import { ChatContentMarkdownRenderer } from '../../../chat/browser/widget/chatContentMarkdownRenderer.js';
 import { chatPersistentContentVisibleClass, ChatWidget } from '../../../chat/browser/widget/chatWidget.js';
 import { SESSIONS_CHAT_CONTENT_HORIZONTAL_PADDING } from '../../../chat/browser/widget/chatOptions.js';
+import { IChatInputNotificationService } from '../../../chat/browser/widget/input/chatInputNotificationService.js';
 import { IChatRespondent, IChatWidget, isResponseSelectionSupported, setModelPreservingInputTypedWhileLoading } from '../../../chat/browser/chat.js';
 import { IChatOpen, IChatOpenDiagnosticsService } from '../../../chat/common/chatOpenDiagnosticsService.js';
 import { ChatSendResult, ElicitationState, IChatModelReference, IChatService, IChatToolInvocation, ResponseModelState } from '../../../chat/common/chatService/chatService.js';
@@ -79,6 +80,7 @@ import { setupVoiceInputDecorations } from './voiceInputDecorations.js';
 import { INewChatVoiceTargetService } from './newChatVoice.js';
 import { ISessionsChatViewStateService } from './chatViewStateService.js';
 import { ExternalSessionBanner } from './externalSessionBanner.js';
+import { watchChatHistorySize } from './chatWidgetUtils.js';
 import { ISessionOpenTelemetryService } from '../sessionOpenTelemetryService.js';
 import { ISessionArchiveNudgeTarget, SessionArchiveNudge } from './sessionArchiveNudge.js';
 import { SessionComparisonResult } from './sessionComparisonResult.js';
@@ -507,6 +509,7 @@ export class ChatView extends AbstractChatView {
 		@IScheduledChatsService private readonly scheduledChatsService: IScheduledChatsService,
 		@ISessionComparisonService private readonly comparisonService: ISessionComparisonService,
 		@ITelemetryService telemetryService: ITelemetryService,
+		@IChatInputNotificationService inputNotifications: IChatInputNotificationService,
 	) {
 		super();
 		this._composerOnly = options.inputOnly === true;
@@ -692,6 +695,13 @@ export class ChatView extends AbstractChatView {
 			return isEqual(model?.sessionResource, this._currentChatResourceObs.read(reader))
 				&& !!model && !model.isReadOnly.read(reader) && !this.isLoadingTranscript.read(reader);
 		});
+		const boundChat = derived(this, reader => {
+			const resource = this._loadedChatResource.read(reader);
+			return resource && this._currentSessionObs.read(reader)?.chats.read(reader).find(chat => isEqual(chat.resource, resource));
+		});
+		this._register(autorun(reader => {
+			watchChatHistorySize(this._currentSessionObs.read(reader), boundChat.read(reader), chatModel.read(reader), this._widget.inputPart.inputUri, inputNotifications, reader.store, this.viewStateService);
+		}));
 		this._register(this.scheduledChatsService.registerChatInput(this._widget, this._currentSessionObs, this._currentChatResourceObs,
 			derived(this, reader => this._liveModelReady.read(reader) && !this.isInputBlocked.read(reader))));
 		this._register(this._widget.onDidChangeDraft(() => this._handleDraftInput()));
