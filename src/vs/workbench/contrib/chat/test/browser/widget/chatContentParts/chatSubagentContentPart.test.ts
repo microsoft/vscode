@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { $, EventType, isHTMLElement } from '../../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, EventType, isHTMLElement } from '../../../../../../../base/browser/dom.js';
 import { Action } from '../../../../../../../base/common/actions.js';
 import { timeout } from '../../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../../base/common/codicons.js';
@@ -2120,6 +2120,26 @@ suite('ChatSubagentContentPart', () => {
 				afterHydration: true,
 				afterUnavailable: false,
 			});
+		});
+
+		test('lets the chat response handle the context menu on a completed subagent pill', () => {
+			const part = createPart(createMockToolInvocation({
+				stateType: IChatToolInvocation.StateKind.Completed,
+				toolSpecificData: {
+					kind: 'subagent',
+					description: 'List folder files',
+					chatResource: 'ahp-chat://subagent/test/tool-call',
+					isChatAvailable: true,
+				},
+			}), createMockRenderContext(true, URI.parse('agent-host-copilotcli:/session')));
+			let reachedResponse = false;
+			disposables.add(addDisposableListener(part.domNode, EventType.CONTEXT_MENU, event => {
+				reachedResponse = !event.defaultPrevented;
+			}));
+
+			getPillButton(part.domNode).dispatchEvent(new MouseEvent(EventType.CONTEXT_MENU, { button: 2, bubbles: true, cancelable: true }));
+
+			assert.ok(reachedResponse);
 		});
 
 		test('should use a menu snapshot without persistent menu or action-view listeners', () => {
