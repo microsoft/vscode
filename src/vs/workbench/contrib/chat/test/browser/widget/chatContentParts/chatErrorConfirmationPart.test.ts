@@ -17,6 +17,7 @@ import { IChatAccessibilityService, IChatWidgetService } from '../../../../brows
 import { ChatErrorConfirmationContentPart } from '../../../../browser/widget/chatContentParts/chatErrorConfirmationPart.js';
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatErrorLevel, IChatSendRequestOptions, IChatService } from '../../../../common/chatService/chatService.js';
+import { IChatEditingSession } from '../../../../common/editing/chatEditingService.js';
 import { IChatModel, IChatRequestModel } from '../../../../common/model/chatModel.js';
 import { IChatErrorDetailsPart, IChatResponseViewModel } from '../../../../common/model/chatViewModel.js';
 import { IChatAgentData } from '../../../../common/participants/chatAgents.js';
@@ -34,10 +35,16 @@ suite('ChatErrorConfirmationContentPart', () => {
 			const resend = new DeferredPromise<void>();
 			let resendCallCount = 0;
 			let resendCall: { requestId: string; options: IChatSendRequestOptions | undefined; preserveRequestId: boolean | undefined } | undefined;
+			const restoredSnapshots: Array<{ requestId: string; stopId: string | undefined }> = [];
 			let acceptedSession: URI | undefined;
+			const editingSession = upcastPartial<IChatEditingSession>({
+				restoreSnapshot: async (requestId: string, stopId: string | undefined) => {
+					restoredSnapshots.push({ requestId, stopId });
+				},
+			});
 			const chatService = new class extends mock<IChatService>() {
 				override getSession(): IChatModel {
-					return upcastPartial<IChatModel>({ getRequests: () => [request] });
+					return upcastPartial<IChatModel>({ getRequests: () => [request], editingSession });
 				}
 
 				override async resendRequest(request: IChatRequestModel, options?: IChatSendRequestOptions, preserveRequestId?: boolean): Promise<void> {
@@ -109,12 +116,14 @@ suite('ChatErrorConfirmationContentPart', () => {
 				labels: buttons.map(button => button.textContent),
 				roles: buttons.map(button => button.getAttribute('role')),
 				acceptedSession: acceptedSession?.toString(),
+				restoredSnapshots,
 				resendCallCount,
 				resendCall,
 			}, {
 				labels: [label, 'Try Another Way'],
 				roles: ['button', 'button'],
 				acceptedSession: sessionResource.toString(),
+				restoredSnapshots: kind === 'policy retry' ? [{ requestId: request.id, stopId: undefined }] : [],
 				resendCallCount: 1,
 				resendCall: {
 					requestId: request.id,
