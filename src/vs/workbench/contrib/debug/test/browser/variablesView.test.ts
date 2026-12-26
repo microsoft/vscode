@@ -11,6 +11,8 @@ import { DisposableStore, MutableDisposable } from '../../../../../base/common/l
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { TestClipboardService } from '../../../../../platform/clipboard/test/common/testClipboardService.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -21,12 +23,12 @@ import { NullHoverService } from '../../../../../platform/hover/test/browser/nul
 import { IListService, WorkbenchListWidget } from '../../../../../platform/list/browser/listService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { IView } from '../../../../common/views.js';
+import { IView, IViewDescriptor } from '../../../../common/views.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { DebugExpressionRenderer } from '../../browser/debugExpressionRenderer.js';
-import { EDIT_EXPRESSION_COMMAND_ID } from '../../browser/debugCommands.js';
+import { COPY_VALUE_ID, EDIT_EXPRESSION_COMMAND_ID } from '../../browser/debugCommands.js';
 import { getScopesToAutoExpand, openContextMenuForVariableTreeElement, SET_VARIABLE_ID, VariablesRenderer, VariablesView } from '../../browser/variablesView.js';
-import { IDebugService, IExpression, IScope, IViewModel } from '../../common/debug.js';
+import { IDebugService, IExpression, IScope, IViewModel, VARIABLES_VIEW_ID } from '../../common/debug.js';
 import { canSetVariableValue } from '../../common/debugContext.js';
 import { Expression, Scope, StackFrame, Thread, Variable } from '../../common/debugModel.js';
 import { MockDebugService, MockSession } from '../common/mockDebug.js';
@@ -109,6 +111,28 @@ suite('Debug - Variable Debug View', () => {
 		debugService.getViewModel().getSelectedExpression = () => undefined;
 		instantiationService.stub(IDebugService, debugService);
 	});
+
+	/**
+	 * Sets up the focused stack frame and clipboard for Copy Value, and the Variables view selection when one is given.
+	 * Without a selection, Copy Value is invoked for the variable that is passed to `copy`.
+	 */
+	function setupCopyValue(session: MockSession, selection?: (Variable | Expression)[]) {
+		const clipboard = new TestClipboardService();
+		instantiationService.stub(IClipboardService, clipboard);
+		instantiationService.stub(IDebugService, upcastPartial<IDebugService>({
+			getViewModel: () => upcastPartial<IViewModel>({ focusedStackFrame: upcastPartial<StackFrame>({ frameId: 1 }), focusedSession: session })
+		}));
+		if (selection) {
+			instantiationService.stub(IViewsService, upcastPartial<IViewsService>({
+				getFocusedView: () => upcastPartial<IViewDescriptor>({ id: VARIABLES_VIEW_ID }),
+				getActiveViewWithId: <T extends IView>() => ({ treeSelection: selection }) as unknown as T
+			}));
+		}
+		return {
+			copy: (variable?: Variable | Expression) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(COPY_VALUE_ID)!.handler(accessor, variable, variable && [variable])),
+			readClipboard: () => clipboard.readText(),
+		};
+	}
 
 	test('variable expressions with display type', () => {
 		configurationService.setUserConfiguration('debug.showVariableTypes', true);
@@ -202,6 +226,92 @@ suite('Debug - Variable Debug View', () => {
 		instantiationService.invokeFunction(accessor => command.handler(accessor));
 
 		assert.deepStrictEqual(selected, [{ expression: child, settingWatch: true }]);
+	});
+
+	test('Copy Value with multiple selected variables uses the displayed value only for an unexpanded aggregate placeholder', async () => {
+		const session = new MockSession();
+		const parent = new Expression('watch');
+		const variable = (name: string, displayedValue: string) => new Variable(session, 1, parent, 0, name, name, displayedValue, 0, 0, undefined, undefined);
+		const selection = [
+			variable('noResponse', 'displayed-no-response'),
+			variable('placeholderWithReference', 'displayed-placeholder'),
+			variable('ordinaryText', 'displayed-ordinary'),
+			variable('placeholderWithoutReference', 'displayed-scalar'),
+		];
+		const responses: Record<string, DebugProtocol.EvaluateResponse | undefined> = {
+			noResponse: undefined,
+			placeholderWithReference: { body: { result: '{...}', variablesReference: 7 } } as DebugProtocol.EvaluateResponse,
+			ordinaryText: { body: { result: 'ordinary text', variablesReference: 8 } } as DebugProtocol.EvaluateResponse,
+			placeholderWithoutReference: { body: { result: '{...}', variablesReference: 0 } } as DebugProtocol.EvaluateResponse,
+		};
+		session.evaluate = async expression => responses[expression]!;
+		const { copy, readClipboard } = setupCopyValue(session, selection);
+
+		const copied = copy();
+		selection[1].value = 'updated-placeholder';
+		await copied;
+
+		assert.strictEqual(await readClipboard(), ['displayed-placeholder', 'ordinary text', '{...}'].join('\n'));
+	});
+
+	test('Copy Value strips ANSI codes from the displayed fallback and keeps the placeholder when the displayed value is empty or an error', async () => {
+		const session = Object.assign(new MockSession(), { rememberedCapabilities: { supportsANSIStyling: true } });
+		const parent = new Expression('watch');
+		const variable = (name: string, displayedValue: string, available = true) => new Variable(session, 1, parent, 0, name, name, displayedValue, 0, 0, undefined, undefined, undefined, undefined, available);
+		const lazyFailed = variable('lazyFailed', 'lazy expansion error');
+		lazyFailed.lazyEvaluationFailed = true;
+		const selection = [
+			variable('colored', '\x1b[31mred\x1b[0m'),
+			variable('empty', ''),
+			variable('onlyAnsi', '\x1b[0m'),
+			variable('unavailable', 'child fetch error', false),
+			lazyFailed,
+		];
+		session.evaluate = async () => ({ body: { result: '{...}', variablesReference: 7 } }) as DebugProtocol.EvaluateResponse;
+		const { copy, readClipboard } = setupCopyValue(session, selection);
+
+		await copy();
+
+		assert.strictEqual(await readClipboard(), ['red', '{...}', '{...}', '{...}', '{...}'].join('\n'));
+	});
+
+	for (const [title, evaluateSibling] of [
+		['a rejecting evaluation', async () => { throw new Error('evaluation failed'); }],
+		['a reply without a body', async () => upcastPartial<DebugProtocol.EvaluateResponse>({})],
+	] as const) {
+		test(`Copy Value copies the displayed selection when the evaluation has ${title}`, async () => {
+			const session = new MockSession();
+			const parent = new Expression('watch');
+			const variable = (name: string, displayedValue: string) => new Variable(session, 1, parent, 0, name, name, displayedValue, 0, 0, undefined, undefined);
+			const selection = [variable('ok', 'displayed-ok'), variable('failing', 'displayed-failing')];
+			session.evaluate = async expression => expression === 'failing'
+				? evaluateSibling()
+				: upcastPartial<DebugProtocol.EvaluateResponse>({ body: { result: 'adapter-result', variablesReference: 0 } });
+			const { copy, readClipboard } = setupCopyValue(session, selection);
+
+			const copied = copy();
+			selection[0].value = 'later-frame-ok';
+			selection[1].value = 'later-frame-failing';
+			await copied;
+
+			assert.strictEqual(await readClipboard(), ['displayed-ok', 'displayed-failing'].join('\n'));
+		});
+	}
+
+	test('Copy Value from the variable tooltip uses the displayed aggregate without fetching children', async () => {
+		const session = new MockSession();
+		let childRequests = 0;
+		session.variables = async () => {
+			childRequests++;
+			return upcastPartial<DebugProtocol.VariablesResponse>({ body: { variables: [] } });
+		};
+		session.evaluate = async () => upcastPartial<DebugProtocol.EvaluateResponse>({ body: { result: '{...}', variablesReference: 7 } });
+		const variable = new Variable(session, 1, new Expression('registers'), 7, 'flags', 'flags', '{zero: 1}', 1, 0, undefined, undefined);
+		const { copy, readClipboard } = setupCopyValue(session);
+
+		await copy(variable);
+
+		assert.deepStrictEqual({ clipboardText: await readClipboard(), childRequests }, { clipboardText: '{zero: 1}', childRequests: 0 });
 	});
 
 	test('auto-expands non-expensive scopes among the first three', () => {
