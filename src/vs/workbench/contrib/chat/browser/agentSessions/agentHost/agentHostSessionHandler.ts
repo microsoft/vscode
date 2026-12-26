@@ -4209,6 +4209,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 							throw new Error(localize('agentHost.checkpointHistoryChanged', "The chat history changed before the checkpoint could be restored. Reopen the chat and try again."));
 						}
 						keepTurnId = refreshed.turns[index - 1].id;
+					} else if (boundary < 0) {
+						// An unloaded renderer history is not a request to delete every host turn.
+						throw new Error(localize('agentHost.chatHistoryUnavailable', "The chat history is not fully loaded. Reopen the chat and try again."));
 					}
 				}
 				const truncateAction: ChatTruncatedAction = {
