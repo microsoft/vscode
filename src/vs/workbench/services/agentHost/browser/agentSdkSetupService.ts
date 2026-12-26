@@ -219,8 +219,8 @@ class AgentSdkSetupService extends Disposable implements IAgentSdkSetupService {
 	private _updateSetups(setups: readonly IAgentSdkSetupInfo[]): void {
 		this._setups = setups;
 		for (const setup of setups) {
-			// Any status but `notDownloaded` is the host answering our request.
-			if (setup.download !== 'notDownloaded') {
+			// Config changes can arrive before the host updates the SDK status.
+			if (setup.download === 'downloading' || setup.download === 'ready') {
 				this._pendingRequests.delete(setup.agent);
 			}
 		}
