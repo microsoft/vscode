@@ -8,7 +8,7 @@ import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
 import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
-import { Git } from './git';
+import { Git, IDotGit } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
 import { fromGitUri } from './uri';
@@ -60,6 +60,14 @@ export interface ModelChangeEvent {
 export interface OriginalResourceChangeEvent {
 	repository: Repository;
 	uri: Uri;
+}
+
+/**
+ * What git reports about the repository that contains a path.
+ */
+interface RepositoryLocation {
+	readonly repositoryRoot: string;
+	readonly unsafeRepositoryMatch: RegExpMatchArray | null;
 }
 
 interface OpenRepository extends Disposable {
@@ -335,6 +343,14 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 	// Throttle initial repository.status() across repositories to avoid starving the ext host (#318279).
 	private readonly _initialStatusLimiter = new Limiter<void>(5);
+
+	// Repositories open one at a time, but git locates several of them at the same time.
+	private readonly _locateLimiter = new Limiter<RepositoryLocation | undefined>(5);
+
+	// Many paths can be in the same repository, so what git reports about a repository is shared by all of the
+	// `openRepository` calls that are pending at the same time.
+	private readonly _pendingDotGits = new Map<string, Promise<IDotGit>>();
+	private _pendingOpenCount = 0;
 
 	private disposables: Disposable[] = [];
 
@@ -680,8 +696,58 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 	 * Opens the repository at `repoPath`, attaching it if it is detached, and returns it, or `undefined` if it does not
 	 * open, for example because it is ignored or not trusted.
 	 */
+	async openRepository(repoPath: string, options: OpenRepositoryOptions = {}): Promise<Repository | undefined> {
+		this._pendingOpenCount++;
+		try {
+			const location = this._locateLimiter.queue(() => this.locateRepository(repoPath));
+			location.catch(() => { /* handled when the repository opens */ });
+
+			return await this.openLocatedRepository(repoPath, location, options);
+		} finally {
+			if (--this._pendingOpenCount === 0) {
+				this._pendingDotGits.clear();
+			}
+		}
+	}
+
+	/**
+	 * Runs git to locate the repository that contains `repoPath`. This does not depend on the other repositories, so
+	 * it can run while they open. Returns `undefined` if it is not needed.
+	 */
+	private async locateRepository(repoPath: string): Promise<RepositoryLocation | undefined> {
+		if (workspace.getConfiguration('git', Uri.file(repoPath)).get<boolean>('enabled') !== true || await this.getRepositoryExact(repoPath)) {
+			return undefined;
+		}
+
+		const location = await this.getRepositoryRoot(repoPath);
+		const { repositoryRoot, unsafeRepositoryMatch } = location;
+
+		// Only read more if the repository is likely to open
+		if (!unsafeRepositoryMatch
+			&& !this.shouldRepositoryBeIgnored(repositoryRoot)
+			&& !this._closedRepositoriesManager.isRepositoryClosed(repositoryRoot)
+			&& !await this.getRepositoryExact(repositoryRoot)) {
+			await this.getRepositoryDotGit(repositoryRoot).catch(() => { /* handled when the repository opens */ });
+		}
+
+		return location;
+	}
+
+	private getRepositoryDotGit(repositoryRoot: string): Promise<IDotGit> {
+		let dotGit = this._pendingDotGits.get(repositoryRoot);
+		if (!dotGit) {
+			dotGit = this.git.getRepositoryDotGit(repositoryRoot);
+			this._pendingDotGits.set(repositoryRoot, dotGit);
+		}
+
+		return dotGit;
+	}
+
+	/**
+	 * Opens the repositories one at a time and in the order of the calls, so that none opens twice.
+	 */
 	@sequentialize
-	async openRepository(repoPath: string, { openIfClosed = false, openIfParent = false, isFolderLocation = false, isWorkspaceScan = false }: OpenRepositoryOptions = {}): Promise<Repository | undefined> {
+	private async openLocatedRepository(repoPath: string, location: Promise<RepositoryLocation | undefined>, { openIfClosed = false, openIfParent = false, isFolderLocation = false, isWorkspaceScan = false }: OpenRepositoryOptions): Promise<Repository | undefined> {
 		this.logger.trace(`[Model][openRepository] Repository: ${repoPath}`);
 		const existingRepository = await this.getRepositoryExact(repoPath);
 		if (existingRepository) {
@@ -703,7 +769,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			const { repositoryRoot, unsafeRepositoryMatch } = await this.getRepositoryRoot(repoPath);
+			// The location is not known if the repository was open when it was requested, but closed since
+			const { repositoryRoot, unsafeRepositoryMatch } = await location ?? await this.getRepositoryRoot(repoPath);
 			this.logger.trace(`[Model][openRepository] Repository root for path ${repoPath} is: ${repositoryRoot}`);
 
 			const existingRepository = await this.getRepositoryExact(repositoryRoot);
@@ -763,7 +830,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			}
 
 			// Get .git path and real path
-			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
+			const [dotGit, repositoryRootRealPath] = await Promise.all([this.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
 
 			// Handle submodules found by the workspace scan
 			if (isWorkspaceScan && !dotGit.commonPath && dotGit.superProjectPath && config.get<boolean>('detectSubmodules') !== true) {
