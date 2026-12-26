@@ -131,30 +131,51 @@ function reducerBackedEnablementChangeEvent(stateManager: AgentHostStateManager)
 }
 
 /**
- * Enumerate the agent's live additional-chat backings for a session as
- * channel URI strings (backings AH did not stamp with a storage scope).
- * Replaces the removed `IAgent.getChats` for tests that assert additional-chat
- * lifecycle at the agent level (the orchestrator now owns the durable
- * catalog).
+ * The backing Claude has recorded for `chat`, exactly as stored, or `undefined`
+ * when it has none. This is a private read on purpose. A chat has a
+ * provisional runtime from the moment it is created, and no public call
+ * reports such a chat's backing without writing: `recoverLegacyChat`
+ * re-records the chat's scope binding on every call, which would replace
+ * whatever the code under test left there. Reading the stored value changes
+ * nothing.
  */
-function listAdditionalChats(agent: ClaudeAgent, session: URI): string[] {
-	const backings = (agent as unknown as { _chatBackings: Map<string, { readonly sdkSessionId: string }> })._chatBackings;
-	return [...backings].flatMap(([chat]) => !isMintedTestDefaultChat(chat) && requireMintedTestChatOwner(chat) === session.toString() ? [chat] : []);
+function recordedBacking(agent: ClaudeAgent, chat: URI): { readonly sdkSessionId: string; readonly model?: { readonly id: string } } | undefined {
+	return (agent as unknown as { _chatBackings: Map<string, { readonly sdkSessionId: string; readonly model?: { readonly id: string } }> })._chatBackings.get(chat.toString());
 }
 
-function listLiveChats(agent: ClaudeAgent): string[] {
-	const internals = agent as unknown as {
-		_chatBackings: Map<string, { readonly sdkSessionId: string }>;
-		_chatEntriesBySdkId: Map<string, unknown>;
-	};
-	return [...internals._chatBackings].flatMap(([chat, backing]) => internals._chatEntriesBySdkId.has(backing.sdkSessionId) ? [chat] : []);
+/** The chats among `chats` that Claude backs, read with {@link recordedBacking}. */
+function backedChats(agent: ClaudeAgent, chats: readonly URI[]): string[] {
+	return chats.filter(chat => recordedBacking(agent, chat)).map(chat => chat.toString());
 }
 
-function listSessionChatBackings(agent: ClaudeAgent): string[] {
-	const index = (agent as unknown as {
-		_chatBackings: Map<string, { readonly sdkSessionId: string }>;
-	})._chatBackings;
-	return [...index].flatMap(([chat]) => isMintedTestDefaultChat(chat) ? [chat] : []);
+/**
+ * The backed chats among `chats` whose runtime Claude holds, found without
+ * changing Claude's state. A ready runtime is visible to the read-only
+ * `getSessionForTesting`. Otherwise `getMessages` tells a provisional runtime,
+ * which answers without reading the SDK, from a chat with no runtime, which
+ * reads its SDK transcript. Both paths only read; a ready runtime, whose read
+ * would also prime its subagents, never reaches `getMessages` here. The
+ * probe's own reads are appended to `sdk.getSessionMessagesCalls`, and it
+ * needs the SDK fake's default `canLoadWithoutDownload`, under which every
+ * read is passive.
+ */
+async function liveChats({ agent, sdk }: Pick<ITestContext, 'agent' | 'sdk'>, chats: readonly URI[]): Promise<string[]> {
+	const live: string[] = [];
+	for (const chat of chats) {
+		if (!recordedBacking(agent, chat)) {
+			continue;
+		}
+		if (agent.getSessionForTesting(chatContext(chat).resource)) {
+			live.push(chat.toString());
+			continue;
+		}
+		const reads = sdk.getSessionMessagesCalls.length;
+		await agent.chats.getMessages(chat, chatContext(chat));
+		if (sdk.getSessionMessagesCalls.length === reads) {
+			live.push(chat.toString());
+		}
+	}
+	return live;
 }
 
 function defaultChatUri(session: URI): URI {
@@ -282,6 +303,19 @@ function hostCustomizations(stateManager: AgentHostStateManager, session: URI): 
  */
 function getOrCreateActiveClient(agent: ClaudeAgent, chat: URI, clientId: string, hostCustomizations?: readonly Customization[]): IActiveClient {
 	return agent.getOrCreateActiveClient(chat, chatContext(chat), { clientId }, hostCustomizations);
+}
+
+/**
+ * Whether Claude dropped `handle`, the active client it held for (`chat`,
+ * `clientId`): asking for that client again returns a different handle. That
+ * registers a replacement, the same handle the test's next request for the
+ * pair would create; it has no tools or customizations assigned, so it
+ * contributes nothing to the chat and starts no sync. If the handle was kept,
+ * the same handle comes back and nothing changes. Not for use after agent
+ * disposal, where registering a handle leaks it.
+ */
+function activeClientWasDropped(agent: ClaudeAgent, chat: URI, clientId: string, handle: IActiveClient): boolean {
+	return getOrCreateActiveClient(agent, chat, clientId) !== handle;
 }
 
 /**
@@ -3280,7 +3314,7 @@ suite('ClaudeAgent', () => {
 				error => error === failure,
 			);
 			const afterFailure = {
-				liveChats: listLiveChats(agent),
+				liveChats: await liveChats({ agent, sdk }, [chat]),
 				materialized: materialized.length,
 				disposed: sdk.warmQueries[launchesBeforeFailure].asyncDisposeCount,
 			};
@@ -3293,7 +3327,7 @@ suite('ClaudeAgent', () => {
 				launches: sdk.capturedStartupOptions.slice(launchesBeforeFailure).map(options => ({
 					sessionId: options.sessionId, resume: options.resume,
 				})),
-				liveChats: listLiveChats(agent),
+				liveChats: await liveChats({ agent, sdk }, [chat]),
 				materialized: materialized.map(event => event.chat.toString()),
 			}, {
 				afterFailure: { liveChats: [], materialized: 0, disposed: 1 },
@@ -3324,7 +3358,7 @@ suite('ClaudeAgent', () => {
 		);
 		const afterFailure = {
 			startups: sdk.startupCallCount,
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.length,
 			baselines: checkpointService.baselineCalls.length,
 		};
@@ -3366,7 +3400,7 @@ suite('ClaudeAgent', () => {
 		);
 		const afterFailure = {
 			startups: sdk.startupCallCount,
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.length,
 			baselines: checkpointService.baselineCalls.length,
 		};
@@ -4982,7 +5016,7 @@ suite('ClaudeAgent', () => {
 			resume: sdk.capturedStartupOptions[0].resume,
 			aborted: sdk.capturedStartupOptions[0].abortController?.signal.aborted,
 			disposed: sdk.warmQueries[0].asyncDisposeCount,
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.map(event => event.chat.toString()),
 		}, { resume: sessionId, aborted: true, disposed: 1, liveChats: [], materialized: [] });
 	});
@@ -5026,7 +5060,7 @@ suite('ClaudeAgent', () => {
 			send: await outcome,
 			materialized: materialized.length,
 			queries: sdk.warmQueries.reduce((total, query) => total + query.queryCallCount, 0),
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 		};
 		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
 		await agent.chats.sendMessage(chat, 'next send', [workspace], undefined, 'turn-next', undefined, undefined, chatContext(chat));
@@ -5877,8 +5911,8 @@ suite('ClaudeAgent', () => {
 
 		await assert.rejects(agent.chats.disposeChat(chat, chatContext(chat)), failure);
 		assert.deepStrictEqual({
-			liveChats: listLiveChats(agent),
-			additionalChats: listAdditionalChats(agent, created.session),
+			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chat]),
+			additionalChats: backedChats(agent, [chat]),
 		}, { liveChats: [defaultChatUri(created.session).toString()], additionalChats: [] });
 		await agent.chats.disposeChat(chat, chatContext(chat));
 	});
@@ -10299,13 +10333,13 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			handle.tools = [{ name: 'stale', inputSchema: { type: 'object' } }];
 			handle.customizations = [makeClientCustomization('https://stale', 'Stale')];
 			await tick();
-			snapshots.push({ reused, before, after: session.getClientTools('client-1'), registrations: agent['_activeClientHandles'].size });
+			snapshots.push({ reused, before, after: session.getClientTools('client-1'), dropped: activeClientWasDropped(agent, chat, 'client-1', handle) });
 		}
 		assert.deepStrictEqual({ snapshots, syncCalls: pm.syncCalls }, {
 			snapshots: [
-				{ reused: true, before: ['first'], after: [], registrations: 0 },
-				{ reused: true, before: ['second'], after: [], registrations: 0 },
-				{ reused: true, before: ['third'], after: [], registrations: 0 },
+				{ reused: true, before: ['first'], after: [], dropped: true },
+				{ reused: true, before: ['second'], after: [], dropped: true },
+				{ reused: true, before: ['third'], after: [], dropped: true },
 			],
 			syncCalls: [],
 		});
@@ -10330,11 +10364,16 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 				stale.customizations = [makeClientCustomization('https://stale', 'Stale')];
 			}
 			await tick();
-			snapshots.push({ terminal, registrations: agent['_activeClientHandles'].size, syncCalls: pm.syncCalls });
+			// Agent disposal has no public probe: registering a handle afterwards would leak it.
+			const dropped = terminal === 'shutdown' ? [
+				activeClientWasDropped(agent, defaultChatUri(created.session), 'client-1', handle),
+				activeClientWasDropped(agent, URI.parse(buildChatUri(created.session.toString(), 'unbacked')), 'client-2', unbackedHandle),
+			] : undefined;
+			snapshots.push({ terminal, dropped, syncCalls: pm.syncCalls });
 		}
 		assert.deepStrictEqual(snapshots, [
-			{ terminal: 'shutdown', registrations: 0, syncCalls: [] },
-			{ terminal: 'dispose', registrations: 0, syncCalls: [] },
+			{ terminal: 'shutdown', dropped: [true, true], syncCalls: [] },
+			{ terminal: 'dispose', dropped: undefined, syncCalls: [] },
 		]);
 	});
 
@@ -11507,14 +11546,14 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		const chatUri = URI.parse(buildChatUri(created.session.toString(), 'chat-1'));
 
 		await agent.chats.createChat(chatUri, created.session, { ...resolvedChatOptions() });
-		const afterCreate = listAdditionalChats(agent, created.session);
+		const afterCreate = backedChats(agent, [chatUri]);
 
 		// Idempotent re-create must not duplicate the catalog entry.
 		await agent.chats.createChat(chatUri, created.session, { ...resolvedChatOptions() });
-		const afterRecreate = listAdditionalChats(agent, created.session);
+		const afterRecreate = backedChats(agent, [chatUri]);
 
 		await agent.chats.disposeChat(chatUri, chatContext(chatUri));
-		const afterDispose = listAdditionalChats(agent, created.session);
+		const afterDispose = backedChats(agent, [chatUri]);
 
 		assert.deepStrictEqual({ afterCreate, afterRecreate, afterDispose }, {
 			afterCreate: [chatUri.toString()],
@@ -11672,7 +11711,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.createChat(defaultChat, created.session, { ...resolvedChatOptions() });
 		await agent.chats.disposeChat(defaultChat, chatContext(defaultChat));
 
-		assert.deepStrictEqual(listAdditionalChats(agent, created.session), []);
+		assert.deepStrictEqual(backedChats(agent, [defaultChat]), []);
 	});
 
 	test('chat backings retain only provider chat data', async () => {
@@ -11684,11 +11723,8 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await bindDefaultChat(agent, created.session);
 		const additionalChat = URI.parse(buildChatUri(created.session.toString(), 'chat-1'));
 		const additional = await agent.chats.createChat(additionalChat, created.session, { model: { id: 'claude-opus-4.6' }, ...resolvedChatOptions() });
-		const backings = (agent as unknown as {
-			_chatBackings: Map<string, { readonly sdkSessionId: string; readonly model?: { readonly id: string } }>;
-		})._chatBackings;
 
-		assert.deepStrictEqual([...backings].map(([chat, backing]) => ({ chat, backing })), [
+		assert.deepStrictEqual([defaultChat, additionalChat].map(chat => ({ chat: chat.toString(), backing: recordedBacking(agent, chat) })), [
 			{ chat: defaultChat.toString(), backing: { sdkSessionId: created.sdkSessionId } },
 			{ chat: additionalChat.toString(), backing: { sdkSessionId: AgentSession.id(additional!.backingSession!), model: { id: 'claude-opus-4.6' } } },
 		]);
@@ -11932,7 +11968,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		assert.deepStrictEqual({
 			forkCall,
-			chats: listAdditionalChats(agent, created.session),
+			chats: backedChats(agent, [chatUri]),
 			startupResume: sdk.capturedStartupOptions[0]?.resume,
 		}, {
 			forkCall: { sessionId: parentId, options: { upToMessageId: 'a1' } },
@@ -12130,7 +12166,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		assert.deepStrictEqual({
 			forked: sdk.forkSessionCalls.length,
-			chats: listAdditionalChats(agent, created.session),
+			chats: backedChats(agent, [chatUri]),
 		}, {
 			forked: 0,
 			chats: [chatUri.toString()],
@@ -12341,8 +12377,8 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await disposeSession(agent, created.session);
 
 		assert.deepStrictEqual({
-			backings: listAdditionalChats(agent, created.session),
-			liveChats: listLiveChats(agent),
+			backings: backedChats(agent, [chatUri]),
+			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chatUri]),
 			defaultSession: agent.getSessionForTesting(created.session),
 		}, {
 			backings: [chatUri.toString()],
@@ -12351,7 +12387,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		});
 
 		await agent.chats.disposeChat(chatUri, chatContext(chatUri));
-		assert.deepStrictEqual(listAdditionalChats(agent, created.session), []);
+		assert.deepStrictEqual(backedChats(agent, [chatUri]), []);
 	});
 
 	test('disposeChat removes a host-bound default-chat provisional', async () => {
@@ -12360,11 +12396,11 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		const session = AgentSession.uri('claude', 'unbound-default');
 		await createSession(agent, { session, workingDirectories: [URI.file('/work')] });
 		await bindDefaultChat(agent, session);
-		assert.deepStrictEqual(listSessionChatBackings(agent), [defaultChatUri(session).toString()]);
+		assert.deepStrictEqual(backedChats(agent, [defaultChatUri(session)]), [defaultChatUri(session).toString()]);
 
 		await agent.chats.disposeChat(defaultChatUri(session), chatContext(defaultChatUri(session)));
 
-		assert.deepStrictEqual(listSessionChatBackings(agent), []);
+		assert.deepStrictEqual(backedChats(agent, [defaultChatUri(session)]), []);
 	});
 
 	test('releaseChat releases only the addressed live chat', async () => {
@@ -12385,8 +12421,8 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.releaseChat(additionalChat, chatContext(additionalChat));
 
 		assert.deepStrictEqual({
-			liveChats: listLiveChats(agent),
-			backings: listAdditionalChats(agent, session),
+			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
+			backings: backedChats(agent, [additionalChat]),
 		}, {
 			liveChats: [defaultChat.toString()],
 			backings: [additionalChat.toString()],
@@ -12395,9 +12431,9 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.releaseChat(defaultChat, chatContext(defaultChat));
 
 		assert.deepStrictEqual({
-			liveChats: listLiveChats(agent),
-			sessionChatBackings: listSessionChatBackings(agent),
-			backings: listAdditionalChats(agent, session),
+			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
+			sessionChatBackings: backedChats(agent, [defaultChat]),
+			backings: backedChats(agent, [additionalChat]),
 		}, {
 			liveChats: [],
 			sessionChatBackings: [defaultChat.toString()],
@@ -12489,7 +12525,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.sendMessage(chatB, 'to b', undefined, undefined, 'turn-b', undefined, undefined, chatContext(chatB));
 
 		assert.deepStrictEqual({
-			chats: listAdditionalChats(agent, created.session).sort(),
+			chats: backedChats(agent, [chatA, chatB]).sort(),
 			resumeA: sdk.capturedStartupOptions[0]?.resume,
 			resumeB: sdk.capturedStartupOptions[1]?.resume,
 			parentMaterialized: sdk.capturedStartupOptions.some(o => o.sessionId === parentId),
@@ -12521,7 +12557,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			fork: { source: defaultChatUri(created.session), turnId: 'u1' },
 		});
 		const providerData = createResult?.providerData;
-		const catalogBefore = listAdditionalChats(ctxA.agent, created.session);
+		const catalogBefore = backedChats(ctxA.agent, [chatUri]);
 
 		// --- Simulate a restart: a brand-new agent over the SAME database.
 		// Nothing carries over in memory; the parent + forked transcripts
@@ -12537,7 +12573,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		await ctxB.agent.materializeChat!(chatUri, created.session, providerData);
 		// Catalog reappears from the re-attached live backing without SDK contact.
-		const catalogAfter = listAdditionalChats(ctxB.agent, created.session);
+		const catalogAfter = backedChats(ctxB.agent, [chatUri]);
 
 		// First send on the restored chat resumes its forked chat with
 		// the persisted model override — history + per-chat model both came back.
@@ -12548,7 +12584,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			providerData: providerData && JSON.parse(providerData),
 			catalogBefore,
 			catalogAfter,
-			liveChats: listLiveChats(ctxB.agent),
+			liveChats: await liveChats(ctxB, [chatUri]),
 			resume: ctxB.sdk.capturedStartupOptions[0]?.resume,
 			model: ctxB.sdk.capturedStartupOptions[0]?.model,
 		}, {
@@ -12819,10 +12855,10 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		const chatUri = URI.parse(buildChatUri(created.session.toString(), 'chat-1'));
 
 		await agent.chats!.createChat(chatUri, created.session, { ...resolvedChatOptions() });
-		const afterCreate = listAdditionalChats(agent, created.session);
+		const afterCreate = backedChats(agent, [chatUri]);
 
 		await agent.chats!.disposeChat(chatUri, chatContext(chatUri));
-		const afterDispose = listAdditionalChats(agent, created.session);
+		const afterDispose = backedChats(agent, [chatUri]);
 
 		assert.deepStrictEqual({ afterCreate, afterDispose }, {
 			afterCreate: [chatUri.toString()],
@@ -12850,7 +12886,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		assert.deepStrictEqual({
 			forkCall,
-			chats: listAdditionalChats(agent, created.session),
+			chats: backedChats(agent, [chatUri]),
 			startupResume: sdk.capturedStartupOptions[0]?.resume,
 		}, {
 			forkCall: { sessionId: parentId, options: { upToMessageId: 'a1' } },
@@ -13006,7 +13042,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 			providerData: result && result.providerData ? JSON.parse(result.providerData) : undefined,
 			backingSession: result?.backingSession,
 			resume: sdk.capturedStartupOptions[0]?.resume,
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chatUri]),
 		}, {
 			providerData: { sdkSessionId: sessionId },
 			// The recovered SDK session shares the top-level session's own id —
@@ -13040,7 +13076,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		assert.deepStrictEqual({
 			first: first && first.providerData ? JSON.parse(first.providerData) : undefined,
 			second: second && second.providerData ? JSON.parse(second.providerData) : undefined,
-			liveChats: listLiveChats(agent),
+			liveChats: await liveChats({ agent, sdk }, [chatUri]),
 			resume: sdk.capturedStartupOptions[0]?.resume,
 			startupCount: sdk.capturedStartupOptions.length,
 		}, {
@@ -13061,7 +13097,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 
 		assert.deepStrictEqual({
 			result,
-			backing: (agent as unknown as { _chatBackings: Map<string, unknown> })._chatBackings.get(chat.toString()),
+			backing: recordedBacking(agent, chat),
 		}, {
 			result: undefined,
 			backing: undefined,
@@ -13089,7 +13125,7 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 
 		await agent.materializeChat!(chat, { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(owner), resource: storage }, undefined);
 
-		assert.deepStrictEqual(JSON.stringify((agent as unknown as { _chatBackings: Map<string, unknown> })._chatBackings.get(chat.toString())), JSON.stringify({ sdkSessionId: 'stored-here' }));
+		assert.deepStrictEqual(recordedBacking(agent, chat), { sdkSessionId: 'stored-here' });
 	});
 });
 
