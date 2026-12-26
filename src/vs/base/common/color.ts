@@ -677,7 +677,7 @@ export namespace Color {
 				if (css.startsWith('rgba(')) {
 					const color = css.match(/rgba\((?<r>(?:\+|-)?\d+), *(?<g>(?:\+|-)?\d+), *(?<b>(?:\+|-)?\d+), *(?<a>(?:\+|-)?\d+(\.\d+)?)\)/);
 					if (!color) {
-						throw new Error('Invalid color format ' + css);
+						return null;
 					}
 					const r = parseInt(color.groups?.r ?? '0');
 					const g = parseInt(color.groups?.g ?? '0');
@@ -688,7 +688,7 @@ export namespace Color {
 				if (css.startsWith('rgb(')) {
 					const color = css.match(/rgb\((?<r>(?:\+|-)?\d+), *(?<g>(?:\+|-)?\d+), *(?<b>(?:\+|-)?\d+)\)/);
 					if (!color) {
-						throw new Error('Invalid color format ' + css);
+						return null;
 					}
 					const r = parseInt(color.groups?.r ?? '0');
 					const g = parseInt(color.groups?.g ?? '0');
