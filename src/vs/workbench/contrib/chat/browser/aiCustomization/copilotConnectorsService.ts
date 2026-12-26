@@ -48,6 +48,8 @@ const maxMcpServersPerConnector = 64;
 const refreshInterval = 60_000;
 const connectionPollInterval = 2_000;
 const connectionTimeout = 5 * 60_000;
+/** How long `not_connected` must persist after `pending` before a connect is reported as declined. */
+const connectionDeclinedGracePeriod = 10_000;
 const maxConnectCatalogResets = 3;
 const requestTimeout = 30_000;
 /** Scopes of the Copilot credential forwarded to the Agent Host; Connectors are only available on GitHub.com. */
@@ -58,6 +60,7 @@ interface IConnectorConnectionPollState {
 	readonly initialStatus: CopilotConnectorConnectionStatus | undefined;
 	readonly deadline: number;
 	observedPending: boolean;
+	notConnectedSince?: number;
 }
 
 export class CopilotConnectorsError extends Error {
@@ -509,10 +512,15 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 		// The catalog may briefly report the pre-connect state after the PUT, and the user may
 		// legitimately take a long time on the consent page. So `not_connected` (and an `error`
 		// that was already present before connecting) is only treated as terminal once this
-		// connect has been observed as `pending`; a new `error` is terminal immediately.
+		// connect has been observed as `pending`; a new `error` is terminal immediately. The
+		// catalog can also briefly report `not_connected` between `pending` and `connected` when
+		// consent completes, so `not_connected` must persist for a grace period to count as declined.
 		while (Date.now() < state.deadline) {
 			const refreshed = await this.refresh(token, 'mutationReconciliation');
 			const connector = refreshed.find(connector => connector.name === name);
+			if (connector?.connectionStatus !== 'not_connected') {
+				state.notConnectedSince = undefined;
+			}
 			switch (connector?.connectionStatus) {
 				case 'connected':
 					return;
@@ -526,7 +534,10 @@ export class CopilotConnectorsService extends Disposable implements ICopilotConn
 					break;
 				case 'not_connected':
 					if (state.observedPending) {
-						throw createConnectionFailedError(connector);
+						state.notConnectedSince ??= Date.now();
+						if (Date.now() - state.notConnectedSince >= connectionDeclinedGracePeriod) {
+							throw createConnectionFailedError(connector);
+						}
 					}
 					break;
 			}
