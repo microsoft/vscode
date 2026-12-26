@@ -286,6 +286,7 @@ export class View extends ViewEventHandler {
 				// painters such as the minimap's also start or stop painting.
 				this.render(false, true);
 			}));
+			this._renderer.add(this._editorViewGpu.onDidRestore(() => this.render(false, false)));
 		}
 		this._viewLines.setViewGpuContext(this._viewGpuContext);
 		// The editorView renderer paints the text itself: `ViewLines` renders no

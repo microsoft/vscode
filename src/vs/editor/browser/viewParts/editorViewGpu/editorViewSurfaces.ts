@@ -11,7 +11,7 @@ import type { EditorView } from './editorViewTypes.js';
 export interface IEditorViewSurfaceHost {
 	/** The renderer while it paints the editor, else `undefined`. */
 	getEditorView(): EditorView | undefined;
-	/** Fires when {@link getEditorView} changes. */
+	/** Fires when {@link getEditorView} changes, or when the canvases may have lost their contents. */
 	readonly onDidChangeEditorView: Event<void>;
 	/** Bring the renderer's 0-based view lines `[start, end)` up to date with the view model. */
 	syncLines(start: number, end: number): void;
