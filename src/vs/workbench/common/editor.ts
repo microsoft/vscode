@@ -1378,6 +1378,7 @@ interface IEditorPartConfiguration {
 	allowDropIntoGroup?: boolean;
 	dragToOpenWindow?: boolean;
 	centeredLayoutFixedWidth?: boolean;
+	centeredLayoutMarginMinimum?: number;
 	doubleClickTabToToggleEditorGroupSizes?: 'maximize' | 'expand' | 'off';
 	autoExpandMinimizedGroups?: boolean;
 	editorActionsLocation?: 'default' | 'titleBar' | 'hidden';
