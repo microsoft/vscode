@@ -12,6 +12,18 @@ import * as viewEvents from '../../../common/viewEvents.js';
 import { ViewContext } from '../../../common/viewModel/viewContext.js';
 import { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 
+/** What the overlay paints of a decoration whose `className` another renderer may paint. */
+export const enum DecorationDomPaint {
+	/** Nothing: the other renderer paints it all. */
+	None,
+	/** All but its background color, which the other renderer paints below the text. */
+	ExceptBackground,
+	All,
+}
+
+/** Outranks the class's own rules, even `!important` ones. */
+const NO_BACKGROUND_STYLE = 'background-color:transparent !important;';
+
 interface INormalDecoration {
 	readonly range: Range;
 	readonly className: string;
@@ -22,20 +34,21 @@ interface INormalDecoration {
 export class DecorationsOverlay extends DynamicViewOverlay {
 
 	private readonly _context: ViewContext;
-	private readonly _shouldRenderDecoration: (decoration: ViewModelDecoration) => boolean;
-	/** Whether {@link _shouldRenderDecoration} can change with focus, as the editorView renderer's does. */
+	/** Depends only on the decoration's `className` and focus. */
+	private readonly _getDomPaint: (decoration: ViewModelDecoration) => DecorationDomPaint;
+	/** Whether {@link _getDomPaint} can change with focus, as the editorView renderer's does. */
 	private readonly _filtersByFocus: boolean;
 	private _typicalHalfwidthCharacterWidth: number;
 	private _renderResult: string[] | null;
 
 	constructor(
 		context: ViewContext,
-		shouldRenderDecoration?: (decoration: ViewModelDecoration) => boolean,
+		getDomPaint?: (decoration: ViewModelDecoration) => DecorationDomPaint,
 	) {
 		super();
 		this._context = context;
-		this._shouldRenderDecoration = shouldRenderDecoration ?? (() => true);
-		this._filtersByFocus = shouldRenderDecoration !== undefined;
+		this._getDomPaint = getDomPaint ?? (() => DecorationDomPaint.All);
+		this._filtersByFocus = getDomPaint !== undefined;
 		const options = this._context.configuration.options;
 		this._typicalHalfwidthCharacterWidth = options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
 		this._renderResult = null;
@@ -88,11 +101,20 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 		// Keep only decorations with `className`
 		let decorations: ViewModelDecoration[] = [];
 		let decorationsLen = 0;
+		const withoutBackground = new Set<string>();
 		for (let i = 0, len = _decorations.length; i < len; i++) {
 			const d = _decorations[i];
-			if (d.options.className && this._shouldRenderDecoration(d)) {
-				decorations[decorationsLen++] = d;
+			if (!d.options.className) {
+				continue;
 			}
+			const paint = this._getDomPaint(d);
+			if (paint === DecorationDomPaint.None) {
+				continue;
+			}
+			if (paint === DecorationDomPaint.ExceptBackground) {
+				withoutBackground.add(d.options.className);
+			}
+			decorations[decorationsLen++] = d;
 		}
 
 		// Sort decorations for consistent render output
@@ -125,12 +147,12 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 		}
 
 		// Render first whole line decorations and then regular decorations
-		this._renderWholeLineDecorations(ctx, decorations, output);
-		this._renderNormalDecorations(ctx, decorations, output);
+		this._renderWholeLineDecorations(ctx, decorations, withoutBackground, output);
+		this._renderNormalDecorations(ctx, decorations, withoutBackground, output);
 		this._renderResult = output;
 	}
 
-	private _renderWholeLineDecorations(ctx: RenderingContext, decorations: ViewModelDecoration[], output: string[]): void {
+	private _renderWholeLineDecorations(ctx: RenderingContext, decorations: ViewModelDecoration[], withoutBackground: ReadonlySet<string>, output: string[]): void {
 		const visibleStartLineNumber = ctx.visibleRange.startLineNumber;
 		const visibleEndLineNumber = ctx.visibleRange.endLineNumber;
 
@@ -144,7 +166,9 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 			const decorationOutput = (
 				'<div class="cdr '
 				+ d.options.className
-				+ '" style="left:0;width:100%;"></div>'
+				+ '" style="left:0;width:100%;'
+				+ (withoutBackground.has(d.options.className!) ? NO_BACKGROUND_STYLE : '')
+				+ '"></div>'
 			);
 
 			const startLineNumber = Math.max(d.range.startLineNumber, visibleStartLineNumber);
@@ -156,7 +180,7 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 		}
 	}
 
-	private _renderNormalDecorations(ctx: RenderingContext, decorations: ViewModelDecoration[], output: string[]): void {
+	private _renderNormalDecorations(ctx: RenderingContext, decorations: ViewModelDecoration[], withoutBackground: ReadonlySet<string>, output: string[]): void {
 		const visibleStartLineNumber = ctx.visibleRange.startLineNumber;
 
 		let prevClassName: string | null = null;
@@ -223,13 +247,14 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 				decoration.className,
 				decoration.shouldFillLineOnLineBreak,
 				decoration.showIfCollapsed,
+				withoutBackground.has(decoration.className) ? NO_BACKGROUND_STYLE : '',
 				visibleStartLineNumber,
 				output,
 			);
 		}
 	}
 
-	private _renderNormalDecoration(linesVisibleRanges: LineVisibleRanges[] | null, className: string, shouldFillLineOnLineBreak: boolean, showIfCollapsed: boolean, visibleStartLineNumber: number, output: string[]): void {
+	private _renderNormalDecoration(linesVisibleRanges: LineVisibleRanges[] | null, className: string, shouldFillLineOnLineBreak: boolean, showIfCollapsed: boolean, extraStyle: string, visibleStartLineNumber: number, output: string[]): void {
 		if (!linesVisibleRanges) {
 			return;
 		}
@@ -265,6 +290,7 @@ export class DecorationsOverlay extends DynamicViewOverlay {
 						'100%;' :
 						(String(visibleRange.width) + 'px;')
 					)
+					+ extraStyle
 					+ '"></div>'
 				);
 				output[lineIndex] += decorationOutput;

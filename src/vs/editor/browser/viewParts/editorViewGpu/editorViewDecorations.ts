@@ -10,11 +10,29 @@ import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDec
 import { mainWindow } from '../../../../base/browser/window.js';
 import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
+import { DecorationDomPaint } from '../decorations/decorations.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
 interface IResolvedDecorationPaint {
 	readonly styleId: number;
 	readonly kinds: readonly DecorationKindInput[];
+	/** What the kinds leave to the DOM overlay. */
+	readonly domPaint: DecorationDomPaint;
+}
+
+/** Elements that carry a `className` decoration's class, and what its style is compared with. */
+interface IContentProbe {
+	readonly line: HTMLElement;
+	readonly baseline: HTMLElement;
+	readonly probe: HTMLElement;
+}
+
+/** Elements that carry an inline decoration's class, and what its style is compared with. */
+interface IInlineProbe {
+	readonly line: HTMLElement;
+	readonly baseline: HTMLElement;
+	readonly probe: HTMLElement;
+	readonly tokenProbe: HTMLElement;
 }
 
 interface IBorderSide {
@@ -167,17 +185,14 @@ export class EditorViewDecorationResolver {
 	private readonly _styleIds = new Map<string, number>();
 	private _focused = false;
 	private readonly _container: HTMLElement;
-	private readonly _baseline: HTMLElement;
-	private readonly _probe: HTMLElement;
+	private _contentProbe: IContentProbe;
 	private _nextStyleId = 1;
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
 	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
-	private readonly _inlineBaseline: HTMLElement;
-	private readonly _inlineProbe: HTMLElement;
-	private readonly _inlineTokenProbe: HTMLElement;
+	private _inlineProbe: IInlineProbe;
 	private _nextInlineStyleId = 1;
 	private _inlineBoxes = false;
 	private _inlineBlocks = false;
@@ -188,6 +203,10 @@ export class EditorViewDecorationResolver {
 	private readonly _labelProbe: HTMLElement;
 	private _labelFontId: string | undefined;
 	private _labelGeneration = 0;
+
+	/** Whether {@link prepare} keeps the probes attached while it reads one class after another. */
+	private _preparing = false;
+	private _readDetached = false;
 
 	constructor(private readonly _editorRoot: HTMLElement) {
 		// Auxiliary documents disallow element creation to preserve the main DOM realm.
@@ -200,17 +219,8 @@ export class EditorViewDecorationResolver {
 		this._container.style.width = '100px';
 		this._container.style.height = '20px';
 
-		const line = document.createElement('div');
-		line.style.width = '100px';
-		line.style.height = '20px';
-		this._baseline = document.createElement('div');
-		this._baseline.className = 'cdr';
-		this._probe = document.createElement('div');
-		// The size of a rendered `.cdr` box, which a `::before` can fill.
-		this._probe.style.width = '100px';
-		this._probe.style.height = '20px';
-		line.append(this._baseline, this._probe);
-		this._container.append(line);
+		this._contentProbe = this._createContentProbe();
+		this._container.append(this._contentProbe.line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
 		// so view-line-scoped decoration selectors match, and the view lines'
@@ -222,16 +232,8 @@ export class EditorViewDecorationResolver {
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';
-		const inlineLine = document.createElement('div');
-		inlineLine.className = 'view-line';
-		const inlineParent = document.createElement('span');
-		inlineParent.style.color = INLINE_SENTINEL_COLOR;
-		this._inlineBaseline = document.createElement('span');
-		this._inlineProbe = document.createElement('span');
-		this._inlineTokenProbe = document.createElement('span');
-		inlineParent.append(this._inlineBaseline, this._inlineProbe, this._inlineTokenProbe);
-		inlineLine.append(inlineParent);
-		this._inlineContainer.append(inlineLine);
+		this._inlineProbe = this._createInlineProbe();
+		this._inlineContainer.append(this._inlineProbe.line);
 
 		// Mirrors the empty span a view line renders for before/after content,
 		// `.view-lines > .view-line > span > span.className`, in the editor's
@@ -251,7 +253,131 @@ export class EditorViewDecorationResolver {
 		this._labelContainer.append(labelLine);
 	}
 
+	private _createContentProbe(): IContentProbe {
+		const document = mainWindow.document;
+		const line = document.createElement('div');
+		line.style.width = '100px';
+		line.style.height = '20px';
+		const baseline = document.createElement('div');
+		baseline.className = 'cdr';
+		const probe = document.createElement('div');
+		// The size of a rendered `.cdr` box, which a `::before` can fill.
+		probe.style.width = '100px';
+		probe.style.height = '20px';
+		line.append(baseline, probe);
+		return { line, baseline, probe };
+	}
+
+	private _createInlineProbe(): IInlineProbe {
+		const document = mainWindow.document;
+		const line = document.createElement('div');
+		line.className = 'view-line';
+		const parent = document.createElement('span');
+		parent.style.color = INLINE_SENTINEL_COLOR;
+		const baseline = document.createElement('span');
+		const probe = document.createElement('span');
+		const tokenProbe = document.createElement('span');
+		parent.append(baseline, probe, tokenProbe);
+		line.append(parent);
+		return { line, baseline, probe, tokenProbe };
+	}
+
+	/**
+	 * Resolve the classes of `decorations` that nothing resolved yet together.
+	 * On its own, each class attaches its probes and reads them, which makes the
+	 * browser recalculate styles and lay out for every one: a frame that shows
+	 * hundreds of new decoration types would do so hundreds of times. Here the
+	 * probes of all of them are attached at once, so the browser does it once.
+	 */
+	public prepare(decorations: readonly ViewModelDecoration[]): void {
+		const contentCache = this._caches[this._focused ? 1 : 0];
+		const content = new Set<string>();
+		const inline = new Set<string>();
+		for (const { options } of decorations) {
+			const className = options.className?.trim();
+			if (className && !contentCache.has(className)) {
+				content.add(className);
+			}
+			for (const inlineClassName of [options.inlineClassName, options.before?.inlineClassName, options.after?.inlineClassName]) {
+				if (inlineClassName && !(this._inlineCache.has(inlineClassName) && this._mouseCursorCache.has(inlineClassName))) {
+					inline.add(inlineClassName);
+				}
+			}
+		}
+		if (content.size + inline.size < 2) {
+			// Resolving it when it is needed costs the same.
+			return;
+		}
+
+		const contentProbes = Array.from(content, className => {
+			const probe = this._createContentProbe();
+			probe.probe.className = `cdr ${className}`;
+			return { className, probe };
+		});
+		const inlineProbes = Array.from(inline, className => {
+			const probe = this._createInlineProbe();
+			probe.baseline.className = 'mtk1';
+			probe.probe.className = className;
+			probe.tokenProbe.className = `mtk1 ${className}`;
+			return { className, probe };
+		});
+		const contentProbe = this._contentProbe;
+		const inlineProbe = this._inlineProbe;
+		this._container.replaceChildren(...contentProbes.map(({ probe }) => probe.line));
+		this._inlineContainer.replaceChildren(...inlineProbes.map(({ probe }) => probe.line));
+		this._editorRoot.append(this._container, this._inlineContainer);
+		this._preparing = true;
+		try {
+			for (const { className, probe } of contentProbes) {
+				this._contentProbe = probe;
+				this._resolvePaint(className);
+			}
+			for (const { className, probe } of inlineProbes) {
+				this._inlineProbe = probe;
+				this.resolveMouseCursor(className);
+				this.resolveInlineStyle(className);
+			}
+		} finally {
+			this._preparing = false;
+			this._container.remove();
+			this._inlineContainer.remove();
+			this._contentProbe = contentProbe;
+			this._inlineProbe = inlineProbe;
+			this._container.replaceChildren(contentProbe.line);
+			this._inlineContainer.replaceChildren(inlineProbe.line);
+		}
+	}
+
+	private _attach(container: HTMLElement): void {
+		if (!this._preparing) {
+			this._editorRoot.append(container);
+		}
+	}
+
+	private _detach(container: HTMLElement): void {
+		if (!this._preparing) {
+			container.remove();
+		}
+	}
+
+	/** The window to read styles through. */
+	private _styleWindow(): Window | null {
+		if (!this._editorRoot.isConnected) {
+			this._readDetached = true;
+		}
+		return this._editorRoot.ownerDocument.defaultView;
+	}
+
+	/**
+	 * Whether anything was resolved while the editor was not in a document,
+	 * where every computed value is empty, since the last {@link clear}.
+	 */
+	public get readDetached(): boolean {
+		return this._readDetached;
+	}
+
 	public clear(): void {
+		this._readDetached = false;
 		for (const cache of this._caches) {
 			cache.clear();
 		}
@@ -323,7 +449,7 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readContentLabel(className: string, pseudo: '::before' | '::after'): IContentLabel | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
@@ -467,17 +593,17 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readInlineWidth(className: string): number | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
-		this._inlineProbe.className = className;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.probe.className = className;
+		this._attach(this._inlineContainer);
 		try {
-			const display = window.getComputedStyle(this._inlineProbe).display;
+			const display = window.getComputedStyle(this._inlineProbe.probe).display;
 			// Without a box, sizes read as computed values, which need no layout.
-			this._inlineProbe.style.display = 'none';
-			const style = window.getComputedStyle(this._inlineProbe);
+			this._inlineProbe.probe.style.display = 'none';
+			const style = window.getComputedStyle(this._inlineProbe.probe);
 			const length = (property: string) => {
 				const value = style.getPropertyValue(property);
 				return value === 'auto' ? 0 : value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
@@ -498,8 +624,8 @@ export class EditorViewDecorationResolver {
 			}
 			return Number.isFinite(width) ? Math.max(0, width) : undefined;
 		} finally {
-			this._inlineProbe.style.display = '';
-			this._inlineContainer.remove();
+			this._inlineProbe.probe.style.display = '';
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -526,18 +652,18 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readInlineStyle(className: string): IInlineTextStyle | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
-		this._inlineBaseline.className = 'mtk1';
-		this._inlineProbe.className = className;
-		this._inlineTokenProbe.className = `mtk1 ${className}`;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.baseline.className = 'mtk1';
+		this._inlineProbe.probe.className = className;
+		this._inlineProbe.tokenProbe.className = `mtk1 ${className}`;
+		this._attach(this._inlineContainer);
 		try {
-			const baseline = window.getComputedStyle(this._inlineBaseline);
-			const style = window.getComputedStyle(this._inlineProbe);
-			const tokenStyle = window.getComputedStyle(this._inlineTokenProbe);
+			const baseline = window.getComputedStyle(this._inlineProbe.baseline);
+			const style = window.getComputedStyle(this._inlineProbe.probe);
+			const tokenStyle = window.getComputedStyle(this._inlineProbe.tokenProbe);
 			if (style.display === 'none' || Number.parseFloat(style.fontSize) === 0) {
 				return { id: this._nextInlineStyleId++, collapsed: true };
 			}
@@ -580,7 +706,7 @@ export class EditorViewDecorationResolver {
 				...(block ? { block } : {}),
 			};
 		} finally {
-			this._inlineContainer.remove();
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -592,9 +718,9 @@ export class EditorViewDecorationResolver {
 	 */
 	private _readInlineBlock(window: Window, paint: IInlineBoxStyle | undefined): IInlineTextStyle | undefined {
 		// Without a box, sizes read as computed values, which need no layout.
-		this._inlineProbe.style.display = 'none';
+		this._inlineProbe.probe.style.display = 'none';
 		try {
-			const style = window.getComputedStyle(this._inlineProbe);
+			const style = window.getComputedStyle(this._inlineProbe.probe);
 			const length = (property: string) => {
 				const value = style.getPropertyValue(property);
 				return value.endsWith('px') ? Number.parseFloat(value) : Number.NaN;
@@ -633,7 +759,7 @@ export class EditorViewDecorationResolver {
 				...(marginLeft > 0 || marginRight > 0 ? { margins: [Math.max(0, marginLeft), Math.max(0, marginRight)] as const } : {}),
 			};
 		} finally {
-			this._inlineProbe.style.display = '';
+			this._inlineProbe.probe.style.display = '';
 		}
 	}
 
@@ -655,18 +781,18 @@ export class EditorViewDecorationResolver {
 	}
 
 	private _readMouseCursor(className: string): string | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
-		this._inlineBaseline.className = 'mtk1';
-		this._inlineTokenProbe.className = `mtk1 ${className}`;
-		this._editorRoot.append(this._inlineContainer);
+		this._inlineProbe.baseline.className = 'mtk1';
+		this._inlineProbe.tokenProbe.className = `mtk1 ${className}`;
+		this._attach(this._inlineContainer);
 		try {
-			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
-			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
+			const cursor = window.getComputedStyle(this._inlineProbe.tokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineProbe.baseline).cursor ? cursor : undefined;
 		} finally {
-			this._inlineContainer.remove();
+			this._detach(this._inlineContainer);
 		}
 	}
 
@@ -766,10 +892,17 @@ export class EditorViewDecorationResolver {
 		return style.fontFamily === baseline.fontFamily || style.fontFamily.startsWith(`${baseline.fontFamily},`);
 	}
 
-	public ownsContentDecoration(decoration: ViewModelDecoration): boolean {
-		return this.resolve(decoration, 0) !== undefined;
+	/**
+	 * What the DOM overlay must paint of `decoration`'s `className`, in the
+	 * current focus state. The overlay sits above the text, so a background
+	 * there covers it.
+	 */
+	public getContentDecorationDomPaint(decoration: ViewModelDecoration): DecorationDomPaint {
+		const className = decoration.options.className?.trim();
+		return (className ? this._resolvePaint(className)?.domPaint : undefined) ?? DecorationDomPaint.All;
 	}
 
+	/** The paint the renderer draws of `decoration`'s `className`; see {@link getContentDecorationDomPaint} for the rest. */
 	public resolve(decoration: ViewModelDecoration, firstId: number, strokeStyles?: readonly DecorationStrokeStyle[]): readonly DecorationInput[] | undefined {
 		const className = decoration.options.className?.trim();
 		if (!className) {
@@ -821,110 +954,134 @@ export class EditorViewDecorationResolver {
 			return cached ?? undefined;
 		}
 
-		const kinds = this._readComputedPaint(className);
+		const paint = this._readComputedPaint(className);
 		let resolved: IResolvedDecorationPaint | undefined;
-		if (kinds) {
+		if (paint) {
 			let styleId = this._styleIds.get(className);
 			if (styleId === undefined) {
 				styleId = this._nextStyleId++;
 				this._styleIds.set(className, styleId);
 			}
-			resolved = { styleId, kinds };
+			resolved = { styleId, ...paint };
 		}
 		cache.set(className, resolved ?? null);
 		return resolved;
 	}
 
-	private _readComputedPaint(className: string): readonly DecorationKindInput[] | undefined {
-		const window = this._editorRoot.ownerDocument.defaultView;
+	private _readComputedPaint(className: string): Omit<IResolvedDecorationPaint, 'styleId'> | undefined {
+		const window = this._styleWindow();
 		if (!window) {
 			return undefined;
 		}
 
-		this._probe.className = `cdr ${className}`;
-		this._editorRoot.append(this._container);
+		const { baseline: baselineProbe, probe } = this._contentProbe;
+		probe.className = `cdr ${className}`;
+		this._attach(this._container);
 		try {
-			const baseline = window.getComputedStyle(this._baseline);
-			const style = window.getComputedStyle(this._probe);
-			const before = window.getComputedStyle(this._probe, '::before');
-			const after = window.getComputedStyle(this._probe, '::after');
-
-			if (this._hasUnsupportedPaint(style, baseline)
-				|| this._pseudoElementPaints(after)) {
+			const baseline = window.getComputedStyle(baselineProbe);
+			const style = window.getComputedStyle(probe);
+			if (this._changesBackground(style, baseline)) {
 				return undefined;
 			}
-			const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._baseline, '::before'));
-			if (boxFill === null) {
-				return undefined;
-			}
-
-			const kinds: DecorationKindInput[] = [];
 			const background = this._visibleColor(style.backgroundColor);
-			const hasImage = style.backgroundImage !== 'none';
-			if (background && hasImage) {
-				return undefined;
+			// Its background can be drawn below the text apart from the rest.
+			const plainBackground = background !== undefined && !this._changesBox(style, baseline);
+			const kinds = this._readFullPaint(window, style, baseline, background, plainBackground);
+			if (kinds) {
+				return { kinds, domPaint: DecorationDomPaint.None };
 			}
-			if (background) {
-				kinds.push({ kind: 'background', color: this._packColor(background) });
-			}
-			if (hasImage) {
-				const waveColor = this._readWaveColor(style);
-				if (!waveColor) {
-					return undefined;
-				}
-				kinds.push({
-					kind: 'underline',
-					color: this._packColor(waveColor),
-					style: 'wavy',
-					width: 3,
-					inside: true,
-				});
-			}
-			const stroke = this._readBorderPaint(style);
-			if (stroke === null) {
-				return undefined;
-			}
-			if (stroke) {
-				kinds.push(stroke);
-			}
-			// A child paints after its parent's background and border.
-			if (boxFill) {
-				kinds.push({ kind: 'background', color: this._packColor(boxFill) });
-			}
-			return kinds.length > 0 ? kinds : undefined;
+			return plainBackground
+				? { kinds: [{ kind: 'background', color: this._packColor(background) }], domPaint: DecorationDomPaint.ExceptBackground }
+				: undefined;
 		} finally {
-			this._container.remove();
-			this._probe.className = '';
+			this._detach(this._container);
 		}
 	}
 
-	private _hasUnsupportedPaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
-		if (this._hasVisibleOutline(style)) {
-			return true;
+	/**
+	 * All the paint of the content probe, or `undefined` if the renderer can't
+	 * draw some of it. It draws square corners only; `squareCorners` accepts
+	 * them for rounded ones, which the overlay would draw over the text.
+	 */
+	private _readFullPaint(window: Window, style: CSSStyleDeclaration, baseline: CSSStyleDeclaration, background: Color | undefined, squareCorners: boolean): readonly DecorationKindInput[] | undefined {
+		const before = window.getComputedStyle(this._contentProbe.probe, '::before');
+		const after = window.getComputedStyle(this._contentProbe.probe, '::after');
+		if (this._hasUnsupportedPaint(style, baseline)
+			|| (!squareCorners && this._differs(style, baseline, ['border-radius']))
+			|| this._pseudoElementPaints(after)) {
+			return undefined;
+		}
+		const boxFill = this._readBoxFill(style, before, window.getComputedStyle(this._contentProbe.baseline, '::before'));
+		if (boxFill === null) {
+			return undefined;
 		}
 
-		const properties = [
-			'opacity',
-			'box-shadow',
-			'text-shadow',
-			'filter',
-			'backdrop-filter',
-			'transform',
-			'mix-blend-mode',
-			'clip-path',
-			'mask-image',
-			'border-radius',
-			'text-decoration-line',
-		];
-		if (properties.some(property =>
-			style.getPropertyValue(property) !== baseline.getPropertyValue(property)
-		)) {
-			return true;
+		const kinds: DecorationKindInput[] = [];
+		const hasImage = style.backgroundImage !== 'none';
+		if (background && hasImage) {
+			return undefined;
 		}
-		const paddingChanged = ['top', 'right', 'bottom', 'left'].some(side =>
-			style.getPropertyValue(`padding-${side}`) !== baseline.getPropertyValue(`padding-${side}`)
-		);
-		return paddingChanged && style.boxSizing !== 'border-box';
+		if (background) {
+			kinds.push({ kind: 'background', color: this._packColor(background) });
+		}
+		if (hasImage) {
+			const waveColor = this._readWaveColor(style);
+			if (!waveColor) {
+				return undefined;
+			}
+			kinds.push({
+				kind: 'underline',
+				color: this._packColor(waveColor),
+				style: 'wavy',
+				width: 3,
+				inside: true,
+			});
+		}
+		const stroke = this._readBorderPaint(style);
+		if (stroke === null) {
+			return undefined;
+		}
+		if (stroke) {
+			kinds.push(stroke);
+		}
+		// A child paints after its parent's background and border.
+		if (boxFill) {
+			kinds.push({ kind: 'background', color: this._packColor(boxFill) });
+		}
+		return kinds.length > 0 ? kinds : undefined;
+	}
+
+	/** Whether the class draws its background color otherwise than as a plain fill of its range. */
+	private _changesBackground(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		const paddingChanged = this._differs(style, baseline, ['top', 'right', 'bottom', 'left'].map(side => `padding-${side}`));
+		return (paddingChanged && style.boxSizing !== 'border-box')
+			|| this._differs(style, baseline, [
+				'opacity',
+				'filter',
+				'backdrop-filter',
+				'transform',
+				'mix-blend-mode',
+				'clip-path',
+				'mask-image',
+			]);
+	}
+
+	/** Whether the class hides, moves or resizes the box the overlay gives it, as a rounded dot does. */
+	private _changesBox(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		// Fractional display scales round used sizes, so they aren't exact.
+		const resized = (['width', 'height'] as const).some(property =>
+			Math.abs(Number.parseFloat(style[property]) - Number.parseFloat(this._contentProbe.probe.style[property])) > 0.5);
+		return resized
+			|| this._differs(style, baseline, ['display', 'top', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left']);
+	}
+
+	private _hasUnsupportedPaint(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration): boolean {
+		return this._hasVisibleOutline(style)
+			|| this._differs(style, baseline, ['box-shadow', 'text-shadow', 'text-decoration-line']);
+	}
+
+	private _differs(style: CSSStyleDeclaration, baseline: CSSStyleDeclaration, properties: readonly string[]): boolean {
+		return properties.some(property => style.getPropertyValue(property) !== baseline.getPropertyValue(property));
 	}
 
 	private _pseudoElementPaints(style: CSSStyleDeclaration): boolean {
