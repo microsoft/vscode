@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as fs from 'fs';
+import { tmpdir } from 'os';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { join } from '../../../../base/common/path.js';
 import { isLinux, isWindows, OperatingSystem } from '../../../../base/common/platform.js';
@@ -143,9 +145,16 @@ suite('EnvironmentService', () => {
 			return;
 		}
 
+		const origHome = process.env['HOME'];
 		const origPortable = process.env['VSCODE_PORTABLE'];
 		const origXdgConfigHome = process.env['XDG_CONFIG_HOME'];
+		const root = fs.mkdtempSync(join(tmpdir(), 'vscode-env-service-'));
 		store.add(toDisposable(() => {
+			if (typeof origHome === 'string') {
+				process.env['HOME'] = origHome;
+			} else {
+				delete process.env['HOME'];
+			}
 			if (typeof origPortable === 'string') {
 				process.env['VSCODE_PORTABLE'] = origPortable;
 			} else {
@@ -156,12 +165,20 @@ suite('EnvironmentService', () => {
 			} else {
 				delete process.env['XDG_CONFIG_HOME'];
 			}
+			fs.rmSync(root, { recursive: true, force: true });
 		}));
 
+		const tempHome = join(root, 'home');
+		const tempXdgConfigHome = join(root, 'xdg-config');
+		const xdgArgvPath = join(tempXdgConfigHome, product.dataFolderName, 'argv.json');
+		fs.mkdirSync(join(tempXdgConfigHome, product.dataFolderName), { recursive: true });
+		fs.writeFileSync(xdgArgvPath, '{}');
+
+		process.env['HOME'] = tempHome;
 		delete process.env['VSCODE_PORTABLE'];
-		process.env['XDG_CONFIG_HOME'] = '/custom/nonexistent-xdg-config';
+		process.env['XDG_CONFIG_HOME'] = tempXdgConfigHome;
 
 		const service = new NativeEnvironmentService(parseArgs([], OPTIONS), { _serviceBrand: undefined, ...product });
-		assert.strictEqual(service.argvResource.toString(), URI.file(join('/custom/nonexistent-xdg-config', product.dataFolderName, 'argv.json')).toString());
+		assert.strictEqual(service.argvResource.toString(), URI.file(xdgArgvPath).toString());
 	});
 });
