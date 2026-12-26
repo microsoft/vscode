@@ -8,8 +8,9 @@ import type { ModelInfo, OnElicitation, Options, SDKSessionInfo, SDKUserMessage 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import * as fs from 'fs/promises';
 import { Limiter, retry, SequencerByKey } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { SetMap } from '../../../../base/common/map.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
@@ -484,6 +485,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * inside the send sequencer.
 	 */
 	private readonly _sessionSequencer = new SequencerByKey<string>();
+
+	/** Sends still waiting in {@link _sessionSequencer}, by chat, so an abort of that chat also cancels the ones that have not started. */
+	private readonly _waitingSends = new SetMap<string, CancellationTokenSource>();
 
 	private readonly _metadataStore: ClaudeSessionMetadataStore;
 	private readonly _terminalOutputs: ClaudeTerminalOutputs;
@@ -2394,8 +2398,17 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		const sendContext = this._requireChatContext(chat, operationContext, 'sendMessage');
 		const clientTelemetryContext = URI.isUri(operationContext) ? undefined : operationContext?.clientTelemetryContext;
 		const context = this._resolveChatContext(chat, sendContext);
+		const chatKey = chat.toString();
+		const waiting = new CancellationTokenSource();
+		this._waitingSends.add(chatKey, waiting);
 
 		return this._sessionSequencer.queue(context.sequencerKey, async () => {
+			this._waitingSends.delete(chatKey, waiting);
+			const cancelled = waiting.token.isCancellationRequested;
+			waiting.dispose();
+			if (cancelled) {
+				throw new CancellationError();
+			}
 			const current = this._resolveChatContext(chat, sendContext);
 			const session = await this._ensureResolvedChatSession(current, workingDirectories);
 			// The send carries the host's latest customization snapshot. An
@@ -2460,6 +2473,11 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	private async _abortSession(chat: URI, context: URI | IAgentChatContext): Promise<void> {
 		resolveAgentChatContext(context, chat);
 		// Abort bypasses the send sequencer because the current send is waiting for this turn to end.
+		// Sends queued behind it were made before this abort, so they are cancelled before they start.
+		// `chats.abort` carries no turn id: this relies on the host having at most one live turn per
+		// chat, and cancels every send waiting for the chat, including one of a turn the host has
+		// already superseded.
+		this._waitingSends.forEach(chat.toString(), waiting => waiting.cancel());
 		const sess = this._findChatByUri(chat);
 		if (!sess) {
 			return;
