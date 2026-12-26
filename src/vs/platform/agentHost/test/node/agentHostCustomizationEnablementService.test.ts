@@ -983,24 +983,25 @@ suite('AgentHostCustomizationEnablementService', () => {
 		}
 	});
 
-	test('models working-directory states without treating pending as workspace-less', () => {
-		worktree.pending.add(AgentSession.id(session));
-		assert.deepStrictEqual(service.getWorkingDirectoryState(session), { kind: 'pending' });
-		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'workingDirectory' });
-		assert.deepStrictEqual(service.setEnablement(session, plugin, CustomizationEnablementKind.Global, false), { kind: 'pending', reason: 'workingDirectory' });
+	test('models working-directory states without treating pending as workspace-less', async () => {
+		const sessionWithoutDir = 'ahp://copilot/session-no-dir';
+		state.createSession(makeSummary(sessionWithoutDir));
+		await service.initializeSession(sessionWithoutDir);
+		assert.deepStrictEqual(service.getWorkingDirectoryState(sessionWithoutDir), { kind: 'pending' });
+		assert.deepStrictEqual(service.resolve(sessionWithoutDir, plugin), { kind: 'pending', reason: 'workingDirectory' });
+		assert.deepStrictEqual(service.setEnablement(sessionWithoutDir, plugin, CustomizationEnablementKind.Global, false), { kind: 'pending', reason: 'workingDirectory' });
 		assert.deepStrictEqual(storage.get('customizationEnablement'), { global: { 'file:///plugins/example': false } });
 
-		worktree.pending.delete(AgentSession.id(session));
-		state.setSessionMeta(session, withSessionWorkspaceless(undefined, true));
-		assert.deepStrictEqual(service.getWorkingDirectoryState(session), { kind: 'workspaceless' });
+		state.setSessionMeta(sessionWithoutDir, withSessionWorkspaceless(undefined, true));
+		assert.deepStrictEqual(service.getWorkingDirectoryState(sessionWithoutDir), { kind: 'workspaceless' });
 
-		state.setSessionMeta(session, undefined);
-		worktree.pending.add(AgentSession.id(session));
-		assert.deepStrictEqual(service.getWorkingDirectoryState(session), { kind: 'pending' });
+		state.setSessionMeta(sessionWithoutDir, undefined);
+		worktree.pending.add(AgentSession.id(sessionWithoutDir));
+		assert.deepStrictEqual(service.getWorkingDirectoryState(sessionWithoutDir), { kind: 'pending' });
 
-		worktree.pending.delete(AgentSession.id(session));
-		state.dispatchServerAction(session, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
-		const directoryState = service.getWorkingDirectoryState(session);
+		worktree.pending.delete(AgentSession.id(sessionWithoutDir));
+		state.dispatchServerAction(sessionWithoutDir, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
+		const directoryState = service.getWorkingDirectoryState(sessionWithoutDir);
 		assert.deepStrictEqual(directoryState.kind === 'directory' ? { kind: directoryState.kind, uri: directoryState.uri.toString() } : directoryState, { kind: 'directory', uri: workspace.toString() });
 	});
 
@@ -1124,31 +1125,32 @@ suite('AgentHostCustomizationEnablementService', () => {
 		});
 	});
 
-	test('announces working-directory and worktree-pending transitions', () => {
-		worktree.pending.add(AgentSession.id(session));
+	test('announces working-directory and worktree-pending transitions', async () => {
+		const sessionWithoutDir = 'ahp://copilot/session-no-dir-transitions';
+		state.createSession(makeSummary(sessionWithoutDir));
+		await service.initializeSession(sessionWithoutDir);
 		const changes: string[][] = [];
 		disposables.add(service.onDidChange(event => changes.push([...event.sessions])));
-		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'workingDirectory' });
+		assert.deepStrictEqual(service.resolve(sessionWithoutDir, plugin), { kind: 'pending', reason: 'workingDirectory' });
 
-		worktree.pending.delete(AgentSession.id(session));
-		worktree.firePendingChange(AgentSession.id(session));
-		assert.strictEqual(service.resolve(session, plugin).kind, 'resolved');
-		state.dispatchServerAction(session, {
+		state.dispatchServerAction(sessionWithoutDir, { type: ActionType.SessionWorkingDirectorySet, directory: workspace.toString() });
+		assert.strictEqual(service.resolve(sessionWithoutDir, plugin).kind, 'resolved');
+		state.dispatchServerAction(sessionWithoutDir, {
 			type: ActionType.SessionWorkingDirectoryReplaced,
 			directory: URI.file('/previous-workspace').toString(),
 			replacement: workspace.toString(),
 		});
 
-		worktree.pending.add(AgentSession.id(session));
-		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'workingDirectory' });
-		worktree.pending.delete(AgentSession.id(session));
-		worktree.firePendingChange(AgentSession.id(session));
+		worktree.pending.add(AgentSession.id(sessionWithoutDir));
+		assert.deepStrictEqual(service.resolve(sessionWithoutDir, plugin), { kind: 'pending', reason: 'workingDirectory' });
+		worktree.pending.delete(AgentSession.id(sessionWithoutDir));
+		worktree.firePendingChange(AgentSession.id(sessionWithoutDir));
 
 		assert.deepStrictEqual({
 			changes,
-			resolution: service.resolve(session, plugin).kind,
+			resolution: service.resolve(sessionWithoutDir, plugin).kind,
 		}, {
-			changes: [[session], [session]],
+			changes: [[sessionWithoutDir], [sessionWithoutDir]],
 			resolution: 'resolved',
 		});
 	});
@@ -1348,7 +1350,10 @@ suite('AgentHostCustomizationEnablementService', () => {
 
 		// Removing session clears its cached enablement and load promise so re-init reloads.
 		state.createSession(makeSummary(session, [workspace.toString()]));
+		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'session' });
 		await service.initializeSession(session);
-		assert.strictEqual(service.resolve(session, plugin).kind, 'resolved');
+		const reloaded = service.resolve(session, plugin);
+		assert.strictEqual(reloaded.kind, 'resolved');
+		assert.strictEqual(reloaded.enabled, true);
 	});
 });
