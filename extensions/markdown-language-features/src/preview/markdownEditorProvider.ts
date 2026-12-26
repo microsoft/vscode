@@ -280,7 +280,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 	readonly #tryOpenLink: (href: string, fromResource: vscode.Uri) => Promise<boolean>;
 	readonly #telemetryReporter: TelemetryReporter;
 	readonly #telemetrySessions = new Set<MarkdownEditorSessionTelemetry>();
-	readonly #webviewPanels = new Map<vscode.WebviewPanel, AuthenticatedWebview>();
+	readonly #webviewPanels = new Map<vscode.WebviewPanel, { webview: AuthenticatedWebview; formatDocument: () => Promise<void> }>();
 	readonly #configurationUpdaters = new Map<vscode.WebviewPanel, { readonly document: vscode.TextDocument; readonly post: () => void }>();
 	#zoomDelta = 0;
 	readonly #navigation = new Map<vscode.WebviewPanel, MarkdownEditorNavigation>();
@@ -313,6 +313,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		this._register(new vscode.Disposable(() => this.endTelemetrySessions()));
 		this._register(new vscode.Disposable(() => {
 			void vscode.commands.executeCommand('setContext', 'markdownEditorFocus', false);
+			void vscode.commands.executeCommand('setContext', 'markdownEditorEditable', false);
 		}));
 		this._register(new vscode.Disposable(() => disposeAll(this.#providerApiListeners.splice(0))));
 	}
@@ -474,7 +475,6 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			editorWrites.dispose();
 		});
 		const webview = new AuthenticatedWebview(webviewPanel.webview, this.#logger, connection => sync.connect(connection));
-		this.#webviewPanels.set(webviewPanel, webview);
 		const codeBlockEditorProviders = this.#loadCodeBlockEditorProviders(webviewPanel.webview);
 		this.#wireSingle(document, webviewPanel, originalDocument, codeBlockEditorProviders, webview, sync, editorWrites.event, undoGrouper, () => applyingEditorEdit, initialMode);
 	}
@@ -525,11 +525,28 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 		let documentReadonly = document.isReadonly;
 		let userReadonly = this.#getInitialReadonly(document, initialMode);
 		const isEffectiveReadonly = (): boolean => documentReadonly || userReadonly;
+		const updateEditableContext = () => {
+			if (webviewPanel.active) {
+				void vscode.commands.executeCommand('setContext', 'markdownEditorEditable', !isEffectiveReadonly());
+			}
+		};
 		// Inline diff editors are not usage sessions of the Markdown editor itself
 		const telemetry = originalDocument ? undefined : this.#startTelemetrySession(document, webviewPanel, isEffectiveReadonly());
 		let codeBlockEditorProviders: readonly CodeBlockEditorProviderDefinition[] | undefined;
 		let contributionUpdate = 0;
 		const resolveCancellation = new vscode.CancellationTokenSource();
+		this.#webviewPanels.set(webviewPanel, {
+			webview: editorWebview,
+			formatDocument: async () => {
+				await sync.drain();
+				if (isEffectiveReadonly() || !webviewPanel.active || resolveCancellation.token.isCancellationRequested) {
+					return;
+				}
+				undoGrouper.reset(true);
+				await vscode.commands.executeCommand('_workbench.formatActiveDocument', document.uri);
+			},
+		});
+
 		const hostTransports = new Map<string, CodeBlockEditorHostTransportState>();
 		const disposeHostTransport = (runtimeId: string, expected?: CodeBlockEditorHostTransportState): void => {
 			const transport = hostTransports.get(runtimeId);
@@ -718,6 +735,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					return;
 				}
 				userReadonly = message.readonly;
+				updateEditableContext();
 				telemetry?.session.setMode(isEffectiveReadonly() ? 'read' : 'edit');
 				await this.#globalState.update(MarkdownEditorProvider.#readonlyStateKey, message.readonly);
 			},
@@ -848,12 +866,17 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				return;
 			}
 			documentReadonly = changedDocument.isReadonly;
+			updateEditableContext();
 			telemetry?.session.setMode(isEffectiveReadonly() ? 'read' : 'edit');
 			if (editorWebview.ready) {
 				postConfiguration();
 			}
 		});
-		const onDidChangeViewState = webviewPanel.onDidChangeViewState(() => this.#updateEditorFocusContext());
+		updateEditableContext();
+		const onDidChangeViewState = webviewPanel.onDidChangeViewState(() => {
+			updateEditableContext();
+			return this.#updateEditorFocusContext();
+		});
 		const onDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('markdown.experimental.richLinks.enabled', document.uri)) {
 				reloadWebview();
@@ -959,7 +982,10 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 			this.#logger.trace('Markdown editor command', `Ignored ${command} because no Markdown editor is active`);
 			return;
 		}
-		const [activePanel, activeWebview] = activeEntry;
+		const [activePanel, { webview: activeWebview, formatDocument }] = activeEntry;
+		if (command === 'markdown.editor.formatDocument') {
+			return formatDocument();
+		}
 		if (command === 'markdown.editor.zoomIn' || command === 'markdown.editor.zoomOut' || command === 'markdown.editor.resetZoom') {
 			const activeUri = this.#configurationUpdaters.get(activePanel)?.document.uri;
 			const configured = this.#getConfiguredZoom(activeUri);
