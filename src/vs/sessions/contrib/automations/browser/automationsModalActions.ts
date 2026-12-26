@@ -230,7 +230,7 @@ registerAction2(class extends Action2 {
 		await handOffAutomationCatalogueRefresh(automationService, 'cards', async () => {
 			await configurationService.updateValue(AUTOMATIONS_MODAL_SETTING, false, ConfigurationTarget.USER);
 			logAutomationSwitchedToPreviousView(telemetryService);
-			await commandService.executeCommand('sessionsView.manageAutomations');
+			await commandService.executeCommand('sessionsView.manageAutomations', { switchingLayout: true });
 		});
 		status(localize('automations.modal.switchedToPreviousView', "Switched to the cards and history view."));
 	}
