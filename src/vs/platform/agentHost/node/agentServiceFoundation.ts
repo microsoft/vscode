@@ -48,6 +48,7 @@ export class AgentServiceCallbackAdapter implements IAgentServiceCallbackBinder 
 		getModelsForCredentials: credentials => this.value.sessionServerToolAccessor.getModelsForCredentials(credentials),
 		getCreationDefaults: source => this.value.sessionServerToolAccessor.getCreationDefaults(source),
 		restoreChat: (session, chat, credentials) => this.value.sessionServerToolAccessor.restoreChat(session, chat, credentials),
+		getChatModel: (session, chat) => this.value.sessionServerToolAccessor.getChatModel(session, chat),
 		startPrompt: (session, chat, prompt, delegation, credentials, model) => this.value.sessionServerToolAccessor.startPrompt(session, chat, prompt, delegation, credentials, model),
 		createChat: (session, chat, options, credentials) => this.value.sessionServerToolAccessor.createChat(session, chat, options, credentials),
 		prepareChatWorkingDirectory: (session, directory, options) => this.value.sessionServerToolAccessor.prepareChatWorkingDirectory(session, directory, options),

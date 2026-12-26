@@ -81,7 +81,7 @@ import { AgentMergeConfigKey, readAgentMergeSessionState } from '../../common/ag
 import { SessionDatabase, sessionDatabaseMigrations } from '../../node/sessionDatabase.js';
 import { ActionType, ActionEnvelope, isChatAction, NotificationType, type ChatAction, type ChatConfigChangedAction, type INotification, type SessionAction, type SessionSummaryChanges } from '../../common/state/sessionActions.js';
 import { chatToolCallReady, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
+import { type ModelSelection, AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, readSessionEhcliAdopted, AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, ChangesetStatus, CustomizationType, MessageAttachmentKind, MessageKind, SessionActiveClient, ResponsePartKind, ROOT_STATE_URI, SESSION_META_EHCLI_ADOPTABLE_KEY, SESSION_META_FOLDER_PICKER_KEY, SESSION_META_MULTI_ROOT_KEY, SessionLifecycle, SessionSourceControlOutcome, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, buildSubagentSessionUri, createErrorResponsePart, customizationId, isMessageRequestHiddenFromTranscript, getAgentHostChatId, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, parseChatUri, parseSubagentSessionUri, readSessionCreationReference, readSessionEhcliAdoptable, readSessionExternal, readSessionGitHubData, readSessionGitHubState, readSessionGitState, readWorkingDirectoryKeys, readWorkingDirectoryScopeIds, SESSION_META_GITHUB_DATA_KEY, SESSION_META_GITHUB_KEY, readSessionMultiRootMetadata, readSessionFolderPickerDecision, readSessionSourceControlState, readSessionWorkspaceless, withSessionEhcliAdoptable, withSessionExternal, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, ChatOriginKind, type ChangesetState, type ISessionFolderPickerDecision, type ISessionGitHubState, type ISessionWithDefaultChat, type MarkdownResponsePart, type SessionState, type SessionSummary, type SessionSummaryMeta, type ChatState, type ToolCallCompletedState, type ToolCallResponsePart, type Turn, readSessionScratchFolders, withSessionScratchFolders, withFolderScopeGitState } from '../../common/state/sessionState.js';
 import { VSCODE_WORKING_DIRECTORY_KEY_POLICY_META_KEY } from '../../common/meta/vscode/agentWorkingDirectoryKeyPolicyMeta.js';
 import { BackgroundWorkKind, ChatInteractivity, McpServerStatus, PendingMessageKind, SessionOriginKind, type BackgroundWork, type Message, type MessageAttachment, TerminalClaimKind, type TerminalClaim, type SystemNotificationResponsePart } from '../../common/state/protocol/state.js';
 import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
@@ -38504,6 +38504,60 @@ suite('AgentService (node dispatcher)', () => {
 			});
 
 			assert.strictEqual(agent.createSessionConfigs.at(-1)?.model, undefined);
+		});
+
+		test('create_session records the new chat\'s model on its first turn and draft, and send_message keeps it', async () => {
+			class ServerToolAgent extends MockAgent {
+				serverToolHost: IAgentServerToolHost | undefined;
+
+				setServerToolHost(host: IAgentServerToolHost): void {
+					this.serverToolHost = host;
+				}
+
+				override async createChat(): Promise<void> { }
+			}
+
+			const localService = disposables.add(createTestAgentService(new NullLogService(), fileService, createSessionDataService(new TestSessionDatabase()), { _serviceBrand: undefined } as IProductService, createNoopGitService()));
+			const agent = disposables.add(new ServerToolAgent('copilot'));
+			registerTestAgentProvider(localService, agent);
+			agent.setModels(['auto', 'vendor/model-b'].map(id => ({ provider: 'copilot', id, name: id, supportsVision: false })));
+			const stateManager = getStateManager(localService);
+			const sourceSession = await localService.createSession({ legacyChatUris: true, provider: 'copilot' });
+			const sourceChat = buildDefaultChatUri(sourceSession);
+			const inherited: ModelSelection = { id: 'auto', config: { tier: 'balance' } };
+			const chats = () => stateManager.getSessionUris().flatMap(uri => stateManager.getSessionState(uri)?.chats.map(chat => chat.resource) ?? []);
+			const started: Record<string, unknown> = {};
+			const run = async (label: string, relationship: 'currentSession' | 'independent', model?: string) => {
+				const before = new Set(chats());
+				await agent.serverToolHost!.executeTool(sourceChat, SessionServerToolName.CreateSession, { relationship, prompt: 'p', title: 'T', ...(model !== undefined ? { model } : {}) });
+				const chat = chats().find(candidate => !before.has(candidate))!;
+				const state = stateManager.getChatState(chat);
+				started[label] = { turn: state?.activeTurn?.message.model, draft: state?.draft };
+				return chat;
+			};
+
+			localService.dispatchAction(sourceChat, { type: ActionType.ChatTurnStarted, turnId: 'source-turn', startedAt: new Date().toISOString(), message: { text: 'delegate', origin: { kind: MessageKind.User }, model: inherited } }, 'test-client', 1);
+			for (const relationship of ['currentSession', 'independent'] as const) {
+				await run(`${relationship} explicit`, relationship, 'vendor/model-b');
+				await run(`${relationship} inherited`, relationship);
+			}
+			const chat = await run('messaged', 'independent', 'vendor/model-b');
+			stateManager.dispatchServerAction(chat, chatTurnComplete(stateManager.getChatState(chat)!.activeTurn!.id, 1));
+			await agent.serverToolHost!.executeTool(sourceChat, SessionServerToolName.SendMessage, { session: stateManager.getChatOwner(chat)!, message: 'continue' });
+			const messaged = stateManager.getChatState(chat);
+
+			const recorded = (model: ModelSelection) => ({ turn: model, draft: { text: '', origin: { kind: MessageKind.User }, model } });
+			const explicit = recorded({ id: 'vendor/model-b' });
+			assert.deepStrictEqual({ started, messaged: { turn: messaged?.activeTurn?.message.model, draft: messaged?.draft?.model } }, {
+				started: {
+					'currentSession explicit': explicit,
+					'currentSession inherited': recorded(inherited),
+					'independent explicit': explicit,
+					'independent inherited': recorded(inherited),
+					messaged: explicit,
+				},
+				messaged: { turn: undefined, draft: { id: 'vendor/model-b' } },
+			});
 		});
 
 		test('create_session without workspace creates a workspaceless child', async () => {
