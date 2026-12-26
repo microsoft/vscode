@@ -920,9 +920,12 @@ function usageFromRequest(request: IChatRequestModel): UsageInfo | undefined {
 	const nanoAiu = credits !== undefined && Number.isFinite(credits) && credits >= 0 ? Math.round(credits * 1_000_000_000) : undefined;
 	const turnTokenTotals = usage.modelTotals?.length ? usage.modelTotals.map(({ model, inputTokens, cachedTokens, outputTokens }) => ({ model, inputTokens, cachedTokens, outputTokens })) : undefined;
 	// A response restored from an older save only kept the whole-response output total, so its latest call's output is unknown.
-	const counters: UsageInfo = request.response.lastCallCompletionTokensKnown
-		? { inputTokens: usage.promptTokens, outputTokens: usage.completionTokens }
-		: { inputTokens: usage.promptTokens };
+	// When context usage is unknown the counters are fallback zeroes, which must not be imported as measured.
+	const counters: UsageInfo = usage.contextUsageKnown === false
+		? {}
+		: request.response.lastCallCompletionTokensKnown
+			? { inputTokens: usage.promptTokens, outputTokens: usage.completionTokens }
+			: { inputTokens: usage.promptTokens };
 	return withWholeTurnUsage(counters, nanoAiu, turnTokenTotals);
 }
 
@@ -946,7 +949,7 @@ function combineTurnUsage(usages: readonly (UsageInfo | undefined)[]): UsageInfo
 	const last = usages.at(-1);
 	const metas = usages.map(usage => usage && readUsageInfoMeta(usage));
 	let nanoAiu: number | undefined = 0;
-	let turnTokenTotals: Map<string, ITurnTokenTotal> | undefined = new Map();
+	let turnTokenTotals: Map<string | undefined, ITurnTokenTotal> | undefined = new Map();
 	for (const meta of metas) {
 		const responseNanoAiu = meta?.copilotUsage?.totalNanoAiu;
 		nanoAiu = nanoAiu !== undefined && responseNanoAiu !== undefined ? nanoAiu + responseNanoAiu : undefined;
@@ -957,7 +960,7 @@ function combineTurnUsage(usages: readonly (UsageInfo | undefined)[]): UsageInfo
 		for (const total of meta.turnTokenTotals) {
 			const current = turnTokenTotals.get(total.model);
 			turnTokenTotals.set(total.model, current ? {
-				model: total.model,
+				...(total.model ? { model: total.model } : {}),
 				inputTokens: current.inputTokens + total.inputTokens,
 				cachedTokens: current.cachedTokens + total.cachedTokens,
 				outputTokens: current.outputTokens + total.outputTokens,
@@ -1093,3 +1096,4 @@ export function importedTurnsFromChatModel(model: IChatModel, options?: IImporte
 	}
 	return turns;
 }
+

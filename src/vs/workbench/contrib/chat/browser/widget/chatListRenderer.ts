@@ -517,7 +517,9 @@ export function formatResponseTokenStats(modelTotals: readonly IChatUsageModelTo
 	}
 
 	for (const total of modelTotals) {
-		const model = localize('chat.responseTokenStats.model', "Model: {0}", total.model);
+		const model = total.model
+			? localize('chat.responseTokenStats.model', "Model: {0}", total.model)
+			: localize('chat.responseTokenStats.unattributed', "Model not reported");
 		const input = formatInputTokens(formatTokenCount(total.inputTokens));
 		markdown.appendMarkdown(`${escapeMarkdownSyntaxTokens(model)}\n\n`);
 		markdown.appendMarkdown(`- ${escapeMarkdownSyntaxTokens(input)}\n`);

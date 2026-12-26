@@ -859,12 +859,18 @@ suite('Agent host _meta readers', () => {
 			);
 		});
 
+		test('keeps token totals whose model was not reported', () => {
+			const totals = [{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 }];
+			assert.deepStrictEqual(readUsageInfoMeta(usage({ turnTokenTotals: totals })).turnTokenTotals, totals);
+			assert.deepStrictEqual(readUsageInfoMeta(usage({ directTurnTokenTotals: totals })).directTurnTokenTotals, totals);
+		});
+
 		test('drops rows that are not fully formed, and reports nothing when none survive', () => {
 			const meta = readUsageInfoMeta(usage({
 				turnTokenTotals: [
 					null,
 					'nope',
-					{ inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
+					{ model: null, inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
 					{ model: '', inputTokens: 1, cachedTokens: 0, outputTokens: 1 },
 					{ model: 'gpt-5', inputTokens: 'bad', cachedTokens: 0, outputTokens: 1 },
 					{ model: 'gpt-5', inputTokens: -1, cachedTokens: 0, outputTokens: 1 },
@@ -881,11 +887,9 @@ suite('Agent host _meta readers', () => {
 			assert.strictEqual(readUsageInfoMeta(usage({})).turnTokenTotals, undefined);
 		});
 
-		test('totals alone do not make a usage report count as reported consumption', () => {
-			// Totals always accompany per-call tokens or credits, and treating them as
-			// consumption on their own would make the restore path skip merging the
-			// richer persisted usage over a token-less stub.
-			assert.strictEqual(hasReportedUsage(usage({ turnTokenTotals: [{ model: 'gpt-5', inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), false);
+		test('validated whole-turn totals count as reported consumption', () => {
+			assert.strictEqual(hasReportedUsage(usage({ turnTokenTotals: [{ model: 'gpt-5', inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), true);
+			assert.strictEqual(hasReportedUsage(usage({ directTurnTokenTotals: [{ inputTokens: 7, cachedTokens: 0, outputTokens: 3 }] })), true);
 		});
 	});
 

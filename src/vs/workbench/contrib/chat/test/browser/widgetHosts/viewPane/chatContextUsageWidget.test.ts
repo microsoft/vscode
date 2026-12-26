@@ -237,6 +237,23 @@ suite('ChatContextUsageWidget', () => {
 		}, { used: 25_000, limit: 100_000, label: '25%' });
 	});
 
+	test('does not replace context usage with consumption-only token totals', () => {
+		const { widget, getData } = createWidgetWithData();
+		widget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({ inputTokens: 50_000, outputTokens: 4_000 })));
+		const previousData = getData();
+		widget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		})));
+		assert.deepStrictEqual(getData(), previousData);
+		assert.strictEqual(widget.isVisible.get(), true);
+
+		const emptyWidget = createWidget();
+		emptyWidget.update(createRequest(CONCRETE_MODEL, usageInfoToChatUsage({
+			_meta: { turnTokenTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }] },
+		})));
+		assert.strictEqual(emptyWidget.isVisible.get(), false);
+	});
+
 	for (const { name, limits } of [
 		{ name: 'only a total context window', limits: { maxContextWindow: 108_000 } },
 		{ name: 'a total context window and output limit', limits: { maxContextWindow: 108_000, maxOutputTokens: 8_000 } },

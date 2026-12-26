@@ -6945,6 +6945,60 @@ suite('stateToProgressAdapter', () => {
 			assert.strictEqual(usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40 })?.modelTotals, undefined);
 		});
 
+		test('keeps inclusive token totals visible without treating them as context counters', () => {
+			const turnTokenTotals = [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }];
+			const usage = usageInfoToChatUsage({ _meta: { turnTokenTotals } });
+
+			assert.deepStrictEqual({
+				promptTokens: usage?.promptTokens,
+				completionTokens: usage?.completionTokens,
+				contextUsageKnown: usage?.contextUsageKnown,
+				modelTotals: usage?.modelTotals,
+			}, {
+				promptTokens: 0,
+				completionTokens: 0,
+				contextUsageKnown: false,
+				modelTotals: turnTokenTotals,
+			});
+		});
+
+		test('keeps a child\'s own token totals out of context counters when it reports no inclusive totals', () => {
+			const directTurnTokenTotals = [{ inputTokens: 12, cachedTokens: 5, outputTokens: 34 }];
+
+			assert.deepStrictEqual(usageInfoToChatUsage({ _meta: { directTurnTokenTotals } }), {
+				kind: 'usage',
+				promptTokens: 0,
+				completionTokens: 0,
+				copilotCredits: undefined,
+				sessionCopilotCredits: undefined,
+				promptTokenDetails: undefined,
+				modelTotals: directTurnTokenTotals,
+				contextUsageKnown: false,
+			} satisfies IChatUsage);
+		});
+
+		test('keeps multi-model child totals out of context counters', () => {
+			const usage = usageInfoToChatUsage({
+				_meta: {
+					directTurnTokenTotals: [
+						{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 2, outputTokens: 20 },
+						{ inputTokens: 1, cachedTokens: 0, outputTokens: 2 },
+					],
+				},
+			});
+
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelCount: usage?.modelTotals?.length }, { promptTokens: 0, completionTokens: 0, modelCount: 2 });
+		});
+
+		test('prefers inclusive totals and reported counters over the turn\'s own token totals', () => {
+			const turnTokenTotals = [{ model: 'claude-opus-4.8', inputTokens: 110, cachedTokens: 4, outputTokens: 220 }];
+			const directTurnTokenTotals = [{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 1, outputTokens: 20 }];
+
+			const usage = usageInfoToChatUsage({ inputTokens: 30, outputTokens: 40, _meta: { turnTokenTotals, directTurnTokenTotals } });
+
+			assert.deepStrictEqual({ promptTokens: usage?.promptTokens, completionTokens: usage?.completionTokens, modelTotals: usage?.modelTotals }, { promptTokens: 30, completionTokens: 40, modelTotals: turnTokenTotals });
+		});
+
 		test('renders compacted context attribution identically to the full provider breakdown', () => {
 			const attribution = {
 				totalTokens: 20_000,

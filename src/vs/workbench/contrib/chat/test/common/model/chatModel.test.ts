@@ -375,6 +375,51 @@ suite('ChatModel', () => {
 		});
 	});
 
+	test('context availability changes notify the response model when token totals stay unchanged', () => {
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const request = model.addRequest({ text: 'display', parts: [] }, { variables: [] }, 0);
+		assert.ok(request.response);
+		let updates = 0;
+		testDisposables.add(request.response.onDidChange(() => updates++));
+		const modelTotals = [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }];
+
+		model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 0, completionTokens: 0, contextUsageKnown: false, modelTotals });
+		model.acceptResponseProgress(request, { kind: 'usage', promptTokens: 0, completionTokens: 0, modelTotals });
+
+		assert.deepStrictEqual({
+			updates,
+			contextUsageKnown: request.response.usage?.contextUsageKnown,
+		}, { updates: 2, contextUsageKnown: undefined });
+	});
+
+	test('persists unknown context usage through chat JSON and operation-log restoration', () => {
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const request = model.addRequest({ text: 'display', parts: [] }, { variables: [] }, 0);
+		model.acceptResponseProgress(request, {
+			kind: 'usage',
+			promptTokens: 0,
+			completionTokens: 0,
+			contextUsageKnown: false,
+			modelTotals: [{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+		});
+
+		const operationLog = new ChatSessionOperationLog();
+		const serializedValues = [
+			model.toJSON(),
+			operationLog.read(operationLog.createInitial(model)),
+		];
+		const restoredFlags = serializedValues.map(value => {
+			const restored = testDisposables.add(instantiationService.createInstance(
+				ChatModel,
+				{ value, serializer: undefined! },
+				{ initialLocation: ChatAgentLocation.Chat, canUseTools: true },
+			));
+			return restored.getRequests()[0].response?.usage?.contextUsageKnown;
+		});
+
+		assert.deepStrictEqual(restoredFlags, [false, false]);
+	});
+
 	test('removeRequest', async () => {
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 
@@ -588,6 +633,16 @@ suite('ChatModel', () => {
 			sessionCopilotCredits: 5,
 			completionTokenCount: 2,
 		});
+	});
+
+	test('subagent credits alone do not report an empty context', () => {
+		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const text = 'hello';
+		const request = model.addRequest({ text, parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, text.length, 1, text.length), text)] }, { variables: [] }, 0);
+
+		request.response?.setSubagentCopilotCredits('subagent-1', 5);
+
+		assert.strictEqual(request.response?.usage?.contextUsageKnown, false);
 	});
 
 	test('subagent credits are folded into parent response usage', () => {

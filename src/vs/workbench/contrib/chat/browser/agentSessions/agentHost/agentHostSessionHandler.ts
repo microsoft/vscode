@@ -4848,12 +4848,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					&& lastUsage.outputBuffer === usage.outputBuffer
 					&& lastUsage.copilotCredits === usage.copilotCredits
 					&& lastUsage.sessionCopilotCredits === usage.sessionCopilotCredits
+					&& lastUsage.sessionCopilotCreditsStatus === usage.sessionCopilotCreditsStatus
 					&& equals(lastUsage.promptTokenDetails, usage.promptTokenDetails)
 					// A subagent's call leaves the parent's own token counts unchanged, so
 					// without comparing the whole-turn totals its contribution never lands.
 					&& equals(lastUsage.modelTotals, usage.modelTotals)
 					&& equals(lastUsage.latestModelCall, usage.latestModelCall)
-					&& equals(lastUsage.contextUsage, usage.contextUsage)) {
+					&& equals(lastUsage.contextUsage, usage.contextUsage)
+					&& lastUsage.contextUsageKnown === usage.contextUsageKnown) {
 					return;
 				}
 				lastUsage = usage;
@@ -10009,3 +10011,4 @@ export function toolResultToProtocol(result: IToolResult, toolName: string): {
 			: undefined,
 	};
 }
+

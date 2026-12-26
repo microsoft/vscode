@@ -406,6 +406,10 @@ class MockCopilotSession {
 	usageMetricsCalls = 0;
 	/** Awaited inside `usage.getMetrics` so tests can hold a refresh in flight. */
 	usageMetricsGate: Promise<unknown> | undefined;
+	contextAttributionResult: Awaited<ReturnType<CopilotSession['rpc']['metadata']['getContextAttribution']>> | undefined;
+	contextAttributionCalls = 0;
+	onContextAttributionRead: (() => void) | undefined;
+	readonly contextAttributionGates: Array<Promise<unknown>> = [];
 	disconnectCalls = 0;
 	disconnectGate: Promise<void> | undefined;
 	disconnectHook: (() => void) | undefined;
@@ -706,6 +710,13 @@ class MockCopilotSession {
 			},
 		},
 		metadata: {
+			getContextAttribution: async () => {
+				this.contextAttributionCalls++;
+				this.onContextAttributionRead?.();
+				const result = this.contextAttributionResult;
+				await this.contextAttributionGates.shift();
+				return result;
+			},
 			setWorkingDirectory: async (params: Parameters<CopilotSession['rpc']['metadata']['setWorkingDirectory']>[0]) => {
 				this.operationLog.push('metadata.setWorkingDirectory');
 				this.workingDirectorySetCalls.push(params);
@@ -9742,7 +9753,7 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual(usage.usage._meta?.directTurnTokenTotals, [
 			{ model: 'claude-opus-4.6', inputTokens: 20, outputTokens: 0, cachedTokens: 0 },
 			{ model: 'gpt-5', inputTokens: 0, outputTokens: 0, cachedTokens: 7 },
-			{ model: 'summarizer', inputTokens: 200, outputTokens: 0, cachedTokens: 0 },
+			{ model: 'summarizer', inputTokens: 100, outputTokens: 0, cachedTokens: 0 },
 		]);
 	});
 
@@ -10362,6 +10373,288 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+	test('automatic compaction preserves usage-event tokens when completion only reports credits', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-token-fallback');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 10,
+			outputTokens: 20,
+			copilotUsage: { totalNanoAiu: 500_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'claude-sonnet-4.6',
+			inputTokens: 100,
+			outputTokens: 5,
+			apiCallId: 'compaction-token-call',
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {
+				model: 'claude-sonnet-4.6',
+				copilotUsage: { totalNanoAiu: 250_000_000 },
+			},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			context: [usage?.inputTokens, usage?.outputTokens],
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			context: [10, 20],
+			turnTokens: [{ model: 'claude-sonnet-4.6', inputTokens: 110, cachedTokens: 0, outputTokens: 25 }],
+			directTokens: [{ model: 'claude-sonnet-4.6', inputTokens: 110, cachedTokens: 0, outputTokens: 25 }],
+			credits: 750_000_000,
+			directCredits: 750_000_000,
+		});
+	});
+
+	test('keeps pending compaction tokens attributed to each reported model', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-multiple-models');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 100,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-b',
+			inputTokens: 200,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-b',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {
+				copilotUsage: { totalNanoAiu: 250_000_000 },
+			},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnTokens: [
+				{ model: 'model-a', inputTokens: 100, cachedTokens: 0, outputTokens: 0 },
+				{ model: 'model-b', inputTokens: 200, cachedTokens: 0, outputTokens: 0 },
+			],
+			directTokens: [
+				{ model: 'model-a', inputTokens: 100, cachedTokens: 0, outputTokens: 0 },
+				{ model: 'model-b', inputTokens: 200, cachedTokens: 0, outputTokens: 0 },
+			],
+			credits: 250_000_000,
+			directCredits: 250_000_000,
+		});
+	});
+
+	test('reconciles completion counters with one call before aggregating same-model compaction usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-same-model');
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 10,
+			outputTokens: 2,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a-first',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'model-a',
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-model-a-second',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
+			directTokens: [{ model: 'model-a', inputTokens: 50, cachedTokens: 0, outputTokens: 7 }],
+		});
+	});
+
+	test('counts a compaction call once when only its completion names the model', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-late-model');
+		mockSession.fire('assistant.usage', {
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-restated',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+		});
+	});
+
+	test('keeps an unrelated model-less compaction call when the completion restates another', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-compaction-unrelated');
+		mockSession.fire('assistant.usage', {
+			inputTokens: 40,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-restated',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('assistant.usage', {
+			inputTokens: 10,
+			outputTokens: 1,
+			interactionType: 'conversation-compaction',
+			apiCallId: 'compaction-other',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { model: 'model-a', inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+		}, {
+			turnTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }, { model: 'model-a', inputTokens: 40, cachedTokens: 0, outputTokens: 5 }],
+		});
+	});
+
+	test('late root compaction without an attempt id is not charged to the replacement turn', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('root-before-compaction-cancel');
+		mockSession.fire('session.compaction_start', {
+			compactionAttemptId: 'cancelled-root-compaction',
+		} as SessionEventPayload<'session.compaction_start'>['data']);
+		await session.abort();
+
+		await session.send('Start a replacement turn', undefined, 'replacement-root-turn');
+		mockSession.fire('user.message', { content: 'Start a replacement turn' });
+		mockSession.fire('assistant.usage', {
+			model: 'replacement-model',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+
+		// The runtime can omit compactionAttemptId from the late completion and
+		// usage events. The owner captured at compaction_start must still win.
+		mockSession.fire('assistant.usage', {
+			model: 'cancelled-summarizer',
+			inputTokens: 100,
+			outputTokens: 50,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {
+				model: 'cancelled-summarizer',
+				inputTokens: 100,
+				outputTokens: 50,
+				copilotUsage: { totalNanoAiu: 500_000_000 },
+			},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const replacementUsage = (getActions(signals).filter(action =>
+			action.type === ActionType.ChatUsage && action.turnId === 'replacement-root-turn'
+		) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = replacementUsage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			model: replacementUsage?.model,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			includesCancelledCredits: meta?.copilotUsage?.totalNanoAiu === 500_000_000,
+			directIncludesCancelledCredits: meta?.directCopilotUsage?.totalNanoAiu === 500_000_000,
+		}, {
+			model: 'replacement-model',
+			turnTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+			directTokens: [{ model: 'replacement-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+			includesCancelledCredits: false,
+			directIncludesCancelledCredits: false,
+		});
+	});
+
+	test('does not carry pending root compaction usage across a cancelled turn and reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-compaction-reset');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.6',
+			inputTokens: 100,
+			outputTokens: 5,
+			copilotUsage: { totalNanoAiu: 300_000_000 },
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		session.cancelTurnBeforeSend();
+		session.resetTurnState('turn-after-compaction-reset');
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 10,
+			outputTokens: 3,
+			copilotUsage: { totalNanoAiu: 200_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		// A late completion with no usage metadata must not claim the cancelled turn's
+		// counters, credits, or model for the replacement turn.
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: {},
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			model: usage?.model,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			model: 'gpt-5.5',
+			turnTokens: [{ model: 'gpt-5.5', inputTokens: 10, cachedTokens: 0, outputTokens: 3 }],
+			directTokens: [{ model: 'gpt-5.5', inputTokens: 10, cachedTokens: 0, outputTokens: 3 }],
+			credits: 200_000_000,
+			directCredits: 200_000_000,
+		});
+	});
+
 	test('failed compaction does not report credits', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 
@@ -10374,6 +10667,235 @@ suite('CopilotAgentSession', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(getActions(signals).filter(a => a.type === ActionType.ChatUsage), []);
+	});
+
+	test('failed compaction accounts for reported tokens without reporting its credits', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-failed-compact-tokens');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'failed-token-attempt' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'summarizer',
+			inputTokens: 100,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: false,
+			compactionAttemptId: 'failed-token-attempt',
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnTokens: [{ model: 'summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+			credits: undefined,
+			directCredits: undefined,
+		});
+	});
+
+	test('unmapped child compaction contributes to root totals without changing parent context or direct usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-unmapped-child-compaction');
+		mockSession.fire('assistant.usage', {
+			model: 'parent-model',
+			inputTokens: 10,
+			outputTokens: 20,
+			copilotUsage: { totalNanoAiu: 500_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'unmapped-child-attempt' } as SessionEventPayload<'session.compaction_start'>['data'], { agentId: 'unknown-child' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 100,
+			outputTokens: 5,
+			copilotUsage: { totalNanoAiu: 250_000_000 },
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unknown-child', id: 'unmapped-child-usage' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'unmapped-child-attempt',
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'unknown-child' });
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			context: [usage?.model, usage?.inputTokens, usage?.outputTokens],
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			context: ['parent-model', 10, 20],
+			turnTokens: [
+				{ model: 'parent-model', inputTokens: 10, cachedTokens: 0, outputTokens: 20 },
+				{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 },
+			],
+			directTokens: [{ model: 'parent-model', inputTokens: 10, cachedTokens: 0, outputTokens: 20 }],
+			credits: 750_000_000,
+			directCredits: 500_000_000,
+		});
+	});
+
+	test('unmapped child compaction usage is reconciled if the child is mapped before completion', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-mapped-child-compaction');
+		mockSession.fire('assistant.usage', {
+			model: 'parent-model',
+			inputTokens: 10,
+			outputTokens: 20,
+			copilotUsage: { totalNanoAiu: 500_000_000 },
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'mapped-child-attempt' } as SessionEventPayload<'session.compaction_start'>['data'], { agentId: 'late-mapped-child' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 100,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'late-mapped-child', id: 'late-mapped-child-usage' });
+		mockSession.fire('subagent.started', {
+			toolCallId: 'late-child-tool-call',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Explore codebase',
+		}, { agentId: 'late-mapped-child' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'mapped-child-attempt',
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'late-mapped-child' });
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			context: [usage?.model, usage?.inputTokens, usage?.outputTokens],
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			context: ['parent-model', 10, 20],
+			turnTokens: [
+				{ model: 'parent-model', inputTokens: 10, cachedTokens: 0, outputTokens: 20 },
+				{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 },
+			],
+			directTokens: [{ model: 'parent-model', inputTokens: 10, cachedTokens: 0, outputTokens: 20 }],
+			credits: 750_000_000,
+			directCredits: 500_000_000,
+		});
+		const childUsage = signals.flatMap(signal => signal.kind === 'action'
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.parentToolCallId === 'late-child-tool-call'
+			? [signal.action]
+			: []).at(-1)?.usage;
+		assert.deepStrictEqual((childUsage?._meta as UsageInfoMeta | undefined)?.directTurnTokenTotals, [
+			{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 },
+		]);
+	});
+
+	test('child compaction with an unstarted attempt id keeps its original owner after a root reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('child-compaction-before-reset');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'background-child-tool-call',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Explore codebase',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'background-child' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 100,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'background-child', id: 'background-child-compaction-usage' });
+
+		// The child is still running when a new root turn starts. Its completion
+		// must use the child-scoped pending record, not the replacement turn.
+		session.resetTurnState('replacement-root');
+		mockSession.fire('assistant.usage', {
+			model: 'replacement-model',
+			inputTokens: 7,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'unstarted-background-attempt',
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'background-child' });
+		await timeout(0);
+
+		const rootUsage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'replacement-root') as ChatUsageAction[]).at(-1)?.usage;
+		const rootMeta = rootUsage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(rootMeta?.turnTokenTotals, [
+			{ model: 'replacement-model', inputTokens: 7, cachedTokens: 0, outputTokens: 2 },
+		]);
+
+		const childUsage = signals.flatMap(signal => signal.kind === 'action'
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.parentToolCallId === 'background-child-tool-call'
+			? [signal.action]
+			: []).at(-1)?.usage;
+		const childMeta = childUsage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(childMeta?.directTurnTokenTotals, [
+			{ model: 'child-model', inputTokens: 100, cachedTokens: 0, outputTokens: 5 },
+		]);
+		assert.strictEqual(childMeta?.directCopilotUsage?.totalNanoAiu, 250_000_000);
+	});
+
+	test('late failed compaction completion preserves replacement-turn pending usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-late-compaction');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'cancelled-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		session.cancelTurnBeforeSend();
+		session.resetTurnState('replacement-turn');
+		mockSession.fire('session.compaction_start', { compactionAttemptId: 'replacement-compaction' } as SessionEventPayload<'session.compaction_start'>['data']);
+		mockSession.fire('assistant.usage', {
+			model: 'replacement-summarizer',
+			inputTokens: 100,
+			outputTokens: 5,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { id: 'replacement-compaction-usage' });
+		mockSession.fire('session.compaction_complete', {
+			success: false,
+			compactionAttemptId: 'cancelled-compaction',
+			compactionTokensUsed: { model: 'cancelled-summarizer', inputTokens: 40, outputTokens: 2, copilotUsage: { totalNanoAiu: 250_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionAttemptId: 'replacement-compaction',
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 300_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data']);
+		await timeout(0);
+
+		const usage = (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.usage;
+		const meta = usage?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			turnId: (getActions(signals).filter(action => action.type === ActionType.ChatUsage) as ChatUsageAction[]).at(-1)?.turnId,
+			turnTokens: meta?.turnTokenTotals,
+			directTokens: meta?.directTurnTokenTotals,
+			credits: meta?.copilotUsage?.totalNanoAiu,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			turnId: 'replacement-turn',
+			turnTokens: [{ model: 'replacement-summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+			directTokens: [{ model: 'replacement-summarizer', inputTokens: 100, cachedTokens: 0, outputTokens: 5 }],
+			credits: 300_000_000,
+			directCredits: 300_000_000,
+		});
 	});
 
 	test('compaction billed outside a turn shows in the session total, not on the next turn', async () => {
@@ -13008,7 +13530,7 @@ suite('CopilotAgentSession', () => {
 		]);
 	});
 
-	test('subagent model updates preserve prior usage without charging again', async () => {
+	test('subagent model updates preserve the last known model through model-less usage without charging again', async () => {
 		const { session, mockSession, signals } = await createAgentSession(disposables);
 		session.resetTurnState('turn-parent');
 		mockSession.fire('subagent.started', {
@@ -13017,13 +13539,17 @@ suite('CopilotAgentSession', () => {
 		mockSession.fire('assistant.usage', {
 			model: 'gpt-5.5', inputTokens: 5, outputTokens: 7,
 		}, { agentId: 'agent-1' });
+		mockSession.fire('assistant.usage', {
+			inputTokens: 6, outputTokens: 8,
+		} as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-1' });
 		const childUsage = () => signals.flatMap(signal => signal.kind === 'action'
 			&& signal.action.type === ActionType.ChatUsage && signal.parentToolCallId === 'tc-subagent'
 			? [signal.action.usage] : []);
 		const before = childUsage().at(-1);
+		assert.strictEqual(before?.model, 'gpt-5.5');
 		mockSession.fire('subagent.configured', { model: 'claude-sonnet-4.6', multiTurn: true }, { agentId: 'agent-1' });
 
-		assert.deepStrictEqual(childUsage(), [before, { ...before, model: 'claude-sonnet-4.6' }]);
+		assert.deepStrictEqual(childUsage().slice(-2), [before, { ...before, model: 'claude-sonnet-4.6' }]);
 	});
 
 	test('does not attribute an unknown subagent model to the parent', async () => {
@@ -14755,6 +15281,49 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
+
+	for (const childMarker of [
+		{ name: 'interactionType', data: { interactionType: 'conversation-subagent' } },
+		{ name: 'initiator', data: { initiator: 'sub-agent' } },
+	] as const) {
+		test('preserves the root model and context for child usage identified by ' + childMarker.name, async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('turn-root');
+			mockSession.fire('assistant.usage', {
+				model: 'claude-opus-4.8',
+				inputTokens: 10,
+				outputTokens: 2,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			mockSession.fire('assistant.usage', {
+				model: 'gpt-5.5',
+				inputTokens: 100,
+				outputTokens: 20,
+				...childMarker.data,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'], { id: 'child-' + childMarker.name });
+
+			const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+				signal.kind === 'action'
+				&& signal.parentToolCallId === undefined
+				&& signal.action.type === ActionType.ChatUsage
+			).at(-1);
+			assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+			assert.deepStrictEqual({
+				model: rootUsage.action.usage.model,
+				inputTokens: rootUsage.action.usage.inputTokens,
+				outputTokens: rootUsage.action.usage.outputTokens,
+			}, {
+				model: 'claude-opus-4.8',
+				inputTokens: 10,
+				outputTokens: 2,
+			});
+			const meta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+			assert.deepStrictEqual(meta?.turnTokenTotals, [
+				{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+				{ model: 'gpt-5.5', inputTokens: 100, cachedTokens: 0, outputTokens: 20 },
+			]);
+		});
+	}
+
 	test('unattributed child usage does not become direct root usage', async () => {
 		const { session, mockSession } = await createAgentSession(disposables);
 		session.resetTurnState('root');
@@ -14883,6 +15452,464 @@ suite('CopilotAgentSession', () => {
 		assert.deepStrictEqual(meta?.copilotUsage, { totalNanoAiu: 400_000_000 });
 		assert.strictEqual(meta?.directTurnTokenTotals, undefined);
 		assert.strictEqual(meta?.directCopilotUsage, undefined);
+	});
+
+
+	test('preserves the root Auto model when child usage arrives before root usage', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-root-auto');
+
+		mockSession.fire('session.auto_mode_resolved', { chosenModel: 'root-auto-model' });
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-child-auto',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Usage before root response',
+		}, { agentId: 'child-agent' });
+		mockSession.fire('assistant.usage', {
+			model: 'child-model',
+			inputTokens: 12,
+			outputTokens: 4,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'child-agent' });
+
+		const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === undefined
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.action.turnId === 'turn-root-auto'
+		).at(-1);
+		assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+		assert.strictEqual(rootUsage.action.usage.model, 'root-auto-model');
+		assert.strictEqual(rootUsage.action.usage.inputTokens, undefined);
+		assert.strictEqual(rootUsage.action.usage.outputTokens, undefined);
+		const meta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.strictEqual(meta?.autoModeResolved?.chosenModel, 'root-auto-model');
+		assert.deepStrictEqual(meta?.turnTokenTotals, [
+			{ model: 'child-model', inputTokens: 12, cachedTokens: 0, outputTokens: 4 },
+		]);
+	});
+
+	test('keeps the parent model and context tokens when unmapped and mapped child usage arrive', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		const rootUsages = () => signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === undefined
+			&& signal.action.type === ActionType.ChatUsage
+		).map(signal => {
+			assert.ok(signal.action.type === ActionType.ChatUsage);
+			return signal.action.usage;
+		});
+
+		session.resetTurnState('turn-root');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+
+		// A parallel subagent whose tool call is not mapped yet: it has an agentId but no parentToolCallId.
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 100,
+			outputTokens: 20,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-agent' });
+		const afterUnmapped = rootUsages().at(-1);
+		assert.strictEqual(afterUnmapped?.model, 'claude-opus-4.8');
+		assert.strictEqual(afterUnmapped?.inputTokens, 10);
+		assert.strictEqual(afterUnmapped?.outputTokens, 2);
+
+		// A mapped subagent on yet another model.
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-mapped', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Usage attribution',
+		}, { agentId: 'mapped-agent' });
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.4-mini',
+			inputTokens: 7,
+			outputTokens: 3,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'mapped-agent' });
+
+		const finalRoot = rootUsages().at(-1);
+		assert.strictEqual(finalRoot?.model, 'claude-opus-4.8');
+		assert.strictEqual(finalRoot?.inputTokens, 10);
+		assert.strictEqual(finalRoot?.outputTokens, 2);
+		// Child calls still count toward the whole-turn totals under their own models.
+		const meta = finalRoot?._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(meta?.turnTokenTotals, [
+			{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+			{ model: 'gpt-5.5', inputTokens: 100, cachedTokens: 0, outputTokens: 20 },
+			{ model: 'gpt-5.4-mini', inputTokens: 7, cachedTokens: 0, outputTokens: 3 },
+		]);
+	});
+
+	for (const childKind of ['unmapped', 'marker-only'] as const) {
+		test(`preserves completed root context attribution after ${childKind} child usage`, async () => {
+			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+			const contextAttribution = {
+				totalTokens: 12,
+				modelId: 'claude-opus-4.8',
+				modelSource: 'selected',
+				promptTokenLimit: 128_000,
+				limit: 128_000,
+				bufferTokens: 4_000,
+				compactionThreshold: 100_000,
+				categories: {
+					systemPrompt: 12,
+					customInstructions: 0,
+					systemTools: 0,
+					mcpTools: 0,
+					messages: 0,
+					freeSpace: 100_000,
+					buffer: 4_000,
+				},
+				entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
+				compactions: { count: 0 },
+			};
+			const expectedContextAttribution = {
+				totalTokens: contextAttribution.totalTokens,
+				entries: contextAttribution.entries,
+				compactions: contextAttribution.compactions,
+			};
+			mockSession.contextAttributionResult = { contextAttribution };
+			session.resetTurnState('turn-root');
+			mockSession.fire('assistant.usage', {
+				model: 'claude-opus-4.8',
+				inputTokens: 10,
+				outputTokens: 2,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			await waitForSignal(signal => signal.kind === 'action'
+				&& signal.action.type === ActionType.ChatUsage
+				&& readUsageInfoMeta(signal.action.usage).contextAttribution !== undefined);
+
+			mockSession.fire('assistant.usage', {
+				model: 'gpt-5.5',
+				inputTokens: 5,
+				outputTokens: 1,
+				...(childKind === 'marker-only' ? { interactionType: 'conversation-subagent' as const } : {}),
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'],
+				childKind === 'marker-only' ? { id: 'marker-only-child' } : { agentId: 'unmapped-child' });
+
+			const latestRootUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'turn-root').at(-1);
+			assert.ok(latestRootUsage?.type === ActionType.ChatUsage);
+			assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, expectedContextAttribution);
+		});
+	}
+
+	test('applies a pending root attribution read to the child-updated aggregate', async () => {
+		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+		const contextAttribution = {
+			totalTokens: 12,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 12,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 0,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
+			entries: [{ kind: 'system', id: 'root-file', label: 'root.ts', tokens: 12, parentId: undefined, attributes: undefined }],
+			compactions: { count: 0 },
+		};
+		const expectedContextAttribution = {
+			totalTokens: contextAttribution.totalTokens,
+			entries: contextAttribution.entries,
+			compactions: contextAttribution.compactions,
+		};
+		mockSession.contextAttributionResult = { contextAttribution };
+		const attributionRead = new DeferredPromise<void>();
+		const attributionReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => attributionReadStarted.complete();
+		mockSession.contextAttributionGates.push(attributionRead.p);
+		session.resetTurnState('turn-root');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await attributionReadStarted.p;
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-child',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Pending attribution enrichment',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'child-agent' });
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 5,
+			outputTokens: 1,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'child-agent' });
+
+		attributionRead.complete();
+		await waitForSignal(signal => signal.kind === 'action'
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.action.turnId === 'turn-root'
+			&& readUsageInfoMeta(signal.action.usage).contextAttribution !== undefined
+			&& (readUsageInfoMeta(signal.action.usage).turnTokenTotals?.some(total => total.model === 'gpt-5.5') ?? false));
+
+		const latestRootUsage = getActions(signals).filter(action => action.type === ActionType.ChatUsage && action.turnId === 'turn-root').at(-1);
+		assert.ok(latestRootUsage?.type === ActionType.ChatUsage);
+		assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).contextAttribution, expectedContextAttribution);
+		assert.deepStrictEqual(readUsageInfoMeta(latestRootUsage.usage).turnTokenTotals, [
+			{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+			{ model: 'gpt-5.5', inputTokens: 5, cachedTokens: 0, outputTokens: 1 },
+		]);
+	});
+
+	test('does not apply a pending root attribution read after root context changes', async () => {
+		const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables);
+		const oldAttribution = {
+			totalTokens: 12,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 12,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 0,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
+			entries: [{ kind: 'system', id: 'old-root-file', label: 'old.ts', tokens: 12, parentId: undefined, attributes: undefined }],
+			compactions: { count: 0 },
+		};
+		const currentAttribution = {
+			totalTokens: 20,
+			modelId: 'claude-opus-4.8',
+			modelSource: 'selected',
+			promptTokenLimit: 128_000,
+			limit: 128_000,
+			bufferTokens: 4_000,
+			compactionThreshold: 100_000,
+			categories: {
+				systemPrompt: 20,
+				customInstructions: 0,
+				systemTools: 0,
+				mcpTools: 0,
+				messages: 0,
+				freeSpace: 100_000,
+				buffer: 4_000,
+			},
+			entries: [{ kind: 'system', id: 'current-root-file', label: 'current.ts', tokens: 20, parentId: undefined, attributes: undefined }],
+			compactions: { count: 0 },
+		};
+		mockSession.contextAttributionResult = { contextAttribution: oldAttribution };
+		const oldRead = new DeferredPromise<void>();
+		const currentRead = new DeferredPromise<void>();
+		const oldReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => oldReadStarted.complete();
+		mockSession.contextAttributionGates.push(oldRead.p);
+		session.resetTurnState('turn-root');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		await oldReadStarted.p;
+
+		mockSession.contextAttributionResult = { contextAttribution: currentAttribution };
+		const currentReadStarted = new DeferredPromise<void>();
+		mockSession.onContextAttributionRead = () => currentReadStarted.complete();
+		mockSession.contextAttributionGates.push(currentRead.p);
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 20,
+			outputTokens: 3,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		oldRead.complete();
+		await currentReadStarted.p;
+		assert.strictEqual(getActions(signals).some(action =>
+			action.type === ActionType.ChatUsage
+			&& readUsageInfoMeta(action.usage).contextAttribution?.entries[0]?.id === 'old-root-file'), false);
+
+		currentRead.complete();
+		await waitForSignal(action => action.kind === 'action'
+			&& action.action.type === ActionType.ChatUsage
+			&& action.action.turnId === 'turn-root'
+			&& readUsageInfoMeta(action.action.usage).contextAttribution?.entries[0]?.id === 'current-root-file');
+	});
+
+	for (const childKind of ['unmapped', 'mapped'] as const) {
+		test(`keeps the parent model for a root compaction after ${childKind} child usage`, async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+
+			// The parent's own call establishes the session's current model.
+			session.resetTurnState('turn-1');
+			mockSession.fire('assistant.usage', {
+				model: 'claude-opus-4.8',
+				inputTokens: 10,
+				outputTokens: 2,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			mockSession.fire('session.idle', { aborted: false } as SessionEventPayload<'session.idle'>['data']);
+
+			// In the next turn only a child reports usage, on a different model, before the parent compacts.
+			session.resetTurnState('turn-2');
+			if (childKind === 'mapped') {
+				mockSession.fire('subagent.started', {
+					toolCallId: 'tc-mapped', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Usage attribution',
+				}, { agentId: 'child-agent' });
+			}
+			mockSession.fire('assistant.usage', {
+				model: 'gpt-5.5',
+				inputTokens: 100,
+				outputTokens: 20,
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: childKind === 'mapped' ? 'child-agent' : 'unmapped-agent' });
+
+			// A root compaction that does not name its own model falls back to the session's current model.
+			mockSession.fire('session.compaction_complete', {
+				success: true,
+				compactionTokensUsed: { inputTokens: 50, outputTokens: 5 },
+			} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { id: 'root-compaction' });
+
+			const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+				signal.kind === 'action'
+				&& signal.parentToolCallId === undefined
+				&& signal.action.type === ActionType.ChatUsage
+				&& signal.action.turnId === 'turn-2'
+			).at(-1);
+			assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+			assert.strictEqual(rootUsage.action.usage.model, 'claude-opus-4.8');
+			const meta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+			assert.deepStrictEqual(meta?.turnTokenTotals?.find(row => row.model === 'claude-opus-4.8'),
+				{ model: 'claude-opus-4.8', inputTokens: 50, cachedTokens: 0, outputTokens: 5 });
+			assert.strictEqual(meta?.turnTokenTotals?.some(row => row.model === 'gpt-5.5' && row.inputTokens === 150), false);
+		});
+	}
+
+	test('preserves child compaction token counts when no model is known', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-root');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-child-unknown-model',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Unattributed compaction tokens',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'child-agent' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'child-agent' });
+
+		const childUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === 'tc-child-unknown-model'
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(childUsage?.action.type === ActionType.ChatUsage);
+		assert.deepStrictEqual(readUsageInfoMeta(childUsage.action.usage).directTurnTokenTotals, [
+			{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 },
+		]);
+
+		const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === undefined
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+		assert.deepStrictEqual(readUsageInfoMeta(rootUsage.action.usage).turnTokenTotals, [
+			{ inputTokens: 40, cachedTokens: 0, outputTokens: 5 },
+		]);
+	});
+
+
+	test('attributes child compaction without model metadata to the cached child model', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-root');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-child-compaction',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Compaction model attribution',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'child-agent' });
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 7,
+			outputTokens: 3,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'child-agent' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { inputTokens: 40, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'child-agent' });
+
+		const childUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === 'tc-child-compaction'
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(childUsage?.action.type === ActionType.ChatUsage);
+		const childMeta = childUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(childMeta?.directTurnTokenTotals, [
+			{ model: 'gpt-5.5', inputTokens: 47, cachedTokens: 0, outputTokens: 8 },
+		]);
+
+		const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === undefined
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+		const rootMeta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(rootMeta?.turnTokenTotals, [
+			{ model: 'claude-opus-4.8', inputTokens: 10, cachedTokens: 0, outputTokens: 2 },
+			{ model: 'gpt-5.5', inputTokens: 47, cachedTokens: 0, outputTokens: 8 },
+		]);
+	});
+
+	test('does not let a child Auto resolution change the root model used by a later compaction', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+		session.resetTurnState('turn-before-child');
+		mockSession.fire('assistant.usage', {
+			model: 'claude-opus-4.8',
+			inputTokens: 10,
+			outputTokens: 2,
+		} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+		mockSession.fire('session.idle', { aborted: false } as SessionEventPayload<'session.idle'>['data']);
+
+		session.resetTurnState('turn-after-child');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-auto-child',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Auto model attribution',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'child-auto-agent' });
+		mockSession.fire('session.auto_mode_resolved', {
+			chosenModel: 'gpt-5.5',
+		} as SessionEventPayload<'session.auto_mode_resolved'>['data'], { agentId: 'child-auto-agent' });
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { inputTokens: 50, outputTokens: 5 },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { id: 'root-compaction' });
+
+		const rootUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === undefined
+			&& signal.action.type === ActionType.ChatUsage
+			&& signal.action.turnId === 'turn-after-child'
+		).at(-1);
+		assert.ok(rootUsage?.action.type === ActionType.ChatUsage);
+		assert.strictEqual(rootUsage.action.usage.model, 'claude-opus-4.8');
+		const meta = rootUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual(meta?.turnTokenTotals?.find(row => row.model === 'claude-opus-4.8'), {
+			model: 'claude-opus-4.8',
+			inputTokens: 50,
+			cachedTokens: 0,
+			outputTokens: 5,
+		});
 	});
 
 	test('routes envelope-attributed usage to the child direct bucket', async () => {
@@ -15031,6 +16058,49 @@ suite('CopilotAgentSession', () => {
 		]);
 		assert.deepStrictEqual(meta?.directCopilotUsage, { totalNanoAiu: 5_100_000_000 });
 		assert.strictEqual(meta?.copilotUsage?.totalNanoAiu, 5_100_000_000);
+	});
+
+	test('preserves pending background child compaction usage across a root turn reset', async () => {
+		const { session, mockSession, signals } = await createAgentSession(disposables);
+
+		session.resetTurnState('turn-before-child-compaction-reset');
+		mockSession.fire('subagent.started', {
+			toolCallId: 'tc-background-compaction',
+			agentName: 'explore',
+			agentDisplayName: 'Explore',
+			agentDescription: 'Background compaction test',
+		} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-background-compaction' });
+		mockSession.fire('assistant.usage', {
+			model: 'gpt-5.5',
+			inputTokens: 40,
+			outputTokens: 7,
+			cacheReadTokens: 2,
+			interactionType: 'conversation-compaction',
+		} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-background-compaction' });
+
+		// Replacing the root turn must not discard a still-running child's own report.
+		session.resetTurnState('turn-after-child-compaction-reset');
+		mockSession.fire('session.compaction_complete', {
+			success: true,
+			compactionTokensUsed: { copilotUsage: { totalNanoAiu: 500_000_000 } },
+		} as unknown as SessionEventPayload<'session.compaction_complete'>['data'], { agentId: 'agent-background-compaction' });
+
+		const childUsage = signals.filter((signal): signal is IAgentActionSignal =>
+			signal.kind === 'action'
+			&& signal.parentToolCallId === 'tc-background-compaction'
+			&& signal.action.type === ActionType.ChatUsage
+		).at(-1);
+		assert.ok(childUsage?.action.type === ActionType.ChatUsage);
+		const meta = childUsage.action.usage._meta as UsageInfoMeta | undefined;
+		assert.deepStrictEqual({
+			model: childUsage.action.usage.model,
+			directTokens: meta?.directTurnTokenTotals,
+			directCredits: meta?.directCopilotUsage?.totalNanoAiu,
+		}, {
+			model: 'gpt-5.5',
+			directTokens: [{ model: 'gpt-5.5', inputTokens: 40, cachedTokens: 2, outputTokens: 7 }],
+			directCredits: 500_000_000,
+		});
 	});
 
 	test('forwards account quota snapshots on usage metadata', async () => {
@@ -26879,6 +27949,60 @@ Use the attached image as context.
 			]);
 		});
 
+
+		for (const transition of ['model changes', 'the child completes'] as const) {
+			test('tool_complete keeps the subagent model captured at tool start when ' + transition, async () => {
+				const { session, mockSession, waitForSignal } = await createAgentSession(disposables);
+				const sessionInternals = session as unknown as ISessionInternalsForTest & {
+					_publishSubagentTurnCompletion(parentToolCallId: string | undefined): void;
+				};
+				const modelIds: (string | undefined)[] = [];
+				sessionInternals._editTracker.takeCompletedEdit = async (_turnId, _toolCallId, _path, _toolName, _toolInput, modelId) => {
+					modelIds.push(modelId);
+					return undefined;
+				};
+				session.resetTurnState('turn-subagent-edit');
+				mockSession.fire('assistant.usage', {
+					model: 'claude-opus-4.8',
+					inputTokens: 10,
+					outputTokens: 2,
+				} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+				mockSession.fire('subagent.started', {
+					toolCallId: 'task',
+					agentName: 'explore',
+					agentDisplayName: 'Explore',
+					agentDescription: 'Edit model snapshot',
+				} as SessionEventPayload<'subagent.started'>['data'], { agentId: 'agent-1' });
+				mockSession.fire('assistant.usage', {
+					model: 'gpt-5.5',
+					inputTokens: 7,
+					outputTokens: 3,
+				} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-1' });
+				mockSession.fire('tool.execution_start', {
+					toolCallId: 'child-edit',
+					toolName: 'apply_patch',
+					arguments: '*** Begin Patch\n*** Update File: foo.ts\n@@\n+new\n*** End Patch',
+				} as unknown as SessionEventPayload<'tool.execution_start'>['data'], { agentId: 'agent-1' });
+
+				if (transition === 'model changes') {
+					mockSession.fire('assistant.usage', {
+						model: 'gpt-5.4-mini',
+						inputTokens: 5,
+						outputTokens: 2,
+					} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'agent-1' });
+				} else {
+					sessionInternals._publishSubagentTurnCompletion('task');
+				}
+
+				mockSession.fire('tool.execution_complete', {
+					toolCallId: 'child-edit',
+					success: true,
+				} as SessionEventPayload<'tool.execution_complete'>['data'], { agentId: 'agent-1' });
+				await waitForSignal(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallComplete && signal.action.toolCallId === 'child-edit');
+				assert.deepStrictEqual(modelIds, ['gpt-5.5']);
+			});
+		}
+
 		test('tool_complete keeps a committed Auto tier unless the provider\'s known tiers exclude it', async () => {
 			const { session, mockSession, waitForSignal } = await createAgentSession(disposables, {
 				configureMockSession: mockSession => { mockSession.currentModel = { modelId: 'auto', autoTier: 'balance' }; },
@@ -28879,6 +30003,72 @@ Use the attached image as context.
 					{ tokens: [{ model: 'model-a', inputTokens: 10, cachedTokens: 0, outputTokens: 5 }], credits: 250_000_000 },
 					{ tokens: [{ model: 'model-a', inputTokens: 20, cachedTokens: 0, outputTokens: 10 }], credits: 500_000_000 },
 				],
+			});
+		});
+
+
+		for (const childMarker of [
+			{ name: 'interactionType', data: { interactionType: 'conversation-subagent' } },
+			{ name: 'initiator', data: { initiator: 'sub-agent' } },
+		] as const) {
+			test('does not charge child usage identified by ' + childMarker.name + ' to a replacement turn after cancellation', async () => {
+				const { session, mockSession, signals } = await createAgentSession(disposables);
+				session.resetTurnState('cancelled-root');
+				mockSession.fire('subagent.started', {
+					toolCallId: 'tc-cancelled-child',
+					agentName: 'explore',
+					agentDisplayName: 'Explore',
+					agentDescription: 'Child that is cancelled',
+				}, { agentId: 'cancelled-agent' });
+				await session.abort();
+
+				// A queued replacement turn can exist before the SDK emits its root turn boundary.
+				session.resetTurnState('replacement-root');
+				const beforeLateUsage = signals.length;
+				mockSession.fire('assistant.usage', {
+					model: 'child-model',
+					inputTokens: 100,
+					outputTokens: 20,
+					copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
+					...childMarker.data,
+				} as unknown as SessionEventPayload<'assistant.usage'>['data'], { id: 'late-cancelled-child-usage' });
+
+				assert.deepStrictEqual({
+					usageActions: getActions(signals.slice(beforeLateUsage)).filter(action => action.type === ActionType.ChatUsage),
+					replacementUsage: session.getTurnTokenUsage('replacement-root')?.summaries ?? [],
+				}, {
+					usageActions: [],
+					replacementUsage: [{
+						usageScope: 'direct-model', usageStatus: 'notReported', usageRecordCount: 0,
+						inputKnownRecordCount: 0, outputKnownRecordCount: 0, cacheKnownRecordCount: 0,
+					}],
+				});
+			});
+		}
+
+		test('does not charge unmapped child usage to a replacement turn after cancellation', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('cancelled-root');
+			await session.abort();
+			session.resetTurnState('replacement-root');
+			mockSession.fire('assistant.usage', {
+				model: 'child-model', inputTokens: 100, outputTokens: 20,
+				copilotUsage: { totalNanoAiu: 500_000_000, tokenDetails: [] },
+			} as unknown as SessionEventPayload<'assistant.usage'>['data'], { agentId: 'unmapped-agent' });
+			mockSession.fire('assistant.turn_start', { turnId: 'sdk-replacement' });
+			mockSession.fire('assistant.usage', {
+				model: 'root-model', inputTokens: 10, outputTokens: 2,
+				copilotUsage: { totalNanoAiu: 250_000_000, tokenDetails: [] },
+			} as unknown as SessionEventPayload<'assistant.usage'>['data']);
+			const usage = getActions(signals).filter((action): action is ChatUsageAction =>
+				action.type === ActionType.ChatUsage && action.turnId === 'replacement-root'
+			).at(-1)!.usage;
+			assert.deepStrictEqual({
+				tokens: readUsageInfoMeta(usage).turnTokenTotals,
+				cost: readUsageInfoMeta(usage).copilotUsage?.totalNanoAiu,
+			}, {
+				tokens: [{ model: 'root-model', inputTokens: 10, cachedTokens: 0, outputTokens: 2 }],
+				cost: 250_000_000,
 			});
 		});
 
