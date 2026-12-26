@@ -162,4 +162,22 @@ suite('Markdown preview webview html', () => {
 		assert.ok(await waitFor(() => panel.visible, 5_000), 'panel revealed');
 		assert.ok(await waitFor(() => panel.webview.html.includes('marker-three'), 5_000), 'the scheduled refresh dropped the forced reload');
 	});
+
+	for (const { label, imageFile, markdown } of [
+		{ label: 'Markdown image', imageFile: 'md-image.svg', markdown: '![a](md-image.svg)\n' },
+		{ label: 'HTML img tag', imageFile: 'html-image.svg', markdown: '<img src="html-image.svg" width="200">\n' },
+	]) {
+		test(`reloads the preview when a referenced ${label} file changes`, async () => {
+			const imageUri = vscode.Uri.file(path.join(dir, imageFile));
+			fs.writeFileSync(imageUri.fsPath, '<svg xmlns="http://www.w3.org/2000/svg"><text>v1</text></svg>');
+			fs.writeFileSync(file.fsPath, `# marker-one\n\n${markdown}`);
+
+			const { panel } = await openPreview();
+			assert.ok(panel.webview.html.includes(imageFile), 'initial render includes the image');
+			const initialHtml = panel.webview.html;
+
+			fs.writeFileSync(imageUri.fsPath, '<svg xmlns="http://www.w3.org/2000/svg"><text>v2</text></svg>');
+			assert.ok(await waitFor(() => panel.webview.html !== initialHtml, 5_000), `expected ${label} change to reload webview.html`);
+		});
+	}
 });
