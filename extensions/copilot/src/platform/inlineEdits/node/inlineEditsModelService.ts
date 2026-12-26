@@ -261,7 +261,8 @@ export class InlineEditsModelService extends Disposable implements IInlineEditsM
 			}
 		}
 
-		if (useSlashModels && fetchedNesModels && fetchedNesModels.length > 0) {
+		const hasFetchedModels = useSlashModels && fetchedNesModels !== undefined && fetchedNesModels.length > 0;
+		if (hasFetchedModels) {
 			logger.trace(`Processing ${fetchedNesModels.length} fetched models...`);
 			const filteredFetchedModels = filterMap(fetchedNesModels, (m) => {
 				if (!isPromptingStrategy(m.capabilities.promptStrategy)) {
@@ -281,9 +282,11 @@ export class InlineEditsModelService extends Disposable implements IInlineEditsM
 			});
 			logger.trace(`Adding ${filteredFetchedModels.length} fetched models after filtering.`);
 			pushMany(models, filteredFetchedModels);
-		} else {
-			// push default model if /models doesn't give us any models
-			logger.trace(`adding built-in default model: useSlashModels ${useSlashModels}, fetchedNesModels ${fetchedNesModels?.length ?? 'undefined'}`);
+		}
+
+		if (!hasFetchedModels || models.length === 0) {
+			// A nonempty /models response can still leave no selectable model after filtering.
+			logger.trace(`Adding default model: useSlashModels ${useSlashModels}, fetchedNesModels ${fetchedNesModels?.length ?? 'undefined'}`);
 
 			const defaultModel = this.determineDefaultModel(copilotToken, defaultModelConfigString);
 			if (defaultModel) {

@@ -42,7 +42,7 @@ class FakeProxyModelsService implements IProxyModelsService {
 	}
 
 	/** Stands in for the `/models` response landing. */
-	respondWith(promptStrategy: PromptingStrategy, name = 'fetched-model'): void {
+	respondWith(promptStrategy: string, name = 'fetched-model'): void {
 		this._models = { models: [{ serviceType: 'NESChat', name, provider: 'test', capabilities: { promptStrategy } }] };
 		this._onModelListUpdated.fire();
 	}
@@ -86,6 +86,17 @@ describe('InlineEditsModelService', () => {
 		const service = createService();
 
 		expect(service.defaultModelConfiguration().modelName).toBe('copilot-nes-oct');
+	});
+
+	it('keeps the default model selectable when fetched models use unsupported strategies', () => {
+		const service = createService();
+
+		proxyModelsService.respondWith('unsupportedStrategy');
+
+		expect(service.modelInfo).toEqual({
+			models: [{ id: 'copilot-nes-oct', name: 'copilot-nes-oct' }],
+			currentModelId: 'copilot-nes-oct',
+		});
 	});
 
 	it('reports no opinion for a model whose strategy does not bake the capability in', () => {
