@@ -216,6 +216,11 @@ export class Extension implements IExtension {
 	}
 
 	get displayName(): string {
+		const local = this.getLocal();
+		if (local?.manifest.displayName) {
+			return local.manifest.displayName;
+		}
+
 		if (this.gallery) {
 			return this.gallery.displayName || this.gallery.name;
 		}
@@ -309,6 +314,10 @@ export class Extension implements IExtension {
 	}
 
 	get description(): string {
+		const local = this.getLocal();
+		if (local?.manifest.description !== undefined) {
+			return local.manifest.description;
+		}
 		return this.gallery ? this.gallery.description : this.getManifestFromLocalOrResource()?.description ?? '';
 	}
 
@@ -317,7 +326,8 @@ export class Extension implements IExtension {
 	}
 
 	get iconUrl(): string | undefined {
-		return this.galleryIconUrl || this.resourceExtensionIconUrl || this.localIconUrl || this.defaultIconUrl;
+		// getLocal() is undefined when the gallery has a newer version
+		return (this.getLocal() ? this.localIconUrl : undefined) || this.galleryIconUrl || this.resourceExtensionIconUrl || this.localIconUrl || this.defaultIconUrl;
 	}
 
 	get iconUrlFallback(): string | undefined {
