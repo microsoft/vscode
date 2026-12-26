@@ -151,13 +151,18 @@ function backedChats(agent: ClaudeAgent, chats: readonly URI[]): string[] {
 /**
  * The backed chats among `chats` whose runtime Claude holds, found without
  * changing Claude's state. A ready runtime is visible to the read-only
- * `getSessionForTesting`. Otherwise `getMessages` tells a provisional runtime,
- * which answers without reading the SDK, from a chat with no runtime, which
- * reads its SDK transcript. Both paths only read; a ready runtime, whose read
- * would also prime its subagents, never reaches `getMessages` here. The
- * probe's own reads are appended to `sdk.getSessionMessagesCalls`, and it
- * needs the SDK fake's default `canLoadWithoutDownload`, under which every
- * read is passive.
+ * `getSessionForTesting`, but only under the scope resource recorded for its
+ * chat, which this helper looks up as `chatContext(chat).resource`. Otherwise
+ * `getMessages` tells a provisional runtime, which answers without reading the
+ * SDK, from a chat with no runtime, which reads its SDK transcript.
+ *
+ * A ready runtime reaches `getMessages` when its recorded scope resource is
+ * not `chatContext(chat).resource` (a different host-supplied resource, or a
+ * lost scope). That read primes its subagents, and the chat reads as not live.
+ * No current call site does this: each probes a chat whose scope was last
+ * recorded under `chatContext(chat).resource`. The probe's own reads are
+ * appended to `sdk.getSessionMessagesCalls`, and it needs the SDK fake's
+ * default `canLoadWithoutDownload`, under which every read is passive.
  */
 async function liveChats({ agent, sdk }: Pick<ITestContext, 'agent' | 'sdk'>, chats: readonly URI[]): Promise<string[]> {
 	const live: string[] = [];
@@ -3314,9 +3319,9 @@ suite('ClaudeAgent', () => {
 				error => error === failure,
 			);
 			const afterFailure = {
-				liveChats: await liveChats({ agent, sdk }, [chat]),
 				materialized: materialized.length,
 				disposed: sdk.warmQueries[launchesBeforeFailure].asyncDisposeCount,
+				liveChats: await liveChats({ agent, sdk }, [chat]),
 			};
 			failOverlayWrite = false;
 			sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
@@ -3327,8 +3332,8 @@ suite('ClaudeAgent', () => {
 				launches: sdk.capturedStartupOptions.slice(launchesBeforeFailure).map(options => ({
 					sessionId: options.sessionId, resume: options.resume,
 				})),
-				liveChats: await liveChats({ agent, sdk }, [chat]),
 				materialized: materialized.map(event => event.chat.toString()),
+				liveChats: await liveChats({ agent, sdk }, [chat]),
 			}, {
 				afterFailure: { liveChats: [], materialized: 0, disposed: 1 },
 				launches: [
@@ -3358,9 +3363,9 @@ suite('ClaudeAgent', () => {
 		);
 		const afterFailure = {
 			startups: sdk.startupCallCount,
-			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.length,
 			baselines: checkpointService.baselineCalls.length,
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 		};
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
@@ -3400,9 +3405,9 @@ suite('ClaudeAgent', () => {
 		);
 		const afterFailure = {
 			startups: sdk.startupCallCount,
-			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.length,
 			baselines: checkpointService.baselineCalls.length,
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 		};
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 		sdk.nextQueryMessages = [makeSystemInitMessage(sessionId), makeResultSuccess(sessionId)];
@@ -5016,8 +5021,8 @@ suite('ClaudeAgent', () => {
 			resume: sdk.capturedStartupOptions[0].resume,
 			aborted: sdk.capturedStartupOptions[0].abortController?.signal.aborted,
 			disposed: sdk.warmQueries[0].asyncDisposeCount,
-			liveChats: await liveChats({ agent, sdk }, [chat]),
 			materialized: materialized.map(event => event.chat.toString()),
+			liveChats: await liveChats({ agent, sdk }, [chat]),
 		}, { resume: sessionId, aborted: true, disposed: 1, liveChats: [], materialized: [] });
 	});
 
@@ -5911,8 +5916,8 @@ suite('ClaudeAgent', () => {
 
 		await assert.rejects(agent.chats.disposeChat(chat, chatContext(chat)), failure);
 		assert.deepStrictEqual({
-			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chat]),
 			additionalChats: backedChats(agent, [chat]),
+			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chat]),
 		}, { liveChats: [defaultChatUri(created.session).toString()], additionalChats: [] });
 		await agent.chats.disposeChat(chat, chatContext(chat));
 	});
@@ -11701,7 +11706,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		}
 	});
 
-	test('createChat / disposeChat on the default chat URI are no-ops', async () => {
+	test('createChat on the default chat URI keeps its backing; disposeChat forgets it like any other chat', async () => {
 		const { agent } = createTestContext(disposables);
 		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
 
@@ -11709,9 +11714,10 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		const defaultChat = URI.parse(buildChatUri(created.session.toString(), 'default'));
 
 		await agent.chats.createChat(defaultChat, created.session, { ...resolvedChatOptions() });
+		const afterCreate = recordedBacking(agent, defaultChat);
 		await agent.chats.disposeChat(defaultChat, chatContext(defaultChat));
 
-		assert.deepStrictEqual(backedChats(agent, [defaultChat]), []);
+		assert.deepStrictEqual({ afterCreate, afterDispose: recordedBacking(agent, defaultChat) }, { afterCreate: { sdkSessionId: created.sdkSessionId }, afterDispose: undefined });
 	});
 
 	test('chat backings retain only provider chat data', async () => {
@@ -12378,8 +12384,8 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 
 		assert.deepStrictEqual({
 			backings: backedChats(agent, [chatUri]),
-			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chatUri]),
 			defaultSession: agent.getSessionForTesting(created.session),
+			liveChats: await liveChats({ agent, sdk }, [defaultChatUri(created.session), chatUri]),
 		}, {
 			backings: [chatUri.toString()],
 			liveChats: [chatUri.toString()],
@@ -12421,8 +12427,8 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.releaseChat(additionalChat, chatContext(additionalChat));
 
 		assert.deepStrictEqual({
-			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
 			backings: backedChats(agent, [additionalChat]),
+			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
 		}, {
 			liveChats: [defaultChat.toString()],
 			backings: [additionalChat.toString()],
@@ -12431,9 +12437,9 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 		await agent.chats.releaseChat(defaultChat, chatContext(defaultChat));
 
 		assert.deepStrictEqual({
-			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
 			sessionChatBackings: backedChats(agent, [defaultChat]),
 			backings: backedChats(agent, [additionalChat]),
+			liveChats: await liveChats({ agent, sdk }, [defaultChat, additionalChat]),
 		}, {
 			liveChats: [],
 			sessionChatBackings: [defaultChat.toString()],
@@ -12584,9 +12590,9 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			providerData: providerData && JSON.parse(providerData),
 			catalogBefore,
 			catalogAfter,
-			liveChats: await liveChats(ctxB, [chatUri]),
 			resume: ctxB.sdk.capturedStartupOptions[0]?.resume,
 			model: ctxB.sdk.capturedStartupOptions[0]?.model,
+			liveChats: await liveChats(ctxB, [chatUri]),
 		}, {
 			providerData: { sdkSessionId: 'forked-1', model: { id: 'claude-opus-4.6' } },
 			catalogBefore: [chatUri.toString()],
@@ -12652,8 +12658,9 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 	/**
 	 * Forks a session's default chat and runs `tearDown` on that source while the
 	 * SDK fork is in flight, then returns what the fork persisted as inherited.
-	 * The source stores in its session, not under its own URI, so the result
-	 * shows whether the fork still read the source's recorded scope.
+	 * The source stores in its session, not under its own URI; a decoy under its
+	 * own URI shows whether the fork read the source's recorded scope or fell
+	 * back to the source chat URI.
 	 */
 	async function forkWhileSourceTornDown(tearDown: (agent: ClaudeAgent, source: URI) => Promise<void>) {
 		const { agent, sdk, instantiationService } = createTestContext(disposables, { sessionDataService: createPerResourceSessionDataService() });
@@ -12668,6 +12675,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			permissionMode: 'plan',
 			agent: { uri: 'claude-internal:/agent/SourceAgent' },
 		});
+		await metaStore.write(source, { model: { id: 'claude-opus-4.6' }, permissionMode: 'default', agent: { uri: 'claude-internal:/agent/DecoyAgent' } });
 		await agent.chats.releaseChat(source, chatContext(source));
 		sdk.sessionMessagesById.set(created.sdkSessionId, forkSourceMessages(created.sdkSessionId));
 		sdk.forkSessionResult = { sessionId: 'forked-late' };
@@ -12694,7 +12702,7 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			disposed: await forkWhileSourceTornDown((agent, source) => agent.chats.disposeChat(source, chatContext(source))),
 		}, {
 			released: { model: 'claude-sonnet-4.6', permissionMode: 'plan', agent: 'claude-internal:/agent/SourceAgent' },
-			disposed: { model: undefined, permissionMode: undefined, agent: undefined },
+			disposed: { model: 'claude-opus-4.6', permissionMode: 'default', agent: 'claude-internal:/agent/DecoyAgent' },
 		});
 	});
 
@@ -13099,9 +13107,9 @@ suite('ClaudeAgent — materializeChat legacy default-chat recovery', () => {
 		assert.deepStrictEqual({
 			first: first && first.providerData ? JSON.parse(first.providerData) : undefined,
 			second: second && second.providerData ? JSON.parse(second.providerData) : undefined,
-			liveChats: await liveChats({ agent, sdk }, [chatUri]),
 			resume: sdk.capturedStartupOptions[0]?.resume,
 			startupCount: sdk.capturedStartupOptions.length,
+			liveChats: await liveChats({ agent, sdk }, [chatUri]),
 		}, {
 			first: { sdkSessionId: sessionId },
 			second: { sdkSessionId: sessionId },
