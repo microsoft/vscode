@@ -27,7 +27,8 @@ export const enum ClaudeSessionConfigKey {
 /**
  * Permission-mode values advertised in the Claude session-config schema.
  */
-export type ClaudePermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'auto';
+export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
+export type ClaudePermissionMode = typeof CLAUDE_PERMISSION_MODES[number];
 
 /**
  * Single source of truth for narrowing an arbitrary runtime value to the

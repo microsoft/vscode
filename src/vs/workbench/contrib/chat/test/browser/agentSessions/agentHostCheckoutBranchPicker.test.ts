@@ -14,7 +14,7 @@ import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostClaudeDefaultPermissionModeSettingId, AgentHostCodexDefaultPermissionsPresetSettingId, IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostConnectionsService } from '../../../../../../platform/agentHost/browser/agentHostConnectionsService.js';
 import { agentHostAuthority, identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -71,7 +71,7 @@ function createSubscription<T>(): IAgentSubscription<T> {
 suite('AgentHostCheckoutBranchPicker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createChips(generic: boolean, { sessionResource = URI.parse('agent-host-copilotcli:/untitled-restoration'), configuration = new TestConfigurationService(), initialConfig, preparedConfig, trustService, property = 'mode' }: { sessionResource?: URI; configuration?: TestConfigurationService; initialConfig?: Record<string, unknown>; preparedConfig?: ResolveSessionConfigResult; trustService?: IWorkspaceTrustManagementService; property?: string } = {}) {
+	function createChips(generic: boolean, { sessionResource = URI.parse('agent-host-copilotcli:/untitled-restoration'), configuration = new TestConfigurationService(), initialConfig, preparedConfig, trustService, property = 'mode' }: { sessionResource?: URI; configuration?: TestConfigurationService; initialConfig?: Record<string, unknown> | (() => Record<string, unknown>); preparedConfig?: ResolveSessionConfigResult; trustService?: IWorkspaceTrustManagementService; property?: string } = {}) {
 		const requests: Parameters<IAgentHostService['resolveSessionConfig']>[0][] = [];
 		const completionRequests: Parameters<IAgentHostService['sessionConfigCompletions']>[0][] = [];
 		const answers: DeferredPromise<ResolveSessionConfigResult>[] = [];
@@ -133,7 +133,7 @@ suite('AgentHostCheckoutBranchPicker', () => {
 		instantiation.set(ILogService, new NullLogService());
 		instantiation.stub(IAgentHostUntitledProvisionalSessionService, {
 			onDidChange: provisionalChanged.event, get: () => provisionalBackend,
-			getInitialSessionConfig: () => initialConfig,
+			getInitialSessionConfig: () => typeof initialConfig === 'function' ? initialConfig() : initialConfig,
 			getPreparedSessionConfig: () => preparedConfig,
 			getResolvedConfig: () => undefined,
 			getOrCreate: async (...args) => { provisionalRequests.push(args); return undefined; },
@@ -342,6 +342,35 @@ suite('AgentHostCheckoutBranchPicker', () => {
 			}]);
 			await rig.answers[0].complete({ schema: { type: 'object', properties: {} }, values: initialConfig });
 		});
+
+		for (const { provider, setting, property, value } of [
+			{ provider: 'claude', setting: AgentHostClaudeDefaultPermissionModeSettingId, property: 'permissionMode', value: 'auto' },
+			{ provider: 'codex', setting: AgentHostCodexDefaultPermissionsPresetSettingId, property: 'codex.permissionsPreset', value: 'auto-review' },
+		]) {
+			test(`${generic ? 'generic' : 'dedicated'} ${provider} chips refresh permission defaults only before provisional creation`, async () => {
+				const configuration = new TestConfigurationService({ [setting]: 'default' });
+				const rig = createChips(generic, {
+					configuration, property,
+					sessionResource: URI.parse(`agent-host-${provider}:/untitled-permission-default`),
+					initialConfig: () => ({ [property]: configuration.getValue(setting) }),
+				});
+				await timeout(0);
+				const changeDefault = async (mode: string) => {
+					await configuration.setUserConfiguration(setting, mode);
+					configuration.onDidChangeConfigurationEmitter.fire({
+						source: ConfigurationTarget.USER,
+						affectedKeys: new Set([setting]),
+						change: { keys: [setting], overrides: [] },
+						affectsConfiguration: key => key === setting,
+					});
+					await timeout(0);
+				};
+				await changeDefault(value);
+				rig.setProvisional(URI.parse('ahp-session:/provisioned-permission-default'));
+				await changeDefault('default');
+				assert.deepStrictEqual(rig.requests.map(request => request.config?.[property]), ['default', value]);
+			});
+		}
 
 		test(`${generic ? 'generic' : 'dedicated'} chips keep resolved configuration during provisional hydration`, async () => {
 			const rig = createChips(generic);
