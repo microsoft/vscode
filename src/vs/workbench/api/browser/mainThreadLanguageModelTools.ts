@@ -73,6 +73,7 @@ export class MainThreadLanguageModelTools extends Disposable implements MainThre
 			confirmationMessages: prepared.confirmationMessages && {
 				...prepared.confirmationMessages,
 				externalReadTarget: target && { requested: URI.revive(target.requested), resolved: URI.revive(target.resolved), isDirectory: target.isDirectory },
+				workingDirectory: URI.revive(prepared.confirmationMessages.workingDirectory),
 			},
 		};
 	}

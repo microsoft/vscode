@@ -162,6 +162,62 @@ suite('ChatUrlFetchingPatterns', () => {
 			assert.strictEqual(isUrlApproved(url, approved, true), false);
 		});
 
+		test('URL wildcard cannot approve file reads or other non-web resources', () => {
+			const urls = [
+				'file:///etc/hostname',
+				'file:///home/user/.ssh/id_rsa',
+				'file://files.example.test/share',
+				'test://static/resource/50',
+				'https://example.test/allowed',
+			];
+			const approved = { '*': true, 'file://files.example.test/share': true, 'test://static/resource/50': true };
+			assert.deepStrictEqual(urls.map(url => {
+				const uri = URI.parse(url);
+				return [isUrlApproved(uri, approved, true), isUrlApproved(uri, approved, false)];
+			}), [
+				[false, false],
+				[false, false],
+				[false, false],
+				[true, true],
+				[true, true],
+			]);
+		});
+
+		test('file scheme case variants cannot bypass explicit URL approval', () => {
+			const urls = [
+				'file://fixture.invalid/notes',
+				'File://fixture.invalid/notes',
+				'FILE://fixture.invalid/notes',
+				'custom://fixture.invalid/notes',
+			];
+			assert.deepStrictEqual(urls.map(url => {
+				const uri = URI.parse(url);
+				const approved = { [url]: true };
+				return [isUrlApproved(uri, approved, true), isUrlApproved(uri, approved, false)];
+			}), [
+				[false, false],
+				[false, false],
+				[false, false],
+				[true, true],
+			]);
+		});
+
+		test('mixed-case HTTP(S) schemes honor wildcard and explicit approvals', () => {
+			const cases: [string, Record<string, boolean | IUrlApprovalSettings>, boolean, boolean][] = [
+				['HTTPS://example.test/docs', { '*': true }, true, true],
+				['HTTP://example.test/docs', { '*': { approveRequest: true, approveResponse: false } }, true, false],
+				['HTTPS://example.test/docs', { 'https://example.test/docs': true }, true, true],
+				['https://example.test/docs', { 'HTTPS://example.test/docs': true }, true, true],
+				['HTTP://example.test/docs', { 'http://example.test': false, '*': true }, false, false],
+				['vscode-remote://example.test/docs', { '*': true }, false, false],
+				['FiLe://example.test/docs', { '*': true }, false, false],
+			];
+			assert.deepStrictEqual(cases.map(([url, approvals]) => {
+				const uri = URI.parse(url);
+				return [url, isUrlApproved(uri, approvals, true), isUrlApproved(uri, approvals, false)];
+			}), cases.map(([url, , request, response]) => [url, request, response]));
+		});
+
 		test('wildcard subdomain match', () => {
 			const url = URI.parse('https://api.example.com');
 			const approved = { 'https://*.example.com': true };
@@ -423,6 +479,13 @@ suite('ChatUrlFetchingPatterns', () => {
 			const approved = { 'https://example.com/path': true };
 			const pattern = getMatchingPattern(url, approved);
 			assert.strictEqual(pattern, 'https://example.com/path');
+		});
+
+		test('mixed-case HTTP(S) schemes retain the configured matching pattern', () => {
+			assert.deepStrictEqual([
+				getMatchingPattern(URI.parse('HTTPS://example.test/docs'), { 'https://example.test/docs': true }),
+				getMatchingPattern(URI.parse('https://example.test/docs'), { 'HTTPS://example.test/docs': true }),
+			], ['https://example.test/docs', 'HTTPS://example.test/docs']);
 		});
 
 		test('wildcard match', () => {
