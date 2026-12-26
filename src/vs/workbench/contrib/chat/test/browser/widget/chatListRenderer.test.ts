@@ -78,7 +78,7 @@ import { buildPlanReviewProgressContent, ChatListItemRenderer, endsWithActiveSub
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { ChatAttachmentWidgetRegistry, IChatAttachmentWidgetRegistry } from '../../../browser/attachments/chatAttachmentWidgetRegistry.js';
-import type { IChatRequestVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
+import { IChatRequestVariableEntry, PromptFileVariableKind, toPromptFileVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../../browser/widget/chatContentParts/chatQuestionCarouselPart.js';
 import { ChatWidgetService } from '../../../browser/widget/chatWidgetService.js';
@@ -3629,6 +3629,38 @@ suite('ChatListRenderer', () => {
 			});
 		});
 
+		test('local requests decorate only applied slash prompts before and after restore', () => {
+			const live = createPersistentProgressRenderer();
+			live.request.response?.complete();
+			const prompt = toPromptFileVariableEntry(URI.file('/.github/prompts/foo.prompt.md'), PromptFileVariableKind.PromptFile, undefined, true);
+			const instruction = toPromptFileVariableEntry(URI.file('/.github/copilot-instructions.md'), PromptFileVariableKind.Instruction, undefined, true);
+			const snapshot = ({ viewModel, renderer, template, node }: typeof live, index: number) => {
+				const element = viewModel.getItems().filter(isRequestVM)[index];
+				renderer.renderElement({ ...node, element }, index * 2, template);
+				return [template.value.querySelector('p')?.textContent, template.value.querySelector('.chat-resource-widget')?.textContent];
+			};
+			const submitted = ['Foo', 'foo'].map((name, index) => {
+				const text = `/${name} hello`;
+				const variables = name === 'Foo' ? [prompt] : [instruction];
+				const request = live.model.addRequest({
+					text,
+					parts: [
+						new ChatRequestSlashPromptPart(new OffsetRange(0, 4), new Range(1, 1, 1, 5), name),
+						new ChatRequestTextPart(new OffsetRange(4, text.length), new Range(1, 5, 1, text.length + 1), text.slice(4)),
+					],
+				}, { variables: [] }, 0, undefined, undefined, undefined, undefined, undefined, variables);
+				const result = snapshot(live, index + 1);
+				live.model.updateRequest(request, { variables });
+				request.response?.complete();
+				return result;
+			});
+			const value: unknown = revive(JSON.parse(JSON.stringify(live.model.toJSON())));
+			assert.ok(isSerializableSessionData(value));
+			const restored = createPersistentProgressRenderer({ initialData: { value, serializer: new ChatSessionOperationLog() } });
+			const expected = [['/Foo hello', '/Foo'], ['/foo hello', undefined]];
+			assert.deepStrictEqual({ submitted, restored: [snapshot(restored, 1), snapshot(restored, 2)] }, { submitted: expected, restored: expected });
+		});
+
 		for (const fontSize of [13, 18]) {
 			test(`aligns attachment pills and slash commands with the text of a request at chat font size ${fontSize}`, () => {
 				const { container, configurationService, model, request, viewModel, renderer, template, node } = createPersistentProgressRenderer();
@@ -3640,6 +3672,7 @@ suite('ChatListRenderer', () => {
 				request.response?.complete();
 				const file: IChatRequestVariableEntry = { kind: 'file', id: 'file', name: 'a.ts', value: URI.file('/src/a.ts') };
 				const text = '#attachment:a.ts /explain short wrapping text.';
+				const prompt = toPromptFileVariableEntry(URI.file('/explain.prompt.md'), PromptFileVariableKind.PromptFile, undefined, true);
 				model.addRequest({
 					text,
 					parts: [
@@ -3648,7 +3681,7 @@ suite('ChatListRenderer', () => {
 						new ChatRequestSlashPromptPart(new OffsetRange(17, 25), new Range(1, 18, 1, 26), 'explain'),
 						new ChatRequestTextPart(new OffsetRange(25, text.length), new Range(1, 26, 1, text.length + 1), text.slice(25)),
 					],
-				}, { variables: [file] }, 0);
+				}, { variables: [file, prompt] }, 0);
 				renderer.renderElement({ ...node, element: viewModel.getItems().filter(isRequestVM)[1] }, 2, template);
 				const attachment = template.value.querySelector('.chat-request-inline-attachment');
 				const label = attachment?.querySelector('.label-name');
