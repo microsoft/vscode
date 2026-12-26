@@ -59,11 +59,11 @@ function prepareDebPackage(arch: string) {
 			.pipe(replace('@@ICON@@', product.linuxIconName))
 			.pipe(replace('@@URLPROTOCOL@@', product.urlProtocol));
 
-		const appdata = gulp.src('resources/linux/code.appdata.xml', { base: '.' })
+		const metainfo = gulp.src('resources/linux/code.metainfo.xml', { base: '.' })
 			.pipe(replace('@@NAME_LONG@@', product.nameLong))
 			.pipe(replace('@@NAME@@', linuxDesktopName))
 			.pipe(replace('@@LICENSE@@', product.licenseName))
-			.pipe(rename(`usr/share/appdata/${linuxDesktopName}.appdata.xml`));
+			.pipe(rename(`usr/share/metainfo/${linuxDesktopName}.metainfo.xml`));
 
 		const workspaceMime = gulp.src('resources/linux/code-workspace.xml', { base: '.' })
 			.pipe(replace('@@NAME_LONG@@', product.nameLong))
@@ -127,7 +127,7 @@ function prepareDebPackage(arch: string) {
 			.pipe(replace('@@NAME@@', product.applicationName))
 			.pipe(rename('DEBIAN/templates'));
 
-		const all = merge(control, templates, postinst, postrm, prerm, desktops, appdata, workspaceMime, icon, bash_completion, zsh_completion, code);
+		const all = merge(control, templates, postinst, postrm, prerm, desktops, metainfo, workspaceMime, icon, bash_completion, zsh_completion, code);
 
 		return all.pipe(vfs.dest(destination));
 	};
@@ -180,11 +180,11 @@ function prepareRpmPackage(arch: string) {
 			.pipe(replace('@@ICON@@', product.linuxIconName))
 			.pipe(replace('@@URLPROTOCOL@@', product.urlProtocol));
 
-		const appdata = gulp.src('resources/linux/code.appdata.xml', { base: '.' })
+		const metainfo = gulp.src('resources/linux/code.metainfo.xml', { base: '.' })
 			.pipe(replace('@@NAME_LONG@@', product.nameLong))
 			.pipe(replace('@@NAME@@', linuxDesktopName))
 			.pipe(replace('@@LICENSE@@', product.licenseName))
-			.pipe(rename(`BUILD/usr/share/appdata/${linuxDesktopName}.appdata.xml`));
+			.pipe(rename(`BUILD/usr/share/metainfo/${linuxDesktopName}.metainfo.xml`));
 
 		const workspaceMime = gulp.src('resources/linux/code-workspace.xml', { base: '.' })
 			.pipe(replace('@@NAME_LONG@@', product.nameLong))
@@ -225,7 +225,7 @@ function prepareRpmPackage(arch: string) {
 		const specIcon = gulp.src('resources/linux/rpm/code.xpm', { base: '.' })
 			.pipe(rename('SOURCES/' + product.applicationName + '.xpm'));
 
-		const all = merge(code, desktops, appdata, workspaceMime, icon, bash_completion, zsh_completion, spec, specIcon);
+		const all = merge(code, desktops, metainfo, workspaceMime, icon, bash_completion, zsh_completion, spec, specIcon);
 
 		return all.pipe(vfs.dest(getRpmBuildPath(rpmArch)));
 	};
