@@ -67,13 +67,12 @@ export function locate(document: vscode.TextDocument, pos: vscode.Position): vsc
 	const line = document.lineAt(pos.line).text;
 	let start = pos.character;
 	let end = pos.character;
-	let hadDot = false, hadMinus = false;
+	let hadDot = false;
 	let ch;
 
 	while (start > 0) {
 		ch = line[--start];
 		if (ch === '-') {
-			hadMinus = true;
 			break;
 		} else if (ch === '.' && !hadDot) {
 			hadDot = true;
@@ -83,7 +82,7 @@ export function locate(document: vscode.TextDocument, pos: vscode.Position): vsc
 		}
 	}
 
-	if (line[end] === '-' && !hadMinus) {
+	if (start === end && line[end] === '-') {
 		end++;
 	}
 
