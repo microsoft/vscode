@@ -670,7 +670,7 @@ const configuration: IConfigurationNode = {
 		},
 		'accessibility.signals.diffLineModified': {
 			...defaultNoAnnouncement,
-			'description': localize('accessibility.signals.diffLineModified', "Plays a sound / audio cue when the focus moves to an modified line in Accessible Diff Viewer mode or to the next/previous change."),
+			'description': localize('accessibility.signals.diffLineModified', "Plays a sound / audio cue when the focus moves to a modified line in Accessible Diff Viewer mode or to the next/previous change."),
 			'properties': {
 				'sound': {
 					'description': localize('accessibility.signals.diffLineModified.sound', "Plays a sound when the focus moves to a modified line in Accessible Diff Viewer mode or to the next/previous change."),
@@ -680,10 +680,10 @@ const configuration: IConfigurationNode = {
 		},
 		'accessibility.signals.diffLineDeleted': {
 			...defaultNoAnnouncement,
-			'description': localize('accessibility.signals.diffLineDeleted', "Plays a sound / audio cue when the focus moves to an deleted line in Accessible Diff Viewer mode or to the next/previous change."),
+			'description': localize('accessibility.signals.diffLineDeleted', "Plays a sound / audio cue when the focus moves to a deleted line in Accessible Diff Viewer mode or to the next/previous change."),
 			'properties': {
 				'sound': {
-					'description': localize('accessibility.signals.diffLineDeleted.sound', "Plays a sound when the focus moves to an deleted line in Accessible Diff Viewer mode or to the next/previous change."),
+					'description': localize('accessibility.signals.diffLineDeleted.sound', "Plays a sound when the focus moves to a deleted line in Accessible Diff Viewer mode or to the next/previous change."),
 					...soundFeatureBase
 				}
 			}
