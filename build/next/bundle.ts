@@ -3,11 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type * as esbuild from 'esbuild';
+import * as esbuild from 'esbuild';
 import * as path from 'path';
 import { SourceMapConsumer } from 'source-map';
 
 export const desktopWorkbenchEntryPoint = 'vs/workbench/workbench.desktop.main';
+export const desktopWorkbenchCore = 'vs/workbench/workbench.desktop.core';
 export const bundleAssetLoaders = { '.ttf': 'file', '.svg': 'file', '.png': 'file', '.sh': 'file' } satisfies Record<string, esbuild.Loader>;
 
 const fileHeader = `/*!--------------------------------------------------------
@@ -40,6 +41,24 @@ export function getBundleOptions(minify: boolean, platform: 'neutral' | 'node'):
 			}
 		}),
 	};
+}
+
+/** Split the first workbench imports into a shared ESM chunk so Chromium can compile it alongside the entry. */
+export async function bundleDesktopWorkbench(srcDir: string, outdir: string, options: esbuild.BuildOptions) {
+	const core = 'vs/workbench/workbench.core.main';
+	const result = await esbuild.build({
+		...options,
+		outdir,
+		entryPoints: [desktopWorkbenchEntryPoint, core].map(entry => ({ in: path.join(srcDir, `${entry}.ts`), out: entry })),
+		splitting: true,
+		chunkNames: desktopWorkbenchCore,
+		write: false,
+	});
+
+	// The second entry only selects the shared chunk. Its import stub and duplicate CSS aren't needed.
+	const stub = path.join(outdir, `${core}.`);
+	result.outputFiles = result.outputFiles.filter(file => !file.path.startsWith(stub));
+	return result;
 }
 
 /** Blink widens and rehashes the decoded startup script when it encounters a character above U+00FF. */

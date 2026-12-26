@@ -2026,6 +2026,14 @@ export default [
 					]
 				},
 				{
+					'target': 'src/vs/workbench/workbench.core.main.ts',
+					'layer': 'browser',
+					'restrictions': [
+						'vs/editor/editor.all.js',
+						'vs/workbench/api/browser/extensionHost.contribution.js',
+					]
+				},
+				{
 					'target': 'src/vs/workbench/workbench.common.main.ts',
 					'layer': 'browser',
 					'restrictions': [
@@ -2034,7 +2042,7 @@ export default [
 						'vs/platform/*/~',
 						'vs/editor/~',
 						'vs/editor/contrib/*/~',
-						'vs/editor/editor.all.js',
+						'vs/workbench/workbench.core.main.js',
 						'vs/workbench/~',
 						'vs/workbench/api/~',
 						'vs/workbench/services/*/~',

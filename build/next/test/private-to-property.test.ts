@@ -55,6 +55,14 @@ suite('convertPrivateFields', () => {
 		assert.ok(result.code.includes('$b'), 'Child should get $b');
 	});
 
+	test('inheritance across chunks keeps parent and child fields distinct', () => {
+		const privateNames = { next: 0 };
+		const parent = convertPrivateFields('class Parent { #x = 1; getParent() { return this.#x; } }', 'core.js', privateNames);
+		const child = convertPrivateFields('class Child extends Parent { #x = 2; getChild() { return this.#x; } }', 'main.js', privateNames);
+		const run = new Function(`${parent.code}\n${child.code}\nconst child = new Child(); return [child.getParent(), child.getChild()];`);
+		assert.deepStrictEqual(run(), [1, 2]);
+	});
+
 	test('static private field — no clash with inherited public property', () => {
 		const code = [
 			'class MyError extends Error {',

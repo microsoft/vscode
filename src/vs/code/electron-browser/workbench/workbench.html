@@ -69,6 +69,10 @@
 				;
 		"/>
 
+		<!-- Compile both workbench modules in parallel without evaluating them before window setup. -->
+		<link rel="modulepreload" href="../../../workbench/workbench.desktop.main.js">
+		<link rel="modulepreload" href="../../../workbench/workbench.desktop.core.js">
+
 		<!-- Workbench CSS -->
 		<link rel="preload" href="../../../../media/codicon.ttf" as="font" type="font/ttf" crossorigin>
 		<link rel="stylesheet" href="../../../workbench/workbench.desktop.main.css">
