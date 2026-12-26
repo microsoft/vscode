@@ -323,9 +323,9 @@ function getHtml(webview: vscode.Webview, root: vscode.Uri): string {
 		<div id="pageError" role="alert"></div>
 		<input id="pageInput" spellcheck="false" aria-describedby="pageCount" aria-label="${escapeHtml(vscode.l10n.t("Page"))}">
 		<span id="pageCount"></span>
-		<button id="zoomOut" title="${escapeHtml(vscode.l10n.t("Zoom Out"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom Out"))}">&minus;</button>
+		${button('zoomOut', vscode.l10n.t("Zoom Out"), 'M3.5 8h9')}
 		<select id="zoomSelect" title="${escapeHtml(vscode.l10n.t("Zoom"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom"))}"><option value="" hidden disabled></option>${zoomOptions}</select>
-		<button id="zoomIn" title="${escapeHtml(vscode.l10n.t("Zoom In"))}" aria-label="${escapeHtml(vscode.l10n.t("Zoom In"))}">+</button>
+		${button('zoomIn', vscode.l10n.t("Zoom In"), 'M8 3.5v9M3.5 8h9')}
 	</div>
 	<div id="message" role="alert"></div>
 	<div id="findWidget" role="dialog" aria-label="${find}" hidden data-matches="${escapeHtml(vscode.l10n.t("{0} of {1}", '{0}', '{1}'))}" data-no-results="${escapeHtml(vscode.l10n.t("No results"))}">
