@@ -2315,6 +2315,15 @@ export class Repository {
 			throw commitErr;
 		}
 
+		// Only report a missing user configuration when Git failed because the
+		// identity was missing. The identity can also come from environment
+		// variables, and unrelated failures (such as a failing hook) must keep
+		// their original error.
+		const isIdentityError = commitErr instanceof GitError && /^(?:Author identity unknown|Committer identity unknown|\*\*\* Please tell me who you are\.[ \t]*\r?$|fatal: (?:unable to auto-detect (?:email address|name)|no (?:email|name) was given and auto-detection is disabled|empty ident (?:name|email)\b[^\r\n]*not allowed))/m.test(commitErr.stderr || '');
+		if (!isIdentityError) {
+			throw commitErr;
+		}
+
 		try {
 			await this.exec(['config', '--get-all', 'user.name']);
 		} catch (err) {
