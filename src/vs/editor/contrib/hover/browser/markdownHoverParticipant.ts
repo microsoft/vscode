@@ -494,6 +494,14 @@ function renderMarkdown(
 	const renderedMarkdown = $('div.hover-row');
 	const renderedMarkdownContents = $('div.hover-row-contents');
 	renderedMarkdown.appendChild(renderedMarkdownContents);
+
+	// Capture non-bubbling toggle events on the contents that move when verbosity changes.
+	disposables.add(dom.addDisposableListener(renderedMarkdownContents, 'toggle', e => {
+		if (dom.isHTMLElement(e.target) && e.target.tagName === 'DETAILS') {
+			onFinishedRendering();
+		}
+	}, true));
+
 	const markdownStrings = markdownHover.contents;
 	for (const markdownString of markdownStrings) {
 		if (isEmptyMarkdownString(markdownString)) {
