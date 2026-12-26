@@ -27,6 +27,7 @@ import { DisposableStore, toDisposable } from '../../../../../../base/common/lif
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { equalsIgnoreCase } from '../../../../../../base/common/strings.js';
+import { isObject } from '../../../../../../base/common/types.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AGENT_HOST_SCHEME } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { findRepositoryRoot } from './repositoryRoot.js';
@@ -565,6 +566,7 @@ export class PromptFilesLocator {
 		const seen = new ResourceSet();
 
 		const userHome = await this.pathService.userHome();
+		const localUserSettingsHome = this.getLocalUserSettingsHome(type, userHome);
 		const rootFolders = await this.getWorkspaceFolderRoots(this.configService.getValue(PromptsConfig.USE_CUSTOMIZATIONS_IN_PARENT_REPOS) === true, undefined, root);
 
 		// Create a set of default paths for quick lookup
@@ -598,10 +600,11 @@ export class PromptFilesLocator {
 			try {
 				// Handle tilde paths when userHome is provided
 				if (isTildePath(configuredLocation)) {
-					const uri = joinPath(userHome, configuredLocation.substring(2));
+					const home = sourceFolder.source === PromptFileSource.ConfigPersonal && localUserSettingsHome?.paths.has(configuredLocation) ? localUserSettingsHome.uri : userHome;
+					const uri = joinPath(home, configuredLocation.substring(2));
 					if (!seen.has(uri)) {
 						seen.add(uri);
-						const { searchRoot, filePattern } = resolveSearchLocation(type, uri, userHome);
+						const { searchRoot, filePattern } = resolveSearchLocation(type, uri, home);
 						result.push({ uri, searchRoot: searchRoot, filePattern, source: sourceFolder.source, storage: sourceFolder.storage, displayPath: configuredLocation, isDefault });
 					}
 					continue;
@@ -636,6 +639,32 @@ export class PromptFilesLocator {
 		}
 
 		return result;
+	}
+
+	/**
+	 * In a desktop remote window, `~/` locations added in the local User settings refer to the
+	 * local user's home, while all other `~/` locations (built-in defaults and locations from
+	 * Remote, Workspace or Folder settings) refer to the remote user's home. Returns the local
+	 * home and the `~/` locations it applies to, or `undefined` when there is no separate local home.
+	 * Hook locations always use the remote home because hook commands run on the remote host.
+	 */
+	private getLocalUserSettingsHome(type: PromptsType, userHome: URI): { readonly uri: URI; readonly paths: ReadonlySet<string> } | undefined {
+		if (type === PromptsType.hook) {
+			return undefined;
+		}
+		const localUserHome = this.pathService.userHome({ preferLocal: true });
+		if (localUserHome.scheme !== Schemas.file || isEqual(localUserHome, userHome)) {
+			return undefined;
+		}
+		const value = this.configService.inspect<Record<string, unknown>>(getPromptFileLocationsConfigKey(type));
+		const tildePaths = (layer: unknown) => isObject(layer) ? Object.keys(layer).map(path => path.trim()).filter(isTildePath) : [];
+		// `inspect` also returns the ignored workspace values of these restricted settings in an untrusted workspace
+		const overridingLayers = this.workspaceTrustManagementService.isWorkspaceTrusted()
+			? [value.userRemoteValue, value.workspaceValue, value.workspaceFolderValue]
+			: [value.userRemoteValue];
+		const remotePaths = new Set(overridingLayers.flatMap(tildePaths));
+		const paths = new Set([value.applicationValue, value.userLocalValue].flatMap(tildePaths).filter(path => !remotePaths.has(path)));
+		return paths.size ? { uri: localUserHome, paths } : undefined;
 	}
 
 	/**

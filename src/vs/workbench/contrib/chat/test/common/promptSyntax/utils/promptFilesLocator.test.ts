@@ -8,11 +8,12 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../..
 import { match } from '../../../../../../../base/common/glob.js';
 import { Schemas } from '../../../../../../../base/common/network.js';
 import { isWindows } from '../../../../../../../base/common/platform.js';
-import { basename, relativePath } from '../../../../../../../base/common/resources.js';
+import { basename, joinPath, relativePath } from '../../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../../base/common/uri.js';
+import { VSBuffer } from '../../../../../../../base/common/buffer.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
-import { IConfigurationOverrides, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -23,7 +24,8 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { IFileMatch, IFileQuery, ISearchService } from '../../../../../../services/search/common/search.js';
 import { IUserDataProfileService } from '../../../../../../services/userDataProfile/common/userDataProfile.js';
 import { IPathService } from '../../../../../../services/path/common/pathService.js';
-import { PromptsConfig } from '../../../../common/promptSyntax/config/config.js';
+import { getPromptFileLocationsConfigKey, PromptsConfig } from '../../../../common/promptSyntax/config/config.js';
+import { getPromptFileDefaultLocations, getPromptFileExtension, SKILL_FILENAME } from '../../../../common/promptSyntax/config/promptFileLocations.js';
 import { getSourceDescription, PromptFileSource, PromptsType } from '../../../../common/promptSyntax/promptTypes.js';
 import { hasGlobPattern, isValidGlob, isValidPromptFolderPath, PromptFilesLocator } from '../../../../common/promptSyntax/utils/promptFilesLocator.js';
 import { mockFiles } from '../testUtils/mockFilesystem.js';
@@ -36,7 +38,7 @@ import { IWorkspaceTrustManagementService } from '../../../../../../../platform/
 /**
  * Mocked instance of {@link IConfigurationService}.
  */
-function mockConfigService(configValues: Record<string, unknown>): IConfigurationService {
+function mockConfigService(configValues: Record<string, unknown>, inspectValues: Record<string, IConfigurationValue<unknown>>): IConfigurationService {
 	return mockService<IConfigurationService>({
 		getValue(key?: string | IConfigurationOverrides) {
 			// Handle object configuration overrides (e.g., for file exclude patterns)
@@ -48,6 +50,12 @@ function mockConfigService(configValues: Record<string, unknown>): IConfiguratio
 			}
 			if (configValues.hasOwnProperty(key)) {
 				return configValues[key];
+			}
+			assert.fail(`Unsupported configuration key '${key}'.`);
+		},
+		inspect<T>(key: string): IConfigurationValue<T> {
+			if (inspectValues.hasOwnProperty(key)) {
+				return inspectValues[key] as IConfigurationValue<T>;
 			}
 			assert.fail(`Unsupported configuration key '${key}'.`);
 		},
@@ -81,6 +89,7 @@ suite('PromptFilesLocator', () => {
 	let instantiationService: TestInstantiationService;
 	let fileService: IFileService;
 	const configValues: Record<string, unknown> = {};
+	const inspectValues: Record<string, IConfigurationValue<unknown>> = {};
 	let workspaceTrustService: TestWorkspaceTrustManagementService;
 
 	// Sets all prompt file location config keys to the same value
@@ -89,6 +98,16 @@ suite('PromptFilesLocator', () => {
 		configValues[PromptsConfig.INSTRUCTIONS_LOCATION_KEY] = value;
 		configValues[PromptsConfig.MODE_LOCATION_KEY] = value;
 		configValues[PromptsConfig.SKILLS_LOCATION_KEY] = value;
+	};
+
+	// Sets the location config keys of all prompt types except hooks to the given settings layer values
+	const setLocationsBySettingsLayer = (userLocalValue: Record<string, boolean>, userRemoteValue: Record<string, boolean>, workspaceValue: Record<string, boolean> = {}) => {
+		const value = { ...userLocalValue, ...userRemoteValue, ...workspaceValue };
+		for (const type of [PromptsType.agent, PromptsType.prompt, PromptsType.instructions, PromptsType.skill]) {
+			const key = getPromptFileLocationsConfigKey(type);
+			configValues[key] = value;
+			inspectValues[key] = { value, userLocalValue, userRemoteValue, workspaceValue };
+		}
 	};
 
 	// Stubs workspace context service with the given folder paths
@@ -120,13 +139,16 @@ suite('PromptFilesLocator', () => {
 		for (const key of Object.keys(configValues)) {
 			delete configValues[key];
 		}
+		for (const key of Object.keys(inspectValues)) {
+			delete inspectValues[key];
+		}
 		Object.assign(configValues, {
 			'explorer.excludeGitIgnore': false,
 			'files.exclude': {},
 			'search.exclude': {},
 			[PromptsConfig.USE_CUSTOMIZATIONS_IN_PARENT_REPOS]: false,
 		});
-		instantiationService.stub(IConfigurationService, mockConfigService(configValues));
+		instantiationService.stub(IConfigurationService, mockConfigService(configValues, inspectValues));
 
 		setWorkspaceFolders([]);
 
@@ -2393,6 +2415,122 @@ suite('PromptFilesLocator', () => {
 					],
 					'Must include default skill source folders.',
 				);
+			});
+		});
+	});
+
+	suite('remote window', () => {
+		const remoteHome = URI.from({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+test', path: '/home/remote' });
+		const localHome = URI.file('/Users/local');
+		const workspaceFolder = joinPath(remoteHome, 'project');
+		const promptTypes = [PromptsType.agent, PromptsType.prompt, PromptsType.instructions, PromptsType.skill];
+		const disabledDefaults = Object.fromEntries(promptTypes.flatMap(type => getPromptFileDefaultLocations(type)).map(location => [location.path, false]));
+
+		const promptFile = (type: PromptsType, folder: URI, name: string) => type === PromptsType.skill
+			? joinPath(folder, name, SKILL_FILENAME)
+			: joinPath(folder, `${name}${getPromptFileExtension(type)}`);
+
+		const writeFiles = async (files: URI[]) => {
+			for (const file of files) {
+				await fileService.writeFile(file, VSBuffer.fromString('---\ndescription: test\n---\n'));
+			}
+		};
+
+		const listFiles = async (type: PromptsType, storage: PromptsStorage) => {
+			const locator = instantiationService.createInstance(PromptFilesLocator);
+			return (await locator.listFiles(type, storage, CancellationToken.None)).map(uri => uri.toString());
+		};
+
+		setup(() => {
+			disposables.add(fileService.registerProvider(Schemas.vscodeRemote, disposables.add(new InMemoryFileSystemProvider())));
+			instantiationService.stub(IPathService, {
+				userHome(options?: { preferLocal: boolean }): URI | Promise<URI> {
+					return options?.preferLocal ? localHome : Promise.resolve(remoteHome);
+				}
+			} as IPathService);
+			instantiationService.stub(IWorkspaceContextService, mockWorkspaceService([new class extends mock<IWorkspaceFolder>() {
+				override uri = workspaceFolder;
+				override name = 'project';
+				override index = 0;
+			}]));
+		});
+
+		testT('resolves ~/ locations from local User settings against the local home', async () => {
+			setLocationsBySettingsLayer(
+				{ ...disabledDefaults, '~/local-custom': true, '~/missing': true, 'workspace-custom': true },
+				{ '~/remote-custom': true },
+			);
+			for (const type of promptTypes) {
+				await writeFiles([
+					promptFile(type, joinPath(localHome, 'local-custom'), 'local'),
+					promptFile(type, joinPath(remoteHome, 'local-custom'), 'remote-decoy'),
+					promptFile(type, joinPath(remoteHome, 'remote-custom'), 'remote'),
+					promptFile(type, joinPath(localHome, 'remote-custom'), 'local-decoy'),
+					promptFile(type, joinPath(workspaceFolder, 'workspace-custom'), 'workspace'),
+				]);
+			}
+
+			const actual: Record<string, { user: string[]; local: string[] }> = {};
+			const expected: Record<string, { user: string[]; local: string[] }> = {};
+			for (const type of promptTypes) {
+				actual[type] = {
+					user: await listFiles(type, PromptsStorage.user),
+					local: await listFiles(type, PromptsStorage.local),
+				};
+				expected[type] = {
+					user: [
+						promptFile(type, joinPath(localHome, 'local-custom'), 'local').toString(),
+						promptFile(type, joinPath(remoteHome, 'remote-custom'), 'remote').toString(),
+					],
+					local: [
+						promptFile(type, joinPath(workspaceFolder, 'workspace-custom'), 'workspace').toString(),
+					],
+				};
+			}
+			assert.deepStrictEqual(actual, expected);
+		});
+
+		testT('keeps default ~/ locations and ~/ locations overridden in Remote settings on the remote host', async () => {
+			setLocationsBySettingsLayer(
+				{ ...disabledDefaults, '~/.copilot/agents': true, '~/shared': true },
+				{ '~/shared': true },
+			);
+			const userDataPromptsHome = instantiationService.get(IUserDataProfileService).currentProfile.promptsHome;
+			disposables.add(fileService.registerProvider(userDataPromptsHome.scheme, disposables.add(new InMemoryFileSystemProvider())));
+			await writeFiles([
+				promptFile(PromptsType.agent, joinPath(remoteHome, '.copilot/agents'), 'remote-default'),
+				promptFile(PromptsType.agent, joinPath(localHome, '.copilot/agents'), 'local-default'),
+				promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared'),
+				promptFile(PromptsType.agent, joinPath(localHome, 'shared'), 'local-shared'),
+				promptFile(PromptsType.agent, userDataPromptsHome, 'user-data'),
+			]);
+
+			assert.deepStrictEqual(await listFiles(PromptsType.agent, PromptsStorage.user), [
+				promptFile(PromptsType.agent, joinPath(remoteHome, '.copilot/agents'), 'remote-default').toString(),
+				promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared').toString(),
+				promptFile(PromptsType.agent, userDataPromptsHome, 'user-data').toString(),
+			]);
+		});
+
+		testT('ignores ~/ locations from untrusted workspace settings', async () => {
+			setLocationsBySettingsLayer(
+				{ ...disabledDefaults, '~/shared': true },
+				{},
+				{ '~/shared': true },
+			);
+			await writeFiles([
+				promptFile(PromptsType.agent, joinPath(localHome, 'shared'), 'local-shared'),
+				promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared'),
+			]);
+
+			await workspaceTrustService.setWorkspaceTrust(false);
+			const untrusted = await listFiles(PromptsType.agent, PromptsStorage.user);
+			await workspaceTrustService.setWorkspaceTrust(true);
+			const trusted = await listFiles(PromptsType.agent, PromptsStorage.user);
+
+			assert.deepStrictEqual({ untrusted, trusted }, {
+				untrusted: [promptFile(PromptsType.agent, joinPath(localHome, 'shared'), 'local-shared').toString()],
+				trusted: [promptFile(PromptsType.agent, joinPath(remoteHome, 'shared'), 'remote-shared').toString()],
 			});
 		});
 	});
