@@ -24,6 +24,7 @@ import { HoverPosition } from '../../../../../../base/browser/ui/hover/hoverWidg
 import { IVoicePlaybackService } from '../../../common/voicePlaybackService.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { AgentSessionsFilter } from '../../../browser/agentSessions/agentSessionsFilter.js';
+import { AgentSessionsFilterService, IAgentSessionsFilterService } from '../../../browser/agentSessions/agentSessionsFilterService.js';
 import { ChatSessionRefreshReason, ChatSessionStatus, IChatSessionItemController, IChatSessionItem, IChatSessionItemsDelta, IChatSessionsService, localChatSessionType } from '../../../common/chatSessionsService.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { LocalChatSessionUri } from '../../../common/model/chatUri.js';
@@ -1258,6 +1259,7 @@ suite('AgentSessions', () => {
 			mockChatSessionsService = new MockChatSessionsService();
 			instantiationService = disposables.add(workbenchInstantiationService(undefined, disposables));
 			instantiationService.stub(IChatSessionsService, mockChatSessionsService);
+			instantiationService.stub(IAgentSessionsFilterService, disposables.add(instantiationService.createInstance(AgentSessionsFilterService)));
 			modelSessions = [];
 			onDidChangeModelSessions = disposables.add(new Emitter<void>());
 			instantiationService.stub(IAgentSessionsService, new class extends mock<IAgentSessionsService>() {
@@ -1844,6 +1846,39 @@ suite('AgentSessions', () => {
 
 			// Should now be excluded
 			assert.strictEqual(filter.exclude(session), true);
+		});
+
+		test('a badge filter changes only the sessions in its own window', () => {
+			const storageService = instantiationService.get(IStorageService);
+			const firstWindow = instantiationService.get(IAgentSessionsFilterService);
+			const secondWindow = disposables.add(new AgentSessionsFilterService(storageService));
+			const firstFilter = disposables.add(instantiationService.createInstance(AgentSessionsFilter, {}));
+			instantiationService.stub(IAgentSessionsFilterService, secondWindow);
+			const secondFilter = disposables.add(instantiationService.createInstance(AgentSessionsFilter, {}));
+
+			const readSession = createSession({ isRead: () => true });
+			const unreadSession = createSession();
+			const runningSession = createSession({ status: ChatSessionStatus.InProgress });
+			const pendingSession = createSession({ status: ChatSessionStatus.NeedsInput });
+			const sessions = [readSession, unreadSession, runningSession, pendingSession];
+			const visible = () => [firstFilter, secondFilter].map(filter => sessions.map(session => !filter.exclude(session)));
+
+			firstWindow.setBadgeFilter('unread');
+			const unread = visible();
+			secondWindow.setBadgeFilter('needsInput');
+			firstWindow.setBadgeFilter('inProgress');
+			const switched = visible();
+			firstWindow.setBadgeFilter(undefined);
+			const cleared = visible();
+			secondWindow.setBadgeFilter(undefined);
+
+			assert.deepStrictEqual({ unread, switched, cleared, restored: visible(), stored: storageService.get(storageKey, StorageScope.PROFILE) }, {
+				unread: [[false, true, true, true], [true, true, true, true]],
+				switched: [[false, false, true, false], [false, false, false, true]],
+				cleared: [[true, true, true, true], [false, false, false, true]],
+				restored: [[true, true, true, true], [true, true, true, true]],
+				stored: undefined,
+			});
 		});
 
 		test('should register provider filter actions', () => {
@@ -3852,6 +3887,7 @@ suite('AgentSessions', () => {
 			mockChatSessionsService = new MockChatSessionsService();
 			instantiationService = disposables.add(workbenchInstantiationService(undefined, disposables));
 			instantiationService.stub(IChatSessionsService, mockChatSessionsService);
+			instantiationService.stub(IAgentSessionsFilterService, disposables.add(instantiationService.createInstance(AgentSessionsFilterService)));
 			instantiationService.stub(IAgentSessionsService, new class extends mock<IAgentSessionsService>() {
 				override readonly model = new class extends mock<IAgentSessionsService['model']>() {
 					override readonly sessions = [];
