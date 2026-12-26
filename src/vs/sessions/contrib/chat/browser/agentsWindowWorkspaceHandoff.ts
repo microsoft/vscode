@@ -33,7 +33,7 @@ import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceH
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, isSameSessionWorkspaceFolders, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
-import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
+import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { logSessionWorkspaceAction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
@@ -59,6 +59,7 @@ export interface IAgentsWindowWorkspaceHandoff {
 	readonly draft?: IAgentsWindowDraft;
 	readonly noWorkspace?: boolean;
 	readonly revealNewSession?: boolean;
+	readonly promptForTrust?: boolean;
 }
 
 /** The multi-root workspace of the editor window that opened the Agents window. */
@@ -105,6 +106,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		@IRemoteWorkspaceHandoffService private readonly remoteWorkspaceHandoffService: IRemoteWorkspaceHandoffService,
 		@ISessionWorkspacesService private readonly sessionWorkspacesService: ISessionWorkspacesService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@IWorkspaceTrustRequestService private readonly workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
@@ -252,7 +254,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 				const providerReady = !folderUri || !!resolved;
 				if (!intent.draft && !noWorkspaceNeedsSelection && resolved && folderUri && !this.uriIdentityService.extUri.isEqual(checkedTrustForFolder, folderUri)) {
 					checkedTrustForFolder = folderUri;
-					if (await this._isWorkspaceUntrusted(folderUri, resolved.workspace, workspaceSelection, source.token)) {
+					if (await this._isWorkspaceUntrusted(folderUri, resolved.workspace, workspaceSelection, source.token, intent.promptForTrust)) {
 						noWorkspaceNeedsSelection = true;
 						untrustedFallback = true;
 					}
@@ -425,11 +427,15 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		workspace: ISessionWorkspace,
 		workspaceSelection: IWorkspaceSelection | undefined,
 		token: CancellationToken,
+		promptForTrust = false,
 	): Promise<boolean> {
 		if (!workspace.requiresWorkspaceTrust) {
 			return false;
 		}
 		const trustRequest = getNewSessionTrustRequest(folderUri, workspaceSelection, this.environmentService);
+		if (promptForTrust) {
+			return !await raceCancellationError(this.workspaceTrustRequestService.requestResourcesTrust(trustRequest), token);
+		}
 		const uris = trustRequest.workspaceFile ? [...trustRequest.uris, trustRequest.workspaceFile] : trustRequest.uris;
 		const trustInfos = await raceCancellationError(
 			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),
