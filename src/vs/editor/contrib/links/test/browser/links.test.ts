@@ -21,6 +21,7 @@ suite('LinkDetector', () => {
 
 	for (const [link, expected] of [
 		['file:///./readme.md', 'vscode-remote://test/project/src/readme.md'],
+		['file:///./readme.md?preview#L73', 'vscode-remote://test/project/src/readme.md?preview#L73'],
 		['file://./readme.md', 'vscode-remote://test/project/src/readme.md'],
 		['file:///absolute/readme.md', 'file:///absolute/readme.md'],
 	]) {
@@ -33,7 +34,7 @@ suite('LinkDetector', () => {
 					return true;
 				}
 			});
-			const uri = URI.parse('vscode-remote://test/project/src/example.ts');
+			const uri = URI.parse('vscode-remote://test/project/src/example.ts?source#L2');
 			const model = disposables.add(instantiateTextModel(services, `// ${link}`, null, {}, uri));
 			const editor = disposables.add(instantiateTestCodeEditor(services, model));
 			disposables.add(services.get(ILanguageFeaturesService).linkProvider.register('*', {

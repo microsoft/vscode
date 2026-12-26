@@ -245,7 +245,10 @@ export class LinkDetector extends Disposable implements IEditorContribution {
 
 						if (relativePath) {
 							// A Windows client produces backslashes even when the model URI uses forward slashes.
-							uri = resources.resolvePath(modelUri, relativePath);
+							uri = resources.resolvePath(modelUri, relativePath).with({
+								query: parsedUri.query,
+								fragment: parsedUri.fragment
+							});
 						}
 					}
 				}
