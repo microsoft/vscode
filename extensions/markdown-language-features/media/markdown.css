@@ -180,6 +180,10 @@ body.showEditorSelection .code-line {
 	cursor: pointer;
 }
 
+.diff-modification-gutter:hover {
+	z-index: 10;
+}
+
 .diff-modification-gutter:hover > .diff-change-indicator-tooltip,
 .diff-modification-gutter > .diff-change-indicator-tooltip:hover {
 	display: block;
@@ -191,6 +195,20 @@ body.showEditorSelection .code-line {
 	right: auto;
 	width: max-content;
 	max-width: 80vw;
+}
+
+/* Let the tooltip escape the code block's scroll area without changing how long lines scroll. */
+@supports (position-anchor: --diff-gutter) {
+	pre > code > .diff-modification-gutter:hover {
+		anchor-name: --diff-gutter;
+	}
+
+	pre > code > .diff-modification-gutter > .diff-change-indicator-tooltip {
+		position: fixed;
+		position-anchor: --diff-gutter;
+		left: anchor(right);
+		top: anchor(top);
+	}
 }
 
 .diff-change-indicator-tooltip {
