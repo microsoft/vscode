@@ -486,14 +486,17 @@ function asObjectTreeOptions<TInput, T, TFilterData>(options?: IAsyncDataTreeOpt
 			((e: IAsyncDataTreeNode<TInput, T>) => (options.twistieAdditionalCssClass as ((e: T) => string | undefined))(e.element as T)) as ((e: unknown) => string | undefined)
 		),
 		defaultFindVisibility: (e: IAsyncDataTreeNode<TInput, T>) => {
-			if (e.hasChildren && e.stale) {
-				return TreeVisibility.Visible;
-			} else if (typeof options.defaultFindVisibility === 'number') {
+			// An explicit default wins, because only the owner of the tree knows whether
+			// the children that are yet to be loaded can hold a match
+			if (typeof options.defaultFindVisibility === 'number') {
 				return options.defaultFindVisibility;
-			} else if (typeof options.defaultFindVisibility === 'undefined') {
-				return TreeVisibility.Recurse;
-			} else {
+			} else if (typeof options.defaultFindVisibility !== 'undefined') {
 				return (options.defaultFindVisibility as ((e: T) => TreeVisibility))(e.element as T);
+			} else if (e.hasChildren && e.stale) {
+				// The children are not loaded yet, so keep the node visible to not hide a match below it
+				return TreeVisibility.Visible;
+			} else {
+				return TreeVisibility.Recurse;
 			}
 		},
 		stickyScrollDelegate: options.stickyScrollDelegate as IStickyScrollDelegate<IAsyncDataTreeNode<TInput, T>, TFilterData> | undefined
