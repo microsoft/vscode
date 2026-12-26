@@ -40,7 +40,7 @@ import type { IViewLineHitTestProvider } from '../../controller/mouseHandler.js'
 import { EditorMouseEvent, type CoordinatesRelativeToEditor } from '../../editorDom.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editorViewGuides.js';
-import { EditorViewLineState } from './editorViewLineState.js';
+import { EditorViewLineState, spliceUnknown } from './editorViewLineState.js';
 import { EditorViewMinimapPainter } from './editorViewMinimap.js';
 import { EditorViewOverviewRulerPainter } from './editorViewOverviewRuler.js';
 import type { IEditorViewSurfaceHost } from './editorViewSurfaces.js';
@@ -154,21 +154,6 @@ export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 };
 
 /**
- * Replace `deleteCount` entries of `array` at `start` with `insertCount`
- * `undefined` entries, without spreading a large insert into `splice`.
- */
-function spliceUnsent<T>(array: (T | undefined)[], start: number, deleteCount: number, insertCount: number): void {
-	const tail = array.splice(start + deleteCount);
-	array.length = Math.min(array.length, start);
-	for (let i = 0; i < insertCount; i++) {
-		array.push(undefined);
-	}
-	for (const value of tail) {
-		array.push(value);
-	}
-}
-
-/**
  * The editors of a window share one WebGPU device and glyph atlas through its
  * group, which is disposed with the window. `null` once a window's group
  * failed to give an editor a renderer, for example without WebGPU: the
@@ -266,8 +251,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Folding control of each 0-based view line in {@link _decorationWindow} that has one. */
 	private _foldingControls = new Map<number, FoldingControlInput>();
 	private _bracketGuideColors: EditorViewBracketGuideColors | undefined;
+	/**
+	 * Whether anything {@link _buildConfig} reads may have changed since the
+	 * renderer got its result: most frames that only scroll need not resolve
+	 * the theme's colors and send the same configuration again.
+	 */
+	private _configDirty = true;
 	/** Last vertical layout sent to the renderer: `[paddingTop, beforeLine0, height0, ...]`. */
 	private _verticalLayout: number[] = [0];
+	/** Whether view zones may have changed since {@link _verticalLayout} was last compared with them. */
+	private _whitespacesDirty = true;
 	/** Last line heights sent to the renderer (`IViewLayout.getCustomLineHeights`). */
 	private _lineHeights: readonly { readonly lineNumber: number; readonly height: number }[] = [];
 	private _foldingControlsHovered = false;
@@ -292,6 +285,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _changedBesidesScrollTop = true;
 	/** The editor's size and pixel ratio when the last frame drew. */
 	private _presentedSize: { width: number; height: number; dpr: number } | undefined;
+	/**
+	 * 0-based `[start, end)` view lines the last frame may have painted.
+	 * `undefined` until a frame shows.
+	 */
+	private _presentedLines: { start: number; end: number } | undefined;
 	/** The canvas's CSS size, as the last frame set it. */
 	private _canvasCssSize: { width: number; height: number } | undefined;
 	/**
@@ -324,6 +322,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _sentTextStyle: (string | undefined)[] = [];
 	/** The folding controls and indentation guides the renderer has, so frames send only changes. */
 	private readonly _lineState = new EditorViewLineState();
+	/**
+	 * 0-based `[start, end)` view lines whose guides the renderer has, or
+	 * `undefined` once anything besides the scroll position, or the
+	 * renderer's lines, changed since they were sent.
+	 */
+	private _guidesRange: { readonly start: number; readonly end: number } | undefined;
 	/** Text-style key of lines built by `_buildLine`, recorded when they are sent. */
 	private readonly _builtTextStyle = new WeakMap<LineInput, string>();
 	/**
@@ -427,8 +431,14 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._glyphCache = readGlyphCache();
 				this._incrementalRendering = readIncrementalRendering();
 				this._overscan = readOverscan();
+				this._configDirty = true;
 				this._present();
 			}
+		}));
+		// The configuration and guides depend on the model's indent size, whose changes send no view event.
+		this._register(context.viewModel.model.onDidChangeOptions(() => {
+			this._configDirty = true;
+			this._guidesRange = undefined;
 		}));
 		this._register(addDisposableListener(editorRoot, EventType.MOUSE_OVER, e => {
 			if (this._isMarginTarget(e.target)) {
@@ -678,6 +688,18 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 	}
 
+	/**
+	 * Send the configuration if it may have changed, and always while the
+	 * renderer isn't painting: it may be new or have lost its device.
+	 */
+	private _syncConfig(editorView: EditorView): void {
+		if (this._configDirty || !this._ready) {
+			editorView.setConfig(this._buildConfig());
+			this._configDirty = false;
+		}
+	}
+
+	/** Whatever this reads must set {@link _configDirty} when it changes; view events do in {@link handleEvents}. */
 	private _buildConfig(): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
@@ -876,6 +898,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (style !== TextEditorCursorBlinkingStyle.Solid) {
 			this._blinkTimer.cancelAndSet(() => {
 				this._caretOn = !this._caretOn;
+				this._configDirty = true;
 				this._present();
 			}, EditorViewGpu.BLINK_INTERVAL, getWindow(this._editorRoot));
 		}
@@ -954,6 +977,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		this._foldingControlsHovered = hovered;
+		this._configDirty = true;
 		this._present();
 	}
 
@@ -1418,6 +1442,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
 				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
 				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
+				// Lines sent again lose their guides.
+				this._guidesRange = undefined;
 			}
 		} catch (err) {
 			onUnexpectedError(err);
@@ -1442,11 +1468,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			this._sync.scheduleFullReload();
 			return;
 		}
-		spliceUnsent(this._sentGutterLabels, start, deleteCount, insertCount);
-		spliceUnsent(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
-		spliceUnsent(this._sentGutterLabelAligns, start, deleteCount, insertCount);
-		spliceUnsent(this._sentTextStyle, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabels, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabelForegrounds, start, deleteCount, insertCount);
+		spliceUnknown(this._sentGutterLabelAligns, start, deleteCount, insertCount);
+		spliceUnknown(this._sentTextStyle, start, deleteCount, insertCount);
 		this._lineState.spliceLines(start, deleteCount, insertCount);
+		this._guidesRange = undefined;
 	}
 
 	/**
@@ -1649,7 +1676,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return requests.map(() => null);
 		}
 		const { width, height, dpr } = this._measure();
-		this._editorView.setConfig(this._buildConfig());
+		this._syncConfig(this._editorView);
 		this._syncModel();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
@@ -1917,18 +1944,23 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * are needed but the installed renderer cannot draw them.
 	 */
 	private _syncVerticalLayout(): boolean {
-		const layout = [this._context.configuration.options.get(EditorOption.padding).top];
+		const paddingTop = this._context.configuration.options.get(EditorOption.padding).top;
+		// The same array until the heights change, so frames compare nothing.
+		const lineHeights = this._context.viewLayout.getCustomLineHeights();
+		if (!this._whitespacesDirty && paddingTop === this._verticalLayout[0] && lineHeights === this._lineHeights) {
+			return true;
+		}
+		const layout = [paddingTop];
 		for (const whitespace of this._context.viewLayout.getWhitespaces()) {
 			if (whitespace.height > 0) {
 				layout.push(whitespace.afterLineNumber, whitespace.height);
 			}
 		}
-		// The same array until the heights change, so frames compare nothing.
-		const lineHeights = this._context.viewLayout.getCustomLineHeights();
 		const lineHeightsChanged = lineHeights !== this._lineHeights
 			&& !equals(lineHeights, this._lineHeights, (a, b) => a.lineNumber === b.lineNumber && a.height === b.height);
 		if (equals(layout, this._verticalLayout) && !lineHeightsChanged) {
 			this._lineHeights = lineHeights;
+			this._whitespacesDirty = false;
 			return true;
 		}
 		const editorView = this._editorView;
@@ -1946,6 +1978,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		});
 		this._verticalLayout = layout;
 		this._lineHeights = lineHeights;
+		this._whitespacesDirty = false;
 		return true;
 	}
 
@@ -1985,13 +2018,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
-		this._editorView.setConfig(this._buildConfig());
+		this._syncConfig(this._editorView);
 		const styleLines = this._rendererLineRange(canvas.top, canvas.height);
 		this._syncModel();
 		// Before re-sending lines, which carry their folding control and label.
 		this._syncDecorations(styleLines, this._visibleRange(), scrollTop !== this._presentedScrollTop);
 		this._syncLineDerivedState(styleLines);
-		this._syncGuides(styleLines);
+		if (this._guidesRange?.start !== styleLines.start || this._guidesRange.end !== styleLines.end) {
+			this._syncGuides(styleLines);
+			this._guidesRange = styleLines;
+		}
 		this._editorView.setViewport({
 			width,
 			height: canvas.height,
@@ -2009,6 +2045,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		this._presentedSize = { width, height, dpr };
+		this._presentedLines = shown ? styleLines : undefined;
 		// Until a frame shows, scrolling draws, so the next frame shows.
 		this._changedBesidesScrollTop = !shown;
 	}
@@ -2190,7 +2227,20 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		for (const e of events) {
 			if (e.type !== ViewEventType.ViewScrollChanged || e.scrollLeftChanged || e.scrollWidthChanged || e.scrollHeightChanged) {
 				this._changedBesidesScrollTop = true;
-				break;
+			}
+			if (e.type !== ViewEventType.ViewScrollChanged) {
+				this._guidesRange = undefined;
+			}
+			switch (e.type) {
+				case ViewEventType.ViewScrollChanged:
+					// The current-line highlight is as wide as the content.
+					this._configDirty ||= e.scrollWidthChanged;
+					break;
+				case ViewEventType.ViewDecorationsChanged:
+				case ViewEventType.ViewTokensChanged:
+					break;
+				default:
+					this._configDirty = true;
 			}
 		}
 		super.handleEvents(events);
@@ -2199,6 +2249,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	public override forceShouldRender(): void {
 		// A forced frame draws, and presents if asked to (`presentNextFrame`).
 		this._changedBesidesScrollTop = true;
+		this._whitespacesDirty = true;
+		this._configDirty = true;
+		this._guidesRange = undefined;
 		super.forceShouldRender();
 	}
 
@@ -2300,11 +2353,15 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 	public override onLinesDeleted(e: viewEvents.ViewLinesDeletedEvent): boolean {
 		this._recordEdit(sync => sync.onLinesDeleted(e.fromLineNumber, e.toLineNumber));
+		// Zones below move with their lines.
+		this._whitespacesDirty = true;
 		this._decorationsDirty = true;
 		return true;
 	}
 	public override onLinesInserted(e: viewEvents.ViewLinesInsertedEvent): boolean {
 		this._recordEdit(sync => sync.onLinesInserted(e.fromLineNumber, e.toLineNumber));
+		// Zones below move with their lines.
+		this._whitespacesDirty = true;
 		this._decorationsDirty = true;
 		return true;
 	}
@@ -2312,7 +2369,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 	public override onThemeChanged(e: viewEvents.ViewThemeChangedEvent): boolean {
-		// Base colors are re-pushed via config every present, but token foreground
+		// Base colors are re-pushed via config (`_configDirty`), but token foreground
 		// colors are baked into per-line tokens, so rebuild them all.
 		this._sync.scheduleFullReload();
 		this._decorationResolver.clear();
@@ -2325,7 +2382,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// Background tokenization (the hot path): refresh only the reported lines'
 		// tokens, not the whole document.
 		this._recordEdit(sync => sync.onTokensChanged(e.ranges, this._context.viewModel.getLineCount()));
-		return true;
+		// Lines the canvas doesn't paint are sent once it does. Drawing for them
+		// would repeat the last frame, in full on WebGL2.
+		const lines = this._presentedLines;
+		return !lines || e.ranges.some(range => range.fromLineNumber <= lines.end && range.toLineNumber > lines.start);
 	}
 	public override onTokensColorsChanged(e: viewEvents.ViewTokensColorsChangedEvent): boolean {
 		// The theme's token color map changed; every line's token colors are stale.
@@ -2333,6 +2393,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		return true;
 	}
 	public override onZonesChanged(e: viewEvents.ViewZonesChangedEvent): boolean {
+		this._whitespacesDirty = true;
 		return true;
 	}
 
