@@ -42,8 +42,13 @@ export interface IconContribution {
 export namespace IconContribution {
 	export function getDefinition(contribution: IconContribution, registry: IIconRegistry): IconDefinition | undefined {
 		let definition = contribution.defaults;
+		const visited = new Set<string>();
 		while (ThemeIcon.isThemeIcon(definition)) {
-			const c = iconRegistry.getIcon(definition.id);
+			if (visited.has(definition.id)) {
+				return undefined;
+			}
+			visited.add(definition.id);
+			const c = registry.getIcon(definition.id);
 			if (!c) {
 				return undefined;
 			}
@@ -308,6 +313,24 @@ export function registerIcon(id: string, defaults: IconDefaults, description: st
 
 export function getIconRegistry(): IIconRegistry {
 	return iconRegistry;
+}
+
+/**
+ * Returns the compact variant of a theme icon when one is registered.
+ */
+export function getCompactCodicon(icon: ThemeIcon): ThemeIcon {
+	const modifier = ThemeIcon.getModifier(icon);
+	const id = modifier ? icon.id.slice(0, -(modifier.length + 1)) : icon.id;
+	const compactId = `${id}-compact`;
+
+	if (!getIconRegistry().getIcon(compactId)) {
+		return icon;
+	}
+
+	return {
+		id: modifier ? `${compactId}~${modifier}` : compactId,
+		color: icon.color,
+	};
 }
 
 function initialize() {

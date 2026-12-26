@@ -27,7 +27,7 @@ import {
 	PullRequestSubscription,
 	PullRequestSubscriptionOptions,
 } from './githubPullRequestService.js';
-import { GitHubRequestError } from './githubTransport.js';
+import { GitHubRequestError, isSamlEnforcementError } from './githubTransport.js';
 import { EffectivePullRequestFragmentInterest, pullRequestOptionsForFragment, unionPullRequestInterests } from './pullRequestInterests.js';
 import { IPullRequestQuery, PullRequestFragmentResult } from './pullRequestQueryService.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState } from './pullRequestRequiredChecks.js';
@@ -687,7 +687,9 @@ export class PullRequestResourceService extends Disposable implements IPullReque
 		interest: EffectivePullRequestFragmentInterest,
 		error: unknown,
 	): void {
-		if (entry.snapshot.get().core.value?.state && entry.snapshot.get().core.value?.state !== 'open') {
+		const core = entry.snapshot.get().core.value;
+		// The pull request is final, but its SSO challenge can change or be resolved in the browser.
+		if (core && core.state !== 'open' && !isSingleSignOnRefusal(error)) {
 			return;
 		}
 		if (error instanceof GitHubRequestError && error.kind === 'authentication') {
@@ -1043,6 +1045,11 @@ function withFragmentState(snapshot: PullRequestSnapshot, fragment: PullRequestF
 
 function isCredentialRefusal(error: unknown): boolean {
 	return error instanceof GitHubRequestError && (error.kind === 'authentication' || error.kind === 'authorization');
+}
+
+function isSingleSignOnRefusal(error: unknown): boolean {
+	return error instanceof GitHubRequestError && error.kind === 'authorization'
+		&& (!!error.responseMetadata?.ssoAuthorizationUrl || isSamlEnforcementError(error.message));
 }
 
 function toFragmentError(error: unknown): GitHubFragmentError {

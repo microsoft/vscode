@@ -71,7 +71,7 @@ export class ModelPicker extends Disposable {
 			comparison: this._selectionModel.comparison,
 			comparisonBusy: this._selectionModel.comparisonBusy,
 			showPicker: (anchor, configuration) => {
-				if (!phonePresenter.supportsUnifiedConfiguration) {
+				if (!phonePresenter.supportsUnifiedConfiguration?.get()) {
 					return false;
 				}
 				if (this._phonePickerOpen) {
@@ -93,7 +93,6 @@ export class ModelPicker extends Disposable {
 			currentModel,
 			modelConfiguration: this._selectionModel.modelConfiguration,
 			focusInput: () => this._newChatModelPickerService.focusInput(),
-			startPromptWith: this._newChatModelPickerService.startPromptWith,
 			setModel: model => {
 				const previousModel = this._selectionModel.state.get().currentModel;
 				if (this._selectionModel.selectModel(model.identifier)) {
@@ -127,7 +126,7 @@ export class ModelPicker extends Disposable {
 			getPresentationOptions: () => ({
 				...this._selectionModel.state.get().options,
 				showModelIcon: true,
-				singleButton: phonePresenter.supportsUnifiedConfiguration,
+				singleButton: phonePresenter.supportsUnifiedConfiguration?.get(),
 			}),
 			isCacheWarm: () => {
 				const session = this._sessionHost.session.get();
@@ -155,8 +154,7 @@ export class ModelPicker extends Disposable {
 			switchToModel: modelIdentifier => this.switchToModel(modelIdentifier),
 		}));
 		this._register(autorun(reader => {
-			phonePresenter.enabled.read(reader);
-			if (phonePresenter.supportsUnifiedConfiguration) {
+			if (phonePresenter.supportsUnifiedConfiguration?.read(reader)) {
 				reader.store.add(phonePresenter.registerSessionModelPicker({
 					getSessionContext: () => createChatPhoneInputSessionContext(this._sessionHost.session.read(undefined), this._sessionHost.chat.read(undefined)),
 					modelDelegate: this._delegate,

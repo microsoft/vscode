@@ -169,6 +169,10 @@ export interface IBrowserViewWindowConfiguration {
 	 * Electron user agent is used. Device emulation still takes precedence.
 	 */
 	readonly userAgent?: string;
+	/** Default color scheme for the window's browser views. Unset means `system`. */
+	readonly colorScheme?: BrowserViewColorScheme;
+	/** Whether the window's color theme is dark, which the `theme` color scheme follows. */
+	readonly isDarkColorTheme?: boolean;
 	/** Maximum number of entries to retain per browser session history. */
 	readonly maxHistoryEntries?: number;
 	/**
@@ -218,11 +222,14 @@ export const BROWSER_REMOTE_FILE_SCHEMES: readonly string[] = [Schemas.vscodeRem
  * location on that remote's own file system, or `undefined` for anything else. The inverse of {@link fileUrlToRemoteUri}.
  */
 export function getBrowserViewRemoteFile(uri: URI): { readonly scheme: string; readonly authority: string; readonly fileUri: URI } | undefined {
+	// A remote URI can have a path starting with `//` (such as a trusted folder `vscode-remote://ssh-remote+host//home/x`),
+	// but a `file:` URI without an authority cannot, so collapse them to the single root they mean on the remote.
+	const path = uri.path.replace(/^\/{2,}/, '/');
 	if (uri.scheme === Schemas.vscodeRemote) {
-		return { scheme: uri.scheme, authority: uri.authority, fileUri: uri.with({ scheme: Schemas.file, authority: '' }) };
+		return { scheme: uri.scheme, authority: uri.authority, fileUri: uri.with({ scheme: Schemas.file, authority: '', path }) };
 	}
 	if (uri.scheme === AGENT_HOST_SCHEME) {
-		const fileUri = fromAgentHostUri(uri);
+		const fileUri = fromAgentHostUri(uri.with({ path }));
 		// A file with an authority (`file://server/share`) is not on the host's own file system.
 		if (fileUri.scheme === Schemas.file && !fileUri.authority) {
 			return { scheme: uri.scheme, authority: uri.authority, fileUri };
@@ -382,6 +389,8 @@ export interface IBrowserViewCreationContext {
 	readonly presentation?: BrowserViewPresentation;
 	/** Grants automation clients access before the view is announced to other processes. */
 	readonly initialAudiences?: readonly IBrowserViewAudience[];
+	/** Replaces the window's default color scheme for this view and its popups. */
+	readonly colorScheme?: BrowserViewColorScheme;
 }
 
 /** Complete main-process creation contract for a browser view. */
@@ -485,6 +494,8 @@ export interface IBrowserViewState {
 	elementSelectionState: IBrowserElementSelectionState;
 	isAreaSelectionActive: boolean;
 	device: IBrowserDeviceProfile | undefined;
+	/** The view's color scheme override, if any. */
+	colorScheme: 'light' | 'dark' | undefined;
 	audiences: IBrowserViewAudience[];
 }
 
@@ -705,6 +716,26 @@ export interface IBrowserDeviceProfile {
 }
 
 /**
+ * The `prefers-color-scheme` a view reports: `system` follows Electron's native theme,
+ * `theme` follows the window's VS Code color theme, and `light` and `dark` are fixed.
+ */
+export type BrowserViewColorScheme = 'system' | 'theme' | 'light' | 'dark';
+
+export function isBrowserViewColorScheme(value: unknown): value is BrowserViewColorScheme {
+	return value === 'system' || value === 'theme' || value === 'light' || value === 'dark';
+}
+
+/** The scheme a view reports for `scheme`, or `undefined` to follow the native theme. */
+export function resolveBrowserViewColorScheme(scheme: BrowserViewColorScheme | undefined, isDark: boolean): 'light' | 'dark' | undefined {
+	switch (scheme) {
+		case 'theme': return isDark ? 'dark' : 'light';
+		case 'light':
+		case 'dark': return scheme;
+		default: return undefined;
+	}
+}
+
+/**
  * This should match the isolated world ID defined in `preload-browserView.ts`.
  */
 export const browserViewIsolatedWorldId = 999;
@@ -727,6 +758,7 @@ export interface BrowserViewEventData {
 	onDidPickArea: IBrowserViewRect | undefined;
 	onDidChangeAreaSelectionActive: boolean;
 	onDidChangeDeviceEmulation: IBrowserDeviceProfile | undefined;
+	onDidChangeColorScheme: 'light' | 'dark' | undefined;
 	onDidChangeAudiences: IBrowserViewAudience[];
 	onDidRequestPermission: IBrowserViewPermissionRequestEvent;
 	onDidChangeDialog: IBrowserViewDialog | undefined;
@@ -930,6 +962,9 @@ export interface IBrowserViewService {
 
 	/** Set or clear the active device profile for a browser view. */
 	setDeviceEmulation(id: string, device: IBrowserDeviceProfile | undefined): Promise<void>;
+
+	/** Override the view's color scheme, or clear the override to follow the view's default. */
+	setColorScheme(id: string, scheme: 'light' | 'dark' | undefined): Promise<void>;
 
 	/**
 	 * Trust a certificate for a given host in the browser view's session.

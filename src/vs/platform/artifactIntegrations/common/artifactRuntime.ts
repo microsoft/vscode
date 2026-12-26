@@ -138,6 +138,13 @@ export interface IArtifactRuntime {
 	getAgentName?(chat: string): string | undefined;
 	isOwner(): boolean;
 	acquireSession(session: string): Promise<IReference<IObservable<ArtifactSessionState>>>;
+	/**
+	 * Whether a session is archived, read without acquiring it. Automation is paused in an archived session, so its
+	 * bindings are not restored; a runtime without this check restores them.
+	 */
+	isSessionArchived?(session: string): Promise<boolean>;
+	/** Fires when a session is archived or unarchived, whether or not it is acquired. */
+	readonly onDidChangeSessionArchived?: Event<{ readonly session: string; readonly archived: boolean }>;
 	/** Fires when a session is permanently deleted, not merely unloaded, so its bindings can be removed. */
 	readonly onDidDeleteSession?: Event<string>;
 	authorize(context: IArtifactActionContext, scope: 'resource' | 'resourceAndWorkspace', token: CancellationToken): Promise<ArtifactAuthorization>;

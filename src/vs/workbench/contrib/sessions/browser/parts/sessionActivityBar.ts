@@ -12,6 +12,7 @@ import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.
 import { IManagedHoverContent } from '../../../../../base/browser/ui/hover/hover.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Color } from '../../../../../base/common/color.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -21,6 +22,10 @@ import { IMenuEntryActionViewItemOptions } from '../../../../../platform/actions
 import { isIMenuItem, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { foreground, iconForeground } from '../../../../../platform/theme/common/colors/baseColors.js';
+import { toolbarActiveBackground } from '../../../../../platform/theme/common/colors/editorColors.js';
+import { listInactiveSelectionBackground, listInactiveSelectionForeground } from '../../../../../platform/theme/common/colors/listColors.js';
+import { ColorScheme } from '../../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { TogglePanelAction } from '../../../../browser/parts/panel/panelActions.js';
 import { ISessionActivityBarActivityService } from '../../common/sessionActivityBarActivityService.js';
@@ -37,13 +42,16 @@ import { Menus, SessionActivityBarGroup } from '../menus.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { SESSION_ACTIVITY_BAR_SETTING } from '../../common/sessionConfig.js';
-import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../common/sessionCommands.js';
-import { sessionActivityBarChatActionContext } from '../../common/contextkeys.js';
+import { OPEN_SESSION_DESKTOP_COMMAND_ID, TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../common/sessionCommands.js';
+import { sessionActivityBarChatActionContext, SessionActivityBarFloatingContext } from '../../common/contextkeys.js';
 import { LayoutModeContext } from '../../../../common/contextkeys.js';
 import { IWindowCommandContext } from '../../../../common/windowCommandContext.js';
 import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
 import { findSessionActivityBarExternalHost, ISessionActivityBarExternalHost, observeSessionActivityBarSize, SESSION_ACTIVITY_BAR_COLUMN_WIDTH } from '../../../../browser/parts/sessions/sessionActivityBarHost.js';
 import { SubmenuFlyout } from '../../../../browser/parts/sessions/submenuFlyout.js';
+import { agentsActivityBarBackground, agentsBackground } from '../../../../common/agentsColors.js';
+import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_FOREGROUND, ACTIVITY_BAR_INACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND } from '../../../../common/theme.js';
+import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 
 /**
  * A vertical activity bar of icon-only actions that open session tabs and toggle the panel and side panel, docked by {@link ChatViewSessionActivityBar}:
@@ -66,6 +74,7 @@ export class SessionActivityBar extends Disposable {
 
 	/** Whether the strip floats beside a chat, where it is always compact, rather than filling a column of its own. */
 	private readonly floating = observableValue(this, true);
+	private readonly floatingContext: IContextKey<boolean>;
 
 	constructor(
 		container: HTMLElement,
@@ -73,6 +82,7 @@ export class SessionActivityBar extends Disposable {
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ISessionActivityBarActivityService activityService: ISessionActivityBarActivityService,
 		@IStorageService storageService: IStorageService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
 
@@ -96,6 +106,9 @@ export class SessionActivityBar extends Disposable {
 			// Read as an entry runs: the strip is created before it is in its window.
 			getActionsContext: () => ({ windowId: getWindow(this.element).vscodeWindowId } satisfies IWindowCommandContext),
 			activities: activityService,
+			getSeparatorClassName: nextAction => nextAction instanceof MenuItemAction && getSessionActivityBarGroup(nextAction) === SessionActivityBarGroup.Notifications
+				? 'notifications-activity-separator'
+				: undefined,
 			actionViewItemProvider: (action, options, scopedInstantiationService) => {
 				const chatAction = renderedChatActions.get(action.id);
 				if (chatAction) {
@@ -111,10 +124,86 @@ export class SessionActivityBar extends Disposable {
 			},
 		}));
 		const scopedContextKeyService = activityBar.contextKeyService;
+		this.floatingContext = SessionActivityBarFloatingContext.bindTo(scopedContextKeyService);
 		this.element = activityBar.element;
 		this.element.classList.add('session-activity-bar');
 		this.visible = activityBar.visible;
 		this.onDidChangeEntries = activityBar.onDidChangeEntries;
+
+		const updateColors = () => {
+			const theme = themeService.getColorTheme();
+			const baseTheme = theme instanceof ColorThemeData ? theme.getBaseTheme() : theme;
+			const isOverridden = (id: string) => (theme instanceof ColorThemeData && !!theme.getColorCustomization(id))
+				|| !Color.equals(theme.getColor(id) ?? null, baseTheme.getColor(id) ?? null);
+
+			this.element.classList.toggle('custom-hover-colors',
+				[MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, 'modernActivityBar.hoverForeground', 'modernActivityBar.hoverBackground'].some(isOverridden));
+
+			let useToolbarInactiveForeground = false;
+			let useUndimmedInactiveForeground = false;
+			let useToolbarActiveForeground = false;
+			let useToolbarActiveBackground = false;
+			let needsActiveOutline = false;
+			const toolbarForeground = theme.getColor(iconForeground);
+			const shell = theme.getColor(agentsBackground);
+			const railFill = theme.getColor(agentsActivityBarBackground);
+			// Detached and gradient windows can paint the shell more than once, so don't guess the backdrop of a translucent shell.
+			const rail = railFill?.isOpaque() ? railFill : shell?.isOpaque() ? (railFill ?? Color.transparent).makeOpaque(shell) : undefined;
+			if (theme.type === ColorScheme.LIGHT && toolbarForeground) {
+				const meetsContrast = (foreground: Color | undefined, background: Color) => foreground !== undefined
+					&& foreground.makeOpaque(background).getContrastRatio(background) >= 3;
+				const usesBundledLightPalette = theme instanceof ColorThemeData
+					&& theme.extensionData?.extensionIsBuiltin && theme.extensionData.extensionId === 'vscode.theme-defaults'
+					&& (theme.settingsId === 'Visual Studio Light' || theme.settingsId === 'Light+');
+				const isActiveColorOverridden = (id: string, ...aliases: string[]) => {
+					for (const candidate of [id, ...aliases]) {
+						if (isOverridden(candidate)) {
+							return true;
+						}
+						if (theme.defines(candidate)) {
+							return candidate !== id || !usesBundledLightPalette;
+						}
+					}
+					return false;
+				};
+
+				const inactiveForeground = theme.getColor(ACTIVITY_BAR_INACTIVE_FOREGROUND);
+				const undimmedForeground = theme.getColor(ACTIVITY_BAR_FOREGROUND);
+				if (rail && !theme.defines(ACTIVITY_BAR_INACTIVE_FOREGROUND) && !isOverridden(ACTIVITY_BAR_FOREGROUND)
+					&& !meetsContrast(inactiveForeground, rail)) {
+					useToolbarInactiveForeground = meetsContrast(toolbarForeground, rail);
+					useUndimmedInactiveForeground = !useToolbarInactiveForeground && meetsContrast(undimmedForeground, rail);
+				}
+
+				const classicActiveBackground = theme.getColor(ACTIVITY_BAR_ACTIVE_BACKGROUND);
+				const activeFill = classicActiveBackground ?? theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND) ?? Color.transparent;
+				const activeBackground = rail ? activeFill.makeOpaque(rail) : activeFill.isOpaque() ? activeFill : undefined;
+				const activeForeground = theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND);
+				if (activeBackground
+					&& !isActiveColorOverridden(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, 'modernActivityBar.activeForeground', MODERN_TAB_ACTIVE_FOREGROUND, listInactiveSelectionForeground, foreground)
+					&& !meetsContrast(activeForeground, activeBackground)) {
+					const toolbarBackground = rail && theme.getColor(toolbarActiveBackground)?.makeOpaque(rail);
+					useToolbarActiveBackground = !classicActiveBackground && !!rail && !!toolbarBackground
+						&& !isActiveColorOverridden(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, 'modernActivityBar.activeBackground', MODERN_TAB_ACTIVE_BACKGROUND, listInactiveSelectionBackground)
+						&& toolbarBackground.getContrastRatio(rail) > activeBackground.getContrastRatio(rail)
+						&& meetsContrast(toolbarForeground, toolbarBackground);
+					useToolbarActiveForeground = useToolbarActiveBackground || meetsContrast(toolbarForeground, activeBackground);
+				}
+				if (rail && !useToolbarActiveBackground && Color.equals(activeBackground ?? null, rail)
+					&& (useToolbarInactiveForeground || useUndimmedInactiveForeground || useToolbarActiveForeground)) {
+					const resting = useToolbarInactiveForeground ? toolbarForeground : useUndimmedInactiveForeground ? undimmedForeground : inactiveForeground;
+					const checked = useToolbarActiveForeground ? toolbarForeground : activeForeground;
+					needsActiveOutline = !!resting && !!checked && Color.equals(resting.makeOpaque(rail), checked.makeOpaque(rail));
+				}
+			}
+			this.element.classList.toggle('use-toolbar-inactive-foreground', useToolbarInactiveForeground);
+			this.element.classList.toggle('use-undimmed-inactive-foreground', useUndimmedInactiveForeground);
+			this.element.classList.toggle('use-toolbar-active-foreground', useToolbarActiveForeground);
+			this.element.classList.toggle('use-toolbar-active-background', useToolbarActiveBackground);
+			this.element.classList.toggle('needs-active-outline', needsActiveOutline);
+		};
+		updateColors();
+		this._register(themeService.onDidColorThemeChange(updateColors));
 
 		const keys = new Map<string, IContextKey<boolean>>();
 		this._register(autorun(reader => {
@@ -169,6 +258,7 @@ export class SessionActivityBar extends Disposable {
 	setFloating(floating: boolean): void {
 		this.element.classList.toggle('floating', floating);
 		this.floating.set(floating, undefined);
+		this.floatingContext.set(floating);
 	}
 }
 
@@ -439,6 +529,10 @@ export class ChatViewSessionActivityBar extends Disposable {
 	}
 }
 
+function getSessionActivityBarGroup(action: MenuItemAction): string | undefined {
+	return MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+}
+
 /**
  * An entry of the strip, which shows the activity reported for its command through
  * {@link ISessionActivityBarActivityService} like any {@link MenuActivityBarActionViewItem}, and whose checked entries
@@ -465,7 +559,12 @@ export class SessionActivityBarActionViewItem extends MenuActivityBarActionViewI
 	) {
 		super(action, options, activityService, keybindingService, notificationService, contextKeyService, themeService, contextMenuService, accessibilityService);
 
-		this.group = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find(item => isIMenuItem(item) && item.command.id === action.id)?.group;
+		this.group = getSessionActivityBarGroup(action);
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		container.classList.toggle('notifications-activity', this.group === SessionActivityBarGroup.Notifications);
 	}
 
 	/**
@@ -479,7 +578,9 @@ export class SessionActivityBarActionViewItem extends MenuActivityBarActionViewI
 		// In a window with layout modes, such as a chat window, its editor parts: the strip acts on the window it is in.
 		// Its entries of the panel's group, the terminals and the layout, are toggles themselves.
 		const withLayoutModes = !!LayoutModeContext.getValue(this._contextKeyService);
-		const command = this.group === SessionActivityBarGroup.SidePanel ? (withLayoutModes ? TOGGLE_WINDOW_EDITOR_COMMAND_ID : TOGGLE_SIDE_PANEL_COMMAND_ID)
+		// Desktop is grouped with Ports but opens an editor in the side pane.
+		const opensSidePane = this.group === SessionActivityBarGroup.SidePanel || this._menuItemAction.id === OPEN_SESSION_DESKTOP_COMMAND_ID;
+		const command = opensSidePane ? (withLayoutModes ? TOGGLE_WINDOW_EDITOR_COMMAND_ID : TOGGLE_SIDE_PANEL_COMMAND_ID)
 			: this.group === SessionActivityBarGroup.Panel && !withLayoutModes ? TogglePanelAction.ID
 				: undefined;
 		// The toggles are entries of these groups themselves.

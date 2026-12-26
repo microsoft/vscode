@@ -54,10 +54,14 @@ import { registerTerminalCompressors } from './tools/terminalOutputCompressor.js
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
 import { ITerminalSandboxService, TerminalSandboxService } from '../common/terminalSandboxService.js';
 import { isNumber } from '../../../../../base/common/types.js';
+import { IAgentHostSandboxRepairService } from '../../../chat/browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
+import { TerminalAgentHostSandboxRepairService } from '../../../chat/browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
 
 // #region Services
 
 registerSingleton(ITerminalSandboxService, TerminalSandboxService, InstantiationType.Delayed);
+// Registered with the terminal sandbox service it runs commands through.
+registerSingleton(IAgentHostSandboxRepairService, TerminalAgentHostSandboxRepairService, InstantiationType.Delayed);
 
 // #endregion Services
 
@@ -76,7 +80,7 @@ AccessibleViewRegistry.register({
 			return undefined;
 		}
 		return new AccessibleContentProvider(AccessibleViewProviderId.SandboxProfiles, { type: AccessibleViewType.Help },
-			() => localize('sandboxProfilesHelp', "Sandbox Profiles lists the profiles saved on this machine on the left and the selected profile's settings on the right. Use New Profile to create and save a profile from your current VS Code sandbox settings, then rename it in the Name field. Use the arrow keys to move between profiles; each profile has a Delete Profile action. Use Tab to move between settings. Changes to a profile are saved automatically on this machine and update the connected remote hosts the profile is assigned to; changes that aren't valid, such as a duplicate name or invalid JSON, are not saved. Assign profiles to remote hosts in the Sandbox Profile column of Remote Environments. A profile cannot be deleted while a remote environment is assigned to it, including a disconnected environment's last-known assignment; assign those environments another profile or Default first."),
+			() => localize('sandboxProfilesHelp', "Sandbox Profiles lists the profiles saved on this machine on the left and the selected profile's settings on the right. Use New Profile to create and save a profile from your current VS Code sandbox settings, then rename it in the Name field. Use the arrow keys to move between profiles; each profile has a Delete Profile action. Use Tab to move between settings. Changes to a profile are saved automatically on this machine and update the connected remote hosts the profile is assigned to; changes that aren't valid, such as a duplicate name or invalid JSON, are not saved. To assign a profile to a remote host, open the Agents window, run Manage Remote Environments, connect to the host, and choose the profile in its Sandbox Profile column. A profile cannot be deleted while a remote environment is assigned to it, including a disconnected environment's last-known assignment; assign those environments another profile or Default first."),
 			() => focused.focus(), AccessibilityVerbositySettingId.SandboxProfiles);
 	}
 });

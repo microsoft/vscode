@@ -4,13 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
-import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import type { IChangesetOperationContribution, IChangesetOperationContext, IChangesetOperationRegistry } from '../common/agentHostChangesetOperationService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
-import { SessionArtifactType, stringifySessionArtifacts } from '../common/sessionArtifacts.js';
+import { stringifySessionArtifacts } from '../common/sessionArtifacts.js';
 import { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { ChangesetOperationScope, ChangesetOperationStatus, hasSessionPullRequestForBranch, readFolderGitHubState, SessionLifecycle, withMostRecentRelatedSessionPullRequest, type ChangesetOperation } from '../common/state/sessionState.js';
@@ -64,6 +63,7 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		const createDraftAgentMergePrHandler = this._instantiationService.createInstance(AgentHostPullRequestOperationHandler, true, undefined, true, getSessionState, resolveBaseBranch, onCreated);
 		store.add(registry.registerChangesetOperationHandler(AgentHostPullRequestOperationHandler.OPERATION_CREATE_PR, createPrHandler));
 		store.add(registry.registerChangesetOperationHandler(PREPARE_PULL_REQUEST_OPERATION_ID, {
+			changesGitState: false,
 			captureCredentialSource: (params, source) => createPrHandler.captureCredentialSource(params, source),
 			invoke: (params, token, source) => createPrHandler.prepare(params, token, source),
 		}));
@@ -280,21 +280,7 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		});
 		// The pull request belongs to the folder it was created from.
 		const folder = resolveGitHubStateFolder(this._stateManager, event.ownerUri);
-		// The chat is the origin that the artifact's automation, such as Autopilot's repairs, sends its prompts to. A promoted
-		// or already recorded entry keeps an origin it has; one recorded without an origin gets this chat.
-		const { artifact, outcome } = await artifacts.mutate(collection => {
-			const result = collection.addOrPromoteArtifact({
-				type: SessionArtifactType.PullRequest,
-				label: event.pullRequestTitle ?? '',
-				isArtifact: true,
-				link: event.pullRequestUrl,
-			}, generateUuid, { chat });
-			if (result.artifact.origin) {
-				return result;
-			}
-			const withOrigin = { ...result.artifact, origin: { chat } };
-			return { ...result, artifact: withOrigin, artifacts: result.artifacts.map(candidate => candidate.id === withOrigin.id ? withOrigin : candidate) };
-		});
+		const { artifact, outcome } = await artifacts.recordPullRequest(event.pullRequestUrl, event.pullRequestTitle ?? '');
 		this._telemetryReporter.artifactRecorded({
 			...getArtifactChangeOwner(this._stateManager, chat, sessionKey),
 			chat,
@@ -312,7 +298,6 @@ export class AgentHostPullRequestOperationContribution extends Disposable implem
 		await this._gitStateService.setSessionGitHubState(event.ownerUri, withMostRecentRelatedSessionPullRequest(gitHubState, event.pullRequestUrl, event.branchName));
 
 		this._registry?.onDidChangeOperations(sessionKey);
-		void this._registry?.refreshSessionGitState(event.ownerUri, event.credentialSource);
 		return artifact.id;
 	}
 }

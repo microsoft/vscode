@@ -804,6 +804,34 @@ suite('PullRequestResourceService', () => {
 		subscription.dispose();
 	});
 
+	for (const [state, refusal] of [
+		['merged', new GitHubRequestError('Forbidden', 'authorization', 403, undefined, undefined, undefined, { ssoAuthorizationUrl: 'https://github.example.test/orgs/octo/sso?authorization_request=example' })],
+		['closed', new GitHubRequestError('Resource protected by organization SAML enforcement.', 'authorization', 200)],
+	] as const) {
+		test(`retries an SSO refusal for a ${state} pull request and stops after access returns`, async () => {
+			const { clock, queries, service } = setup();
+			queries.handlers.set('core', () => ({ fragment: 'core', value: { ...core('head-1'), state }, complete: true }));
+			const subscription = disposables.add(service.subscribePullRequest(ref, { priority: 'visible', checks: { required: true } }));
+			await subscription.refresh('core');
+			queries.handlers.set('checks', () => { throw refusal; });
+			await assert.rejects(subscription.refresh('checks'), refusal);
+			queries.calls.length = 0;
+			queries.handlers.delete('checks');
+
+			clock.advanceBy(policy.failureBackoff.base - 1);
+			await flushAsync();
+			const beforeRetry = subscription.resource.snapshot.get().checks.status;
+			clock.advanceBy(1);
+			await flushAsync();
+			const afterRetry = subscription.resource.snapshot.get().checks.status;
+			clock.advanceBy(policy.coreBackground);
+			await flushAsync();
+			assert.deepStrictEqual({ beforeRetry, afterRetry, calls: queries.calls.map(call => call.fragment) }, {
+				beforeRetry: 'error', afterRetry: 'ready', calls: ['checks'],
+			});
+		});
+	}
+
 	test('polls checks soon while a required check has not reported', async () => {
 		const { clock, queries, service } = setup();
 		queries.handlers.set('checks', () => ({

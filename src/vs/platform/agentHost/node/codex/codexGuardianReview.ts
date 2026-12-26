@@ -3,10 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { GuardianApprovalReviewAction } from './protocol/generated/v2/GuardianApprovalReviewAction.js';
-import type { ItemGuardianApprovalReviewCompletedNotification } from './protocol/generated/v2/ItemGuardianApprovalReviewCompletedNotification.js';
-import type { RequestPermissionProfile } from './protocol/generated/v2/RequestPermissionProfile.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
+import type { GuardianApprovalReviewAction, ItemGuardianApprovalReviewCompletedNotification, JsonValue, RequestPermissionProfile } from './protocol/generated/codexProtocol.js';
 import { appendEscapedMarkdownCodeBlockFence } from '../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../base/common/strings.js';
 import { localize } from '../../../../nls.js';

@@ -16,7 +16,7 @@ import { StatusBarItemsExtensionPoint } from './statusBarExtensionPoint.js';
 import { CSSExtensionPoint } from '../../services/themes/browser/cssExtensionPoint.js';
 
 // --- mainThread participants
-import './mainThreadAgentEditorComments.js';
+import './mainThreadCommentThreadsView.js';
 import './mainThreadLocalization.js';
 import './mainThreadBulkEdits.js';
 import './mainThreadLanguageModels.js';
@@ -107,7 +107,6 @@ import './mainThreadChatOutputRenderer.js';
 import './mainThreadChatSessions.js';
 import './mainThreadDataChannels.js';
 import './mainThreadMeteredConnection.js';
-import './mainThreadGitExtensionService.js';
 import './mainThreadBrowsers.js';
 
 export class ExtensionPoints implements IWorkbenchContribution {

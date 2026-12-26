@@ -64,6 +64,8 @@ Development compile tasks already type-check their inputs. Do not run `pnpm run 
 
 Reuse successful validation while its relevant inputs remain unchanged, including when moving into review, commit, or PR creation. Batch related test selectors in one invocation. Prefer `pnpm run oxlint <changed files>` for targeted linting. The repository installs dependencies with pnpm (the `packageManager` field of `package.json` pins the version); never install them with npm or yarn. Install dependencies only when dependency inputs change or validation identifies missing dependencies; run `pnpm install` for a needed refresh, which takes a few seconds when nothing changed. Never share or symlink `node_modules` between worktrees.
 
+If dependency installation or a build fails with HTTP `401 Unauthorized`, `E401`, or `ERR_PNPM_FETCH_401` from the authenticated feed configured by the root `setup-feed` script, or with HTTP `404 Not Found`, `E404`, or `ERR_PNPM_TARBALL_HTTP_STATUS` for a package that exists in the lockfile (the feed proxy can report missing or expired credentials as a 404), run `npm run setup-feed` followed by `npm run reauth-feed` from the repository root, then retry the failed command once. See [Package feed authentication](https://github.com/microsoft/vscode/wiki/How-to-Contribute#package-feed-authentication) for the setup's global credential-provider installation and user-level registry change. Do not apply this recovery to unrelated registries or switch public npm registry users to the authenticated feed. If sign-in requires user interaction, ask the user to complete it; if recovery fails, report the error rather than repeatedly retrying, bypassing authentication, or writing credentials into repository files. Continue using pnpm to install repository dependencies.
+
 Use `scripts/test.sh` (or `scripts\test.bat` on Windows) for unit tests and `scripts/test-integration.sh` (or `scripts\test-integration.bat` on Windows) for integration tests. Add a targeted selector such as `--grep` whenever possible. Run `pnpm run valid-layers-check` only when a change may affect module layering.
 
 ## Coding Guidelines
@@ -110,8 +112,7 @@ We use tabs, not spaces.
 - Don't capitalize prepositions of four or fewer letters unless it's the first or last word (e.g. "in", "with", "for").
 
 ### Designing UI
-- When creating, editing, or reviewing any visual surface, reason in **design terms, not pixels**: name the **feeling** (Calm, Focused, Consistent, Delightful), find the **principle** it breaks, then reach for the **move** (token/tier/ramp) that restores it. Describe a bug by its role/tier/ramp (e.g. "this overlay is rounded at the control tier"), not its number.
-- See the [`design-philosophy` skill](skills/design-philosophy/SKILL.md) for the full Values→Principles→Moves vocabulary, worked examples, and feedback guidance, and [design-tokens.instructions.md](instructions/design-tokens.instructions.md) for the token reference.
+- Before creating, editing, or reviewing UI, use the [design-system skill](skills/design-system/SKILL.md) to find the relevant guidance. The [design principles](skills/design-system/foundations/principles.design.md) own shared design reasoning; [design-token instructions](instructions/design-tokens.instructions.md) cover CSS variable usage. Read the owning documents directly; the viewer is optional.
 
 ### Style
 

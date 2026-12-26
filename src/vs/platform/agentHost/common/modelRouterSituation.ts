@@ -136,7 +136,7 @@ function oneLine(name: string | undefined): string | undefined {
  * router whose own text names it is told.
  */
 export function modelRouterSituationFor(router: Pick<IModelRouter, 'guidance' | 'routes'>, situation: IModelRouterSituation | undefined): IModelRouterSituation | undefined {
-	if (situation?.mode !== 'autopilot' || [router.guidance, ...router.routes.flatMap(route => [route.when, ...route.examples])].some(text => /autopilot/i.test(text))) {
+	if (situation?.mode !== 'autopilot' || [router.guidance, ...router.routes.map(route => route.when)].some(text => /autopilot/i.test(text))) {
 		return situation;
 	}
 	return { ...situation, mode: undefined };
@@ -175,9 +175,23 @@ function formatContextWindow(tokens: number): string {
 	return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1000)}K`;
 }
 
+/** A model's price category in words, when the host reports one. */
+function priceCategoryOf(model: IAgentModelInfo): string | undefined {
+	return readAgentModelPricingMeta(model).priceCategory?.replace(/[_-]+/g, ' ').trim().toLowerCase() || undefined;
+}
+
+const PRICE_CATEGORIES: readonly string[] = ['low', 'medium', 'high', 'very high'];
+
+/** Where a model's price category ranks, from 0 for low cost. Undefined when the host reports none, or one that is not known here. */
+export function modelRouterPriceRank(model: IAgentModelInfo): number | undefined {
+	const category = priceCategoryOf(model);
+	const rank = category === undefined ? -1 : PRICE_CATEGORIES.indexOf(category);
+	return rank < 0 ? undefined : rank;
+}
+
 /** A model's cost and context window, as the decision is told them. */
 export function describeModelRouterModel(model: IAgentModelInfo): string | undefined {
-	const priceCategory = readAgentModelPricingMeta(model).priceCategory?.replace(/[_-]+/g, ' ').trim().toLowerCase();
+	const priceCategory = priceCategoryOf(model);
 	const selectable = modelContextSizes(model);
 	// A model with one window has no size to choose, so its window is only on the model itself.
 	const contextSizes = selectable.length ? selectable : model.maxContextWindow && model.maxContextWindow > 0 ? [model.maxContextWindow] : [];

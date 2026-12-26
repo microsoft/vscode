@@ -50,6 +50,7 @@ import { IChatWidget } from '../../../chat.js';
 import { ChatAttachmentModel } from '../../../attachments/chatAttachmentModel.js';
 import { IChatAttachmentWidgetInstance, IChatAttachmentWidgetRegistry } from '../../../attachments/chatAttachmentWidgetRegistry.js';
 import { ChatDynamicVariableModel } from '../../../attachments/chatDynamicVariables.js';
+import { updateChatAttachmentActions } from '../../../attachments/chatAttachmentWidgets.js';
 import { getGitHubIssueOrPullRequestAttachments } from './chatPasteProviders.js';
 import { GitHubResourceDetailsResolver, parseGitHubReferenceTarget } from '../../../../../github/browser/githubResourceDetails.js';
 import { ChatInputSessionLinkDetector } from './chatInputSessionLinkProvider.js';
@@ -204,6 +205,11 @@ export class ChatInlineAttachments extends Disposable {
 	 */
 	private _version: number | undefined;
 	private _lastInsertedTexts: readonly string[] = [];
+	/**
+	 * Whether a paste or drop that a provider handled made the last change of the input, which inserts its text as a
+	 * snippet. A completion inserts its text as a snippet too, but with its own source.
+	 */
+	private _isLastChangePasted = false;
 	private _lastCursorOffset: number | undefined;
 	/**
 	 * The pill right before the cursor, which Enter opens and Backspace deletes,
@@ -307,6 +313,7 @@ export class ChatInlineAttachments extends Disposable {
 			};
 			// Text inserted at once, as when pasted, is not being typed.
 			this._lastInsertedTexts = e.changes.map(change => change.text).filter(text => text.length > 1);
+			this._isLastChangePasted = e.detailedReasons.some(reason => reason.metadata.source === 'snippet');
 			this._scheduleReconcile();
 		}));
 
@@ -722,15 +729,15 @@ export class ChatInlineAttachments extends Disposable {
 		this._isReconcileScheduled = true;
 		// Reconcile once the current task settled, since attachments, text, and
 		// references of the input change in separate steps, but before rendering.
-		queueMicrotask(() => {
-			this._isReconcileScheduled = false;
-			if (!this._store.isDisposed) {
-				this._reconcile();
-			}
-		});
+		queueMicrotask(() => this.flushPendingChanges());
 	}
 
-	private _reconcile(): void {
+	/** Applies pending pill changes before another edit needs the resulting attachments. */
+	flushPendingChanges(): void {
+		if (!this._isReconcileScheduled || this._store.isDisposed) {
+			return;
+		}
+		this._isReconcileScheduled = false;
 		const model = this._editor.getModel();
 		if (this._suspensions > 0 || !model) {
 			return;
@@ -1392,7 +1399,7 @@ export class ChatInlineAttachments extends Disposable {
 		const change = this._lastCursorChange;
 		const selections = this._editor.getSelections() ?? [];
 		// Pasted, restored, and undone text is not completed, nor is text that the API inserted.
-		if (!change || change.source === 'api' || (change.reason !== CursorChangeReason.NotSet && change.reason !== CursorChangeReason.RecoverFromMarkers)
+		if (!change || this._isLastChangePasted || change.source === 'api' || (change.reason !== CursorChangeReason.NotSet && change.reason !== CursorChangeReason.RecoverFromMarkers)
 			|| selections.length !== 1 || !selections[0].isEmpty() || !this._lastInsertedTexts.some(inserted => inserted.includes(text))) {
 			return undefined;
 		}
@@ -1629,6 +1636,8 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 		this._decorations = this._editor.createDecorationsCollection([{ range, options: getAnchorDecorationOptions(undefined, 0, undefined) }]);
 		this._updateMaxWidth();
 		this._register(this._editor.onDidLayoutChange(() => this._updateMaxWidth()));
+		this._register(this._editor.onDidFocusEditorWidget(() => this._updateActions()));
+		this._register(this._editor.onDidBlurEditorWidget(() => this._updateActions()));
 		this._editor.addContentWidget(this);
 		this._register(toDisposable(() => {
 			this._editor.removeContentWidget(this);
@@ -1708,6 +1717,7 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 		store.add(dom.addDisposableListener(widget.element, dom.EventType.CLICK, () => this._editor.focus()));
 		store.add(widget.onDidDelete(() => this._onRemove()));
 
+		this._updateActions();
 		this._width = this._measure();
 		this._updateDecoration();
 
@@ -1727,6 +1737,16 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 
 	setActive(active: boolean): void {
 		this._domNode.classList.toggle('active', active);
+		this._updateActions();
+	}
+
+	/** Shows the actions of the pill right before the cursor while the input has focus, as hovering it does. */
+	private _updateActions(): void {
+		const element = this._widget?.element;
+		if (element) {
+			element.classList.toggle('chat-attachment-pin-actions', this._domNode.classList.contains('active') && this._editor.hasWidgetFocus());
+			updateChatAttachmentActions(element);
+		}
 	}
 
 	/** The name that the pill's widget shows, when it differs from its attachment's, see {@link IChatAttachmentWidgetInstance.displayName}. */
@@ -1750,7 +1770,7 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 
 	/** Whether opening the pill's attachment does something, see {@link canOpenAttachment}. */
 	get canOpen(): boolean {
-		return !!this._widget?.supportsPreview || (!!this._widget && !!this._renderedEntry && canOpenAttachment(this._renderedEntry));
+		return this._widget?.canOpen ?? (!!this._widget?.supportsPreview || (!!this._widget && !!this._renderedEntry && canOpenAttachment(this._renderedEntry)));
 	}
 
 	/**

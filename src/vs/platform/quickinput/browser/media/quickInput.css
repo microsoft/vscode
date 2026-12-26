@@ -13,6 +13,47 @@
 	box-shadow: var(--vscode-shadow-xl);
 }
 
+/* Each resize sash sits in a zero-width strip at its edge of the widget, and is centered on its strip */
+.quick-input-widget > .quick-input-resize-edge {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	width: 0;
+	/* Above the item hovers (see .quick-input-list-hover-host), which overlap the edge of the widget */
+	z-index: 2576;
+}
+
+/*
+ * 3px of each sash lie inside the widget. The scrollbar of the list is flush against the right edge, and that leaves
+ * more than half of its width, its center included, to grab it by.
+ */
+.quick-input-widget > .quick-input-resize-edge.left {
+	left: calc(3px - (var(--vscode-sash-size) / 2));
+}
+
+.quick-input-widget > .quick-input-resize-edge.right {
+	right: calc(3px - (var(--vscode-sash-size) / 2));
+}
+
+/* A quick input that cannot be moved, such as an anchored one, has a size of its own */
+.quick-input-widget.no-drag > .quick-input-resize-edge {
+	display: none;
+}
+
+/*
+ * The edges are the widget's own sashes. A workbench styles every sash outside its parts as a boundary between two of
+ * its cards: it shifts the sash into the gap between them, ends its highlight at their gutters and marks it with a grip.
+ */
+.quick-input-widget > .quick-input-resize-edge > .monaco-sash {
+	transform: none !important;
+	--workbench-sash-highlight-start: 0px;
+	--workbench-sash-highlight-end: 0px;
+}
+
+.quick-input-widget > .quick-input-resize-edge > .monaco-sash::after {
+	display: none;
+}
+
 .modern-ui.monaco-enable-motion .quick-input-widget:not(.quick-input-widget-overlay) {
 	animation: quick-input-widget-open 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	transform-origin: top center;

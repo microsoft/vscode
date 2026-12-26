@@ -4,15 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { $ } from '../../../../../base/browser/dom.js';
+import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { timeout } from '../../../../../base/common/async.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { NullActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
-import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IActionViewItemService, NullActionViewItemService, type IActionViewItemFactory } from '../../../../../platform/actions/browser/actionViewItemService.js';
+import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
+import { IMenuService, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
-import type { ContextKeyExpression, ContextKeyValue } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService, type ContextKeyExpression, type ContextKeyValue } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
@@ -25,7 +31,8 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { IsAuxiliaryWindowContext, IsSessionsWindowContext, RemoteNameContext } from '../../../../../workbench/common/contextkeys.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { RemoteTunnelCommandIds } from '../../../../../workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
-import { TOGGLE_SHARING_ID } from '../../../../../workbench/contrib/chat/electron-browser/tunnelHost.contribution.js';
+import { TOGGLE_SHARING_ID, TUNNEL_HOST_SHARING_KEY } from '../../../../../workbench/contrib/chat/electron-browser/tunnelHost.contribution.js';
+import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { SessionsTunnelHostTitlebarContribution, TOGGLE_SHARING_FROM_AGENTS_ID } from '../../electron-browser/tunnelHost.contribution.js';
 
 class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
@@ -119,6 +126,35 @@ suite('Sessions - Tunnel Host Contribution', () => {
 		assert.strictEqual(CommandsRegistry.getCommand(TOGGLE_SHARING_FROM_AGENTS_ID), undefined);
 	});
 
+	test('keeps the title bar\'s view item, and so its open menu, as sharing starts and stops', async () => {
+		const instantiation = workbenchInstantiationService(undefined, store);
+		const context = store.add(instantiation.createInstance(ContextKeyService));
+		instantiation.stub(IContextKeyService, context);
+		instantiation.stub(IMenuService, store.add(instantiation.createInstance(MenuService)));
+		const created: string[] = [];
+		instantiation.stub(IActionViewItemService, new class extends NullActionViewItemService {
+			override lookUp(menu: MenuId, commandId: string | MenuId): IActionViewItemFactory | undefined {
+				return menu === AgentsWindowMenus.TitleBarRightLayout && commandId === TOGGLE_SHARING_FROM_AGENTS_ID
+					? (action, options) => { created.push(action.id); return new ActionViewItem(undefined, action, options); }
+					: undefined;
+			}
+		}());
+		const configuration = new TestConfigurationService();
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		store.add(new SessionsTunnelHostTitlebarContribution(new NullActionViewItemService(), configuration, new TestCommandService()));
+		context.createKey(ChatContextKeys.enabled.key, true);
+		context.createKey(IsSessionsWindowContext.key, true);
+		context.createKey(IsAuxiliaryWindowContext.key, false);
+		const sharing = context.createKey<boolean>(TUNNEL_HOST_SHARING_KEY, false);
+		store.add(instantiation.createInstance(MenuWorkbenchToolBar, $('div'), AgentsWindowMenus.TitleBarRightLayout, { eventDebounceDelay: 0 }));
+		const shown = [...created];
+		sharing.set(true);
+		await timeout(0);
+		sharing.set(false);
+		await timeout(0);
+		assert.deepStrictEqual({ shown, afterSharing: created }, { shown: [TOGGLE_SHARING_FROM_AGENTS_ID], afterSharing: [TOGGLE_SHARING_FROM_AGENTS_ID] });
+	});
+
 	test('Agents turn-on forces GitHub without offering service installation', async () => {
 		const instantiationService = new TestInstantiationService();
 		const commandService = new TestCommandService();
@@ -153,6 +189,7 @@ suite('Sessions - Tunnel Host Contribution', () => {
 		instantiation.stub(INotificationService, new TestNotificationService());
 		instantiation.stub(IMissionControlSharingService, new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
+			override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			override async setEnabled(enabled: boolean) { calls.push(enabled); }
 		}());
 		store.add(new SessionsTunnelHostTitlebarContribution(new NullActionViewItemService(), configuration, commandService));

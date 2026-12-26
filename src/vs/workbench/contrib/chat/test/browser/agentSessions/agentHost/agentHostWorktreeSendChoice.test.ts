@@ -18,6 +18,7 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import { ContextKeyService } from '../../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../../services/agentsMode/common/agentsMode.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../../platform/notification/test/common/testNotificationService.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
@@ -29,7 +30,7 @@ import { ResolveSessionConfigResult } from '../../../../../../../platform/agentH
 import { NullWorkbenchAssignmentService } from '../../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { DialogService } from '../../../../../../services/dialogs/common/dialogService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../services/environment/common/environmentService.js';
-import { TestHostService, TestLayoutService } from '../../../../../../test/browser/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../../../test/common/workbenchTestServices.js';
 import { OnboardingScenarioService } from '../../../../../onboarding/browser/onboardingService.js';
 import { SpotlightPresentation } from '../../../../../onboarding/browser/spotlight/spotlightPresentation.js';
@@ -52,6 +53,7 @@ import { ChatSubmitRequestHandlerService, ChatSubmitRequestOutcome, IChatSubmitR
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
 import { SessionType } from '../../../../common/chatSessionsService.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
+import { TestDialogService } from '../../../../../../../platform/dialogs/test/common/testDialogService.js';
 
 /** The user's answer in the callout; `abort` where it ends without one, as where it cannot show. */
 type Answer = 'useWorktree' | 'continue' | 'escape' | 'abort';
@@ -75,6 +77,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		const configuration = new TestConfigurationService({ [ChatConfiguration.EditorWindowEnableWorktree]: true });
 		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(IAgentsModeService, new NullAgentsModeService());
 		const contextKeyService = disposables.add(new ContextKeyService(configuration));
 		contextKeyService.createKey(ChatContextKeys.enabled.key, options.ai ?? true);
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -84,6 +87,7 @@ suite('Agent host Work in Parallel choice on send', () => {
 		}));
 		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false, remoteAuthority: undefined }));
 		instantiationService.stub(IWorkspaceFolderLocationService, upcastPartial<IWorkspaceFolderLocationService>({ getLocation: () => undefined, canSetLocation: () => true }));
+		instantiationService.stub(IAgentsModeService, upcastPartial<IAgentsModeService>({ isActive: false, windowFolders: [], onDidChange: Event.None }));
 		instantiationService.stub(IAgentHostWorktreeLocationsCache, upcastPartial<IAgentHostWorktreeLocationsCache>({ isActive: () => !!configuration.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree), getLocations: () => [], refresh: () => { }, onWillRefresh: Event.None, onDidChange: Event.None }));
 		const chosen = new Set<string>();
 		instantiationService.stub(IAgentHostNewSessionFolderService, upcastPartial<IAgentHostNewSessionFolderService>({ getFolder: () => undefined, isNewWorktree: () => false, isIsolationChosen: (resource: URI) => chosen.has(resource.toString()), setIsolationChosen: (resource: URI) => { chosen.add(resource.toString()); } }));
@@ -178,11 +182,12 @@ suite('Agent host Work in Parallel choice on send', () => {
 				storage, contextKeyService, configuration, disposables.add(new TestLifecycleService()),
 				new NullWorkbenchAssignmentService(), NullTelemetryService,
 				disposables.add(new DialogService(upcastPartial<IWorkbenchEnvironmentService>({}), new NullLogService())),
+				new TestQuickInputService(),
 			)));
 			const layout = new class extends TestLayoutService {
 				override getContainer() { return mainWindow.document.body; }
 			}();
-			disposables.add(onboardingPresentationRegistry.register(disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService))));
+			disposables.add(onboardingPresentationRegistry.register(disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService, new TestDialogService(), new TestQuickInputService()))));
 		} else {
 			instantiationService.stub(IOnboardingScenarioService, upcastPartial<IOnboardingScenarioService>({
 				runScenario: (id: string) => running ??= run(id).finally(() => { running = undefined; }),

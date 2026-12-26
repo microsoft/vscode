@@ -12,6 +12,6 @@
 		"minimist": "^1.2.8",
 		"open": "^10.1.2",
 		"typescript": "npm:@typescript/typescript6@^6.0.2",
-		"ws": "^8.19.0"
+		"ws": "^8.23.1"
 	}
 }

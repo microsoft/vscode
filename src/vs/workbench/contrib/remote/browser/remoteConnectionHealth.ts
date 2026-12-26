@@ -7,7 +7,7 @@ import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IRemoteAgentService, remoteConnectionLatencyMeasurer } from '../../../services/remote/common/remoteAgentService.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { localize } from '../../../../nls.js';
-import { isWeb, OperatingSystem } from '../../../../base/common/platform.js';
+import { isWeb } from '../../../../base/common/platform.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { getRemoteName, getRemoteServerRootPath } from '../../../../platform/remote/common/remoteHosts.js';
 import { IBannerService } from '../../../services/banner/browser/bannerService.js';
@@ -23,9 +23,10 @@ import { ILinkDescriptor } from '../../../../platform/opener/browser/link.js';
 
 const REMOTE_UNSUPPORTED_CONNECTION_CHOICE_KEY = 'remote.unsupportedConnectionChoice';
 const BANNER_REMOTE_UNSUPPORTED_CONNECTION_DISMISSED_KEY = 'workbench.banner.remote.unsupportedConnection.dismissed';
-const BANNER_REMOTE_ARM32_DEPRECATION_DISMISSED_KEY = 'workbench.banner.remote.arm32Deprecation.dismissed';
 
 export class InitialRemoteConnectionHealthContribution implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.initialRemoteConnectionHealth';
 
 	constructor(
 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
@@ -86,7 +87,6 @@ export class InitialRemoteConnectionHealthContribution implements IWorkbenchCont
 	private async _checkInitialRemoteConnectionHealth(): Promise<void> {
 		try {
 			const environment = await this._remoteAgentService.getRawEnvironment();
-			const isArm32Server = environment?.os === OperatingSystem.Linux && environment.arch === 'arm';
 
 			if (environment && environment.isUnsupportedGlibc) {
 				let allowed = this.storageService.getBoolean(`${REMOTE_UNSUPPORTED_CONNECTION_CHOICE_KEY}.${this._environmentService.remoteAuthority}`, StorageScope.PROFILE);
@@ -109,20 +109,6 @@ export class InitialRemoteConnectionHealthContribution implements IWorkbenchCont
 					this.hostService.openWindow({ forceReuseWindow: true, remoteAuthority: null });
 					return;
 				}
-			}
-
-			if (isArm32Server) {
-				this._showVersionedBanner(
-					'arm32ServerDeprecation.banner',
-					BANNER_REMOTE_ARM32_DEPRECATION_DISMISSED_KEY,
-					localize('arm32ServerDeprecation.banner', "Support for 32-bit ARM remote servers is deprecated and will be removed in a future release of {0}.", this.productService.nameLong),
-					[
-						{
-							label: localize('arm32ServerDeprecationBannerLearnMore', "Learn More"),
-							href: 'https://aka.ms/vscode-remote-linux-arm-32-eol'
-						}
-					]
-				);
 			}
 
 			type RemoteConnectionSuccessClassification = {

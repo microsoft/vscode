@@ -11,6 +11,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import { SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { CompletionItem, CompletionItemKind } from '../../common/state/protocol/commands.js';
 import { Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus, MessageAttachmentKind, type McpServerCustomization, type PluginCustomization, type SkillCustomization } from '../../common/state/protocol/state.js';
+import { buildDefaultChatUri } from '../../common/state/sessionState.js';
 import { CopilotSlashCommandCompletionProvider, ICopilotRuntimeSlashCommandInfo, parseLeadingSlashCommand } from '../../node/copilot/copilotSlashCommandCompletionProvider.js';
 import { CopilotSlashCommandProvider } from '../../node/copilot/copilotSlashCommandProvider.js';
 
@@ -142,7 +143,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 		};
 
 		async function run(text: string, offset = text.length) {
-			return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text, offset }, { chat: undefined }, CancellationToken.None);
+			return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text, offset }, { session, chat: undefined }, CancellationToken.None);
 		}
 
 		test('filters config toggles by the completing chat\'s state', async () => {
@@ -156,8 +157,26 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				},
 			});
 			const chat = 'ahp-chat:/copilotcli/abc/peer';
-			await provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1 }, { chat }, CancellationToken.None);
+			await provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1 }, { session, chat }, CancellationToken.None);
 			assert.deepStrictEqual(asked, [['abc', chat]]);
+		});
+
+		test('completes commands when the channel is a chat URI using context.session', async () => {
+			const chat = buildDefaultChatUri(session);
+			const [fromSession, fromChat, withoutSession] = await Promise.all([
+				provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text: '/c', offset: 2 }, { session, chat }, CancellationToken.None),
+				provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/c', offset: 2 }, { session, chat }, CancellationToken.None),
+				provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/c', offset: 2 }, { session: undefined, chat: undefined }, CancellationToken.None),
+			]);
+			assert.deepStrictEqual({
+				fromChat,
+				insertTexts: fromChat.map(item => item.insertText),
+				withoutSession,
+			}, {
+				fromChat: fromSession,
+				insertTexts: ['/compact '],
+				withoutSession: [],
+			});
 		});
 
 		test('offers SDK Chronicle commands and filters subcommands after a space', async () => {
@@ -179,7 +198,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText,
 				command: item.attachment._meta?.command,
 				rangeStart: item.rangeStart,
@@ -222,7 +241,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 
 			const complete = async (text: string, offset = text.length) => runtimeOnly(await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text, offset,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText,
 				range: [item.rangeStart, item.rangeEnd],
 				label: item.attachment.label,
@@ -270,7 +289,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const complete = async (text: string) => runtimeOnly(await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText);
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => item.insertText);
 
 			const disabled = { root: await complete('/'), subcommands: await complete('/chronicle s') };
 			localIndexEnabled = true;
@@ -290,7 +309,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: 'claude:/abc',
 				text: '/',
 				offset: 1,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session: 'claude:/abc', chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(items, []);
 		});
 
@@ -303,7 +322,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 
 			const items = await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/sand', offset: 5,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 
 			assert.deepStrictEqual(runtimeOnly(items), [{
 				insertText: '/sandbox policy ',
@@ -333,7 +352,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			]) {
 				assert.deepStrictEqual(await provider.provideCompletionItems({
 					kind: CompletionItemKind.UserMessage, channel, text, offset: text.length,
-				}, { chat: undefined }, CancellationToken.None), []);
+				}, { session: channel, chat: undefined }, CancellationToken.None), []);
 			}
 		});
 
@@ -368,7 +387,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			assert.deepStrictEqual((await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/sand', offset: 5,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText), ['/sandbox policy ']);
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => item.insertText), ['/sandbox policy ']);
 		});
 
 		test('completes the policy argument and removes the old command', async () => {
@@ -379,7 +398,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const complete = async (text: string) => (await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText, rangeStart: item.rangeStart, rangeEnd: item.rangeEnd,
 			}));
 			assert.deepStrictEqual({
@@ -442,7 +461,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: '/',
 				offset: 1,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText), [
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => item.insertText), [
 				'/mcp ',
 				'/mcp list ',
 				'/mcp reload ',
@@ -477,7 +496,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: '/plugin marketplace ',
 				offset: 20,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText,
 				range: [item.rangeStart, item.rangeEnd],
 			})), [
@@ -509,7 +528,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText);
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => item.insertText);
 
 			assert.deepStrictEqual({
 				browse: await complete('/plugin marketplace browse '),
@@ -545,7 +564,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText,
 				label: item.attachment.label,
 			}));
@@ -584,7 +603,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: '/plugin ins',
 				offset: 11,
-			}, { chat: undefined }, CancellationToken.None));
+			}, { session, chat: undefined }, CancellationToken.None));
 
 			assert.deepStrictEqual(items.filter(item => item.insertText === '/plugin install ').map(item => ({
 				insertText: item.insertText,
@@ -636,7 +655,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => item.insertText);
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => item.insertText);
 
 			assert.deepStrictEqual({
 				uninstall: await complete('/plugin uninstall '),
@@ -669,7 +688,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				const text = `/plugin ${command} `;
 				return (await provider.provideCompletionItems({
 					kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length,
-				}, { chat: undefined }, CancellationToken.None)).map(item => ({ text: item.insertText, label: item.attachment?.label }));
+				}, { session, chat: undefined }, CancellationToken.None)).map(item => ({ text: item.insertText, label: item.attachment?.label }));
 			};
 
 			assert.deepStrictEqual({
@@ -728,7 +747,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				'/skills info ',
 			].map(async text => (await provider.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length,
-			}, { chat: undefined }, CancellationToken.None)).map(item => ({
+			}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 				insertText: item.insertText,
 				rangeStart: item.rangeStart,
 				rangeEnd: item.rangeEnd,
@@ -888,7 +907,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(runtimeOnly(items).map(i => i.insertText), [
 				'/compact ',
 				'/env ',
@@ -906,7 +925,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(runtimeOnly(items), []);
 		});
 
@@ -918,7 +937,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			// `plan` collides with a config-action command and is dropped from the runtime set.
 			assert.deepStrictEqual(runtimeOnly(items).map(i => i.insertText), [
 				'/compact ',
@@ -943,7 +962,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/f', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(items.map(i => i.insertText), ['/focus ']);
 		});
 
@@ -959,7 +978,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			// `plan` collides with a config-action command, so the runtime `plan` is
 			// dropped; non-colliding runtime commands are kept.
 			assert.deepStrictEqual(runtimeOnly(items).map(i => i.insertText), ['/compact ', '/runtime-only '].sort());
@@ -979,7 +998,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const withInput = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/n', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(withInput.map(i => i.insertText), ['/no-input ', '/needs-input '].sort());
 		});
 
@@ -993,7 +1012,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/t', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			// Structured choices expand into one item per choice, each carrying its own description.
 			assert.deepStrictEqual(items.map(item => ({ insertText: item.insertText, meta: item.attachment?._meta })), [
 				{ insertText: '/toggle off ', meta: { command: 'toggle', description: 'Turn the feature off' } },
@@ -1026,7 +1045,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 					channel: session,
 					text,
 					offset: text.length,
-				}, { chat: undefined }, CancellationToken.None)).map(item => ({
+				}, { session, chat: undefined }, CancellationToken.None)).map(item => ({
 					insertText: item.insertText,
 					label: item.attachment.label,
 					rangeStart: item.rangeStart,
@@ -1054,7 +1073,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 					channel: session,
 					text,
 					offset: text.length,
-				}, { chat: undefined }, CancellationToken.None))
+				}, { session, chat: undefined }, CancellationToken.None))
 					.filter(item => item.attachment._meta?.retriggerSuggestions === true)
 					.map(item => item.insertText)));
 			assert.deepStrictEqual(retriggeringItems, [
@@ -1089,7 +1108,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 
 			assert.deepStrictEqual(items.map(item => ({
 				insertText: item.insertText,
@@ -1106,7 +1125,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: '/skills',
 				offset: '/skills'.length,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(
 				commandItems.filter(item => item.attachment._meta?.submitOnAccept === true).map(item => item.insertText),
 				['/skills list ', '/skills reload '],
@@ -1141,7 +1160,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text,
 				offset: text.length,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 
 			assert.deepStrictEqual(items.map(item => ({
 				insertText: item.insertText,
@@ -1156,7 +1175,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: '/mcp',
 				offset: '/mcp'.length,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			assert.deepStrictEqual(
 				commandItems.filter(item => item.attachment._meta?.submitOnAccept === true).map(item => item.insertText),
 				['/mcp list ', '/mcp reload '],
@@ -1180,7 +1199,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				channel: session,
 				text: `/mLet's go`,
 				offset: '/m'.length,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 
 			assert.deepStrictEqual(items.map(item => ({
 				insertText: item.insertText,
@@ -1203,7 +1222,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/t', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			// A choice with an empty name produces the bare command alongside the other options.
 			assert.deepStrictEqual(items.map(i => i.insertText), ['/toggle ', '/toggle off ', '/toggle on ']);
 		});
@@ -1218,7 +1237,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			const items = await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: session, text: '/t', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session, chat: undefined }, CancellationToken.None);
 			// Without structured choices, the free-text hint is not expanded into options; it is surfaced as an argument hint on a single item.
 			assert.deepStrictEqual(items.map(item => ({ insertText: item.insertText, meta: item.attachment?._meta })), [
 				{ insertText: '/toggle ', meta: { command: 'toggle', description: 'Toggle a feature on or off', argumentHint: '[on|off]' } },
@@ -1237,7 +1256,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 			});
 			await gated.provideCompletionItems({
 				kind: CompletionItemKind.UserMessage, channel: 'copilotcli:/abc', text: '/f', offset: 2,
-			}, { chat: undefined }, CancellationToken.None);
+			}, { session: 'copilotcli:/abc', chat: undefined }, CancellationToken.None);
 			assert.strictEqual(seen, 'abc');
 		});
 	});
@@ -1291,7 +1310,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 		}
 
 		async function run(provider: CopilotSlashCommandCompletionProvider, text: string, offset = text.length) {
-			return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text, offset }, { chat: undefined }, CancellationToken.None);
+			return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text, offset }, { session, chat: undefined }, CancellationToken.None);
 		}
 
 		test('includes runtime skills that are not known local skills', async () => {
@@ -1322,7 +1341,7 @@ suite('CopilotSlashCommandCompletionProvider', () => {
 				getSessionCustomizations: () => resolving.p,
 			});
 
-			const items = await raceTimeout(provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1 }, { chat: undefined, customizations: [plugin('my-plugin', [skill('my-skill')])] }, CancellationToken.None), 1000);
+			const items = await raceTimeout(provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: session, text: '/', offset: 1 }, { session, chat: undefined, customizations: [plugin('my-plugin', [skill('my-skill')])] }, CancellationToken.None), 1000);
 			resolving.complete([]);
 
 			assert.deepStrictEqual(items && runtimeOnly(items), []);

@@ -14,11 +14,12 @@ export const SAVE_WORKSPACE_SANDBOX_PATH = 'save-workspace-sandbox-path';
 export const SESSION_SANDBOX_PATHS_CHANGED = 'sandboxPaths';
 export const SESSION_SANDBOX_PATHS_KEY = 'agentHost.sandboxPaths';
 
-/** Personal filesystem additions and exact read-only upgrades owned by one session. */
+/** Personal filesystem additions, exact read-only upgrades, and denied snapshot paths owned by one session. */
 export interface ISessionSandboxPaths {
 	readonly readonlyPaths: readonly string[];
 	readonly readwritePaths: readonly string[];
 	readonly removedReadonlyPaths: readonly string[];
+	readonly deniedPaths?: readonly string[];
 }
 
 /** The filesystem policy edit offered by the runtime on a pending sandbox escalation. */
@@ -63,10 +64,16 @@ export function parseSessionSandboxPaths(raw: string | undefined): ISessionSandb
 	const paths = isObject(value) ? value as Partial<ISessionSandboxPaths> : undefined;
 	if (!paths || !Array.isArray(paths.readonlyPaths) || !paths.readonlyPaths.every(path => typeof path === 'string')
 		|| !Array.isArray(paths.readwritePaths) || !paths.readwritePaths.every(path => typeof path === 'string')
-		|| !Array.isArray(paths.removedReadonlyPaths) || !paths.removedReadonlyPaths.every(path => typeof path === 'string')) {
+		|| !Array.isArray(paths.removedReadonlyPaths) || !paths.removedReadonlyPaths.every(path => typeof path === 'string')
+		|| (paths.deniedPaths !== undefined && (!Array.isArray(paths.deniedPaths) || !paths.deniedPaths.every(path => typeof path === 'string')))) {
 		throw new Error(localize('invalidSessionSandboxPaths', "Invalid persisted session sandbox paths"));
 	}
-	return { readonlyPaths: paths.readonlyPaths, readwritePaths: paths.readwritePaths, removedReadonlyPaths: paths.removedReadonlyPaths };
+	return {
+		readonlyPaths: paths.readonlyPaths,
+		readwritePaths: paths.readwritePaths,
+		removedReadonlyPaths: paths.removedReadonlyPaths,
+		...(paths.deniedPaths?.length ? { deniedPaths: paths.deniedPaths } : {}),
+	};
 }
 
 export function applySessionSandboxPathGrant(current: ISessionSandboxPaths, grant: ISandboxPathGrant): ISessionSandboxPaths {
@@ -75,6 +82,19 @@ export function applySessionSandboxPathGrant(current: ISessionSandboxPaths, gran
 		readonlyPaths: paths.readonlyPaths ?? [],
 		readwritePaths: paths.readwritePaths ?? [],
 		removedReadonlyPaths: [...new Set([...current.removedReadonlyPaths, ...grant.removedReadonlyPaths ?? []])],
+		...(current.deniedPaths?.length ? { deniedPaths: current.deniedPaths } : {}),
+	};
+}
+
+/** Records an escaped concrete filesystem path as denied for this session. */
+export function applySessionSandboxPathDeny(current: ISessionSandboxPaths, path: string): ISessionSandboxPaths {
+	const escaped = path.replace(/\$/g, () => '$$');
+	if (current.deniedPaths?.includes(escaped)) {
+		return current;
+	}
+	return {
+		...current,
+		deniedPaths: [...(current.deniedPaths ?? []), escaped],
 	};
 }
 
@@ -88,10 +108,14 @@ export function removeSandboxReadonlyPaths(current: ISessionSandboxPaths, paths:
 /** Composes personal grants before managed lists are applied by the sandbox settings resolver. */
 export function resolveSessionSandboxPaths(paths: IAgentSandboxUserConfiguredPaths | undefined, session: ISessionSandboxPaths, os: OperatingSystem): IAgentSandboxUserConfiguredPaths {
 	const removed = new Set(session.removedReadonlyPaths.map(path => normalizeSandboxFileSystemPath(path, os)));
+	const deniedPaths = session.deniedPaths?.length
+		? [...new Set([...(paths?.deniedPaths ?? []), ...session.deniedPaths])]
+		: paths?.deniedPaths;
 	return {
 		...paths,
 		readonlyPaths: [...new Set([...(paths?.readonlyPaths ?? []), ...session.readonlyPaths])]
 			.filter(path => !removed.has(normalizeSandboxFileSystemPath(path, os))),
 		readwritePaths: [...new Set([...(paths?.readwritePaths ?? []), ...session.readwritePaths])],
+		...(deniedPaths !== undefined ? { deniedPaths } : {}),
 	};
 }

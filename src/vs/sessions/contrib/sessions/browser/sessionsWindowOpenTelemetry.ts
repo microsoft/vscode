@@ -37,6 +37,7 @@ type SessionsWindowSessionStartEvent = {
 	sessionStart: boolean;
 	source: string;
 	hasPreviouslyStartedSession: boolean;
+	hasSessionArgument: boolean;
 };
 
 type SessionsWindowSessionStartClassification = {
@@ -45,15 +46,17 @@ type SessionsWindowSessionStartClassification = {
 	sessionStart: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Always true for an Agents window lifecycle start event.' };
 	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The editor entry point used to open the Agents window.' };
 	hasPreviouslyStartedSession: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the application-scoped session-start counter was nonzero when this Agents window lifecycle began.' };
+	hasSessionArgument: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the opening request asked to reveal an existing session, which takes precedence over a workspace argument.' };
 };
 
 /** Emits the single lifecycle-start event for an Agents window instance. */
 export class SessionsWindowSessionStartTelemetry {
-	constructor(source: AgentsWindowOpenSource, hasPreviouslyStartedSession: boolean, telemetryService: ITelemetryService) {
+	constructor(source: AgentsWindowOpenSource, hasPreviouslyStartedSession: boolean, hasSessionArgument: boolean, telemetryService: ITelemetryService) {
 		telemetryService.publicLog2<SessionsWindowSessionStartEvent, SessionsWindowSessionStartClassification>('agents/windowSessionStart', {
 			sessionStart: true,
 			source,
 			hasPreviouslyStartedSession,
+			hasSessionArgument,
 		});
 	}
 }

@@ -19,6 +19,7 @@ import { toAction } from '../../../../base/common/actions.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { ScrollbarVisibility } from '../../../../base/common/scrollable.js';
@@ -31,7 +32,7 @@ import { gitHubPullRequestArtifactOptions } from '../../../../platform/agentHost
 import { ArtifactAutomationOption } from '../../../../platform/artifactIntegrations/common/artifactIntegration.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultInputBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestAutopilotOptions, ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOptions, SessionPullRequestMergeMethod } from '../../sessions/common/pullRequestCreation.js';
+import { ISessionPullRequestAgentMergeOptions, ISessionPullRequestAutopilotOptions, ISessionPullRequestChatOptions, ISessionPullRequestCreation, ISessionPullRequestDetails, ISessionPullRequestOptions, SessionPullRequestMergeMethod, SessionPullRequestSignInRequiredError } from '../../sessions/common/pullRequestCreation.js';
 import { CreatePullRequestAction, CreatePullRequestMergeMode, ICreatePullRequestPreferences } from '../../sessions/common/createPullRequestPreferences.js';
 
 type AgentMergeRepairAction = Exclude<keyof ISessionPullRequestAgentMergeOptions, 'mergePullRequest'>;
@@ -86,6 +87,8 @@ export interface ICreatePullRequestWidgetOptions {
 	readonly onCreated: (options: ISessionPullRequestOptions, message: string | void) => void;
 	readonly onDidSendToChat?: () => void;
 	readonly onDetachedError: (error: Error) => void;
+	/** Called when a sign-in the form started succeeds after the form closed. */
+	readonly onDetachedSignIn?: () => void;
 	readonly onLayout?: () => void;
 }
 
@@ -126,6 +129,9 @@ export class CreatePullRequestWidget extends Disposable {
 	private readonly createButton: IButton;
 	private readonly scrollable: DomScrollableElement;
 	private readonly generation = this._register(new MutableDisposable<CancellationTokenSource>());
+	/** Set while the status offers to sign in rather than to retry. */
+	private signInRequired: SessionPullRequestSignInRequiredError | undefined;
+	private signingIn = false;
 	private details: ISessionPullRequestDetails | undefined;
 	private mergeModes: CreatePullRequestMergeMode[] = ['manual', 'auto'];
 	private preferredMergeMode: CreatePullRequestMergeMode;
@@ -214,7 +220,7 @@ export class CreatePullRequestWidget extends Disposable {
 		this.retryButton = this._register(new Button(this.generationStatus, { ...defaultButtonStyles, secondary: true, small: true }));
 		this.retryButton.label = localize('createPR.retry', "Retry");
 		this.retryButton.element.hidden = true;
-		this._register(this.retryButton.onDidClick(() => this.prepare()));
+		this._register(this.retryButton.onDidClick(() => this.signInRequired ? this.signIn(this.signInRequired) : this.prepare()));
 
 		const draftRow = dom.append(body, dom.$('.create-pr-draft'));
 		this.draftCheckbox = this._register(new Checkbox(localize('createPR.draft', "Create as Draft"), options.initialDraft ?? options.preferences?.draft ?? false, defaultCheckboxStyles));
@@ -443,6 +449,9 @@ export class CreatePullRequestWidget extends Disposable {
 
 	get isSubmitting(): boolean { return this.submitting; }
 
+	/** Whether a sign-in the form started is in progress, whose dialog must not dismiss the form. */
+	get isSigningIn(): boolean { return this.signingIn; }
+
 	getFormContent(): ICreatePullRequestFormContent {
 		return {
 			title: this.titleEdited || this.titleInput.value ? this.titleInput.value : undefined,
@@ -534,7 +543,11 @@ export class CreatePullRequestWidget extends Disposable {
 			if (this._store.isDisposed || cancellation.token.isCancellationRequested) {
 				return;
 			}
-			this.setGenerationError(localize('createPR.prepareFailed', "Could not load pull request details: {0} Enter your own or retry.", toErrorMessage(error)));
+			if (error instanceof SessionPullRequestSignInRequiredError) {
+				this.setGenerationError(error.message, error);
+			} else {
+				this.setGenerationError(localize('createPR.prepareFailed', "Could not load pull request details: {0} Enter your own or retry.", toErrorMessage(error)));
+			}
 		} finally {
 			if (!this._store.isDisposed && !cancellation.token.isCancellationRequested) {
 				this.loading = false;
@@ -553,13 +566,48 @@ export class CreatePullRequestWidget extends Disposable {
 		this.descriptionInput.inputElement.setAttribute('aria-busy', String(this.loading));
 	}
 
-	private setGenerationError(message: string | undefined): void {
+	private setGenerationError(message: string | undefined, signInRequired?: SessionPullRequestSignInRequiredError): void {
 		if (message === undefined && this.retryButton.hasFocus()) {
 			this.titleInput.focus();
 		}
+		this.signInRequired = signInRequired;
 		this.generationStatus.hidden = message === undefined;
 		this.retryButton.element.hidden = message === undefined;
+		this.retryButton.label = signInRequired ? localize('createPR.signIn', "Sign In") : localize('createPR.retry', "Retry");
 		this.statusText.textContent = message ?? '';
+	}
+
+	private async signIn(signInRequired: SessionPullRequestSignInRequiredError): Promise<void> {
+		this.signingIn = true;
+		this.retryButton.enabled = false;
+		try {
+			await signInRequired.signIn();
+		} catch (error) {
+			if (isCancellationError(error)) {
+				return;
+			}
+			const message = localize('createPR.signInFailed', "Could not sign in: {0}", toErrorMessage(error));
+			if (this._store.isDisposed) {
+				this.options.onDetachedError(new Error(message));
+			} else {
+				this.setGenerationError(message, signInRequired);
+				this.relayout();
+			}
+			return;
+		} finally {
+			this.signingIn = false;
+			if (!this._store.isDisposed) {
+				this.retryButton.enabled = !this.submitting;
+			}
+		}
+		if (!this._store.isDisposed) {
+			// Loading the details again also tells whether the host accepted the sign-in.
+			await this.prepare();
+		}
+		// Signing in can render the form's button again, which closes the form, while signing in or loading the details.
+		if (this._store.isDisposed) {
+			this.options.onDetachedSignIn?.();
+		}
 	}
 
 	private updateMergeOptions(): void {
@@ -842,6 +890,10 @@ export class CreatePullRequestWidget extends Disposable {
 			failed = true;
 			if (this._store.isDisposed) {
 				this.options.onDetachedError(error instanceof Error ? error : new Error(toErrorMessage(error)));
+				return;
+			}
+			if (error instanceof SessionPullRequestSignInRequiredError) {
+				this.setGenerationError(error.message, error);
 				return;
 			}
 			this.error.textContent = action === 'sendToChat'

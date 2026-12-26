@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
+import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IPolicyData } from '../../../base/common/defaultAccount.js';
 import { Event } from '../../../base/common/event.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IManagedSettingsFreshness, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED } from '../../policy/common/managedSettingsFreshness.js';
@@ -74,6 +74,11 @@ export interface IDefaultAccountProvider {
 	 * signed in without the default scopes, for example through Settings Sync, that sign-in's scopes replace the default scopes.
 	 */
 	signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
 
 	/**
@@ -81,7 +86,7 @@ export interface IDefaultAccountProvider {
 	 * default account is updated before the returned promise resolves, and other open windows update when they see
 	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
 	 */
-	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }): Promise<void>;
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
 
 	/**
 	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account
@@ -118,6 +123,11 @@ export interface IDefaultAccountService {
 	 * signed in without the default scopes, for example through Settings Sync, that sign-in's scopes replace the default scopes.
 	 */
 	signIn(options?: { additionalScopes?: readonly string[]; keepMinimalSignIn?: boolean;[key: string]: unknown }): Promise<IDefaultAccount | null>;
+
+	/**
+	 * Signs out the default account: removes its sessions and clears its extension usage and access.
+	 * A Microsoft account's linked GitHub account is signed out first.
+	 */
 	signOut(): Promise<void>;
 
 	/**
@@ -125,7 +135,7 @@ export interface IDefaultAccountService {
 	 * default account is updated before the returned promise resolves, and other open windows update when they see
 	 * the stored choice change. Does nothing when the Microsoft default account is not enabled.
 	 */
-	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }): Promise<void>;
+	rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void>;
 
 	/**
 	 * Forgets the remembered Microsoft account. The choice is stored for the application: this window's default account

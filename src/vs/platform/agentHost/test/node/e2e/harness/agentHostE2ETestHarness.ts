@@ -329,6 +329,8 @@ export interface IAgentHostE2EProviderConfig {
 	readonly supportsPluginCustomizationDiscoveryE2E?: boolean;
 	/** Provider publishes live workspace-agent file changes through customization state. */
 	readonly supportsWorkspaceAgentWatchE2E?: boolean;
+	/** Provider publishes live workspace instruction file changes through customization state. */
+	readonly supportsWorkspaceInstructionWatchE2E?: boolean;
 	/**
 	 * Whether the suite should be enabled. Returning false skips the suite
 	 * entirely (mirrors `suite.skip(...)`).
@@ -393,6 +395,8 @@ export interface IAgentHostE2EProviderConfig {
 	readonly supportsChatFork: boolean;
 	/** Whether provider-backed fork context can be tested end-to-end. */
 	readonly supportsChatForkE2E: boolean;
+	/** Provider forks report the source chat's working directories in chat state and run tools there. */
+	readonly supportsChatForkSourceWorkingDirectoriesE2E?: boolean;
 
 	/**
 	 * The github token to use. If not provided, the test will attempt to resolve it from the environment or `gh auth token`.

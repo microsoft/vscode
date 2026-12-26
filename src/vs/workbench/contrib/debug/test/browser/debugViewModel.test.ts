@@ -7,7 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
-import { CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES } from '../../common/debug.js';
+import { CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_VALUE_FORMAT_HEX } from '../../common/debug.js';
 import { Expression, StackFrame, Thread } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
 import { ViewModel } from '../../common/debugViewModel.js';
@@ -53,6 +53,26 @@ suite('Debug - View Model', () => {
 		model.setSelectedExpression(expression, false);
 
 		assert.strictEqual(model.getSelectedExpression()?.expression, expression);
+	});
+
+	test('toggling hex value format refreshes views', () => {
+		let updates = 0;
+		const invalidatedScopes: boolean[] = [];
+		disposables.add(model.onWillUpdateViews(invalidateAllScopes => {
+			updates++;
+			invalidatedScopes.push(invalidateAllScopes);
+		}));
+		const states = [];
+		for (let i = 0; i < 2; i++) {
+			model.toggleHexValueFormat();
+			states.push({ format: model.valueFormat, contextKey: contextKeyService.getContextKeyValue(CONTEXT_VALUE_FORMAT_HEX.key), updates });
+		}
+
+		assert.deepStrictEqual(states, [
+			{ format: { hex: true }, contextKey: true, updates: 1 },
+			{ format: undefined, contextKey: false, updates: 2 },
+		]);
+		assert.deepStrictEqual(invalidatedScopes, [true, true]);
 	});
 
 	test('focused thread stack depth refreshes without changing focus', () => {

@@ -49,7 +49,7 @@ export async function resolveLinesDiffComputerWithFallback(
 		};
 
 		if (!computer) {
-			return computeBuiltin('error');
+			return computeBuiltin('load');
 		}
 		let result: LinesDiff;
 		try {
@@ -59,7 +59,7 @@ export async function resolveLinesDiffComputerWithFallback(
 				throw e;
 			}
 			onUnexpectedError(e);
-			return computeBuiltin('error');
+			return computeBuiltin('compute');
 		}
 
 		const validity = verifyDiff(result);

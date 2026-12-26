@@ -6,7 +6,9 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+import { IMigratedSessionsListState, onDidChangeMachineSessionsListStateExternally, readMachineSessionsListState, storeMachineSessionsListState } from '../common/sessionsListStorage.js';
 
 /**
  * Service that owns the manual ordering of the sessions list's top-level
@@ -17,8 +19,9 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
  * The order is stored as one flat list of opaque identities (`group:<id>` for
  * groups, see `getSessionGroupSectionId`, `workspace:<label>` for workspace
  * sections, and `recent`/`older` for the date sections), from which the visible
- * headers resolve their relative order. It is purely local (persisted to
- * profile storage) and not synced to providers.
+ * headers resolve their relative order. It is purely local: persisted to the
+ * profile's machine storage, it is neither synced to providers nor roamed across
+ * devices by Settings Sync.
  * Identities the user has never moved fall back to a caller-provided default
  * order, so newly created groups / discovered workspaces appear in their
  * natural place until the user drags them.
@@ -102,11 +105,57 @@ interface ISerializedState {
 	readonly promoted: readonly string[];
 }
 
+/** Whether a stored order holds anything, which only the user makes by ordering sections. */
+function isUserMadeOrderState(state: Partial<ISerializedState> | null | undefined): boolean {
+	return !!state && ((Array.isArray(state.order) && state.order.length > 0) || (Array.isArray(state.promoted) && state.promoted.length > 0));
+}
+
+/** Adopts the order that older builds synced when it holds any, and keeps this device's otherwise. */
+function migrateSyncedOrderState(syncedRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	try {
+		if (isUserMadeOrderState(JSON.parse(syncedRaw))) {
+			return { value: syncedRaw, userMade: true };
+		}
+	} catch {
+		// ignore corrupt data
+	}
+	return { value: raw, userMade: false };
+}
+
+function parseOrderState(raw: string | undefined): Partial<ISerializedState> | undefined {
+	if (raw === undefined) {
+		return undefined;
+	}
+	try {
+		const state: unknown = JSON.parse(raw);
+		return state && typeof state === 'object' ? state as Partial<ISerializedState> : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function getStrings(values: unknown): string[] {
+	return Array.isArray(values) ? values.filter((value): value is string => typeof value === 'string') : [];
+}
+
+/** Adds the sections that a profile's order has to the device's order, after the device's own. */
+function mergeOrderState(profileRaw: string, raw: string | undefined): IMigratedSessionsListState {
+	const profile = parseOrderState(profileRaw);
+	const device = parseOrderState(raw);
+	const state: ISerializedState = {
+		order: [...new Set([...getStrings(device?.order), ...getStrings(profile?.order)])],
+		promoted: [...new Set([...getStrings(device?.promoted), ...getStrings(profile?.promoted)])],
+	};
+	const userMade = isUserMadeOrderState(state);
+	return { value: userMade ? JSON.stringify(state) : raw, userMade };
+}
+
 export class SessionSectionOrderService extends Disposable implements ISessionSectionOrderService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private static readonly STORAGE_KEY = 'sessionsListControl.sectionOrder';
+	private static readonly STORAGE_KEY = 'sessionsListControl.localSectionOrder';
+	private static readonly LEGACY_SYNCED_STORAGE_KEY = 'sessionsListControl.sectionOrder';
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	readonly onDidChange: Event<void> = this._onDidChange.event;
@@ -116,9 +165,11 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	constructor(
 		@IStorageService private readonly storageService: IStorageService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
 	) {
 		super();
 		this.load();
+		this._register(onDidChangeMachineSessionsListStateExternally(this.storageService, SessionSectionOrderService.STORAGE_KEY, this._store)(() => this.reload()));
 	}
 
 	resolveOrder(defaultOrderedIds: readonly string[]): string[] {
@@ -198,8 +249,20 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 
 	// -- Storage --
 
+	/** Takes the order another window stored. */
+	private reload(): void {
+		const previousOrder = this._order;
+		const previousPromoted = this._promoted;
+		this._order = [];
+		this._promoted = new Set();
+		this.load();
+		if (!arraysEqual(previousOrder, this._order) || !arraysEqual([...previousPromoted].sort(), [...this._promoted].sort())) {
+			this._onDidChange.fire();
+		}
+	}
+
 	private load(): void {
-		const raw = this.storageService.get(SessionSectionOrderService.STORAGE_KEY, StorageScope.PROFILE);
+		const raw = readMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, SessionSectionOrderService.LEGACY_SYNCED_STORAGE_KEY, migrateSyncedOrderState, mergeOrderState, this.environmentService.isSessionsWindow);
 		if (!raw) {
 			return;
 		}
@@ -217,12 +280,9 @@ export class SessionSectionOrderService extends Disposable implements ISessionSe
 	}
 
 	private save(): void {
-		if (this._order.length === 0 && this._promoted.size === 0) {
-			this.storageService.remove(SessionSectionOrderService.STORAGE_KEY, StorageScope.PROFILE);
-			return;
-		}
 		const state: ISerializedState = { order: this._order, promoted: [...this._promoted] };
-		this.storageService.store(SessionSectionOrderService.STORAGE_KEY, JSON.stringify(state), StorageScope.PROFILE, StorageTarget.USER);
+		const userMade = isUserMadeOrderState(state);
+		storeMachineSessionsListState(this.storageService, SessionSectionOrderService.STORAGE_KEY, userMade ? JSON.stringify(state) : undefined, userMade);
 	}
 }
 

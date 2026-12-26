@@ -16,11 +16,12 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { IRectangle } from '../../../../platform/window/common/window.js';
 import { getNewWindowBoundsAtDragEnd, isWindowDraggedOver } from '../../../../workbench/browser/dnd.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
+import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { IHostService } from '../../../../workbench/services/host/browser/host.js';
 import { registerSessionChatDragEndHandler } from '../../../../workbench/contrib/sessions/browser/dnd.js';
 import { ISession } from '../../../../workbench/services/sessions/common/session.js';
-import { ChatWindowsEnabledContext, openChatInWindow } from './openChatInWindow.js';
+import { openChatInWindow } from './openChatInWindow.js';
 
 /**
  * What a chat dragged out of the window needs to open in a chat window.
@@ -89,7 +90,7 @@ export class ChatWindowDragOutContribution extends Disposable implements IWorkbe
 
 		const context: IChatWindowDragOutContext = {
 			hostService,
-			isEnabled: () => contextKeyService.contextMatchesRules(ChatWindowsEnabledContext),
+			isEnabled: () => contextKeyService.contextMatchesRules(ChatContextKeys.enabled),
 			dragToOpenWindow: () => configurationService.getValue<boolean>('workbench.editor.dragToOpenWindow') !== false,
 			hasProvider: chatWindowService.hasProvider,
 			open: (session, chat, options) => instantiationService.invokeFunction(openChatInWindow, session, chat, options)

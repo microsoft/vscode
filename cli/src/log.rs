@@ -346,12 +346,7 @@ impl log::Log for RustyLogger {
 			return;
 		}
 
-		// exclude noisy log modules:
-		let src = match record.module_path() {
-			Some("russh::cipher" | "russh::negotiation" | "russh::kex::dh") => return,
-			Some(s) => s,
-			None => "<unknown>",
-		};
+		let src = record.module_path().unwrap_or("<unknown>");
 
 		self.0.emit(
 			match record.level() {

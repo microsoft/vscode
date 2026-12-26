@@ -7,6 +7,7 @@ import assert from 'assert';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { bufferToStream, VSBuffer } from '../../../../../base/common/buffer.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -14,8 +15,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IRequestContext, IRequestOptions } from '../../../../../base/parts/request/common/request.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
-import { AgentHostCopilotM365EnabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
-import { ICommandService } from '../../../../../platform/commands/common/commands.js';
+import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Configuration, ConfigurationChangeEvent } from '../../../../../platform/configuration/common/configurationModels.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -32,6 +32,8 @@ import { IRequestService } from '../../../../../platform/request/common/request.
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IAuthenticationAccessService } from '../../../authentication/browser/authenticationAccessService.js';
+import { IAuthenticationUsageService } from '../../../authentication/browser/authenticationUsageService.js';
 import { AuthenticationSession, AuthenticationSessionAccount, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationProvider, IAuthenticationService } from '../../../authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
@@ -633,6 +635,7 @@ suite('DefaultAccountProvider', () => {
 			requestTimeouts: [5000, 5000],
 			defaultAccount: {
 				authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false },
+				accountId,
 				accountName: 'octocat',
 				sessionId: 'session',
 				enterprise: false,
@@ -1923,6 +1926,92 @@ suite('DefaultAccountProvider', () => {
 		});
 	});
 
+	test('MCP registry requests wait for AI features to be enabled, even on forced account refresh', async () => {
+		const configuration = enterpriseConfiguration();
+		await configuration.setUserConfiguration(ChatAIDisabledSettingId, true);
+		const requestService = new TestRequestService(enterpriseResponse);
+		const provider = await createProvider(requestService, {}, {}, undefined, { getSessions: async () => [enterpriseSession('b')] }, configuration);
+		await provider.refresh({ forceRefresh: true });
+
+		const registryRequests = () => requestService.requests.filter(request => request.callSite === 'defaultAccount.mcpRegistryProvider');
+		assert.deepStrictEqual({
+			requests: registryRequests().length,
+			mcp: provider.policyData?.mcp,
+			managedSettings: provider.policyData?.managedSettings,
+			fetchedAt: provider['_policyData']?.mcpRegistryDataFetchedAt,
+		}, { requests: 0, mcp: true, managedSettings: { model: 'api.b.ghe.com' }, fetchedAt: undefined });
+
+		const changed = Event.toPromise(provider.onDidChangePolicyData);
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, false);
+		await changed;
+		assert.deepStrictEqual({
+			requests: registryRequests().map(request => request.url),
+			access: provider.policyData?.mcpAccess,
+		}, { requests: ['https://api.b.ghe.com/copilot/mcp_registry'], access: 'registry_only' });
+	});
+
+	test('enabling AI preserves a pending forced policy sync behind queued refreshes without a remote connection', () => runWithFakedTimers({}, async () => {
+		const configuration = enterpriseConfiguration();
+		await configuration.setUserConfiguration(ChatAIDisabledSettingId, true);
+		const requestService = new TestRequestService(enterpriseResponse);
+		let lookup: DeferredPromise<AuthenticationSession[]> | undefined;
+		const provider = await createProvider(requestService, {}, {}, undefined, {
+			getSessions: async () => lookup ? lookup.p : [enterpriseSession('b')],
+		}, configuration, { remoteAuthority: undefined });
+		await provider.refresh();
+
+		// Let one refresh queue behind a blocked lookup, then schedule the forced sync before the queue drains.
+		lookup = new DeferredPromise<AuthenticationSession[]>();
+		const running = provider.refresh();
+		await timeout(200);
+		const queued = provider.refresh();
+		await timeout(200);
+		const sync = provider.refresh({ forceRefresh: true, retryManagedSettings: true });
+		lookup.complete([enterpriseSession('b')]);
+		lookup = undefined;
+		await Promise.all([running, queued]);
+		const before = requestService.requests.length;
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, false);
+		await sync;
+
+		assert.deepStrictEqual(requestService.requests.slice(before).map(request => request.callSite), [
+			'defaultAccount.entitlements',
+			'defaultAccount.tokenEntitlements',
+			'defaultAccount.managedSettings',
+			'defaultAccount.mcpRegistryProvider',
+		]);
+	}));
+
+	test('disabling AI cancels an MCP registry refresh without clearing cached restrictions', async () => {
+		const configuration = enterpriseConfiguration();
+		const started = new DeferredPromise<CancellationToken>();
+		const response = new DeferredPromise<IRequestContext>();
+		let registryRequests = 0;
+		const requestService = new TestRequestService(async (request, token) => {
+			if (request.callSite === 'defaultAccount.mcpRegistryProvider' && ++registryRequests === 2) {
+				started.complete(token);
+				return response.p;
+			}
+			return enterpriseResponse(request);
+		});
+		const provider = await createProvider(requestService, {}, {}, undefined, { getSessions: async () => [enterpriseSession('b')] }, configuration);
+		const fetchedAt = provider['_policyData']?.mcpRegistryDataFetchedAt;
+		const refresh = provider.refresh({ forceRefresh: true });
+		const token = await started.p;
+		await changeConfiguration(configuration, ChatAIDisabledSettingId, true);
+		response.complete(jsonResponse({}, 404));
+		await refresh;
+		await provider.refresh({ forceRefresh: true });
+
+		assert.deepStrictEqual({
+			cancelled: token.isCancellationRequested,
+			registryRequests,
+			url: provider.policyData?.mcpRegistryUrl,
+			access: provider.policyData?.mcpAccess,
+			fetchedAt: provider['_policyData']?.mcpRegistryDataFetchedAt,
+		}, { cancelled: true, registryRequests: 2, url: 'https://registry.example.test', access: 'registry_only', fetchedAt });
+	});
+
 	test('MCP registry policy survives failed refreshes and is cleared only by an affirmative answer', async () => {
 		const refreshWithRegistryResponse = async (registryResponse: () => IRequestContext) => {
 			let useRegistryResponse = false;
@@ -2044,7 +2133,7 @@ suite('DefaultAccountProvider', () => {
 		}
 	}
 
-	async function changeConfiguration(configuration: TestConfigurationService, key: string, value: string | undefined): Promise<void> {
+	async function changeConfiguration(configuration: TestConfigurationService, key: string, value: string | boolean | undefined): Promise<void> {
 		await configuration.setUserConfiguration(key, value);
 		configuration.onDidChangeConfigurationEmitter.fire({
 			source: ConfigurationTarget.USER,
@@ -2061,6 +2150,7 @@ suite('DefaultAccountProvider', () => {
 		managedSettingsUrl = 'https://api.github.com/copilot_internal/managed_settings',
 		authenticationServiceOverrides: Partial<IAuthenticationService> = {},
 		configurationService = new TestConfigurationService(),
+		environmentOverrides: Partial<IWorkbenchEnvironmentService> = {},
 	): Promise<DefaultAccountProvider> {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
@@ -2087,6 +2177,7 @@ suite('DefaultAccountProvider', () => {
 		instantiationService.stub(IWorkbenchEnvironmentService, {
 			remoteAuthority: isWeb ? 'test-remote' : undefined,
 			isSessionsWindow: false,
+			...environmentOverrides,
 		});
 		instantiationService.stub(IProductService, {
 			...TestProductService,
@@ -2099,7 +2190,6 @@ suite('DefaultAccountProvider', () => {
 			hasFocus: true,
 			onDidChangeFocus: Event.None,
 		});
-		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(INativeManagedSettingsService, {
 			_serviceBrand: undefined,
 			managedSettings: nativeManagedSettings,
@@ -2215,7 +2305,6 @@ suite('DefaultAccountProvider sign in scopes', () => {
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
-		instantiationService.stub(ICommandService, {});
 		instantiationService.stub(INativeManagedSettingsService, new NullNativeManagedSettingsService());
 		instantiationService.stub(IFileManagedSettingsService, new NullFileManagedSettingsService());
 
@@ -2330,6 +2419,9 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		microsoftSessions: AuthenticationSession[];
 		githubSessions: AuthenticationSession[];
 		failMicrosoftLookup: boolean;
+		/** The GitHub sessions linked to each Microsoft account label, answered to a lookup that names an account and scopes. */
+		readonly linkedSessions: Map<string, AuthenticationSession[]>;
+		failLinkedLookup: boolean;
 		/** When set, the next Microsoft sessions lookup returns this promise instead of the current sessions. */
 		pendingMicrosoftLookup: DeferredPromise<AuthenticationSession[]> | undefined;
 		nativeManagedSettings: ManagedSettingsData;
@@ -2337,6 +2429,12 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		readonly microsoftLookups: string[];
 		readonly lookups: string[];
 		readonly requests: string[];
+		readonly createdSessions: { providerId: string; scopes: readonly string[] }[];
+		/** The steps of a sign-out in order: a session removal started and finished, an account's usage and access cleared. */
+		readonly signOutSteps: string[];
+		/** The id of a session whose removal rejects. */
+		failRemovalOf: string | undefined;
+		readonly preferenceLabels: Map<string, string>;
 		readonly preferenceChanges: Emitter<{ extensionIds: string[]; providerId: string }>;
 		readonly sessionChanges: Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>;
 		readonly nativeChanges: Emitter<ManagedSettingsData>;
@@ -2376,7 +2474,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		};
 	}
 
-	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
+	async function createWorld(options: { enabled?: boolean; rememberedAccountLabel?: string; microsoftSessions?: AuthenticationSession[]; githubSessions?: AuthenticationSession[]; failMicrosoftLookup?: boolean; linkedSessions?: Map<string, AuthenticationSession[]>; failLinkedLookup?: boolean; microsoftProviderAvailable?: boolean; nativeManagedSettings?: ManagedSettingsData; cachedPolicy?: object; managedSettingsUrl?: string; onRequest?: (url: string) => object } = {}): Promise<{ world: IWorld; provider: DefaultAccountProvider }> {
 		const preferences = new Map<string, string>();
 		const preferenceKey = (extensionId: string, providerId: string) => `${ExtensionIdentifier.toKey(extensionId)}|${providerId}`;
 		const configuration = new TestConfigurationService({ [AgentHostCopilotM365EnabledSettingId]: options.enabled ?? true });
@@ -2402,12 +2500,18 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			microsoftSessions: options.microsoftSessions ?? [],
 			githubSessions: options.githubSessions ?? [],
 			failMicrosoftLookup: options.failMicrosoftLookup ?? false,
+			linkedSessions: options.linkedSessions ?? new Map(),
+			failLinkedLookup: options.failLinkedLookup ?? false,
 			pendingMicrosoftLookup: undefined,
 			microsoftProviderAvailable: options.microsoftProviderAvailable ?? true,
 			nativeManagedSettings: options.nativeManagedSettings ?? {},
 			microsoftLookups: [],
 			lookups: [],
 			requests: [],
+			createdSessions: [],
+			signOutSteps: [],
+			failRemovalOf: undefined,
+			preferenceLabels: preferences,
 			preferenceChanges: disposables.add(new Emitter()),
 			sessionChanges: disposables.add(new Emitter()),
 			nativeChanges: disposables.add(new Emitter<ManagedSettingsData>()),
@@ -2429,8 +2533,21 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			declaredProviders: [],
 			isAuthenticationProviderRegistered: (providerId: string) => providerId !== 'microsoft' || world.microsoftProviderAvailable,
 			getAccounts: async () => [],
-			getSessions: async (providerId: string) => {
-				world.lookups.push(providerId);
+			createSession: async (providerId: string, scopes: readonly string[]) => {
+				world.createdSessions.push({ providerId, scopes: [...scopes] });
+				const created = githubSession('octocat');
+				world.githubSessions.push(created);
+				return created;
+			},
+			getSessions: async (providerId: string, scopes?: readonly string[], sessionOptions?: { account?: { label: string } }) => {
+				const linkedLabel = scopes ? sessionOptions?.account?.label : undefined;
+				world.lookups.push(linkedLabel === undefined ? providerId : `${providerId} for ${linkedLabel} with ${scopes?.join(' ')}`);
+				if (linkedLabel !== undefined) {
+					if (world.failLinkedLookup) {
+						throw new Error('Linked GitHub sessions unavailable');
+					}
+					return world.linkedSessions.get(linkedLabel) ?? [];
+				}
 				if (providerId === 'microsoft') {
 					world.microsoftLookups.push(providerId);
 					if (world.failMicrosoftLookup) {
@@ -2444,6 +2561,14 @@ suite('DefaultAccountProvider Microsoft account', () => {
 					return world.microsoftSessions;
 				}
 				return world.githubSessions;
+			},
+			removeSession: async (providerId: string, sessionId: string) => {
+				world.signOutSteps.push(`remove ${providerId} ${sessionId}`);
+				await timeout(0);
+				if (sessionId === world.failRemovalOf) {
+					throw new Error('Removal failed');
+				}
+				world.signOutSteps.push(`removed ${providerId} ${sessionId}`);
 			},
 			getProvider: () => ({ label: 'Microsoft' } as IAuthenticationProvider),
 			onDidChangeDeclaredProviders: Event.None,
@@ -2474,7 +2599,8 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		instantiationService.stub(IContextKeyService, new MockContextKeyService());
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IHostService, { hasFocus: true, onDidChangeFocus: Event.None });
-		instantiationService.stub(ICommandService, {});
+		instantiationService.stub(IAuthenticationUsageService, { removeAccountUsage: (providerId: string, accountName: string) => { world.signOutSteps.push(`usage ${providerId} ${accountName}`); } });
+		instantiationService.stub(IAuthenticationAccessService, { removeAllowedExtensions: (providerId: string, accountName: string) => { world.signOutSteps.push(`access ${providerId} ${accountName}`); } });
 		instantiationService.stub(INativeManagedSettingsService, {
 			_serviceBrand: undefined,
 			get managedSettings() { return world.nativeManagedSettings; },
@@ -2485,7 +2611,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		instantiationService.stub(IFileManagedSettingsService, new NullFileManagedSettingsService());
 
 		const provider = disposables.add(instantiationService.createInstance(DefaultAccountProvider, {
-			preferredExtensions: [],
+			preferredExtensions: ['copilot.extension'],
 			authenticationProvider: {
 				default: { id: 'github', name: 'GitHub' },
 				enterprise: { id: 'github-enterprise', name: 'GitHub Enterprise' },
@@ -2524,7 +2650,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 
 	test('the setting off leaves a remembered Microsoft account unused', async () => {
 		const { world, provider } = await createWorld({ enabled: false, rememberedAccountLabel: 'alice', microsoftSessions: [session('s1', 'alice')] });
-		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' });
+		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' }, 'github');
 
 		assert.deepStrictEqual({ account: provider.defaultAccount, lookups: world.microsoftLookups, rememberedAccountLabel: world.rememberedAccountLabel }, { account: null, lookups: [], rememberedAccountLabel: 'alice' });
 	});
@@ -2538,7 +2664,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 	test('remembering an account makes it the default account once the update has finished', async () => {
 		const { world, provider } = await createWorld({ microsoftSessions: [session('s1', 'alice')] });
 
-		await provider.rememberMicrosoftAccount({ id: 'id-alice', label: 'alice' });
+		await provider.rememberMicrosoftAccount({ id: 'id-alice', label: 'alice' }, 'github');
 
 		// A user target value would roam with Settings Sync.
 		assert.deepStrictEqual({
@@ -2664,6 +2790,35 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		assert.deepStrictEqual({ account: provider.defaultAccount, rememberedAccountLabel: world.rememberedAccountLabel }, { account: null, rememberedAccountLabel: undefined });
 	});
 
+	test('removing the session of an account remembered with its service forgets it', async () => {
+		const { world, provider } = await createWorld({ rememberedAccountLabel: JSON.stringify({ label: 'alice', service: 'm365' }), microsoftSessions: [session('s1', 'alice')] });
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.microsoftSessions = [];
+		world.sessionChanges.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: [], removed: [session('s1', 'alice')], changed: [] } });
+		await changed;
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, rememberedAccountLabel: world.rememberedAccountLabel }, { account: null, rememberedAccountLabel: undefined });
+	});
+
+	test('the remembered service is part of the Microsoft default account: stored value, plain label and unknown service', async () => {
+		const outcome: Record<string, object | undefined> = {};
+		for (const [name, stored] of [
+			['service', JSON.stringify({ label: 'alice', service: 'm365' })],
+			['plainLabel', 'alice'],
+			['unknownService', JSON.stringify({ label: 'alice', service: 'other' })],
+		]) {
+			const { provider } = await createWorld({ rememberedAccountLabel: stored, microsoftSessions: [session('s1', 'alice')] });
+			outcome[name] = { accountName: provider.defaultAccount?.accountName, copilotService: provider.defaultAccount?.copilotService };
+		}
+
+		assert.deepStrictEqual(outcome, {
+			service: { accountName: 'alice', copilotService: 'm365' },
+			plainLabel: { accountName: 'alice', copilotService: undefined },
+			unknownService: { accountName: 'alice', copilotService: undefined },
+		});
+	});
+
 	test('removing a session of the remembered account keeps it while the account still has a session', async () => {
 		// The Microsoft provider returns one session per account and all of its sessions share the id of the account.
 		const { world, provider } = await createWorld({ rememberedAccountLabel: 'alice', microsoftSessions: [session('s1', 'alice')] });
@@ -2681,11 +2836,11 @@ suite('DefaultAccountProvider Microsoft account', () => {
 
 		world.sessionChanges.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: [], removed: [session('s1', 'alice')], changed: [] } });
 		world.microsoftSessions = [session('s2', 'bob')];
-		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' });
+		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' }, 'github');
 		await lookup.complete([session('s2', 'bob')]);
 		await provider.refresh();
 
-		assert.deepStrictEqual({ rememberedAccountLabel: world.rememberedAccountLabel, accountName: provider.defaultAccount?.accountName, providerId: provider.defaultAccount?.authenticationProvider.id }, { rememberedAccountLabel: 'bob', accountName: 'bob', providerId: 'microsoft' });
+		assert.deepStrictEqual({ rememberedAccountLabel: world.rememberedAccountLabel, accountName: provider.defaultAccount?.accountName, providerId: provider.defaultAccount?.authenticationProvider.id }, { rememberedAccountLabel: JSON.stringify({ label: 'bob', service: 'github' }), accountName: 'bob', providerId: 'microsoft' });
 	});
 
 	test('a remembered account stored by another window makes the Microsoft account the default account', async () => {
@@ -2733,7 +2888,7 @@ suite('DefaultAccountProvider Microsoft account', () => {
 		const { world, provider } = await createWorld({ microsoftSessions: [session('s1', 'alice')] });
 		const lookupsAfterStart = world.microsoftLookups.length;
 
-		await provider.rememberMicrosoftAccount({ id: 'id-alice', label: 'alice' });
+		await provider.rememberMicrosoftAccount({ id: 'id-alice', label: 'alice' }, 'github');
 		await timeout(300);
 
 		assert.deepStrictEqual({ accountName: provider.defaultAccount?.accountName, microsoftLookups: world.microsoftLookups.length - lookupsAfterStart }, { accountName: 'alice', microsoftLookups: 1 });
@@ -2954,6 +3109,221 @@ suite('DefaultAccountProvider Microsoft account', () => {
 			noRequirement: { signedOut: notRequired, microsoft: notRequired },
 		});
 	});
+
+	test('a Microsoft default account with a remembered service has the policy state of one without', async () => {
+		const outcome: Record<string, object> = {};
+		for (const [name, rememberedAccountLabel] of [['withoutService', 'alice'], ['withService', JSON.stringify({ label: 'alice', service: 'm365' })]] as const) {
+			const { provider } = await createWorld({ nativeManagedSettings: nativeRequirement, rememberedAccountLabel, microsoftSessions: [session('s1', 'alice')] });
+			outcome[name] = describePolicyState(provider);
+		}
+
+		assert.deepStrictEqual(outcome.withService, outcome.withoutService);
+	});
+
+	test('signing in to GitHub while Microsoft is the default account keeps the Microsoft default account and policy state', async () => {
+		const { world, provider } = await createWorld({ nativeManagedSettings: nativeRequirement, rememberedAccountLabel: JSON.stringify({ label: 'alice', service: 'm365' }), microsoftSessions: [session('s1', 'alice')] });
+		const before = describePolicyState(provider);
+
+		await provider.signIn({ additionalScopes: ['repo'] });
+
+		assert.deepStrictEqual({
+			created: world.createdSessions,
+			preferences: [...world.preferenceLabels.values()],
+			account: { provider: provider.defaultAccount?.authenticationProvider.id, name: provider.defaultAccount?.accountName, service: provider.defaultAccount?.copilotService },
+			policy: describePolicyState(provider),
+		}, {
+			created: [{ providerId: 'github', scopes: ['user:email', 'repo'] }],
+			preferences: ['octocat'],
+			account: { provider: 'microsoft', name: 'alice', service: 'm365' },
+			policy: before,
+		});
+	});
+
+	test('a change of only the remembered service by another window updates the Microsoft default account', async () => {
+		const { world, provider } = await createWorld({ rememberedAccountLabel: JSON.stringify({ label: 'alice', service: 'github' }), microsoftSessions: [session('s1', 'alice')] });
+		const before = provider.defaultAccount?.copilotService;
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.storeInAnotherWindow(JSON.stringify({ label: 'alice', service: 'm365' }));
+		await changed;
+
+		assert.deepStrictEqual({ before, after: provider.defaultAccount?.copilotService, accountName: provider.defaultAccount?.accountName }, { before: 'github', after: 'm365', accountName: 'alice' });
+	});
+
+	const linkedAccountOptions = {
+		rememberedAccountLabel: JSON.stringify({ label: 'alice', service: 'github' }),
+		microsoftSessions: [session('s1', 'alice')],
+		managedSettingsUrl: 'https://api.github.com/copilot_internal/managed_settings',
+		onRequest: (url: string) => url.endsWith('/copilot_internal/user') ? { chat_enabled: true } : { permissions: { disableBypassPermissionsMode: 'disable' } },
+	};
+	const linkedAccount = {
+		authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false },
+		accountName: 'alice',
+		sessionId: 's1',
+		enterprise: false,
+		copilotService: 'github',
+		entitlementsData: { chat_enabled: true },
+		linkedGitHubAccount: { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, accountId: 'id-octocat', accountName: 'octocat', sessionId: 'github-octocat', enterprise: false },
+	};
+	const linkedPolicyData = { cloud_session_storage_enabled: undefined, managedSettings: { 'permissions.disableBypassPermissionsMode': 'disable' } };
+
+	test('a Microsoft account on GitHub Copilot carries the entitlements and policy of its linked GitHub account, asked for with the configured first scopes', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData, linkedLookups: [...new Set(world.lookups.filter(lookup => lookup.includes(' for ')))] }, {
+			account: linkedAccount,
+			policyData: linkedPolicyData,
+			linkedLookups: [`github for alice with ${githubScopes.join(' ')}`],
+		});
+	});
+
+	test('a Microsoft account on Microsoft 365 Copilot or without a service does not ask for a linked GitHub account', async () => {
+		const outcome: Record<string, object> = {};
+		for (const [name, rememberedAccountLabel] of [['m365', JSON.stringify({ label: 'alice', service: 'm365' })], ['noService', 'alice']] as const) {
+			const { world, provider } = await createWorld({ ...linkedAccountOptions, rememberedAccountLabel, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+			outcome[name] = { linkedLookups: world.lookups.filter(lookup => lookup.includes(' for ')), entitlementsData: provider.defaultAccount?.entitlementsData, policyData: provider.policyData };
+		}
+
+		const unlinked = { linkedLookups: [], entitlementsData: undefined, policyData: null };
+		assert.deepStrictEqual(outcome, { m365: unlinked, noService: unlinked });
+	});
+
+	test('a Microsoft account on GitHub Copilot without a linked GitHub account has the policy state of a window without an account, also for a refresh requirement that appears later', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, githubSessions: [githubSession('hubot')] });
+
+		world.nativeManagedSettings = nativeRequirement;
+		await provider.refresh();
+
+		const { entitlementsData: _, linkedGitHubAccount: _linked, ...microsoftAccount } = linkedAccount;
+		assert.deepStrictEqual({ account: provider.defaultAccount, asked: world.lookups.some(lookup => lookup.includes(' for ')), requests: world.requests, ...describePolicyState(provider) }, {
+			account: microsoftAccount,
+			asked: true,
+			requests: [],
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.Blocked, source: 'nativeMdm', failure: ManagedSettingsFreshnessFailure.NoToken },
+		});
+	});
+
+	test('a linked GitHub account that is no longer answered keeps the linked data of the same Microsoft session', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		world.linkedSessions.delete('alice');
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('a failed lookup of the Microsoft account keeps a linked Microsoft default account rather than a separately signed-in GitHub account', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('hubot')] });
+
+		world.failMicrosoftLookup = true;
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('a failed lookup of the linked GitHub account keeps the linked data of the same Microsoft session', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		world.failLinkedLookup = true;
+		await provider.refresh();
+
+		assert.deepStrictEqual({ account: provider.defaultAccount, policyData: provider.policyData }, { account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('the linked data of one Microsoft account is not kept for another', async () => {
+		const { provider } = await createWorld({ ...linkedAccountOptions, microsoftSessions: [session('s1', 'alice'), session('s2', 'bob')], linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+
+		await provider.rememberMicrosoftAccount({ id: 'id-bob', label: 'bob' }, 'github');
+
+		assert.deepStrictEqual({ accountName: provider.defaultAccount?.accountName, entitlementsData: provider.defaultAccount?.entitlementsData, policyData: provider.policyData }, { accountName: 'bob', entitlementsData: undefined, policyData: null });
+	});
+
+	test('a GitHub session event picks up a link made after startup', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions });
+		const before = provider.defaultAccount?.entitlementsData;
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.linkedSessions.set('alice', [githubSession('octocat')]);
+		world.sessionChanges.fire({ providerId: 'github', label: 'GitHub', event: { added: [githubSession('octocat')], removed: [], changed: [] } });
+		await changed;
+
+		assert.deepStrictEqual({ before, account: provider.defaultAccount, policyData: provider.policyData }, { before: undefined, account: linkedAccount, policyData: linkedPolicyData });
+	});
+
+	test('signing out of a Microsoft account that carried linked data leaves the policy state of losing the account', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]) });
+		const hadPolicyData = provider.policyData !== null;
+		const changed = Event.toPromise(provider.onDidChangeDefaultAccount);
+
+		world.microsoftSessions = [];
+		world.sessionChanges.fire({ providerId: 'microsoft', label: 'Microsoft', event: { added: [], removed: [session('s1', 'alice')], changed: [] } });
+		await changed;
+
+		assert.deepStrictEqual({ hadPolicyData, account: provider.defaultAccount, ...describePolicyState(provider) }, {
+			hadPolicyData: true,
+			account: null,
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.NotRequired },
+		});
+	});
+
+	test('a failed lookup of the linked GitHub account at startup leaves the Microsoft account as the default account', async () => {
+		const { provider } = await createWorld({ ...linkedAccountOptions, nativeManagedSettings: nativeRequirement, failLinkedLookup: true });
+
+		const { entitlementsData: _, linkedGitHubAccount: _linked, ...microsoftAccount } = linkedAccount;
+		assert.deepStrictEqual({ account: provider.defaultAccount, ...describePolicyState(provider) }, {
+			account: microsoftAccount,
+			policyData: null,
+			compatibilityError: null,
+			copilotTokenInfo: null,
+			freshness: { state: ManagedSettingsFreshnessState.Blocked, source: 'nativeMdm', failure: ManagedSettingsFreshnessFailure.NoToken },
+		});
+	});
+
+	test('signing out of a Microsoft account signs its linked GitHub account out first and waits for it', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('octocat'), githubSession('hubot')] });
+
+		await provider.signOut();
+
+		assert.deepStrictEqual(world.signOutSteps, [
+			'remove github github-octocat', 'removed github github-octocat', 'usage github octocat', 'access github octocat',
+			'remove microsoft s1', 'removed microsoft s1', 'usage microsoft alice', 'access microsoft alice',
+		]);
+	});
+
+	test('signing out of a default account without a linked GitHub account signs out only that account', async () => {
+		const worlds = {
+			github: { githubSessions: [githubSession('octocat'), githubSession('hubot')] },
+			microsoftWithoutLink: { ...linkedAccountOptions, githubSessions: [githubSession('hubot')] },
+			noDefaultAccount: { githubSessions: [] },
+		};
+		const outcome: Record<string, string[]> = {};
+		for (const [name, options] of Object.entries(worlds)) {
+			const { world, provider } = await createWorld(options);
+			await provider.signOut();
+			outcome[name] = world.signOutSteps;
+		}
+
+		assert.deepStrictEqual(outcome, {
+			github: ['remove github github-octocat', 'removed github github-octocat', 'usage github octocat', 'access github octocat'],
+			microsoftWithoutLink: ['remove microsoft s1', 'removed microsoft s1', 'usage microsoft alice', 'access microsoft alice'],
+			noDefaultAccount: [],
+		});
+	});
+
+	test('a linked GitHub account whose removal fails leaves the Microsoft account signed in', async () => {
+		const { world, provider } = await createWorld({ ...linkedAccountOptions, linkedSessions: new Map([['alice', [githubSession('octocat')]]]), githubSessions: [githubSession('octocat')] });
+		world.failRemovalOf = 'github-octocat';
+
+		const failure = await provider.signOut().then(() => 'no failure', (error: Error) => error.message);
+
+		assert.deepStrictEqual({ failure, steps: world.signOutSteps }, { failure: 'Removal failed', steps: ['remove github github-octocat'] });
+	});
 });
 
 class TestRequestService implements IRequestService {
@@ -2962,12 +3332,12 @@ class TestRequestService implements IRequestService {
 	requestCount = 0;
 	readonly requests: IRequestOptions[] = [];
 
-	constructor(private readonly requestHandler: (options: IRequestOptions) => Promise<IRequestContext>) { }
+	constructor(private readonly requestHandler: (options: IRequestOptions, token: CancellationToken) => Promise<IRequestContext>) { }
 
-	request(options: IRequestOptions): Promise<IRequestContext> {
+	request(options: IRequestOptions, token: CancellationToken): Promise<IRequestContext> {
 		this.requestCount++;
 		this.requests.push(options);
-		return this.requestHandler(options);
+		return this.requestHandler(options, token);
 	}
 
 	async resolveProxy(): Promise<string | undefined> {

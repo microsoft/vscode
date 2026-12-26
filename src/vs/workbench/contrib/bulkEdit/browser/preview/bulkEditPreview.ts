@@ -9,7 +9,8 @@ import { ILanguageService } from '../../../../../editor/common/languages/languag
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { createTextBufferFactoryFromSnapshot } from '../../../../../editor/common/model/textModel.js';
 import { WorkspaceEditMetadata } from '../../../../../editor/common/languages.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Iterable } from '../../../../../base/common/iterator.js';
 import { coalesceInPlace } from '../../../../../base/common/arrays.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { EditOperation, ISingleEditOperation } from '../../../../../editor/common/core/editOperation.js';
@@ -27,17 +28,13 @@ import { SnippetParser } from '../../../../../editor/contrib/snippet/browser/sni
 import { MicrotaskDelay } from '../../../../../base/common/symbols.js';
 import { Schemas } from '../../../../../base/common/network.js';
 
-export class CheckedStates<T extends object> {
+export class CheckedStates<T extends object> extends Disposable {
 
 	private readonly _states = new WeakMap<T, boolean>();
 	private _checkedCount: number = 0;
 
-	private readonly _onDidChange = new Emitter<T>();
-	readonly onDidChange: Event<T> = this._onDidChange.event;
-
-	dispose(): void {
-		this._onDidChange.dispose();
-	}
+	private readonly _onDidChange = this._register(new Emitter<T>());
+	readonly onDidChange = Event.accumulate(this._onDidChange.event, MicrotaskDelay, false, this._store);
 
 	get checkedCount() {
 		return this._checkedCount;
@@ -114,6 +111,22 @@ export class BulkFileOperation {
 		}
 		return false;
 	}
+
+	areFileEditsChecked(): boolean {
+		return this.type === BulkFileOperationType.TextEdit || Iterable.every(this.originalEdits.values(), edit => !(edit instanceof ResourceFileEdit) || this.parent.checked.isChecked(edit));
+	}
+
+	isDisabled(): boolean {
+		return this.type === BulkFileOperationType.TextEdit && !this.parent.getFileOperation(this.uri).areFileEditsChecked();
+	}
+
+	setChecked(value: boolean): void {
+		// Removing a prerequisite also clears dependent edits in other categories.
+		const file = !value && this.type !== BulkFileOperationType.TextEdit ? this.parent.getFileOperation(this.uri) : this;
+		for (const edit of file.originalEdits.values()) {
+			this.parent.checked.updateChecked(edit, value);
+		}
+	}
 }
 
 export class BulkCategory {
@@ -146,6 +159,7 @@ export class BulkFileOperations {
 
 	readonly checked = new CheckedStates<ResourceEdit>();
 
+	private readonly _operationByResource = new Map<string, BulkFileOperation>();
 	readonly fileOperations: BulkFileOperation[] = [];
 	readonly categories: BulkCategory[] = [];
 	readonly conflicts: ConflictDetector;
@@ -164,7 +178,6 @@ export class BulkFileOperations {
 	}
 
 	async _init() {
-		const operationByResource = new Map<string, BulkFileOperation>();
 		const operationByCategory = new Map<string, BulkCategory>();
 
 		const newToOldUri = new ResourceMap<URI>();
@@ -238,7 +251,7 @@ export class BulkFileOperations {
 				operation.addEdit(idx, type, edit);
 			};
 
-			insert(uri, operationByResource);
+			insert(uri, this._operationByResource);
 
 			// insert into "this" category
 			const key = BulkCategory.keyOf(edit.metadata);
@@ -250,25 +263,15 @@ export class BulkFileOperations {
 			insert(uri, category.operationByResource);
 		}
 
-		operationByResource.forEach(value => this.fileOperations.push(value));
+		this._operationByResource.forEach(value => this.fileOperations.push(value));
 		operationByCategory.forEach(value => this.categories.push(value));
 
 		// "correct" invalid parent-check child states that is
 		// unchecked file edits (rename, create, delete) uncheck
 		// all edits for a file, e.g no text change without rename
 		for (const file of this.fileOperations) {
-			if (file.type !== BulkFileOperationType.TextEdit) {
-				let checked = true;
-				for (const edit of file.originalEdits.values()) {
-					if (edit instanceof ResourceFileEdit) {
-						checked = checked && this.checked.isChecked(edit);
-					}
-				}
-				if (!checked) {
-					for (const edit of file.originalEdits.values()) {
-						this.checked.updateChecked(edit, checked);
-					}
-				}
+			if (!file.areFileEditsChecked()) {
+				file.setChecked(false);
 			}
 		}
 
@@ -314,47 +317,25 @@ export class BulkFileOperations {
 		return EditOperation.replaceMove(Range.lift({ startLineNumber: 0, startColumn: 0, endLineNumber: Number.MAX_VALUE, endColumn: 0 }), content.toString());
 	}
 
-	async getFileEdits(uri: URI): Promise<ISingleEditOperation[]> {
-
-		for (const file of this.fileOperations) {
-			if (file.uri.toString() === uri.toString()) {
-
-				const result: Promise<ISingleEditOperation | undefined>[] = [];
-				let ignoreAll = false;
-
-				for (const edit of file.originalEdits.values()) {
-					if (edit instanceof ResourceFileEdit) {
-						result.push(this.getFileEditOperation(edit));
-					} else if (edit instanceof ResourceTextEdit) {
-						if (this.checked.isChecked(edit)) {
-							result.push(Promise.resolve(EditOperation.replaceMove(Range.lift(edit.textEdit.range), !edit.textEdit.insertAsSnippet ? edit.textEdit.text : SnippetParser.asInsertText(edit.textEdit.text))));
-						}
-
-					} else if (!this.checked.isChecked(edit)) {
-						// UNCHECKED WorkspaceFileEdit disables all text edits
-						ignoreAll = true;
-					}
-				}
-
-				if (ignoreAll) {
-					return [];
-				}
-
-				return (await Promise.all(result)).filter(r => r !== undefined).sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range));
-			}
-		}
-		return [];
+	getFileOperation(uri: URI): BulkFileOperation {
+		return this._operationByResource.get(extUri.getComparisonKey(uri, true))!;
 	}
 
-	getUriOfEdit(edit: ResourceEdit): URI {
-		for (const file of this.fileOperations) {
-			for (const value of file.originalEdits.values()) {
-				if (value === edit) {
-					return file.uri;
-				}
+	async getFileEdits(uri: URI): Promise<ISingleEditOperation[]> {
+		const file = this.getFileOperation(uri);
+		if (!file.areFileEditsChecked()) {
+			return [];
+		}
+
+		const result: Promise<ISingleEditOperation | undefined>[] = [];
+		for (const edit of file.originalEdits.values()) {
+			if (edit instanceof ResourceFileEdit) {
+				result.push(this.getFileEditOperation(edit));
+			} else if (this.checked.isChecked(edit)) {
+				result.push(Promise.resolve(EditOperation.replaceMove(Range.lift(edit.textEdit.range), !edit.textEdit.insertAsSnippet ? edit.textEdit.text : SnippetParser.asInsertText(edit.textEdit.text))));
 			}
 		}
-		throw new Error('invalid edit');
+		return (await Promise.all(result)).filter(r => r !== undefined).sort((a, b) => Range.compareRangesUsingStarts(a.range, b.range));
 	}
 }
 
@@ -397,9 +378,13 @@ export class BulkEditPreviewProvider implements ITextModelContentProvider {
 		for (const operation of this._operations.fileOperations) {
 			await this._applyTextEditsToPreviewModel(operation.uri);
 		}
-		this._disposables.add(Event.debounce(this._operations.checked.onDidChange, (_last, e) => e, MicrotaskDelay)(e => {
-			const uri = this._operations.getUriOfEdit(e);
-			this._applyTextEditsToPreviewModel(uri);
+		this._disposables.add(this._operations.checked.onDidChange(edits => {
+			const changed = new Set(edits);
+			for (const file of this._operations.fileOperations) {
+				if (Iterable.some(file.originalEdits.values(), edit => changed.has(edit))) {
+					this._applyTextEditsToPreviewModel(file.uri);
+				}
+			}
 		}));
 	}
 

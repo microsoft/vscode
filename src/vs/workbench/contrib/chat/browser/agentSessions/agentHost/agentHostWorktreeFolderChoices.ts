@@ -21,9 +21,12 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IFolderLocation, IWorkspaceFolderLocationService } from '../../../../../../platform/workspace/common/folderLocations.js';
-import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, IWorkspaceFolder, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
+import { getWindowLocalFolder } from './agentHostWindowFolder.js';
 import { getCurrentFolderLocationDescription, getFolderLocationDetail, getNewWorktreeDetail, getNewWorktreeLabel, groupFolderLocations } from './agentHostFolderLocationSections.js';
 import { ChatConfiguration } from '../../../common/constants.js';
+import { isOnInAgentsMode } from '../../../common/agentsModeSettings.js';
 import { IAgentHostNewSessionFolderService } from './agentHostNewSessionFolderService.js';
 import { getLocalAgentHostSessionProvider } from './agentHostSessionUri.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
@@ -86,6 +89,7 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 		@IWorkspaceFolderLocationService private readonly _folderLocationService: IWorkspaceFolderLocationService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 		const refreshIfAsked = () => {
@@ -100,13 +104,24 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 				refreshIfAsked();
 			}
 		}));
+		// Worktree support is always on in Agents mode
+		this._register(_agentsModeService.onDidChange(refreshIfAsked));
 		// As its provider tells the worktrees changed, such as as a session comes to work in a new one
 		this._register(_folderLocationService.onDidChangeLocations(refreshIfAsked));
+		// Entering or leaving Agents mode changes which folder the window offers worktrees of, and whether it offers any
+		this._register(_agentsModeService.onDidChange(() => {
+			refreshIfAsked();
+			this._onDidChange.fire();
+		}));
 	}
 
 	isActive(): boolean {
+		// In Agents mode, where worktree support is always on, the window offers worktrees of the folder it was opened with
+		if (this._agentsModeService.isActive) {
+			return !!getWindowLocalFolder(this._workspaceContextService, this._agentsModeService);
+		}
 		const folder = this._workspaceContextService.getWorkspace().folders[0];
-		return !!this._configurationService.getValue<boolean>(ChatConfiguration.EditorWindowEnableWorktree)
+		return isOnInAgentsMode(ChatConfiguration.EditorWindowEnableWorktree, this._configurationService, this._agentsModeService)
 			&& this._workspaceContextService.getWorkbenchState() === WorkbenchState.FOLDER
 			&& !!folder && !!this._workspaceContextService.getWorkspace().uri && this._folderLocationService.canSetLocation(folder);
 	}
@@ -121,7 +136,7 @@ export class AgentHostWorktreeLocationsCache extends Disposable implements IAgen
 	refresh(): void {
 		this._asked = true;
 		this._onWillRefresh.fire();
-		const primary = this._workspaceContextService.getWorkspace().uri;
+		const primary = this._agentsModeService.isActive ? getWindowLocalFolder(this._workspaceContextService, this._agentsModeService) : this._workspaceContextService.getWorkspace().uri;
 		if (!primary || !this.isActive()) {
 			this._refresh.clear();
 			if (this._locations.length) {
@@ -164,6 +179,7 @@ export class AgentHostWorktreeFolderChoices extends Disposable {
 		@IAgentHostNewSessionFolderService private readonly _newSessionFolderService: IAgentHostNewSessionFolderService,
 		@IAgentHostUntitledProvisionalSessionService private readonly _provisional: IAgentHostUntitledProvisionalSessionService,
 		@IAgentHostWorktreeLocationsCache private readonly _locations: IAgentHostWorktreeLocationsCache,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 	) {
 		super();
 		this._register(_locations.onWillRefresh(() => {
@@ -286,11 +302,12 @@ export class AgentHostWorktreeFolderChoices extends Disposable {
 		}
 		const folders: IActionWidgetDropdownAction[] = [];
 		const worktrees: IActionWidgetDropdownAction[] = [];
+		let choiceIndex = 0;
 		for (const section of groupFolderLocations(this._choices().map(choice => ({ item: choice, kind: choice.kind, current: choice.current })))) {
 			for (const choice of section.items) {
 				(section.kind === 'worktree' ? worktrees : folders).push({
 					...action,
-					id: `agentHostFolder.${choice.uri.toString()}`,
+					id: `agentHostFolder.${choiceIndex++}`,
 					label: choice.label,
 					detail: section.kind === 'worktree' ? undefined : getFolderLocationDetail(),
 					description: choice.current ? getCurrentFolderLocationDescription() : undefined,
@@ -315,18 +332,31 @@ export class AgentHostWorktreeFolderChoices extends Disposable {
 		return [...folders, ...(newWorktree ? [newWorktree] : []), ...worktrees];
 	}
 
+	/**
+	 * The window's folder at its own location (`primary`) and where it is now (`current`), with its workspace folder. In Agents
+	 * mode it is the folder the window was opened with, which stays where it is: the window shows the session's folders.
+	 */
+	private _windowFolder(): { readonly primary: URI; readonly current: URI; readonly folder?: IWorkspaceFolder } | undefined {
+		if (this._agentsModeService.isActive) {
+			const primary = getWindowLocalFolder(this._workspaceContextService, this._agentsModeService);
+			return primary && { primary, current: primary };
+		}
+		const workspace = this._workspaceContextService.getWorkspace();
+		const folder = workspace.folders[0];
+		return workspace.uri && folder ? { primary: workspace.uri, current: folder.uri, folder } : undefined;
+	}
+
 	/** The window's folder at its own location, and its worktrees, with where the folder is now. */
 	private _choices(): IFolderChoice[] {
-		const workspace = this._workspaceContextService.getWorkspace();
-		const primary = workspace.uri;
-		const folder = workspace.folders[0];
-		if (!primary || !folder) {
+		const window = this._windowFolder();
+		if (!window) {
 			return [];
 		}
-		const isCurrent = (uri: URI) => extUriBiasedIgnorePathCase.isEqual(uri, folder.uri);
+		const { primary, folder } = window;
+		const isCurrent = (uri: URI) => extUriBiasedIgnorePathCase.isEqual(uri, window.current);
 		const locations: IFolderLocation[] = this._locations.getLocations().filter(location => !extUriBiasedIgnorePathCase.isEqual(location.uri, primary));
 		// Where the folder is now, also a worktree that no session works in any more
-		const current = this._folderLocationService.getLocation(folder);
+		const current = folder && this._folderLocationService.getLocation(folder);
 		if (current && !isCurrent(primary) && !locations.some(location => isCurrent(location.uri))) {
 			locations.push(current);
 		}
@@ -342,7 +372,7 @@ export class AgentHostWorktreeFolderChoices extends Disposable {
 	 * `<folder>.worktrees/<name>`, is assumed to be one and any other folder is not; the chip shows the answer once it settles.
 	 */
 	private _isProvenWorktree(folder: URI): boolean {
-		const primary = this._workspaceContextService.getWorkspace().uri;
+		const primary = this._windowFolder()?.primary;
 		if (!primary) {
 			return false;
 		}
@@ -393,7 +423,7 @@ export class AgentHostWorktreeFolderChoices extends Disposable {
 		if (!sessionResource || !provider || !isolation || !value || isolation.values[isolation.key] === value) {
 			return;
 		}
-		const workingDirectory = folder ?? this._newSessionFolderService.getFolder(sessionResource) ?? this._workspaceContextService.getWorkspace().folders[0]?.uri;
+		const workingDirectory = folder ?? this._newSessionFolderService.getFolder(sessionResource) ?? (this._agentsModeService.isActive ? this._windowFolder()?.current : this._workspaceContextService.getWorkspace().folders[0]?.uri);
 		await this._provisional.applyConfigChange(sessionResource, provider, workingDirectory, { [isolation.key]: value });
 		this._onDidChange.fire();
 	}

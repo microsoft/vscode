@@ -327,6 +327,14 @@ export class FileEditorInput extends AbstractTextResourceEditorInput implements 
 		return super.isSaving();
 	}
 
+	override joinPendingSave(): Promise<void> | undefined {
+		if (this.model?.hasState(TextFileEditorModelState.PENDING_SAVE)) {
+			return this.model.joinState(TextFileEditorModelState.PENDING_SAVE);
+		}
+
+		return undefined;
+	}
+
 	override prefersEditorPane<T extends IEditorDescriptor<IEditorPane>>(editorPanes: T[]): T | undefined {
 		if (this.forceOpenAs === ForceOpenAs.Binary) {
 			return editorPanes.find(editorPane => editorPane.typeId === BINARY_FILE_EDITOR_ID);

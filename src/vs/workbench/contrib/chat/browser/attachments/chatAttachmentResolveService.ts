@@ -5,7 +5,7 @@
 
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, getComparisonKey } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IRange } from '../../../../../editor/common/core/range.js';
@@ -15,6 +15,7 @@ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.j
 import { IDraggedResourceEditorInput, MarkerTransferData, DocumentSymbolTransferData, NotebookCellOutputTransferData } from '../../../../../platform/dnd/browser/dnd.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../../platform/log/common/log.js';
 import { MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
 import { isUntitledResourceEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
@@ -26,7 +27,7 @@ import { getOutputViewModelFromId } from '../../../notebook/browser/controller/c
 import { getNotebookEditorFromEditorPane } from '../../../notebook/browser/notebookBrowser.js';
 import { SCMHistoryItemTransferData } from '../../../scm/browser/scmHistoryChatContext.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES, getAttachableImageExtension } from '../../common/model/chatModel.js';
-import { IBrowserViewVariableEntry, IChatRequestVariableEntry, OmittedState, IDiagnosticVariableEntry, IDiagnosticVariableEntryFilterData, ISymbolVariableEntry, ISCMHistoryItemVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { IBrowserViewVariableEntry, IChatRequestVariableEntry, OmittedState, IDiagnosticVariableEntry, IDiagnosticVariableEntryFilterData, ISymbolVariableEntry, ISCMHistoryItemVariableEntry, MAX_IMAGE_ATTACHMENT_LIMIT } from '../../common/attachments/chatVariableEntries.js';
 import { imageToHash } from '../widget/input/editor/chatPasteProviders.js';
 import { resizeImage } from '../chatImageUtils.js';
 import { BrowserViewUri } from '../../../../../platform/browserView/common/browserViewUri.js';
@@ -50,10 +51,13 @@ export interface IChatAttachmentResolveService {
 	resolveNotebookOutputAttachContext(data: NotebookCellOutputTransferData): IChatRequestVariableEntry[];
 	resolveSourceControlHistoryItemAttachContext(data: SCMHistoryItemTransferData[]): ISCMHistoryItemVariableEntry[];
 	resolveDirectoryImages(directoryUri: URI): Promise<IChatRequestVariableEntry[]>;
+	countDirectoryImages(directoryUri: URI): Promise<number>;
 }
 
 export class ChatAttachmentResolveService implements IChatAttachmentResolveService {
 	_serviceBrand: undefined;
+
+	private readonly directoryImageCounts = new Map<string, Promise<number>>();
 
 	constructor(
 		@IFileService private fileService: IFileService,
@@ -61,6 +65,7 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		@IExtensionService private extensionService: IExtensionService,
 		@IDialogService private dialogService: IDialogService,
 		@IBrowserViewWorkbenchService private browserViewService: IBrowserViewWorkbenchService,
+		@ILogService private readonly logService: ILogService,
 	) { }
 
 	// --- EDITORS ---
@@ -318,6 +323,47 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 	}
 
 	// --- DIRECTORIES ---
+
+	public countDirectoryImages(directoryUri: URI): Promise<number> {
+		const key = getComparisonKey(directoryUri);
+		let pending = this.directoryImageCounts.get(key);
+		if (!pending) {
+			pending = this._countDirectoryImages(directoryUri).finally(() => this.directoryImageCounts.delete(key));
+			this.directoryImageCounts.set(key, pending);
+		}
+		return pending;
+	}
+
+	private async _countDirectoryImages(directoryUri: URI): Promise<number> {
+		const directories = [{ resource: directoryUri, isRoot: true }];
+		let count = 0;
+		while (directories.length) {
+			const directory = directories.pop()!;
+			let stat;
+			try {
+				stat = await this.fileService.resolve(directory.resource);
+			} catch (error) {
+				if (directory.isRoot) {
+					throw error;
+				}
+				this.logService.warn('[ChatAttachmentResolveService] Failed to count images in directory', directory.resource, error);
+				continue;
+			}
+			for (const child of stat.children ?? []) {
+				if (child.isSymbolicLink) {
+					continue;
+				}
+				if (child.isDirectory) {
+					directories.push({ resource: child.resource, isRoot: false });
+				} else if (child.isFile && SUPPORTED_IMAGE_EXTENSIONS_REGEX.test(child.resource.path)) {
+					if (++count > MAX_IMAGE_ATTACHMENT_LIMIT) {
+						return count;
+					}
+				}
+			}
+		}
+		return count;
+	}
 
 	public async resolveDirectoryImages(directoryUri: URI): Promise<IChatRequestVariableEntry[]> {
 		const imageEntries: IChatRequestVariableEntry[] = [];

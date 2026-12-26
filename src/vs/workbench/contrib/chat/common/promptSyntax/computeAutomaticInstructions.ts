@@ -24,7 +24,7 @@ import { ILanguageModelToolsService, IToolData, VSCodeToolReference } from '../t
 import { PromptsConfig } from './config/config.js';
 import { isInClaudeAgentsFolder, isInClaudeRulesFolder, isPromptOrInstructionsFile } from './config/promptFileLocations.js';
 import { isPromptFileTildePath, ParsedPromptFile } from './promptFileParser.js';
-import { AgentInstructionFileType, IAgentSkill, ICustomAgent, IInstructionFile, IPromptsService, matchesSessionType, newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo, type InstructionsCollectionEvent, type InstructionsCollectionDebugInfo } from './service/promptsService.js';
+import { AgentInstructionFileType, IAgentSkill, IInstructionFile, IPromptsService, isAgentAllowedAsSubagent, matchesSessionType, newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo, type InstructionsCollectionEvent, type InstructionsCollectionDebugInfo } from './service/promptsService.js';
 export type { InstructionsCollectionEvent, InstructionsCollectionDebugInfo } from './service/promptsService.js';
 export { newInstructionsCollectionEvent, newInstructionsCollectionDebugInfo } from './service/promptsService.js';
 import { AGENT_DEBUG_LOG_FILE_LOGGING_ENABLED_SETTING, TROUBLESHOOT_SKILL_PATH } from './promptTypes.js';
@@ -519,14 +519,6 @@ export class ComputeAutomaticInstructions {
 			}
 		}
 		if (runSubagentTool) {
-			const canUseAgent = (() => {
-				if (!this._enabledSubagents || this._enabledSubagents.includes('*')) {
-					return (agent: ICustomAgent) => agent.visibility.agentInvocable && matchesSessionType(agent.sessionTypes, currentSessionType);
-				} else {
-					const subagents = this._enabledSubagents;
-					return (agent: ICustomAgent) => subagents.includes(agent.name) && matchesSessionType(agent.sessionTypes, currentSessionType);
-				}
-			})();
 			const agents = (await this._promptsService.getCustomAgents(token)).filter(a => a.enabled);
 
 			if (agents.length > 0) {
@@ -536,7 +528,7 @@ export class ComputeAutomaticInstructions {
 				entries.push(`Use the ${runSubagentTool.variable} tool with the agent name to run the subagent.`);
 
 				for (const agent of agents) {
-					if (canUseAgent(agent)) {
+					if (isAgentAllowedAsSubagent(agent, this._enabledSubagents) && matchesSessionType(agent.sessionTypes, currentSessionType)) {
 						entries.push('<agent>');
 						entries.push(`<name>${escapeXml(agent.name)}</name>`);
 						if (agent.description) {

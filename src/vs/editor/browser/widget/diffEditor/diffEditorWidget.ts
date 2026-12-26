@@ -279,6 +279,9 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 		this._register(bindContextKey(EditorContextKeys.diffEditorInlineMode, this._contextKeyService,
 			reader => !this._options.renderSideBySide.read(reader)
 		));
+		this._register(bindContextKey(EditorContextKeys.diffEditorShowWhitespaceDifferences, this._contextKeyService,
+			reader => !this._options.ignoreTrimWhitespace.read(reader)
+		));
 		this._register(bindContextKey(EditorContextKeys.diffEditorTemporaryInlineMode, this._contextKeyService,
 			reader => this._options.temporaryInlineMode.read(reader)
 		));
@@ -641,6 +644,12 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 	get maxComputationTime(): number { return this._options.maxComputationTimeMs.get(); }
 
 	get renderSideBySide(): boolean { return this._options.renderSideBySide.get(); }
+
+	/**
+	 * Whether the inline view shows the deleted text of changes within single lines in the lines of the modified editor,
+	 * in front of where it was deleted, rather than in view zones.
+	 */
+	get useTrueInlineDiffRendering(): boolean { return this._options.useTrueInlineDiffRendering.get(); }
 
 	get renderSideBySideInAutomaticMode(): IObservable<boolean> { return this._options.renderSideBySideInAutomaticMode; }
 

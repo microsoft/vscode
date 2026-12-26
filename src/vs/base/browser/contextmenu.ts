@@ -6,7 +6,7 @@
 import { StandardMouseEvent } from './mouseEvent.js';
 import { IActionViewItemOptions } from './ui/actionbar/actionViewItems.js';
 import { IActionViewItem } from './ui/actionbar/actionbar.js';
-import { AnchorAlignment, AnchorAxisAlignment, IAnchor, IContextViewCloseAnimation } from './ui/contextview/contextview.js';
+import { AnchorAlignment, AnchorAxisAlignment, IAnchor, IContextViewCloseAnimation, IDelegate } from './ui/contextview/contextview.js';
 import { IAction, IActionRunner } from '../common/actions.js';
 import { ResolvedKeybinding } from '../common/keybindings.js';
 import { OmitOptional } from '../common/types.js';
@@ -39,6 +39,8 @@ export interface IContextMenuDelegate {
 	getActionsContext?(event?: IContextMenuEvent): unknown;
 	getKeyBinding?(action: IAction): ResolvedKeybinding | undefined;
 	getMenuClassName?(): string;
+	/** Called only if this menu is shown, not when it has no actions. */
+	onShow?(): void;
 	onHide?(didCancel: boolean): void;
 	closeAnimation?: IContextViewCloseAnimation;
 	actionRunner?: IActionRunner;
@@ -60,8 +62,9 @@ export interface IContextMenuDelegate {
 	 * Host the menu inside `domForShadowRoot` (its owner) as a popover in the top layer,
 	 * so focus stays inside the owner while the menu renders unclipped. Requires
 	 * `domForShadowRoot` and is ignored together with `useWindowContainerForShadowRoot`.
+	 * Use `allow-keybindings` to retain scoped shortcuts and normal menu mouse blocking.
 	 */
-	hostAsPopover?: boolean;
+	hostAsPopover?: IDelegate['hostAsPopover'];
 	/**
 	 * custom context menus with higher layers are rendered higher in z-index order
 	 */

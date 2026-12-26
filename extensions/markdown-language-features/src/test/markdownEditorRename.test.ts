@@ -5,7 +5,6 @@
 
 import * as assert from 'assert';
 import * as os from 'os';
-import 'mocha';
 import * as vscode from 'vscode';
 import { MarkdownEditorRename, type MarkdownRenameApi } from '../preview/markdownEditorRename';
 import { TestEditorText } from './testEditorText';

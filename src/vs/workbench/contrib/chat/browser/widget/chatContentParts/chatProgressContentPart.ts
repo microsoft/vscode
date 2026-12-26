@@ -85,9 +85,8 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		this.parentSessionResource = context.element.sessionResource.toString();
 		this.persistentProgress = !!context.suppressProgressShimmer;
 
-		const followingContent = context.content.slice(context.contentIndex + 1);
-		this.showSpinner = forceShowSpinner ?? shouldShowSpinner(followingContent, context.element);
-		this.isHidden = forceShowMessage !== true && followingContent.some(part => part.kind !== 'progressMessage');
+		this.showSpinner = forceShowSpinner ?? shouldShowSpinner(context.content, context.contentIndex, context.element);
+		this.isHidden = forceShowMessage !== true && (context.lastNonProgressIndex ?? context.content.findLastIndex(part => part.kind !== 'progressMessage')) > context.contentIndex;
 		if (this.isHidden) {
 			// Placeholder, don't show the progress message
 			this.domNode = $('');
@@ -111,8 +110,7 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 			: (icon ?? fallbackIcon);
 		const result = this.chatContentMarkdownRenderer.render(progress.content);
 		result.element.classList.add('progress-step');
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore);
-		this._fileWidgetStore.add(renderSubagentChatLinks(result.element, this.parentSessionResource, this.instantiationService));
+		this.renderLinks(result.element);
 		if (this.useShimmer) {
 			this.applyShimmer(result.element);
 		}
@@ -143,10 +141,10 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		}
 	}
 
-	tryUpdateProgress(progress: IChatProgressMessage, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
+	tryUpdateProgress(progress: IChatProgressMessage, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number, lastNonProgressIndex: number): boolean {
 		if (!this.progressAction?.get() || !this.progressId || progress.id !== this.progressId
-			|| followingContent.some(part => part.kind !== 'progressMessage') || this.isHidden
-			|| shouldShowSpinner(followingContent, element) !== this.showSpinner) {
+			|| lastNonProgressIndex > contentIndex || this.isHidden
+			|| shouldShowSpinner(content, contentIndex, element) !== this.showSpinner) {
 			return false;
 		}
 		if (this.showSpinner && progress.content.value !== this.currentContent.value
@@ -155,6 +153,14 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		}
 		this.updateMessage(progress.content);
 		return true;
+	}
+
+	private renderLinks(element: HTMLElement): void {
+		this._fileWidgetStore.clear();
+		renderFileWidgets(element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore, {
+			deferAgentHostStat: !!this.toolInvocation && IChatToolInvocation.isStreaming(this.toolInvocation),
+		});
+		this._fileWidgetStore.add(renderSubagentChatLinks(element, this.parentSessionResource, this.instantiationService));
 	}
 
 	private renderToolOrigin(messageElement: HTMLElement): void {
@@ -243,9 +249,7 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		const result = this.chatContentMarkdownRenderer.render(content);
 		this.renderedMessage.value = result;
 		result.element.classList.add('progress-step');
-		this._fileWidgetStore.clear();
-		renderFileWidgets(result.element, this.instantiationService, this.chatMarkdownAnchorService, this._fileWidgetStore);
-		this._fileWidgetStore.add(renderSubagentChatLinks(result.element, this.parentSessionResource, this.instantiationService));
+		this.renderLinks(result.element);
 		if (this.persistentProgress && this.useShimmer) {
 			this.applyShimmer(result.element);
 		}
@@ -276,15 +280,13 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 		}
 	}
 
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-		// Progress parts render render until some other content shows up, then they hide.
-		// When some other content shows up, need to signal to be rerendered as hidden.
-		if (followingContent.some(part => part.kind !== 'progressMessage') && !this.isHidden) {
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number, lastNonProgressIndex: number): boolean {
+		if (lastNonProgressIndex > contentIndex && !this.isHidden) {
 			return false;
 		}
 
 		// Needs rerender when spinner state changes
-		const showSpinner = shouldShowSpinner(followingContent, element);
+		const showSpinner = shouldShowSpinner(content, contentIndex, element);
 
 		// Needs rerender when content changes
 		if (other.kind === 'progressMessage' && other.content.value !== this.currentContent.value) {
@@ -299,8 +301,8 @@ export class ChatProgressContentPart extends Disposable implements IChatContentP
 	}
 }
 
-function shouldShowSpinner(followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
-	return isResponseVM(element) && !element.isComplete && followingContent.length === 0;
+function shouldShowSpinner(content: readonly IChatRendererContent[], contentIndex: number, element: ChatTreeItem): boolean {
+	return isResponseVM(element) && !element.isComplete && contentIndex + 1 >= content.length;
 }
 
 /**
@@ -873,7 +875,7 @@ export class ChatWorkingProgressContentPart extends ChatProgressContentPart impl
 		}
 	}
 
-	override hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean {
+	override hasSameContent(other: IChatRendererContent): boolean {
 		return other.kind === 'working'
 			&& other.content?.value === this.explicitContent?.value
 			&& (other.isActive ?? true) === this.isActive

@@ -8,7 +8,7 @@ import { Disposable, l10n, LogOutputChannel, ProgressLocation, scm, SourceContro
 import { ActionButton } from './actionButton';
 import { GitArtifactProvider } from './artifactProvider';
 import { GitQuickDiffProvider, StagedResourceQuickDiffProvider } from './quickDiffProvider';
-import type { GitResourceGroup, IRepositoryResolver, Repository } from './repository';
+import type { GitResourceGroup, IRepositoryResolver, Repository, Resource } from './repository';
 import { debounceEvent, dispose, EmptyDisposable, eventToPromise, filterEvent, IDisposable, isCopilotWorktreeFolder, onceEvent } from './util';
 import { OperationKind } from './operation';
 import type { CommitCommandsCenter } from './postCommitCommands';
@@ -30,7 +30,7 @@ class ProgressManager {
 
 	private updateEnablement(): void {
 		const config = workspace.getConfiguration('git', Uri.file(this.repository.root));
-		const showProgress = config.get<boolean>('showProgress') === true && !workspace.isAgentSessionsWorkspace;
+		const showProgress = config.get<boolean>('showProgress') === true && !workspace.isAgentManaged;
 
 		if (showProgress) {
 			this.enable();
@@ -122,7 +122,7 @@ export class GitSourceControl implements Disposable {
 		// is closed. The repository of a workspace folder location has no
 		// parent either: a switch of the folder detaches the repository of
 		// the location it leaves, which closes the ones shown under it.
-		const parentRoot = workspace.isAgentSessionsWorkspace || options.isFolderLocation
+		const parentRoot = workspace.isAgentManaged || options.isFolderLocation
 			? undefined
 			: repository.kind === 'submodule'
 				? repository.dotGit.superProjectPath
@@ -173,8 +173,6 @@ export class GitSourceControl implements Disposable {
 		const updateCommitTemplate = () => this.sourceControl.commitTemplate = repository.commitTemplate;
 		repository.onDidChangeCommitTemplate(updateCommitTemplate, null, this.disposables);
 		updateCommitTemplate();
-
-		repository.onDidResetCommitMessage(message => this.sourceControl.inputBox.value = message, null, this.disposables);
 
 		this.mergeGroup = this.sourceControl.createResourceGroup('merge', l10n.t('Merge Changes')) as GitResourceGroup;
 		this.indexGroup = this.sourceControl.createResourceGroup('index', l10n.t('Staged Changes'), { multiDiffEditorEnableViewChanges: true }) as GitResourceGroup;
@@ -227,7 +225,7 @@ export class GitSourceControl implements Disposable {
 
 		this.disposables.push(new ProgressManager(repository));
 
-		if (!workspace.isAgentSessionsWorkspace) {
+		if (!workspace.isAgentManaged) {
 			// Disable input box when the commit operation is running
 			const updateInputBoxEnablement = () => this.sourceControl.inputBox.enabled = !repository.operations.isRunning(OperationKind.Commit);
 			repository.onDidChangeOperations(updateInputBoxEnablement, null, this.disposables);
@@ -236,11 +234,21 @@ export class GitSourceControl implements Disposable {
 	}
 
 	private updateResourceStates(): void {
-		this.indexGroup.resourceStates = [...this.repository.indexChanges];
+		this.updateResourceGroup(this.indexGroup, this.repository.indexChanges);
 		this.mergeGroup.resourceStates = [...this.repository.mergeChanges];
 		this.untrackedGroup.resourceStates = [...this.repository.untrackedChanges];
-		this.workingTreeGroup.resourceStates = [...this.repository.workingTreeChanges];
+		this.updateResourceGroup(this.workingTreeGroup, this.repository.workingTreeChanges);
 		this.setCountBadge();
+	}
+
+	private updateResourceGroup(group: GitResourceGroup, resources: readonly Resource[]): void {
+		group.resourceStates = [...resources];
+
+		// Use an explicit non-empty value: undefined is omitted from group updates over RPC.
+		const contextValue = resources.length === 0 ? 'gitEmpty' : 'gitNonEmpty';
+		if (group.contextValue !== contextValue) {
+			group.contextValue = contextValue;
+		}
 	}
 
 	private setCountBadge(): void {

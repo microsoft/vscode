@@ -142,7 +142,7 @@ suite('Copilot Agent credential sponsorship', function () {
 				json({ plugins: [] });
 			} else if (path === '/chat/completions' && request.method === 'POST') {
 				const model = JSON.parse(body) as ModelRequest;
-				const prompt = [...model.messages].reverse().find(message => message.role === 'user')?.content ?? '';
+				const prompt = [...model.messages].reverse().find(message => message.role === 'user' && message.content?.includes('CREDENTIAL_PROBE:'))?.content ?? '';
 				const probe = /CREDENTIAL_PROBE:(?<probe>[A-Z-]+)/.exec(prompt)?.groups?.probe;
 				if (!probe) {
 					unexpectedRequests.push('Model request without a credential probe');

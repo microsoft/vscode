@@ -7,11 +7,42 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { Duplex } from 'stream';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
 import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { SymlinkSupport } from '../../../base/node/pfs.js';
 import { killTree } from '../../../base/node/processes.js';
 import { localize } from '../../../nls.js';
 import { formatSSHProxyCommandExit } from '../common/sshRemoteAgentHost.js';
 import { ILogService } from '../../log/common/log.js';
 import { shellEscape } from './sshRemoteAgentHostHelpers.js';
+
+/**
+ * Quotes an unquoted program path with spaces on Windows, because cmd.exe would otherwise split it at the first space.
+ * This finds the program like Windows OpenSSH, which starts the ProxyCommand without a shell: first up to the space
+ * or tab after `.exe`, then the whole command, then each prefix ending before a space or tab, shortest first, as
+ * CreateProcessW resolves an unquoted command line, appending `.exe` when the path has no extension. Only an existing
+ * file is quoted, as that exact file. Program names without a directory are left to the shell, which also searches the
+ * PATH. Relative paths resolve against the current directory, as the ProxyCommand runs there.
+ */
+export async function quoteSSHProxyCommandProgram(command: string, windows = process.platform === 'win32', isFile: (path: string) => Promise<boolean> = SymlinkSupport.existsFile): Promise<string> {
+	if (!windows || command.startsWith('"')) {
+		return command;
+	}
+	const candidates = [command];
+	for (const separator of command.matchAll(/[ \t]/g)) {
+		candidates.push(command.slice(0, separator.index));
+	}
+	const exeProgram = /^[^"]*?\.exe[^ \t"]*(?=[ \t])/.exec(command)?.[0];
+	if (exeProgram) {
+		candidates.unshift(exeProgram);
+	}
+	for (const program of candidates) {
+		const file = /\.[^.\\/]*$/.test(program) ? program : `${program}.exe`;
+		// Percent tokens are expanded later, so their files cannot be checked yet.
+		if (/[\\/]/.test(program) && !program.includes('%') && await isFile(file)) {
+			return file.includes(' ') ? `"${file}"${command.slice(program.length)}` : command;
+		}
+	}
+	return command;
+}
 
 /** Expands OpenSSH proxy tokens without interpreting host or user names as shell syntax. */
 export function expandSSHProxyCommand(command: string, host: string, originalHost: string, port: number, user: string, windows = process.platform === 'win32'): string {
