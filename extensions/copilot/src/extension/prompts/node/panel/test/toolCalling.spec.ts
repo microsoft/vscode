@@ -23,6 +23,7 @@ import type { Conversation } from '../../../../prompt/common/conversation';
 import type { IBuildPromptContext, IToolCallRound } from '../../../../prompt/common/intents';
 import { createExtensionUnitTestingServices } from '../../../../test/node/services';
 import { ToolName } from '../../../../tools/common/toolNames';
+import type { ICopilotToolExtension } from '../../../../tools/common/toolsRegistry';
 import { IToolsService, type IToolValidationResult } from '../../../../tools/common/toolsService';
 import { renderPromptElement } from '../../base/promptRenderer';
 import { ChatToolCalls, getInvalidImagePlaceholder } from '../toolCalling';
@@ -90,12 +91,12 @@ class CapturingToolsService implements IToolsService {
 
 	public lastToolResult: vscode.LanguageModelToolResult2 | undefined;
 
-	constructor(tool: vscode.LanguageModelToolInformation) {
+	constructor(tool: vscode.LanguageModelToolInformation, private readonly copilotTool?: ICopilotToolExtension<unknown>) {
 		this.tools = [tool];
 	}
 
-	getCopilotTool(): undefined {
-		return undefined;
+	getCopilotTool(): ICopilotToolExtension<unknown> | undefined {
+		return this.copilotTool;
 	}
 
 	invokeTool(): Thenable<vscode.LanguageModelToolResult2> {
@@ -226,6 +227,59 @@ class ParallelAwareToolsService implements IToolsService {
 }
 
 describe('ChatToolCalls (toolCalling.tsx)', () => {
+	test('binds and cleans up private invocation context around the tool invocation', async () => {
+		const toolName = 'contextTool';
+		const toolInfo: vscode.LanguageModelToolInformation = {
+			name: toolName,
+			description: 'context tool',
+			source: undefined,
+			inputSchema: undefined,
+			tags: [],
+		};
+		let registeredId: string | undefined;
+		let registeredContext: IBuildPromptContext | undefined;
+		let disposed = false;
+		const copilotTool: ICopilotToolExtension<unknown> = {
+			registerInvocationContext(id, context) {
+				registeredId = id;
+				registeredContext = context;
+				return { dispose: () => { disposed = true; } };
+			},
+		};
+		const testingServiceCollection = createExtensionUnitTestingServices();
+		const toolsService = new CapturingToolsService(toolInfo, copilotTool);
+		testingServiceCollection.define(IToolsService, toolsService);
+		const accessor = testingServiceCollection.createTestingAccessor();
+		const endpoint = await accessor.get(IEndpointProvider).getChatEndpoint('copilot-utility');
+		const promptContext: IBuildPromptContext = {
+			query: 'test',
+			history: [],
+			chatVariables: new ChatVariablesCollection(),
+			request: {} as vscode.ChatRequest,
+			tools: {
+				toolReferences: [],
+				toolInvocationToken: {} as vscode.ChatParticipantToolToken,
+				availableTools: [toolInfo],
+			},
+		};
+
+		await renderPromptElement(accessor.get(IInstantiationService), endpoint, ChatToolCalls, {
+			promptContext,
+			toolCallRounds: [{
+				id: 'round-context',
+				response: 'calling tool',
+				toolInputRetry: 0,
+				toolCalls: [{ name: toolName, arguments: '{}', id: 'call-context' }],
+			}],
+			toolCallResults: undefined,
+		});
+
+		expect(registeredContext).toBe(promptContext);
+		expect(registeredId).toBeDefined();
+		expect(toolsService.lastInvocation?.options.chatInteractionId).toBe(registeredId);
+		expect(disposed).toBe(true);
+	});
+
 	test('starts multiple sub-agent tool calls in parallel', async () => {
 		const toolName = ToolName.CoreRunSubagent;
 		const firstCallId = 'subagent-call-1';
