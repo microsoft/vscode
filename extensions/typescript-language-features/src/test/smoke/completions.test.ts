@@ -178,6 +178,24 @@ suite.skip('TypeScript Completions', () => {
 			));
 	});
 
+	test('Should complete string literals that start with `#`. #354625', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
+				`type Pointer = '#/details/bic' | '#/details/iban';`,
+				`const p: Pointer = '#/details/b$0';`,
+			);
+
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
+
+			assertEditorContents(editor,
+				joinLines(
+					`type Pointer = '#/details/bic' | '#/details/iban';`,
+					`const p: Pointer = '#/details/bic';`,
+				),
+				`Config: ${config}`);
+		});
+	});
+
 	test('completeFunctionCalls should complete function parameters when at end of word', async () => {
 		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 

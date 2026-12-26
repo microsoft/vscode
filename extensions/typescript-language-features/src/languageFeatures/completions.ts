@@ -390,8 +390,8 @@ class MyCompletionItem extends vscode.CompletionItem {
 	}
 
 	private getFilterText(line: string, insertText: string | undefined): string | undefined {
-		// Handle private field completions
-		if (this.tsEntry.name.startsWith('#')) {
+		// Handle private field completions. String literals can also start with `#` but must keep it. #354625
+		if (this.tsEntry.name.startsWith('#') && this.tsEntry.kind !== PConst.Kind.string) {
 			const wordRange = this.completionContext.wordRange;
 			const wordStart = wordRange ? line.charAt(wordRange.start.character) : undefined;
 			if (insertText) {
