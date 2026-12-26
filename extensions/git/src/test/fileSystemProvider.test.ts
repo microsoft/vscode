@@ -155,7 +155,17 @@ suite('git file system provider', () => {
 		// `git show` prints the commits of the submodule when they are also present in the parent repository
 		await exec(root, ['fetch', '-q', submoduleRoot, 'main']);
 		const withSubmoduleCommits = await read();
+		const readDiffOriginal = async () => new TextDecoder().decode(await workspace.fs.readFile(api.toGitUri(submoduleUri, '~')));
+		const diffOriginal = await readDiffOriginal();
+		await exec(root, ['rm', '--cached', '-q', 'lib']);
+		const diffOriginalWithoutIndex = await readDiffOriginal();
+		await exec(submoduleUri.fsPath, ['checkout', '-q', firstSubmoduleCommit]);
+		await exec(root, ['add', 'lib']);
+		const stagedDiffOriginal = await readDiffOriginal();
 
-		assert.deepStrictEqual({ withoutSubmoduleCommits, withSubmoduleCommits }, { withoutSubmoduleCommits: expected, withSubmoduleCommits: expected });
+		assert.deepStrictEqual(
+			{ withoutSubmoduleCommits, withSubmoduleCommits, diffOriginal, diffOriginalWithoutIndex, stagedDiffOriginal },
+			{ withoutSubmoduleCommits: expected, withSubmoduleCommits: expected, diffOriginal: expected[1], diffOriginalWithoutIndex: expected[1], stagedDiffOriginal: expected[0] }
+		);
 	});
 });
