@@ -923,7 +923,7 @@ export class Repository implements Disposable {
 	private unpublishedCommits: Set<string> | undefined = undefined;
 	private branchProtection = new Map<string, BranchProtectionMatcher[]>();
 	private commitCommandCenter: CommitCommandsCenter;
-	private resourceCommandResolver = new ResourceCommandResolver(this);
+	private readonly resourceCommandResolver: ResourceCommandResolver;
 	private autorefresh = true;
 	private updateModelStateCancellationTokenSource: CancellationTokenSource | undefined;
 	private disposables: Disposable[] = [];
@@ -942,6 +942,7 @@ export class Repository implements Disposable {
 		private readonly repositoryCache: RepositoryCache
 	) {
 		this._operations = new OperationManager(this.logger);
+		this.resourceCommandResolver = new ResourceCommandResolver(this);
 		this.resourceCommandResolver.updateConfiguration();
 		this.disposables.push(this._onDidAttach, this._onDidChangeSourceControlSelection, this._onDidChangeIgnoreRules);
 
