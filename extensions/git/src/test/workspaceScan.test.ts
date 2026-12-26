@@ -131,6 +131,14 @@ suite('git workspace scan', () => {
 		assert.deepStrictEqual(getOpenRepositories(), { feature: 'worktree', lib: 'submodule' });
 	});
 
+	test('does not scan the folder of another machine at the path of a folder of this machine', async () => {
+		await getConfiguration().update('detectSubmodules', true, ConfigurationTarget.Global);
+
+		await model.scanWorkspaceFolders([{ uri: Uri.file(root).with({ scheme: 'vscode-agent-host', authority: 'remote' }), name: path.basename(root), index: 0 }]);
+
+		assert.deepStrictEqual(getOpenRepositories(), {});
+	});
+
 	test('opens a submodule or a worktree that is opened directly when git.detectSubmodules is disabled', async () => {
 		await getConfiguration().update('detectSubmodules', false, ConfigurationTarget.Global);
 
