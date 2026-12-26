@@ -108,7 +108,7 @@ it('takes the direction of the preview root from its content', async () => {
 	}
 });
 
-it('copies only the fenced code after hovering its diff gutter', async () => {
+it('shows the full diff tooltip over a short code block and copies only the code', async () => {
 	const browser = await chromium.launch();
 	try {
 		const page = await browser.newPage();
@@ -128,9 +128,23 @@ it('copies only the fenced code after hovering its diff gutter', async () => {
 		}, { source, content, code });
 
 		await page.locator('pre .diff-modification-gutter').hover();
-		await page.locator('pre .diff-change-indicator-tooltip').waitFor({ state: 'visible' });
+		const tooltip = page.locator('pre .diff-change-indicator-tooltip');
+		await tooltip.waitFor({ state: 'visible' });
+		// A clipped tooltip still has a layout box. Check that its bottom edge is reachable.
+		assert.ok(await tooltip.evaluate(element => {
+			const rect = element.getBoundingClientRect();
+			return element.contains(document.elementFromPoint(rect.left + 5, rect.bottom - 5));
+		}));
 		await page.locator('.code-block-copy-button').click();
 		assert.strictEqual(await page.evaluate(() => document.body.dataset.copied), code);
+
+		// The code block must still scroll horizontally for long lines.
+		const scrollLeft = await page.locator('.markdown-body > pre').evaluate(pre => {
+			pre.querySelector('code')!.prepend('x'.repeat(500));
+			pre.scrollLeft = 100;
+			return pre.scrollLeft;
+		});
+		assert.ok(scrollLeft > 0);
 	} finally {
 		await browser.close();
 	}

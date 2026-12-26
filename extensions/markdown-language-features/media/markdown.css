@@ -197,6 +197,20 @@ body.showEditorSelection .code-line {
 	max-width: 80vw;
 }
 
+/* Let the tooltip escape the code block's scroll area without changing how long lines scroll. */
+@supports (position-anchor: --diff-gutter) {
+	pre > code > .diff-modification-gutter:hover {
+		anchor-name: --diff-gutter;
+	}
+
+	pre > code > .diff-modification-gutter > .diff-change-indicator-tooltip {
+		position: fixed;
+		position-anchor: --diff-gutter;
+		left: anchor(right);
+		top: anchor(top);
+	}
+}
+
 .diff-change-indicator-tooltip {
 	display: none;
 	position: absolute;
