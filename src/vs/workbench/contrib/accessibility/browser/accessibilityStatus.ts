@@ -3,14 +3,14 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { Event } from '../../../../base/common/event.js';
 import Severity from '../../../../base/common/severity.js';
 import { localize } from '../../../../nls.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { INotificationHandle, INotificationService, NotificationPriority } from '../../../../platform/notification/common/notification.js';
+import { INotificationHandle, INotificationService, IPromptChoice, NotificationPriority } from '../../../../platform/notification/common/notification.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
@@ -20,8 +20,16 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	static readonly ID = 'workbench.contrib.accessibilityStatus';
 
 	private screenReaderNotification: INotificationHandle | null = null;
+	private readonly screenReaderNotificationCloseListener = this._register(new MutableDisposable());
 	private promptedScreenReader: boolean = false;
 	private readonly screenReaderModeElement = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
+	private readonly screenReaderPromptScheduler = this._register(new RunOnceScheduler(() => {
+		if (this.shouldPromptScreenReader()) {
+			this.showScreenReaderNotification();
+		} else {
+			this.promptedScreenReader = false;
+		}
+	}, 100));
 
 	constructor(
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -32,7 +40,15 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	) {
 		super();
 
-		this._register(CommandsRegistry.registerCommand({ id: 'showEditorScreenReaderNotification', handler: () => this.showScreenReaderNotification() }));
+		this._register(CommandsRegistry.registerCommand({
+			id: 'showEditorScreenReaderNotification',
+			handler: () => {
+				if (this.screenReaderPromptScheduler.isScheduled() && this.shouldPromptScreenReader()) {
+					this.screenReaderPromptScheduler.cancel();
+				}
+				this.showScreenReaderNotification();
+			}
+		}));
 
 		this.updateScreenReaderModeElement(this.accessibilityService.isScreenReaderOptimized());
 
@@ -50,34 +66,46 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 	}
 
 	private showScreenReaderNotification(): void {
+		if (this.screenReaderNotification?.visible) {
+			return;
+		}
+		this.screenReaderNotification?.close();
+
+		const enabled = this.configurationService.getValue('editor.accessibilitySupport') === 'on';
+		const message = enabled
+			? localize('screenReaderEnabledExplanation', "Screen reader optimized mode is enabled.")
+			: localize('screenReaderDetectedExplanation.question', "Screen reader usage detected. Do you want to enable {0} to optimize the editor for screen reader usage?", 'editor.accessibilitySupport');
+		const choices: IPromptChoice[] = enabled ? [{
+			label: localize('screenReaderEnabledExplanation.turnOff', "Turn Off"),
+			run: () => this.configurationService.updateValue('editor.accessibilitySupport', 'off', ConfigurationTarget.USER)
+		}] : [{
+			label: localize('screenReaderDetectedExplanation.answerYes', "Yes"),
+			run: () => this.configurationService.updateValue('editor.accessibilitySupport', 'on', ConfigurationTarget.USER)
+		}, {
+			label: localize('screenReaderDetectedExplanation.answerNo', "No"),
+			run: () => this.configurationService.updateValue('editor.accessibilitySupport', 'off', ConfigurationTarget.USER)
+		}];
+		choices.push({
+			label: localize('screenReaderDetectedExplanation.answerLearnMore', "Learn More"),
+			run: () => this.openerService.open('https://code.visualstudio.com/docs/editor/accessibility#_screen-readers')
+		});
+
 		this.screenReaderNotification = this.notificationService.prompt(
 			Severity.Info,
-			localize('screenReaderDetectedExplanation.question', "Screen reader usage detected. Do you want to enable {0} to optimize the editor for screen reader usage?", 'editor.accessibilitySupport'),
-			[{
-				label: localize('screenReaderDetectedExplanation.answerYes', "Yes"),
-				run: () => {
-					this.configurationService.updateValue('editor.accessibilitySupport', 'on', ConfigurationTarget.USER);
-				}
-			}, {
-				label: localize('screenReaderDetectedExplanation.answerNo', "No"),
-				run: () => {
-					this.configurationService.updateValue('editor.accessibilitySupport', 'off', ConfigurationTarget.USER);
-				}
-			},
-			{
-				label: localize('screenReaderDetectedExplanation.answerLearnMore', "Learn More"),
-				run: () => {
-					this.openerService.open('https://code.visualstudio.com/docs/editor/accessibility#_screen-readers');
-				}
-			}],
+			message,
+			choices,
 			{
 				sticky: true,
 				priority: NotificationPriority.URGENT
 			}
 		);
 
-		Event.once(this.screenReaderNotification.onDidClose)(() => this.screenReaderNotification = null);
+		this.screenReaderNotificationCloseListener.value = this.screenReaderNotification.onDidClose(() => {
+			this.screenReaderNotification = null;
+			this.screenReaderNotificationCloseListener.clear();
+		});
 	}
+
 	private updateScreenReaderModeElement(visible: boolean): void {
 		if (visible) {
 			if (!this.screenReaderModeElement.value) {
@@ -96,18 +124,14 @@ export class AccessibilityStatus extends Disposable implements IWorkbenchContrib
 		}
 	}
 
-	private onScreenReaderModeChange(): void {
+	private shouldPromptScreenReader(): boolean {
+		return this.accessibilityService.isScreenReaderOptimized() && this.configurationService.getValue('editor.accessibilitySupport') === 'auto';
+	}
 
-		// We only support text based editors
-		const screenReaderDetected = this.accessibilityService.isScreenReaderOptimized();
-		if (screenReaderDetected) {
-			const screenReaderConfiguration = this.configurationService.getValue('editor.accessibilitySupport');
-			if (screenReaderConfiguration === 'auto') {
-				if (!this.promptedScreenReader) {
-					this.promptedScreenReader = true;
-					setTimeout(() => this.showScreenReaderNotification(), 100);
-				}
-			}
+	private onScreenReaderModeChange(): void {
+		if (!this.promptedScreenReader && this.shouldPromptScreenReader()) {
+			this.promptedScreenReader = true;
+			this.screenReaderPromptScheduler.schedule();
 		}
 
 		if (this.screenReaderNotification) {
