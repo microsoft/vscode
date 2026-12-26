@@ -555,6 +555,24 @@ suite('FindController', () => {
 		});
 	});
 
+	test('CMD+E escapes the selected text when regex is enabled', async () => {
+		await withAsyncTestCodeEditor([
+			'var x = (3 * 5)',
+			'var y = (3 * 5)',
+		], { serviceCollection: serviceCollection }, async (editor) => {
+			clipboardState = '';
+			const findController = editor.registerAndInstantiateContribution(TestFindController.ID, TestFindController);
+			findController.getState().change({ isRegex: true }, false);
+
+			editor.setSelection(new Selection(1, 9, 1, 16));
+			await editor.runAction(new StartFindWithSelectionAction());
+
+			const findState = findController.getState();
+			assert.deepStrictEqual([findState.searchString, findState.matchesCount], ['\\(3 \\* 5\\)', 2]);
+			findController.dispose();
+		});
+	});
+
 	test('issue #109756, CMD+E with empty cursor should always work', async () => {
 		await withAsyncTestCodeEditor([
 			'ABC',

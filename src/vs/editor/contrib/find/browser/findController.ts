@@ -341,7 +341,11 @@ export class CommonFindController extends Disposable implements IEditorContribut
 		} else if (opts.seedSearchStringFromSelection === 'multiple' && !opts.updateSearchScope) {
 			const selectionSearchString = getSelectionSearchString(this._editor, opts.seedSearchStringFromSelection);
 			if (selectionSearchString) {
-				stateChanges.searchString = selectionSearchString;
+				if (this._state.isRegex) {
+					stateChanges.searchString = strings.escapeRegExpCharacters(selectionSearchString);
+				} else {
+					stateChanges.searchString = selectionSearchString;
+				}
 			}
 		}
 
