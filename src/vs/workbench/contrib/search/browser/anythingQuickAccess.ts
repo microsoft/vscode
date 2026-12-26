@@ -613,10 +613,31 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			return [];
 		}
 
-		// Perform sorting (top results by score)
+		// A space-separated path with consecutive directory names and a file name prefix is a stronger
+		// match than unrelated fuzzy hits on each word. Keep ordinary fuzzy ordering within both groups.
+		const pathMatches = new Set<IAnythingQuickPickItem>();
+		const pieces = query.values?.map(piece => piece.normalizedLowercase);
+		if (!query.containsPathSeparator && pieces && pieces.length > 1) {
+			for (const pick of filePicks) {
+				const segments = pick.resource?.path.toLowerCase().split('/');
+				if (!segments || segments.length < pieces.length) {
+					continue;
+				}
+				const start: number = segments.length - pieces.length;
+				if (pieces.every((piece, index): boolean => index === pieces.length - 1
+					? segments[start + index].startsWith(piece)
+					: segments[start + index] === piece)) {
+					pathMatches.add(pick);
+				}
+			}
+		}
+
+		const compareByFuzzyScore = createItemsByFuzzyScoreComparator(query, true, quickPickItemScorerAccessor, this.pickState.scorerCache);
 		const sortedAnythingPicks = top(
 			[...filePicks, ...symbolPicks],
-			createItemsByFuzzyScoreComparator(query, true, quickPickItemScorerAccessor, this.pickState.scorerCache),
+			pathMatches.size > 0
+				? (a, b) => Number(pathMatches.has(b)) - Number(pathMatches.has(a)) || compareByFuzzyScore(a, b)
+				: compareByFuzzyScore,
 			AnythingQuickAccessProvider.MAX_RESULTS
 		);
 
