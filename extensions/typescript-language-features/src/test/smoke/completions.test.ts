@@ -196,6 +196,24 @@ suite.skip('TypeScript Completions', () => {
 		});
 	});
 
+	test('Should complete quoted property names that start with `#`. #354625', async () => {
+		await enumerateConfig(testDocumentUri, Config.insertMode, insertModes, async config => {
+			const editor = await createTestEditor(testDocumentUri,
+				`const obj = { '#/details/bic': 1, '#/details/iban': 2 };`,
+				`obj['#/details/b$0'];`,
+			);
+
+			await acceptFirstSuggestion(testDocumentUri, _disposables);
+
+			assertEditorContents(editor,
+				joinLines(
+					`const obj = { '#/details/bic': 1, '#/details/iban': 2 };`,
+					`obj['#/details/bic'];`,
+				),
+				`Config: ${config}`);
+		});
+	});
+
 	test('completeFunctionCalls should complete function parameters when at end of word', async () => {
 		await updateConfig(testDocumentUri, { [Config.completeFunctionCalls]: true });
 
