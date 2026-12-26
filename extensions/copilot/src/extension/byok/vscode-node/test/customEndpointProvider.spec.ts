@@ -789,6 +789,76 @@ describe('CustomEndpointBYOKModelProvider', () => {
 			});
 		});
 
+		it('applies configured repetition_penalty to the request body', () => {
+			const metadata: IChatModelInformation = {
+				...makeMetadata(undefined),
+				modelOptions: {
+					repetition_penalty: 1.1,
+				},
+			};
+			const endpoint = instaService.createInstance(CustomEndpointOAIEndpoint,
+				metadata,
+				'test-api-key',
+				'https://api.example.com/v1/chat/completions');
+			const body = endpoint.createRequestBody({
+				debugName: 'test',
+				messages: [{
+					role: Raw.ChatRole.User,
+					content: [{ type: Raw.ChatCompletionContentPartKind.Text, text: 'Hello' }]
+				}],
+				requestId: 'test-req-repetition-penalty',
+				postOptions: {
+					temperature: 0.1,
+					top_p: 1,
+					stream: true,
+				},
+				finishedCb: undefined,
+				location: ChatLocation.Other,
+			});
+
+			expect(body.repetition_penalty).toBe(1.1);
+		});
+
+		it('applies configured top_k, min_p, and presence_penalty to the request body', () => {
+			const metadata: IChatModelInformation = {
+				...makeMetadata(undefined),
+				modelOptions: {
+					top_k: 20,
+					min_p: 0,
+					presence_penalty: 0,
+				},
+			};
+			const endpoint = instaService.createInstance(CustomEndpointOAIEndpoint,
+				metadata,
+				'test-api-key',
+				'https://api.example.com/v1/chat/completions');
+			const body = endpoint.createRequestBody({
+				debugName: 'test',
+				messages: [{
+					role: Raw.ChatRole.User,
+					content: [{ type: Raw.ChatCompletionContentPartKind.Text, text: 'Hello' }]
+				}],
+				requestId: 'test-req-sampling-params',
+				postOptions: {
+					temperature: 0.1,
+					top_p: 1,
+					stream: true,
+				},
+				finishedCb: undefined,
+				location: ChatLocation.Other,
+			});
+
+			expect({
+				topK: body.top_k,
+				minP: body.min_p,
+				presencePenalty: body.presence_penalty,
+			}).toEqual({
+				topK: 20,
+				minP: 0,
+				presencePenalty: 0,
+			});
+		});
+
 		it('omits sampling parameters configured as null', () => {
 			const metadata: IChatModelInformation = {
 				...makeMetadata(undefined),
