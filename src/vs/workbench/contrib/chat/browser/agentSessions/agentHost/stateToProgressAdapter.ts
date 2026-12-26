@@ -11,6 +11,7 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { escapeMarkdownLinkLabel, escapeMarkdownSyntaxTokens, IMarkdownString, MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { escapeIcons } from '../../../../../../base/common/iconLabels.js';
+import { detectImageMimeType } from '../../../../../../base/common/image.js';
 import { type Tokens } from '../../../../../../base/common/marked/marked.js';
 import { rewriteMarkdownLinks as rewriteMarkdownSource } from '../../../../../../base/common/markdownLinks.js';
 import { readSlashCommandResource } from '../../../../../../platform/agentHost/common/meta/agentSlashCommandOutputMeta.js';
@@ -2016,7 +2017,9 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 		} catch {
 			bytes = undefined;
 		}
-		if (!attachment.contentType.startsWith('image/')) {
+		// Legacy pasted images can lack the required content type.
+		const contentType = attachment.contentType ?? (attachment.displayKind === 'image' && bytes ? detectImageMimeType(bytes) : undefined);
+		if (!contentType?.startsWith('image/')) {
 			return {
 				kind: 'generic',
 				id: generateUuid(),
@@ -2040,7 +2043,7 @@ function messageAttachmentToVariableEntry(attachment: MessageAttachment, resourc
 			id: generateUuid(),
 			name: attachment.label || 'image',
 			value: bytes,
-			mimeType: attachment.contentType,
+			mimeType: contentType,
 			isURL: false,
 			_meta: attachment._meta,
 		};

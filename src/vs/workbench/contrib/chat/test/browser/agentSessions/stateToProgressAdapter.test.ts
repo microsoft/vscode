@@ -660,6 +660,31 @@ suite('stateToProgressAdapter', () => {
 		}], 'local'), /Scheme is missing/);
 	});
 
+	test('restores legacy pasted images without a content type only for recognized image data', () => {
+		const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=';
+		const pasted = { type: MessageAttachmentKind.EmbeddedResource as const, label: 'Pasted Image', displayKind: 'image', data: png };
+		const attachments = [
+			pasted,
+			{ ...pasted, data: 'AQID' },
+			{ ...pasted, displayKind: undefined },
+			{ ...pasted, contentType: 'application/octet-stream' },
+			{ ...pasted, contentType: 'image/png', displayKind: undefined },
+		] as Message['attachments'];
+
+		const restored = messageAttachmentsToVariableData(attachments, 'local')?.variables;
+		assert.deepStrictEqual(restored?.map(entry => [
+			entry.kind,
+			entry.kind === 'image' ? entry.mimeType : undefined,
+			entry.value instanceof Uint8Array ? encodeBase64(VSBuffer.wrap(entry.value)) : entry.value,
+		]), [
+			['image', 'image/png', png],
+			['generic', undefined, 'AQID'],
+			['generic', undefined, png],
+			['generic', undefined, png],
+			['image', 'image/png', png],
+		]);
+	});
+
 	test('restores embedded resources with invalid base64 data without throwing', () => {
 		const restored = messageAttachmentsToVariableData([{
 			type: MessageAttachmentKind.EmbeddedResource,
