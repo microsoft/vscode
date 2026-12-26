@@ -7,12 +7,16 @@ import * as dom from '../../../../../base/browser/dom.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { EditorMarkdownCodeBlockRenderer } from '../../../../../editor/browser/widget/markdownRenderer/browser/editorMarkdownCodeBlockRenderer.js';
+import { EDITOR_FONT_DEFAULTS } from '../../../../../editor/common/config/fontInfo.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatQuestion, IChatQuestionCarousel } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { ChatQuestionCarouselPart, IChatQuestionCarouselOptions } from '../../../../contrib/chat/browser/widget/chatContentParts/chatQuestionCarouselPart.js';
 import { IChatContentPartRenderContext, InlineTextModelCollection } from '../../../../contrib/chat/browser/widget/chatContentParts/chatContentParts.js';
-import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureCondition } from '../fixtureUtils.js';
+import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition, waitForFixtureDomCondition } from '../fixtureUtils.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { IChatInputSuggestionService } from '../../../../contrib/chat/common/sessionObserver/chatSessionObserver.js';
@@ -62,6 +66,8 @@ function renderCarousel(context: ComponentFixtureContext, carousel: IChatQuestio
 	const instantiationService = createEditorServices(disposableStore, {
 		colorTheme: context.theme,
 		additionalServices: (reg) => {
+			registerWorkbenchServices(reg);
+			reg.defineInstance(IConfigurationService, new TestConfigurationService({ editor: { fontFamily: EDITOR_FONT_DEFAULTS.fontFamily } }));
 			reg.defineInstance(ILabelService, new class extends mock<ILabelService>() {
 				override getUriLabel(uri: URI): string { return uri.path; }
 			}());
@@ -74,6 +80,8 @@ function renderCarousel(context: ComponentFixtureContext, carousel: IChatQuestio
 			}());
 		},
 	});
+
+	instantiationService.get(IMarkdownRendererService).setDefaultCodeBlockRenderer(instantiationService.createInstance(EditorMarkdownCodeBlockRenderer));
 
 	const part = disposableStore.add(
 		instantiationService.createInstance(
@@ -390,6 +398,23 @@ function createDeploymentCarousel(optionCount: number, description: string | und
 const defaultThemes = ['darkModern', 'light2026', 'darkPlus', 'lightPlus', 'visualStudioDark', 'visualStudioLight', 'darkHighContrast', 'lightHighContrast'] as const;
 
 export default defineThemedFixtureGroup({ path: 'chat/' }, {
+	CopyableCodeBlocks: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: defaultThemes,
+		render: async context => {
+			renderCarousel(context, createCarousel([{
+				id: 'command-output',
+				type: 'text',
+				title: 'Inspect the command',
+				message: new MarkdownString("Do not execute this harmless example.\n\n```bash\nprintf 'copy-test\\n'\necho $(pwd)\n```", { supportThemeIcons: true }),
+			}]));
+			await waitForFixtureDomCondition(context.container, () => {
+				const code = context.container.querySelector('.monaco-tokenized-source')?.textContent;
+				return code?.includes("printf 'copy-test\\n'") === true && code.includes('echo $(pwd)');
+			}, context.disposableStore);
+		},
+	}),
+
 	SingleTextQuestion: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: (context) => renderCarousel(context, createCarousel([textQuestion])),

@@ -6,6 +6,8 @@
 import * as dom from '../../../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
+import { Action } from '../../../../../../base/common/actions.js';
+import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString, isMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { KeyCode } from '../../../../../../base/common/keyCodes.js';
@@ -17,6 +19,8 @@ import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { localize } from '../../../../../../nls.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
+import { HiddenItemStrategy, WorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
+import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
 import { defaultButtonStyles, defaultCheckboxStyles, defaultInputBoxStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
@@ -226,6 +230,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@ITerminalChatService private readonly _terminalChatService: ITerminalChatService,
 		@IChatInputSuggestionService suggestions: IChatInputSuggestionService,
+		@IClipboardService private readonly _clipboardService: IClipboardService,
 	) {
 		super();
 
@@ -943,7 +948,41 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 	/** Renders question text as chat markdown, with tables that scroll sideways instead of being clipped by the card. */
 	private renderQuestionMarkdown(selector: string, markdown: IMarkdownString, store: DisposableStore): HTMLElement {
 		const container = dom.$(selector);
-		const rendered = store.add(this._markdownRenderer.render(markdown, { markedOptions: { gfm: true, breaks: true } }));
+		const codeBlocks: string[] = [];
+		const rendered = store.add(this._markdownRenderer.render(markdown, {
+			markedOptions: { gfm: true, breaks: true },
+			markedExtensions: [{
+				walkTokens: token => {
+					if (token.type === 'code') {
+						codeBlocks.push(token.text);
+					}
+				},
+			}],
+			asyncRenderCallback: () => this._onDidChangeHeight.fire(),
+		}));
+		for (const [index, codeBlock] of rendered.element.querySelectorAll<HTMLElement>('.code[data-code]').entries()) {
+			const code = codeBlocks[index];
+			const wrapper = dom.$('.chat-question-code-block');
+			codeBlock.replaceWith(wrapper);
+			const actions = dom.append(wrapper, dom.$('.chat-question-code-block-actions'));
+			const toolbar = store.add(this._instantiationService.createInstance(WorkbenchToolBar, actions, {
+				hiddenItemStrategy: HiddenItemStrategy.NoHide,
+				ariaLabel: localize('chat.questionCarousel.codeBlockActions', "Code block actions"),
+			}));
+			toolbar.setActions([store.add(new Action(
+				'chat.questionCarousel.copyCode',
+				localize('chat.questionCarousel.copyCode', "Copy Code"),
+				ThemeIcon.asClassName(Codicon.copy),
+				true,
+				() => this._clipboardService.writeText(code),
+			))]);
+			store.add(toolbar.actionRunner.onDidRun(event => {
+				if (event.error) {
+					onUnexpectedError(event.error);
+				}
+			}));
+			wrapper.appendChild(codeBlock);
+		}
 		container.appendChild(rendered.element);
 
 		const layoutParticipants = new Lazy(() => {
