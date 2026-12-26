@@ -6,6 +6,7 @@
 import * as dom from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { isMacintosh } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -223,7 +224,9 @@ export class UpdateTooltip extends Disposable {
 				break;
 			case DisablementReason.DisabledByEnvironment:
 				this.renderMessage(
-					localize('updateTooltip.disabledByEnvironment', "Updates are disabled by the --disable-updates command line flag."),
+					isMacintosh
+						? localize('updateTooltip.disabledByEnvironmentMac', "Updates are disabled by the --disable-updates command line flag or the DISABLE_UPDATE_CHECK environment variable.")
+						: localize('updateTooltip.disabledByEnvironment', "Updates are disabled by the --disable-updates command line flag."),
 					Codicon.warning);
 				break;
 			case DisablementReason.ManuallyDisabled:
@@ -298,8 +301,11 @@ export class UpdateTooltip extends Disposable {
 		this.renderMessage(localize('updateTooltip.checkingPleaseWait', "Checking for updates, please wait..."));
 	}
 
-	private renderAvailableForDownload({ update }: AvailableForDownload) {
+	private renderAvailableForDownload({ update, requiresElevation }: AvailableForDownload) {
 		this.renderTitleAndInfo(localize('updateTooltip.updateAvailableTitle', "Update Available"), update);
+		if (requiresElevation) {
+			this.renderMessage(localize('updateTooltip.requiresElevation', "macOS may ask for administrator approval to add the helper tool that installs this update."), Codicon.shield);
+		}
 		this.renderActionButton(localize('updateTooltip.downloadButton', "Download"), 'update.downloadNow');
 	}
 

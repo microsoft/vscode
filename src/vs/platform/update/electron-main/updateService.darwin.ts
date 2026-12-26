@@ -23,7 +23,7 @@ import { IProductService } from '../../product/common/productService.js';
 import { asJson, IRequestService } from '../../request/common/request.js';
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
-import { AvailableForDownload, ENABLE_EARLY_STAGING_SETTING, IQuitAndInstallOptions, IUpdate, State, StateType, UpdateType } from '../common/update.js';
+import { CheckingForUpdates, ENABLE_EARLY_STAGING_SETTING, IQuitAndInstallOptions, IUpdate, State, StateType, UpdateType } from '../common/update.js';
 import { IMeteredConnectionService } from '../../meteredConnection/common/meteredConnection.js';
 import { AbstractUpdateService, createUpdateURL, getUpdateRequestHeaders, IUpdateURLOptions, UpdateErrorCategory, UpdateErrorClassification, UpdateErrorEvent } from './abstractUpdateService.js';
 
@@ -270,9 +270,13 @@ async function pathTraversesSymlink(targetPath: string | undefined): Promise<boo
 	}
 }
 
+function checkWriteAccess(targetPath: string): Promise<void> {
+	return access(targetPath, fsConstants.W_OK);
+}
+
 async function isPathWritable(targetPath: string): Promise<boolean> {
 	try {
-		await access(targetPath, fsConstants.W_OK);
+		await checkWriteAccess(targetPath);
 		return true;
 	} catch {
 		return false;
@@ -537,6 +541,9 @@ export interface IDarwinUpdateHost {
 	readonly onUpdateNotAvailable: Event<void>;
 	readonly onUpdateAvailable: Event<void>;
 	readonly onUpdateDownloaded: Event<IUpdate>;
+	readonly updateChecksDisabled: boolean;
+	checkWriteAccess(targetPath: string): Promise<void>;
+	isDirectContentsWriteEnabled(): boolean;
 	registerEarlyStaging(enabled: boolean): void;
 	setFeedURL(url: string, headers: Record<string, string> | undefined): void;
 	checkForUpdates(): void;
@@ -559,6 +566,9 @@ function createElectronHost(): IDarwinUpdateHost {
 			productVersion,
 			timestamp: releaseDate instanceof Date ? releaseDate.getTime() || undefined : releaseDate,
 		})),
+		updateChecksDisabled: process.env['DISABLE_UPDATE_CHECK'] !== undefined,
+		checkWriteAccess,
+		isDirectContentsWriteEnabled: () => electron.systemPreferences.getUserDefault('SquirrelMacEnableDirectContentsWrite', 'boolean'),
 		registerEarlyStaging: enabled => electron.systemPreferences.registerDefaults({ SquirrelMacEnableEarlyStaging: enabled }),
 		setFeedURL: (url, headers) => electron.autoUpdater.setFeedURL({ url, headers }),
 		checkForUpdates: () => electron.autoUpdater.checkForUpdates(),
@@ -569,6 +579,7 @@ function createElectronHost(): IDarwinUpdateHost {
 
 export class DarwinUpdateService extends AbstractUpdateService implements IRelaunchHandler {
 
+	private downloadRequiresElevation = false;
 	private earlyStagingDefault: boolean | undefined;
 	private pendingCheckEarlyStaging: boolean | undefined;
 	private activeDownload: IActiveDownload | undefined;
@@ -834,6 +845,48 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		return this.earlyStagingDefault ?? defaultValue ?? false;
 	}
 
+	protected override get updatesDisabledByEnvironment(): boolean {
+		return super.updatesDisabledByEnvironment || this.host.updateChecksDisabled;
+	}
+
+	private async getInstallAccess(): Promise<'writable' | 'requiresElevation' | 'unavailable'> {
+		const bundlePath = findAppBundlePath(this.environmentMainService.appRoot);
+		if (!bundlePath) {
+			this.logService.warn('update#getInstallAccess - failed to locate application bundle');
+			return 'unavailable';
+		}
+
+		try {
+			const target = await realpath(bundlePath);
+			await this.host.checkWriteAccess(target);
+			if (!this.host.isDirectContentsWriteEnabled()) {
+				await this.host.checkWriteAccess(path.dirname(target));
+			}
+			return 'writable';
+		} catch (error) {
+			if (error.code === 'EACCES' || error.code === 'EPERM') {
+				return 'requiresElevation';
+			}
+
+			// Squirrel rejects read-only volumes before it considers launching a privileged helper.
+			if (error.code === 'EROFS') {
+				this.logService.trace('update#getInstallAccess - application is on a read-only volume');
+			} else {
+				this.logService.warn('update#getInstallAccess - failed to check application permissions', error);
+			}
+			return 'unavailable';
+		}
+	}
+
+	protected override get supportsUpdateOverwrite(): boolean {
+		// Replacing a pending update would prompt for administrator credentials again.
+		return super.supportsUpdateOverwrite && !this.downloadRequiresElevation;
+	}
+
+	protected override async canOverwriteUpdate(): Promise<boolean> {
+		return await this.getInstallAccess() === 'writable';
+	}
+
 	private onCheckingForUpdate(): void {
 		this.logService.trace('update#onCheckingForUpdate - Electron autoUpdater is checking for updates');
 	}
@@ -940,45 +993,55 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		return url;
 	}
 
-	protected doCheckForUpdates(explicit: boolean, pendingCommit?: string): void {
-		if (!this.quality) {
+	protected async doCheckForUpdates(explicit: boolean, pendingCommit?: string): Promise<void> {
+		const previous = this.state;
+		// Overwrites already checked access before discarding the pending update.
+		const access = pendingCommit ? 'writable' : await this.getInstallAccess();
+		if (this.state !== previous || !this.quality || this._store.isDisposed) {
 			return;
 		}
 
-		this.setState(State.CheckingForUpdates(explicit));
+		if (!explicit && access === 'unavailable') {
+			if (previous.type === StateType.AvailableForDownload) {
+				this.setState(State.Idle(UpdateType.Archive));
+			}
+			return;
+		}
+
+		const requiresElevation = access === 'requiresElevation';
+		if (!explicit && previous.type === StateType.AvailableForDownload && requiresElevation) {
+			return;
+		}
+
+		const check = State.CheckingForUpdates(explicit);
+		this.setState(check);
 
 		const internalOrg = this.getInternalOrg();
 		const background = !explicit && !internalOrg;
+		const commit = pendingCommit ?? this.productService.commit!;
 
-		// When connection is metered and this is not an explicit check, avoid electron call as to not to trigger auto-download.
-		if (!explicit && this.meteredConnectionService.isConnectionMetered) {
-			const url = this.getUpdateFeedUrl(this.quality, pendingCommit ?? this.productService.commit!, { background, internalOrg });
-			if (!url) {
-				this.setState(State.Idle(UpdateType.Archive));
-				return;
-			}
-			this.logService.info('update#doCheckForUpdates - checking for update without auto-download because connection is metered');
-			this.checkForUpdateNoDownload(url);
-			return;
-		}
-
-		const url = this.buildUpdateFeedUrl(this.quality, pendingCommit ?? this.productService.commit!, { background, internalOrg });
-
+		// Electron automatically downloads the update and can prompt for credentials before restart.
+		const checkOnly = !explicit && (requiresElevation || this.meteredConnectionService.isConnectionMetered);
+		const url = checkOnly
+			? this.getUpdateFeedUrl(this.quality, commit, { background, internalOrg })
+			: this.buildUpdateFeedUrl(this.quality, commit, { background, internalOrg });
 		if (!url) {
 			this.setState(State.Idle(UpdateType.Archive));
 			return;
 		}
 
+		if (checkOnly) {
+			this.logService.info('update#doCheckForUpdates - checking without auto-download', { requiresElevation });
+			void this.checkForUpdateNoDownload(url, check, requiresElevation);
+			return;
+		}
+
 		this.logService.trace('update#doCheckForUpdates - using Electron autoUpdater', { url, explicit, background });
+		this.downloadRequiresElevation = access !== 'writable';
 		this.host.checkForUpdates();
 	}
 
-	/**
-	 * Manually check the update feed URL without triggering Electron's auto-download.
-	 * Used when connection is metered or in the embedded app.
-	 * @param canInstall When false, signals that the update cannot be installed from this app.
-	 */
-	private async checkForUpdateNoDownload(url: string, canInstall?: boolean): Promise<void> {
+	private async checkForUpdateNoDownload(url: string, check: CheckingForUpdates, requiresElevation: boolean): Promise<void> {
 		const headers = getUpdateRequestHeaders(this.productService.version);
 		this.logService.trace('update#checkForUpdateNoDownload - checking update server', { url, headers });
 
@@ -988,17 +1051,25 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 			this.logService.trace('update#checkForUpdateNoDownload - response', { statusCode });
 
 			const update = await asJson<IUpdate>(context);
+
+			// Disabling and re-enabling updates can start a new check while this request is in flight.
+			if (this.state !== check) {
+				return;
+			}
+
 			if (!update || !update.url || !update.version || !update.productVersion) {
 				this.logService.trace('update#checkForUpdateNoDownload - no update available');
-				const notAvailable = this.state.type === StateType.CheckingForUpdates && this.state.explicit;
-				this.setState(State.Idle(UpdateType.Archive, undefined, notAvailable || undefined));
+				this.setState(State.Idle(UpdateType.Archive));
 			} else {
 				this.logService.trace('update#checkForUpdateNoDownload - update available', { version: update.version, productVersion: update.productVersion });
-				this.setState(State.AvailableForDownload(update, canInstall));
+				this.setState(State.AvailableForDownload(update, requiresElevation));
 			}
 		} catch (err) {
 			this.logService.error('update#checkForUpdateNoDownload - failed to check for update', err);
-			this.setState(State.Idle(UpdateType.Archive));
+
+			if (this.state === check) {
+				this.setState(State.Idle(UpdateType.Archive));
+			}
 		}
 	}
 
@@ -1057,15 +1128,9 @@ export class DarwinUpdateService extends AbstractUpdateService implements IRelau
 		this.setState(State.Idle(UpdateType.Archive, undefined, notAvailable || undefined));
 	}
 
-	protected override async doDownloadUpdate(state: AvailableForDownload): Promise<void> {
-		// Rebuild feed URL and trigger download via Electron's auto-updater
-		const url = this.buildUpdateFeedUrl(this.quality!, state.update.version, { internalOrg: this.getInternalOrg() });
-		if (!url) {
-			this.setState(State.Idle(UpdateType.Archive));
-			return;
-		}
-		this.setState(State.CheckingForUpdates(true));
-		this.host.checkForUpdates();
+	protected override async doDownloadUpdate(): Promise<void> {
+		// The feed must be relative to the running build, not the update we just found.
+		await this.doCheckForUpdates(true);
 	}
 
 	protected override doQuitAndInstall(options?: IQuitAndInstallOptions): void {
