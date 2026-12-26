@@ -7,6 +7,7 @@ import { CompletionItem, CompletionItemKind, ExtensionContext, languages, Positi
 import { Disposable, LanguageClientOptions, ProvideCompletionItemsSignature, NotificationType, BaseLanguageClient, DocumentRangeFormattingParams, DocumentRangeFormattingRequest } from 'vscode-languageclient';
 import { getCustomDataSource } from './customData';
 import { RequestService, serveFileSystemRequests } from './requests';
+import { registerDropOrPasteResourceSupport } from './dropOrPaste/dropOrPasteResource';
 
 namespace CustomDataChangedNotification {
 	export const type: NotificationType<string[]> = new NotificationType('css/customDataChanged');
@@ -41,6 +42,7 @@ export async function startClient(context: ExtensionContext, newLanguageClient: 
 	const customDataSource = getCustomDataSource(context.subscriptions);
 
 	const documentSelector = ['css', 'scss', 'less'];
+	context.subscriptions.push(registerDropOrPasteResourceSupport(documentSelector));
 
 	const formatterRegistrations: FormatterRegistration[] = documentSelector.map(languageId => ({
 		languageId, settingId: `${languageId}.format.enable`, provider: undefined

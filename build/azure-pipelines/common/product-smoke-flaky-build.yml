@@ -110,6 +110,7 @@ jobs:
               $ErrorActionPreference = "Stop"
               exec { pnpm run gulp `
                 compile-extension:configuration-editing `
+                compile-extension:css-language-features-client `
                 compile-extension:css-language-features-server `
                 compile-extension:emmet `
                 compile-extension:git `
@@ -135,6 +136,7 @@ jobs:
               set -e
               pnpm run gulp \
                 compile-extension:configuration-editing \
+                compile-extension:css-language-features-client \
                 compile-extension:css-language-features-server \
                 compile-extension:emmet \
                 compile-extension:git \

@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { getDocumentDir, Mimes, Schemes } from './shared';
 import { UriList } from './uriList';
+import { formatCssUrl, isInsideCssUrl } from './resourceUrls';
 
 class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vscode.DocumentPasteEditProvider {
 
@@ -23,15 +24,15 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 			return;
 		}
 
-		const snippet = await this.createUriListSnippet(document.uri, uriList);
-		if (!snippet || token.isCancellationRequested) {
+		const edit = this.createUriListEdit(document.uri, uriList);
+		if (!edit || token.isCancellationRequested) {
 			return;
 		}
 
 		return {
 			kind: this.kind,
-			title: snippet.label,
-			insertText: snippet.snippet.value,
+			title: edit.label,
+			insertText: edit.text,
 			yieldTo: this.pasteAsCssUrlByDefault(document, position) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
 		};
 	}
@@ -43,20 +44,23 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 		_context: vscode.DocumentPasteEditContext,
 		token: vscode.CancellationToken
 	): Promise<vscode.DocumentPasteEdit[] | undefined> {
+		if (!ranges.length) {
+			return;
+		}
 		const uriList = await this.getUriList(dataTransfer);
 		if (!uriList.entries.length || token.isCancellationRequested) {
 			return;
 		}
 
-		const snippet = await this.createUriListSnippet(document.uri, uriList);
-		if (!snippet || token.isCancellationRequested) {
+		const edit = this.createUriListEdit(document.uri, uriList);
+		if (!edit || token.isCancellationRequested) {
 			return;
 		}
 
 		return [{
 			kind: this.kind,
-			title: snippet.label,
-			insertText: snippet.snippet.value,
+			title: edit.label,
+			insertText: edit.text,
 			yieldTo: this.pasteAsCssUrlByDefault(document, ranges[0].start) ? [] : [vscode.DocumentDropOrPasteEditKind.Empty.append('uri')]
 		}];
 	}
@@ -79,25 +83,14 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 		return new UriList(uris.map(uri => ({ uri, str: uri.toString(true) })));
 	}
 
-	private async createUriListSnippet(docUri: vscode.Uri, uriList: UriList): Promise<{ readonly snippet: vscode.SnippetString; readonly label: string } | undefined> {
+	private createUriListEdit(docUri: vscode.Uri, uriList: UriList): { readonly text: string; readonly label: string } | undefined {
 		if (!uriList.entries.length) {
 			return;
 		}
 
-		const snippet = new vscode.SnippetString();
-		for (let i = 0; i < uriList.entries.length; i++) {
-			const uri = uriList.entries[i];
-			const relativePath = getRelativePath(getDocumentDir(docUri), uri.uri);
-			const urlText = relativePath ?? uri.str;
-
-			snippet.appendText(`url(${urlText})`);
-			if (i !== uriList.entries.length - 1) {
-				snippet.appendText(' ');
-			}
-		}
-
+		const documentDir = getDocumentDir(docUri);
 		return {
-			snippet,
+			text: uriList.entries.map(({ uri, str }) => formatCssUrl(getRelativePath(documentDir, uri) ?? str)).join(' '),
 			label: uriList.entries.length > 1
 				? vscode.l10n.t('Insert url() Functions')
 				: vscode.l10n.t('Insert url() Function')
@@ -105,13 +98,7 @@ class DropOrPasteResourceProvider implements vscode.DocumentDropEditProvider, vs
 	}
 
 	private pasteAsCssUrlByDefault(document: vscode.TextDocument, position: vscode.Position): boolean {
-		const regex = /url\(.+?\)/gi;
-		for (const match of Array.from(document.lineAt(position.line).text.matchAll(regex))) {
-			if (position.character > match.index && position.character < match.index + match[0].length) {
-				return false;
-			}
-		}
-		return true;
+		return !isInsideCssUrl(document.lineAt(position.line).text, position.character);
 	}
 }
 
