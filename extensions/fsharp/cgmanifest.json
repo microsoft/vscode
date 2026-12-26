@@ -6,7 +6,7 @@
 				"git": {
 					"name": "ionide/ionide-fsgrammar",
 					"repositoryUrl": "https://github.com/ionide/ionide-fsgrammar",
-					"commitHash": "0cb968a4b8fdb2e0656b95342cdffbeff04a1248"
+					"commitHash": "25a6e728d7eb5c80774898e41956e95e28da5707"
 				}
 			},
 			"license": "MIT",
