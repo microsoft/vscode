@@ -4,22 +4,26 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
+import { IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
-import { IDisposable } from '../../../../../../base/common/lifecycle.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDialogService, IConfirmation, IConfirmationResult } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { ServiceIdentifier } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatWidgetService, IChatWidget, IChatAccessibilityService } from '../../../browser/chat.js';
+import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { IChatEditingSession, IModifiedFileEntry } from '../../../common/editing/chatEditingService.js';
 import { type IChatSendRequestOptions, IChatService } from '../../../common/chatService/chatService.js';
-import { IChatModel, IChatRequestModel } from '../../../common/model/chatModel.js';
+import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
-import { ChatModeKind } from '../../../common/constants.js';
+import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { registerChatTitleActions } from '../../../browser/actions/chatTitleActions.js';
 import { MockChatWidgetService } from '../widget/mockChatWidget.js';
@@ -80,6 +84,109 @@ suite('RetryChatAction', () => {
 			getModeRequestOptions: () => ({}),
 		};
 	}
+
+	function setupShortcut() {
+		const sessionResource = URI.parse('test://session');
+		const request = createMockRequest('last');
+		const response = { ...createMockResponseVM(sessionResource, request.id), isComplete: true, response: { value: [] } };
+		const active = observableValue('active', false);
+		const blocked = observableValue('blocked', false);
+		const readOnly = observableValue('readOnly', false);
+		const model = upcastPartial<IChatModel>({
+			lastRequest: request, getRequests: () => [request],
+			hasActiveRequest: active, isInputBlocked: blocked, isReadOnly: readOnly,
+		});
+		const items = [response];
+		const domNode = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
+		store.add(toDisposable(() => domNode.remove()));
+		domNode.focus();
+		const input = { isManagedSettingsRefreshBlocked: false };
+		const sent: string[] = [];
+		const chatService = new class extends MockChatService {
+			override getSession() { return model; }
+			override async resendRequest(target: IChatRequestModel, options?: IChatSendRequestOptions, _preserveId?: boolean, canRetry?: () => boolean) {
+				await Promise.resolve();
+				if (canRetry && !canRetry()) {
+					return;
+				}
+				sent.push(target.id);
+				options?.onDidCreateResponse?.(upcastPartial<IChatResponseModel>({}));
+			}
+		};
+		const accessibility = upcastPartial<IChatAccessibilityService>({ acceptRequest: () => { sent.push('announced'); } });
+		const widget: IChatWidget = Object.create(ChatWidget.prototype, {
+			domNode: { value: domNode },
+			viewModel: { value: { sessionResource, model, getItems: () => items } },
+			input: { value: input },
+			location: { value: ChatAgentLocation.Chat },
+			chatService: { value: chatService },
+			chatAccessibilityService: { value: accessibility },
+			getSelectedModelRequestOptions: { value: () => ({}) },
+			getModeRequestOptions: { value: () => ({}) },
+		});
+		instantiationService.set(IHostService, upcastPartial<IHostService>({ hasFocus: true }));
+		instantiationService.set(IChatWidgetService, new class extends MockChatWidgetService {
+			override getAllWidgets() { return [widget]; }
+			override getWidgetBySessionResource() { return widget; }
+		});
+		instantiationService.set(IChatService, chatService);
+		instantiationService.set(IChatAccessibilityService, accessibility);
+		instantiationService.set(IConfigurationService, new TestConfigurationService());
+		instantiationService.set(IDialogService, upcastPartial<IDialogService>({}));
+		const command = CommandsRegistry.getCommand('workbench.action.chat.retry')!;
+		return { retry: (...args: unknown[]) => command.handler(instantiationService, ...args), sent, active, blocked, readOnly, response, items, domNode, input };
+	}
+
+	test('a shortcut reruns only the focused chat and announces the replacement', async () => {
+		const { retry, sent, domNode } = setupShortcut();
+		await retry();
+		domNode.blur();
+		await retry();
+		assert.deepStrictEqual(sent, ['last', 'announced']);
+	});
+
+	test('a stale explicit response never retries the focused last row', async () => {
+		const { retry, sent, response } = setupShortcut();
+		await retry(createMockResponseVM(response.sessionResource, 'older'));
+		assert.deepStrictEqual(sent, []);
+	});
+
+	test('the shortcut ignores incomplete, stale and empty transcripts', async () => {
+		const { retry, response, items, sent } = setupShortcut();
+		response.isComplete = false;
+		await retry();
+		response.isComplete = true;
+		response.requestId = 'older';
+		await retry();
+		items.pop();
+		await retry();
+		assert.deepStrictEqual(sent, []);
+	});
+
+	test('the shortcut ignores a notification without a Retry footer', async () => {
+		const { retry, response, sent } = setupShortcut();
+		Object.assign(response.response, { value: [{ kind: 'systemNotification', renderInlineTiming: true, content: new MarkdownString('Done') }] });
+		await retry();
+		assert.deepStrictEqual(sent, []);
+	});
+
+	test('the shortcut ignores active, blocked and read-only sessions', async () => {
+		const { retry, active, blocked, readOnly, sent } = setupShortcut();
+		for (const state of [active, blocked, readOnly]) {
+			state.set(true, undefined);
+			await retry();
+			state.set(false, undefined);
+		}
+		assert.deepStrictEqual(sent, []);
+	});
+
+	test('a managed settings refresh starting during resend prevents mutation and announcement', async () => {
+		const { retry, input, sent } = setupShortcut();
+		const pending = retry();
+		input.isManagedSettingsRefreshBlocked = true;
+		await pending;
+		assert.deepStrictEqual(sent, []);
+	});
 
 	test('retry action should not throw when using accessor synchronously', async () => {
 		const sessionResource = URI.parse('test://session');
