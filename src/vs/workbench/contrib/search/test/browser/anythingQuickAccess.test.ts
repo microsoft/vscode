@@ -8,6 +8,7 @@ import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { OperatingSystem, OS } from '../../../../../base/common/platform.js';
+import { hasKey } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -24,6 +25,7 @@ import { IOpenerService, OpenOptions } from '../../../../../platform/opener/comm
 import { TriggerAction } from '../../../../../platform/quickinput/browser/pickerQuickAccess.js';
 import { IQuickInputService, IQuickPickSeparator, NO_KEY_MODS } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IOutlineService } from '../../../../services/outline/browser/outline.js';
 import { ISearchService } from '../../../../services/search/common/search.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -386,6 +388,17 @@ suite('AnythingQuickAccess - links', () => {
 		picker.quickNavigate = { keybindings: [] };
 		allowActiveGroupAccess = false;
 		store.add(provider.provide(picker, CancellationToken.None));
+	});
+
+	test('does not render icon syntax in the names of recently opened files', () => {
+		instantiationService.stub(IHistoryService, { getHistory: () => [{ resource: URI.file('/repo/$(document).js') }] });
+		const provider = store.add(instantiationService.createInstance(TestAnythingQuickAccessProvider));
+		const result = provider.getPicks('');
+		assert.ok(result && !Array.isArray(result) && hasKey(result, { picks: true }) && Array.isArray(result.picks));
+		assert.deepStrictEqual(result.picks.map(pick => pick.type === 'separator' ? pick.label : { label: pick.label, supportIcons: pick.supportIcons }), [
+			'recently opened',
+			{ label: '$(document).js', supportIcons: false },
+		]);
 	});
 
 	test('reports unhandled links', async () => {
