@@ -51,7 +51,7 @@ class JumpTestService extends SSHRemoteAgentHostMainService {
 		const log = new NullLogService();
 		const children: ChildProcess[] = [];
 		const terminations: number[] = [];
-		super(log, { quality: 'oss', dataFolderName: '.vscode-oss' } as IProductService, NullTelemetryService, {
+		super(log, { quality: 'oss', dataFolderName: '.vscode-oss' } as IProductService, NullTelemetryService, undefined, {
 			create: (resolved, target, logService) => createSSHProxyJump(resolved, target, logService, {
 				resolveExecutable: async () => '/absolute/ssh',
 				spawn: () => {
