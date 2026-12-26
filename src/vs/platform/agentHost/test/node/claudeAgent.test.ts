@@ -140,7 +140,7 @@ function reducerBackedEnablementChangeEvent(stateManager: AgentHostStateManager)
  * nothing.
  */
 function recordedBacking(agent: ClaudeAgent, chat: URI): { readonly sdkSessionId: string; readonly model?: { readonly id: string } } | undefined {
-	return (agent as unknown as { _chatBackings: Map<string, { readonly sdkSessionId: string; readonly model?: { readonly id: string } }> })._chatBackings.get(chat.toString());
+	return (agent as unknown as { _chats: { getBacking(chat: string): { readonly sdkSessionId: string; readonly model?: { readonly id: string } } | undefined } })._chats.getBacking(chat.toString());
 }
 
 /** The chats among `chats` that Claude backs, read with {@link recordedBacking}. */
@@ -12696,6 +12696,14 @@ suite('ClaudeAgent — Phase 11 customizations', () => {
 			released: { model: 'claude-sonnet-4.6', permissionMode: 'plan', agent: 'claude-internal:/agent/SourceAgent' },
 			disposed: { model: undefined, permissionMode: undefined, agent: undefined },
 		});
+	});
+
+	test('a fork whose source chat\'s agent shuts down mid-fork no longer reads the source\'s recorded scope', async () => {
+		// Shutdown forgets every chat as disposing it would, scope binding included.
+		assert.deepStrictEqual(
+			await forkWhileSourceTornDown(agent => agent.shutdown()),
+			{ model: undefined, permissionMode: undefined, agent: undefined },
+		);
 	});
 
 	test('a fork from a materialized chat reads the source overlay under the host-supplied resource, not the chat URI', async () => {
