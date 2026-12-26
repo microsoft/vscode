@@ -2547,9 +2547,11 @@ suite('ChatPetWidget', () => {
 		});
 	});
 
-	// Flaky in macOS CI: real-time sprite updates can skip frames under load.
-	test.skip('teleports to the top of the movement area and falls onto the new input', async () => {
-		const { root, widget, button, overlay, effect, firstHost, firstParent, secondHost, setReducedMotion } = createHostTransitionHarness(true);
+	test('teleports to the top of the movement area and falls onto the new input', async () => {
+		// Sprite frames follow elapsed time and pause while unobserved, so the test owns the clock and visibility instead of sampling them.
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const { root, widget, button, overlay, effect, effectImage, firstHost, firstParent, secondHost, setReducedMotion } = createHostTransitionHarness(true, 'teleport', undefined, TestIntersectionObserver);
 		widget.setHost(secondHost);
 		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
 		const source = button.getBoundingClientRect();
@@ -2557,12 +2559,30 @@ suite('ChatPetWidget', () => {
 		const context = effect.getContext('2d');
 		assert.ok(context);
 		const drawImage = sinon.spy(context, 'drawImage');
+		let recordedDraws = 0;
+		const takeFrames = () => {
+			const frames = drawImage.getCalls().slice(recordedDraws).map(call => call.args[1] / 96);
+			recordedDraws = drawImage.callCount;
+			return frames;
+		};
+		const playFrames = (durations: readonly number[]) => [takeFrames(), ...durations.map(duration => {
+			clock.tick(duration);
+			return takeFrames();
+		})];
+		const frameDurations = getChatPetRespawnFrameDurations();
 		setReducedMotion(false);
+		const respawnImageLoaded = whenSpriteLoaded(effectImage);
 		widget.setHost(firstHost);
 		await waitForPetAnimation(() => !effect.classList.contains('hidden'));
 		const departure = { left: effect.getBoundingClientRect().left, top: effect.getBoundingClientRect().top, hidden: button.classList.contains('hidden') };
-		await waitForPetAnimation(() => effect.getBoundingClientRect().top === root.getBoundingClientRect().top && !effect.classList.contains('hidden'));
-		const respawn = { top: effect.getBoundingClientRect().top, aboveInput: effect.getBoundingClientRect().bottom < targetTop };
+		await respawnImageLoaded;
+		const despawnFrames = playFrames(frameDurations.slice(1).reverse());
+		const beforeRespawn = effect.getBoundingClientRect().top;
+		clock.tick(frameDurations[0]);
+		const respawn = { top: effect.getBoundingClientRect().top, aboveInput: effect.getBoundingClientRect().bottom < targetTop, hidden: effect.classList.contains('hidden') };
+		const respawnFrames = playFrames(frameDurations.slice(0, -1));
+		const beforeFall = button.classList.contains('hidden');
+		clock.tick(frameDurations[frameDurations.length - 1]);
 		await waitForPetAnimation(() => button.classList.contains('falling'));
 		const duringFall = {
 			state: button.dataset.state,
@@ -2571,18 +2591,16 @@ suite('ChatPetWidget', () => {
 			tabIndex: button.tabIndex,
 		};
 		await waitForPetAnimation(() => !overlay.classList.contains('relocating'));
-		const frames = drawImage.getCalls().map(call => call.args[1] / 96)
-			.filter((frame, index, allFrames) => index === 0 || frame !== allFrames[index - 1]);
-		const respawnIndex = frames.indexOf(0);
 
 		assert.deepStrictEqual({
 			departure,
+			despawnFrames,
+			beforeRespawn,
 			respawn,
+			respawnFrames,
+			beforeFall,
+			finalFrames: takeFrames(),
 			duringFall,
-			// Elapsed-time animation can skip intermediate frames when callbacks run late.
-			frameEndpoints: [frames[0], frames[respawnIndex], frames.at(-1)],
-			framesInOrder: frames.every((frame, index) => index === 0
-				|| (index <= respawnIndex ? frame < frames[index - 1] : frame > frames[index - 1])),
 			attached: overlay.parentElement === firstParent,
 			landed: button.getBoundingClientRect().bottom,
 			effectHidden: effect.classList.contains('hidden'),
@@ -2590,10 +2608,14 @@ suite('ChatPetWidget', () => {
 			tabIndex: button.tabIndex,
 		}, {
 			departure: { left: source.left, top: source.top, hidden: true },
-			respawn: { top: root.getBoundingClientRect().top, aboveInput: true },
+			despawnFrames: [[5], [4], [3], [2], [1], [0]],
+			beforeRespawn: source.top,
+			respawn: { top: root.getBoundingClientRect().top, aboveInput: true, hidden: false },
+			// Finishing the despawn redraws its last frame before the respawn starts on the same one.
+			respawnFrames: [[0, 0], [1], [2], [3], [4], [5]],
+			beforeFall: true,
+			finalFrames: [5],
 			duringFall: { state: 'falling', effectHidden: true, aboveInput: true, tabIndex: -1 },
-			frameEndpoints: [5, 0, 5],
-			framesInOrder: true,
 			attached: true,
 			landed: targetTop,
 			effectHidden: true,
