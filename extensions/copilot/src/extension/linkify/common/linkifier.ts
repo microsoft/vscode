@@ -5,6 +5,7 @@
 
 import { CancellationToken } from '../../../util/vs/base/common/cancellation';
 import { CancellationError, isCancellationError } from '../../../util/vs/base/common/errors';
+import { Disposable, isDisposable } from '../../../util/vs/base/common/lifecycle';
 import { escapeRegExpCharacters } from '../../../util/vs/base/common/strings';
 import { LinkifiedPart, LinkifiedText, coalesceParts } from './linkifiedText';
 import type { IContributedLinkifier, ILinkifier, LinkifierContext } from './linkifyService';
@@ -60,7 +61,7 @@ namespace LinkifierState {
  *
  * Make sure to create a new linkifier for each response.
  */
-export class Linkifier implements ILinkifier {
+export class Linkifier extends Disposable implements ILinkifier {
 
 	private _state: LinkifierState.State = LinkifierState.Default;
 	private _appliedText = '';
@@ -71,7 +72,14 @@ export class Linkifier implements ILinkifier {
 		private readonly context: LinkifierContext,
 		private readonly productUriScheme: string,
 		private readonly linkifiers: readonly IContributedLinkifier[] = [],
-	) { }
+	) {
+		super();
+		for (const linkifier of linkifiers) {
+			if (isDisposable(linkifier)) {
+				this._register(linkifier);
+			}
+		}
+	}
 
 	get totalAddedLinkCount(): number {
 		return this._totalAddedLinkCount;
@@ -282,7 +290,8 @@ export class Linkifier implements ILinkifier {
 				throw new CancellationError();
 			}
 
-			if (typeof part === 'string') {
+			// Disposed contributed linkifiers must not run again, as they could re-register their listeners
+			if (typeof part === 'string' && !this._store.isDisposed) {
 				let linkified: LinkifiedText | undefined;
 				try {
 					linkified = await linkifier.linkify(part, this.context, token);
