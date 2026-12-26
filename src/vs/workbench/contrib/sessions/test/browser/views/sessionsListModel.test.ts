@@ -692,6 +692,143 @@ suite('Sessions - SessionsListModel', () => {
 		].map((section, index) => ({ section, children: ['old', 'oldest', 'new'].map(age => ({ session: `${sections[index]}-${age}` })) })));
 	});
 
+	test('orders Inbox rows waiting for input by when their oldest pending prompt started waiting, newest first', () => {
+		const updatedFirst = createSession('updatedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000 });
+		const invokedFirst = createSession('invokedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 5_000 });
+		const attention = new Map<string, IInboxSessionAttention>([
+			['updatedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 60_000 }],
+			['invokedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: NOW - 30_000 }],
+		]);
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [updatedFirst, invokedFirst],
+			inboxAttention: attention,
+		}));
+		assert.deepStrictEqual(describeNodes(result.children), [
+			{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'invokedFirst' }, { session: 'updatedFirst' }] },
+		]);
+	});
+
+	test('orders Inbox comparison groups by the oldest of their participants waiting for input', () => {
+		const invokedFirst = createSession('invokedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 5_000 });
+		const updatedFirst = createSession('updatedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000 });
+		const invokedGroup: ISessionGroup = { id: 'cmp-invoked', name: 'Invoked', createdAt: NOW };
+		const updatedGroup: ISessionGroup = { id: 'cmp-updated', name: 'Updated', createdAt: NOW };
+		const comparison = (group: ISessionGroup, session: ISession, id: string): ISessionComparison => ({
+			id, groupId: group.id, title: id, prompt: 'Compare', createdAt: NOW,
+			participants: [{
+				id: 'attempt', role: SessionComparisonParticipantRole.Attempt,
+				harness: { providerId: 'test', sessionTypeId: 'test', label: 'Test' }, sessionResource: session.resource,
+			}],
+		});
+		const attention = new Map<string, IInboxSessionAttention>([
+			['invokedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 30_000 }],
+			['updatedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: NOW - 60_000 }],
+		]);
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [invokedFirst, updatedFirst],
+			groups: createGroups([invokedGroup, updatedGroup], new Map([['invokedFirst', invokedGroup.id], ['updatedFirst', updatedGroup.id]])),
+			comparisons: [comparison(updatedGroup, updatedFirst, 'cmp-u'), comparison(invokedGroup, invokedFirst, 'cmp-i')],
+			inboxAttention: attention,
+		}));
+		assert.deepStrictEqual(describeNodes(result.children), [
+			{
+				section: SessionInboxSection.ReadyForYou,
+				children: [
+					{ group: 'cmp-invoked', depth: 0, comparison: 'cmp-i', children: [{ session: 'invokedFirst' }] },
+					{ group: 'cmp-updated', depth: 0, comparison: 'cmp-u', children: [{ session: 'updatedFirst' }] },
+				],
+			},
+		]);
+	});
+
+	test('lists sessions waiting for input in a Needs your input section below Pinned when needsInputFirst is enabled', () => {
+		const pinnedWait = createSession('pinnedWait', { status: SessionStatus.NeedsInput, updatedAt: NOW - 3_000 });
+		const waitOld = createSession('waitOld', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000, workspaceLabel: 'Alpha' });
+		const waitNew = createSession('waitNew', { status: SessionStatus.NeedsInput, updatedAt: NOW - 5_000, workspaceLabel: 'Beta' });
+		const done = createSession('done', { updatedAt: NOW - 2_000, workspaceLabel: 'Alpha' });
+		const attention = new Map<string, IInboxSessionAttention>([
+			['waitOld', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 60_000 }],
+			['waitNew', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: NOW - 30_000 }],
+		]);
+		const input = createInput({
+			sessions: [pinnedWait, waitOld, waitNew, done],
+			isSessionPinned: session => session === pinnedWait,
+			inboxAttention: attention,
+		});
+		assert.deepStrictEqual({
+			enabled: describeNodes(buildSessionsListModel({ ...input, needsInputFirst: true }).children),
+			disabled: describeNodes(buildSessionsListModel(input).children),
+		}, {
+			enabled: [
+				{ section: 'pinned', children: [{ session: 'pinnedWait' }] },
+				{ section: 'needs-input', children: [{ session: 'waitNew' }, { session: 'waitOld' }] },
+				{ section: 'workspace:Alpha', children: [{ session: 'done' }] },
+			],
+			disabled: [
+				{ section: 'pinned', children: [{ session: 'pinnedWait' }] },
+				{ section: 'workspace:Alpha', children: [{ session: 'waitOld' }, { session: 'done' }] },
+				{ section: 'workspace:Beta', children: [{ session: 'waitNew' }] },
+			],
+		});
+	});
+
+	test('orders waiting Inbox rows by their pending prompt consistently among other attention under Strict and Created sorting', () => {
+		const updatedFirst = createSession('updatedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000, createdAt: NOW - 1_000 });
+		const invokedFirst = createSession('invokedFirst', { status: SessionStatus.NeedsInput, updatedAt: NOW - 3_000, createdAt: NOW - 3_000 });
+		const failing = createSession('failing', { updatedAt: NOW - 2_000, createdAt: NOW - 2_000 });
+		const attention = new Map<string, IInboxSessionAttention>([
+			['updatedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 3_000 }],
+			['invokedFirst', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n2'], isHistoricalCompletion: false, needsInputSince: NOW - 1_000 }],
+			['failing', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n3'], isHistoricalCompletion: false }],
+		]);
+		const order = (sorting: SessionsSorting, priorityOrder: InboxPriorityOrder, sessions: readonly ISession[]) =>
+			describeNodes(buildSessionsListModel(createInput({
+				grouping: SessionsGrouping.Inbox, sorting, sessions, inboxAttention: attention, inboxPriorityOrder: priorityOrder,
+			})).children);
+		const strict = [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'invokedFirst' }, { session: 'failing' }, { session: 'updatedFirst' }] }];
+		assert.deepStrictEqual({
+			headStart: order(SessionsSorting.Updated, InboxPriorityOrder.HeadStart, [updatedFirst, failing, invokedFirst]),
+			strict: order(SessionsSorting.Updated, InboxPriorityOrder.Strict, [updatedFirst, failing, invokedFirst]),
+			strictReversed: order(SessionsSorting.Updated, InboxPriorityOrder.Strict, [invokedFirst, failing, updatedFirst]),
+			created: order(SessionsSorting.Created, InboxPriorityOrder.HeadStart, [updatedFirst, failing, invokedFirst]),
+		}, {
+			headStart: [{ section: SessionInboxSection.ReadyForYou, children: [{ session: 'invokedFirst' }, { session: 'updatedFirst' }, { session: 'failing' }] }],
+			strict,
+			strictReversed: strict,
+			created: strict,
+		});
+	});
+
+	test('lists waiting sessions in Needs your input instead of a date section without taking a Recent place', () => {
+		const waiting = createSession('waiting', { status: SessionStatus.NeedsInput, updatedAt: NOW - 1_000, workspaceLabel: 'Alpha' });
+		const recent = Array.from({ length: 10 }, (_, index) => createSession(`recent${index}`, { updatedAt: NOW - 2_000 - index * 1_000, workspaceLabel: 'Alpha' }));
+		const attention = new Map<string, IInboxSessionAttention>([
+			['waiting', { tab: InboxTab.ReadyForYou, priority: InboxNotificationPriority.Now, notificationIds: ['n1'], isHistoricalCompletion: false, needsInputSince: NOW - 500 }],
+		]);
+		const tree = (needsInputFirst: boolean) => describeNodes(buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Date,
+			sorting: SessionsSorting.Updated,
+			sessions: [waiting, ...recent],
+			inboxAttention: attention,
+			needsInputFirst,
+		})).children);
+		assert.deepStrictEqual({
+			enabled: tree(true),
+			disabled: tree(false),
+		}, {
+			enabled: [
+				{ section: 'needs-input', children: [{ session: 'waiting' }] },
+				{ section: 'recent', children: recent.map(session => ({ session: session.sessionId })) },
+			],
+			disabled: [
+				{ section: 'recent', children: [{ session: 'waiting' }, ...recent.slice(0, 9).map(session => ({ session: session.sessionId }))] },
+				{ section: 'older', children: [{ session: 'recent9' }] },
+			],
+		});
+	});
+
 	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });

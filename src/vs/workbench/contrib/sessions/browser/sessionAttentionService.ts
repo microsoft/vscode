@@ -226,6 +226,7 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 			priority: notifications[0]?.priority ?? InboxNotificationPriority.Later,
 			notificationIds: notifications.map(item => item.id).sort(),
 			...(pendingInput?.provisionalId ? { pendingInput: { notificationId: pendingInput.id, provisionalId: pendingInput.provisionalId } } : {}),
+			...(pendingInput?.timestamp !== undefined ? { needsInputSince: pendingInput.timestamp } : {}),
 			isHistoricalCompletion: status === SessionStatus.Completed && Number.isFinite(attentionStartTime) && timestamp < attentionStartTime
 				&& !notifications.some(item => item.kind !== AttentionKind.PullRequestMerged || item.timestamp !== undefined && item.timestamp >= attentionStartTime),
 		};
@@ -280,10 +281,13 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 		if (status === SessionStatus.NeedsInput) {
 			// Only input identities depend on which chat models are loaded.
 			this.chatService.chatModels.read(reader);
-			const key = this.getNeedsInputKey(session, reader) ?? `${updatedAt}`;
+			const pending = this.getPendingInput(session, reader);
+			const key = pending?.key ?? `${updatedAt}`;
 			notifications.push({
 				id: `${session.sessionId}:needsInput:${key}`, kind: AttentionKind.NeedsInput, priority: InboxNotificationPriority.Now,
 				provisionalId: `${session.sessionId}:needsInput:${updatedAt}`,
+				// The oldest pending prompt of the session, or its last activity while no chat model is loaded.
+				timestamp: pending?.startedWaitingAt ?? session.lastTurnEnd.read(reader)?.getTime() ?? updatedAt,
 			});
 		}
 		if (status !== SessionStatus.InProgress) {
@@ -418,8 +422,14 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 		return waiting.length ? waiting : chats;
 	}
 
-	private getNeedsInputKey(session: ISession, reader: IReaderWithStore): string | undefined {
-		let candidate: { key: string; startedWaitingAt: number } | undefined;
+	/**
+	 * The session's oldest pending prompt: when it started waiting, for ordering its row, and the identity of
+	 * the oldest pending prompt with a notification key. A prompt whose kind has no key, such as an
+	 * elicitation, still counts towards the waiting time.
+	 */
+	private getPendingInput(session: ISession, reader: IReaderWithStore): { readonly key?: string; readonly startedWaitingAt: number } | undefined {
+		let waitingSince: number | undefined;
+		let keyed: { readonly key: string; readonly startedWaitingAt: number } | undefined;
 		for (const chat of this.getNeedsInputChats(session, reader)) {
 			const model = this.chatService.getSession(chat.resource);
 			if (!model) {
@@ -447,17 +457,17 @@ export class SessionAttentionService extends Disposable implements ISessionAtten
 				if (!pending) {
 					continue;
 				}
+				waitingSince = waitingSince === undefined ? pending.startedWaitingAt : Math.min(waitingSince, pending.startedWaitingAt);
 				const key = this.getResponseInputKey(response, reader);
-				if (!key) {
-					continue;
+				if (key) {
+					if (!keyed || pending.startedWaitingAt < keyed.startedWaitingAt) {
+						keyed = { key, startedWaitingAt: pending.startedWaitingAt };
+					}
+					break;
 				}
-				if (!candidate || pending.startedWaitingAt < candidate.startedWaitingAt) {
-					candidate = { key, startedWaitingAt: pending.startedWaitingAt };
-				}
-				break;
 			}
 		}
-		return candidate?.key;
+		return waitingSince === undefined ? undefined : { key: keyed?.key, startedWaitingAt: waitingSince };
 	}
 
 	private getResponseInputKey(response: IChatResponseModel, reader: IReader): string | undefined {

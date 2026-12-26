@@ -98,6 +98,9 @@ export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAuto
 
 export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
+/** Whether sessions waiting for the user's permission or review list in their own section directly below Pinned. */
+export const SESSIONS_LIST_NEEDS_INPUT_FIRST_SETTING = 'sessions.list.needsInputFirst.enabled';
+
 /** Whether a decision model marks finished sessions whose last response ends in a question for the user, and raises them in Inbox. */
 export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
 
