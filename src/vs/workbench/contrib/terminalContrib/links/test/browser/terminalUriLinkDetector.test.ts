@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { deepStrictEqual } from 'assert';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
@@ -11,7 +12,9 @@ import { TerminalBuiltinLinkType } from '../../browser/links.js';
 import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
 import { TerminalUriLinkDetector } from '../../browser/terminalUriLinkDetector.js';
 import { assertLinkHelper } from './linkTestUtils.js';
-import { createFileStat } from '../../../../../test/common/workbenchTestServices.js';
+import { createFileStat, TestContextService } from '../../../../../test/common/workbenchTestServices.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import type { Terminal } from '@xterm/xterm';
 import { OperatingSystem } from '../../../../../../base/common/platform.js';
@@ -20,6 +23,9 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { ITerminalLogService } from '../../../../../../platform/terminal/common/terminal.js';
 import { TestXtermLogger } from '../../../../../../platform/terminal/test/common/terminalTestHelpers.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { testWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 
 suite('Workbench - TerminalUriLinkDetector', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -119,6 +125,37 @@ suite('Workbench - TerminalUriLinkDetector', () => {
 			{ range: [[16, 1], [29, 1]], uri: URI.parse('http://bar.foo') }
 		]);
 	});
+	test('uses the resolved remote resource for file URIs', async () => {
+		const remoteAuthority = 'ssh-remote+host';
+		const resource = URI.from({ scheme: Schemas.vscodeRemote, authority: remoteAuthority, path: '/src/test.ts' });
+		validResources = [resource];
+		detector = instantiationService.createInstance(TerminalUriLinkDetector, xterm, {
+			initialCwd: '/src', os: OperatingSystem.Linux, remoteAuthority, userHome: '/home'
+		}, instantiationService.createInstance(TerminalLinkResolver));
+		const text = 'file:///src/test.ts:12:3';
+		await assertLink(TerminalBuiltinLinkType.LocalFile, text, [{ range: [[1, 1], [text.length, 1]], uri: resource }]);
+	});
+
+	test('classifies resolved remote folders inside the remote workspace', async () => {
+		const remoteAuthority = 'ssh-remote+host';
+		const folder = URI.from({ scheme: Schemas.vscodeRemote, authority: remoteAuthority, path: '/src/folder' });
+		instantiationService.stub(IFileService, {
+			async stat(resource) {
+				return createFileStat(resource, false, false, true);
+			}
+		});
+		instantiationService.stub(IUriIdentityService, { extUri });
+		instantiationService.set(IWorkspaceContextService, new TestContextService(testWorkspace(URI.from({ scheme: Schemas.vscodeRemote, authority: remoteAuthority, path: '/src' }))));
+		detector = instantiationService.createInstance(TerminalUriLinkDetector, xterm, {
+			initialCwd: '/src', os: OperatingSystem.Linux, remoteAuthority, userHome: '/home'
+		}, instantiationService.createInstance(TerminalLinkResolver));
+		await new Promise<void>(r => xterm.write('file:///src/folder', r));
+		const links = await detector.detect([xterm.buffer.active.getLine(0)!], 0, 0);
+		deepStrictEqual(links.map(link => ({ uri: link.uri?.toString(), type: link.type })), [
+			{ uri: folder.toString(), type: TerminalBuiltinLinkType.LocalFolderInWorkspace }
+		]);
+	});
+
 	test('should detect file:// links with :line suffix', async () => {
 		validResources = [URI.file('c:/folder/file')];
 		await assertLink(TerminalBuiltinLinkType.LocalFile, 'file:///c:/folder/file:23', [
