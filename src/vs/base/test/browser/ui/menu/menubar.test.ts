@@ -129,6 +129,43 @@ suite('Menubar', () => {
 		]);
 	});
 
+	for (const receivesAltUp of [true, false]) {
+		const releases = receivesAltUp ? 'only Alt keyup' : 'neither keyup';
+		(isMacintosh ? test.skip : test)(`a handled Alt shortcut keeps input focus and preserves the next Alt press when the input receives ${releases}`, async () => {
+			const host = mainWindow.document.body.appendChild($('.menubar'));
+			store.add(toDisposable(() => host.remove()));
+			const input = mainWindow.document.body.appendChild($('input'));
+			store.add(toDisposable(() => input.remove()));
+			store.add(toDisposable(() => ModifierKeyEmitter.disposeInstance()));
+			const menubar = store.add(new MenuBar(host, { visibility: 'classic', enableMnemonics: true }, unthemedMenuStyles));
+			menubar.push([{ label: '&File', actions: [] }, { label: '&Selection', actions: [] }]);
+			menubar.update();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			const alt = { key: 'Alt', code: 'AltLeft', keyCode: 18, cancelable: true, bubbles: true };
+			mainWindow.dispatchEvent(new KeyboardEvent('keydown', { ...alt, altKey: true }));
+			// A webview shortcut can be consumed before the modifier listener sees it.
+			// S-up can stay in the viewer. Alt-up may reach the new input or stay in the viewer too.
+			const shortcut = new KeyboardEvent('keydown', { key: 's', code: 'KeyS', keyCode: 83, altKey: true, cancelable: true });
+			shortcut.preventDefault();
+			mainWindow.dispatchEvent(shortcut);
+			input.focus();
+			if (receivesAltUp) {
+				input.dispatchEvent(new KeyboardEvent('keyup', alt));
+			}
+			const keptFocus = mainWindow.document.activeElement === input;
+
+			menubar.blur();
+			input.focus();
+			input.dispatchEvent(new KeyboardEvent('keydown', { ...alt, altKey: true }));
+			const repeat = new KeyboardEvent('keydown', { ...alt, altKey: true, repeat: true });
+			repeat.preventDefault();
+			input.dispatchEvent(repeat);
+			input.dispatchEvent(new KeyboardEvent('keyup', alt));
+			assert.deepStrictEqual({ keptFocus, altAlone: host.contains(mainWindow.document.activeElement) }, { keptFocus: true, altAlone: true });
+		});
+	}
+
 	test('opens title bar menus below the title on whole device pixels, including when counter-zoomed (#347796)', async () => {
 		const result: Record<string, unknown> = {};
 		for (const [name, titleZoom] of [['plain', 1], ['counterZoomed', 1 / 1.25]] as const) {
