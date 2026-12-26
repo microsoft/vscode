@@ -213,6 +213,8 @@ function makeToken(
 
 // -- Scanner -----------------------------------------------------------------
 
+const HEX_DIGITS_REGEX = /^[0-9a-fA-F]+$/;
+
 class YamlScanner {
 	private pos = 0;
 	private readonly tokens: Token[] = [];
@@ -464,43 +466,15 @@ class YamlScanner {
 					case 'f': value += '\f'; break;
 					case ' ': value += ' '; break;
 					case '_': value += '\xa0'; break;
-					case 'x': {
-						// \xNN - 2-digit hex escape
-						const hex = this.input.substring(this.pos + 2, this.pos + 4);
-						const code = parseInt(hex, 16);
-						if (hex.length === 2 && !isNaN(code)) {
-							value += String.fromCharCode(code);
-							this.pos += 4;
-						} else {
-							value += '\\x';
-							this.pos += 2;
-						}
-						trailingLiteralWs = 0;
-						continue;
-					}
-					case 'u': {
-						// \uNNNN - 4-digit unicode escape
-						const hex = this.input.substring(this.pos + 2, this.pos + 6);
-						const code = parseInt(hex, 16);
-						if (hex.length === 4 && !isNaN(code)) {
-							value += String.fromCodePoint(code);
-							this.pos += 6;
-						} else {
-							value += '\\u';
-							this.pos += 2;
-						}
-						trailingLiteralWs = 0;
-						continue;
-					}
+					case 'x':
+					case 'u':
 					case 'U': {
-						// \UNNNNNNNN - 8-digit unicode escape
-						const hex = this.input.substring(this.pos + 2, this.pos + 10);
-						const code = parseInt(hex, 16);
-						if (hex.length === 8 && !isNaN(code)) {
-							value += String.fromCodePoint(code);
-							this.pos += 10;
+						const digitCount = next === 'x' ? 2 : (next === 'u' ? 4 : 8);
+						const decoded = this.tryDecodeHexEscape(digitCount);
+						if (decoded !== undefined) {
+							value += decoded;
 						} else {
-							value += '\\U';
+							value += '\\' + next;
 							this.pos += 2;
 						}
 						trailingLiteralWs = 0;
@@ -565,6 +539,23 @@ class YamlScanner {
 			value,
 			format: quote === '\'' ? 'single' : 'double',
 		}));
+	}
+
+	/**
+	 * Decodes a fixed-width hex escape (`\xNN`, `\uNNNN`, `\UNNNNNNNN`) starting at `this.pos`,
+	 * advancing `this.pos` past the escape if valid, or returning `undefined` otherwise.
+	 */
+	private tryDecodeHexEscape(digitCount: number): string | undefined {
+		const hex = this.input.substring(this.pos + 2, this.pos + 2 + digitCount);
+		if (hex.length !== digitCount || !HEX_DIGITS_REGEX.test(hex)) {
+			return undefined;
+		}
+		const code = parseInt(hex, 16);
+		if (code > 0x10FFFF) {
+			return undefined;
+		}
+		this.pos += 2 + digitCount;
+		return String.fromCodePoint(code);
 	}
 
 	private scanUnquotedScalar(): void {
