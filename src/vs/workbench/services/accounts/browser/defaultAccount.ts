@@ -1751,12 +1751,12 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		const { additionalScopes, keepMinimalSignIn, ...sessionOptions } = options ?? {};
 		const defaultAccountScopes = this.defaultAccountConfig.authenticationProvider.scopes[0];
 		let scopes = additionalScopes ? distinct([...defaultAccountScopes, ...additionalScopes]) : defaultAccountScopes;
-		if (keepMinimalSignIn && additionalScopes?.length) {
+		if (keepMinimalSignIn) {
 			const minimalScopes = await this.getMinimalSignInScopes(authProvider.id);
 			if (minimalScopes) {
 				this.logService.info('[DefaultAccount] Requesting the scopes of the existing sign-in instead of the default scopes because it was signed in without them');
 				// Unlike the additional scopes alone, these keep the new session usable as the default account's, whichever account signs in.
-				scopes = distinct([...minimalScopes, ...additionalScopes]);
+				scopes = distinct([...minimalScopes, ...(additionalScopes ?? [])]);
 			}
 		}
 		const session = await this.authenticationService.createSession(authProvider.id, scopes, sessionOptions);

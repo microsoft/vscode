@@ -2380,6 +2380,7 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			signedOut: await signIn(agentHost),
 			minimalOnAnotherProvider: await signIn(agentHost, { 'github.copilot.advanced.authProvider': 'github-enterprise' }, { github: [settingsSync] }),
 			minimalWithAnotherAcceptedScope: await signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true }, {}, { github: [session('profile', ['read:user'])] }),
+			minimalWithoutRequestedScopes: await signIn({ additionalScopes: [], keepMinimalSignIn: true }, {}, { github: [settingsSync] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2390,6 +2391,8 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalOnAnotherProvider: [{ scopes: ['read:user', 'user:email', 'repo'], options: {} }],
 			// The scopes kept are those the existing sign-in was accepted for, not the first minimal set.
 			minimalWithAnotherAcceptedScope: [{ scopes: ['read:user', 'repo'], options: {} }],
+			// Nothing more to ask for, as when a resource without scopes renews a rejected token: still no default scopes.
+			minimalWithoutRequestedScopes: [{ scopes: ['user:email'], options: {} }],
 		});
 	});
 
