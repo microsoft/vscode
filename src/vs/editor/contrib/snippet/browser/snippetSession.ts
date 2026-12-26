@@ -16,7 +16,7 @@ import { Range } from '../../../common/core/range.js';
 import { Selection, SelectionDirection } from '../../../common/core/selection.js';
 import { TextChange } from '../../../common/core/textChange.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
-import { IIdentifiedSingleEditOperation, ITextModel, TrackedRangeStickiness } from '../../../common/model.js';
+import { IIdentifiedSingleEditOperation, IModelDecorationsChangeAccessor, ITextModel, TrackedRangeStickiness } from '../../../common/model.js';
 import { ModelDecorationOptions } from '../../../common/model/textModel.js';
 import { OvertypingCapturer } from '../../suggest/browser/suggestOvertypingCapturer.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
@@ -25,10 +25,36 @@ import { Choice, Marker, Placeholder, SnippetParser, Text, TextmateSnippet, Vari
 import { ClipboardBasedVariableResolver, CommentBasedVariableResolver, CompositeSnippetVariableResolver, ModelBasedVariableResolver, RandomBasedVariableResolver, SelectionBasedVariableResolver, TimeBasedVariableResolver, WorkspaceBasedVariableResolver } from './snippetVariables.js';
 import { EditSources, TextModelEditSource } from '../../../common/textModelEditSource.js';
 
+interface IUntransformedState {
+	readonly text: string;
+	/** What the transformation made of the text, used to detect edits by others */
+	readonly transformedText: string;
+	/** Offsets, relative to the start of the text, of all placeholders inside of it */
+	readonly placeholders: Map<Placeholder, { readonly start: number; readonly end: number }>;
+}
+
+interface IEnclosedState {
+	readonly text: string;
+	readonly enclosingText: string;
+	/** Offset relative to the start of the enclosing placeholder */
+	readonly offset: number;
+}
+
 export class OneSnippet {
 
 	private _placeholderDecorations?: Map<Placeholder, string>;
 	private _placeholderGroups: Placeholder[][];
+	/**
+	 * Placeholders with a transformation into which a nested snippet has been merged. They
+	 * aren't tabstops anymore but enclose those of the nested snippet. Outer ones come first.
+	 * The value is defined while the transformation is applied and allows to revert it.
+	 */
+	private readonly _mergedTransformPlaceholders = new Map<Placeholder, IUntransformedState | undefined>();
+	/**
+	 * What placeholders with a merged snippet looked like when the active placeholder, which
+	 * is around them, was entered. Used to detect that they have been overwritten.
+	 */
+	private readonly _enclosedMergedPlaceholders = new Map<Placeholder, IEnclosedState>();
 	private _offset: number = -1;
 	_placeholderGroupsIdx: number;
 	_nestingLevel: number = 1;
@@ -36,6 +62,8 @@ export class OneSnippet {
 	private static readonly _decor = {
 		active: ModelDecorationOptions.register({ description: 'snippet-placeholder-1', stickiness: TrackedRangeStickiness.AlwaysGrowsWhenTypingAtEdges, className: 'snippet-placeholder' }),
 		inactive: ModelDecorationOptions.register({ description: 'snippet-placeholder-2', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'snippet-placeholder' }),
+		// collapses, unlike the above, when its whole text is overwritten
+		inactiveMerged: ModelDecorationOptions.register({ description: 'snippet-placeholder-5', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'snippet-placeholder', collapseOnReplaceEdit: true }),
 		activeFinal: ModelDecorationOptions.register({ description: 'snippet-placeholder-3', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'finish-snippet-placeholder' }),
 		inactiveFinal: ModelDecorationOptions.register({ description: 'snippet-placeholder-4', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges, className: 'finish-snippet-placeholder' }),
 	};
@@ -45,8 +73,13 @@ export class OneSnippet {
 		private readonly _snippet: TextmateSnippet,
 		private readonly _snippetLineLeadingWhitespace: string
 	) {
-		this._placeholderGroups = groupBy(_snippet.placeholders, Placeholder.compareByIndex);
+		this._placeholderGroups = this._computePlaceholderGroups();
 		this._placeholderGroupsIdx = -1;
+	}
+
+	private _computePlaceholderGroups(): Placeholder[][] {
+		const tabstops = this._snippet.placeholders.filter(placeholder => !this._mergedTransformPlaceholders.has(placeholder));
+		return groupBy(tabstops, Placeholder.compareByIndex);
 	}
 
 	initialize(textChange: TextChange): void {
@@ -90,9 +123,9 @@ export class OneSnippet {
 		});
 	}
 
-	move(fwd: boolean | undefined): Selection[] {
+	move(fwd: boolean | undefined): void {
 		if (!this._editor.hasModel()) {
-			return [];
+			return;
 		}
 
 		this._initDecorations();
@@ -104,25 +137,20 @@ export class OneSnippet {
 			const operations: ISingleEditOperation[] = [];
 
 			for (const placeholder of this._placeholderGroups[this._placeholderGroupsIdx]) {
-				// Check if the placeholder has a transformation
-				if (placeholder.transform) {
-					const id = this._placeholderDecorations!.get(placeholder);
-					const range = id ? model.getDecorationRange(id) : null;
-					if (range) {
-						const currentValue = model.getValueInRange(range);
-						const transformedValueLines = placeholder.transform.resolve(currentValue).split(/\r\n|\r|\n/);
-						// fix indentation for transformed lines
-						for (let i = 1; i < transformedValueLines.length; i++) {
-							transformedValueLines[i] = model.normalizeIndentation(this._snippetLineLeadingWhitespace + transformedValueLines[i]);
-						}
-						operations.push(EditOperation.replace(range, transformedValueLines.join(model.getEOL())));
-					}
+				const operation = this._createTransformEdit(placeholder);
+				if (operation) {
+					operations.push(operation);
 				}
 			}
 			if (operations.length > 0) {
 				this._editor.executeEdits('snippet.placeholderTransform', operations);
 			}
 
+			if (fwd === true) {
+				this._applyMergedTransforms();
+			} else if (fwd === false) {
+				this._revertMergedTransforms();
+			}
 		}
 
 		let couldSkipThisPlaceholder = false;
@@ -139,7 +167,7 @@ export class OneSnippet {
 			// not acurate any more -> simply restore it
 		}
 
-		const newSelections = model.changeDecorations(accessor => {
+		model.changeDecorations(accessor => {
 
 			const activePlaceholders = new Set<Placeholder>();
 
@@ -148,7 +176,6 @@ export class OneSnippet {
 			// tabstop.
 			// Special case #1: reaching the final tabstop
 			// Special case #2: placeholders enclosing active placeholders
-			const selections: Selection[] = [];
 			for (const placeholder of this._placeholderGroups[this._placeholderGroupsIdx]) {
 				const id = this._placeholderDecorations!.get(placeholder);
 				const range = id ? model.getDecorationRange(id) : null;
@@ -161,8 +188,6 @@ export class OneSnippet {
 				if (!id || !range) {
 					continue;
 				}
-				selections.push(new Selection(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn));
-
 				accessor.changeDecorationOptions(id, placeholder.isFinalTabstop ? OneSnippet._decor.activeFinal : OneSnippet._decor.active);
 				activePlaceholders.add(placeholder);
 
@@ -179,14 +204,226 @@ export class OneSnippet {
 			// so that in-active tabstops never grow
 			for (const [placeholder, id] of this._placeholderDecorations!) {
 				if (!activePlaceholders.has(placeholder)) {
-					accessor.changeDecorationOptions(id, placeholder.isFinalTabstop ? OneSnippet._decor.inactiveFinal : OneSnippet._decor.inactive);
+					accessor.changeDecorationOptions(id, this._getInactiveDecorationOptions(placeholder));
 				}
 			}
-
-			return selections;
 		});
 
-		return !couldSkipThisPlaceholder ? newSelections ?? [] : this.move(fwd);
+		if (couldSkipThisPlaceholder) {
+			this.move(fwd);
+			return;
+		}
+
+		this._enclosedMergedPlaceholders.clear();
+		for (const placeholder of this._mergedTransformPlaceholders.keys()) {
+			const state = this._getEnclosedState(placeholder);
+			if (state) {
+				this._enclosedMergedPlaceholders.set(placeholder, state);
+			}
+		}
+	}
+
+	private _getInactiveDecorationOptions(placeholder: Placeholder): ModelDecorationOptions {
+		if (this._mergedTransformPlaceholders.has(placeholder)) {
+			return OneSnippet._decor.inactiveMerged;
+		}
+		return placeholder.isFinalTabstop ? OneSnippet._decor.inactiveFinal : OneSnippet._decor.inactive;
+	}
+
+	private _createTransformEdit(placeholder: Placeholder): ISingleEditOperation | undefined {
+		const model = this._editor.getModel();
+		const id = this._placeholderDecorations!.get(placeholder);
+		const range = id ? model?.getDecorationRange(id) : null;
+		if (!model || !placeholder.transform || !range) {
+			return undefined;
+		}
+		const transformedValueLines = placeholder.transform.resolve(model.getValueInRange(range)).split(/\r\n|\r|\n/);
+		// fix indentation for transformed lines
+		for (let i = 1; i < transformedValueLines.length; i++) {
+			transformedValueLines[i] = model.normalizeIndentation(this._snippetLineLeadingWhitespace + transformedValueLines[i]);
+		}
+		return EditOperation.replace(range, transformedValueLines.join(model.getEOL()));
+	}
+
+	/**
+	 * Apply the transformations of placeholders that a nested snippet was merged into, once
+	 * the last tabstop inside of them is being left.
+	 */
+	private _applyMergedTransforms(): void {
+		if (this._mergedTransformPlaceholders.size === 0 || this.isAtLastPlaceholder) {
+			return;
+		}
+
+		const pending = this._enclosingPlaceholders(this._placeholderGroups.slice(this._placeholderGroupsIdx + 1).flat());
+
+		// inner placeholders first because the outer transformations work on their result
+		for (const [placeholder, untransformed] of [...this._mergedTransformPlaceholders].reverse()) {
+			if (untransformed || pending.has(placeholder)) {
+				continue;
+			}
+			const operation = this._createTransformEdit(placeholder);
+			if (operation) {
+				const state = this._captureUntransformedState(placeholder, Range.lift(operation.range));
+				this._replaceMergedPlaceholder(placeholder, operation);
+				this._mergedTransformPlaceholders.set(placeholder, { ...state, transformedText: this._getPlaceholderText(placeholder) });
+			}
+		}
+	}
+
+	/**
+	 * Undo what `_applyMergedTransforms` did when moving back to a tabstop inside of a
+	 * transformed placeholder, so that all occurrences of the tabstop can be edited again.
+	 * Text that has been changed since is dropped from the snippet before getting here, see
+	 * `getObsoleteMergedTransforms`.
+	 */
+	private _revertMergedTransforms(): void {
+		if (this._mergedTransformPlaceholders.size === 0 || this.isAtFirstPlaceholder) {
+			return;
+		}
+
+		const model = this._editor.getModel()!;
+		const entered = this._enclosingPlaceholders(this._placeholderGroups[this._placeholderGroupsIdx - 1]);
+
+		// outer placeholders first, the reverse order of how they have been applied
+		for (const [placeholder, untransformed] of [...this._mergedTransformPlaceholders]) {
+			if (!untransformed || !entered.has(placeholder)) {
+				continue;
+			}
+			const range = model.getDecorationRange(this._placeholderDecorations!.get(placeholder)!);
+			if (!range) {
+				continue;
+			}
+			const offset = model.getOffsetAt(range.getStartPosition());
+			this._replaceMergedPlaceholder(placeholder, EditOperation.replace(range, untransformed.text));
+			this._editor.changeDecorations(accessor => {
+				for (const [nested, { start, end }] of untransformed.placeholders) {
+					accessor.changeDecoration(
+						this._placeholderDecorations!.get(nested)!,
+						Range.fromPositions(model.getPositionAt(offset + start), model.getPositionAt(offset + end))
+					);
+				}
+			});
+			this._mergedTransformPlaceholders.set(placeholder, undefined);
+		}
+	}
+
+	/**
+	 * Placeholders with a merged snippet that must not be transformed, or reverted, anymore:
+	 * their transformed text has been changed since, e.g. by a formatter or undo, or they
+	 * have been overwritten together with the active placeholder around them.
+	 * They are identified by their position because that is the same for all cursors.
+	 */
+	getObsoleteMergedTransforms(): number[] {
+		const result: number[] = [];
+		const entries = [...this._mergedTransformPlaceholders];
+		for (let i = 0; i < entries.length; i++) {
+			const [placeholder, untransformed] = entries[i];
+			if (this._snippet.enclosingPlaceholders(placeholder).some(enclosing => this._mergedTransformPlaceholders.get(enclosing))) {
+				// the transformation of an enclosing placeholder has replaced the text of this one
+				continue;
+			}
+			const isEdited = untransformed && this._getPlaceholderText(placeholder) !== untransformed.transformedText;
+			if (isEdited || this._isOverwritten(placeholder)) {
+				result.push(i);
+			}
+		}
+		return result;
+	}
+
+	private _isOverwritten(placeholder: Placeholder): boolean {
+		const before = this._enclosedMergedPlaceholders.get(placeholder);
+		const now = this._getEnclosedState(placeholder);
+		if (!before || !now || now.text) {
+			return false;
+		}
+		// The text can be empty without having been overwritten, e.g. when that's the
+		// result of the transformation. Then nothing around it must have changed.
+		return Boolean(before.text) || before.enclosingText !== now.enclosingText || before.offset !== now.offset;
+	}
+
+	private _getEnclosedState(placeholder: Placeholder): IEnclosedState | undefined {
+		const model = this._editor.getModel();
+		const enclosing = this._snippet.enclosingPlaceholders(placeholder).find(candidate => this._placeholderGroups[this._placeholderGroupsIdx]?.includes(candidate));
+		const range = this._getPlaceholderRange(placeholder);
+		const enclosingRange = enclosing && this._getPlaceholderRange(enclosing);
+		if (!model || !range || !enclosingRange) {
+			return undefined;
+		}
+		return {
+			text: model.getValueInRange(range),
+			enclosingText: model.getValueInRange(enclosingRange),
+			offset: model.getOffsetAt(range.getStartPosition()) - model.getOffsetAt(enclosingRange.getStartPosition())
+		};
+	}
+
+	/**
+	 * Keep the current text of the placeholders but remove them, and all tabstops inside of
+	 * them, from the snippet.
+	 */
+	dropMergedTransforms(indices: Set<number>): void {
+		for (const placeholder of [...this._mergedTransformPlaceholders.keys()].filter((_, i) => indices.has(i))) {
+			this._snippet.replace(placeholder, [new Text(this._getPlaceholderText(placeholder))]);
+		}
+		this._editor.changeDecorations(accessor => this._forgetDetachedPlaceholders(accessor));
+
+		// stay at the current tabstop, or at the one before when it is gone
+		const remaining = new Set(this._snippet.placeholders);
+		const remainingGroups = this._placeholderGroups.slice(0, this._placeholderGroupsIdx + 1).filter(group => group.some(placeholder => remaining.has(placeholder)));
+		this._placeholderGroupsIdx = Math.max(0, remainingGroups.length - 1);
+		this._placeholderGroups = this._computePlaceholderGroups();
+	}
+
+	private _forgetDetachedPlaceholders(accessor: IModelDecorationsChangeAccessor): void {
+		const attached = new Set(this._snippet.placeholders);
+		for (const [placeholder, id] of this._placeholderDecorations!) {
+			if (!attached.has(placeholder)) {
+				accessor.removeDecoration(id);
+				this._placeholderDecorations!.delete(placeholder);
+				this._mergedTransformPlaceholders.delete(placeholder);
+			}
+		}
+	}
+
+	private _getPlaceholderRange(placeholder: Placeholder): Range | null {
+		const id = this._placeholderDecorations?.get(placeholder);
+		return id ? this._editor.getModel()?.getDecorationRange(id) ?? null : null;
+	}
+
+	private _getPlaceholderText(placeholder: Placeholder): string {
+		const range = this._getPlaceholderRange(placeholder);
+		return range ? this._editor.getModel()!.getValueInRange(range) : '';
+	}
+
+	private _enclosingPlaceholders(placeholders: Placeholder[]): Set<Placeholder> {
+		return new Set(placeholders.flatMap(placeholder => this._snippet.enclosingPlaceholders(placeholder)));
+	}
+
+	private _captureUntransformedState(placeholder: Placeholder, range: Range): Omit<IUntransformedState, 'transformedText'> {
+		const model = this._editor.getModel()!;
+		const offset = model.getOffsetAt(range.getStartPosition());
+		const placeholders: IUntransformedState['placeholders'] = new Map();
+		for (const [candidate, id] of this._placeholderDecorations!) {
+			const candidateRange = model.getDecorationRange(id);
+			if (candidateRange && this._snippet.enclosingPlaceholders(candidate).includes(placeholder)) {
+				placeholders.set(candidate, {
+					start: model.getOffsetAt(candidateRange.getStartPosition()) - offset,
+					end: model.getOffsetAt(candidateRange.getEndPosition()) - offset
+				});
+			}
+		}
+		return { text: model.getValueInRange(range), placeholders };
+	}
+
+	private _replaceMergedPlaceholder(placeholder: Placeholder, operation: ISingleEditOperation): void {
+		// Only the placeholder and those around it must grow with the new text, not
+		// others that touch it. `move` updates the decorations for the new tabstop.
+		const growing = new Set([placeholder, ...this._snippet.enclosingPlaceholders(placeholder)]);
+		this._editor.changeDecorations(accessor => {
+			for (const [candidate, id] of this._placeholderDecorations!) {
+				accessor.changeDecorationOptions(id, growing.has(candidate) ? OneSnippet._decor.active : this._getInactiveDecorationOptions(candidate));
+			}
+		});
+		this._editor.executeEdits('snippet.placeholderTransform', [operation]);
 	}
 
 	private _hasPlaceholderBeenCollapsed(placeholder: Placeholder): boolean {
@@ -299,6 +536,22 @@ export class OneSnippet {
 		return result;
 	}
 
+	get activeSelections(): Selection[] {
+		const model = this._editor.getModel();
+		if (!model || !this._placeholderDecorations) {
+			return [];
+		}
+		const result: Selection[] = [];
+		for (const placeholder of this._placeholderGroups[this._placeholderGroupsIdx]) {
+			const id = this._placeholderDecorations.get(placeholder);
+			const range = id ? model.getDecorationRange(id) : null;
+			if (range) {
+				result.push(Selection.fromRange(range, SelectionDirection.LTR));
+			}
+		}
+		return result;
+	}
+
 	get activePlaceholderCount(): number {
 		return this._placeholderGroupsIdx < 0 ? 0 : this._placeholderGroups[this._placeholderGroupsIdx].length;
 	}
@@ -331,13 +584,24 @@ export class OneSnippet {
 						nestedPlaceholder.index = placeholder.index + (nestedPlaceholder.index / this._nestingLevel);
 					}
 				}
-				this._snippet.replace(placeholder, nested._snippet.children);
 
 				// Remove the placeholder at which position are inserting
 				// the snippet and also remove its decoration.
 				const id = this._placeholderDecorations!.get(placeholder)!;
-				accessor.removeDecoration(id);
 				this._placeholderDecorations!.delete(placeholder);
+				if (placeholder.transform) {
+					// Keep the transformation, and the decoration, around the nested
+					// snippet so that it can be applied when leaving its last tabstop
+					const enclosing = new Placeholder(placeholder.index);
+					enclosing.transform = placeholder.transform;
+					nested._snippet.children.forEach(child => enclosing.appendChild(child));
+					this._snippet.replace(placeholder, [enclosing]);
+					this._mergedTransformPlaceholders.set(enclosing, undefined);
+					this._placeholderDecorations!.set(enclosing, id);
+				} else {
+					this._snippet.replace(placeholder, nested._snippet.children);
+					accessor.removeDecoration(id);
+				}
 
 				// For each *new* placeholder we create decoration to monitor
 				// how and if it grows/shrinks.
@@ -353,6 +617,9 @@ export class OneSnippet {
 				}
 			}
 
+			// Placeholders inside of those that have been replaced are gone, too
+			this._forgetDetachedPlaceholders(accessor);
+
 			// Renormalize fractional placeholder indicies back to small integers.
 			// Without this, deeply nested merges (~16+ levels) lose floating-point
 			// precision so distinct placeholders collapse onto the same index and
@@ -360,7 +627,7 @@ export class OneSnippet {
 			this._renormalizePlaceholderIndices();
 
 			// Last, re-create the placeholder groups by sorting placeholders by their index.
-			this._placeholderGroups = groupBy(this._snippet.placeholders, Placeholder.compareByIndex);
+			this._placeholderGroups = this._computePlaceholderGroups();
 		});
 	}
 
@@ -781,12 +1048,21 @@ export class SnippetSession {
 	}
 
 	private _move(fwd: boolean | undefined): Selection[] {
-		const selections: Selection[] = [];
-		for (const snippet of this._snippets) {
-			const oneSelection = snippet.move(fwd);
-			selections.push(...oneSelection);
+		if (fwd !== undefined) {
+			// Drop for all cursors, even when only one was edited, so that all of them
+			// continue to have the same tabstops
+			const obsolete = new Set(this._snippets.flatMap(snippet => snippet.getObsoleteMergedTransforms()));
+			if (obsolete.size > 0) {
+				this._snippets.forEach(snippet => snippet.dropMergedTransforms(obsolete));
+			}
 		}
-		return selections;
+
+		for (const snippet of this._snippets) {
+			snippet.move(fwd);
+		}
+		// Ask for the selections after all snippets have moved because the transformations
+		// of one snippet can shift the placeholders of another one
+		return this._snippets.flatMap(snippet => snippet.activeSelections);
 	}
 
 	get isAtFirstPlaceholder() {
@@ -852,7 +1128,13 @@ export class SnippetSession {
 			// add selections from 'this' snippet so that we know all
 			// selections for this placeholder
 			allPossibleSelections.forEach((array, index) => {
-				array.push(...possibleSelections.get(index)!);
+				const ranges = possibleSelections.get(index);
+				if (ranges) {
+					array.push(...ranges);
+				} else {
+					// this snippet doesn't have that placeholder anymore
+					allPossibleSelections.delete(index);
+				}
 			});
 		}
 
