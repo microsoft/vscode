@@ -146,7 +146,7 @@ suite('Notebook Find', () => {
 			});
 	});
 
-	test('Update find matches basics 3', async function () {
+	test('Deleting an earlier cell preserves the current match in a later cell', async function () {
 		await withTestNotebook(
 			[
 				['# header 1', 'markdown', CellKind.Markup, [], {}],
@@ -180,11 +180,11 @@ suite('Notebook Find', () => {
 				}], true, undefined, () => undefined, undefined, true);
 				await found2;
 				assert.strictEqual(model.findMatches.length, 3);
-				assert.strictEqual(model.currentMatch, 0);
-				model.find({ previous: true });
 				assert.strictEqual(model.currentMatch, 3);
 				model.find({ previous: true });
 				assert.strictEqual(model.currentMatch, 2);
+				model.find({ previous: true });
+				assert.strictEqual(model.currentMatch, 1);
 			});
 	});
 
@@ -225,6 +225,32 @@ suite('Notebook Find', () => {
 				model.research();
 				await found2;
 				assert.strictEqual(model.currentMatch, 1);
+			});
+	});
+
+	test('Replacing a notebook match selects the next occurrence in the cell, #211698', async () => {
+		await withTestNotebook(
+			[['x x x', 'plaintext', CellKind.Code, [], {}]],
+			async (editor, viewModel, _ds, accessor) => {
+				setupEditorForTest(editor, viewModel);
+				const state = disposables.add(new FindReplaceState<NotebookFindFilters>());
+				const model = disposables.add(new FindModel(editor, state, accessor.get(IConfigurationService)));
+				state.change({ isRevealed: true, searchString: 'x' }, true);
+				await model.research();
+				model.find({ index: 1 });
+
+				const replaceCurrentMatch = async () => {
+					const range = (model.getCurrentMatch().match as FindMatch).range;
+					(viewModel.viewCells[0].textBuffer as ITextBuffer).applyEdits([
+						new ValidAnnotatedEditOperation(null, range, '-', false, false, false)
+					], false, true);
+					await model.research();
+				};
+
+				await replaceCurrentMatch();
+				assert.strictEqual((model.getCurrentMatch().match as FindMatch).range.startColumn, 5);
+				await replaceCurrentMatch();
+				assert.strictEqual((model.getCurrentMatch().match as FindMatch).range.startColumn, 1);
 			});
 	});
 
