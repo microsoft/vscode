@@ -422,7 +422,7 @@ suite('byokResponsesTranslation', () => {
 				{ type: 'message', content: [{ type: 'text', text: 'hello' }] },
 				{ type: 'function_call', callId: 'call_1', name: 'getWeather', argumentsJson: '{"city":"NYC"}' },
 			],
-			usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2 },
+			usage: { inputTokens: 10, outputTokens: 5, reasoningTokens: 2, cachedTokens: 4 },
 		};
 		// Exactly the deltas the renderer handler emits for this result.
 		const deltas: IByokLmStreamDeltaBody[] = [
