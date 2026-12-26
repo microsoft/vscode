@@ -577,6 +577,68 @@ suite('MultiDiffEditorWithFileListWidget', () => {
 		}
 	});
 
+	test('follows the topmost visible file while scrolling, even past the files above a previously active one that stays on screen', async () => {
+		const lines = (text: string) => Array.from({ length: 6 }, (_, index) => `${text} ${index}`).join('\n');
+		const { widget, viewModel, selection } = await createStructuralDiffFileList(['b', 'c', 'd', 'e'].map(name => [`/repo/${name}.md`, lines('old'), lines('new')] as const));
+		try {
+			// Activates `d.md`, like focusing its diff does, then scrolls back to the beginning without activating another diff.
+			viewModel.items.get()[3].setActive(undefined);
+			widget.setViewState({ scrollState: { top: 0, left: 0 } });
+			const selections: string[] = [];
+			const record = () => {
+				const current = selection().join();
+				if (selections.at(-1) !== current) {
+					selections.push(current);
+				}
+			};
+			record();
+			for (let top = 10; !widget.isScrolledToEnd.get(); top += 10) {
+				widget.setViewState({ scrollState: { top, left: 0 } });
+				record();
+			}
+
+			assert.deepStrictEqual(selections, ['a.ts (focused)', 'b.md (focused)', 'c.md (focused)', 'd.md (focused)']);
+		} finally {
+			widget.setViewModel(undefined);
+		}
+	});
+
+	test('keeps following the topmost visible file after scrolling back to where a file below it became active, until a diff is activated or focused again', async () => {
+		const lines = (text: string) => Array.from({ length: 6 }, (_, index) => `${text} ${index}`).join('\n');
+		const { widget, viewModel, selection } = await createStructuralDiffFileList(['b', 'c', 'd', 'e'].map(name => [`/repo/${name}.md`, lines('old'), lines('new')] as const));
+		try {
+			const d = viewModel.items.get()[3];
+			// Stands in for the focus of the diff editor of `d.md`, which the test browser does not report while its page is in the background.
+			const dIsFocused = observableValue('dIsFocused', false);
+			d.setIsFocused(dIsFocused, undefined);
+			const scrollTo = (top: number) => widget.setViewState({ scrollState: { top, left: 0 } });
+			// `b.md`, `c.md` and `d.md` are on screen.
+			scrollTo(300);
+			d.setActive(undefined);
+			const activated = selection();
+			scrollTo(320);
+			scrollTo(300);
+			const scrolledBack = selection();
+			dIsFocused.set(true, undefined);
+			const focused = selection();
+			dIsFocused.set(false, undefined);
+			scrollTo(320);
+			const scrolledAfterBlur = selection();
+			dIsFocused.set(true, undefined);
+			const refocused = selection();
+
+			assert.deepStrictEqual({ activated, scrolledBack, focused, scrolledAfterBlur, refocused }, {
+				activated: ['d.md (focused)'],
+				scrolledBack: ['b.md (focused)'],
+				focused: ['d.md (focused)'],
+				scrolledAfterBlur: ['b.md (focused)'],
+				refocused: ['d.md (focused)'],
+			});
+		} finally {
+			widget.setViewModel(undefined);
+		}
+	});
+
 	test('tells screen reader users how to open the accessibility help, unless the hint is turned off', async () => {
 		const configurationService = new TestConfigurationService({ [AccessibilityVerbositySettingId.MultiDiffEditorFileList]: true });
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
