@@ -55,7 +55,7 @@ if [ "@@NAME@@" != "code-oss" ]; then
 
 	has_existing_repo_source() {
 		for source_file in "${APT_SOURCE_PARTS}"*.list "${APT_SOURCE_PARTS}"*.sources "$APT_SOURCES_LIST"; do
-			if [ ! -f "$source_file" ]; then
+			if [ ! -f "$source_file" ] || [ "$source_file" = "$CODE_SOURCE_PART_DEB822" ]; then
 				continue
 			fi
 
@@ -135,6 +135,27 @@ if [ "@@NAME@@" != "code-oss" ]; then
 		# Another source list file already maps to this repository.
 		# Keep key writing behavior, but do not write our own source entry.
 		WRITE_SOURCE='no'
+	elif [ "$WRITE_SOURCE" = 'yes' ] && [ -f "$CODE_SOURCE_PART_DEB822" ]; then
+		# Refresh our own entry unless the administrator commented it out or disabled it.
+		WRITE_SOURCE=$(awk '
+			BEGIN { write = "yes" }
+			{
+				line = tolower($0)
+				sub(/\r$/, "", line)
+				if (line == "") { field = ""; code = disabled = 0; next }
+				commented = sub(/^#+[ \t]*/, "", line)
+				if (sub(/^uris:/, "", line)) field = "uris"
+				else if (sub(/^enabled:/, "", line)) field = "enabled"
+				else if (line ~ /^[a-z0-9-]+:([ \t]|$)/) field = ""
+				if (field == "uris" && line ~ /(^|[ \t])https:\/\/packages\.microsoft\.com\/repos\/code\/?([ \t]|$)/) {
+					code = 1
+					if (commented) write = "no"
+				}
+				if (!commented && field == "enabled" && line ~ /^[ \t]*(no|false|off|0|disable|without)[ \t]*$/) disabled = 1
+				if (code && disabled) write = "no"
+			}
+			END { print write }
+		' "$CODE_SOURCE_PART_DEB822") || exit $?
 	fi
 
 	if [ "$WRITE_SOURCE" != 'no' ]; then

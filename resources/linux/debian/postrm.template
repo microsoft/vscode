@@ -32,13 +32,10 @@ if [ -e '/usr/share/debconf/confmodule' ]; then
 	. /usr/share/debconf/confmodule
 	db_get @@NAME@@/add-microsoft-repo || true
 fi
-if [ "$RET" = "true" ]; then
+# On upgrade, leave the source and its Signed-By key in place for the new postinst.
+if [ "$RET" = "true" ] && { [ "$1" = "remove" ] || [ "$1" = "purge" ]; }; then
 	eval $(apt-config shell APT_SOURCE_PARTS Dir::Etc::sourceparts/d)
-	CODE_SOURCE_PART=${APT_SOURCE_PARTS}vscode.sources
-	rm -f $CODE_SOURCE_PART
-
-	CODE_TRUSTED_PART=/usr/share/keyrings/microsoft.gpg
-	rm -f $CODE_TRUSTED_PART
+	rm -f "${APT_SOURCE_PARTS}vscode.sources" /usr/share/keyrings/microsoft.gpg
 fi
 
 if [ "$1" = "purge" ] && [ -e '/usr/share/debconf/confmodule' ]; then
