@@ -807,7 +807,7 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 				this._revealRect(this._codeMatchRect(locatedMatch));
 				this._completeSettle();
 			};
-			const disclosureOpened = openAncestorDisclosures(this.host.transcriptDomNode, locatedMatch.codeBlock.element);
+			const disclosureOpened = this._revealHiddenContent(match, locatedMatch.codeBlock.element);
 			if (sourceRevealed || disclosureOpened) {
 				this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, revealCodeMatch);
 			} else {
@@ -817,7 +817,7 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		}
 
 		const range = locatedMatch;
-		const opened = this._openAncestorDisclosures(range);
+		const opened = this._revealHiddenContent(match, range.startContainer);
 		this._repaintVisibleHighlights();
 		if (opened) {
 			this._revealScheduler.value = dom.scheduleAtNextAnimationFrame(this._targetWindow, () => {
@@ -896,9 +896,17 @@ export class ChatFindWidget extends SimpleFindWidget implements IChatFindControl
 		return this.host.getItems().find(item => item.id === match.itemId);
 	}
 
-	/** Opens every closed `<details>` ancestor of `range`, up to the transcript root. Returns whether any were toggled. */
-	private _openAncestorDisclosures(range: Range): boolean {
-		return openAncestorDisclosures(this.host.transcriptDomNode, range.startContainer);
+	/**
+	 * Reveals what hides `node`: every closed `<details>` ancestor up to the transcript root, and any
+	 * part of the match's row that hides it outside its own element, such as a closed Copilot Fusion
+	 * pass over its output. Returns whether anything was revealed.
+	 */
+	private _revealHiddenContent(match: IChatFindMatch, node: Node): boolean {
+		let revealed = openAncestorDisclosures(this.host.transcriptDomNode, node);
+		for (const part of this.host.getTemplateDataForRequestId(match.itemId)?.renderedParts ?? []) {
+			revealed = part?.revealHiddenNode?.(node) === true || revealed;
+		}
+		return revealed;
 	}
 
 	private _scheduleRepaint(): void {

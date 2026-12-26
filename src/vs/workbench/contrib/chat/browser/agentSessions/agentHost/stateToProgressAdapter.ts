@@ -25,7 +25,7 @@ import { ChatInputRequestPurpose, readChatInputRequestPurpose } from '../../../.
 import { getShellAuthenticationTitle, readShellAuthentication, type IShellAuthenticationPrompt } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { isComputerUseActivationAccepted, readComputerUseActivationCard, readComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { getToolKind as getProtocolToolKind } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
-import { copilotCliToolInputContract, readToolCallMeta, readToolCallPresentation, readToolCallResponseMarkdown, type IAgentToolOutputChunk, type IToolCallHookDenialMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
+import { copilotCliToolInputContract, readToolCallMeta, readToolCallPresentation, readToolCallResponseMarkdown, type IAgentToolOutputChunk, type IFusionPhaseMeta, type IToolCallHookDenialMeta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readImageGenerationToolMetadata } from '../../../../../../platform/agentHost/common/meta/agentImageGenerationMeta.js';
 import { readAttachmentDetail } from '../../../../../../platform/agentHost/common/meta/attachmentMeta.js';
 import { getCompletionDescription, readCompletionAttachmentMeta, restoreLegacySkillAttachment } from '../../../../../../platform/agentHost/common/meta/agentCompletionAttachmentMeta.js';
@@ -72,7 +72,7 @@ import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../common/sessio
 import { resolveCopilotCliHookType } from '../../../common/promptSyntax/hookCopilotCliCompat.js';
 import { HOOK_METADATA } from '../../../common/promptSyntax/hookTypes.js';
 import { EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, TUNE_DECISION_MODEL_ROUTER_COMMAND_ID, type IModelRouterDecisionTarget } from '../../chatManagement/modelRoutersEditorInput.js';
-import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type ChatExternalEditKind, type IChatCommandButton, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatSystemNotificationPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
+import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type IChatFusionPassData, type ChatExternalEditKind, type IChatCommandButton, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatSystemNotificationPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
 import { isTerminalCommandPrompt, type IChatSessionHistoryItem } from '../../../common/chatSessionsService.js';
 import { type IQuotaSnapshot, type IRateLimitSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
@@ -626,6 +626,23 @@ function updateFusionPhaseToolSpecificData(invocation: ChatToolInvocation, tc: T
 	invocation.notifyToolSpecificDataChanged();
 }
 
+/** The inline pass row's data, from a phase the host showed as a pass. */
+function toFusionPassData(phase: IFusionPhaseMeta): IChatFusionPassData {
+	return {
+		fusionId: phase.fusionId,
+		phaseId: phase.phaseId,
+		...(phase.phaseKind ? { phaseKind: phase.phaseKind } : {}),
+		...(phase.pattern ? { pattern: phase.pattern } : {}),
+		...(phase.scope ? { scope: phase.scope } : {}),
+		...(phase.verdict ? { verdict: phase.verdict } : {}),
+		...(phase.score !== undefined ? { score: phase.score } : {}),
+		...(phase.failureReason ? { failureReason: phase.failureReason } : {}),
+		...(phase.nanoAiu !== undefined ? { credits: phase.nanoAiu / 1_000_000_000 } : {}),
+		...(phase.output ? { output: phase.output } : {}),
+		...(phase.outputSaved ? { outputSaved: true } : {}),
+	};
+}
+
 function getSubagentToolSpecificData(tc: ToolCallState, sessionResource: URI): IChatSubagentToolInvocationData | undefined {
 	const phase = readToolCallMeta(tc).fusionPhase;
 	if (getToolKind(tc) === 'fusionPhase' && phase) {
@@ -635,6 +652,7 @@ function getSubagentToolSpecificData(tc: ToolCallState, sessionResource: URI): I
 			kind: 'subagent',
 			presentation: 'phase',
 			phaseStatus,
+			...(phase.presentation === 'pass' ? { fusionPass: toFusionPassData(phase) } : {}),
 			activityDescription: isActive ? readToolCallMeta(tc).progressMessage : undefined,
 			hasStarted: true,
 			isActive,

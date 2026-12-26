@@ -26,9 +26,11 @@ import { IChatAgentFeedbackReviewConfirmationData, IChatAutomationConfigurationD
 import { IChatProgressResponseContent } from '../../common/model/chatModel.js';
 import { IChatResponseViewModel, isResponseVM, isRequestVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
 import { annotateSpecialMarkdownContentWithSource } from '../../common/widget/annotations.js';
+import { ILanguageModelsService } from '../../common/languageModels.js';
 import { getChatRequestAccessibleText, getChatScheduledRequestAccessibleText } from '../chatRequestText.js';
 import { IToolResultInputOutputDetails, IToolResultOutputDetails, isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { ChatTreeItem, IChatWidget, IChatWidgetService } from '../chat.js';
+import { getFusionPassAccessibleText } from '../widget/chatContentParts/chatFusionPassContentPart.js';
 import { getChatNativeComponentsRenderer, getNativeComponentsFenceInfo } from '../widget/chatContentParts/chatNativeComponents.js';
 import { getChatWorkPresentationRenderer, isWorkPresentationCodeBlock } from '../widget/chatContentParts/chatWorkPresentation.js';
 import { isLocation, Location } from '../../../../../editor/common/languages.js';
@@ -99,7 +101,7 @@ export class ChatResponseAccessibleView implements IAccessibleViewImplementation
 			const fenceInfo = renderer && getNativeComponentsFenceInfo(languageId, raw);
 			return renderer && fenceInfo !== undefined ? renderer.describe(text, fenceInfo) : undefined;
 		};
-		return new ChatResponseAccessibleProvider(verifiedWidget, focusedItem, chatInputFocused, storageService, describeCodeBlock);
+		return new ChatResponseAccessibleProvider(verifiedWidget, focusedItem, chatInputFocused, storageService, describeCodeBlock, accessor.get(ILanguageModelsService));
 	}
 }
 
@@ -311,6 +313,7 @@ class ChatResponseAccessibleProvider extends Disposable implements IAccessibleVi
 		private readonly _wasOpenedFromInput: boolean,
 		private readonly _storageService: IStorageService,
 		private readonly _describeCodeBlock: ChatCodeBlockDescriber,
+		private readonly _languageModelsService: ILanguageModelsService,
 	) {
 		super();
 		this._storageDisposables.add(this._storageService.onDidChangeValue(StorageScope.PROFILE, CHAT_ACCESSIBLE_VIEW_INCLUDE_THINKING_STORAGE_KEY, this._storageDisposables)(() => {
@@ -342,7 +345,7 @@ class ChatResponseAccessibleProvider extends Disposable implements IAccessibleVi
 
 		// A filtered response shows its blocks as code, so they read as code here as well.
 		const describeCodeBlock = item.errorDetails?.responseIsFiltered ? undefined : this._describeCodeBlock;
-		const parts = getChatResponsePlaintextParts(item, this._shouldIncludeThinkingContent(), describeCodeBlock);
+		const parts = getChatResponsePlaintextParts(item, this._shouldIncludeThinkingContent(), describeCodeBlock, this._languageModelsService);
 		return this._normalizeWhitespace(parts.map(part => part.text).join('\n'));
 	}
 
@@ -468,7 +471,7 @@ function describeJoinedCodeBlocks(parts: readonly IChatProgressResponseContent[]
  * the transcript Find feature, so collapsed/virtualized content remains
  * fully searchable and both features stay in sync.
  */
-export function getChatResponsePlaintextParts(item: IChatResponseViewModel, includeThinking: boolean, describeCodeBlock?: ChatCodeBlockDescriber): IChatResponsePlaintextPart[] {
+export function getChatResponsePlaintextParts(item: IChatResponseViewModel, includeThinking: boolean, describeCodeBlock?: ChatCodeBlockDescriber, languageModelsService?: ILanguageModelsService): IChatResponsePlaintextPart[] {
 	const contentParts: IChatResponsePlaintextPart[] = [];
 
 	if ('errorDetails' in item && item.errorDetails) {
@@ -485,6 +488,13 @@ export function getChatResponsePlaintextParts(item: IChatResponseViewModel, incl
 				contentParts.push({ partIndex, text: joinedText });
 			}
 			return;
+		}
+		if (part.kind === 'toolInvocation' || part.kind === 'toolInvocationSerialized') {
+			const fusionPassText = getFusionPassAccessibleText(part, languageModelsService, item.sessionResource);
+			if (fusionPassText) {
+				contentParts.push({ partIndex, text: fusionPassText });
+				return;
+			}
 		}
 		switch (part.kind) {
 			case 'thinking': {
