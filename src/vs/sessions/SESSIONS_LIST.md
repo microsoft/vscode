@@ -80,7 +80,7 @@ Drag and drop changes only the state needed for the destination to win placement
 
 Providers own nested chat moves, including moves involving quick chats. Created sorting exposes provider order and allows reordering when supported. Updated sorting derives order from timestamps and does not allow manual reordering. A pending move replaces the source session row with a nested row. Failure restores the source. A chat moved to a new session takes the destination group, otherwise the source group unless the new session already has a placement.
 
-The Agents window's [list tools](contrib/sessions/browser/sessionsListTools.ts) use the same view operations, validation, and Undo as the UI. `readSessionsList` respects filters but reports capped rows as hidden. `organizeSessionsList` uses the reported header and session IDs. A batch stops at the first failure without rolling back earlier operations.
+The Agents window's [list tools](contrib/sessions/browser/sessionsListTools.ts) use the same view operations, validation, and Undo as the UI. `readSessionsList` respects filters but reports capped rows as hidden. `readSessionsList` reports custom group icon and color overrides, and `organizeSessionsList` can set or reset them. `organizeSessionsList` uses the reported header and session IDs. A batch stops at the first failure without rolling back earlier operations.
 
 See [chat move tests](contrib/sessions/test/browser/sessionsListChatMoveDnd.test.ts) and [tool tests](contrib/sessions/test/browser/sessionsListTools.test.ts).
 
