@@ -446,7 +446,7 @@ export class LinkedMap<K, V> implements Map<K, V> {
 		if (newSize >= this.size) {
 			return;
 		}
-		if (newSize === 0) {
+		if (newSize <= 0) {
 			this.clear();
 			return;
 		}
@@ -469,7 +469,7 @@ export class LinkedMap<K, V> implements Map<K, V> {
 		if (newSize >= this.size) {
 			return;
 		}
-		if (newSize === 0) {
+		if (newSize <= 0) {
 			this.clear();
 			return;
 		}
@@ -714,7 +714,7 @@ export class MRUCache<K, V> extends Cache<K, V> {
 
 	override set(key: K, value: V): this {
 		if (this._limit <= this.size && !this.has(key)) {
-			this.trim(Math.round(this._limit * this._ratio) - 1);
+			this.trim(Math.max(0, Math.round(this._limit * this._ratio) - 1));
 		}
 
 		super.set(key, value);
