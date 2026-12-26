@@ -316,8 +316,8 @@ export class PtyHostService extends Disposable implements IPtyHostService {
 		}
 		return this._proxy.getEnvironment();
 	}
-	getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix'): Promise<string> {
-		return this._proxy.getWslPath(original, direction);
+	getWslPath(original: string, direction: 'unix-to-win' | 'win-to-unix', distro?: string): Promise<string> {
+		return this._proxy.getWslPath(original, direction, distro);
 	}
 
 	getRevivedPtyNewId(workspaceId: string, id: number): Promise<number | undefined> {
