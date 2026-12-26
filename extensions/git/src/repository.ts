@@ -1833,6 +1833,10 @@ export class Repository implements Disposable {
 		return await this.run(Operation.GetRefs, () => this.repository.getRefs(query, cancellationToken));
 	}
 
+	async getRefsSnapshot(cancellationToken?: CancellationToken): Promise<(Ref | Branch)[]> {
+		return await this.run(Operation.GetRefs, () => this.repository.getRefsSnapshot(cancellationToken));
+	}
+
 	async getWorktrees(): Promise<Worktree[]> {
 		return await this.run(Operation.Worktree(true), () => this.repository.getWorktrees());
 	}
@@ -3032,7 +3036,7 @@ export class Repository implements Disposable {
 			const [resourceGroups, refs] =
 				await Promise.all([
 					this.getStatus(cancellationToken),
-					this.getRefs({}, cancellationToken)]);
+					this.getRefsSnapshot(cancellationToken)]);
 
 			this._refs = refs;
 			this._updateResourceGroupsState(resourceGroups);

@@ -1381,6 +1381,7 @@ function parseGitBlame(data: string): BlameInformation[] {
 }
 
 const REFS_FORMAT = '%(refname)%00%(objectname)%00%(*objectname)';
+const REFS_SNAPSHOT_FORMAT = '%(refname)%00%(objectname)%00';
 const REFS_WITH_DETAILS_FORMAT = `${REFS_FORMAT}%00%(parent)%00%(*parent)%00%(authorname)%00%(*authorname)%00%(committerdate:unix)%00%(*committerdate:unix)%00%(subject)%00%(*subject)`;
 
 function parseRefs(data: string): (Ref | Branch)[] {
@@ -3182,6 +3183,23 @@ export class Repository {
 
 		const result = await this.exec(args, { cancellationToken });
 		return parseRefs(result.stdout);
+	}
+
+	async getRefsSnapshot(cancellationToken?: CancellationToken): Promise<(Ref | Branch)[]> {
+		if (cancellationToken && cancellationToken.isCancellationRequested) {
+			throw new CancellationError();
+		}
+
+		// The model only needs names and revisions of branches, while tag
+		// targets require dereferencing separately. Avoid sorting by commit
+		// date and skip unrelated ref namespaces.
+		const options = { cancellationToken };
+		const [branches, tags] = await Promise.all([
+			this.exec(['for-each-ref', '--format', REFS_SNAPSHOT_FORMAT, 'refs/heads', 'refs/remotes'], options),
+			this.exec(['for-each-ref', '--format', REFS_FORMAT, 'refs/tags'], options)
+		]);
+
+		return [...parseRefs(branches.stdout), ...parseRefs(tags.stdout)];
 	}
 
 	async getRemoteRefs(remote: string, opts?: { heads?: boolean; tags?: boolean; cancellationToken?: CancellationToken }): Promise<Ref[]> {
