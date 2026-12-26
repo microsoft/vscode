@@ -3,16 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 import assert from 'assert';
+import { IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { HierarchicalKind } from '../../../../../base/common/hierarchicalKind.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { Range } from '../../../../common/core/range.js';
 import { LanguageFeatureRegistry } from '../../../../common/languageFeatureRegistry.js';
 import * as languages from '../../../../common/languages.js';
 import { TextModel } from '../../../../common/model/textModel.js';
+import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
 import { getCodeActions } from '../../browser/codeAction.js';
+import { LightBulbWidget } from '../../browser/lightBulbWidget.js';
 import { CodeActionItem, CodeActionKind, CodeActionTriggerSource } from '../../common/types.js';
 import { createTextModel } from '../../../../test/common/testTextModel.js';
 import { IMarkerData, MarkerSeverity } from '../../../../../platform/markers/common/markers.js';
@@ -108,6 +112,41 @@ suite('CodeAction', () => {
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('Lightbulb hover follows the current code action and is cleared with the widget', async () => {
+		const trigger = { type: languages.CodeActionTriggerType.Auto, triggerAction: CodeActionTriggerSource.Default };
+		const position = { lineNumber: 1, column: 5 };
+		model.setValue('    test');
+		const getActions = async (action: languages.CodeAction) => {
+			const providers = new LanguageFeatureRegistry<languages.CodeActionProvider>();
+			disposables.add(providers.register(langId, staticCodeActionProvider(action)));
+			return disposables.add(await getCodeActions(providers, model, Range.fromPositions(position), trigger, Progress.None, CancellationToken.None));
+		};
+		const fix = await getActions({ title: 'Fix' });
+		const sparkle = await getActions({ title: 'Explain', isAI: true });
+
+		withTestCodeEditor(model, {}, (editor, _, instantiationService) => {
+			let hover: (() => IDelayedHoverOptions) | undefined;
+			instantiationService.stub(IHoverService, {
+				setupDelayedHover: (_target, options) => {
+					hover = typeof options === 'function' ? options : () => options;
+					return toDisposable(() => hover = undefined);
+				}
+			});
+			const widget = disposables.add(instantiationService.createInstance(LightBulbWidget, editor));
+			widget.update(fix, trigger, position);
+			const nativeTitle = widget.getDomNode().getAttribute('title');
+			const quickFix = hover?.().content;
+			widget.update(sparkle, trigger, position);
+			const run = hover?.().content;
+			widget.hide();
+			const hidden = hover?.().content;
+			widget.dispose();
+			assert.deepStrictEqual({ nativeTitle, quickFix, run, hidden, hover }, {
+				nativeTitle: null, quickFix: 'Show Code Actions', run: 'Run: Explain', hidden: '', hover: undefined
+			});
+		});
+	});
 
 	test('CodeActions are sorted by type, #38623', async () => {
 
