@@ -124,6 +124,32 @@ suite('UriTemplate', () => {
 		testResolution('{name:2}', { name: 'a\u{1f680}mission' }, 'a%F0%9F%9A%80');
 	});
 
+	for (const { name, template, value, expected } of [
+		{ name: 'reserved UTF-8 with a longer limit', template: '{+v:3}', value: '%E4%B8%AD', expected: '%E4%B8%AD' },
+		{ name: 'fragment UTF-8 with a longer limit', template: '{#v:3}', value: '%E4%B8%AD', expected: '#%E4%B8%AD' },
+		{ name: 'reserved UTF-8 before ASCII', template: '{+v:1}', value: '%E4%B8%ADx', expected: '%E4%B8%AD' },
+		{ name: 'fragment UTF-8 before ASCII', template: '{#v:1}', value: '%E4%B8%ADx', expected: '#%E4%B8%AD' },
+		{ name: 'simple UTF-8 expansion', template: '{v:1}', value: '%E4%B8%ADx', expected: '%25E4%25B8%25AD' },
+		{ name: 'query UTF-8 expansion', template: '{?v:1}', value: '%E4%B8%ADx', expected: '?v=%25E4%25B8%25AD' },
+		{ name: 'two-byte UTF-8 character', template: '{+v:1}', value: '%C3%A9clair', expected: '%C3%A9' },
+		{ name: 'four-byte UTF-8 character', template: '{#v:1}', value: '%F0%9F%9A%80x', expected: '#%F0%9F%9A%80' },
+		{ name: 'lowercase percent escapes', template: '{+v:1}', value: '%e4%b8%adx', expected: '%e4%b8%ad' },
+		{ name: 'raw and escaped characters', template: '{+v:3}', value: 'a%E4%B8%AD\u{1f680}tail', expected: 'a%E4%B8%AD%F0%9F%9A%80' },
+		{ name: 'one percent-encoding layer', template: '{+v:1}', value: '%252Ftail', expected: '%25' },
+		{ name: 'one layer followed by a literal character', template: '{+v:2}', value: '%252Ftail', expected: '%252' },
+		{ name: 'escaped ASCII characters', template: '{+v:2}', value: '%61%2Fb', expected: '%61%2F' },
+		{ name: 'escaped ASCII in simple expansion', template: '{v:2}', value: '%61%2Fb', expected: '%2561%252F' },
+	]) {
+		test(`prefix counts decoded characters: ${name}`, () => {
+			testResolution(template, { v: value }, expected);
+		});
+	}
+
+	test('non-prefix expansion preserves triplets without requiring valid UTF-8', () => {
+		testResolution('{+v}', { v: '%FF%E4' }, '%FF%E4');
+		testResolution('{#v}', { v: '%FF%E4' }, '#%FF%E4');
+	});
+
 	test('Level 2 - Reserved expansion', () => {
 		// Test cases from RFC 6570 Section 1.2
 		const variables = {
@@ -147,6 +173,35 @@ suite('UriTemplate', () => {
 
 		testResolution('X{#var}', variables, 'X#value');
 		testResolution('X{#hello}', variables, 'X#Hello%20World!');
+	});
+
+	test('reserved expansion preserves percent-encoded triplets', () => {
+		const value = 'a%2Fb/%2f/%20/%25/%252F/%5B/%5b/%E4%B8%AD';
+		testResolution('resource://catalog/{+value}', { value }, `resource://catalog/${value}`);
+	});
+
+	test('fragment expansion preserves percent-encoded triplets', () => {
+		const value = 'page%20two/%25/%252F/%5B/%5b/%E4%B8%AD';
+		testResolution('resource://catalog/{#value}', { value }, `resource://catalog/#${value}`);
+	});
+
+	test('reserved expansion preserves brackets in IPv6 authorities', () => {
+		testResolution('http://{+host}/docs', { host: '[2001:db8::1]' }, 'http://[2001:db8::1]/docs');
+	});
+
+	test('reserved and fragment expansion encode malformed percent escapes', () => {
+		const value = '50% %2 %GG %a %';
+		const encoded = '50%25%20%252%20%25GG%20%25a%20%25';
+		testResolution('{+value}', { value }, encoded);
+		testResolution('{#value}', { value }, `#${encoded}`);
+	});
+
+	test('other expansions continue encoding percent signs and reserved delimiters', () => {
+		const value = 'a%2Fb[::1]';
+		const encoded = 'a%252Fb%5B%3A%3A1%5D';
+		testResolution('{value}', { value }, encoded);
+		testResolution('{?value}', { value }, `?value=${encoded}`);
+		testResolution('{/value}', { value }, `/${encoded}`);
 	});
 
 	test('Level 3 - String expansion with multiple variables', () => {
