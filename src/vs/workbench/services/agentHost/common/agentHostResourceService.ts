@@ -40,6 +40,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { SyncedCustomizationFileSystemProvider } from './agentHostFileSystemService.js';
 
 interface IInternalPendingRequest extends IPendingResourceRequest {
 	readonly deferred: DeferredPromise<void>;
@@ -312,6 +313,11 @@ export class AgentHostResourceService extends Disposable implements IAgentHostRe
 			mode: AgentHostAccessMode.Read,
 		});
 		return toDisposable(() => this._inMemoryGrants.delete(handle));
+	}
+
+	retainSyncedCustomization(root: URI): IDisposable | undefined {
+		const provider = this._fileService.getProvider(root.scheme);
+		return provider instanceof SyncedCustomizationFileSystemProvider ? provider.retainPublishedBundle(root) : undefined;
 	}
 
 	connectionClosed(identity: AgentHostResourceIdentity): void {

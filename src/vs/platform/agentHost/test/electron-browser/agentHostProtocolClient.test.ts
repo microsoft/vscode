@@ -41,6 +41,7 @@ import { AGENT_HOST_SCHEME, agentHostAuthority, createAgentHostResourceUriMapper
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../common/agentHostChatProviders.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { negotiateAgentHostProtocolVersion } from '../../common/agentHostProtocolCompatibility.js';
 import { AgentHostPermissionMode, AgentHostResourceIdentity, AgentHostResourcePermissionError, IAgentHostResourceService, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
 import { buildAnnotationsUri } from '../../common/annotationsUri.js';
@@ -382,6 +383,21 @@ suite('AgentHostProtocolClient', () => {
 		return createResourceServiceStub({ granted: () => allow });
 	}
 
+	function syncedBundle(name: string) {
+		const uri = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: `/${name}` }).toString();
+		return { type: CustomizationType.Plugin as const, id: customizationId(uri), uri, name };
+	}
+
+	function trackBundleHolds() {
+		const resources = createPermissionService();
+		const held = new Map<URI, string>();
+		resources.retainSyncedCustomization = uri => {
+			held.set(uri, uri.path);
+			return toDisposable(() => held.delete(uri));
+		};
+		return { resources, held: () => [...held.values()] };
+	}
+
 	interface IResourceServiceStubOpts {
 		granted?: (identity: AgentHostResourceIdentity, uri: URI, mode: AgentHostPermissionMode) => boolean;
 		onRequest?: (identity: AgentHostResourceIdentity, params: { uri: string; read?: boolean; write?: boolean }) => Promise<void>;
@@ -438,6 +454,7 @@ suite('AgentHostProtocolClient', () => {
 				opts.onGrantImplicitRead?.(address, uri);
 				return opts.onRevokeImplicitRead ? toDisposable(() => opts.onRevokeImplicitRead?.(address, uri)) : Disposable.None;
 			},
+			retainSyncedCustomization: () => undefined,
 			connectionClosed: () => { },
 		};
 	}
@@ -1256,6 +1273,39 @@ suite('AgentHostProtocolClient', () => {
 				});
 			});
 		}
+
+		test('unsubscribing releases bundles waiting for credit but preserves sent and shared roots', async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transport } = createClient(undefined, resources);
+			await connectClient(client, transport);
+			const resource = URI.parse(channel);
+			const pending = client.subscribe(resource);
+			const request = transport.sentMessages.at(-1) as JsonRpcRequest;
+			const publication = (...names: string[]): SessionActiveClientSetAction => ({
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			const first = publication('sent', 'shared');
+			const windowBytes = JSON.stringify({ jsonrpc: '2.0', method: 'dispatchAction', params: { channel, clientSeq: 1, action: first } }).length * 2;
+			client.dispatch(channel, first);
+			client.dispatch(channel, publication('queued', 'shared'));
+			transport.fireWireMessage({
+				jsonrpc: '2.0', id: request.id,
+				result: { flowControl: { ...flowControl, hostReceive: { windowBytes, maxFrameBytes: 4096 } } },
+			});
+			transport.fireWireMessage({ jsonrpc: '2.0', method: 'channel/snapshot', params: { channel, snapshot: { resource: channel, state, fromSeq: 5 } } });
+			await pending;
+			await flushMicrotasks();
+			const sent = transport.sentMessages.filter(message => hasKey(message, { method: true }) && message.method === 'dispatchAction' && (message.params as DispatchActionParams).channel === channel);
+			const before = [...new Set(held())].sort();
+			client.unsubscribe(resource);
+			await flushMicrotasks();
+			const after = held().sort();
+			client.dispose();
+			assert.deepStrictEqual({ sent: sent.length, before, after, closed: held() }, {
+				sent: 1, before: ['/queued', '/sent', '/shared'], after: ['/sent', '/shared'], closed: [],
+			});
+		});
 
 		test('drops dispatches held by a subscribe when the transport closes', async () => {
 			const { client, transport } = createClient();
@@ -3303,16 +3353,90 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(await creation, session);
 	});
 
+	test('initialization sends a queued create and keeps its bundles until close', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		transport.connectDeferred.complete();
+		await connectClient(client, transport);
+		const request = transport.sentMessages.find((m): m is JsonRpcRequest => 'method' in m && m.method === 'createSession');
+		assert.ok(request);
+		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+		await creation;
+		const published = held();
+		client.dispose();
+		assert.deepStrictEqual({ queued, published, closed: held() }, { queued: ['/queued'], published: ['/queued'], closed: [] });
+	});
+
+	test('incompatible initialization releases an unsent create without closing the client', async () => {
+		const { resources, held } = trackBundleHolds();
+		const transport = disposables.add(new TestClientProtocolTransport());
+		const { client } = createClient(transport, resources);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('queued')] },
+		});
+		const queued = held();
+		const connecting = client.connect();
+		transport.connectDeferred.complete();
+		while (!transport.sentMessages.length) {
+			await Promise.resolve();
+		}
+		const initialize = transport.sentMessages[0] as JsonRpcRequest;
+		const error = { code: AhpErrorCodes.UnsupportedProtocolVersion, message: 'Unsupported protocol' };
+		const rejected = Promise.all([assertRemoteProtocolError(connecting, error), assertRemoteProtocolError(creation, error)]);
+		transport.fireMessage({ jsonrpc: '2.0', id: initialize.id, error });
+		await rejected;
+		assert.deepStrictEqual({ queued, state: client.connectionState, after: held(), sent: transport.sentMessages }, {
+			queued: ['/queued'], state: AgentHostClientState.Incompatible, after: [], sent: [initialize],
+		});
+	});
+
+	test('a rejected import chunk releases only the bundles held for staging', async () => {
+		const { resources, held } = trackBundleHolds();
+		const { client, transport } = createClient(undefined, resources);
+		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta());
+		client.retainManagementCustomizations([syncedBundle('published')]);
+		const creation = client.createSession({
+			provider: 'copilot',
+			activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('published'), syncedBundle('staging')] },
+			importConversation: {
+				title: 'Imported',
+				turns: [{
+					id: '11111111-1111-4111-8111-111111111111',
+					message: { text: 'Hello', origin: { kind: MessageKind.User } },
+					responseParts: [{ kind: ResponsePartKind.Markdown, id: 'm-1', content: 'x'.repeat(1_200_000) }],
+					usage: undefined,
+					state: TurnState.Complete,
+				}],
+			},
+		});
+		const duringStaging = held();
+		const chunk = transport.sentMessages.find((m): m is JsonRpcRequest => 'method' in m && m.method === 'vscode/stageCreateSessionImportChunk');
+		assert.ok(chunk);
+		transport.fireMessage({ jsonrpc: '2.0', id: chunk.id, error: { code: -32603, message: 'Staging failed' } });
+		await assert.rejects(creation, /Staging failed/);
+		assert.deepStrictEqual({ duringStaging, after: held() }, { duringStaging: ['/published', '/staging'], after: ['/published'] });
+	});
+
 	test('stages large imported conversations in bounded chunks before sending createSession', async () => {
-		const { client, transport } = createClient();
+		const { resources, held } = trackBundleHolds();
+		const { client, transport } = createClient(undefined, resources);
 		await connectClient(client, transport, getAgentHostExtensionInitializeResultMeta());
 		transport.sentMessages.length = 0;
 
 		const largeContent = 'x'.repeat(1_200_000);
 		const session = URI.parse('ahp-session:/large-imported');
+		const activeClient = { clientId: client.clientId, tools: [], customizations: [syncedBundle('staged')] };
 		const creation = client.createSession({
 			provider: 'copilot',
 			session,
+			activeClient,
 			_meta: { existing: true },
 			importConversation: {
 				title: 'Large imported title',
@@ -3354,7 +3478,7 @@ suite('AgentHostProtocolClient', () => {
 				provider: 'copilot',
 				workingDirectories: undefined,
 				config: undefined,
-				activeClient: undefined,
+				activeClient,
 				progressToken: undefined,
 			});
 			transport.fireMessage({ jsonrpc: '2.0', id: lastMsg.id, result: null });
@@ -3362,6 +3486,7 @@ suite('AgentHostProtocolClient', () => {
 		}
 
 		assert.strictEqual(await creation, session);
+		assert.deepStrictEqual(held(), ['/staged']);
 		assert.strictEqual(stagedChunks.length, 2);
 		assert.strictEqual(JSON.parse(stagedChunks.join('')).turns[0].responseParts[0].content.length, largeContent.length);
 	});
@@ -6303,6 +6428,51 @@ suite('AgentHostProtocolClient', () => {
 			client.dispatch(sessionUri.toString(), action);
 
 			assert.strictEqual(calls.length, 1);
+		});
+
+		test('session and automation publications retain each synced bundle once until close without adding grants', () => {
+			const { service, calls } = createCapturingPermissionService();
+			const retained: string[] = [];
+			const released: string[] = [];
+			service.retainSyncedCustomization = uri => {
+				retained.push(uri.path);
+				return toDisposable(() => released.push(uri.path));
+			};
+			const { client, transport } = createClient(undefined, service);
+			const session = URI.parse('ahp-session:/test');
+			const set: SessionActiveClientSetAction = {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('active')] },
+			};
+			client.dispatch(session.toString(), set);
+			client.dispatch(session.toString(), set);
+			client.dispatch(session.toString(), { type: ActionType.SessionActiveClientRemoved, clientId: client.clientId });
+			client.dispatch(AUTOMATION_CATALOG_URI, {
+				type: ActionType.AutomationCreateRequested,
+				resource: 'ahp-automation:/example',
+				definition: {
+					title: 'Example',
+					message: { text: 'Run', origin: { kind: MessageKind.Automation } },
+					session: { customizations: [syncedBundle('create')] },
+					enabled: true,
+					triggers: [],
+				},
+			});
+			client.dispatch(AUTOMATION_CATALOG_URI, {
+				type: ActionType.AutomationUpdateRequested,
+				resource: 'ahp-automation:/example',
+				changes: { session: { customizations: [syncedBundle('update')] } },
+			});
+			client.retainManagementCustomizations([syncedBundle('management')]);
+
+			const beforeClose = [...released];
+			transport.fireClose();
+			assert.deepStrictEqual({ retained, beforeClose, released, grants: calls.map(c => c.uri.path) }, {
+				retained: ['/active', '/create', '/update', '/management'],
+				beforeClose: [],
+				released: ['/active', '/create', '/update', '/management'],
+				grants: ['/active'],
+			});
 		});
 
 		test('connection close disposes implicit read grants', async () => {
@@ -11291,6 +11461,30 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('reconnecting keeps published bundles available until the client is disposed', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const resources = createPermissionService();
+			let releases = 0;
+			resources.retainSyncedCustomization = () => toDisposable(() => releases++);
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const create = client.createSession({
+				provider: 'copilot',
+				activeClient: {
+					clientId: client.clientId,
+					tools: [],
+					customizations: [syncedBundle('published')],
+				},
+			});
+			const request = await waitForRequest(transports[0], 'createSession');
+			transports[0].fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+			await create;
+			transports[0].fireClose();
+			await waitForReconnecting(client);
+			const duringReconnect = releases;
+			client.dispose();
+			assert.deepStrictEqual({ duringReconnect, releases }, { duringReconnect: 0, releases: 1 });
+		}));
+
 		test('attachment grant remains available when a pending turn is replayed after reconnect', async function () {
 			this.timeout(10_000);
 			return runWithFakedTimers({ useFakeTimers: true, maxTaskCount: 10_000 }, async () => {
@@ -12149,6 +12343,93 @@ suite('AgentHostProtocolClient', () => {
 				client.dispose();
 			});
 		});
+
+		test('a create waiting for reconnect holds its bundle until the request can be sent', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const { transport, request } = await beginRecovery(client, transports);
+			const creation = client.createSession({
+				provider: 'copilot',
+				activeClient: { clientId: client.clientId, tools: [], customizations: [syncedBundle('waiting')] },
+			});
+			const waiting = held();
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [] } });
+			const create = await waitForRequestAtWithin(transport, 'createSession', 0);
+			transport.fireMessage({ jsonrpc: '2.0', id: create.id, result: null });
+			await creation;
+			const published = held();
+			client.dispose();
+			assert.deepStrictEqual({ waiting, published, closed: held() }, { waiting: ['/waiting'], published: ['/waiting'], closed: [] });
+		}));
+
+		test('a dropped windowed subscribe holds bundles only through replay of surviving publications', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const session = URI.parse('ahp-session:/lost');
+			const live = URI.parse('ahp-session:/live');
+			const publish = (channel: URI, ...names: string[]) => client.dispatch(channel.toString(), {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			publish(live, 'published');
+			disposables.add(client.getSubscription(StateComponents.Session, session, 'test'));
+			await waitForRequest(transports[0], 'subscribe');
+			publish(session, 'published', 'unsent', 'shared');
+			const beforeDrop = held();
+			const { transport, request } = await beginRecovery(client, transports);
+			const reconnecting = held();
+			publish(live, 'shared');
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [session.toString()] } });
+			await waitForConnectedWithin(client);
+			const retry = await waitForRequestAtWithin(transport, 'subscribe', 0);
+			transport.fireMessage({
+				jsonrpc: '2.0', id: retry.id,
+				result: { snapshot: { resource: session.toString(), state: { activeClients: [] }, fromSeq: 6 } },
+			});
+			await flushMicrotasks();
+			const recovered = held();
+			client.dispose();
+			assert.deepStrictEqual({ beforeDrop, reconnecting, recovered, closed: held() }, {
+				beforeDrop: ['/published', '/unsent', '/shared'],
+				reconnecting: ['/published', '/unsent', '/shared'],
+				recovered: ['/published', '/shared'],
+				closed: [],
+			});
+		}));
+
+		test('reconnect drops only unpublished bundles from a missing subscription', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { resources, held } = trackBundleHolds();
+			const { client, transports } = createFactoryClient(resources);
+			await completeHandshake(transports[0], client.connect());
+			const session = URI.parse('ahp-session:/lost');
+			disposables.add(client.getSubscription(StateComponents.Session, session, 'test'));
+			const subscribe = await waitForRequest(transports[0], 'subscribe');
+			transports[0].fireMessage({
+				jsonrpc: '2.0', id: subscribe.id,
+				result: { snapshot: { resource: session.toString(), state: { activeClients: [] }, fromSeq: 5 } },
+			});
+			await flushMicrotasks();
+			const publish = (channel: string, ...names: string[]) => client.dispatch(channel, {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: { clientId: client.clientId, tools: [], customizations: names.map(syncedBundle) },
+			});
+			publish(session.toString(), 'published');
+			const { transport, request } = await beginRecovery(client, transports);
+			publish(session.toString(), 'published', 'lost', 'shared');
+			publish('ahp-session:/live', 'shared');
+			const queued = held();
+			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { type: ReconnectResultType.Replay, actions: [], missing: [session.toString()] } });
+			await waitForConnectedWithin(client);
+			const drained = held();
+			client.dispose();
+			assert.deepStrictEqual({ queued, drained, closed: held() }, {
+				queued: ['/published', '/lost', '/shared'],
+				drained: ['/published', '/shared'],
+				closed: [],
+			});
+		}));
 
 		test('reconnect missing result clears pending optimistic working-directory state', async function () {
 			this.timeout(10_000);

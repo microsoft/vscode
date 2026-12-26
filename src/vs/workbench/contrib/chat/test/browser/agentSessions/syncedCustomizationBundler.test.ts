@@ -15,7 +15,10 @@ import { Schemas } from '../../../../../../base/common/network.js';
 import { dirname, isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { streamToBuffer, VSBuffer } from '../../../../../../base/common/buffer.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { FilePermission, FileSystemProviderCapabilities, FileType, IFileService, IFileWriteOptions, IStat } from '../../../../../../platform/files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
@@ -28,6 +31,7 @@ import { SYNCED_CUSTOMIZATION_EXECUTABLES } from '../../../../../../platform/age
 import { type ISyncableMcpServer, type ISyncedCustomizationBundlerOptions, type ISyncedCustomizationOrigin, SyncedCustomizationBundler } from '../../../browser/agentSessions/agentHost/syncedCustomizationBundler.js';
 import { AgentCustomizationContentExpander } from '../../../browser/agentSessions/agentHost/agentCustomizationContentExpander.js';
 import { IAgentHostFileSystemService, SYNCED_CUSTOMIZATION_SCHEME, SyncedCustomizationFileSystemProvider } from '../../../../../../workbench/services/agentHost/common/agentHostFileSystemService.js';
+import { AgentHostResourceService } from '../../../../../services/agentHost/common/agentHostResourceService.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
 import { AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -106,12 +110,16 @@ class TestInMemoryFileSystemProvider extends InMemoryFileSystemProvider {
 
 class TestSyncedCustomizationFileSystemProvider extends SyncedCustomizationFileSystemProvider {
 	private readonly writeFailures = new ResourceSet();
+	beforeWrite?: (resource: URI) => Promise<void>;
 
 	failNextWrite(resource: URI): void {
 		this.writeFailures.add(resource);
 	}
 
 	override async writeFile(resource: URI, content: Uint8Array, options: IFileWriteOptions): Promise<void> {
+		if (this.beforeWrite) {
+			await this.beforeWrite(resource);
+		}
 		if (this.writeFailures.delete(resource)) {
 			throw new Error('Unavailable test resource');
 		}
@@ -156,6 +164,15 @@ suite('SyncedCustomizationBundler', () => {
 
 	function createBundler(authority = 'test-agent', options?: ISyncedCustomizationBundlerOptions): SyncedCustomizationBundler {
 		return disposables.add(instantiationService.createInstance(SyncedCustomizationBundler, authority, options));
+	}
+
+	function publishBundle(uri: string) {
+		const configuration = new TestConfigurationService();
+		disposables.add(configuration.onDidChangeConfigurationEmitter);
+		const resources = disposables.add(new AgentHostResourceService(configuration, fileService, new class extends mock<ITextModelService>() { }(), new NullLogService()));
+		const publication = resources.retainSyncedCustomization(URI.parse(uri));
+		assert.ok(publication);
+		return disposables.add(publication);
 	}
 
 	async function seedFile(path: string, content: string): Promise<URI> {
@@ -606,6 +623,40 @@ suite('SyncedCustomizationBundler', () => {
 		await assert.rejects(bundle, error => isCancellationError(error));
 	});
 
+	test('reclaims an unpublished tree only after the final owner releases it', async () => {
+		const first = createBundler('shared');
+		const source = await seedFile('/test/agent.md', 'agent');
+		const result = await first.bundle([{ uri: source, type: PromptsType.agent }]);
+		const root = URI.parse(result!.ref.uri);
+		const replacement = createBundler('shared');
+		first.dispose();
+		first.dispose();
+		const stillHeld = await fileService.exists(root);
+		replacement.dispose();
+		assert.deepStrictEqual({ stillHeld, afterRelease: await fileService.exists(root) }, { stillHeld: true, afterRelease: false });
+	});
+
+	test('reclaims a partial tree after a write settles during disposal', async () => {
+		const bundler = createBundler();
+		const source = await seedFile('/test/rule.md', 'rule');
+		const started = new DeferredPromise<void>();
+		const unblock = new DeferredPromise<void>();
+		syncedFs.beforeWrite = async resource => {
+			if (resource.path.endsWith('/rule.md')) {
+				started.complete();
+				await unblock.p;
+			}
+		};
+		const pending = bundler.bundle([{ uri: source, type: PromptsType.instructions }]);
+		await started.p;
+		bundler.dispose();
+		const root = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/test-agent' });
+		const duringWrite = await fileService.exists(root);
+		unblock.complete();
+		await assert.rejects(pending, isCancellationError);
+		assert.deepStrictEqual({ duringWrite, afterWrite: await fileService.exists(root) }, { duringWrite: true, afterWrite: false });
+	});
+
 	test('serializes replacement bundles for the same authority', async () => {
 		const disposedBundler = createBundler('shared-agent');
 		const replacementBundler = createBundler('shared-agent');
@@ -837,6 +888,7 @@ suite('SyncedCustomizationBundler', () => {
 		await createBundler('first').bundle([{ uri: sourceA, type: PromptsType.instructions }]);
 		const second = createBundler('second');
 		const result = await second.bundle([{ uri: sourceB, type: PromptsType.instructions }]);
+		publishBundle(result!.ref.uri);
 		second.dispose();
 
 		const fd = await memFs.open(sourceA, { create: true, unlock: false });
@@ -880,6 +932,8 @@ suite('SyncedCustomizationBundler', () => {
 		const second = createBundler('second');
 		const writes = sinon.spy(syncedFs, 'writeFile');
 		const [a, b] = await Promise.all([first.bundle(files), second.bundle(files)]);
+		const publication = publishBundle(b!.ref.uri);
+		const otherConnection = publishBundle(b!.ref.uri);
 		const data = (root: string) => URI.joinPath(URI.parse(root), 'skills/demo/data.bin');
 		const pathA = data(a!.ref.uri);
 		const pathB = data(b!.ref.uri);
@@ -890,19 +944,24 @@ suite('SyncedCustomizationBundler', () => {
 		await fileService.writeFile(binary, VSBuffer.fromByteArray([0, 1, 2, 3, 254]));
 		await first.bundle(files);
 		second.dispose();
+		publication.dispose();
+		const lateRead = [...(await fileService.readFile(pathB)).value.buffer];
+		otherConnection.dispose();
 
 		assert.deepStrictEqual({
 			writes: buffers.length,
 			distinctBuffers: new Set(buffers).size,
 			afterRead,
 			updated: [...(await fileService.readFile(pathA)).value.buffer],
-			lateRead: [...(await fileService.readFile(pathB)).value.buffer],
+			lateRead,
+			afterClose: await fileService.exists(URI.parse(b!.ref.uri)),
 		}, {
 			writes: 2,
 			distinctBuffers: 1,
 			afterRead: [0, 1, 2, 3, 255],
 			updated: [0, 1, 2, 3, 254],
 			lateRead: [0, 1, 2, 3, 255],
+			afterClose: false,
 		});
 	});
 
