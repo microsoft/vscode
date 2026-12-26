@@ -467,7 +467,9 @@
 	font-size: 18px;
 }
 
-.agent-status-badge-section.sparkle .dropdown-action-container .codicon {
+.agent-status-badge-section.sparkle .dropdown-action-container > .monaco-dropdown > .dropdown-label > .action-label.agent-status-sparkle-dropdown {
+	/* The split button centers its chevron in a fixed-width hit area. */
+	margin-left: 0;
 	transform: translateY(1px);
 }
 
