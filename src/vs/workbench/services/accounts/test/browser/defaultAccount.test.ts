@@ -23,6 +23,7 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
+import { copilotConnectorsScope } from '../../../../../platform/github/common/connectors/connectors.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY, IFileManagedSettingsService, INativeManagedSettingsService, ManagedSettingsData, NullFileManagedSettingsService, NullNativeManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
@@ -2382,6 +2383,7 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalWithAnotherAcceptedScope: await signIn({ additionalScopes: ['repo'], keepMinimalSignIn: true }, {}, { github: [session('profile', ['read:user'])] }),
 			minimalWithoutRequestedScopes: await signIn({ additionalScopes: [], keepMinimalSignIn: true }, {}, { github: [settingsSync] }),
 			renewalOfCredentialWithOtherGrants: await signIn(agentHost, {}, { github: [settingsSync, session('older-sign-in', ['read:user', 'user:email', 'workflow'])] }),
+			renewalOfConnectorCredential: await signIn(agentHost, {}, { github: [settingsSync, session('connectors', ['read:user', 'user:email', 'workflow', copilotConnectorsScope])] }),
 		}, {
 			// Signed in without the default scopes, for example through Settings Sync: that sign-in's scopes and the requested ones.
 			minimal: [{ scopes: ['user:email', 'read:user'], options: {} }],
@@ -2396,6 +2398,8 @@ suite('DefaultAccountProvider sign in scopes', () => {
 			minimalWithoutRequestedScopes: [{ scopes: ['user:email'], options: {} }],
 			// A sign-in that already grants the requested scopes is being renewed: it keeps what it grants beyond them.
 			renewalOfCredentialWithOtherGrants: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
+			// The Connector scope is only requested by an explicit Connector action; the rest of that credential is kept.
+			renewalOfConnectorCredential: [{ scopes: ['read:user', 'user:email', 'workflow'], options: {} }],
 		});
 	});
 

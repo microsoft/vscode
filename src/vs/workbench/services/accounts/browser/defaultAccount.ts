@@ -24,7 +24,7 @@ import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '.
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
-import { copilotCredentialBaselineScopes } from '../../../../platform/github/common/connectors/connectors.js';
+import { copilotConnectorsScope, copilotCredentialBaselineScopes } from '../../../../platform/github/common/connectors/connectors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -1781,7 +1781,9 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			if (!sessions || sessions.some(session => this.scopesMatch(session.scopes, defaultScopes))) {
 				return undefined;
 			}
-			return copilotCredentialBaselineScopes(sessions, requestedScopes)
+			// The Connector scope is only requested by an explicit Connector action, so a Connector-authorized credential counts without it.
+			const credentials = sessions.map(session => ({ scopes: session.scopes.filter(scope => scope !== copilotConnectorsScope) }));
+			return copilotCredentialBaselineScopes(credentials, requestedScopes)
 				?? minimalScopeSets.find(minimalScopes => sessions.some(session => this.scopesMatch(session.scopes, minimalScopes)));
 		} catch (error) {
 			this.logService.warn('[DefaultAccount] Unable to check the scopes of the existing sign-in; requesting the default scopes', getErrorMessage(error));
