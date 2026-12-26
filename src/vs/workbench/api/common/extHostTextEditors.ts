@@ -205,6 +205,8 @@ export class ExtHostEditors extends Disposable implements ExtHostEditorsShape {
 				} satisfies vscode.TextEditorChange;
 			});
 
+			const originalDocument = original && that._extHostDocumentsAndEditors.getDocument(original);
+
 			return Object.freeze({
 				documentVersion: diff.documentVersion,
 				original,
@@ -212,7 +214,12 @@ export class ExtHostEditors extends Disposable implements ExtHostEditorsShape {
 				changes,
 				get isStale(): boolean {
 					const document = that._extHostDocumentsAndEditors.getDocument(modified);
-					return document?.version !== diff.documentVersion;
+					if (document?.version !== diff.documentVersion) {
+						return true;
+					}
+
+					// The original can change before the changes are computed against it
+					return !!original && (that._extHostDocumentsAndEditors.getDocument(original) !== originalDocument || originalDocument?.version !== diff.originalVersion);
 				}
 			});
 		});

@@ -147,7 +147,7 @@ export class MainThreadTextEditors implements MainThreadTextEditorsShape {
 			? observableFromEvent(this, diffEditor.onDidChangeModel, () => diffEditor.getModel())
 			: observableFromEvent(this, codeEditor.onDidChangeModel, () => codeEditor.getModel());
 
-		const editorChangesObs = derived<IObservable<{ original: URI; modified: URI; changes: readonly LineRangeMapping[] }[] | undefined>>(reader => {
+		const editorChangesObs = derived<IObservable<{ original: URI; originalVersion: number | undefined; modified: URI; changes: readonly LineRangeMapping[] }[] | undefined>>(reader => {
 			const editorModel = editorModelObs.read(reader);
 			if (!editorModel) {
 				return constObservable(undefined);
@@ -165,6 +165,7 @@ export class MainThreadTextEditors implements MainThreadTextEditorsShape {
 					return quickDiffModelRef.object.getQuickDiffResults()
 						.map(result => ({
 							original: result.original,
+							originalVersion: result.originalVersionId,
 							modified: result.modified,
 							changes: result.changes2
 						}));
@@ -182,11 +183,12 @@ export class MainThreadTextEditors implements MainThreadTextEditorsShape {
 
 			toDispose.push(quickDiffModelRef);
 			return observableFromEvent(Event.any(quickDiffModelRef.object.onDidChange, diffEditor.onDidUpdateDiff), () => {
-				const diffChanges = diffEditor.getDiffComputationResult()?.changes2 ?? [];
+				const diffResult = diffEditor.getDiffComputationResult();
 				const diffInformation = [{
 					original: editorModel.original.uri,
+					originalVersion: diffResult?.originalVersionId,
 					modified: editorModel.modified.uri,
-					changes: diffChanges.map(change => change as LineRangeMapping)
+					changes: (diffResult?.changes2 ?? []).map(change => change as LineRangeMapping)
 				}];
 
 				// Add quick diff information from secondary/contributed providers
@@ -194,6 +196,7 @@ export class MainThreadTextEditors implements MainThreadTextEditorsShape {
 					.filter(result => result.providerKind !== 'primary')
 					.map(result => ({
 						original: result.original,
+						originalVersion: result.originalVersionId,
 						modified: result.modified,
 						changes: result.changes2
 					}));
@@ -230,6 +233,7 @@ export class MainThreadTextEditors implements MainThreadTextEditorsShape {
 				return {
 					documentVersion,
 					original: change.original,
+					originalVersion: change.originalVersion,
 					modified: change.modified,
 					changes
 				};

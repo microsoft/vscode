@@ -97,6 +97,10 @@ export interface QuickDiffResult {
 	readonly providerKind: QuickDiffProviderKind;
 	readonly original: URI;
 	readonly modified: URI;
+	/**
+	 * The version id of the original text model that the changes were computed against.
+	 */
+	readonly originalVersionId: number | undefined;
 	readonly changes: IChange[];
 	readonly changes2: LineRangeMapping[];
 }
