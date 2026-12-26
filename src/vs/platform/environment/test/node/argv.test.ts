@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { formatOptions, Option, OptionDescriptions, Subcommand, parseArgs, ErrorReporter } from '../../node/argv.js';
-import { addArg } from '../../node/argvHelper.js';
+import { addArg, isValidGotoArgument } from '../../node/argvHelper.js';
 
 function o(description: string, type: 'boolean' | 'string' | 'string[]' = 'string'): Option<any> {
 	return {
@@ -215,6 +215,60 @@ suite('parseArgs', () => {
 			['testcmd', '--testArg=foo', '--testX'],
 			{ testcmd: { testArg: 'foo', testX: true, '_': [] }, '_': [] },
 			[]
+		);
+	});
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+});
+
+suite('goto validation', () => {
+
+	test('validates paths in --goto mode', () => {
+		const inputs = [
+			'README.md',
+			'README.md:1',
+			'README.md:1:1',
+			'D:\\README.md',
+			'D:\\README.md:1',
+			'D:\\README.md:1:1',
+			'\\\\?\\D:\\README.md',
+			'\\\\?\\D:\\README.md:1',
+			'\\\\?\\D:\\README.md:1:1',
+			'\\\\.\\D:\\README.md:1:1',
+			'//?/D:/README.md:1:1',
+			'//./D:/README.md:1:1',
+			'\\\\?\\UNC\\server\\share\\README.md:1:1',
+			'/home/user/file.txt:10:20',
+			'\\\\?/D:\\README.md',
+			'/\\.\\D:\\README.md:1:1',
+			'\\\\?\\D:\\README.md:invalid',
+			'README.md:foo:bar',
+			'README.md:1:2:3',
+		];
+
+		assert.deepStrictEqual(
+			inputs.map(input => ({ input, valid: isValidGotoArgument(input) })),
+			[
+				{ input: 'README.md', valid: true },
+				{ input: 'README.md:1', valid: true },
+				{ input: 'README.md:1:1', valid: true },
+				{ input: 'D:\\README.md', valid: true },
+				{ input: 'D:\\README.md:1', valid: true },
+				{ input: 'D:\\README.md:1:1', valid: true },
+				{ input: '\\\\?\\D:\\README.md', valid: true },
+				{ input: '\\\\?\\D:\\README.md:1', valid: true },
+				{ input: '\\\\?\\D:\\README.md:1:1', valid: true },
+				{ input: '\\\\.\\D:\\README.md:1:1', valid: true },
+				{ input: '//?/D:/README.md:1:1', valid: true },
+				{ input: '//./D:/README.md:1:1', valid: true },
+				{ input: '\\\\?\\UNC\\server\\share\\README.md:1:1', valid: true },
+				{ input: '/home/user/file.txt:10:20', valid: true },
+				{ input: '\\\\?/D:\\README.md', valid: false },
+				{ input: '/\\.\\D:\\README.md:1:1', valid: false },
+				{ input: '\\\\?\\D:\\README.md:invalid', valid: false },
+				{ input: 'README.md:foo:bar', valid: false },
+				{ input: 'README.md:1:2:3', valid: false },
+			]
 		);
 	});
 
