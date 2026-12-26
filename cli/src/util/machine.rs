@@ -6,6 +6,7 @@
 use std::{
 	ffi::OsString,
 	path::{Path, PathBuf},
+	sync::OnceLock,
 	time::Duration,
 };
 use sysinfo::{Pid, PidExt, ProcessExt, ProcessRefreshKind, System, SystemExt};
@@ -31,6 +32,48 @@ pub fn process_at_path_exists(pid: u32, name: &Path) -> bool {
 pub fn process_exists(pid: u32) -> bool {
 	let mut sys = System::new();
 	sys.refresh_process_specifics(Pid::from_u32(pid), ProcessRefreshKind::new())
+}
+
+/// Returns an opaque string that is the same for every process whose PIDs
+/// this process can check, and different otherwise. A PID is meaningful only
+/// in the PID namespace that issued it (a machine, a boot, a container), so
+/// files shared between them (e.g. a `$HOME` mounted over NFS) record this to
+/// tell whose PIDs they hold. Callers must only compare it for equality.
+///
+/// Only Linux provides one today: the boot id
+/// (`/proc/sys/kernel/random/boot_id`) joined with this process's PID
+/// namespace (`/proc/self/ns/pid`), or the boot id alone when the namespace
+/// cannot be read. Elsewhere this is `None`. Must match the TypeScript
+/// `getLocalMachineNonce` in `src/vs/platform/agentHost/node/localAgentHostMetadata.ts`.
+pub fn local_machine_nonce() -> Option<&'static str> {
+	static MACHINE_NONCE: OnceLock<Option<String>> = OnceLock::new();
+	MACHINE_NONCE
+		.get_or_init(|| {
+			#[cfg(target_os = "linux")]
+			{
+				let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+				let pid_namespace = std::fs::read_link("/proc/self/ns/pid").ok();
+				machine_nonce_from_parts(&boot_id, pid_namespace.as_deref().and_then(Path::to_str))
+			}
+			#[cfg(not(target_os = "linux"))]
+			{
+				None
+			}
+		})
+		.as_deref()
+}
+
+/// Joins the parts of [`local_machine_nonce`]. `None` without a boot id.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn machine_nonce_from_parts(boot_id: &str, pid_namespace: Option<&str>) -> Option<String> {
+	let boot_id = boot_id.trim();
+	if boot_id.is_empty() {
+		return None;
+	}
+	Some(match pid_namespace {
+		Some(pid_namespace) => format!("{boot_id}:{pid_namespace}"),
+		None => boot_id.to_string(),
+	})
 }
 
 pub fn kill_pid(pid: u32) -> bool {
@@ -225,5 +268,23 @@ mod tests {
 	fn test_canonical_exe_not_in_snap2() {
 		let exe = canonical_exe_inner(Ok(PathBuf::from("/not-in-snap")), None, None).unwrap();
 		assert_eq!(exe, PathBuf::from("/not-in-snap"));
+	}
+
+	#[test]
+	fn machine_nonce_joins_boot_id_and_pid_namespace() {
+		assert_eq!(
+			[
+				machine_nonce_from_parts("boot\n", Some("pid:[4026531836]")),
+				machine_nonce_from_parts("boot\n", Some("pid:[4026532000]")),
+				machine_nonce_from_parts("boot\n", None),
+				machine_nonce_from_parts(" \n", Some("pid:[4026531836]")),
+			],
+			[
+				Some("boot:pid:[4026531836]".to_string()),
+				Some("boot:pid:[4026532000]".to_string()),
+				Some("boot".to_string()),
+				None,
+			]
+		);
 	}
 }

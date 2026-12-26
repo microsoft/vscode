@@ -9,7 +9,8 @@ import type { RemoteAgentHostLocationPreference } from './remoteAgentHostLocatio
 /**
  * Schema version for the shared local agent-host endpoint registry under
  * `<userDataPath>/agent-host/local-endpoint/`. Each running agent host owns
- * one immutable entry file at `entries/<sha256hex>.json`; readers additionally
+ * one entry file at `entries/<sha256hex>.json`, re-published every
+ * {@link AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS}; readers additionally
  * merge any legacy `metadata.json` array left by older builds (read-only). This
  * schema is shared with the Rust CLI
  * (`cli/src/tunnels/agent_host_registry.rs`); field renames or removals MUST be
@@ -24,6 +25,23 @@ import type { RemoteAgentHostLocationPreference } from './remoteAgentHostLocatio
  * serialized entry shape or `AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION`.
  */
 export const AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION = 2;
+
+/**
+ * How often a live owner re-publishes its own entry file, so that readers
+ * which cannot check its PID (a `foreign` entry, see
+ * {@link classifyAgentHostEndpointOrigin}) can tell it still has an owner.
+ * Matches `ENTRY_REFRESH_INTERVAL` in the Rust CLI.
+ */
+export const AGENT_HOST_ENDPOINT_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
+
+/**
+ * A `foreign` entry whose file has not been re-published for this long has
+ * lost its owner (an earlier boot, a restarted container, a machine that is
+ * gone) and is deleted by readers. It spans many refresh intervals, so a
+ * briefly stalled owner keeps its entry, and an entry deleted in error returns
+ * at the owner's next refresh. Matches `FOREIGN_ENTRY_EXPIRY` in the Rust CLI.
+ */
+export const AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Kind of process that owns an agent host endpoint. Controls
@@ -63,6 +81,15 @@ export interface IAgentHostEndpointMetadata {
 	 * server replaces such a host instead of sharing it.
 	 */
 	readonly automationOnly?: true;
+	/**
+	 * Opaque value naming the PID namespace {@link pid} belongs to (the machine,
+	 * boot and container that issued it), when the OS provides one. Registries on a shared
+	 * file system (e.g. an NFS `$HOME`) are read by several machines whose PIDs
+	 * are unrelated; this lets a reader recognise entries it cannot judge.
+	 * Readers only compare it for equality. Absent on platforms that provide
+	 * none and in entries written by older builds. Not part of entry identity.
+	 */
+	readonly machineNonce?: string;
 }
 
 /**
@@ -93,6 +120,7 @@ const entryValidator = vObj({
 	quality: vOptionalProp(vString()),
 	tunnelName: vOptionalProp(vString()),
 	automationOnly: vOptionalProp(vBoolean()),
+	machineNonce: vOptionalProp(vString()),
 });
 
 /**
@@ -129,7 +157,24 @@ export function parseAgentHostEndpointMetadataEntry(raw: unknown): IAgentHostEnd
 		quality: content.quality,
 		tunnelName: content.tunnelName,
 		...(content.automationOnly === true ? { automationOnly: true } : {}),
+		machineNonce: content.machineNonce,
 	};
+}
+
+/**
+ * Whose PID namespace an entry's `pid` belongs to, relative to the reading process:
+ * - `local`: issued on this machine in this boot, or the entry or reader carries
+ *   no machine nonce (older builds, non-Linux): a PID liveness check is valid.
+ * - `foreign`: written under a different machine nonce: another machine sharing
+ *   the registry (e.g. an NFS `$HOME`), another container on this one, or an
+ *   earlier boot. Its PID means nothing here, so the entry is never trusted,
+ *   and is deleted only once its file is {@link AGENT_HOST_FOREIGN_ENTRY_EXPIRY_MS}
+ *   old. Mirrors `classify_entry_origin` in the Rust CLI.
+ */
+export type AgentHostEndpointOrigin = 'local' | 'foreign';
+
+export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'machineNonce'>, localMachineNonce: string | undefined): AgentHostEndpointOrigin {
+	return entry.machineNonce && localMachineNonce && entry.machineNonce !== localMachineNonce ? 'foreign' : 'local';
 }
 
 /**
