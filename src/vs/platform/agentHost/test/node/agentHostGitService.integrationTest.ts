@@ -2375,6 +2375,14 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		const wtPath = join(dir, '..', `wt-${Date.now()}`);
 		try {
 			await svc!.fetch(URI.file(dir), branch);
+			// Also verify fetching an explicit sourceRef (e.g. GitHub's refs/pull/<n>/head).
+			cp.execFileSync('git', ['--git-dir', remotePath, 'update-ref', 'refs/pull/42/head', latestRemoteCommit], { cwd: dir, env, stdio: 'pipe' });
+			const prBranch = { kind: GitRefType.RemoteHead, remote: remoteName, name: `${remoteName}/pr/42`, ref: `refs/remotes/${remoteName}/pr/42` };
+			await svc!.fetch(URI.file(dir), prBranch, { sourceRef: 'refs/pull/42/head' });
+			assert.strictEqual(
+				cp.execFileSync('git', ['rev-parse', prBranch.ref], { cwd: dir, env, encoding: 'utf8' }).trim(),
+				latestRemoteCommit,
+			);
 			await svc!.addWorktree(URI.file(dir), {
 				path: URI.file(wtPath),
 				commitish: `${remoteName}/main`,
