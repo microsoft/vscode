@@ -6,6 +6,7 @@
 import * as DOM from '../../../../base/browser/dom.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
+import { getWebviewDrag } from '../../../browser/dnd.js';
 import { IWebview } from './webview.js';
 
 /**
@@ -18,16 +19,12 @@ export class WebviewWindowDragMonitor extends Disposable {
 	constructor(targetWindow: CodeWindow, getWebview: () => IWebview | undefined) {
 		super();
 
-		const onDragStart = () => {
-			getWebview()?.windowDidDragStart();
-		};
-
 		const onDragEnd = () => {
 			getWebview()?.windowDidDragEnd();
 		};
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_START, () => {
-			onDragStart();
+			getWebview()?.windowDidDragStart();
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_END, onDragEnd));
@@ -38,21 +35,16 @@ export class WebviewWindowDragMonitor extends Disposable {
 			}
 		}));
 
-		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG, (event) => {
-			if (event.shiftKey) {
+		const onDrag = (event: DragEvent) => {
+			// Electron doesn't deliver same-window drags to cross-site iframes. Keep the container as the drop target.
+			if (event.shiftKey && !getWebviewDrag(targetWindow, event)) {
 				onDragEnd();
 			} else {
-				onDragStart();
+				getWebview()?.windowDidDragStart();
 			}
-		}));
+		};
 
-		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_OVER, (event) => {
-			if (event.shiftKey) {
-				onDragEnd();
-			} else {
-				onDragStart();
-			}
-		}));
-
+		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG, onDrag));
+		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_OVER, onDrag));
 	}
 }

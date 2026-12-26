@@ -45,6 +45,8 @@ export type FromWebviewMessage = {
 	'did-context-menu': { clientX: number; clientY: number; context: { [key: string]: unknown } };
 	'drag-start': void;
 	'drag': WebViewDragEvent;
+	'did-drag-over': { id: number; accepted: boolean };
+	'did-drop': { id: number; accepted: boolean };
 	'updated-intrinsic-content-size': { width: number; height: number };
 };
 
@@ -65,6 +67,13 @@ interface UpdateContentEvent {
 
 export type ToWebviewMessage = {
 	'focus': void;
+	'drag': Pick<DragEvent, 'clientX' | 'clientY' | 'shiftKey' | 'altKey' | 'ctrlKey' | 'metaKey'> & {
+		readonly id: number;
+		readonly type: 'dragover' | 'dragleave' | 'drop';
+		readonly effectAllowed: DataTransfer['effectAllowed'];
+		readonly items: readonly (readonly [string, string])[];
+		readonly confirmDrop?: boolean;
+	};
 	'message': { message: any; transfer?: ArrayBuffer[] };
 	'execCommand': string;
 	'did-load-resource':
