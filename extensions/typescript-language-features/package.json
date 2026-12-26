@@ -2103,6 +2103,16 @@
             "markdownDeprecationMessage": "%configuration.referencesCodeLens.showOnAllFunctions.unifiedDeprecationMessage%",
             "scope": "window"
           },
+          "js/ts.referencesCodeLens.showOnExportedObjectProperties": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "%configuration.referencesCodeLens.showOnExportedObjectProperties%",
+            "scope": "language-overridable",
+            "keywords": [
+              "JavaScript",
+              "TypeScript"
+            ]
+          },
           "js/ts.implementationsCodeLens.enabled": {
             "type": "boolean",
             "default": false,
