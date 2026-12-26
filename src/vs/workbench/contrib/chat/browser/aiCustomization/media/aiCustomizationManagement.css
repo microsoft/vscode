@@ -2081,7 +2081,7 @@ per-word capitalization does not survive translation. */
 	gap: var(--vscode-spacing-size40);
 }
 
-.ai-customization-management-editor .embedded-connector-detail .embedded-detail-fact-value {
+.ai-customization-management-editor .ai-customization-embedded-detail.embedded-connector-detail .embedded-detail-fact-value {
 	overflow: visible;
 	overflow-wrap: anywhere;
 	text-overflow: clip;

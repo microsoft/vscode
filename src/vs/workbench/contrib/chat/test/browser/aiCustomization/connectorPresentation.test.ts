@@ -20,6 +20,7 @@ import { IOpenerService } from '../../../../../../platform/opener/common/opener.
 import { getConnectorRowPresentation } from '../../../browser/aiCustomization/connectorPresentation.js';
 import { CopilotConnectorConnectionStatus, CopilotConnectorConnectionStatusDetail, ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { EmbeddedConnectorDetail } from '../../../browser/aiCustomization/embeddedConnectorDetail.js';
+import '../../../browser/aiCustomization/media/aiCustomizationManagement.css';
 
 function connector(connectionStatus: CopilotConnectorConnectionStatus, connectionStatusDetail?: CopilotConnectorConnectionStatusDetail): ICopilotConnector {
 	return {
@@ -95,8 +96,10 @@ suite('Connector presentation', () => {
 		]);
 	});
 
-	test('detail links the connector homepage and Copilot Connectors source', async () => {
+	test('detail prefers connector documentation, falls back to the homepage, and displays endpoints as text', async () => {
 		const homepageUrl = 'https://amplitude.com/a%2Fb?query=x%26y';
+		const documentationUrl = 'https://docs.amplitude.com/a%2Fb?query=x%26y';
+		const endpointUrl = 'https://mcp.amplitude.com/api';
 		const container = DOM.append(document.body, DOM.$('.connector-detail-test'));
 		disposables.add(toDisposable(() => container.remove()));
 		const service = new class extends mock<ICopilotConnectorsService>() {
@@ -112,53 +115,104 @@ suite('Connector presentation', () => {
 		const detail = disposables.add(new EmbeddedConnectorDetail(
 			container, () => { }, service, new class extends mock<INotificationService>() { }(), opener, NullHoverService,
 		));
-		detail.setInput({
+		const input: ICopilotConnector = {
 			...connector('connected'),
 			displayName: 'Amplitude',
+			documentation: documentationUrl,
 			homepage: homepageUrl,
+			endpoints: { kind: 'single', url: endpointUrl },
 			author: { name: 'GitHub' },
-		});
-		const getHomepage = () => [...container.querySelectorAll<HTMLElement>('.connector-detail-facts .embedded-detail-fact-row')]
-			.find(row => row.querySelector('.embedded-detail-fact-label')?.textContent === 'Homepage')
-			?.querySelector<HTMLAnchorElement>('a');
-		const homepage = getHomepage();
-		const source = [...container.querySelectorAll<HTMLElement>('.connector-detail-facts .embedded-detail-fact-row')]
-			.find(row => row.querySelector('.embedded-detail-fact-label')?.textContent === 'Source')
-			?.querySelector<HTMLAnchorElement>('a');
-		homepage?.click();
+		};
+		detail.setInput(input);
+		const getFact = (label: string) => [...container.querySelectorAll<HTMLElement>('.connector-detail-facts .embedded-detail-fact-row')]
+			.find(row => row.querySelector('.embedded-detail-fact-label')?.textContent === label)
+			?.querySelector('.embedded-detail-fact-value');
+		const learnMore = getFact('Learn More')?.querySelector('a');
+		const source = getFact('Source')?.querySelector('a');
+		learnMore?.click();
 		source?.click();
 		await timeout(0);
 		const initial = {
 			name: container.querySelector('.embedded-detail-name')?.textContent,
 			headerLink: container.querySelector('.embedded-detail-name-row a'),
-			homepage: homepage?.textContent,
-			homepageHref: homepage?.getAttribute('href'),
-			homepageTabIndex: homepage?.tabIndex,
+			documentation: learnMore?.getAttribute('href'),
+			documentationTabIndex: learnMore?.tabIndex,
+			endpoint: getFact('Endpoint')?.textContent,
+			endpointLink: getFact('Endpoint')?.querySelector('a'),
 			source: source?.textContent,
 			sourceHref: source?.getAttribute('href'),
 			opened,
 		};
+		detail.setInput({ ...input, documentation: undefined, endpoints: { kind: 'regional', regions: [{ region: 'EU', url: endpointUrl }] } });
+		const fallback = getFact('Learn More')?.querySelector('a')?.getAttribute('href');
+		const regionalEndpoint = getFact('Endpoints')?.textContent;
+		const singleEndpointAfterUpdate = getFact('Endpoint');
 		detail.setInput({ ...connector('connected'), author: { name: 'GitHub', url: URI.parse('https://github.com/') } });
-		const withoutHomepage = getHomepage();
+		const withoutMetadata = [getFact('Learn More'), getFact('Endpoints')];
 		detail.clearInput();
-		const cleared = getHomepage();
+		const cleared = getFact('Learn More');
 
 		const sourceUrl = 'https://docs.github.com/en/copilot/concepts/customizations/copilot-connectors';
-		assert.deepStrictEqual({ initial, withoutHomepage, cleared }, {
+		assert.deepStrictEqual({ initial, fallback, regionalEndpoint, singleEndpointAfterUpdate, withoutMetadata, cleared }, {
 			initial: {
 				name: 'Amplitude',
 				headerLink: null,
-				homepage: homepageUrl,
-				homepageHref: homepageUrl,
-				homepageTabIndex: 0,
+				documentation: documentationUrl,
+				documentationTabIndex: 0,
+				endpoint: endpointUrl,
+				endpointLink: null,
 				source: 'Copilot Connectors',
 				sourceHref: sourceUrl,
-				opened: [homepageUrl, sourceUrl],
+				opened: [documentationUrl, sourceUrl],
 			},
-			withoutHomepage: undefined,
+			fallback: homepageUrl,
+			regionalEndpoint: `EU: ${endpointUrl}`,
+			singleEndpointAfterUpdate: undefined,
+			withoutMetadata: [undefined, undefined],
 			cleared: undefined,
 		});
 	});
+
+	for (const kind of ['single', 'regional'] as const) {
+		test(`detail wraps long ${kind} endpoint URLs in a narrow panel`, () => {
+			const container = DOM.append(document.body, DOM.$('.ai-customization-management-editor'));
+			disposables.add(toDisposable(() => container.remove()));
+			container.style.height = '800px';
+			container.style.setProperty('--vscode-spacing-size400', '32px');
+			const service = new class extends mock<ICopilotConnectorsService>() {
+				override readonly onDidChange = Event.None;
+			}();
+			const detail = disposables.add(new EmbeddedConnectorDetail(
+				container, () => { }, service, new class extends mock<INotificationService>() { }(), new class extends mock<IOpenerService>() { }(), NullHoverService,
+			));
+			const url = `https://mcp.example.com/${'long-endpoint-path'.repeat(20)}`;
+			detail.setInput({
+				...connector('connected'),
+				endpoints: kind === 'single' ? { kind, url } : { kind, regions: [{ region: 'EU', url }, { region: 'US', url }] },
+			});
+
+			const layouts = [320, 640, 320].map(width => {
+				container.style.width = `${width}px`;
+				return [...container.querySelectorAll('code')].map(code => {
+					const value = code.closest<HTMLElement>('.embedded-detail-fact-value')!;
+					const range = document.createRange();
+					range.selectNodeContents(code);
+					const lines = [...range.getClientRects()];
+					const bounds = value.getBoundingClientRect();
+					return {
+						text: code.textContent,
+						wrapped: new Set(lines.map(line => line.top)).size > 1,
+						fits: value.clientWidth > 0 && value.scrollWidth <= value.clientWidth
+							&& lines.every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1
+								&& line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1),
+					};
+				});
+			});
+
+			const expected = Array.from({ length: kind === 'single' ? 1 : 2 }, () => ({ text: url, wrapped: true, fits: true }));
+			assert.deepStrictEqual(layouts, [expected, expected, expected]);
+		});
+	}
 
 	test('detail fact links share a stable hover group isolated from other details', () => {
 		const container = DOM.append(document.body, DOM.$('.connector-detail-test'));
