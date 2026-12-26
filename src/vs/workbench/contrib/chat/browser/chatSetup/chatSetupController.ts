@@ -343,7 +343,17 @@ export class ChatSetupController extends Disposable {
 							return;
 						}
 						this.requireMicrosoftResource(resource, currentResources(), cancellation.token);
-						const session = await this.getMicrosoftCredential(resource, identity.account, cancellation.token, reason === AuthRequiredReason.Expired);
+						let session: AuthenticationSession;
+						try {
+							session = await this.getMicrosoftCredential(resource, identity.account, cancellation.token, reason === AuthRequiredReason.Expired);
+						} catch (error) {
+							// Microsoft gave no credential for this service. If the host is still waiting for one, send it an empty token
+							// that names the account so that it stops waiting. The agent host service here is the local host, which runs this build.
+							if (!cancellation.token.isCancellationRequested && targets.has(resource.resource) && currentResources().some(advertised => equals(advertised, resource))) {
+								await this.agentHostService.authenticate(toAuthenticateRequest(resource.resource, resource.scopes_supported, { accessToken: '', account: identity.account, authorizationServer: identity.authorizationServer }, 'microsoft'));
+							}
+							throw error;
+						}
 						await credential.complete(session);
 						await this.authenticateMicrosoftResource(resource, session, currentResources(), cancellation.token);
 					});
