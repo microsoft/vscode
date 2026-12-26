@@ -58,6 +58,8 @@ import { IVoicePlaybackService } from '../../common/voicePlaybackService.js';
 import { IChatSessionAttentionService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { createPixelSpinner, IPixelSpinner } from '../../../../../base/browser/ui/pixelSpinner/pixelSpinner.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ChatConfiguration } from '../../common/constants.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 
 export type AgentSessionListItem = IAgentSession | IAgentSessionSection | IAgentSessionShowMore | IAgentSessionShowLess;
@@ -291,6 +293,7 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@IVoicePlaybackService private readonly voicePlaybackService: IVoicePlaybackService,
 		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 	}
@@ -649,8 +652,10 @@ export class AgentSessionRenderer extends Disposable implements ICompressibleTre
 			}
 
 			if (!timeLabel) {
-				const date = this.options.isSortedByUpdated?.()
-					? session.timing.lastRequestEnded ?? session.timing.created
+				const showLastInteraction = this.options.isSortedByUpdated?.()
+					|| this.configurationService.getValue<'created' | 'lastInteraction'>(ChatConfiguration.SessionTimestampDisplay) === 'lastInteraction';
+				const date = showLastInteraction
+					? session.timing.lastRequestEnded ?? session.timing.lastRequestStarted ?? session.timing.created
 					: session.timing.created;
 				const seconds = Math.round((new Date().getTime() - date) / 1000);
 				if (seconds < 60) {
@@ -1174,7 +1179,10 @@ export class AgentSessionsListDelegate implements IListVirtualDelegate<AgentSess
 
 export class AgentSessionsAccessibilityProvider implements IListAccessibilityProvider<AgentSessionListItem> {
 
-	constructor(@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService) { }
+	constructor(
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+	) { }
 
 	getWidgetRole(): AriaRole {
 		return 'tree';
@@ -1205,6 +1213,11 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 			return localize('agentSessionShowLessAriaLabel', "Show less sessions");
 		}
 
+		const showLastInteraction = this.configurationService.getValue<'created' | 'lastInteraction'>(ChatConfiguration.SessionTimestampDisplay) === 'lastInteraction';
+		const timestamp = showLastInteraction
+			? element.timing.lastRequestEnded ?? element.timing.lastRequestStarted ?? element.timing.created
+			: element.timing.created;
+		const formattedTime = new Date(timestamp).toLocaleString();
 		let label: string;
 		if (isAgentSessionChild(element)) {
 			label = element.statusKnown === false
@@ -1212,12 +1225,18 @@ export class AgentSessionsAccessibilityProvider implements IListAccessibilityPro
 				: localize('agentSessionChatItemAriaLabel', "{0}, chat in session {1} ({2})", element.label, element.parentSession.label, toStatusLabel(element.status));
 		} else if (element.children?.length) {
 			if (element.children.length === 1) {
-				label = localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = showLastInteraction
+					? localize('agentSessionParentItemAriaLabel.singular.lastInteraction', "{0} session {1}, 1 peer chat ({2}), last interaction {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime)
+					: localize('agentSessionParentItemAriaLabel.singular', "{0} session {1}, 1 peer chat ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime);
 			} else {
-				label = localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+				label = showLastInteraction
+					? localize('agentSessionParentItemAriaLabel.lastInteraction', "{0} session {1}, {2} peer chats ({3}), last interaction {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), formattedTime)
+					: localize('agentSessionParentItemAriaLabel', "{0} session {1}, {2} peer chats ({3}), created {4}", element.providerLabel, element.label, element.children.length, toStatusLabel(element.status), formattedTime);
 			}
 		} else {
-			label = localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), new Date(element.timing.created).toLocaleString());
+			label = showLastInteraction
+				? localize('agentSessionItemAriaLabel.lastInteraction', "{0} session {1} ({2}), last interaction {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime)
+				: localize('agentSessionItemAriaLabel', "{0} session {1} ({2}), created {3}", element.providerLabel, element.label, toStatusLabel(element.status), formattedTime);
 		}
 		const resources = agentSessionAttentionResources(element);
 		return observableFromEvent(this, Event.filter(this.attentionService.onDidChangeAttention, resource => resources.some(candidate => isEqual(candidate, resource))), () => {
