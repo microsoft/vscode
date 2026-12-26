@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ITerminalAddon, Terminal } from '@xterm/xterm';
-import { Disposable, IReference } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IReference, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ITerminalCompletionProvider, type TerminalCompletionList } from './terminalCompletionService.js';
 import type { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { ITerminalCompletion, mapLspKindToTerminalKind, TerminalCompletionItemKind } from './terminalCompletionItem.js';
@@ -22,6 +22,8 @@ export class LspCompletionProviderAddon extends Disposable implements ITerminalA
 	private _provider: CompletionItemProvider;
 	private _textVirtualModel: IReference<IResolvedTextEditorModel>;
 	private _lspTerminalModelContentProvider: LspTerminalModelContentProvider;
+	/** The latest completion list, kept so that its items can still be resolved. */
+	private readonly _completionList = this._register(new MutableDisposable());
 	readonly shellTypes: TerminalShellType[] = [GeneralShellType.Python];
 
 	constructor(
@@ -57,6 +59,11 @@ export class LspCompletionProviderAddon extends Disposable implements ITerminalA
 		if (this._provider && this._provider._debugDisplayName !== 'wordbasedCompletions') {
 
 			const result = await this._provider.provideCompletionItems(this._textVirtualModel.object.textEditorModel, positionVirtualDocument, { triggerKind: CompletionTriggerKind.TriggerCharacter }, token);
+			if (token.isCancellationRequested) {
+				result?.dispose?.();
+				return completions;
+			}
+			this._completionList.value = toDisposable(() => result?.dispose?.());
 			for (const item of (result?.suggestions || [])) {
 				// TODO: Support more terminalCompletionItemKind for [different LSP providers](https://github.com/microsoft/vscode/issues/249479)
 				const convertedKind = item.kind ? mapLspKindToTerminalKind(item.kind) : TerminalCompletionItemKind.Method;

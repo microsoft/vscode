@@ -64,6 +64,7 @@ export class CodeActionController extends Disposable implements IEditorContribut
 
 	private readonly _lightBulbWidget: Lazy<LightBulbWidget | null>;
 	private readonly _activeCodeActions = this._register(new MutableDisposable<CodeActionSet>());
+	private readonly _ownedShownCodeActions = this._register(new MutableDisposable<CodeActionSet>());
 	private _showDisabled = false;
 
 	private readonly _resolver: CodeActionKeybindingResolver;
@@ -160,6 +161,15 @@ export class CodeActionController extends Disposable implements IEditorContribut
 	}
 
 	public showCodeActions(_trigger: CodeActionTrigger, actions: CodeActionSet, at: IAnchor | IPosition) {
+		return this.showCodeActionList(actions, at, { includeDisabledActions: false, fromLightbulb: false });
+	}
+
+	/**
+	 * Like {@link showCodeActions}, but takes ownership of `actions`: they stay usable while the list
+	 * is shown and are disposed when the next owned actions are shown or this controller is disposed.
+	 */
+	public showOwnedCodeActions(actions: CodeActionSet, at: IAnchor | IPosition) {
+		this._ownedShownCodeActions.value = actions;
 		return this.showCodeActionList(actions, at, { includeDisabledActions: false, fromLightbulb: false });
 	}
 

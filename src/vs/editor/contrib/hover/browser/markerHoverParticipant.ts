@@ -295,10 +295,14 @@ export class MarkerHoverParticipant implements IEditorHoverParticipant<MarkerHov
 					label: nls.localize('quick fixes', "Quick Fix..."),
 					commandId: quickFixCommandId,
 					run: (target) => {
-						showing = true;
 						const controller = CodeActionController.get(this._editor);
+						if (!controller) {
+							return;
+						}
+						// The quick fix list outlives this hover, so the controller takes over the actions
+						showing = true;
 						const elementPosition = dom.getDomNodePagePosition(target);
-						controller?.showCodeActions(markerCodeActionTrigger, actions, {
+						controller.showOwnedCodeActions(actions, {
 							x: elementPosition.left,
 							y: elementPosition.top,
 							width: elementPosition.width,
