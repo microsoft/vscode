@@ -4,16 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
-import { FindMatch, ITextBuffer, ValidAnnotatedEditOperation } from '../../../../../../editor/common/model.js';
+import { EndOfLinePreference, FindMatch, ITextBuffer, ValidAnnotatedEditOperation } from '../../../../../../editor/common/model.js';
 import { USUAL_WORD_SEPARATORS } from '../../../../../../editor/common/core/wordHelper.js';
 import { ILanguageService } from '../../../../../../editor/common/languages/language.js';
 import { FindReplaceState } from '../../../../../../editor/contrib/find/browser/findState.js';
 import { IConfigurationService, IConfigurationValue } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import { IWebviewElement } from '../../../../webview/browser/webview.js';
 import { NotebookFindFilters } from '../../../browser/contrib/find/findFilters.js';
 import { CellFindMatchModel, FindModel } from '../../../browser/contrib/find/findModel.js';
+import { NotebookFindContrib } from '../../../browser/contrib/find/notebookFindWidget.js';
 import { IActiveNotebookEditor, ICellModelDecorations, ICellModelDeltaDecorations } from '../../../browser/notebookBrowser.js';
+import { BackLayerWebView, INotebookDelegateForWebview } from '../../../browser/view/renderers/backLayerWebView.js';
+import { IDidFindMessage, IFindMatch, IFindMessage } from '../../../browser/view/renderers/webviewMessages.js';
 import { NotebookViewModel } from '../../../browser/viewModel/notebookViewModelImpl.js';
 import { CellEditType, CellKind } from '../../../common/notebookCommon.js';
 import { TestCell, withTestNotebook } from '../testNotebookEditor.js';
@@ -264,6 +277,108 @@ suite('Notebook Find', () => {
 				assert.strictEqual(model.currentMatch, -1);
 				assert.strictEqual(model.findMatches.length, 0);
 			});
+	});
+
+	test('Replace All uses the current query when notebook search is pending', async () => {
+		await withTestNotebook([
+			['\\[a\\] and \\(b\\)', 'markdown', CellKind.Markup, [], {}],
+			['\\[c\\]', 'python', CellKind.Code, [], {}],
+		], async (editor, viewModel, store, accessor) => {
+			accessor.stub(IHoverService, NullHoverService);
+			const container = mainWindow.document.createElement('div');
+			editor.getDomNode = () => container;
+			editor.addClassName = name => container.classList.add(name);
+			editor.removeClassName = name => container.classList.remove(name);
+			const widget = store.add(accessor.createInstance(NotebookFindContrib, editor)).widget;
+			const edited = new DeferredPromise<string[][]>();
+			viewModel.replaceAll = async matches => {
+				await edited.complete(matches.map(({ cell, contentMatches }) =>
+					contentMatches.map(match => cell.textBuffer.getValueInRange(match.range, EndOfLinePreference.TextDefined))));
+			};
+
+			widget.replace('\\', '$$');
+			await widget.findModel.research();
+			widget.replace('\\]', '$$');
+			const replaceAll = container.querySelector<HTMLElement>('[aria-label="Replace All"]')!;
+			replaceAll.click();
+			const replaced = await edited.p;
+			await widget.findModel.research();
+			assert.deepStrictEqual(replaced, [['\\]'], ['\\]']]);
+
+			// The enabled button still refers to source-only results when the next search starts.
+			editor.find = async (query, options) => {
+				const matches = viewModel.find(query, options);
+				matches[1].webviewMatches.push({ index: 0 });
+				return matches;
+			};
+			const findMatches = spy(widget.findModel, 'getMatchesForReplaceAll');
+			const edit = spy(viewModel, 'replaceAll');
+			try {
+				widget.replace('\\[', '$$');
+				replaceAll.click();
+				const mixed = await findMatches.firstCall.returnValue;
+				assert.deepStrictEqual([mixed[1].webviewMatches.length, edit.callCount], [1, 0]);
+			} finally {
+				findMatches.restore();
+				edit.restore();
+			}
+		});
+	});
+
+	test('A pending Replace All is superseded by a new search or another Replace All', async () => {
+		await withTestNotebook([['\\[a\\]', 'markdown', CellKind.Markup, [], {}]], async (editor, _viewModel, store) => {
+			const state = store.add(new FindReplaceState<NotebookFindFilters>());
+			const model = store.add(new FindModel(editor, state, configurationService));
+			state.change({ isRevealed: true, searchString: '\\' }, false);
+			const previousQuery = model.getMatchesForReplaceAll();
+			state.change({ searchString: '\\]' }, false);
+			assert.strictEqual((await previousQuery).length, 0);
+
+			state.change({ searchString: '\\[' }, false);
+			const firstClick = model.getMatchesForReplaceAll();
+			const secondClick = model.getMatchesForReplaceAll();
+			const matches = await Promise.all([firstClick, secondClick]);
+			assert.deepStrictEqual(matches.map(result => result.flatMap(cell => cell.contentMatches.map(match => match.range))), [
+				[], [new Range(1, 1, 1, 3)],
+			]);
+		});
+	});
+
+	test('Overlapping rendered searches keep their own matches', async () => {
+		await withTestNotebook([], async (editor, viewModel, store, accessor) => {
+			accessor.stub(IWorkspaceTrustManagementService, { onDidChangeTrust: Event.None });
+			const layer = store.add(accessor.createInstance(BackLayerWebView, new (mock<INotebookDelegateForWebview>())(),
+				editor.getId(), viewModel.viewType, editor.textModel.uri, { ...editor.notebookOptions.computeWebviewOptions(), fontFamily: 'monospace' }, undefined));
+			const received = store.add(new Emitter<{ message: IDidFindMessage }>());
+			const disposed = store.add(new Emitter<void>());
+			const requests: IFindMessage[] = [];
+			layer.webview = new class extends mock<IWebviewElement>() {
+				override readonly onMessage = received.event;
+				override readonly onDidDispose = disposed.event;
+				override async postMessage(message: IFindMessage) { requests.push(message); return true; }
+				override dispose() { disposed.fire(); }
+			};
+			const find = (query: string, token = CancellationToken.None) => layer.find(query, {
+				ownerID: editor.getId(), includeMarkup: true, includeOutput: true, shouldGetSearchPreviewInfo: false, findIds: [],
+			}, token);
+			const reply = (request: IFindMessage, matches: IFindMatch[]) => received.fire({
+				message: { __vscode_notebook_message: true, type: 'didFind', requestId: request.requestId, matches },
+			});
+			const sourceOnly = find('print');
+			const mixed = find('fixture');
+			const output: IFindMatch = { type: 'output', id: 'output', cellId: 'cell', index: 0 };
+			reply(requests[0], []);
+			reply(requests[1], [output]);
+			assert.deepStrictEqual(await Promise.all([sourceOnly, mixed]), [[], [output]]);
+
+			const source = store.add(new CancellationTokenSource());
+			const cancelled = find('cancelled', source.token);
+			source.cancel();
+			assert.strictEqual(await cancelled, undefined);
+			const closed = find('closed');
+			layer.dispose();
+			assert.strictEqual(await closed, undefined);
+		});
 	});
 
 	test('CellFindMatchModel', async function () {
