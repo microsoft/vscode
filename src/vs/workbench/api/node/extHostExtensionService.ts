@@ -20,6 +20,7 @@ import { realpathSync } from '../../../base/node/pfs.js';
 import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
 import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
 import nodeModule from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { assertType } from '../../../base/common/types.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { BidirectionalMap } from '../../../base/common/map.js';
@@ -44,6 +45,94 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
 	protected _installInterceptor(): void {
 		const that = this;
 		const node_module = require('module');
+		interface IModuleLike {
+			readonly filename: string;
+			readonly parent?: IModuleLike | null;
+		}
+		const toFileUri = (filename: string): URI | undefined => {
+			try {
+				return URI.file(realpathSync(filename));
+			} catch {
+				return undefined;
+			}
+		};
+		const urlToFileUri = (url: string): URI | undefined => {
+			try {
+				return url.startsWith('file:') ? URI.file(realpathSync(fileURLToPath(url))) : undefined;
+			} catch {
+				return undefined;
+			}
+		};
+		const esmParents = new Map<string, string[]>();
+		const addEsmParent = (url: string, parentURL: string): void => {
+			const parents = esmParents.get(url);
+			if (!parents) {
+				esmParents.set(url, [parentURL]);
+			} else if (!parents.includes(parentURL)) {
+				parents.push(parentURL);
+			}
+		};
+		const getEsmAncestors = (url: string): URI[] => {
+			const ancestors: URI[] = [];
+			const pending = [url];
+			const seen = new Set<string>();
+			while (pending.length > 0) {
+				const currentURL = pending.shift()!;
+				for (const parentURL of esmParents.get(currentURL) ?? []) {
+					if (seen.has(parentURL)) {
+						continue;
+					}
+					seen.add(parentURL);
+					const uri = urlToFileUri(parentURL);
+					if (uri) {
+						ancestors.push(uri);
+					}
+					pending.push(parentURL);
+				}
+			}
+			return ancestors;
+		};
+		const moduleAncestors = new WeakMap<IModuleLike, URI[]>();
+		const getModuleAncestors = (parentModule: IModuleLike): URI[] => {
+			const cached = moduleAncestors.get(parentModule);
+			if (cached) {
+				return cached;
+			}
+			const ancestors: URI[] = [];
+			const seenURIs = new Set<string>();
+			const addAncestor = (uri: URI | undefined): void => {
+				if (uri && !seenURIs.has(uri.toString())) {
+					seenURIs.add(uri.toString());
+					ancestors.push(uri);
+				}
+			};
+			const seenModules = new Set<IModuleLike>();
+			let current = parentModule.parent ?? undefined;
+			while (current && !seenModules.has(current)) {
+				seenModules.add(current);
+				addAncestor(toFileUri(current.filename));
+				current = current.parent ?? undefined;
+			}
+
+			// A CommonJS module imported from ESM has no Module.parent, so also bridge
+			// through the ESM parent graph recorded by the resolve hook below.
+			const moduleURLs = new Set<string>();
+			try {
+				moduleURLs.add(pathToFileURL(parentModule.filename).href);
+			} catch { }
+			try {
+				moduleURLs.add(pathToFileURL(realpathSync(parentModule.filename)).href);
+			} catch { }
+			for (const moduleURL of moduleURLs) {
+				for (const uri of getEsmAncestors(moduleURL)) {
+					addAncestor(uri);
+				}
+			}
+
+			moduleAncestors.set(parentModule, ancestors);
+			return ancestors;
+		};
+
 		const originalLoad = node_module._load;
 		node_module._load = function load(request: string, parent: { filename: string }, isMain: boolean) {
 			request = applyAlternatives(request);
@@ -53,7 +142,8 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
 			return that._factories.get(request)!.load(
 				request,
 				URI.file(realpathSync(parent.filename)),
-				request => originalLoad.apply(this, [request, parent, isMain])
+				request => originalLoad.apply(this, [request, parent, isMain]),
+				getModuleAncestors(parent as IModuleLike)
 			);
 		};
 
@@ -100,7 +190,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
 
 		let apiModuleFactory: INodeModuleFactory | undefined;
 
-		const lookup = (url: string): string => {
+		const lookup = (url: string, ancestors?: readonly URI[]): string => {
 			// Get the vscode-module factory - which is the same logic that's also used by
 			// the CommonJS require interceptor
 			if (!apiModuleFactory) {
@@ -112,7 +202,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
 
 			// Get or create the API instance. The interface is per extension and extensions are
 			// looked up by the uri (e.data.url) and path containment.
-			const apiInstance = apiModuleFactory.load('_not_used', uri, () => { throw new Error('CANNOT LOAD MODULE from here.'); });
+			const apiInstance = apiModuleFactory.load('_not_used', uri, () => { throw new Error('CANNOT LOAD MODULE from here.'); }, ancestors);
 			let key = apiInstances.get(apiInstance);
 			if (!key) {
 				key = generateUuid();
@@ -130,14 +220,18 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
 		};
 		const hooks = nodeModule.registerHooks({
 			resolve: (specifier, context, nextResolve) => {
-				if (specifier !== 'vscode' || !context.parentURL) {
-					return nextResolve(specifier, context);
+				if (specifier === 'vscode' && context.parentURL) {
+					const otherUrl = lookup(context.parentURL, getEsmAncestors(context.parentURL));
+					return {
+						url: otherUrl,
+						shortCircuit: true,
+					};
 				}
-				const otherUrl = lookup(context.parentURL);
-				return {
-					url: otherUrl,
-					shortCircuit: true,
-				};
+				const result = nextResolve(specifier, context);
+				if (context.parentURL && typeof result.url === 'string') {
+					addEsmParent(result.url, context.parentURL);
+				}
+				return result;
 			},
 		});
 		this._store.add(toDisposable(() => hooks.deregister()));
