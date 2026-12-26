@@ -12,8 +12,8 @@ import which from 'which';
 import { EventEmitter } from 'events';
 import { fileTypeFromBuffer } from 'file-type';
 import { assign, groupBy, IDisposable, toDisposable, dispose, mkdirp, readBytes, detectUnicodeEncoding, Encoding, onceEvent, splitInChunks, Limiter, Versions, isWindows, pathEquals, isMacintosh, isDescendant, relativePathWithNoFallback, Mutable } from './util';
-import { CancellationError, CancellationToken, ConfigurationChangeEvent, LogOutputChannel, Progress, Uri, workspace } from 'vscode';
-import type { Commit as ApiCommit, Ref, Branch, Remote, LogOptions, Change, CommitOptions, RefQuery as ApiRefQuery, InitOptions, DiffChange, Worktree as ApiWorktree } from './api/git';
+import { CancellationError, CancellationToken, ConfigurationChangeEvent, l10n, LogOutputChannel, Progress, Uri, workspace } from 'vscode';
+import type { Commit as ApiCommit, Ref, Branch, UpstreamRef, Remote, LogOptions, Change, CommitOptions, RefQuery as ApiRefQuery, InitOptions, DiffChange, Worktree as ApiWorktree } from './api/git';
 import { RefType, ForcePushMode, GitErrorCodes, Status } from './api/git.constants';
 import * as byline from 'byline';
 import { StringDecoder } from 'string_decoder';
@@ -1458,6 +1458,42 @@ export interface PullOptions {
 
 export interface Worktree extends ApiWorktree {
 	readonly commitDetails?: ApiCommit;
+}
+
+interface GitUpstreamRef extends UpstreamRef {
+	readonly remoteRef?: string;
+}
+
+function parseUpstream(upstream: string, remote?: string, remoteRef?: string): GitUpstreamRef {
+	if (!remote || !remoteRef) {
+		// Git versions before 2.16 only report the short upstream name.
+		const index = upstream.indexOf('/');
+		return { remote: upstream.substring(0, index), name: upstream.substring(index + 1) };
+	}
+
+	// A fetch refspec can map a different remote ref to the local tracking branch.
+	const prefix = remote === '.' ? 'refs/heads/' : `refs/remotes/${remote}/`;
+	const name = upstream.startsWith(prefix) ? upstream.substring(prefix.length) : remoteRef.replace(/^refs\/heads\//, '');
+
+	// Only a matching branch can safely use its short name as a push destination.
+	return remoteRef === `refs/heads/${name}` ? { remote, name } : { remote, name, remoteRef };
+}
+
+export function getUpstreamRemoteRef(upstream: GitUpstreamRef): string {
+	return upstream.remoteRef ?? upstream.name;
+}
+
+export function getUpstreamPushRefspec(branch: string, upstream: GitUpstreamRef): string {
+	// Git can infer refs/heads/ for an unqualified destination and create the wrong branch.
+	if (upstream.remoteRef && !upstream.remoteRef.startsWith('refs/')) {
+		throw new Error(l10n.t("Cannot push to the unqualified upstream ref '{0}'.", upstream.remoteRef));
+	}
+
+	return `${branch}:${getUpstreamRemoteRef(upstream)}`;
+}
+
+export function getUpstreamRemoteName(upstream: GitUpstreamRef): string {
+	return upstream.remoteRef?.replace(/^refs\/heads\//, '') ?? upstream.name;
 }
 
 export class Repository {
@@ -3408,7 +3444,7 @@ export class Repository {
 		} else if (this._git.compareGitVersionTo('2.16.0') === -1) {
 			args.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)');
 		} else {
-			args.push('--format=%(refname)%00%(upstream:short)%00%(objectname)%00%(upstream:track)%00%(upstream:remotename)%00%(upstream:remoteref)');
+			args.push('--format=%(refname)%00%(upstream)%00%(objectname)%00%(upstream:track)%00%(upstream:remotename)%00%(upstream:remoteref)');
 		}
 
 		// On Windows and macOS ref names are case insensitive so we add --ignore-case
@@ -3430,7 +3466,6 @@ export class Repository {
 
 			if (branchName.startsWith('refs/heads/')) {
 				branchName = branchName.substring(11);
-				const index = upstream.indexOf('/');
 
 				let ahead;
 				let behind;
@@ -3442,10 +3477,7 @@ export class Repository {
 				return {
 					type: RefType.Head,
 					name: branchName,
-					upstream: upstream !== '' && status !== '[gone]' ? {
-						name: upstreamRef ? upstreamRef.substring(11) : upstream.substring(index + 1),
-						remote: remoteName ? remoteName : upstream.substring(0, index)
-					} : undefined,
+					upstream: upstream !== '' && status !== '[gone]' ? parseUpstream(upstream, remoteName, upstreamRef) : undefined,
 					commit: ref || undefined,
 					ahead: Number(ahead) || 0,
 					behind: Number(behind) || 0,
