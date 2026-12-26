@@ -29,8 +29,8 @@ export class NodeWorkerDiffComputeService extends Disposable implements IDiffCom
 		super();
 	}
 
-	async computeDiffCounts(original: string, modified: string, timeoutMs: number = DEFAULT_DIFF_TIMEOUT_MS): Promise<IDiffCountResult> {
-		return this._callWorker('computeDiffCounts', original, modified, timeoutMs);
+	async computeDiffCounts(original: string, modified: string, timeoutMs: number = DEFAULT_DIFF_TIMEOUT_MS, useRawWasm = false): Promise<IDiffCountResult> {
+		return this._callWorker('computeDiffCounts', original, modified, timeoutMs, useRawWasm);
 	}
 
 	async computeDetailedDiff(original: string, modified: string, timeoutMs: number = DEFAULT_DIFF_TIMEOUT_MS): Promise<IDetailedDiffResult> {
@@ -41,13 +41,22 @@ export class NodeWorkerDiffComputeService extends Disposable implements IDiffCom
 		return this._callWorker('computeDiffHunks', original, modified, timeoutMs);
 	}
 
-	private async _callWorker<T extends IDiffCountResult | IDetailedDiffResult | IDiffHunksResult>(functionName: string, original: string, modified: string, timeoutMs: number): Promise<T> {
+	private async _callWorker<T extends IDiffCountResult | IDetailedDiffResult | IDiffHunksResult>(functionName: string, original: string, modified: string, timeoutMs: number, useRawWasm = false): Promise<T> {
 		const worker = this._ensureWorker();
+		// Worker threads don't inherit the host's packaged module resolution hooks.
+		let moduleUrl: string | undefined;
+		if (useRawWasm) {
+			try {
+				moduleUrl = import.meta.resolve('@vscode/diff');
+			} catch (error) {
+				this._logService.warn('[DiffComputeService] Cannot resolve diff package, using built-in raw diff', error);
+			}
+		}
 		const id = this._nextId++;
 		return new Promise<T>((resolve, reject) => {
 			this._pending.set(id, { resolve: value => resolve(value as T), reject });
 			try {
-				worker.postMessage({ id, fn: functionName, args: [original, modified, timeoutMs] });
+				worker.postMessage({ id, fn: functionName, args: [original, modified, timeoutMs, moduleUrl] });
 			} catch (err) {
 				this._pending.delete(id);
 				reject(err instanceof Error ? err : new Error(String(err)));

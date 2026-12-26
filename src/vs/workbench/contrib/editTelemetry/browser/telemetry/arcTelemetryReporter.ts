@@ -8,7 +8,9 @@ import { IObservableWithChange, IObservable, runOnChange } from '../../../../../
 import { BaseStringEdit } from '../../../../../editor/common/core/edits/stringEdit.js';
 import { StringText } from '../../../../../editor/common/core/text/abstractText.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { ArcTracker } from '../../common/arcTracker.js';
+import { ArcTracker, toArcTextEdit } from '../../common/arcTracker.js';
+import { ArcShadow } from '../../../../../platform/telemetry/common/arcDiffExperiment.js';
+import type { IDocumentWithAnnotatedEdits } from '../helpers/documentWithAnnotatedEdits.js';
 import type { IScmRepoAdapter } from './scmAdapter.js';
 
 export class ArcTelemetryReporter extends Disposable {
@@ -54,6 +56,18 @@ export class ArcTelemetryReporter extends Disposable {
 				} : undefined);
 			}
 		}
+	}
+
+	trackShadow(shadow: ArcShadow, document: IDocumentWithAnnotatedEdits): void {
+		this._register(runOnChange(document.value, (after, before, changes) => {
+			for (const change of changes) {
+				if (change.comparison) {
+					change.comparison.replay(shadow);
+				} else {
+					shadow.update(before.value, after.value, async () => toArcTextEdit(change.edit));
+				}
+			}
+		}));
 	}
 
 	private _reportAfter(timeoutMs: number, cb?: () => void) {

@@ -69,6 +69,7 @@ export interface IAgentEditAttribution {
 	readonly afterText: string;
 	readonly changes: readonly IOffsetEdit[];
 	readonly diffHitTimeout?: boolean;
+	readonly useRawWasm?: boolean;
 	readonly modelId: string | undefined;
 	readonly autoTier?: string;
 	/** The HydraFusion model (`hydrafusion` or `hydrafusion-max`) that routed the edit, when known. */

@@ -16,6 +16,7 @@ import { basename, isEqual } from '../../../../../../base/common/resources.js';
 import { stripUTF8BOM } from '../../../../../../base/common/strings.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { Schemas } from '../../../../../../base/common/network.js';
 import { StringEdit } from '../../../../../../editor/common/core/edits/stringEdit.js';
 import { LineRange } from '../../../../../../editor/common/core/ranges/lineRange.js';
 import { OffsetRange } from '../../../../../../editor/common/core/ranges/offsetRange.js';
@@ -24,6 +25,11 @@ import { DetailedLineRangeMapping, lineRangeMappingFromRangeMappings, RangeMappi
 import { ITextModel } from '../../../../../../editor/common/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
 import { IEditorWorkerService } from '../../../../../../editor/common/services/editorWorker.js';
+import { LOCAL_AGENT_HOST_AUTHORITY } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { beginArcDiff, reportArcDiff } from '../../../../../../platform/telemetry/common/arcDiffExperiment.js';
+import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
+import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
+import { getArcDiffAssignment } from '../../../../../services/assignment/common/arcDiffAssignment.js';
 import { localize } from '../../../../../../nls.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { AGENT_HOST_ACCEPT_CHANGES_OPERATION_ID, AGENT_HOST_DISCARD_CHANGES_OPERATION_ID } from '../../../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
@@ -289,6 +295,8 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@ILogService private readonly _logService: ILogService,
 		@IEditorWorkerService private readonly _editorWorkerService: IEditorWorkerService,
+		@IWorkbenchAssignmentService private readonly _assignmentService: IWorkbenchAssignmentService,
+		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 	) {
 		super();
 		this._register(this._textFileService.files.retainResolvedContent());
@@ -641,7 +649,16 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
 			const version = model.getVersionId();
 			const originalVersion = trackedOriginal?.getVersionId();
 			const live = model.getValue();
-			const original = await getReviewedOriginal(file, live, model.getEOL(), this._editorWorkerService, trackedOriginal?.getValue());
+			const original = await getReviewedOriginal(file, live, model.getEOL(), this._editorWorkerService, async (before, after) => {
+				const local = isLocalReviewResource(this._workingSet.get()?.resourceAuthority, model.uri);
+				const run = local && before !== after ? beginArcDiff(this._telemetryService, await getArcDiffAssignment(this._assignmentService), false) : undefined;
+				if (!run) {
+					return computeEdit(before, after, this._editorWorkerService, true);
+				}
+				const diff = await this._editorWorkerService.computeStringEditFromDiffWithMetadata(before, after, { maxComputationTimeMs: DIFF_TIMEOUT_MS, computeRawChanges: 'wasm' }, 'advanced');
+				reportArcDiff(this._telemetryService, run, 'review', diff.isCoarse ? 'timeout' : diff.usedWasm ? 'wasm' : 'fallback');
+				return diff.isCoarse ? undefined : diff.edit;
+			}, trackedOriginal?.getValue());
 			if (token.isCancellationRequested || model.isDisposed() || trackedOriginal?.isDisposed()) {
 				throw new CancellationError();
 			}
@@ -980,7 +997,7 @@ export class AgentHostEditReview extends Disposable implements IWorkingSetOperat
  * Reconciles the Working Set baseline without expanding an existing review, or returns undefined if precise comparison is unavailable.
  * A document that matches the recorded content holds only the agent's changes, so it is compared with the baseline itself.
  */
-async function getReviewedOriginal(file: IWorkingSetFile, live: string, eol: string, workerService: IEditorWorkerService, trackedOriginal?: string): Promise<string | undefined> {
+async function getReviewedOriginal(file: IWorkingSetFile, live: string, eol: string, workerService: IEditorWorkerService, rawEdit: (before: string, after: string) => Promise<StringEdit | undefined>, trackedOriginal?: string): Promise<string | undefined> {
 	const baseline = withLineEndings(file.baseline, eol);
 	const current = withLineEndings(file.current, eol);
 	if (live === current) {
@@ -997,7 +1014,7 @@ async function getReviewedOriginal(file: IWorkingSetFile, live: string, eol: str
 	if (trackedOriginal === undefined || trackedOriginal === original) {
 		return original;
 	}
-	const [pending, adjustments] = await Promise.all([computeEdit(trackedOriginal, live, workerService, true), computeEdit(trackedOriginal, original, workerService, true)]);
+	const [pending, adjustments] = await Promise.all([rawEdit(trackedOriginal, live), rawEdit(trackedOriginal, original)]);
 	if (!pending || !adjustments) {
 		return undefined;
 	}
@@ -1062,6 +1079,11 @@ async function mapLinesToCurrent(lines: LineRange, live: string, current: string
 function toTextRange(lines: LineRange): TextRange {
 	const start = { line: lines.startLineNumber - 1, character: 0 };
 	return { start, end: lines.isEmpty ? start : { line: lines.endLineNumberExclusive - 1, character: 0 } };
+}
+
+/** An editor-remote window also calls its ambient host local, but maps its files to vscode-remote. */
+export function isLocalReviewResource(authority: string | undefined, resource: URI): boolean {
+	return authority === LOCAL_AGENT_HOST_AUTHORITY && resource.scheme === Schemas.file;
 }
 
 /** The edit that turns `original` into `modified`, as their diff spells it out, or `undefined` if the diff times out. */

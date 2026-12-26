@@ -23,6 +23,8 @@ import { Range } from '../../../../../../editor/common/core/range.js';
 import { IDocumentDiff, IDocumentDiffProviderOptions } from '../../../../../../editor/common/diff/documentDiffProvider.js';
 import { ITextModel } from '../../../../../../editor/common/model.js';
 import { DiffAlgorithmName, IEditorWorkerService } from '../../../../../../editor/common/services/editorWorker.js';
+import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
+import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { IModelService } from '../../../../../../editor/common/services/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
 import { EditSources } from '../../../../../../editor/common/textModelEditSource.js';
@@ -66,7 +68,7 @@ import { createEditorPart, TestFileEditorInput, workbenchInstantiationService } 
 import { IAiEditTelemetryService } from '../../../../editTelemetry/browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { TestWorkerService } from '../../../../inlineChat/test/browser/testWorkerService.js';
 import { INotebookService } from '../../../../notebook/common/notebookService.js';
-import { AgentHostEditReview } from '../../../browser/agentSessions/agentHost/agentHostEditReview.js';
+import { AgentHostEditReview, isLocalReviewResource } from '../../../browser/agentSessions/agentHost/agentHostEditReview.js';
 import { AgentHostCheckpointReview } from '../../../browser/agentSessions/agentHost/agentHostCheckpointReview.js';
 import { AgentHostSnapshotController } from '../../../browser/agentSessions/agentHost/agentHostSnapshotController.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../../../browser/agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
@@ -361,6 +363,7 @@ suite('AgentHostEditReview', () => {
 			override error(message: string) { errors.push(message); }
 		}());
 		instantiation.stub(IEditorWorkerService, store.add(instantiation.createInstance(TestDelayedWorkerService)));
+		instantiation.stub(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 		const service = instantiation.get(ITextFileService);
 		store.add(service.files.retainResolvedContent());
 		await files.writeFile(URI.file('/dirty.ts'), VSBuffer.fromString(content));
@@ -500,6 +503,7 @@ suite('AgentHostEditReview', () => {
 			}
 		}());
 		collection.set(IEditorWorkerService, new SyncDescriptor(TestDelayedWorkerService));
+		collection.set(IWorkbenchAssignmentService, new NullWorkbenchAssignmentService());
 		collection.set(IChatService, new class extends mock<IChatService>() {
 			override getSession() {
 				return undefined;
@@ -644,6 +648,16 @@ suite('AgentHostEditReview', () => {
 			});
 		}
 	}
+
+	test('only locally mapped files on the local host are eligible for raw WASM review', () => {
+		const file = URI.file('/a.ts');
+		const remote = createEditorRemoteAgentHostResourceUriMapper('wsl+debian', 'editor-remote').fromAgentHost(file);
+		assert.deepStrictEqual([
+			isLocalReviewResource('local', createAgentHostResourceUriMapper('local').fromAgentHost(file)),
+			isLocalReviewResource('local', remote),
+			isLocalReviewResource('remote.example', file),
+		], [true, false, false]);
+	});
 
 	test('follows the Working Set as the agent host updates it', async () => {
 		hostWrites('/a.ts', 'one\nTWO\nthree\n');
