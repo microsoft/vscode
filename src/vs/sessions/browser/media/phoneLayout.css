@@ -13,7 +13,7 @@
 
 /* ---- Phone Layout: Touch Targets ---- */
 
-.agent-sessions-workbench.phone-layout .action-item > .action-label {
+.agent-sessions-workbench.phone-layout .action-item > .action-label:where(:not(.separator)) {
 	min-height: 44px;
 	min-width: 44px;
 }
