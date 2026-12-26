@@ -42,6 +42,8 @@ export interface INewSessionInAgentsWindowOptions {
 	agentHostProvider?: string;
 	/** The language model a workspace-less session starts on, when its agent offers it. The session keeps its own default otherwise. */
 	modelId?: string;
+	/** Optional tool identifiers to register on the created session before sending its initial prompt. */
+	sessionToolIds?: readonly string[];
 }
 
 export const enum ChatSessionsExtensions {
