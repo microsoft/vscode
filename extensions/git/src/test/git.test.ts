@@ -9,7 +9,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LogOutputChannel, window } from 'vscode';
+import { CancellationError, LogOutputChannel, window } from 'vscode';
 import { getGitErrorHint, isGitHubFileSizeLimitError } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
@@ -889,6 +889,47 @@ suite('git', () => {
 				{ name: 'main', commit: head, type: RefType.Head },
 				{ name: 'v1', commit: head, type: RefType.Tag }
 			]);
+		});
+
+		test('queries the model ref snapshot without sorting or unrelated namespaces', async () => {
+			const calls: string[][] = [];
+			const repository = new Repository(git, '', undefined, { path: '', isBare: false }, logger);
+			repository.exec = async args => {
+				calls.push(args);
+				if (args.includes('refs/heads')) {
+					return { stdout: `refs/heads/main\0${head}\0\nrefs/remotes/origin/main\0${head}\0\n`, stderr: '', exitCode: 0 };
+				}
+				if (args.includes('refs/tags')) {
+					return { stdout: `refs/tags/v1\0${tagObject}\0${head}\n`, stderr: '', exitCode: 0 };
+				}
+				throw new Error(`Unexpected git arguments: ${args.join(' ')}`);
+			};
+
+			const refs = await repository.getRefsSnapshot();
+
+			assert.deepStrictEqual(refs.map(ref => ({ name: ref.name, commit: ref.commit, type: ref.type })), [
+				{ name: 'main', commit: head, type: RefType.Head },
+				{ name: 'origin/main', commit: head, type: RefType.RemoteHead },
+				{ name: 'v1', commit: head, type: RefType.Tag }
+			]);
+			assert.deepStrictEqual(calls.map(args => ({
+				hasSort: args.includes('--sort'),
+				format: args[args.indexOf('--format') + 1],
+				patterns: args.slice(args.indexOf('--format') + 2)
+			})), [
+				{ hasSort: false, format: '%(refname)%00%(objectname)%00', patterns: ['refs/heads', 'refs/remotes'] },
+				{ hasSort: false, format: '%(refname)%00%(objectname)%00%(*objectname)', patterns: ['refs/tags'] }
+			]);
+		});
+
+		test('cancels the model ref snapshot before running git', async () => {
+			const repository = new Repository(git, '', undefined, { path: '', isBare: false }, logger);
+			repository.exec = async () => { throw new Error('git should not run'); };
+
+			await assert.rejects(
+				() => repository.getRefsSnapshot({ isCancellationRequested: true, onCancellationRequested: () => ({ dispose() { } }) }),
+				CancellationError
+			);
 		});
 
 		test('parses stashes', async () => {
