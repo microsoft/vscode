@@ -8,7 +8,6 @@ import { timeout } from '../../../../../base/common/async.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ExtensionsListView, ServerInstalledExtensionsView } from '../../browser/extensionsViews.js';
-import { ExtensionsList } from '../../browser/extensionsViewer.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IExtensionsWorkbenchService, IExtension as IWorkbenchExtension } from '../../common/extensions.js';
 import { Extension, ExtensionsWorkbenchService } from '../../browser/extensionsWorkbenchService.js';
@@ -23,7 +22,6 @@ import { anExtensionManagementServerService, TestExtensionEnablementService } fr
 import { ExtensionGalleryService } from '../../../../../platform/extensionManagement/common/extensionGalleryService.js';
 import { IURLService } from '../../../../../platform/url/common/url.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IPager } from '../../../../../base/common/paging.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
@@ -317,7 +315,23 @@ suite('ExtensionsViews Tests', () => {
 		}
 	});
 
-	test('Installed views sort existing entries by running location only on initial registration', () => runWithFakedTimers({}, async () => {
+	function attachList(view: ExtensionsListView): WorkbenchPagedList<IWorkbenchExtension> {
+		const list = disposableStore.add(instantiationService.createInstance(WorkbenchPagedList<IWorkbenchExtension>, view.id, document.createElement('div'),
+			{ getHeight: () => 20, getTemplateId: () => 'extension' },
+			[{
+				templateId: 'extension',
+				renderTemplate: container => container,
+				renderElement: (extension, _index, container) => { container.textContent = extension.displayName; },
+				renderPlaceholder: (_index, container) => { container.textContent = ''; },
+				disposeTemplate: () => { }
+			}],
+			{ multipleSelectionSupport: false }));
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+		view['list'] = list;
+		return list;
+	}
+
+	test('Installed views preserve focus and selection when sorting by running location on registration', () => runWithFakedTimers({}, async () => {
 		const local = instantiationService.get(IExtensionManagementServerService).localExtensionManagementServer!;
 		const remote = { ...local, id: 'remote', label: 'Remote' };
 		instantiationService.stub(IExtensionManagementServerService, anExtensionManagementServerService(local, remote, null));
@@ -331,20 +345,10 @@ suite('ExtensionsViews Tests', () => {
 			onDidChangeExtensions: changed.event
 		});
 
-		// Observe the displayed model without issuing a new query, which would sort it again.
-		class TestInstalledView extends ServerInstalledExtensionsView {
-			override render(): void {
-				this.renderBody(this.element);
-			}
-		}
+		instantiationService.stub(IListService, disposableStore.add(new ListService()));
 		const show = async (query: string) => {
-			const list = upcastPartial<ExtensionsList['list']>({
-				contextKeyService: new MockContextKeyService(),
-				onDidChangeFocus: Event.None
-			});
-			instantiationService.stubInstance(ExtensionsList, { list, dispose() { } });
-			const view = disposableStore.add(instantiationService.createInstance(TestInstalledView, { server: local }, { id: 'installed', title: 'Installed' }));
-			view.render();
+			const view = disposableStore.add(instantiationService.createInstance(ServerInstalledExtensionsView, { server: local }, { id: 'installed', title: 'Installed' }));
+			const list = attachList(view);
 			await view.show(query);
 			return list;
 		};
@@ -353,6 +357,8 @@ suite('ExtensionsViews Tests', () => {
 		const sortedModel = sortedList.model;
 		const names = () => Array.from({ length: list.model.length }, (_, i) => list.model.get(i).name);
 		const initial = names();
+		list.setFocus([0]); // localRandom moves to index 1
+		list.setSelection([2]); // localEnabledTheme moves to index 0
 
 		// The disabled theme is registered on the remote host, not the local one.
 		running.push(
@@ -372,11 +378,15 @@ suite('ExtensionsViews Tests', () => {
 		assert.deepStrictEqual({
 			initial,
 			current: names(),
+			focus: list.getFocus(),
+			selection: list.getSelection(),
 			stableAfterRemoval: list.model === afterRegistration,
 			explicitSortUnchanged: sortedList.model === sortedModel
 		}, {
 			initial: [localRandom, localDisabledTheme, localEnabledTheme, localDisabledLanguage, localEnabledLanguage].map(e => e.manifest.name),
 			current: [localEnabledTheme, localRandom, localEnabledLanguage, localDisabledTheme, localDisabledLanguage].map(e => e.manifest.name),
+			focus: [1],
+			selection: [0],
 			stableAfterRemoval: true,
 			explicitSortUnchanged: true,
 		});
@@ -455,18 +465,7 @@ suite('ExtensionsViews Tests', () => {
 		const extension = workbenchService.local.find(e => e.name === localEnabledTheme.manifest.name) as Extension;
 		extension.setMarketplaceDeprecationInfo({ source: 'marketplace', additionalInfo: 'First advice' });
 		instantiationService.stub(IListService, disposableStore.add(new ListService()));
-		const list = disposableStore.add(instantiationService.createInstance(WorkbenchPagedList<IWorkbenchExtension>, 'deprecated', document.createElement('div'),
-			{ getHeight: () => 20, getTemplateId: () => 'extension' },
-			[{
-				templateId: 'extension',
-				renderTemplate: container => container,
-				renderElement: (extension, _index, container) => { container.textContent = extension.displayName; },
-				renderPlaceholder: (_index, container) => { container.textContent = ''; },
-				disposeTemplate: () => { }
-			}],
-			{}));
-		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
-		testableView['list'] = list;
+		const list = attachList(testableView);
 		await testableView.show('@deprecated');
 		const model = list.model;
 		list.setFocus([0]);

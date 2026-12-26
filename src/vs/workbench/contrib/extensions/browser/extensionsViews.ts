@@ -1105,8 +1105,32 @@ export class ExtensionsListView extends AbstractExtensionsListView<IExtension> {
 	}
 
 	private updateModel(model: IPagedModel<IExtension>) {
-		if (this.list) {
-			this.list.model = new DelayedPagedModel(model);
+		const list = this.list;
+		if (list) {
+			// Live updates to a local query can move rows. Replacing the paged model
+			// clears list state, so match each installation before swapping models.
+			const remap = (indexes: number[]) => indexes.map(index => {
+				const extension = list.model.get(index);
+				for (let i = 0; i < model.length; i++) {
+					const candidate = model.get(i);
+					if (candidate.server === extension.server && areSameExtensions(candidate.identifier, extension.identifier)) {
+						return i;
+					}
+				}
+				return -1;
+			}).filter(index => index !== -1);
+			const focus = remap(list.getFocus());
+			const selection = remap(list.getSelection());
+			list.model = new DelayedPagedModel(model);
+			if (focus.length) {
+				list.setFocus(focus);
+				if (list.isDOMFocused()) {
+					list.reveal(focus[0]);
+				}
+			}
+			if (selection.length) {
+				list.setSelection(selection);
+			}
 			this.updateBody();
 		}
 		if (this.badge) {
