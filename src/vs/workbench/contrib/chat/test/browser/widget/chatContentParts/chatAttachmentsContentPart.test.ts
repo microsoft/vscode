@@ -32,7 +32,7 @@ import { asCssVariableName, getSizeRegistry, sizeValueToCss } from '../../../../
 import { TestColorTheme } from '../../../../../../../platform/theme/test/common/testThemeService.js';
 import { TestFileService, workbenchInstantiationService } from '../../../../../../test/browser/workbenchTestServices.js';
 import { DEFAULT_LABELS_CONTAINER, ResourceLabels } from '../../../../../../browser/labels.js';
-import { BrowserViewAttachmentWidget, DefaultChatAttachmentWidget, ImageAttachmentWidget, PasteAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
+import { BrowserViewAttachmentWidget, DefaultChatAttachmentWidget, FileAttachmentWidget, ImageAttachmentWidget, PasteAttachmentWidget } from '../../../../browser/attachments/chatAttachmentWidgets.js';
 import { IBrowserViewWorkbenchService } from '../../../../../browserView/common/browserView.js';
 import { getGitHubIssueOrPullRequestAttachments } from '../../../../browser/widget/input/editor/chatPasteProviders.js';
 import { GitHubResourceDetailsResolver, LazyGitHubResourceState } from '../../../../../github/browser/githubResourceDetails.js';
@@ -390,6 +390,63 @@ suite('ChatAttachmentsContentPart', () => {
 				numberIsInPill: !!number && number.getBoundingClientRect().right <= widget.element.getBoundingClientRect().right,
 			};
 		}), [shortened, shortened]);
+	});
+
+	test('file attachments shorten the stem but keep the extension visible in the input', () => {
+		const fixture = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
+		disposables.add(toDisposable(() => fixture.remove()));
+		const container = dom.append(fixture, dom.$('.chat-attached-context'));
+		container.style.width = '180px';
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const options = { shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true };
+		for (const extension of ['.json.gz', '.ts']) {
+			const name = `Trace-20260908T121106-performance-profile-renderer-session${extension}`;
+			const resource = URI.file(`/test/${name}`);
+			const widget = disposables.add(instantiationService.createInstance(FileAttachmentWidget, resource, undefined, createFileEntry(name, resource), undefined, undefined, options, container, labels));
+			const stem = widget.element.querySelector<HTMLElement>('.monaco-icon-name-container')!;
+			const suffix = widget.element.querySelector<HTMLElement>('.monaco-icon-suffix-container')!;
+			assert.deepStrictEqual({
+				label: widget.label.element.textContent,
+				aria: widget.element.ariaLabel,
+				path: widget.label.element.ariaLabel,
+				shortened: stem.scrollWidth > stem.clientWidth && mainWindow.getComputedStyle(stem).textOverflow === 'ellipsis',
+				suffix: suffix.textContent,
+				visible: suffix.scrollWidth <= suffix.clientWidth && suffix.getBoundingClientRect().right <= widget.element.getBoundingClientRect().right,
+			}, {
+				label: name,
+				aria: `Attached file, ${name} /test (Delete)`,
+				path: instantiationService.get(ILabelService).getUriLabel(resource),
+				shortened: true,
+				suffix: extension,
+				visible: true,
+			});
+		}
+	});
+
+	test('file attachments keep line ranges and do not reserve extensions for folders or extensionless names', () => {
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const options = { shouldFocusClearButton: false, supportsDeletion: true, isCurrentInput: true };
+		const range = { startLineNumber: 2, startColumn: 1, endLineNumber: 5, endColumn: 1 };
+		function render(name: string, kind: 'file' | 'directory', selection?: typeof range) {
+			const resource = URI.from({ scheme: Schemas.vscodeRemote, authority: 'example', path: `/test/${name}` });
+			const widget = disposables.add(instantiationService.createInstance(FileAttachmentWidget, resource, selection, { kind, id: name, name, value: resource }, undefined, undefined, options, dom.$('div'), labels));
+			return [widget.label.element.querySelector('.monaco-icon-name-container')?.textContent, widget.label.element.querySelector('.monaco-icon-suffix-container')?.textContent];
+		}
+		assert.deepStrictEqual([
+			render('index.ts', 'file', range),
+			render('one\\two.json.gz', 'file'),
+			render('docs.v1', 'directory'),
+			render('LICENSE', 'file'),
+			render('.gitignore', 'file'),
+			render('notes.with-a-very-long-dotted-tail', 'file'),
+		], [
+			['index.ts', ':2-5'],
+			['one\\two', '.json.gz'],
+			['docs.v1', undefined],
+			['LICENSE', undefined],
+			['.gitignore', undefined],
+			['notes.with-a-very-long-dotted-tail', undefined],
+		]);
 	});
 
 	function createFileEntry(name: string, uri?: URI): IChatRequestVariableEntry {
