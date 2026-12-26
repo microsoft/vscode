@@ -29,6 +29,7 @@ import { IWorkbenchLayoutService } from '../../../../../services/layout/browser/
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { ILanguageModelToolsService } from '../../../../chat/common/tools/languageModelToolsService.js';
 import { FindAgentSessionInViewerAction, RefreshAgentSessionsViewerAction } from '../../../../chat/browser/agentSessions/agentSessionsActions.js';
 import { ChatViewPane } from '../../../../chat/browser/widgetHosts/viewPane/chatViewPane.js';
 import { ChatViewContainerId, ChatViewId } from '../../../../chat/browser/chat.js';
@@ -128,6 +129,8 @@ suite('ChatViewSessionsGate', () => {
 
 	/** The sessions lists given to the Chat view. */
 	let providers: number;
+	/** The registered tools that read and organize the list. */
+	let tools: readonly string[];
 	/** The holds of the sessions providers of the window. */
 	let runtimeHolds: number;
 	/** Whether the registered contributions to the Chat view ask it to show only its sessions while a host replaces it. */
@@ -148,6 +151,7 @@ suite('ChatViewSessionsGate', () => {
 
 	function createGate(enabled: boolean, remoteAuthority?: string, configuration?: Record<string, unknown>, stub?: (instantiationService: TestInstantiationService) => void): ChatViewSessionsGate {
 		providers = 0;
+		tools = [];
 		runtimeHolds = 0;
 		sessionsOnlyAsked = 0;
 		opened = [];
@@ -174,6 +178,12 @@ suite('ChatViewSessionsGate', () => {
 				providers += list;
 				sessionsOnlyAsked += sessionsOnly;
 				return toDisposable(() => { providers -= list; sessionsOnlyAsked -= sessionsOnly; });
+			},
+		}));
+		instantiationService.stub(ILanguageModelToolsService, upcastPartial<ILanguageModelToolsService>({
+			registerTool: tool => {
+				tools = [...tools, tool.toolReferenceName!];
+				return toDisposable(() => { tools = tools.filter(name => name !== tool.toolReferenceName); });
 			},
 		}));
 		// Held by other features only, such as opening the Chat view's chats in the chat part
@@ -394,15 +404,15 @@ suite('ChatViewSessionsGate', () => {
 		createGate(false);
 		const toggle = (enabled: boolean) => {
 			change(ChatConfiguration.ChatViewSessionsListEnabled, enabled);
-			return { ...registered(), providers, runtimeHolds, sessionsOnlyKey: contextKeyService.getContextKeyValue('chatViewSessionsOnly') };
+			return { ...registered(), providers, tools, runtimeHolds, sessionsOnlyKey: contextKeyService.getContextKeyValue('chatViewSessionsOnly') };
 		};
-		const off = { ...registered(), providers, runtimeHolds, sessionsOnlyKey: contextKeyService.getContextKeyValue('chatViewSessionsOnly') };
+		const off = { ...registered(), providers, tools, runtimeHolds, sessionsOnlyKey: contextKeyService.getContextKeyValue('chatViewSessionsOnly') };
 		const on = toggle(true);
 		const offAgain = toggle(false);
 		const onAgain = toggle(true);
 
-		const offState = { ...before, providers: 0, runtimeHolds: 0 };
-		const onState = { ...before, providers: 1, runtimeHolds: 1, sessionsOnlyKey: false };
+		const offState = { ...before, providers: 0, tools: [], runtimeHolds: 0 };
+		const onState = { ...before, providers: 1, tools: ['readSessionsList', 'organizeSessionsList'], runtimeHolds: 1, sessionsOnlyKey: false };
 		// The context key, never set before it first turns on, is reset to its default as it turns off
 		assert.deepStrictEqual({ off, on, offAgain, onAgain }, { off: { ...offState, sessionsOnlyKey: undefined }, on: onState, offAgain: { ...offState, sessionsOnlyKey: false }, onAgain: onState });
 	});

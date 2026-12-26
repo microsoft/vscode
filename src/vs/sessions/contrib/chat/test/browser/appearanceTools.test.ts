@@ -49,7 +49,8 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { SetChatBackgroundTool } from '../../browser/chatBackgroundTool.js';
 import { GetThemeColorsTool } from '../../browser/getThemeColorsTool.js';
 import { ScreenshotWindowTool } from '../../browser/screenshotWindowTool.js';
-import { AgenticSkillsService, BUILTIN_SKILLS_URI } from '../../browser/agenticSkillsService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { AgenticSkillsService, BUILTIN_SKILLS_URI } from '../../../../../workbench/contrib/sessions/browser/agenticSkillsService.js';
 import { PromptsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/promptsServiceImpl.js';
 import { IAgenticSkillsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { IChatExtensionCustomizationsService } from '../../../../../workbench/contrib/chat/common/promptSyntax/service/chatExtensionCustomizationsService.js';
@@ -63,7 +64,7 @@ const appearanceToolsProperty = Registry.as<IConfigurationRegistry>(Configuratio
 suite('Sessions - Appearance tools', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	async function setup(enabled: boolean, overrideSkill?: { name: string; storage: PromptsStorage.local | PromptsStorage.user }, htmlPreviewEnabled = false) {
+	async function setup(enabled: boolean, overrideSkill?: { name: string; storage: PromptsStorage.local | PromptsStorage.user }, htmlPreviewEnabled = false, isSessionsWindow = true) {
 		const configuration = new TestConfigurationService({
 			[AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING]: enabled,
 			[ChatConfiguration.HtmlPreviewEnabled]: htmlPreviewEnabled,
@@ -110,6 +111,7 @@ suite('Sessions - Appearance tools', () => {
 			...localSkills.map(skill => ({ name: skill.name, uri: skill.uri })),
 		].map(({ name, uri }) => files.writeFile(uri, VSBuffer.fromString(`---\nname: ${name}\ndescription: A test skill.\n---\nTest instructions.`))));
 
+		instantiationService.stub(IWorkbenchEnvironmentService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow }));
 		const agenticSkills = disposables.add(instantiationService.createInstance(AgenticSkillsService));
 		instantiationService.stub(IAgenticSkillsService, agenticSkills);
 		const extensionCustomizations = disposables.add(instantiationService.createInstance(ChatExtensionCustomizationsService));
@@ -211,6 +213,12 @@ suite('Sessions - Appearance tools', () => {
 		assert.deepStrictEqual(snapshots, [false, false, false, true, false, true].map(offered => ({
 			skills: offered, slashCommands: offered, allFiles: offered, builtinFiles: offered, forwarded: offered,
 		})));
+	});
+
+	test('an editor window offers built-in skills to agent hosts, not to the Local harness', async () => {
+		const fixture = await setup(false, undefined, false, false);
+
+		assert.deepStrictEqual(await fixture.snapshot(), { skills: [], slashCommands: [], allFiles: [], builtinFiles: [], forwarded: ['commit'] });
 	});
 
 	for (const storage of [PromptsStorage.local, PromptsStorage.user] as const) {

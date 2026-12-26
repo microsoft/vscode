@@ -58,7 +58,7 @@ independent of the common workbench list, so background images, including both
 animated and still koi assets, are not copied into the package.
 
 The same built-in `SKILL.md` definitions as desktop are packaged under
-`out/vs/sessions/skills/`, including the background-generation skill. Mobile
+`out/vs/workbench/contrib/chat/skills/`, including the background-generation skill. Mobile
 uses the shared prompts service and its existing enablement rules. The
 background skill already instructs the agent to explain when required tools
 are unavailable rather than generating an image it cannot apply; packaging

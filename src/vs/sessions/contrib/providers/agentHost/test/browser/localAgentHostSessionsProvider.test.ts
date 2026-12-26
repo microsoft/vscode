@@ -3428,6 +3428,18 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('tells once its sessions are listed, or could not be', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.failListSessionsCount = 1;
+		agentHost.addSession(createSession('listed-1', { summary: 'Only' }));
+		const provider = createProvider(disposables, agentHost);
+
+		await provider.whenSessionsListed();
+		const failed = provider.getSessions().length;
+		await provider.whenSessionsListed();
+
+		assert.deepStrictEqual({ failed, listed: provider.getSessions().length }, { failed: 0, listed: 1 });
+	}));
+
 	test('retries with backoff until listSessions succeeds', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		// First two attempts fail, third succeeds. Verifies the retry keeps
 		// re-arming rather than giving up after a single failed attempt.

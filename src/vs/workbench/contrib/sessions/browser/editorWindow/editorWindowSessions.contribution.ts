@@ -17,6 +17,8 @@ import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../..
 import { IAgentsViewProvidersService } from '../agentsView/agentsViewProviders.js';
 import '../automations/automations.contribution.js';
 import { AutomationTools } from '../automations/automationTools.js';
+import { AgenticSkillsService } from '../agenticSkillsService.js';
+import { IAgenticSkillsService } from '../../../chat/common/promptSyntax/service/agenticSkillsService.js';
 import { AgentHostFilterService } from '../agentHostFilterService.js';
 import { AgentsWindowExtensionSuggestionsService, IAgentsWindowExtensionSuggestionsService } from '../agentsWindowExtensionSuggestions.js';
 import { AICustomizationMcpServerCountService, IAICustomizationMcpServerCountService } from '../customizationMcpServerCount.js';
@@ -148,6 +150,8 @@ registerEditorWindowSessionsSingleton(IAgentsWindowExtensionSuggestionsService, 
 registerEditorWindowSessionsSingleton(ICustomViewService, EditorWindowCustomViewService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IPinnedCanvasService, EditorWindowPinnedCanvasService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISideChatPlacementService, EditorWindowSideChatPlacementService, InstantiationType.Delayed);
+// The built-in skills, which replace the empty service that chat registers for windows without sessions code
+registerEditorWindowSessionsSingleton(IAgenticSkillsService, AgenticSkillsService, InstantiationType.Delayed);
 // Agent feedback on the changes of the chat the window shows, while its experimental setting is on
 registerEditorWindowSessionsSingleton(IAgentFeedbackService, EditorWindowAgentFeedbackService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IAquariumService, EditorWindowAquariumService, InstantiationType.Delayed);
