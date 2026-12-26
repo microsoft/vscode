@@ -31,11 +31,11 @@ suite('git blame', () => {
 			{ hash, authorDate: timestamp, committerDate: timestamp, ranges: [] }
 		);
 
-		assert.strictEqual(message, `${hash.slice(0, 8)} / \${customToken}`);
+		assert.strictEqual(message, `${hash.slice(0, 7)} / \${customToken}`);
 	});
 
 	test('maps line numbers past several changes to the committed file', () => {
-		// The first 3 committed lines are deleted and 2 lines are added after the committed line 6
+		
 		const changes: TextEditorChange[] = [
 			{ original: { startLineNumber: 1, endLineNumberExclusive: 4 }, modified: { startLineNumber: 1, endLineNumberExclusive: 1 }, kind: TextEditorChangeKind.Deletion },
 			{ original: { startLineNumber: 7, endLineNumberExclusive: 7 }, modified: { startLineNumber: 4, endLineNumberExclusive: 6 }, kind: TextEditorChangeKind.Addition }
