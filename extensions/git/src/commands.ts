@@ -3235,7 +3235,8 @@ export class CommandCenter {
 			{
 				id: historyItem.id,
 				displayId: getHistoryItemDisplayName(historyItem)
-			});
+			},
+			'direct');
 	}
 
 	@command('git.graph.compareWithMergeBase', { repository: true })
@@ -3296,20 +3297,26 @@ export class CommandCenter {
 			});
 	}
 
-	private async _openChangesBetweenRefs(repository: Repository, ref1: { id: string | undefined; displayId: string | undefined }, ref2: { id: string | undefined; displayId: string | undefined }): Promise<void> {
+	private async _openChangesBetweenRefs(repository: Repository, ref1: { id: string | undefined; displayId: string | undefined }, ref2: { id: string | undefined; displayId: string | undefined }, comparison: 'mergeBase' | 'direct' = 'mergeBase'): Promise<void> {
 		if (!repository || !ref1.id || !ref2.id) {
 			return;
 		}
 
 		try {
-			const changes = await repository.diffBetweenWithStats(ref1.id, ref2.id);
+			const changes = comparison === 'direct'
+				? await repository.diffBetweenWithStats2(`${ref1.id}..${ref2.id}`)
+				: await repository.diffBetweenWithStats(ref1.id, ref2.id);
 
 			if (changes.length === 0) {
 				window.showInformationMessage(l10n.t('There are no changes between "{0}" and "{1}".', ref1.displayId ?? ref1.id, ref2.displayId ?? ref2.id));
 				return;
 			}
 
-			const multiDiffSourceUri = Uri.from({ scheme: 'git-ref-compare', path: `${repository.root}/${ref1.id}..${ref2.id}` });
+			const multiDiffSourceUri = Uri.from({
+				scheme: 'git-ref-compare',
+				path: `${repository.root}/${ref1.id}..${ref2.id}`,
+				query: comparison
+			});
 			const resources = changes.map(change => toMultiFileDiffEditorUris(change, ref1.id!, ref2.id!));
 
 			await commands.executeCommand('_workbench.openMultiDiffEditor', {
