@@ -8,7 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CDPBrowserProxy } from '../../../common/cdp/proxy.js';
-import { CDPBrowserVersion, CDPEvent, CDPTargetInfo, CDPWindowBounds, ICDPBrowserTarget, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../../../common/cdp/types.js';
+import { CDPBrowserVersion, CDPCookie, CDPEvent, CDPTargetInfo, CDPWindowBounds, ICDPBrowserTarget, ICDPConnection, ICDPSessionCreatedEvent, ICDPTarget } from '../../../common/cdp/types.js';
 
 class TestConnection extends Disposable implements ICDPConnection {
 
@@ -106,6 +106,8 @@ class TestBrowserTarget extends TestTarget implements ICDPBrowserTarget {
 	readonly activatedTargets: string[] = [];
 	readonly closedTargets: string[] = [];
 	readonly disposedContexts: string[] = [];
+	readonly requestedCookieContexts: (string | undefined)[] = [];
+	cookies: CDPCookie[] = [];
 	createdTarget: TestTarget | undefined;
 
 	constructor() {
@@ -158,6 +160,11 @@ class TestBrowserTarget extends TestTarget implements ICDPBrowserTarget {
 
 	async disposeBrowserContext(browserContextId: string): Promise<void> {
 		this.disposedContexts.push(browserContextId);
+	}
+
+	async getCookies(browserContextId?: string): Promise<CDPCookie[]> {
+		this.requestedCookieContexts.push(browserContextId);
+		return this.cookies;
 	}
 }
 
@@ -500,6 +507,53 @@ suite('CDPBrowserProxy', () => {
 			disposedContexts: ['context-created'],
 			closedTargets: ['page-1'],
 			closeResult: { success: true },
+		});
+	});
+
+	test('handles Storage.getCookies on browser sessions and forwards it on page sessions', async () => {
+		const { browserTarget, proxy } = createProxy();
+		const sampleCookie: CDPCookie = {
+			name: 'sid',
+			value: 'abc',
+			domain: 'example.com',
+			path: '/',
+			expires: -1,
+			size: 6,
+			httpOnly: true,
+			secure: true,
+			session: true,
+			sameSite: 'Lax',
+			priority: 'Medium',
+			sourceScheme: 'Unset',
+			sourcePort: -1,
+		};
+		browserTarget.cookies = [sampleCookie];
+
+		const target = new TestTarget(createTargetInfo('page-1'));
+		proxy.registerTarget(target);
+		const pageAttach = await proxy.sendCommand('Target.attachToTarget', { targetId: 'page-1', flatten: true }) as { sessionId: string };
+		const browserSession = await proxy.sendCommand('Target.attachToBrowserTarget') as { sessionId: string };
+
+		const results = {
+			rootDefault: await proxy.sendCommand('Storage.getCookies'),
+			rootScoped: await proxy.sendCommand('Storage.getCookies', { browserContextId: 'context-1' }),
+			browserSessionScoped: await proxy.sendCommand('Storage.getCookies', { browserContextId: 'context-1' }, browserSession.sessionId),
+			pageForwarded: await proxy.sendCommand('Storage.getCookies', { browserContextId: 'context-1' }, pageAttach.sessionId),
+		};
+
+		assert.deepStrictEqual({
+			results,
+			requestedCookieContexts: browserTarget.requestedCookieContexts,
+			pageCommands: target.lastConnection?.commands,
+		}, {
+			results: {
+				rootDefault: { cookies: [sampleCookie] },
+				rootScoped: { cookies: [sampleCookie] },
+				browserSessionScoped: { cookies: [sampleCookie] },
+				pageForwarded: { forwarded: 'Storage.getCookies' },
+			},
+			requestedCookieContexts: [undefined, 'context-1', 'context-1'],
+			pageCommands: [{ method: 'Storage.getCookies', params: { browserContextId: 'context-1' } }],
 		});
 	});
 });

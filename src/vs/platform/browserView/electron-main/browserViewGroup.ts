@@ -6,7 +6,7 @@
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { BrowserView } from './browserView.js';
-import { ICDPTarget, CDPBrowserVersion, CDPWindowBounds, CDPTargetInfo, ICDPConnection, ICDPBrowserTarget, CDPRequest, CDPResponse, CDPEvent } from '../common/cdp/types.js';
+import { ICDPTarget, CDPBrowserVersion, CDPCookie, CDPWindowBounds, CDPTargetInfo, ICDPConnection, ICDPBrowserTarget, CDPRequest, CDPResponse, CDPEvent } from '../common/cdp/types.js';
 import { CDPBrowserProxy } from '../common/cdp/proxy.js';
 import { IBrowserViewGroup, IBrowserViewGroupFilter, matchesBrowserViewGroupFilter, matchesBrowserViewSandboxSession } from '../common/browserViewGroup.js';
 import { BrowserViewStorageScope, getBrowserViewSessionNetwork, IBrowserViewCreationContext } from '../common/browserView.js';
@@ -396,10 +396,69 @@ export class BrowserViewGroup extends Disposable implements ICDPBrowserTarget, I
 		this.ownedContextIds.delete(browserContextId);
 	}
 
+	async getCookies(browserContextId?: string): Promise<CDPCookie[]> {
+		let contextId = browserContextId || undefined;
+		if (!contextId) {
+			if (typeof this.targetContext.session === 'string') {
+				contextId = this.knownContextIds.has(this.targetContext.session) ? this.targetContext.session : undefined;
+			} else {
+				for (const view of this.views.values()) {
+					if (!this.ownedContextIds.has(view.session.id)) {
+						contextId = view.session.id;
+						break;
+					}
+				}
+			}
+			if (!contextId) {
+				return [];
+			}
+		} else if (!this.knownContextIds.has(contextId)) {
+			throw new Error(`Unknown browser context ${contextId}`);
+		}
+
+		const browserSession = BrowserSession.get(contextId);
+		if (!browserSession) {
+			throw new Error(`Browser context ${contextId} no longer exists`);
+		}
+		if (this.filter.audience?.type === 'agent') {
+			this.browserViewMainService.validateAgentStorageScope(browserSession.storageScope);
+		}
+
+		const cookies = await browserSession.electronSession.cookies.get({});
+		return cookies.map(toCDPCookie);
+	}
+
 	// #endregion
 
 	override dispose(): void {
 		this._onDidDestroy.fire();
 		super.dispose();
 	}
+}
+
+/** Converts an Electron cookie to the CDP `Network.Cookie` shape. */
+function toCDPCookie(cookie: Electron.Cookie): CDPCookie {
+	const isSession = Boolean(cookie.session || cookie.expirationDate === undefined);
+	const sameSite = cookie.sameSite === 'strict'
+		? 'Strict'
+		: cookie.sameSite === 'lax'
+			? 'Lax'
+			: cookie.sameSite === 'no_restriction'
+				? 'None'
+				: undefined;
+	return {
+		name: cookie.name,
+		value: cookie.value,
+		domain: cookie.domain ?? '',
+		path: cookie.path ?? '/',
+		expires: cookie.session || cookie.expirationDate === undefined ? -1 : cookie.expirationDate,
+		size: Buffer.byteLength(cookie.name, 'utf8') + Buffer.byteLength(cookie.value, 'utf8'),
+		httpOnly: Boolean(cookie.httpOnly),
+		secure: Boolean(cookie.secure),
+		session: isSession,
+		...(sameSite ? { sameSite } : {}),
+		priority: 'Medium',
+		sourceScheme: 'Unset',
+		sourcePort: -1,
+	};
 }
