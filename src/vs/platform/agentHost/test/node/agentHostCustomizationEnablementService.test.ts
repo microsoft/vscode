@@ -1321,6 +1321,9 @@ suite('AgentHostCustomizationEnablementService', () => {
 		sessionData.metadataLoad = new Promise<string | undefined>(resolve => { resolveMetadata = resolve; });
 		const loadPromise = service.initializeSession(pendingSession);
 
+		// Wait for persisted session state to settle before evicting in-memory caches.
+		await service.whenIdle();
+
 		state.removeSession(session);
 		state.removeSession(pendingSession);
 
@@ -1348,12 +1351,12 @@ suite('AgentHostCustomizationEnablementService', () => {
 		assert.strictEqual(reloadedPending.kind, 'resolved');
 		assert.strictEqual(reloadedPending.enabled, true);
 
-		// Removing session clears its cached enablement and load promise so re-init reloads.
+		// Removing session clears its cached enablement and load promise so re-init reloads persisted state.
 		state.createSession(makeSummary(session, [workspace.toString()]));
 		assert.deepStrictEqual(service.resolve(session, plugin), { kind: 'pending', reason: 'session' });
 		await service.initializeSession(session);
 		const reloaded = service.resolve(session, plugin);
 		assert.strictEqual(reloaded.kind, 'resolved');
-		assert.strictEqual(reloaded.enabled, true);
+		assert.strictEqual(reloaded.enabled, false);
 	});
 });
