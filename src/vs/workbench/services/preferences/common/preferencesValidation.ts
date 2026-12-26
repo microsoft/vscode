@@ -188,6 +188,34 @@ function getStringValidators(prop: IConfigurationPropertySchema) {
 	].filter(validation => validation.enabled);
 }
 
+/**
+ * Returns the digits of the shortest representation of a finite number and the number of its decimals, e.g. `125n` and `2` for `1.25`.
+ */
+function toDecimal(value: number): { digits: bigint; decimals: number } | undefined {
+	const match = /^(?<integer>-?\d+)(?:\.(?<fraction>\d+))?(?:e(?<exponent>[-+]\d+))?$/.exec(String(value));
+	if (!match?.groups) {
+		return undefined;
+	}
+	const fraction = match.groups.fraction ?? '';
+	return { digits: BigInt(match.groups.integer + fraction), decimals: fraction.length - Number(match.groups.exponent ?? 0) };
+}
+
+function isMultipleOf(value: number, multipleOf: number): boolean {
+	if (Number.isInteger(multipleOf)) {
+		return value % multipleOf === 0;
+	}
+	// `%` is unreliable for decimal steps, e.g. `0.3 % 0.1` is not `0`, so divide the decimal digits of both numbers as integers instead
+	const decimalValue = toDecimal(value);
+	const decimalMultipleOf = toDecimal(multipleOf);
+	if (!decimalValue || !decimalMultipleOf) {
+		return false;
+	}
+	const decimals = Math.max(decimalValue.decimals, decimalMultipleOf.decimals);
+	const scaledValue = decimalValue.digits * 10n ** BigInt(decimals - decimalValue.decimals);
+	const scaledMultipleOf = decimalMultipleOf.digits * 10n ** BigInt(decimals - decimalMultipleOf.decimals);
+	return scaledValue % scaledMultipleOf === 0n;
+}
+
 function getNumericValidators(prop: IConfigurationPropertySchema): Validator<number>[] {
 	const type: (string | undefined)[] = Array.isArray(prop.type) ? prop.type : [prop.type];
 
@@ -236,7 +264,7 @@ function getNumericValidators(prop: IConfigurationPropertySchema): Validator<num
 		},
 		{
 			enabled: prop.multipleOf !== undefined,
-			isValid: ((value: number) => value % prop.multipleOf! === 0),
+			isValid: ((value: number) => isMultipleOf(value, prop.multipleOf!)),
 			message: nls.localize('validations.multipleOf', "Value must be a multiple of {0}.", prop.multipleOf)
 		},
 		{
