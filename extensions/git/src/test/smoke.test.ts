@@ -618,6 +618,48 @@ suite('git smoke test', function () {
 		}
 	});
 
+	test('resource commands use the current openDiffOnClick setting', async function () {
+		const model = getModel();
+		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
+		const filePath = path.join(repositoryPath, 'file.txt');
+		const config = workspace.getConfiguration('git');
+		const previous = config.inspect<boolean>('openDiffOnClick')?.globalValue;
+		const runGit = (command: string) => cp.execSync(`git ${command}`, { cwd: repositoryPath, stdio: 'pipe' });
+
+		runGit('init -b main');
+		runGit('config user.name testuser');
+		runGit('config user.email monacotools@example.com');
+		runGit('config commit.gpgsign false');
+		runGit('config core.autocrlf false');
+		fs.writeFileSync(filePath, 'one\n');
+		runGit('add file.txt');
+		runGit('commit -m initial');
+		fs.writeFileSync(filePath, 'two\n');
+
+		let tempRepository: Repository | null | undefined;
+		try {
+			await config.update('openDiffOnClick', true, ConfigurationTarget.Global);
+			tempRepository = await git.openRepository(Uri.file(repositoryPath));
+			assert.ok(tempRepository);
+			await tempRepository.status();
+
+			const internalRepository = model.getRepository(repositoryPath)!;
+			const before = internalRepository.workingTreeChanges[0].command.command;
+
+			await config.update('openDiffOnClick', false, ConfigurationTarget.Global);
+			await internalRepository.status();
+			const after = internalRepository.workingTreeChanges[0].command.command;
+
+			assert.deepStrictEqual({ before, after }, { before: 'vscode.diff', after: 'vscode.open' });
+		} finally {
+			await config.update('openDiffOnClick', previous, ConfigurationTarget.Global);
+			if (tempRepository) {
+				model.close(model.getRepository(repositoryPath)!);
+			}
+			await fs.promises.rm(repositoryPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		}
+	});
+
 	test('a closed repository runs the operations of an extension that still holds it', async function () {
 		const model = getModel();
 		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));

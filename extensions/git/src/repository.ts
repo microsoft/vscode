@@ -456,12 +456,20 @@ class DotGitWatcher implements IFileWatcher {
 
 class ResourceCommandResolver {
 
-	constructor(private repository: Repository) { }
+	private openDiffOnClick = true;
+	private mergeEditor = false;
+
+	constructor(private repository: Repository) {
+	}
+
+	updateConfiguration(): void {
+		const config = workspace.getConfiguration('git', Uri.file(this.repository.root));
+		this.openDiffOnClick = config.get<boolean>('openDiffOnClick', true);
+		this.mergeEditor = config.get<boolean>('mergeEditor', false);
+	}
 
 	resolveDefaultCommand(resource: Resource): Command {
-		const config = workspace.getConfiguration('git', Uri.file(this.repository.root));
-		const openDiffOnClick = config.get<boolean>('openDiffOnClick', true);
-		return openDiffOnClick ? this.resolveChangeCommand(resource) : this.resolveFileCommand(resource);
+		return this.openDiffOnClick ? this.resolveChangeCommand(resource) : this.resolveFileCommand(resource);
 	}
 
 	resolveFileCommand(resource: Resource): Command {
@@ -481,7 +489,7 @@ class ResourceCommandResolver {
 
 		if (!leftUri) {
 			const bothModified = resource.type === Status.BOTH_MODIFIED;
-			if (resource.rightUri && workspace.getConfiguration('git').get<boolean>('mergeEditor', false) && (bothModified || resource.type === Status.BOTH_ADDED)) {
+			if (resource.rightUri && this.mergeEditor && (bothModified || resource.type === Status.BOTH_ADDED)) {
 				const command = this.repository.isWorktreeMigrating ? 'git.openWorktreeMergeEditor' : 'git.openMergeEditor';
 				return {
 					command,
@@ -915,7 +923,8 @@ export class Repository implements Disposable {
 	private unpublishedCommits: Set<string> | undefined = undefined;
 	private branchProtection = new Map<string, BranchProtectionMatcher[]>();
 	private commitCommandCenter: CommitCommandsCenter;
-	private resourceCommandResolver = new ResourceCommandResolver(this);
+	private readonly resourceCommandResolver: ResourceCommandResolver;
+	private autorefresh = true;
 	private updateModelStateCancellationTokenSource: CancellationTokenSource | undefined;
 	private disposables: Disposable[] = [];
 
@@ -933,6 +942,8 @@ export class Repository implements Disposable {
 		private readonly repositoryCache: RepositoryCache
 	) {
 		this._operations = new OperationManager(this.logger);
+		this.resourceCommandResolver = new ResourceCommandResolver(this);
+		this.resourceCommandResolver.updateConfiguration();
 		this.disposables.push(this._onDidAttach, this._onDidChangeSourceControlSelection, this._onDidChangeIgnoreRules);
 
 		const root = Uri.file(repository.root);
@@ -978,6 +989,9 @@ export class Repository implements Disposable {
 		const sourceControlDisposables: IDisposable[] = [];
 		this.sourceControlDisposables = sourceControlDisposables;
 
+		this.resourceCommandResolver.updateConfiguration();
+		this.autorefresh = workspace.getConfiguration('git', root).get<boolean>('autorefresh', true);
+
 		const repositoryWatcher = workspace.createFileSystemWatcher(new RelativePattern(root, '**'));
 		sourceControlDisposables.push(repositoryWatcher);
 
@@ -1017,9 +1031,19 @@ export class Repository implements Disposable {
 		this._sourceControl.sourceControl.onDidChangeSelection(selected => this._onDidChangeSourceControlSelection.fire(selected), undefined, sourceControlDisposables);
 
 		workspace.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration('git.mergeEditor')) {
-				this._mergeChanges = this._mergeChanges.map(r => r.clone());
-				this._onDidChangeResources.fire();
+			if (e.affectsConfiguration('git.mergeEditor', root) || e.affectsConfiguration('git.openDiffOnClick', root)) {
+				this.resourceCommandResolver.updateConfiguration();
+
+				if (e.affectsConfiguration('git.mergeEditor', root)) {
+					this._mergeChanges = this._mergeChanges.map(r => r.clone());
+					this._onDidChangeResources.fire();
+				}
+			}
+		}, undefined, sourceControlDisposables);
+
+		workspace.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration('git.autorefresh', root)) {
+				this.autorefresh = workspace.getConfiguration('git', root).get<boolean>('autorefresh', true);
 			}
 		}, undefined, sourceControlDisposables);
 
@@ -3278,10 +3302,7 @@ export class Repository implements Disposable {
 	}
 
 	private onFileChange(uri: Uri): void {
-		const config = workspace.getConfiguration('git');
-		const autorefresh = config.get<boolean>('autorefresh');
-
-		if (!autorefresh) {
+		if (!this.autorefresh) {
 			this.logger.trace('[Repository][onFileChange] Skip running git status because autorefresh setting is disabled.');
 			return;
 		}
