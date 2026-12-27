@@ -25,7 +25,8 @@ export function SingleProxyRPCProtocol(thing: any): IExtHostContext & IExtHostRp
 		dispose: undefined!,
 		assertRegistered: undefined!,
 		drain: undefined!,
-		extensionHostKind: ExtensionHostKind.LocalProcess
+		extensionHostKind: ExtensionHostKind.LocalProcess,
+		containsExtension: () => true
 	};
 }
 
@@ -62,6 +63,10 @@ export class TestRPCProtocol implements IExtHostContext, IExtHostRpcService {
 
 	drain(): Promise<void> {
 		return Promise.resolve();
+	}
+
+	containsExtension(): boolean {
+		return true;
 	}
 
 	private get _callCount(): number {

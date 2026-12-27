@@ -109,6 +109,7 @@ suite('MainThreadHostTreeView', function () {
 			new class implements IExtHostContext {
 				remoteAuthority = '';
 				extensionHostKind = ExtensionHostKind.LocalProcess;
+				containsExtension() { return true; }
 				dispose() { }
 				assertRegistered() { }
 				set(v: any): any { return null; }
@@ -225,6 +226,7 @@ suite('MainThreadHostTreeView', function () {
 			new class implements IExtHostContext {
 				remoteAuthority = '';
 				extensionHostKind = ExtensionHostKind.LocalProcess;
+				containsExtension() { return true; }
 				dispose() { }
 				assertRegistered() { }
 				set(v: any): any { return null; }

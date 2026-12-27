@@ -69,6 +69,7 @@ suite('MainThreadChatAgents2', function () {
 		const extHostContext = new class implements IExtHostContext {
 			remoteAuthority = '';
 			extensionHostKind = ExtensionHostKind.LocalProcess;
+			containsExtension() { return true; }
 			dispose() { }
 			assertRegistered() { }
 			set(v: any): any { return null; }

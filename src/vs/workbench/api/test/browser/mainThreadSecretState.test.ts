@@ -10,162 +10,116 @@ import { ExtensionIdentifier } from '../../../../platform/extensions/common/exte
 import { NullLogService } from '../../../../platform/log/common/log.js';
 import { TestSecretStorageService } from '../../../../platform/secrets/test/common/testSecretStorageService.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
-import { ExtensionHostKind } from '../../../services/extensions/common/extensionHostKind.js';
-import { IExtensionsStatus, IExtensionService } from '../../../services/extensions/common/extensions.js';
+import { ExtensionHostExtensions } from '../../../services/extensions/common/extensions.js';
 import { IExtHostContext } from '../../../services/extensions/common/extHostCustomers.js';
-import { LocalProcessRunningLocation, RemoteRunningLocation } from '../../../services/extensions/common/extensionRunningLocation.js';
 import { MainThreadSecretState } from '../../browser/mainThreadSecretState.js';
-
-// A UI extension: it runs in the local extension host and its secret is the
-// user's own credential, held in the local secret store.
-const LOCAL_EXTENSION = 'vscode.github-authentication';
-// A workspace extension: with a remote connection open it runs in the remote host.
-const REMOTE_EXTENSION = 'some-publisher.remote-workspace-extension';
-
-function storageKey(extensionId: string, key: string): string {
-	return JSON.stringify({ extensionId, key });
-}
 
 suite('MainThreadSecretState', function () {
 
+	const OWN_EXTENSION = 'some-publisher.own-extension';
+	const OTHER_EXTENSION = 'some-publisher.other-extension';
+
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createSecretState(callerHostKind: ExtensionHostKind): { secretState: MainThreadSecretState; storage: TestSecretStorageService } {
-		const storage = new TestSecretStorageService();
-		disposables.add({ dispose: () => storage.dispose() });
-
-		const extensionService = new class extends mock<IExtensionService>() {
-			override async whenInstalledExtensionsRegistered(): Promise<boolean> {
-				return true;
-			}
-			override getExtensionsStatus(): { [id: string]: IExtensionsStatus } {
-				return {
-					[LOCAL_EXTENSION]: {
-						id: new ExtensionIdentifier(LOCAL_EXTENSION),
-						runningLocation: new LocalProcessRunningLocation(0),
-					} as IExtensionsStatus,
-					[REMOTE_EXTENSION]: {
-						id: new ExtensionIdentifier(REMOTE_EXTENSION),
-						runningLocation: new RemoteRunningLocation(),
-					} as IExtensionsStatus,
-				};
-			}
-		};
-
+	function createSecretState(): { secretState: MainThreadSecretState; storage: TestSecretStorageService; hostExtensions: ExtensionHostExtensions } {
+		const storage = disposables.add(new TestSecretStorageService());
+		// Version 0 is what an extension host starts with, before extensions are registered.
+		const hostExtensions = new ExtensionHostExtensions(0, [], [new ExtensionIdentifier(OWN_EXTENSION)]);
 		const extHostContext = new class extends mock<IExtHostContext>() {
-			override readonly extensionHostKind = callerHostKind;
+			override containsExtension(extensionId: ExtensionIdentifier): boolean {
+				return hostExtensions.containsExtension(extensionId);
+			}
 			override getProxy<T>(): T {
 				return { $onDidChangePassword: () => Promise.resolve() } as T;
 			}
 		};
-
-		const secretState = new MainThreadSecretState(
+		const secretState = disposables.add(new MainThreadSecretState(
 			extHostContext,
 			storage,
 			new NullLogService(),
-			new class extends mock<IBrowserWorkbenchEnvironmentService>() { },
-			extensionService
-		);
-		disposables.add(secretState);
-
-		return { secretState, storage };
+			new class extends mock<IBrowserWorkbenchEnvironmentService>() { }
+		));
+		return { secretState, storage, hostExtensions };
 	}
 
-	suite('a remote extension host naming a local extension', () => {
+	function storageKey(extensionId: string, key: string): string {
+		return JSON.stringify({ extensionId, key });
+	}
 
-		test('cannot read its secret, and the store is not consulted', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey(LOCAL_EXTENSION, 'token'), 'the-local-token');
+	function refused(extensionId: string): string {
+		return `Extension '${extensionId}' does not run in the calling extension host.`;
+	}
 
-			await assert.rejects(() => secretState.$getPassword(LOCAL_EXTENSION, 'token'));
+	function resultOrError(call: Promise<unknown>): Promise<unknown> {
+		return call.catch((error: Error) => error.message);
+	}
 
-			// The secret is still exactly where it was, and was never handed over.
-			assert.strictEqual(await storage.get(storageKey(LOCAL_EXTENSION, 'token')), 'the-local-token');
-		});
+	test('serves an extension that runs in the calling extension host', async () => {
+		const { secretState } = createSecretState();
 
-		test('cannot overwrite its secret', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey(LOCAL_EXTENSION, 'token'), 'the-local-token');
+		await secretState.$setPassword(OWN_EXTENSION, 'token', 'own-token');
+		const stored = {
+			password: await secretState.$getPassword(OWN_EXTENSION, 'token'),
+			keys: await secretState.$getKeys(OWN_EXTENSION)
+		};
+		await secretState.$deletePassword(OWN_EXTENSION, 'token');
 
-			await assert.rejects(() => secretState.$setPassword(LOCAL_EXTENSION, 'token', 'attacker-token'));
-
-			assert.strictEqual(await storage.get(storageKey(LOCAL_EXTENSION, 'token')), 'the-local-token');
-		});
-
-		test('cannot delete its secret', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey(LOCAL_EXTENSION, 'token'), 'the-local-token');
-
-			await assert.rejects(() => secretState.$deletePassword(LOCAL_EXTENSION, 'token'));
-
-			assert.strictEqual(await storage.get(storageKey(LOCAL_EXTENSION, 'token')), 'the-local-token');
-		});
-
-		test('cannot enumerate its keys', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey(LOCAL_EXTENSION, 'token'), 'the-local-token');
-
-			await assert.rejects(() => secretState.$getKeys(LOCAL_EXTENSION));
-		});
-
-		test('is not let through by a differently-cased identifier', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey(LOCAL_EXTENSION, 'token'), 'the-local-token');
-
-			await assert.rejects(() => secretState.$getPassword(LOCAL_EXTENSION.toUpperCase(), 'token'));
+		assert.deepStrictEqual({ stored, afterDelete: await secretState.$getPassword(OWN_EXTENSION, 'token') }, {
+			stored: { password: 'own-token', keys: ['token'] },
+			afterDelete: undefined
 		});
 	});
 
-	suite('a host naming an extension it does run', () => {
+	test('refuses an extension that does not run in the calling extension host', async () => {
+		const { secretState, storage } = createSecretState();
+		await storage.set(storageKey(OTHER_EXTENSION, 'token'), 'other-token');
 
-		test('the remote host reaches its own extension', async () => {
-			const { secretState } = createSecretState(ExtensionHostKind.Remote);
-
-			await secretState.$setPassword(REMOTE_EXTENSION, 'token', 'remote-token');
-
-			assert.strictEqual(await secretState.$getPassword(REMOTE_EXTENSION, 'token'), 'remote-token');
-			assert.deepStrictEqual(await secretState.$getKeys(REMOTE_EXTENSION), ['token']);
-
-			await secretState.$deletePassword(REMOTE_EXTENSION, 'token');
-			assert.strictEqual(await secretState.$getPassword(REMOTE_EXTENSION, 'token'), undefined);
-		});
-
-		test('the local host reaches its own extension', async () => {
-			const { secretState } = createSecretState(ExtensionHostKind.LocalProcess);
-
-			await secretState.$setPassword(LOCAL_EXTENSION, 'token', 'local-token');
-
-			assert.strictEqual(await secretState.$getPassword(LOCAL_EXTENSION, 'token'), 'local-token');
-			assert.deepStrictEqual(await secretState.$getKeys(LOCAL_EXTENSION), ['token']);
-		});
-
-		test('a differently-cased identifier still resolves for its own host', async () => {
-			const { secretState } = createSecretState(ExtensionHostKind.LocalProcess);
-
-			await secretState.$setPassword(LOCAL_EXTENSION.toUpperCase(), 'token', 'local-token');
-
-			assert.strictEqual(await secretState.$getPassword(LOCAL_EXTENSION.toUpperCase(), 'token'), 'local-token');
+		assert.deepStrictEqual({
+			get: await resultOrError(secretState.$getPassword(OTHER_EXTENSION, 'token')),
+			set: await resultOrError(secretState.$setPassword(OTHER_EXTENSION, 'token', 'replaced')),
+			delete: await resultOrError(secretState.$deletePassword(OTHER_EXTENSION, 'token')),
+			keys: await resultOrError(secretState.$getKeys(OTHER_EXTENSION)),
+			stored: await storage.get(storageKey(OTHER_EXTENSION, 'token'))
+		}, {
+			get: refused(OTHER_EXTENSION),
+			set: refused(OTHER_EXTENSION),
+			delete: refused(OTHER_EXTENSION),
+			keys: refused(OTHER_EXTENSION),
+			stored: 'other-token'
 		});
 	});
 
-	suite('the local host naming a remote extension', () => {
+	test('ignores the case of the extension identifier', async () => {
+		const { secretState, storage } = createSecretState();
+		const own = OWN_EXTENSION.toUpperCase();
+		const other = OTHER_EXTENSION.toUpperCase();
+		await storage.set(storageKey(own, 'token'), 'own-token');
+		await storage.set(storageKey(other, 'token'), 'other-token');
 
-		test('is refused in the same way', async () => {
-			const { secretState } = createSecretState(ExtensionHostKind.LocalProcess);
-
-			await assert.rejects(() => secretState.$getPassword(REMOTE_EXTENSION, 'token'));
+		assert.deepStrictEqual({
+			own: await resultOrError(secretState.$getPassword(own, 'token')),
+			other: await resultOrError(secretState.$getPassword(other, 'token'))
+		}, {
+			own: 'own-token',
+			other: refused(other)
 		});
 	});
 
-	suite('an extension this window does not run', () => {
+	test('answers calls made before extensions are registered', async () => {
+		const { secretState, storage, hostExtensions } = createSecretState();
+		await storage.set(storageKey(OWN_EXTENSION, 'token'), 'own-token');
+		await storage.set(storageKey(OTHER_EXTENSION, 'token'), 'other-token');
+		const getPasswords = async () => ({
+			own: await resultOrError(secretState.$getPassword(OWN_EXTENSION, 'token')),
+			other: await resultOrError(secretState.$getPassword(OTHER_EXTENSION, 'token'))
+		});
 
-		test('is refused, so leftover secrets of a disabled extension stay unreachable', async () => {
-			const { secretState, storage } = createSecretState(ExtensionHostKind.Remote);
-			await storage.set(storageKey('some-publisher.uninstalled', 'token'), 'stale-token');
+		const beforeRegistration = await getPasswords();
+		hostExtensions.set(1, [], [new ExtensionIdentifier(OWN_EXTENSION), new ExtensionIdentifier(OTHER_EXTENSION)]);
 
-			await assert.rejects(() => secretState.$getPassword('some-publisher.uninstalled', 'token'));
-
-			assert.strictEqual(await storage.get(storageKey('some-publisher.uninstalled', 'token')), 'stale-token');
+		assert.deepStrictEqual({ beforeRegistration, afterRegistration: await getPasswords() }, {
+			beforeRegistration: { own: 'own-token', other: refused(OTHER_EXTENSION) },
+			afterRegistration: { own: 'own-token', other: 'other-token' }
 		});
 	});
 });
