@@ -2004,6 +2004,8 @@ function getOfferedClientTools(transcript: string): readonly string[] {
 		readonly method?: string;
 		readonly params?: {
 			readonly clientId?: string;
+			/** Creates a session with these tools. The window does not send them again unless they change. */
+			readonly activeClient?: IActiveClient;
 			readonly action?: { readonly activeClient?: IActiveClient };
 			readonly snapshot?: { readonly state?: { readonly activeClients?: readonly IActiveClient[] } };
 		};
@@ -2012,7 +2014,7 @@ function getOfferedClientTools(transcript: string): readonly string[] {
 	const frames: IFrame[] = transcript.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line));
 	const windowId = frames.find(frame => frame.method === 'initialize')?.params?.clientId;
 	return frames
-		.flatMap(({ params }) => [params?.action?.activeClient, ...params?.snapshot?.state?.activeClients ?? []])
+		.flatMap(({ params }) => [params?.activeClient, params?.action?.activeClient, ...params?.snapshot?.state?.activeClients ?? []])
 		.filter(client => client?.clientId === windowId)
 		.at(-1)?.tools.map(tool => tool.name) ?? [];
 }

@@ -808,10 +808,11 @@ suite('Agent Host test protocol client', () => {
 				reverseRequests: [],
 			});
 		} finally {
-			client?.close();
+			const clientClosed = client?.close();
 			for (const connection of host.clients) {
 				connection.terminate();
 			}
+			await clientClosed;
 			await new Promise(resolve => host.close(resolve));
 		}
 	});
