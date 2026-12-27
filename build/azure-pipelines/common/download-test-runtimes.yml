@@ -1,0 +1,14 @@
+# Copyright (c) Microsoft Corporation. All rights reserved.
+# Licensed under the MIT License. See License.txt in the project root for license information.
+
+# Only Electron needs access to the Azure Artifacts feed.
+steps:
+  - script: pnpm run electron $(VSCODE_ARCH)
+    env:
+      AZURE_DEVOPS_EXT_PAT: $(System.AccessToken)
+    displayName: Download Electron
+    retryCountOnTaskFailure: 3
+
+  - script: pnpm run playwright-install
+    displayName: Download Playwright
+    retryCountOnTaskFailure: 3

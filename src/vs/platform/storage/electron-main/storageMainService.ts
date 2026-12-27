@@ -368,6 +368,8 @@ export interface IApplicationStorageMainService extends IStorageService {
 
 	switch(): never;
 
+	storeImmediately(): never;
+
 	isNew(scope: ApplicationStorageScope): boolean;
 }
 
@@ -430,6 +432,13 @@ export class ApplicationStorageMainService extends AbstractStorageService implem
 
 	override switch(): never {
 		throw new Error('Migrating storage is unsupported from main process');
+	}
+
+	override storeImmediately(): never {
+
+		// The windows learn about a change in the main process from the storage
+		// channel, which delays change events. This service cannot change that.
+		throw new Error('Storing a value immediately is unsupported from main process');
 	}
 
 	protected switchToProfile(): never {

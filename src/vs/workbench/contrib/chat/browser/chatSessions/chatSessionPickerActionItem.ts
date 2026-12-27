@@ -25,7 +25,7 @@ import { IChatInputPickerOptions, withChatInputPickerMotion } from '../widget/in
 import { autorun } from '../../../../../base/common/observable.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IActionListItemHover } from '../../../../../platform/actionWidget/browser/actionList.js';
-import { getModelHoverContent } from '../widget/input/modelPicker/modelPickerHover.js';
+import { getModelHoverContent } from '../languageModels/modelPickerHover.js';
 import { getCompactCodicon } from '../chatIcons.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 
@@ -188,6 +188,7 @@ export class ChatSessionPickerActionItem extends ActionWidgetDropdownActionViewI
 					promo: optionItem.modelMetadata.promo,
 					maxInputTokens: optionItem.modelMetadata.maxInputTokens ?? 0,
 					maxOutputTokens: optionItem.modelMetadata.maxOutputTokens ?? 0,
+					maxContextWindowTokens: optionItem.modelMetadata.maxContextWindowTokens,
 					capabilities: optionItem.modelMetadata.capabilities ? {
 						vision: optionItem.modelMetadata.capabilities.vision,
 						toolCalling: optionItem.modelMetadata.capabilities.toolCalling,

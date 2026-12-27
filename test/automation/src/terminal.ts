@@ -32,7 +32,7 @@ export enum Selector {
 }
 
 /**
- * Terminal commands that accept a value in a quick input.
+ * Terminal commands that accept a value in an interactive picker.
  */
 export enum TerminalCommandIdWithValue {
 	Rename = 'workbench.action.terminal.rename',
@@ -108,7 +108,20 @@ export class Terminal {
 		}
 	}
 
-	async runCommandWithValue(commandId: TerminalCommandIdWithValue, value?: string, altKey?: boolean): Promise<void> {
+	async runCommandWithValue(commandId: TerminalCommandIdWithValue, value?: string, options?: { altKey?: boolean; useAppearanceCustomization?: boolean }): Promise<void> {
+		if (options?.useAppearanceCustomization) {
+			if (commandId !== TerminalCommandIdWithValue.ChangeColor || !value) {
+				throw new Error('Appearance customization automation only supports choosing a preset color');
+			}
+			await this.quickaccess.runCommand(commandId);
+			const editor = '.appearance-editor';
+			// Presets are named by their accessible label, for example "Cyan" for the bright cyan preset
+			await this.code.waitAndClick(`${editor} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(value)}]`);
+			// Changes are staged until the editor's Save button is pressed; Escape discards them.
+			await this.code.waitAndClick(`${editor} .appearance-editor-footer .monaco-button:not(.secondary)`);
+			await this.code.waitForElement(editor, element => !element);
+			return;
+		}
 		const keepOpen = !!value || commandId === TerminalCommandIdWithValue.NewWithProfile || commandId === TerminalCommandIdWithValue.Rename || (commandId === TerminalCommandIdWithValue.SelectDefaultProfile && value !== 'PowerShell');
 		await this.quickaccess.runCommand(commandId, { keepOpen });
 		// Running the command should hide the quick input in the following frame, this next wait
@@ -126,7 +139,7 @@ export class Terminal {
 			});
 		}
 		await this.code.wait(100);
-		await this.code.dispatchKeybinding(altKey ? 'Alt+Enter' : 'enter', async () => {
+		await this.code.dispatchKeybinding(options?.altKey ? 'Alt+Enter' : 'enter', async () => {
 			// TODO https://github.com/microsoft/vscode/issues/242535
 			await wait(100);
 		});

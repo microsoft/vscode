@@ -59,14 +59,54 @@ export function formatChatTranscript(turns: readonly Turn[]): string {
 	return blocks.join('\n\n');
 }
 
-/**
- * Keeps the last {@link maxChars} characters of {@link text}, dropping the
- * front. Unlike the middle-truncation used for side-chat context (which
- * preserves both ends), this keeps only the tail so the most recent transcript
- * content survives.
- */
-function truncateFront(text: string, maxChars: number): string {
-	return text.length <= maxChars ? text : text.slice(text.length - maxChars);
+/** Takes the tail of the joined, trimmed markdown without joining discarded parts. */
+function formatAssistantMarkdownTail(parts: Turn['responseParts'], maxChars: number): string {
+	const chunks: string[] = [];
+	let length = 0;
+	for (let i = parts.length - 1; i >= 0; i--) {
+		const part = parts[i];
+		if (part.kind !== ResponsePartKind.Markdown) {
+			continue;
+		}
+		const content = length === 0 ? part.content.trimEnd() : part.content;
+		if (!content) {
+			continue;
+		}
+		const remaining = maxChars - length;
+		if (remaining > 0) {
+			const chunk = content.slice(-remaining);
+			chunks.push(chunk);
+			length += chunk.length;
+		}
+		if (length === maxChars) {
+			// A full buffer can still include leading whitespace until earlier text makes it internal.
+			const trimmedLength = content.trimStart().length;
+			if (trimmedLength > 0 && trimmedLength >= remaining) {
+				return chunks.reverse().join('');
+			}
+		}
+	}
+	return chunks.reverse().join('').trimStart();
+}
+
+/** Formats newest blocks first, keeping one extra character to detect truncation. */
+function formatChatTranscriptExcerpt(turns: readonly Turn[]): { text: string; truncated: boolean } {
+	const limit = MAX_CHAT_ATTACHMENT_EXCERPT_CHARS + 1;
+	let text = '';
+	const prepend = (label: string, content: string) => {
+		if (content) {
+			const remaining = limit - text.length;
+			text = (label + content.slice(-remaining) + (text ? '\n\n' : '') + text).slice(-limit);
+		}
+	};
+	for (let i = turns.length - 1; i >= 0 && text.length < limit; i--) {
+		const turn = turns[i];
+		prepend('Assistant: ', formatAssistantMarkdownTail(turn.responseParts, limit - text.length));
+		if (text.length < limit) {
+			prepend('User: ', turn.message?.text?.trim() ?? '');
+		}
+	}
+	return text.length === limit ? { text: text.slice(1), truncated: true } : { text, truncated: false };
 }
 
 /**
@@ -84,23 +124,22 @@ function truncateFront(text: string, maxChars: number): string {
  * `<system-reminder>` text): it is consumed by the model, not shown in the UI,
  * so it must not be localized.
  */
-function buildChatAttachmentPointer(label: string, resource: string, openLink: string | undefined, transcript: string): string {
+function buildChatAttachmentPointer(label: string, resource: string, openLink: string | undefined, excerpt: { text: string; truncated: boolean }): string {
 	const intro = openLink
 		? `The user referenced another chat, "${label}". ` +
 		`That chat is identified by the link ${openLink}. ` +
 		`To read its full transcript, call the ${SessionServerToolName.GetSessionContext} server tool with its "session" argument set to that link.`
 		: `The user referenced another chat, "${label}", identified by ${resource}.`;
 
-	if (!transcript) {
+	if (!excerpt.text) {
 		return `${intro}\n\nThe referenced chat has no transcript content up to the selected turn.`;
 	}
 
-	if (transcript.length > MAX_CHAT_ATTACHMENT_EXCERPT_CHARS) {
-		const excerpt = truncateFront(transcript, MAX_CHAT_ATTACHMENT_EXCERPT_CHARS);
-		return `${intro}\n\nThe excerpt below is only the tail end of that transcript up to the selected turn (about the last ${MAX_CHAT_ATTACHMENT_EXCERPT_CHARS} characters; the earlier part was omitted to keep the most recent content):\n\n${excerpt}`;
+	if (excerpt.truncated) {
+		return `${intro}\n\nThe excerpt below is only the tail end of that transcript up to the selected turn (about the last ${MAX_CHAT_ATTACHMENT_EXCERPT_CHARS} characters; the earlier part was omitted to keep the most recent content):\n\n${excerpt.text}`;
 	}
 
-	return `${intro}\n\nThe excerpt below is that chat's full transcript up to the selected turn:\n\n${transcript}`;
+	return `${intro}\n\nThe excerpt below is that chat's full transcript up to the selected turn:\n\n${excerpt.text}`;
 }
 
 /**
@@ -122,8 +161,8 @@ function buildChatAttachmentPointer(label: string, resource: string, openLink: s
  */
 export function resolveChatAttachment(attachment: MessageChatAttachment, sourceTurns: readonly Turn[], openLink: string | undefined): SimpleMessageAttachment {
 	const bounded = boundChatTranscriptTurns(sourceTurns, attachment.endTurn);
-	const transcript = formatChatTranscript(bounded);
-	const modelRepresentation = buildChatAttachmentPointer(attachment.label, attachment.resource.toString(), openLink, transcript);
+	const excerpt = formatChatTranscriptExcerpt(bounded);
+	const modelRepresentation = buildChatAttachmentPointer(attachment.label, attachment.resource.toString(), openLink, excerpt);
 	return {
 		type: MessageAttachmentKind.Simple,
 		label: attachment.label,

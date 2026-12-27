@@ -289,12 +289,17 @@ export class MainThreadCommentController extends Disposable implements ICommentC
 		return this._id;
 	}
 
+	get extensionId(): string {
+		return this._extensionId;
+	}
+
 	constructor(
 		private readonly _proxy: ExtHostCommentsShape,
 		private readonly _handle: number,
 		private readonly _uniqueId: string,
 		private readonly _id: string,
 		private readonly _label: string,
+		private readonly _extensionId: string,
 		private _features: CommentProviderFeatures,
 		@ICommentService private readonly _commentService: ICommentService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
@@ -550,6 +555,7 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 	private readonly _openViewListener: MutableDisposable<IDisposable> = this._register(new MutableDisposable());
 	private readonly _onChangeContainerListener: MutableDisposable<IDisposable> = this._register(new MutableDisposable());
 	private readonly _onChangeContainerLocationListener: MutableDisposable<IDisposable> = this._register(new MutableDisposable());
+	private _commentsViewRegistered = false;
 
 	constructor(
 		extHostContext: IExtHostContext,
@@ -590,7 +596,7 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 		const providerId = `${id}-${extensionId}`;
 		this._handlers.set(handle, providerId);
 
-		const provider = this._instantiationService.createInstance(MainThreadCommentController, this._proxy, handle, providerId, id, label, {});
+		const provider = this._instantiationService.createInstance(MainThreadCommentController, this._proxy, handle, providerId, id, label, extensionId, {});
 		this._commentService.registerCommentController(providerId, provider);
 		this._commentControllers.set(handle, provider);
 
@@ -707,8 +713,12 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 	}
 
 	private registerView() {
-		const commentsPanelAlreadyConstructed = !!this._viewDescriptorService.getViewDescriptorById(COMMENTS_VIEW_ID);
-		if (!commentsPanelAlreadyConstructed) {
+		if (this._commentsViewRegistered) {
+			return;
+		}
+		this._commentsViewRegistered = true;
+		const commentsViewAlreadyRegistered = Registry.as<IViewsRegistry>(ViewExtensions.ViewsRegistry).getView(COMMENTS_VIEW_ID) !== null;
+		if (!commentsViewAlreadyRegistered) {
 			const VIEW_CONTAINER: ViewContainer = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
 				id: COMMENTS_VIEW_ID,
 				title: COMMENTS_VIEW_TITLE,
@@ -731,7 +741,7 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 				}
 			}], VIEW_CONTAINER);
 		}
-		this.registerViewListeners(commentsPanelAlreadyConstructed);
+		this.registerViewListeners(commentsViewAlreadyRegistered);
 	}
 
 	private setComments() {
@@ -763,8 +773,8 @@ export class MainThreadComments extends Disposable implements MainThreadComments
 	 * no listeners for comment threads being set or updated. Listen for the view opening for the
 	 * first time and send it comments then.
 	 */
-	private registerViewListeners(commentsPanelAlreadyConstructed: boolean) {
-		if (!commentsPanelAlreadyConstructed) {
+	private registerViewListeners(commentsViewAlreadyRegistered: boolean) {
+		if (!commentsViewAlreadyRegistered) {
 			this.registerViewOpenedListener();
 		}
 

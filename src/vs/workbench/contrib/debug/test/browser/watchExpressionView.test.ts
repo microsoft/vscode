@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as dom from '../../../../../base/browser/dom.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { WatchExpressionsRenderer } from '../../browser/watchExpressionsView.js';
@@ -63,7 +63,8 @@ function assertWatchVariable(disposables: Pick<DisposableStore, 'add'>, watchExp
 		inputBoxContainer,
 		elementDisposable,
 		templateDisposable,
-		currentElement
+		currentElement,
+		typeHover: templateDisposable.add(new MutableDisposable())
 	};
 	watchExpressionsRenderer.renderElement(node, 0, data);
 	assert.strictEqual(value.textContent, '');

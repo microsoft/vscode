@@ -10,18 +10,41 @@ import { AICustomizationManagementSection } from '../../common/aiCustomizationWo
 import { PromptsType } from '../../common/promptSyntax/promptTypes.js';
 import { localize } from '../../../../../nls.js';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
+import { hasReadableCustomizationContent } from '../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
+import { CustomizationMigrationCategoryId } from './customizationMigrationCategories.js';
+import { ICustomizationMigrationHint } from '../../common/promptSyntax/service/customizationMigrationService.js';
+import type { IChatWidget } from '../chat.js';
+import { hasKey } from '../../../../../base/common/types.js';
+import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 
 // Re-export for convenience — consumers import from this file
 export { AICustomizationManagementCommands, AICustomizationManagementSection } from '../../common/aiCustomizationWorkspaceService.js';
 export type { AICustomizationSource } from '../../common/aiCustomizationWorkspaceService.js';
 export { BUILTIN_STORAGE } from '../../common/aiCustomizationWorkspaceService.js';
 
+export const DELETE_AI_CUSTOMIZATION_ID = 'aiCustomizationManagement.delete';
+
+export function assertAICustomizationManagementSupported(layoutService: IWorkbenchLayoutService): void {
+	if (isPhoneLayout(layoutService)) {
+		throw new Error(localize('customizationsUnavailableOnPhone', "Customization management is not available in the phone layout. Use a desktop window to manage customizations."));
+	}
+}
+
 export type AICustomizationManagementOpenEditorTarget =
 	| AICustomizationManagementSection
+	| { readonly widget: IChatWidget }
 	| {
 		readonly section?: AICustomizationManagementSection;
 		readonly sessionType?: string;
+		readonly sessionResource?: URI;
 		readonly revealUri?: URI;
+		readonly showDiscover?: boolean;
+		readonly showPluginMarketplaces?: boolean;
+		readonly searchQuery?: string;
+		readonly migration?: boolean;
+		readonly migrationCategory?: CustomizationMigrationCategoryId;
+		readonly migrationHint?: ICustomizationMigrationHint;
 	}
 	| IChatViewTitleActionContext;
 
@@ -30,17 +53,32 @@ export function resolveAICustomizationManagementOpenEditorTarget(
 	pendingSessionType: string | undefined,
 	chatSessionResource: URI | undefined,
 	getSessionResourceForHarness: (sessionType: string) => URI,
-): { readonly section?: AICustomizationManagementSection; readonly revealUri?: URI; readonly sessionResource?: URI } {
+): { readonly section?: AICustomizationManagementSection; readonly revealUri?: URI; readonly sessionResource?: URI; readonly hasExplicitSessionResource: boolean; readonly showDiscover?: boolean; readonly showPluginMarketplaces?: boolean; readonly searchQuery?: string; readonly migration?: boolean; readonly migrationCategory?: CustomizationMigrationCategoryId; readonly migrationHint?: ICustomizationMigrationHint } {
+	if (target && typeof target === 'object' && hasKey(target, { widget: true })) {
+		const pendingTarget = target.widget.input.pendingDelegationTarget;
+		return {
+			sessionResource: pendingTarget ? getSessionResourceForHarness(pendingTarget) : target.widget.viewModel?.sessionResource,
+			hasExplicitSessionResource: true,
+		};
+	}
 	if (isChatViewTitleActionContext(target)) {
-		return { sessionResource: target.sessionResource };
+		return { sessionResource: target.sessionResource, hasExplicitSessionResource: true };
 	}
 
 	const options = typeof target === 'string' ? { section: target } : target;
 	const sessionType = options?.sessionType ?? pendingSessionType;
+	const explicitSessionResource = options?.sessionResource;
 	return {
 		section: options?.section,
 		revealUri: options?.revealUri,
-		sessionResource: sessionType ? getSessionResourceForHarness(sessionType) : chatSessionResource,
+		showDiscover: options?.showDiscover,
+		showPluginMarketplaces: options?.showPluginMarketplaces,
+		searchQuery: options?.searchQuery,
+		migration: options?.migration,
+		migrationCategory: options?.migrationCategory,
+		migrationHint: options?.migrationHint,
+		sessionResource: explicitSessionResource ?? (sessionType ? getSessionResourceForHarness(sessionType) : chatSessionResource),
+		hasExplicitSessionResource: explicitSessionResource !== undefined,
 	};
 }
 
@@ -109,6 +147,18 @@ export const AICustomizationManagementTitleMenuId = MenuId.for('AICustomizationM
 export const AICustomizationManagementItemMenuId = MenuId.for('AICustomizationManagementEditorItem');
 
 /**
+ * Internal-only menu for synthetic items that do not have source content.
+ * This is intentionally separate from the extension-contributable item menu.
+ */
+export const AICustomizationManagementSyntheticItemMenuId = MenuId.for('AICustomizationManagementEditorSyntheticItem');
+
+export function getAICustomizationManagementItemMenuId(uri: URI): MenuId {
+	return hasReadableCustomizationContent(uri)
+		? AICustomizationManagementItemMenuId
+		: AICustomizationManagementSyntheticItemMenuId;
+}
+
+/**
  * Menu ID for the AI Customization Management Editor create/add button.
  * Extensions can contribute commands here to add create actions to the section's add button dropdown.
  * Use the `chatCustomizationSection` context key to target a specific section.
@@ -136,10 +186,14 @@ export const AI_CUSTOMIZATION_ITEM_URI_KEY = 'aiCustomizationManagementItemUri';
 export const AI_CUSTOMIZATION_ITEM_PLUGIN_URI_KEY = 'aiCustomizationManagementItemPluginUri';
 
 /**
+ * Context key indicating whether the item's parent plugin is required by the organization and cannot be uninstalled.
+ */
+export const AI_CUSTOMIZATION_ITEM_PLUGIN_REQUIRED_KEY = 'aiCustomizationManagementItemPluginRequired';
+
+/**
  * Context key indicating whether the item is disabled.
  */
 export const AI_CUSTOMIZATION_ITEM_DISABLED_KEY = 'aiCustomizationManagementItemDisabled';
-
 
 /**
  * Storage key for persisting the selected section.
@@ -150,11 +204,6 @@ export const AI_CUSTOMIZATION_MANAGEMENT_SELECTED_SECTION_KEY = 'aiCustomization
  * Storage key for persisting the sidebar width.
  */
 export const AI_CUSTOMIZATION_MANAGEMENT_SIDEBAR_WIDTH_KEY = 'aiCustomizationManagement.sidebarWidth';
-
-/**
- * Storage key for persisting the search query.
- */
-export const AI_CUSTOMIZATION_MANAGEMENT_SEARCH_KEY = 'aiCustomizationManagement.searchQuery';
 
 /**
  * Layout constants for the editor.

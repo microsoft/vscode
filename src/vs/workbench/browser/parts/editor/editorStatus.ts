@@ -26,7 +26,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { IFileService, FILES_ASSOCIATIONS_CONFIG } from '../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILanguageService, ILanguageSelection } from '../../../../editor/common/languages/language.js';
-import { Range } from '../../../../editor/common/core/range.js';
+import { IRange, Range } from '../../../../editor/common/core/range.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { ICommandService, CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { IExtensionGalleryService } from '../../../../platform/extensionManagement/common/extensionManagement.js';
@@ -341,6 +341,31 @@ const nlsMultiSelectionRange = localize('multiSelectionRange', "{0} selections (
 const nlsMultiSelection = localize('multiSelection', "{0} selections");
 const nlsEOLLF = localize('endOfLineLineFeed', "LF");
 const nlsEOLCRLF = localize('endOfLineCarriageReturnLineFeed', "CRLF");
+
+export function selectionIntersectsChanges(selections: readonly IRange[], changes: readonly { readonly range: IRange }[]): boolean {
+	if (selections.length === 1 || changes.length === 1) {
+		return changes.some(change => selections.some(selection => Range.areIntersecting(selection, change.range)));
+	}
+
+	// Neither primary-first selections nor changes across accumulated events are in document order.
+	const sortedSelections = selections.slice().sort(Range.compareRangesUsingStarts);
+	const sortedChanges = changes.map(change => change.range).sort(Range.compareRangesUsingStarts);
+	let i = 0;
+	let j = 0;
+	while (i < sortedSelections.length && j < sortedChanges.length) {
+		const selection = sortedSelections[i];
+		const change = sortedChanges[j];
+		if (Range.areIntersecting(selection, change)) {
+			return true;
+		}
+		if (Range.compareRangesUsingStarts(selection, change) < 0) {
+			i++;
+		} else {
+			j++;
+		}
+	}
+	return false;
+}
 
 class EditorStatus extends Disposable {
 
@@ -724,19 +749,15 @@ class EditorStatus extends Disposable {
 			}));
 
 			// Hook Listener for content changes
-			this.activeEditorListeners.add(Event.accumulate(activeCodeEditor.onDidChangeModelContent)(e => {
+			this.activeEditorListeners.add(Event.accumulate(activeCodeEditor.onDidChangeModelContent)(events => {
 				this.onEOLChange(activeCodeEditor);
 				this.currentMarkerStatus.update(activeCodeEditor);
 
 				const selections = activeCodeEditor.getSelections();
 				if (selections) {
-					for (const inner of e) {
-						for (const change of inner.changes) {
-							if (selections.some(selection => Range.areIntersecting(selection, change.range))) {
-								this.onSelectionChange(activeCodeEditor);
-								break;
-							}
-						}
+					const changes = events.length === 1 ? events[0].changes : events.flatMap(event => event.changes);
+					if (selectionIntersectsChanges(selections, changes)) {
+						this.onSelectionChange(activeCodeEditor);
 					}
 				}
 			}));
@@ -1294,6 +1315,7 @@ export class ChangeLanguageAction extends Action2 {
 					languageSupport.setLanguageId(languageSelection.languageId, ChangeLanguageAction.ID);
 
 					if (resource?.scheme === Schemas.untitled) {
+						// TODO@hediet: remove once `documentLanguageChanged` (see untitledDocumentTelemetry.ts) has enough data, it covers this event
 						type SetUntitledDocumentLanguageEvent = { to: string; from: string; modelPreference: string };
 						type SetUntitledDocumentLanguageClassification = {
 							owner: 'TylerLeonhardt';

@@ -13,6 +13,10 @@
 	box-sizing: border-box;
 }
 
+.monaco-editor .lines-content.cursor-rounded-style > .cursors-layer:is(.cursor-line-style, .cursor-line-thin-style) > .cursor {
+	border-radius: 9999px;
+}
+
 /* -- smooth-caret-animation -- */
 .monaco-editor .cursors-layer.cursor-smooth-caret-animation > .cursor {
 	transition: all 80ms;

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { OpenAI } from 'openai';
-import { CloseEvent, ErrorEvent } from 'undici';
 import { createServiceIdentifier } from '../../../util/common/services';
 import { CancellationToken } from '../../../util/vs/base/common/cancellation';
 import { CancellationError } from '../../../util/vs/base/common/errors';
@@ -15,6 +14,7 @@ import { ConfigKey, IConfigurationService } from '../../configuration/common/con
 import { ICAPIClientService } from '../../endpoint/common/capiClient';
 import { ILogService, collectSingleLineErrorMessage } from '../../log/common/logService';
 import { ITelemetryService } from '../../telemetry/common/telemetry';
+import { getCopilotServiceRequestId, getGitHubCopilotRequestTe } from '../common/fetch';
 import { HeadersImpl, IHeaders, WebSocketConnection } from '../common/fetcherService';
 import { stringifyJsonBody } from '../common/jsonBody';
 import { IEndpointBody } from '../common/networking';
@@ -123,6 +123,9 @@ export interface IChatWebSocketConnection extends IDisposable {
 	/** The GitHub request ID from response headers. */
 	readonly gitHubRequestId: string;
 
+	/** CAPI's service request ID from the handshake response headers. */
+	readonly copilotServiceRequestId: string;
+
 	/**
 	 * The response.id from the last completed response on this connection.
 	 * Used as `previous_response_id` on subsequent requests to avoid
@@ -147,6 +150,11 @@ export interface IChatWebSocketRequestHandle {
 	readonly firstEvent: Promise<OpenAI.Responses.ResponseStreamEvent | CAPIWebSocketErrorEvent>;
 	/** Resolves when the request has finished (completed or errored). */
 	readonly done: Promise<void>;
+	/**
+	 * Raw `X-GitHub-Copilot-Request-Te` value from this turn's message envelope `headers`
+	 * map, or `undefined` if no message carried it.
+	 */
+	readonly gitHubCopilotRequestTe?: string;
 }
 
 /**
@@ -377,6 +385,10 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 		return this._responseHeaders.get('x-github-request-id') || '';
 	}
 
+	get copilotServiceRequestId(): string {
+		return getCopilotServiceRequestId(this._responseHeaders);
+	}
+
 	async connect(): Promise<void> {
 		if (this._state === ConnectionState.Open) {
 			return;
@@ -408,12 +420,13 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 					conversationId: this._conversationId,
 					initiatingRequestId: this._initiatingRequestId,
 					gitHubRequestId: this.gitHubRequestId,
+					copilotServiceRequestId: this.copilotServiceRequestId,
 					connectDurationMs,
 				});
 				resolve();
 			};
 
-			const onError = (event: ErrorEvent) => {
+			const onError: WebSocket['onerror'] = event => {
 				cleanup();
 				this._state = ConnectionState.Closed;
 				this._responseHeaders = connection.responseHeaders;
@@ -428,6 +441,7 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 					conversationId: this._conversationId,
 					initiatingRequestId: this._initiatingRequestId,
 					gitHubRequestId: this.gitHubRequestId,
+					copilotServiceRequestId: this.copilotServiceRequestId,
 					error: errorMessage,
 					connectDurationMs,
 					responseStatusCode: this._responseStatusCode,
@@ -437,7 +451,7 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 				reject(new Error(errorMessage));
 			};
 
-			const onClose = (event: CloseEvent) => {
+			const onClose: WebSocket['onclose'] = event => {
 				cleanup();
 				this._state = ConnectionState.Closed;
 				this._responseHeaders = connection.responseHeaders;
@@ -450,6 +464,7 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 					conversationId: this._conversationId,
 					initiatingRequestId: this._initiatingRequestId,
 					gitHubRequestId: this.gitHubRequestId,
+					copilotServiceRequestId: this.copilotServiceRequestId,
 					closeCode: event.code,
 					closeReason: closeCodeDescription,
 					closeEventReason: event.reason,
@@ -496,6 +511,8 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 					hadActiveRequest: this._hadActiveRequest,
 					requestId: this._activeRequest?.requestId,
 					gitHubRequestId: this.gitHubRequestId,
+					copilotServiceRequestId: this.copilotServiceRequestId,
+					gitHubCopilotRequestTe: this._activeRequest?.gitHubCopilotRequestTe,
 					modelId: this._activeRequest?.modelId,
 					error: parseErrorMessage,
 					connectionDurationMs,
@@ -529,6 +546,8 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 				hadActiveRequest: this._hadActiveRequest,
 				requestId: this._activeRequest?.requestId,
 				gitHubRequestId: this.gitHubRequestId,
+				copilotServiceRequestId: this.copilotServiceRequestId,
+				gitHubCopilotRequestTe: this._activeRequest?.gitHubCopilotRequestTe,
 				modelId: this._activeRequest?.modelId,
 				closeCode: event.code,
 				closeReason: closeCodeDescription,
@@ -558,6 +577,8 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 				hadActiveRequest: this._hadActiveRequest,
 				requestId: this._activeRequest?.requestId,
 				gitHubRequestId: this.gitHubRequestId,
+				copilotServiceRequestId: this.copilotServiceRequestId,
+				gitHubCopilotRequestTe: this._activeRequest?.gitHubCopilotRequestTe,
 				modelId: this._activeRequest?.modelId,
 				error: errorMessage,
 				connectionDurationMs,
@@ -636,6 +657,8 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 				hadActiveRequest,
 				requestId,
 				gitHubRequestId: this.gitHubRequestId,
+				copilotServiceRequestId: this.copilotServiceRequestId,
+				gitHubCopilotRequestTe: request.gitHubCopilotRequestTe,
 				modelId: options.model,
 				requestOutcome: outcome,
 				statefulMarkerMatched,
@@ -696,6 +719,7 @@ class ChatWebSocketConnection extends Disposable implements IChatWebSocketConnec
 			hadActiveRequest,
 			requestId,
 			gitHubRequestId: this.gitHubRequestId,
+			copilotServiceRequestId: this.copilotServiceRequestId,
 			modelId: options.model,
 			statefulMarkerMatched,
 			previousResponseIdUnset,
@@ -746,6 +770,7 @@ class ChatWebSocketActiveRequest implements IChatWebSocketRequestHandle {
 	private _rejectFirstEvent!: (err: Error) => void;
 	private _firstEventSettled = false;
 	readonly firstEvent: Promise<OpenAI.Responses.ResponseStreamEvent | CAPIWebSocketErrorEvent>;
+	gitHubCopilotRequestTe: string | undefined;
 
 	private _resolve!: () => void;
 	private _reject!: (err: Error) => void;
@@ -791,6 +816,10 @@ class ChatWebSocketActiveRequest implements IChatWebSocketRequestHandle {
 				this._logService.error(`[ChatWebSocketManager] Failed to parse simulated WebSocket response: ${collectSingleLineErrorMessage(e)}`);
 			}
 		}
+
+		// CAPI sends per-turn response headers in the message envelope rather than on the handshake.
+		// Its error frames carry an envelope without this header, so keep the first value seen.
+		this.gitHubCopilotRequestTe ??= getGitHubCopilotRequestTe((event as { headers?: Record<string, string> }).headers);
 
 		if (!this._firstEventSettled) {
 			this._firstEventSettled = true;

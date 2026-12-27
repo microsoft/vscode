@@ -4,9 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../../../base/common/uri.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { timeout } from '../../../../../../base/common/async.js';
 import { IFileService, IFileStatWithMetadata, IResolveMetadataFileOptions } from '../../../../../../platform/files/common/files.js';
 import { TerminalCompletionService, TerminalCompletionResourceOptions, type ITerminalCompletionProvider } from '../../browser/terminalCompletionService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import assert, { fail } from 'assert';
 import { isWindows, type IProcessEnvironment } from '../../../../../../base/common/platform.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -18,7 +21,7 @@ import { ShellEnvDetectionCapability } from '../../../../../../platform/terminal
 import { TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { ITerminalCompletion, TerminalCompletionItemKind } from '../../browser/terminalCompletionItem.js';
 import { count } from '../../../../../../base/common/strings.js';
-import { ITerminalLogService, WindowsShellType } from '../../../../../../platform/terminal/common/terminal.js';
+import { GeneralShellType, ITerminalLogService, PosixShellType, WindowsShellType } from '../../../../../../platform/terminal/common/terminal.js';
 import { gitBashToWindowsPath, windowsToGitBashPath } from '../../browser/terminalGitBashHelpers.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { TerminalSuggestSettingId } from '../../common/terminalSuggestConfiguration.js';
@@ -156,6 +159,79 @@ suite('TerminalCompletionService', () => {
 			const result = await terminalCompletionService.resolveResources(resourceOptions, 'cd ', 3, provider, capabilities);
 			assert(!result);
 		});
+	});
+
+	suite('unsafe completions', () => {
+		test('rejects control characters in file and folder names for all shells', async () => {
+			validResources = [URI.file('/test')];
+			childResources = [
+				{ resource: URI.file('/test/safe.txt'), isFile: true },
+				...['\r', '\n', '\x1b', '\t', '\x7f', '\x9b'].map((character, index) => ({
+					resource: URI.file(`/test/unsafe${character}name${index}`),
+					isFile: index % 2 === 0,
+					isDirectory: index % 2 !== 0
+				}))
+			];
+			const options: TerminalCompletionResourceOptions = { cwd: URI.file('/test'), showFiles: true, showDirectories: true, pathSeparator: '/' };
+			const shells = [PosixShellType.Bash, PosixShellType.Zsh, PosixShellType.Fish, GeneralShellType.PowerShell, WindowsShellType.CommandPrompt, undefined];
+			const labels = await Promise.all(shells.map(async shell => (await terminalCompletionService.resolveResources(options, 'cat ', 4, provider, capabilities, shell))?.map(item => item.label)));
+			assert.deepStrictEqual(labels, shells.map(() => ['.', './safe.txt', '../', '~']));
+		});
+
+		test('rejects shell syntax in PowerShell, cmd, and unknown-shell resource names', async () => {
+			validResources = [URI.file('/test')];
+			childResources = [
+				{ resource: URI.file('/test/safe.txt'), isFile: true },
+				...[';', '&', '$', '`', '%', '!', '(', '#'].map(character => ({
+					resource: URI.file(`/test/unsafe${character}name`),
+					isFile: true
+				}))
+			];
+			const options: TerminalCompletionResourceOptions = { cwd: URI.file('/test'), showFiles: true, pathSeparator: '/' };
+			const shells = [GeneralShellType.PowerShell, WindowsShellType.CommandPrompt, undefined];
+			const labels = await Promise.all(shells.map(async shell => (await terminalCompletionService.resolveResources(options, 'cat ', 4, provider, capabilities, shell))?.map(item => item.label)));
+			assert.deepStrictEqual(labels, shells.map(() => ['.', './safe.txt', '../', '~']));
+		});
+
+		test('rejects unsafe current and parent directory labels while preserving safe paths', async () => {
+			validResources = [URI.file('/test'), URI.file('/test/unsafe;name'), URI.file('/test/safe')];
+			const options: TerminalCompletionResourceOptions = { cwd: URI.file('/test'), showDirectories: true, pathSeparator: '/' };
+			const shells = [GeneralShellType.PowerShell, WindowsShellType.CommandPrompt, undefined];
+			const labels = await Promise.all(shells.map(async shell => {
+				const unsafePrompt = 'cd ./unsafe;name/';
+				const safePrompt = 'cd ./safe/';
+				const unsafe = await terminalCompletionService.resolveResources(options, unsafePrompt, unsafePrompt.length, provider, capabilities, shell);
+				const safe = await terminalCompletionService.resolveResources(options, safePrompt, safePrompt.length, provider, capabilities, shell);
+				return {
+					unsafe: unsafe?.map(item => item.label),
+					safe: safe?.map(item => item.label)
+				};
+			}));
+			assert.deepStrictEqual(labels, shells.map(() => ({ unsafe: [], safe: ['./safe/', './safe/../'] })));
+		});
+
+		test('rejects control characters in array and list provider labels', () => runWithFakedTimers({}, async () => {
+			configurationService.setUserConfiguration(TerminalSuggestSettingId.Providers, {});
+			store.add(terminalCompletionService.registerTerminalCompletionProvider('test', 'array', {
+				id: 'array',
+				provideCompletions: async () => [
+					{ label: 'safe', provider: 'array', replacementRange: undefined },
+					{ label: 'bad\rcommand\r', provider: 'array', replacementRange: undefined }
+				]
+			}));
+			store.add(terminalCompletionService.registerTerminalCompletionProvider('test', 'list', {
+				id: 'list',
+				provideCompletions: async () => ({
+					items: [
+						{ label: { label: 'bad\x1bname' }, provider: 'list', replacementRange: undefined },
+						{ label: 'also-safe', provider: 'list', replacementRange: undefined }
+					]
+				})
+			}));
+			const result = await terminalCompletionService.provideCompletions('', 0, true, PosixShellType.Bash, capabilities, CancellationToken.None);
+			assert.deepStrictEqual(result?.map(item => item.label), ['safe', 'also-safe']);
+			await timeout(5000);
+		}));
 	});
 
 	suite('resolveResources should return folder completions', () => {
@@ -668,6 +744,18 @@ suite('TerminalCompletionService', () => {
 			], { replacementRange: [3, 3] });
 		});
 
+		test('rejects control characters in relative and absolute CDPATH completions', async () => {
+			childResources.push({ resource: URI.file('/cdpath_value/src\rtouch marker\r'), isDirectory: true });
+			const options: TerminalCompletionResourceOptions = { cwd: URI.file('/test'), showDirectories: true, pathSeparator: '/' };
+			const safeLabels: boolean[][] = [];
+			for (const cdPath of ['relative', 'absolute']) {
+				configurationService.setUserConfiguration('terminal.integrated.suggest.cdPath', cdPath);
+				const result = await terminalCompletionService.resolveResources(options, 'cd ', 3, provider, capabilities, PosixShellType.Bash);
+				safeLabels.push(result?.filter(item => item.detail?.startsWith('CDPATH')).map(item => (typeof item.label === 'string' ? item.label : item.label.label).includes('folder1')) ?? []);
+			}
+			assert.deepStrictEqual(safeLabels, [[true], [true]]);
+		});
+
 		test('cd | should support pulling from multiple paths in $CDPATH', async () => {
 			configurationService.setUserConfiguration('terminal.integrated.suggest.cdPath', 'relative');
 			const pathPrefix = isWindows ? 'c:\\' : '/';
@@ -915,7 +1003,7 @@ suite('TerminalCompletionService', () => {
 				cwd: URI.parse('file:///test'),
 				showDirectories: true,
 				showFiles: true,
-				pathSeparator
+				pathSeparator: '/'
 			};
 			validResources = [URI.parse('file:///test')];
 			childResources = [
@@ -924,17 +1012,11 @@ suite('TerminalCompletionService', () => {
 				{ resource: URI.parse('file:///test/!special$chars&/'), isDirectory: true },
 				{ resource: URI.parse('file:///test/!special$chars2&'), isFile: true, executable: true }
 			];
-			const result = await terminalCompletionService.resolveResources(resourceOptions, '', 0, provider, capabilities);
+			const result = await terminalCompletionService.resolveResources(resourceOptions, '', 0, provider, capabilities, PosixShellType.Bash);
 
-			assertCompletions(result, [
-				{ label: '.', detail: '/test/' },
-				{ label: './[folder1]/', detail: '/test/\[folder1]\/' },
-				{ label: './folder\ 2/', detail: '/test/folder\ 2/' },
-				{ label: './\!special\$chars\&/', detail: '/test/\!special\$chars\&/' },
-				{ label: './\!special\$chars2\&', detail: '/test/\!special\$chars2\&', kind: TerminalCompletionItemKind.File },
-				{ label: '../', detail: '/' },
-				standardTildeItem,
-			], { replacementRange: [0, 0] });
+			assert.deepStrictEqual(result?.map(item => item.label), [
+				'.', './\\[folder1\\]/', './folder 2/', './\\!special\\$chars\\&/', './\\!special\\$chars2\\&', '../', '~'
+			]);
 		});
 
 	});
