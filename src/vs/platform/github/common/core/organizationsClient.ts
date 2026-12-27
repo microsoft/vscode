@@ -3,19 +3,21 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { mergeArrayPages } from '../client/pagination.js';
 import { ApiPaginationOptions, ApiRequestOptions } from '../client/request.js';
 import { pathSegment, withQuery } from '../client/routing.js';
 import { parse } from '../client/schema.js';
 import { PageOptions } from '../client/types.js';
+import { RequestError } from '../types.js';
 import { Account } from './core.js';
 import { CoreClient, parseAccount, parseTeam, teamSchema } from './coreClient.js';
-import { IOrganizationsClient, ListTeamMembersOptions, Organization, OrganizationMembership, OrganizationSummary, TeamDetails, UserTeam } from './organizations.js';
+import { CopilotSeatOrganization, CopilotSeatRequests, IOrganizationsClient, ListTeamMembersOptions, Organization, OrganizationMembership, OrganizationSummary, TeamDetails, UserTeam } from './organizations.js';
 
 export class OrganizationsClient implements IOrganizationsClient {
 	constructor(private readonly _client: CoreClient) { }
 
-	async get(org: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<Organization> {
+	async get(org: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<Organization> {
 		return this._client.request({
 			domain: 'organizations',
 			method: 'GET',
@@ -23,10 +25,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'optional',
 			expectedStatus: 200,
 			options
-		}, signal, parseOrganization);
+		}, cancellationToken, parseOrganization);
 	}
 
-	async listForAuthenticatedUser(signal: AbortSignal, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]> {
+	async listForAuthenticatedUser(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages({
 			domain: 'organizations',
@@ -35,10 +37,49 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseOrganizations, mergeArrayPages);
+		}, cancellationToken, parseOrganizations, mergeArrayPages);
 	}
 
-	async listForUser(username: string, signal: AbortSignal, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]> {
+	async listCopilotSeatRequests(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<CopilotSeatRequests> {
+		const { query, ...requestOptions } = options ?? {};
+		return this._client.requestPages({
+			domain: 'organizations',
+			method: 'GET',
+			path: withQuery('/user/copilot/seat_requests', { ...query }),
+			authentication: 'required',
+			expectedStatus: 200,
+			policy: { retry: false },
+			options: requestOptions,
+		}, cancellationToken, parseCopilotSeatRequests, pages => ({
+			total_count: pages[pages.length - 1].total_count,
+			organizations: pages.flatMap(page => page.organizations),
+		}));
+	}
+
+	async requestCopilotSeat(org: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<'created' | 'alreadyPending'> {
+		try {
+			await this._client.request({
+				domain: 'organizations',
+				method: 'POST',
+				path: `/orgs/${pathSegment(org)}/copilot/seat_requests`,
+				body: { source: 'vscode' },
+				authentication: 'required',
+				redirect: 'manual',
+				expectedStatus: 201,
+				responseBody: 'none',
+				options,
+			}, cancellationToken);
+			return 'created';
+		} catch (error) {
+			// The transport rejects non-2xx statuses. A 303 points to an already pending request.
+			if (error instanceof RequestError && error.statusCode === 303) {
+				return 'alreadyPending';
+			}
+			throw error;
+		}
+	}
+
+	async listForUser(username: string, cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly OrganizationSummary[]> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages({
 			domain: 'organizations',
@@ -47,10 +88,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'optional',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseOrganizations, mergeArrayPages);
+		}, cancellationToken, parseOrganizations, mergeArrayPages);
 	}
 
-	async getAuthenticatedMembership(org: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<OrganizationMembership> {
+	async getAuthenticatedMembership(org: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<OrganizationMembership> {
 		return this._client.request({
 			domain: 'organizations',
 			method: 'GET',
@@ -58,10 +99,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options
-		}, signal, parseMembership);
+		}, cancellationToken, parseMembership);
 	}
 
-	async getMembership(org: string, username: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<OrganizationMembership> {
+	async getMembership(org: string, username: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<OrganizationMembership> {
 		return this._client.request({
 			domain: 'organizations',
 			method: 'GET',
@@ -69,10 +110,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options
-		}, signal, parseMembership);
+		}, cancellationToken, parseMembership);
 	}
 
-	async listTeams(org: string, signal: AbortSignal, options?: ApiPaginationOptions<PageOptions>): Promise<readonly TeamDetails[]> {
+	async listTeams(org: string, cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly TeamDetails[]> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages({
 			domain: 'organizations',
@@ -81,10 +122,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseTeams, mergeArrayPages);
+		}, cancellationToken, parseTeams, mergeArrayPages);
 	}
 
-	async getTeam(org: string, teamSlug: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<TeamDetails> {
+	async getTeam(org: string, teamSlug: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<TeamDetails> {
 		return this._client.request({
 			domain: 'organizations',
 			method: 'GET',
@@ -92,10 +133,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options
-		}, signal, parseTeamDetails);
+		}, cancellationToken, parseTeamDetails);
 	}
 
-	async listTeamsForAuthenticatedUser(signal: AbortSignal, options?: ApiPaginationOptions<PageOptions>): Promise<readonly UserTeam[]> {
+	async listTeamsForAuthenticatedUser(cancellationToken: CancellationToken, options?: ApiPaginationOptions<PageOptions>): Promise<readonly UserTeam[]> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages({
 			domain: 'organizations',
@@ -104,10 +145,10 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseUserTeams, mergeArrayPages);
+		}, cancellationToken, parseUserTeams, mergeArrayPages);
 	}
 
-	async listTeamMembers(org: string, teamSlug: string, signal: AbortSignal, options?: ListTeamMembersOptions): Promise<readonly Account[]> {
+	async listTeamMembers(org: string, teamSlug: string, cancellationToken: CancellationToken, options?: ListTeamMembersOptions): Promise<readonly Account[]> {
 		const { query, ...requestOptions } = options ?? {};
 		return this._client.requestPages({
 			domain: 'organizations',
@@ -116,7 +157,7 @@ export class OrganizationsClient implements IOrganizationsClient {
 			authentication: 'required',
 			expectedStatus: 200,
 			options: requestOptions
-		}, signal, parseMembers, mergeArrayPages);
+		}, cancellationToken, parseMembers, mergeArrayPages);
 	}
 }
 
@@ -135,6 +176,17 @@ const summarySchema: parse.ObjectSchema<OrganizationSummary> = {
 
 const parseOrganizationSummary = parse.object<OrganizationSummary>(summarySchema);
 const parseOrganizations = parse.arrayOf(parseOrganizationSummary);
+
+const parseCopilotSeatRequests = parse.object<CopilotSeatRequests>({
+	total_count: parse.nonNegativeInteger,
+	organizations: parse.arrayOf(parse.object<CopilotSeatOrganization>({
+		id: parse.positiveInteger,
+		login: parse.nonEmptyString,
+		name: parse.string,
+		copilot_seat_status: parse.oneOf('has_seat', 'requested', 'denied', 'requestable', 'no_copilot', 'cannot_request'),
+		requested_at: parse.nullable(parse.dateTime),
+	})),
+});
 
 const parseOrganization = parse.object<Organization>({
 	...summarySchema,

@@ -8,8 +8,9 @@ import type { ModelInfo, OnElicitation, Options, SDKSessionInfo, SDKUserMessage 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import * as fs from 'fs/promises';
 import { Limiter, retry, SequencerByKey } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { SetMap } from '../../../../base/common/map.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
@@ -30,7 +31,7 @@ import { AgentHostAutoApprovePolicyRestrictedConfigKey, createSchema, platformRo
 import { ClaudePermissionMode, ClaudeSessionConfigKey, narrowClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
 import { createClaudeThinkingLevelSchema, isClaudeEffortLevel } from '../../common/claudeModelConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentProvider, AgentSession, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, CLAUDE_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentListedChat, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, type IAgentChatMetadataOptions, IAgentChats, IAgentChatConfigCompletionsParams, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentDescriptor, IAgentDiscoveredChat, IAgentMaterializeChatEvent, IAgentModelInfo, IAgentResolveChatConfigParams, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IAgentSpawnedChatParent, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent } from '../../common/agent.js';
+import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentProvider, AgentSession, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, CLAUDE_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentListedChat, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, type IAgentChatMetadataOptions, IAgentChats, IAgentChatConfigCompletionsParams, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentDescriptor, IAgentDiscoveredChat, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPermissionResponseContext, IAgentResolveChatConfigParams, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IAgentSpawnedChatParent, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent } from '../../common/agent.js';
 import { ensureWorkspacelessScratchDir } from '../workspacelessScratchDir.js';
 import { workspacelessChatsRoot } from '../../common/workspacelessScratchDir.js';
 import { ActionType } from '../../common/state/sessionActions.js';
@@ -51,7 +52,7 @@ import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { ClaudeSdkPackage, IClaudeAgentSdkService } from './claudeAgentSdkService.js';
 import { buildModelEnumerationOptions } from './claudeSdkOptions.js';
 import { isClaudeAccountSetUp, resolveClaudeTransportMode, type ClaudeTransportMode } from './claudeTransportMode.js';
-import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport } from './claudeModelSelection.js';
+import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport, SDK_DEFAULT_MODEL_VALUE } from './claudeModelSelection.js';
 import { mapSessionMessagesToTurns, resolveForkAnchorUuid } from './claudeReplayMapper.js';
 import { getSubagentTranscript } from './claudeSubagentResolver.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -143,13 +144,6 @@ function toAgentModelInfo(m: CCAModel, provider: AgentProvider): IAgentModelInfo
 		_meta: createPricingMetaFromBilling(billing, priceCategory),
 	};
 }
-
-/**
- * The SDK's synthetic "use whatever the CLI is configured to use" row:
- * `supportedModels()` projects the CLI's `null`-valued default option to
- * `value: 'default'`, displayed as "Default (recommended)".
- */
-const SDK_DEFAULT_MODEL_VALUE = 'default';
 
 /**
  * Whether `m` is the SDK's {@link SDK_DEFAULT_MODEL_VALUE} alias rather than a
@@ -491,6 +485,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * inside the send sequencer.
 	 */
 	private readonly _sessionSequencer = new SequencerByKey<string>();
+
+	/** Sends still waiting in {@link _sessionSequencer}, by chat, so an abort of that chat also cancels the ones that have not started. */
+	private readonly _waitingSends = new SetMap<string, CancellationTokenSource>();
 
 	private readonly _metadataStore: ClaudeSessionMetadataStore;
 	private readonly _terminalOutputs: ClaudeTerminalOutputs;
@@ -1724,15 +1721,18 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// Resume when the SDK already has a transcript for this chat
 		// (forked or restored); otherwise materialize a fresh one.
 		const sdkInfo = await this._sdkService.getSessionInfo(chatSession.sessionId);
-		// Fail fast on a signed-out proxy before materializing, keeping the throw at
-		// this pre-`try` site so the freshly-built chat is left registered for a
-		// retry rather than disposed. The resolved transport is passed into materialize
-		// as a value; a per-session provider switch is pushed in later at send time.
-		const transport = this._ensureAuthenticated(chatSession.provisionalModel);
-		const canUseTool = this._makeCanUseTool(chatSession.sessionId, owner);
-		const onElicitation = this._makeOnElicitation(chatSession.sessionId);
-		this._recordChatScope(chat, owner, resource);
 		try {
+			// Fail fast on a signed-out proxy before materializing. Unlike a first
+			// launch, whose provisional entry holds creation settings stored nowhere
+			// else, this entry is rebuilt from the chat's backing, so an auth failure
+			// drops it: the retry re-reads the SDK transcript and resumes it rather
+			// than launching a fresh conversation. The resolved transport is passed
+			// into materialize as a value; a per-session provider switch is pushed
+			// in later at send time.
+			const transport = this._ensureAuthenticated(chatSession.provisionalModel);
+			const canUseTool = this._makeCanUseTool(chatSession.sessionId, owner);
+			const onElicitation = this._makeOnElicitation(chatSession.sessionId);
+			this._recordChatScope(chat, owner, resource);
 			await chatSession.materialize({
 				transport,
 				canUseTool,
@@ -1745,6 +1745,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 				serverToolHost: this._serverToolHost,
 			});
 			await this._persistSessionOverlay(resource, owner.get(), chatSession, transport.kind);
+			if (chatSession.abortController.signal.aborted) {
+				throw new CancellationError();
+			}
 		} catch (err) {
 			this._deleteLiveChat(chatKey);
 			throw err;
@@ -2395,8 +2398,17 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		const sendContext = this._requireChatContext(chat, operationContext, 'sendMessage');
 		const clientTelemetryContext = URI.isUri(operationContext) ? undefined : operationContext?.clientTelemetryContext;
 		const context = this._resolveChatContext(chat, sendContext);
+		const chatKey = chat.toString();
+		const waiting = new CancellationTokenSource();
+		this._waitingSends.add(chatKey, waiting);
 
 		return this._sessionSequencer.queue(context.sequencerKey, async () => {
+			this._waitingSends.delete(chatKey, waiting);
+			const cancelled = waiting.token.isCancellationRequested;
+			waiting.dispose();
+			if (cancelled) {
+				throw new CancellationError();
+			}
 			const current = this._resolveChatContext(chat, sendContext);
 			const session = await this._ensureResolvedChatSession(current, workingDirectories);
 			// The send carries the host's latest customization snapshot. An
@@ -2430,12 +2442,12 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		};
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): void {
+	respondToPermissionRequest(requestId: string, approved: boolean, context?: IAgentPermissionResponseContext): void {
 		// `requestId` is the SDK's `tool_use_id` — globally unique, so a
 		// single matching chat is all we need. Silent on miss (workbench may
 		// have raced a session dispose).
 		for (const sess of this._allLiveSessions()) {
-			if (sess.respondToPermissionRequest(requestId, approved)) {
+			if (sess.respondToPermissionRequest(requestId, approved, context)) {
 				return;
 			}
 		}
@@ -2461,6 +2473,11 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	private async _abortSession(chat: URI, context: URI | IAgentChatContext): Promise<void> {
 		resolveAgentChatContext(context, chat);
 		// Abort bypasses the send sequencer because the current send is waiting for this turn to end.
+		// Sends queued behind it were made before this abort, so they are cancelled before they start.
+		// `chats.abort` carries no turn id: this relies on the host having at most one live turn per
+		// chat, and cancels every send waiting for the chat, including one of a turn the host has
+		// already superseded.
+		this._waitingSends.forEach(chat.toString(), waiting => waiting.cancel());
 		const sess = this._findChatByUri(chat);
 		if (!sess) {
 			return;

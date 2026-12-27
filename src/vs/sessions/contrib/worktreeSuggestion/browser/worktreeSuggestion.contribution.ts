@@ -32,7 +32,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				localize('sessions.chat.worktreeSuggestion.inlineHint', "Show a hint below the input once you start typing, until you close it."),
 				localize('sessions.chat.worktreeSuggestion.uncommittedFilesCount', "Show the number of uncommitted files after Branch in the isolation picker, which lists them."),
 			],
-			default: WorktreeSuggestionVariant.Off,
+			default: WorktreeSuggestionVariant.UncommittedFilesCount,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },

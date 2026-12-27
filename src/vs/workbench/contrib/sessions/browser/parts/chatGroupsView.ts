@@ -27,10 +27,11 @@ import { ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionR
 import { AbstractChatView, IChatViewOptions, ISessionViewHostOptions } from './chatView.js';
 import { ChatGroupView, IChatGroupContext } from './chatGroupView.js';
 import { ChatDropZone, ChatGroupDropTarget, IChatGroupDropTargetDelegate } from './chatGroupDropTarget.js';
-import { DraggedSessionIdentifier, getSessionChatDragData, IDraggedSessionChat, isSessionChatDrag, SessionsDataTransfers } from '../dnd.js';
+import { DraggedSessionIdentifier, getSessionChatDragData, IDraggedSessionChat, isSessionChatDrag, isSessionChatDragOf, SessionsDataTransfers } from '../dnd.js';
 import { SESSIONS_CHAT_TABS_DEFAULT, SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../common/sessionConfig.js';
 import { getGridBottomCornerViews, getGridEdgeInsets, NO_GRID_EDGE_INSETS, updateGridGapSashes } from '../../../../browser/parts/partGrid/partGridGap.js';
 import { ISessionPaneContent } from '../../../../services/sessions/common/sessionPane.js';
+import { updateSashEndpoints } from '../../../../browser/part.js';
 
 interface IGroupEntry {
 	readonly id: number;
@@ -250,6 +251,12 @@ export class ChatGroupsView extends Themable {
 			&& sessionTransfer.getData(DraggedSessionIdentifier.prototype)?.some(dragged => dragged.sessionId === session.sessionId) === true;
 		const dropDelegate: IChatGroupDropTargetDelegate = {
 			canMerge: () => !this.showChatAsSessionView.get(),
+			isOnlyChatOfGroup: (groupId, event) => {
+				const group = this._groups.find(g => g.id === groupId);
+				return !!group && this._isOnlyChatOfGroup(group, id => isSessionChatDrag(event)
+					? isSessionChatDragOf(event, id)
+					: isMainChatDrag(event) && id === session.mainChat.get().resource.toString());
+			},
 			isChatDrag: event => !content.state.isDetached
 				&& !(this.showChatAsSessionView.get() && event.dataTransfer?.types.includes(SessionsDataTransfers.DETACHED_CHAT))
 				&& (isSessionChatDrag(event, session.sessionId) || isMainChatDrag(event)),
@@ -685,13 +692,20 @@ export class ChatGroupsView extends Themable {
 			}
 			this._moveChatToGroup(resource, source, target);
 		} else {
-			// Splitting out the only tab of its group would just relocate the
-			// group, so treat it as a no-op.
-			if (source === target && source.resourceIds.get().length <= 1) {
+			if (this._isOnlyChatOfGroup(target, candidate => candidate === id)) {
 				return;
 			}
 			await this._splitChatIntoNewGroup(resource, source, target, zone);
 		}
+	}
+
+	/**
+	 * Whether the dragged chat is the only chat of `group`: splitting it out would just relocate the group, so its drop
+	 * overlay offers no drop and a drop onto it does nothing.
+	 */
+	private _isOnlyChatOfGroup(group: IGroupEntry, isDragged: (resourceId: string) => boolean): boolean {
+		const resourceIds = group.resourceIds.get();
+		return resourceIds.length === 1 && isDragged(resourceIds[0]);
 	}
 
 	private _moveChatToGroup(resource: URI, source: IGroupEntry, target: IGroupEntry): void {
@@ -1153,6 +1167,22 @@ export class ChatGroupsView extends Themable {
 		}
 	}
 
+	/**
+	 * Saves the layout of the groups of the session shown, with their current sizes, which another view restores when it
+	 * shows the session, such as the view the session moves to.
+	 */
+	saveLayout(): void {
+		this._persistLayout();
+	}
+
+	/** Gives the groups of each row and column equal sizes, keeping their arrangement. */
+	evenSizes(): void {
+		if (this._grid && this._groups.length > 1) {
+			this._grid.distributeViewSizes();
+			this._persistLayout();
+		}
+	}
+
 	moveActiveChatToAdjacentGroup(direction: 'previous' | 'next'): void {
 		const source = this._activeGroup;
 		const sourceIndex = source ? this._groups.indexOf(source) : -1;
@@ -1206,8 +1236,16 @@ export class ChatGroupsView extends Themable {
 		return this._activeGroup?.view.selectWorkspace(folderUri, options) ?? 'notReady';
 	}
 
+	getWorkspaceSelectionId(): number | undefined {
+		return this._activeGroup?.view.getWorkspaceSelectionId();
+	}
+
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult {
 		return this._activeGroup?.view.selectNoWorkspace(options) ?? 'notReady';
+	}
+
+	selectEnvironment(providerId: string): WorkspaceSelectionResult {
+		return this._activeGroup?.view.selectEnvironment(providerId) ?? 'notReady';
 	}
 
 	prefillInput(text: string): void {
@@ -1263,7 +1301,7 @@ export class ChatGroupsView extends Themable {
 		if (this._grid) {
 			const hasGaps = gap > 0 && this._groups.length > 1;
 			this.element.classList.toggle('chat-groups-view-has-gaps', hasGaps);
-			updateGridGapSashes(this._grid, hasGaps);
+			updateGridGapSashes(this._grid, hasGaps, gap);
 			const corners = getGridBottomCornerViews(this._grid);
 			for (const group of this._groups) {
 				group.view.element.classList.toggle('chat-grid-bottom-left', group.view === corners.bottomLeft);
@@ -1286,6 +1324,7 @@ export class ChatGroupsView extends Themable {
 			this._grid.layout(width, height, top, left);
 			this._gridDidLayout = true;
 			this._gridTopologyChanged = false;
+			updateSashEndpoints(this._grid.element, hasGaps);
 		} else {
 			this.element.classList.remove('chat-groups-view-has-gaps');
 		}

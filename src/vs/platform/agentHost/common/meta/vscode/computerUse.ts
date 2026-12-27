@@ -11,11 +11,13 @@ import {
 	COMPUTER_USE_ACTIVATION_REASON_MAX_LENGTH,
 	COMPUTER_USE_SETUP_META_KEY,
 	computerUseActions,
+	computerUseAvailabilityStates,
 	computerUsePermissionActions,
 	computerUsePermissions,
 	computerUsePermissionStates,
 	computerUseSetupStates,
 	type ComputerUseActivationChoice,
+	type ComputerUseAvailabilityState,
 	type IComputerUseActivationCard,
 	type IComputerUseErrorV1,
 	type IComputerUseHelperAppV1,
@@ -148,6 +150,15 @@ export function readComputerUseStatus(value: unknown): IComputerUseStatusV1 | un
 	};
 }
 
+/**
+ * Reads a published {@link IComputerUseAvailabilityV1}; `undefined` when absent, not schema version 1, or a state this
+ * client doesn't know, so a newer host's states are never promoted.
+ */
+export function readComputerUseAvailability(value: unknown): ComputerUseAvailabilityState | undefined {
+	const bag = asBag(value);
+	return bag?.schemaVersion === 1 ? oneOf(computerUseAvailabilityStates, bag.state) : undefined;
+}
+
 /** The setup a chat input request stands for. */
 export interface IComputerUseSetupCard {
 	readonly setupId: string;
@@ -191,8 +202,8 @@ export function readComputerUseActivationCard(request: ChatInputRequest): ICompu
  */
 export function getComputerUseActivationMessage(reason: string | undefined): string {
 	return reason
-		? localize('computerUseActivation.messageWithReason', "{0}\n\nComputer Use lets Copilot see and control apps on this computer. It stays on for Copilot, including the Copilot CLI, until you run `/computer off`.", escapeMarkdownSyntaxTokens(reason))
-		: localize('computerUseActivation.message', "Computer Use lets Copilot see and control apps on this computer. It stays on for Copilot, including the Copilot CLI, until you run `/computer off`.");
+		? localize('computerUseActivation.messageWithReason', "{0}\n\nComputer Use lets Copilot see and control apps on the machine running the agent host. In a remote session, this is the remote machine, not your client. It stays on for Copilot on that machine, including the Copilot CLI, until you run `/computer off`.", escapeMarkdownSyntaxTokens(reason))
+		: localize('computerUseActivation.message', "Computer Use lets Copilot see and control apps on the machine running the agent host. In a remote session, this is the remote machine, not your client. It stays on for Copilot on that machine, including the Copilot CLI, until you run `/computer off`.");
 }
 
 /** Returns a copy of `request` marked as a request to turn on Computer Use, preserving other metadata. */

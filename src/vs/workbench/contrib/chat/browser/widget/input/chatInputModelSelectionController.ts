@@ -35,6 +35,18 @@ export interface IChatInputModelSelectionRuntime {
 	readonly getModels: (sessionType: string | undefined) => ILanguageModelChatMetadataAndIdentifier[];
 	readonly getAllModels: () => ILanguageModelChatMetadataAndIdentifier[];
 	readonly getConfiguredModelValue: () => string | undefined;
+	/**
+	 * The user's saved default when the organization lets it outrank its own model, which
+	 * {@link getConfiguredModelValue} then supplies (see `IDefaultModelPreference`). Omitted by a
+	 * surface with no such preference.
+	 */
+	readonly getPersonalDefaultModelValue?: () => string | undefined;
+	/**
+	 * The organization's model when the model the user last picked deliberately outranks it
+	 * (`last-used` mode). It then applies only where the pool's own default would, and so does a
+	 * model a host marks as its managed default. Omitted by a surface with no such preference.
+	 */
+	readonly getOrganizationFallbackModelValue?: () => string | undefined;
 	readonly isEmpty: () => boolean;
 
 	// -- which of them this surface can use
@@ -245,13 +257,6 @@ export class ChatInputModelSelectionController extends Disposable {
 		}
 	}
 
-	/** Takes the default and forgets the preference it overrides, which would otherwise come back. */
-	resetToDefault(sessionType = this._runtime.getCurrentSessionType()): void {
-		this._clearPendingProgrammaticSelection();
-		this._remember(undefined);
-		this.selectDefault(sessionType);
-	}
-
 	ensureCurrentModelSupported(): void {
 		const currentModel = this._currentModel.get();
 		const sessionType = this._runtime.getCurrentSessionType();
@@ -263,7 +268,13 @@ export class ChatInputModelSelectionController extends Disposable {
 			willReset,
 		}, willReset ? 'info' : 'debug');
 		if (willReset) {
-			this.selectDefault(sessionType);
+			const equivalent = this._equivalentModel(currentModel, models);
+			if (equivalent) {
+				// The same model as this pool publishes it, so whoever chose it still has.
+				this._applyModel(equivalent, this._selectionReason);
+			} else {
+				this.selectDefault(sessionType);
+			}
 		}
 	}
 
@@ -282,10 +293,15 @@ export class ChatInputModelSelectionController extends Disposable {
 		if (!defaultModel) {
 			return;
 		}
+		// `chat.defaultModel` claims new conversations only. On a conversation with history, a default
+		// shown in place of the model the conversation is meant to run on stands in for it, so that
+		// model is reclaimed. A model the default had already replaced is not.
+		const replaced = this._currentModel.get();
+		const standsIn = !this._runtime.isEmpty() && !!replaced && this._intendedModel?.modelId === replaced.identifier;
 		// A pending request keeps its reason: this default is only standing in until its model lands.
 		const reason = this.hasPendingProgrammaticSelection()
 			? this._selectionReason
-			: (configuredModel ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
+			: (configuredModel && !standsIn ? ModelSelectionReason.ConfiguredDefault : ModelSelectionReason.FirstAvailable);
 		this._applyModel(defaultModel, reason);
 	}
 
@@ -308,8 +324,37 @@ export class ChatInputModelSelectionController extends Disposable {
 	}
 
 	private _configuredModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
-		return models.find(model => model.metadata.managedModelDefaults?.model)
+		return resolveConfiguredModel(this._runtime.getPersonalDefaultModelValue?.(), models)
+			?? (this._runtime.getOrganizationFallbackModelValue?.() ? undefined : this._hostManagedModel(models))
 			?? resolveConfiguredModel(this._runtime.getConfiguredModelValue(), models);
+	}
+
+	/** The model a host marks as the organization's default. */
+	private _hostManagedModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return models.find(model => model.metadata.managedModelDefaults?.model);
+	}
+
+	/** Re-applies the defaults once what they resolve from has changed but the pool has not. */
+	reconcileDefaults(): void {
+		this.releaseSupersededConfiguredDefault();
+		this.reconcileModelListChange(this._pool());
+	}
+
+	/**
+	 * Call when the organization's default mode may have changed. In `last-used` mode without a saved
+	 * default nothing is a configured default, so a new chat still on one it started on before that mode
+	 * arrived starts over, on the model last chosen, else the organization's. Applied by the next
+	 * reconciliation.
+	 */
+	releaseSupersededConfiguredDefault(): void {
+		if (this._selectionReason === ModelSelectionReason.ConfiguredDefault
+			&& this._runtime.isEmpty()
+			&& this._runtime.getOrganizationFallbackModelValue?.()
+			&& !this.configuredDefaultToSeed()) {
+			// Already on the model it would start over on, which it keeps, recorded as that model is.
+			const intended = this._intendedModel;
+			this._selectionReason = intended && this._isSelected(intended.modelId) ? intended.reason : ModelSelectionReason.FirstAvailable;
+		}
 	}
 
 	applyConfiguredDefault(): boolean {
@@ -342,13 +387,13 @@ export class ChatInputModelSelectionController extends Disposable {
 			return;
 		}
 		const reconciledCurrentModel = this._currentModel.get();
-		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		const fallbackDefault = this._fallbackDefaultModel(models);
 		if (this._runtime.isEmpty()
 			&& this._selectionReason === ModelSelectionReason.FirstAvailable
-			&& declaredDefault
-			&& !this._isSelected(declaredDefault.identifier)) {
-			// Still the first thing on offer, only now the pool has said which that is.
-			this._applyModel(declaredDefault, ModelSelectionReason.FirstAvailable);
+			&& fallbackDefault
+			&& !this._isSelected(fallbackDefault.identifier)) {
+			// Still the first thing on offer, only now the pool or the organization has said which that is.
+			this._applyModel(fallbackDefault, ModelSelectionReason.FirstAvailable);
 			return;
 		}
 		if (!shouldResetOnModelListChange(reconciledCurrentModel?.identifier, [...models])) {
@@ -501,13 +546,48 @@ export class ChatInputModelSelectionController extends Disposable {
 	}
 
 	/**
-	 * The model to fall back to: the declared default, else the first non-BYOK model, else the first
-	 * on offer — but never a billable stand-in for a model the conversation is still awaiting.
+	 * The model to fall back to: the organization's fallback or the declared default, else the first
+	 * non-BYOK model, else the first on offer — but never a billable stand-in for a model the
+	 * conversation is still awaiting.
 	 */
 	private _defaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
-		return this._runtime.getDeclaredDefaultModel(models)
+		return this._fallbackDefaultModel(models)
 			?? models.find(model => !isByokModel(model.metadata))
 			?? (this.isAwaitingRememberedModel() ? undefined : models[0]);
+	}
+
+	/**
+	 * What a conversation lands on when nothing chose it a model: the organization's model in
+	 * `last-used` mode, else the default the pool declares. An automatic pick, so it is never
+	 * remembered and yields to the remembered model once that is published.
+	 */
+	private _fallbackDefaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		const organizationFallback = this._runtime.getOrganizationFallbackModelValue?.();
+		const organizationModel = organizationFallback ? this._hostManagedModel(models) ?? resolveConfiguredModel(organizationFallback, models) : undefined;
+		// Like `_defaultModel`, never a billable stand-in for a model the conversation is still awaiting.
+		const usableOrganizationModel = organizationModel && !(isByokModel(organizationModel.metadata) && this.isAwaitingRememberedModel()) ? organizationModel : undefined;
+		return usableOrganizationModel ?? this._declaredDefaultModel(models);
+	}
+
+	/**
+	 * The default the pool declares. A session type's own pool can declare none, so it takes the
+	 * default regular chat declares, as the pool publishes it, rather than whichever model sorts first.
+	 */
+	private _declaredDefaultModel(models: readonly ILanguageModelChatMetadataAndIdentifier[]): ILanguageModelChatMetadataAndIdentifier | undefined {
+		const declaredDefault = this._runtime.getDeclaredDefaultModel(models);
+		if (declaredDefault || !models.some(model => model.metadata.targetChatSessionType)) {
+			return declaredDefault;
+		}
+		const generalModels = this._runtime.getAllModels().filter(model => !model.metadata.targetChatSessionType);
+		return findBestMatchingModel(this._runtime.getDeclaredDefaultModel(generalModels), models);
+	}
+
+	/** `model` as another identifier in `models` publishes it, when this surface can run it. */
+	private _equivalentModel(
+		model: ILanguageModelChatMetadataAndIdentifier | undefined,
+		models: readonly ILanguageModelChatMetadataAndIdentifier[],
+	): ILanguageModelChatMetadataAndIdentifier | undefined {
+		return findBestMatchingModel(model, models.filter(candidate => candidate.identifier !== model?.identifier && this._runtime.isModelSupportedHere(candidate)));
 	}
 
 	/** The models selectable for the bound session right now. */
@@ -644,6 +724,8 @@ export class ChatInputModelSelectionController extends Disposable {
 	private _reportInitialization(configuredModel: string | undefined, rememberedModel: string | undefined, selection: InitialModelSelectionResult): void {
 		this._diagnostics.report('initialize', {
 			configuredModel,
+			personalDefaultModel: this._runtime.getPersonalDefaultModelValue?.(),
+			organizationFallbackModel: this._runtime.getOrganizationFallbackModelValue?.(),
 			rememberedModel,
 			availableModels: this._pool().map(model => model.identifier).join(','),
 			selection: selection.kind,

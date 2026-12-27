@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { spy } from 'sinon';
 import { timeout } from '../../../../../base/common/async.js';
-import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -490,6 +491,20 @@ suite('claudeSessionCustomizationDiscovery', () => {
 			]);
 			await settle();
 			assert.strictEqual(fires, 1);
+		});
+
+		test('excludes Claude Code worktrees from recursive `.claude` watches', () => {
+			const watch = spy(fileService, 'watch');
+			disposables.add(toDisposable(() => watch.restore()));
+			const workspaceB = URI.from({ scheme: Schemas.inMemory, path: '/workspace-b' });
+			disposables.add(new ClaudeCustomizationWatcher([workspace, workspaceB], userHome, fileService, new NullLogService(), debounceMs));
+
+			assert.deepStrictEqual(watch.args.map(([uri, options]) => ({ path: uri.path, recursive: options?.recursive, excludes: options?.excludes })), [
+				{ path: '/workspace/.claude', recursive: true, excludes: ['worktrees'] },
+				{ path: '/workspace', recursive: false, excludes: [] },
+				{ path: '/workspace-b/.claude', recursive: true, excludes: ['worktrees'] },
+				{ path: '/home/.claude', recursive: true, excludes: ['worktrees'] },
+			]);
 		});
 
 		test('fires for a root-level CLAUDE.md / CLAUDE.local.md edit', async () => {

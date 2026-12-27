@@ -36,6 +36,8 @@ export interface ISelectBoxDelegate extends IDisposable {
 
 export interface ISelectBoxOptions {
 	useCustomDrawn?: boolean;
+	/** Let the browser activate native selects instead of translating touch into focus. */
+	nativeActivation?: boolean;
 	ariaLabel?: string;
 	ariaDescription?: string;
 	minBottomMargin?: number;
@@ -50,6 +52,8 @@ export interface ISelectBoxOptions {
 	hideDisabledOptions?: boolean;
 	/** Show option descriptions in right-side hovers instead of the details pane. */
 	showOptionDescriptionHovers?: boolean;
+	/** Don't show the selected option's text in a hover, for callers that provide their own hover. */
+	hideSelectedOptionHover?: boolean;
 }
 
 // Utilize optionItem interface to capture all option parameters

@@ -338,6 +338,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 	}
 
 	renderElement(instance: ITerminalInstance, index: number, template: ITerminalTabEntryTemplate): void {
+		template.element.dataset.terminalInstanceId = String(instance.instanceId);
 		const hasText = this._getVisibilityState.getHasText();
 		const hasActionBar = this._getVisibilityState.getHasActionBar();
 
@@ -426,7 +427,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
 		});
 		template.label.element.classList.toggle('editable-tab', !!editableData);
 		if (editableData) {
-			// eslint-disable-next-line no-restricted-syntax
+			// eslint-disable-next-line eslint-js/no-restricted-syntax
 			template.elementDisposables.add(this._renderInputBox(template.label.element.querySelector('.monaco-icon-label-container')!, instance, editableData));
 			template.actionBar.clear();
 		}

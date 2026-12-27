@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { ISettableObservable, observableValue } from '../../../base/common/observable.js';
 import { localize } from '../../../nls.js';
 import { IActionListItemInlineToggle } from '../../actionWidget/browser/actionList.js';
 
@@ -19,15 +20,15 @@ interface IAgentHostSandboxToggleState {
 	readonly devContainerSandboxSupported?: boolean;
 }
 
-const toggleSelections = new WeakMap<IActionListItemInlineToggle, { checked: boolean; changedByUser: boolean }>();
+const toggleSelections = new WeakMap<IActionListItemInlineToggle, { checked: ISettableObservable<boolean>; changedByUser: boolean }>();
 
 /** Retains an open picker's rejected choice while the runtime synchronizes the rollback. */
 export function preserveAgentHostSandboxToggleSelection(previous: IActionListItemInlineToggle | undefined, current: IActionListItemInlineToggle | undefined, preserveSelection: boolean): void {
 	const previousSelection = previous && toggleSelections.get(previous);
 	const currentSelection = current && toggleSelections.get(current);
 	if (preserveSelection && previousSelection?.changedByUser && currentSelection && current && !current.disabled && previous?.label === current.label) {
-		currentSelection.checked = previousSelection.checked;
 		currentSelection.changedByUser = true;
+		currentSelection.checked.set(previousSelection.checked.get(), undefined);
 	}
 }
 
@@ -64,39 +65,40 @@ export function equalsAgentHostSandboxTogglePresentation(previous: IActionListIt
 		&& previous?.showInfoIcon === current?.showInfoIcon;
 }
 
-export function createAgentHostSandboxToggle(readState: () => IAgentHostSandboxToggleState, onChange: (enabled: boolean) => void): IActionListItemInlineToggle | undefined {
+export function createAgentHostSandboxToggle(readState: () => IAgentHostSandboxToggleState, onChange: (enabled: boolean) => void | Promise<void>): IActionListItemInlineToggle | undefined {
 	const state = readState();
 	const toggleState = getAgentHostSandboxToggleState(state);
 	if (!toggleState) {
 		return undefined;
 	}
 	const { checked, disabled } = toggleState;
-	const selection = { checked, changedByUser: false };
+	const selection = { checked: observableValue('sandboxToggle.checked', checked), changedByUser: false };
 	const toggle: IActionListItemInlineToggle = {
 		label: state.devContainer
 			? localize('agentHostSandboxToggle.devContainerLabel', "Sandboxing in Dev Container")
-			: localize('agentHostSandboxToggle.label', "Sandboxing for terminal"),
+			: localize('agentHostSandboxToggle.label', "Sandbox"),
 		showInfoIcon: state.devContainer,
 		title: state.devContainerSandboxSupported === false
 			? checked
 				? localize('agentHostSandboxToggle.devContainerUnavailableEnabledTitle', "Sandboxing is requested for this session, but this Dev Container was started without the required Docker options. Recreate it with sandboxing enabled, or turn sandboxing off for this session if your organization permits it.")
 				: localize('agentHostSandboxToggle.devContainerUnavailableTitle', "This Dev Container was started without the Docker options required for sandboxing. Recreate it with sandboxing enabled to use this option.")
 			: state.devContainer
-				? localize('agentHostSandboxToggle.devContainerTitle', "Start the Dev Container with the additional Docker options that terminal sandboxing requires. This relaxes the outer container's isolation; terminal commands still run inside their own sandbox.")
+				? localize('agentHostSandboxToggle.devContainerTitle', "Start the Dev Container with the additional Docker options that sandboxing requires. This relaxes the outer container's isolation; commands and tools still run inside their own sandbox.")
 				: state.managedEnabled
 					? disabled
 						? localize('agentHostSandboxToggle.requiredTitle', "Sandboxing is required by your organization")
 						: localize('agentHostSandboxToggle.managedBypassTitle', "Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.")
-					: localize('agentHostSandboxToggle.title', "Run this session's terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization's current requirements when restored."),
-		get checked() { return selection.checked; },
-		get disabled() { return disabled || (state.devContainerSandboxSupported === false && !selection.checked); },
+					: localize('agentHostSandboxToggle.title', "Run this session's commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization's current requirements when restored."),
+		checkedObservable: selection.checked,
+		get checked() { return selection.checked.get(); },
+		get disabled() { return disabled || (state.devContainerSandboxSupported === false && !selection.checked.get()); },
 		onChange: enabled => {
 			const latest = readState();
 			const currentState = getAgentHostSandboxToggleState(latest);
-			if (currentState && !currentState.disabled && !(latest.devContainerSandboxSupported === false && enabled) && selection.checked !== enabled) {
-				selection.checked = enabled;
+			if (currentState && !currentState.disabled && !(latest.devContainerSandboxSupported === false && enabled) && selection.checked.get() !== enabled) {
 				selection.changedByUser = true;
-				onChange(enabled);
+				selection.checked.set(enabled, undefined);
+				return onChange(enabled);
 			}
 		},
 	};

@@ -10,7 +10,7 @@ import { isEqualOrParent } from './extpath.js';
 import { LRUCache } from './map.js';
 import { basename, extname, isAbsolute, posix, sep } from './path.js';
 import { isLinux } from './platform.js';
-import { endsWithIgnoreCase, equalsIgnoreCase, escapeRegExpCharacters, ltrim, rtrim } from './strings.js';
+import { endsWithIgnoreCase, equalsIgnoreCase, escapeRegExpCharacters, isLowerAsciiLetter, ltrim, rtrim } from './strings.js';
 
 export interface IRelativePattern {
 
@@ -47,6 +47,10 @@ export const GLOB_SPLIT = '/';
 const PATH_REGEX = '[/\\\\]';		// any slash or backslash
 const NO_PATH_REGEX = '[^/\\\\]';	// any non-slash and non-backslash
 const ALL_FORWARD_SLASHES = /\//g;
+const ALL_BACKSLASHES = /\\/g;
+const NON_ASCII = /[\u0080-\uFFFF]/;
+const GLOB_METACHARACTERS = /[*?{}[\]]/;
+const MAX_REGEX_LENGTH = 8192;
 
 function starsToRegExp(starCount: number, isLastPattern?: boolean): string {
 	switch (starCount) {
@@ -109,7 +113,7 @@ export function splitGlobAware(pattern: string, splitChar: string): string[] {
 	return segments;
 }
 
-function parseRegExp(pattern: string): string {
+function parseRegExp(pattern: string, maxLength = MAX_REGEX_LENGTH): string | undefined {
 	if (!pattern) {
 		return '';
 	}
@@ -121,136 +125,172 @@ function parseRegExp(pattern: string): string {
 
 	// Special case where we only have globstars
 	if (segments.every(segment => segment === GLOBSTAR)) {
-		regEx = '.*';
+		return '.*';
 	}
 
 	// Build regex over segments
-	else {
-		let previousSegmentWasGlobStar = false;
-		segments.forEach((segment, index) => {
+	let previousSegmentWasGlobStar = false;
+	for (let index = 0; index < segments.length; index++) {
+		const segment = segments[index];
 
-			// Treat globstar specially
-			if (segment === GLOBSTAR) {
+		// Treat globstar specially
+		if (segment === GLOBSTAR) {
 
-				// if we have more than one globstar after another, just ignore it
-				if (previousSegmentWasGlobStar) {
-					return;
-				}
-
-				regEx += starsToRegExp(2, index === segments.length - 1);
+			// if we have more than one globstar after another, just ignore it
+			if (previousSegmentWasGlobStar) {
+				continue;
 			}
 
-			// Anything else, not globstar
-			else {
+			regEx += starsToRegExp(2, index === segments.length - 1);
+		}
 
-				// States
-				let inBraces = false;
-				let braceVal = '';
+		// Anything else, not globstar
+		else {
 
-				let inBrackets = false;
-				let bracketVal = '';
+			// States
+			let inBraces = false;
+			let braceVal = '';
 
-				for (const char of segment) {
+			let inBrackets = false;
+			let bracketVal = '';
 
-					// Support brace expansion
-					if (char !== '}' && inBraces) {
-						braceVal += char;
-						continue;
-					}
+			let previousCharWasStar = false;
 
-					// Support brackets
-					if (inBrackets && (char !== ']' || !bracketVal) /* ] is literally only allowed as first character in brackets to match it */) {
-						let res: string;
+			for (const char of segment) {
 
-						// range operator
-						if (char === '-') {
-							res = char;
-						}
-
-						// negation operator (only valid on first index in bracket)
-						else if ((char === '^' || char === '!') && !bracketVal) {
-							res = '^';
-						}
-
-						// glob split matching is not allowed within character ranges
-						// see http://man7.org/linux/man-pages/man7/glob.7.html
-						else if (char === GLOB_SPLIT) {
-							res = '';
-						}
-
-						// anything else gets escaped
-						else {
-							res = escapeRegExpCharacters(char);
-						}
-
-						bracketVal += res;
-						continue;
-					}
-
-					switch (char) {
-						case '{':
-							inBraces = true;
-							continue;
-
-						case '[':
-							inBrackets = true;
-							continue;
-
-						case '}': {
-							const choices = splitGlobAware(braceVal, ',');
-
-							// Converts {foo,bar} => [foo|bar]
-							const braceRegExp = `(?:${choices.map(choice => parseRegExp(choice)).join('|')})`;
-
-							regEx += braceRegExp;
-
-							inBraces = false;
-							braceVal = '';
-
-							break;
-						}
-
-						case ']': {
-							regEx += ('[' + bracketVal + ']');
-
-							inBrackets = false;
-							bracketVal = '';
-
-							break;
-						}
-
-						case '?':
-							regEx += NO_PATH_REGEX; // 1 ? matches any single character except path separator (/ and \)
-							continue;
-
-						case '*':
-							regEx += starsToRegExp(1);
-							continue;
-
-						default:
-							regEx += escapeRegExpCharacters(char);
-					}
+				// Support brace expansion
+				if (char !== '}' && inBraces) {
+					braceVal += char;
+					continue;
 				}
 
-				// Tail: Add the slash we had split on if there is more to
-				// come and the remaining pattern is not a globstar
-				// For example if pattern: some/**/*.js we want the "/" after
-				// some to be included in the RegEx to prevent a folder called
-				// "something" to match as well.
-				if (
-					index < segments.length - 1 &&			// more segments to come after this
-					(
-						segments[index + 1] !== GLOBSTAR ||	// next segment is not **, or...
-						index + 2 < segments.length			// ...next segment is ** but there is more segments after that
-					)
-				) {
-					regEx += PATH_REGEX;
+				// Support brackets
+				if (inBrackets && (char !== ']' || !bracketVal) /* ] is literally only allowed as first character in brackets to match it */) {
+					let res: string;
+
+					// range operator
+					if (char === '-') {
+						res = char;
+					}
+
+					// negation operator (only valid on first index in bracket)
+					else if ((char === '^' || char === '!') && !bracketVal) {
+						res = '^';
+					}
+
+					// glob split matching is not allowed within character ranges
+					// see http://man7.org/linux/man-pages/man7/glob.7.html
+					else if (char === GLOB_SPLIT) {
+						res = '';
+					}
+
+					// anything else gets escaped
+					else {
+						res = escapeRegExpCharacters(char);
+					}
+
+					bracketVal += res;
+					continue;
+				}
+
+				if (char === '*') {
+					if (!previousCharWasStar) {
+						regEx += starsToRegExp(1);
+						previousCharWasStar = true;
+						if (regEx.length > maxLength) {
+							return undefined;
+						}
+					}
+					continue;
+				}
+				previousCharWasStar = false;
+
+				switch (char) {
+					case '{':
+						inBraces = true;
+						continue;
+
+					case '[':
+						inBrackets = true;
+						continue;
+
+					case '}': {
+						const choices = splitGlobAware(braceVal, ',');
+
+						// Converts {foo,bar} => (?:foo|bar)
+						let remaining = maxLength - regEx.length - 4;
+						if (remaining < 0) {
+							return undefined;
+						}
+
+						const braceParts: string[] = [];
+						for (let i = 0; i < choices.length; i++) {
+							if (i > 0) {
+								remaining -= 1;
+								if (remaining < 0) {
+									return undefined;
+								}
+							}
+							const choiceRegExp = parseRegExp(choices[i], remaining);
+							if (choiceRegExp === undefined) {
+								return undefined;
+							}
+							braceParts.push(choiceRegExp);
+							remaining -= choiceRegExp.length;
+						}
+
+						regEx += `(?:${braceParts.join('|')})`;
+
+						inBraces = false;
+						braceVal = '';
+
+						break;
+					}
+
+					case ']': {
+						regEx += ('[' + bracketVal + ']');
+
+						inBrackets = false;
+						bracketVal = '';
+
+						break;
+					}
+
+					case '?':
+						regEx += NO_PATH_REGEX; // 1 ? matches any single character except path separator (/ and \)
+						break;
+
+					default:
+						regEx += escapeRegExpCharacters(char);
+				}
+
+				if (regEx.length > maxLength) {
+					return undefined;
 				}
 			}
 
-			// update globstar state
-			previousSegmentWasGlobStar = (segment === GLOBSTAR);
-		});
+			// Tail: Add the slash we had split on if there is more to
+			// come and the remaining pattern is not a globstar
+			// For example if pattern: some/**/*.js we want the "/" after
+			// some to be included in the RegEx to prevent a folder called
+			// "something" to match as well.
+			if (
+				index < segments.length - 1 &&			// more segments to come after this
+				(
+					segments[index + 1] !== GLOBSTAR ||	// next segment is not **, or...
+					index + 2 < segments.length			// ...next segment is ** but there is more segments after that
+				)
+			) {
+				regEx += PATH_REGEX;
+			}
+		}
+
+		if (regEx.length > maxLength) {
+			return undefined;
+		}
+
+		// update globstar state
+		previousSegmentWasGlobStar = (segment === GLOBSTAR);
 	}
 
 	return regEx;
@@ -359,13 +399,18 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	};
 
 	// Check cache
-	const patternKey = `${cacheKey === undefined ? `default:${ignoreCase ? pattern.toLowerCase() : pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`;
-	let parsedPattern = CACHE.get(patternKey);
-	if (parsedPattern) {
-		return wrapRelativePattern(parsedPattern, arg1, internalOptions);
+	const patternKey = pattern.length <= MAX_REGEX_LENGTH && (cacheKey === undefined || cacheKey.length <= MAX_REGEX_LENGTH)
+		? `${cacheKey === undefined ? `default:${pattern}` : `custom:${cacheKey}`}_${!!options.trimForExclusions}_${ignoreCase}`
+		: undefined;
+	if (patternKey !== undefined) {
+		const cachedPattern = CACHE.get(patternKey);
+		if (cachedPattern) {
+			return wrapRelativePattern(cachedPattern, arg1, internalOptions);
+		}
 	}
 
 	// Check for Trivials
+	let parsedPattern: ParsedStringPattern;
 	let match: RegExpExecArray | null;
 	if (T1.test(pattern)) {
 		parsedPattern = trivia1(pattern.substring(4), pattern, internalOptions); 			// common pattern: **/*.txt just need endsWith check
@@ -377,6 +422,10 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 		parsedPattern = trivia4and5(match[1].substring(1), pattern, true, internalOptions);
 	} else if (match = T5.exec(trimForExclusions(pattern, internalOptions))) { 				// common pattern: something/else just need equals check
 		parsedPattern = trivia4and5(match[1], pattern, false, internalOptions);
+	} else if (!GLOB_METACHARACTERS.test(pattern)) {
+		parsedPattern = toLiteral(pattern, internalOptions);
+	} else if (isLiteralBraceGroup(pattern)) {
+		parsedPattern = toLiteralBraces(pattern, internalOptions);
 	}
 
 	// Otherwise convert to pattern
@@ -385,13 +434,15 @@ function parsePattern(arg1: string | IRelativePattern, options: IGlobOptions, ca
 	}
 
 	// Cache
-	CACHE.set(patternKey, parsedPattern);
+	if (patternKey !== undefined && parsedPattern !== NULL) {
+		CACHE.set(patternKey, parsedPattern);
+	}
 
 	return wrapRelativePattern(parsedPattern, arg1, internalOptions);
 }
 
 function wrapRelativePattern(parsedPattern: ParsedStringPattern, arg2: string | IRelativePattern, options: IGlobOptionsInternal): ParsedStringPattern {
-	if (typeof arg2 === 'string') {
+	if (typeof arg2 === 'string' || parsedPattern === NULL) {
 		return parsedPattern;
 	}
 
@@ -522,13 +573,227 @@ function trivia4and5(targetPath: string, pattern: string, matchPathEnds: boolean
 	return parsedPattern;
 }
 
-function toRegExp(pattern: string, options: IGlobOptions): ParsedStringPattern {
-	try {
-		const regExp = new RegExp(`^${parseRegExp(pattern)}$`, options.ignoreCase ? 'i' : undefined);
-		return function (path: string) {
-			regExp.lastIndex = 0; // reset RegExp to its initial state to reuse it!
+function canonicalizeIgnoreCaseCode(code: number): number {
+	if (code < 128) {
+		return isLowerAsciiLetter(code) ? code - 32 : code;
+	}
 
-			return typeof path === 'string' && regExp.test(path) ? pattern : null;
+	const upper = String.fromCharCode(code).toUpperCase();
+	if (upper.length !== 1) {
+		return code;
+	}
+
+	const upperCode = upper.charCodeAt(0);
+	return upperCode < 128 ? code : upperCode;
+}
+
+function normalizeLiteralKey(value: string, ignoreCase: boolean): string {
+	let result = '';
+	let changed = false;
+	for (let i = 0; i < value.length; i++) {
+		const code = value.charCodeAt(i);
+		let normalized = code === CharCode.Backslash ? CharCode.Slash : code;
+		if (ignoreCase) {
+			normalized = canonicalizeIgnoreCaseCode(normalized);
+		}
+		if (normalized !== code) {
+			if (!changed) {
+				result = value.slice(0, i);
+				changed = true;
+			}
+			result += String.fromCharCode(normalized);
+		} else if (changed) {
+			result += value[i];
+		}
+	}
+
+	return changed ? result : value;
+}
+
+function matchesLiteral(target: string, path: string, ignoreCase: boolean): boolean {
+	if (path.length !== target.length) {
+		return false;
+	}
+
+	for (let i = 0; i < target.length; i++) {
+		const targetCode = target.charCodeAt(i);
+		const pathCode = path.charCodeAt(i);
+		if (targetCode === pathCode) {
+			continue;
+		}
+
+		if (targetCode === CharCode.Slash && pathCode === CharCode.Backslash) {
+			continue;
+		}
+
+		if (ignoreCase && canonicalizeIgnoreCaseCode(targetCode) === canonicalizeIgnoreCaseCode(pathCode)) {
+			continue;
+		}
+
+		return false;
+	}
+
+	return true;
+}
+
+function isLiteralBraceGroup(pattern: string): boolean {
+	return pattern.startsWith('{') && pattern.endsWith('}') && !GLOB_METACHARACTERS.test(pattern.slice(1, -1));
+}
+
+function toLiteral(pattern: string, options: IGlobOptions): ParsedStringPattern {
+	const target = pattern.endsWith(GLOB_SPLIT) ? pattern.slice(0, -1) : pattern;
+	const ignoreCase = !!options.ignoreCase;
+	if (!ignoreCase && !target.includes(GLOB_SPLIT)) {
+		return function (path: string) {
+			return typeof path === 'string' && path === target ? pattern : null;
+		};
+	}
+
+	return function (path: string) {
+		return typeof path === 'string' && matchesLiteral(target, path, ignoreCase) ? pattern : null;
+	};
+}
+
+function toLiteralBraces(pattern: string, options: IGlobOptions): ParsedStringPattern {
+	const rawChoices = splitGlobAware(pattern.slice(1, -1), ',');
+	const choices = rawChoices.length ? rawChoices : [''];
+	const ignoreCase = !!options.ignoreCase;
+
+	let minLength = Infinity;
+	let maxLength = 0;
+	let hasBackslash = false;
+	const targets: string[] = [];
+	for (let i = 0; i < choices.length; i++) {
+		const choice = choices[i];
+		const target = choice.endsWith(GLOB_SPLIT) ? choice.slice(0, -1) : choice;
+		targets.push(target);
+		if (target.length < minLength) {
+			minLength = target.length;
+		}
+		if (target.length > maxLength) {
+			maxLength = target.length;
+		}
+		if (!hasBackslash && target.includes('\\')) {
+			hasBackslash = true;
+		}
+	}
+
+	const hasNonAscii = ignoreCase && NON_ASCII.test(pattern);
+
+	if (!hasBackslash) {
+		if (!ignoreCase) {
+			const targetSet = new Set(targets);
+			return function (path: string) {
+				if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+					return null;
+				}
+
+				if (targetSet.has(path)) {
+					return pattern;
+				}
+
+				return path.includes('\\') && targetSet.has(path.replace(ALL_BACKSLASHES, GLOB_SPLIT)) ? pattern : null;
+			};
+		}
+
+		if (!hasNonAscii) {
+			const exactTargets = new Set(targets);
+			const upperTargets = new Set<string>();
+			for (let i = 0; i < targets.length; i++) {
+				upperTargets.add(targets[i].toUpperCase());
+			}
+
+			return function (path: string) {
+				if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+					return null;
+				}
+
+				if (exactTargets.has(path)) {
+					return pattern;
+				}
+
+				const normalized = path.includes('\\') ? path.replace(ALL_BACKSLASHES, GLOB_SPLIT) : path;
+				return upperTargets.has(normalized.toUpperCase()) && !NON_ASCII.test(path) ? pattern : null;
+			};
+		}
+
+		const targetSet = new Set<string>();
+		for (let i = 0; i < targets.length; i++) {
+			targetSet.add(normalizeLiteralKey(targets[i], true));
+		}
+
+		return function (path: string) {
+			if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+				return null;
+			}
+
+			return targetSet.has(normalizeLiteralKey(path, true)) ? pattern : null;
+		};
+	}
+
+	const getLookupKey = !ignoreCase
+		? (value: string) => value.includes('\\') ? value.replace(ALL_BACKSLASHES, GLOB_SPLIT) : value
+		: !hasNonAscii
+			? (value: string) => (value.includes('\\') ? value.replace(ALL_BACKSLASHES, GLOB_SPLIT) : value).toUpperCase()
+			: (value: string) => normalizeLiteralKey(value, true);
+
+	const targetsByKey = new Map<string, string[]>();
+	for (let i = 0; i < targets.length; i++) {
+		const target = targets[i];
+		const key = getLookupKey(target);
+		let bucket = targetsByKey.get(key);
+		if (!bucket) {
+			bucket = [];
+			targetsByKey.set(key, bucket);
+		}
+		bucket.push(target);
+	}
+
+	return function (path: string) {
+		if (typeof path !== 'string' || path.length < minLength || path.length > maxLength) {
+			return null;
+		}
+
+		const candidates = targetsByKey.get(getLookupKey(path));
+		if (!candidates) {
+			return null;
+		}
+
+		for (let i = 0; i < candidates.length; i++) {
+			if (matchesLiteral(candidates[i], path, ignoreCase)) {
+				return pattern;
+			}
+		}
+
+		return null;
+	};
+}
+
+function toRegExp(pattern: string, options: IGlobOptions): ParsedStringPattern {
+	if (pattern.length > MAX_REGEX_LENGTH) {
+		return NULL;
+	}
+
+	try {
+		const regExpSource = parseRegExp(pattern, MAX_REGEX_LENGTH);
+		if (regExpSource === undefined) {
+			return NULL;
+		}
+
+		const regExp = new RegExp(`^${regExpSource}$`, options.ignoreCase ? 'i' : undefined);
+		let failed = false;
+		return function (path: string) {
+			if (failed || typeof path !== 'string') {
+				return null;
+			}
+
+			regExp.lastIndex = 0; // reset RegExp to its initial state to reuse it!
+			try {
+				return regExp.test(path) ? pattern : null;
+			} catch {
+				failed = true;
+				return null;
+			}
 		};
 	} catch {
 		return NULL;
@@ -688,8 +953,10 @@ export function getExcludeExceptions(expression: IExpression | undefined): strin
  * Returns the version control folders (such as `.git`) that exclude exceptions do not look into or re-include,
  * unless an exception names the folder, because they are large and rarely contain files to re-include.
  */
-export function getFoldersSkippedByExcludeExceptions(exceptions: readonly string[]): string[] {
-	const namedSegments = new Set(exceptions.flatMap(exception => expandBraces(exception).flatMap(pattern => splitGlobAware(pattern, GLOB_SPLIT))));
+export function getFoldersSkippedByExcludeExceptions(exceptions: readonly string[], ignoreCase = false): string[] {
+	const namedSegments = new Set(exceptions.flatMap(exception =>
+		expandBraces(ignoreCase ? exception.toLowerCase() : exception).flatMap(pattern => splitGlobAware(pattern, GLOB_SPLIT))
+	));
 
 	return VERSION_CONTROL_FOLDERS.filter(folder => !namedSegments.has(folder));
 }
@@ -746,21 +1013,63 @@ export function parseExcludeExpression(expression: IExpression, options: IGlobOp
 		};
 	}
 
+	const exceptionOptions = { ...options, trimForExclusions: false };
 	const exceptionExpression: IExpression = Object.create(null);
+	const matchableExceptions: string[] = [];
+	const ancestorFallbackMatchers: ParsedStringPattern[] = [];
 	for (const exception of exceptions) {
+		const directMatcher = parsePattern(exception, exceptionOptions, exception);
+		if (directMatcher === NULL) {
+			continue;
+		}
+
+		matchableExceptions.push(exception);
 		exceptionExpression[exception] = true;
-		exceptionExpression[`${exception}${GLOB_SPLIT}${GLOBSTAR}`] = true;
+
+		const subPathException = `${exception}${GLOB_SPLIT}${GLOBSTAR}`;
+		if (parsePattern(subPathException, exceptionOptions, subPathException) !== NULL) {
+			exceptionExpression[subPathException] = true;
+		} else {
+			ancestorFallbackMatchers.push(directMatcher);
+		}
 	}
 
-	const matchesException = parse(exceptionExpression, { ...options, trimForExclusions: false });
-	const exceptionSegments = exceptions.map(exception => parseSegmentMatchers(exception, !!options.ignoreCase));
-	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(exceptions));
+	if (!matchableExceptions.length) {
+		return {
+			matches: matchesExclude,
+			matchesExclude,
+			exceptions: matchableExceptions,
+			isExcepted: () => false,
+			couldExceptionMatchBeneath: () => false
+		};
+	}
+
+	const matchesException = parse(exceptionExpression, exceptionOptions);
+	const exceptionSegments = matchableExceptions.map(exception => parseSegmentMatchers(exception, !!options.ignoreCase));
+	const skippedFolders = new Set(getFoldersSkippedByExcludeExceptions(matchableExceptions, options.ignoreCase));
 	const toSegments = (path: string) => {
 		const trimmed = rtrim(rtrim(path, GLOB_SPLIT), '\\');
 		return trimmed ? trimmed.split(/[/\\]/) : [];
 	};
-	const isInSkippedFolder = (segments: string[]) => segments.some(segment => skippedFolders.has(segment));
-	const isExcepted = (path: string, basename?: string) => !!matchesException(path, basename) && !isInSkippedFolder(toSegments(path));
+	const isInSkippedFolder = (segments: string[]) => segments.some(segment => skippedFolders.has(options.ignoreCase ? segment.toLowerCase() : segment));
+	const matchesAncestorFallback = (path: string) => {
+		if (!ancestorFallbackMatchers.length) {
+			return false;
+		}
+
+		for (let i = 1; i < path.length; i++) {
+			const ch = path.charCodeAt(i);
+			if (ch === CharCode.Slash || ch === CharCode.Backslash) {
+				const ancestor = path.substring(0, i);
+				if (ancestorFallbackMatchers.some(matcher => !!matcher(ancestor))) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	};
+	const isExcepted = (path: string, basename?: string) => (!!matchesException(path, basename) || matchesAncestorFallback(path)) && !isInSkippedFolder(toSegments(path));
 
 	const matches: ParsedExpression = (path, basename, hasSibling) => {
 		const result = matchesExclude(path, basename, hasSibling);
@@ -774,7 +1083,7 @@ export function parseExcludeExpression(expression: IExpression, options: IGlobOp
 	return {
 		matches,
 		matchesExclude,
-		exceptions,
+		exceptions: matchableExceptions,
 		isExcepted,
 		couldExceptionMatchBeneath: folderPath => {
 			const segments = toSegments(folderPath);
@@ -833,13 +1142,16 @@ function parseSegmentMatchers(pattern: string, ignoreCase: boolean): SegmentMatc
 			return GLOBSTAR; // a brace expansion with a path separator or a globstar, e.g. `{a/b,c}` or `{**,c}`, can span any number of segments
 		}
 
-		try {
-			const regExp = new RegExp(`^${parseRegExp(segment)}$`, ignoreCase ? 'i' : undefined);
-
-			return (value: string) => regExp.test(value);
-		} catch {
-			return () => false;
+		let parsed: ParsedStringPattern;
+		if (!GLOB_METACHARACTERS.test(segment)) {
+			parsed = toLiteral(segment, { ignoreCase });
+		} else if (isLiteralBraceGroup(segment)) {
+			parsed = toLiteralBraces(segment, { ignoreCase });
+		} else {
+			parsed = toRegExp(segment, { ignoreCase });
 		}
+
+		return parsed === NULL ? () => false : (value: string) => !!parsed(value);
 	});
 }
 

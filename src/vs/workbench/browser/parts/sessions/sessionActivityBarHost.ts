@@ -7,7 +7,7 @@ import { $ } from '../../../../base/browser/dom.js';
 import { ISerializableView } from '../../../../base/browser/ui/grid/grid.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable, observableFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { constObservable, IObservable, observableFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../activitybar/menuActivityBar.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 
@@ -33,6 +33,16 @@ export interface ISessionActivityBarExternalHost {
 	readonly element: HTMLElement;
 	/** Whether the active strip shows in the host rather than beside its chat. */
 	readonly active: IObservable<boolean>;
+	/**
+	 * Whether the host is turned on. While it is off, the strip stays beside its chat even while the host is
+	 * {@link active}. Defaults to on.
+	 */
+	readonly enabled?: IObservable<boolean>;
+	/**
+	 * Called while a shown strip would show in the host if it were {@link enabled}, whether or not it is, so the host
+	 * knows when turning it on or off makes a difference.
+	 */
+	offer?(): void;
 	/**
 	 * Whether the strip shows at the full size of a {@link MenuActivityBar} in the host, like the workbench activity bar,
 	 * rather than at the slim size it has beside a chat.
@@ -105,8 +115,7 @@ export function observeSessionActivityBarSize(owner: object, storageService: ISt
 /**
  * The fixed-width column at the right of the main window's grid that the Session Activity Bar of the active chat shows
  * in, to the right of the side pane, or of the chat while the side pane is closed. The workbench shows it while a strip
- * is in it: see {@link occupied}. Its width includes the gap between it and the cards to its left, the same as the gap
- * between those cards; see {@link setGap}.
+ * is in it: see {@link occupied}. Its width includes the space between the strip and the cards to its left.
  */
 export class SessionActivityBarColumn implements ISerializableView, ISessionActivityBarExternalHost {
 
@@ -138,15 +147,27 @@ export class SessionActivityBarColumn implements ISerializableView, ISessionActi
 	/** Whether a shown strip is in the column. */
 	readonly occupied = this.occupancy.occupied;
 
-	constructor(readonly active: IObservable<boolean>) { }
+	/**
+	 * @param active Whether the strip of the active chat can show in the column now.
+	 * @param enabled Whether the column is turned on; see {@link ISessionActivityBarExternalHost.enabled}.
+	 * @param onDidOffer Called while a shown strip would show in the column if it were turned on.
+	 */
+	constructor(
+		readonly active: IObservable<boolean>,
+		readonly enabled: IObservable<boolean> = constObservable(true),
+		private readonly onDidOffer?: () => void,
+	) { }
+
+	offer(): void {
+		this.onDidOffer?.();
+	}
 
 	setOccupied(occupant: object, occupied: boolean): void {
 		this.occupancy.set(occupant, occupied);
 	}
 
 	/**
-	 * Sets the gap between the cards of the window, which the column keeps to the left of the strip, whether the window
-	 * has the compact layout density, and the size of the strip, which both set the strip's width.
+	 * Sets the space to the left of the strip, the window's layout density, and the strip's size.
 	 */
 	setLayout(gap: number, compactDensity: boolean, size: MenuActivityBarSize): void {
 		if (this.gap !== gap || this.compactDensity !== compactDensity || this.size !== size) {

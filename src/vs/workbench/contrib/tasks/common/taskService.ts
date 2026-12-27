@@ -36,6 +36,15 @@ export interface IProblemMatcherRunOptions {
 	attachProblemMatcher?: boolean;
 }
 
+export interface ITaskRunOptions extends IProblemMatcherRunOptions {
+	/**
+	 * Called with the task instance the run executes: either the newly started instance or,
+	 * when the instance limit is reached, the already active instance. Terminating this
+	 * instance stops the run, even before its terminal is attached.
+	 */
+	onDidSelectInstance?(task: Task): void;
+}
+
 export interface ICustomizationProperties {
 	group?: string | { kind?: string; isDefault?: boolean };
 	problemMatcher?: SingleOrMany<string>;
@@ -73,7 +82,7 @@ export interface ITaskService {
 	supportsMultipleTaskExecutions: boolean;
 
 	configureAction(): Action;
-	run(task: Task | undefined, options?: IProblemMatcherRunOptions, runSource?: TaskRunSource): Promise<ITaskSummary | undefined>;
+	run(task: Task | undefined, options?: ITaskRunOptions, runSource?: TaskRunSource): Promise<ITaskSummary | undefined>;
 	inTerminal(): boolean;
 	getActiveTasks(): Promise<Task[]>;
 	getBusyTasks(): Promise<Task[]>;

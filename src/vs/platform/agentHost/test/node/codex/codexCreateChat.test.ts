@@ -7,6 +7,7 @@ import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
+import { spy } from 'sinon';
 import { IAgentHostStartupPerformance, NullAgentHostStartupPerformance } from '../../../node/agentHostStartupPerformance.js';
 import { PassThrough } from 'stream';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
@@ -33,6 +34,7 @@ import { NullTelemetryService } from '../../../../telemetry/common/telemetryUtil
 import { AgentSession, AgentWorkingDirectoryChangedError, type AgentSignal, type IAgentChatContext, type IAgentCreateChatOptions, type IAgentCreateChatResult, type IAgentMaterializeChatEvent, fixedChatOwnerRef } from '../../../common/agent.js';
 import { buildChatUri, buildDefaultChatUri, MessageAttachmentKind, MessageKind, ResponsePartKind, SessionStatus } from '../../../common/state/sessionState.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
+import { readUsageInfoMeta } from '../../../common/meta/agentUsageMeta.js';
 import { chatTurnComplete, chatTurnStarted } from '../../common/chatActionBuilders.js';
 import { CustomizationType, McpServerStatus } from '../../../common/state/protocol/channels-session/state.js';
 import type { IAgentServerToolDefinition, IAgentServerToolHost } from '../../../common/agentServerTools.js';
@@ -40,6 +42,7 @@ import { CodexSessionConfigKey, type CodexPermissionsPreset } from '../../../com
 import { CODEX_COPILOT_MODEL_PROVIDER } from '../../../common/codexModelSelection.js';
 import { IAgentPluginManager } from '../../../common/agentPluginManager.js';
 import { ISessionDataService, type ISessionDatabase } from '../../../common/sessionDataService.js';
+import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../../node/agentHostFileEditCoordinator.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../../common/agentHostCheckpointService.js';
 import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService.js';
 import { ArtifactServerToolName, SessionServerToolName } from '../../../common/serverToolNames.js';
@@ -48,7 +51,7 @@ import { AgentServerToolHost } from '../../../node/shared/agentServerToolHost.js
 import { createArtifactServerToolGroup } from '../../../node/shared/artifactServerTools.js';
 import { sessionServerToolDefinitions } from '../../../node/shared/sessionServerTools.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
-import { AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostWorkspaceTrustConfigKey } from '../../../common/agentHostSchema.js';
 import { IAgentHostWorktreeIsolation, NullAgentHostWorktreeIsolation } from '../../../node/shared/worktreeIsolation.js';
 import { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource, IAgentHostStateManager } from '../../../node/agentHostStateManager.js';
@@ -60,9 +63,7 @@ import { CodexAgent, toCodexModelSelectionId } from '../../../node/codex/codexAg
 import { CodexAppServerClient, type ICodexAppServerTransport } from '../../../node/codex/codexAppServerClient.js';
 import { CodexTurnDiffTracker } from '../../../node/codex/codexTurnDiffTracker.js';
 import { ICodexProxyService } from '../../../node/codex/codexProxyService.js';
-import type { HookMetadata } from '../../../node/codex/protocol/generated/v2/HookMetadata.js';
-import type { CommandExecutionApprovalDecision } from '../../../node/codex/protocol/generated/v2/CommandExecutionApprovalDecision.js';
-import type { JsonValue } from '../../../node/codex/protocol/generated/serde_json/JsonValue.js';
+import type { CommandExecutionApprovalDecision, HookMetadata, JsonValue } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { ICopilotApiService } from '../../../node/shared/copilotApiService.js';
 import { createSessionDataService, TestSessionDatabase } from '../../common/sessionTestHelpers.js';
 import { createTestGitHubEndpointService } from '../testGitHubEndpointService.js';
@@ -115,13 +116,13 @@ interface ITestPeer {
 	dispose(): void;
 }
 
-function createTestPeer(): ITestPeer {
+function createTestPeer(options?: { readonly manualHooks?: boolean }): ITestPeer {
 	const stdin = new PassThrough();
 	const stdout = new PassThrough();
 	const outbound = new PassThrough();
 	stdin.on('data', (chunk: Buffer) => {
 		const request = JSON.parse(chunk.toString('utf8')) as ITestWireRequest;
-		if (request.method === 'skills/list') {
+		if (request.method === 'skills/list' || (request.method === 'hooks/list' && !options?.manualHooks)) {
 			stdout.write(JSON.stringify({ id: request.id, result: { data: [] } }) + '\n');
 		} else if (request.method === 'account/read') {
 			stdout.write(JSON.stringify({ id: request.id, result: { account: null, requiresOpenaiAuth: true } }) + '\n');
@@ -246,6 +247,7 @@ async function createAgent(disposables: Pick<DisposableStore, 'add'>, options: I
 	disposables.add(fileService.registerProvider(Schemas.file, fileSystemProvider));
 	const stateManager = options.stateManager ?? disposables.add(new AgentHostStateManager(logService));
 	const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+	configurationService.updateRootConfig({ [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } });
 	instantiationService.stub(IAgentHostStateManager, stateManager);
 	instantiationService.stub(IAgentHostChatOwnershipService, createTestChatOwnershipService(stateManager));
 	instantiationService.stub(IAgentHostCustomizationEnablementService, createNoopCustomizationEnablementService());
@@ -256,6 +258,7 @@ async function createAgent(disposables: Pick<DisposableStore, 'add'>, options: I
 		syncCustomizations: async (_clientId, customizations) => customizations.map(customization => ({ customization })),
 	});
 	instantiationService.stub(ISessionDataService, options.sessionStore?.service ?? createTestSessionStore().service);
+	instantiationService.stub(IAgentHostFileEditCoordinator, disposables.add(new AgentHostFileEditCoordinator()));
 	instantiationService.stub(ICopilotApiService, { _serviceBrand: undefined, models: async () => models });
 	instantiationService.stub(ICodexProxyService, { _serviceBrand: undefined });
 	instantiationService.stub(IAgentConfigurationService, configurationService);
@@ -335,6 +338,12 @@ function setWorkspaceTrust(agent: CodexAgent, trustedUris: readonly URI[], enabl
 	agent['_configurationService'].updateRootConfig({
 		[AgentHostWorkspaceTrustConfigKey]: { enabled, trustedUris: trustedUris.map(uri => uri.toString()) },
 	});
+}
+
+async function writeWorkspaceMcpServer(agent: CodexAgent, folder: URI, name: string): Promise<void> {
+	await agent['_fileService'].writeFile(URI.joinPath(folder, '.mcp.json'), VSBuffer.fromString(JSON.stringify({
+		mcpServers: { [name]: { type: 'http', url: `https://${name}.invalid/mcp` } },
+	})));
 }
 
 interface SerializedHookMetadata {
@@ -593,9 +602,50 @@ suite('CodexAgent createChat', () => {
 		});
 	});
 
-	test('workspace hook trust: ordinary start preserves Codex keys and selects unmanaged project hooks', async () => {
+	test('workspace MCP configuration only includes trusted folders', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true });
 		const peer = disposables.add(createTestPeer());
+		connectPeer(agent, peer);
+		const session = AgentSession.uri('codex', 'workspace-trust');
+		const chat = URI.parse(buildDefaultChatUri(session));
+		const primary = URI.file('/workspace/one');
+		const secondary = URI.file('/workspace/two');
+		const workingDirectories = [primary, secondary];
+		setWorkspaceTrust(agent, [primary]);
+		await writeWorkspaceMcpServer(agent, primary, 'one');
+		await writeWorkspaceMcpServer(agent, secondary, 'two');
+		const reads = spy(agent['_fileService'], 'readFile');
+		disposables.add(toDisposable(() => reads.restore()));
+
+		await createSessionBackedChat(agent, chat, hostChatContext(session, chat), { workingDirectories, model: { id: COPILOT_TEST_MODEL } });
+		await new Promise(resolve => setImmediate(resolve));
+		const prewarmed = peer.outbound.readableLength > 0;
+
+		const sending = agent.chats.sendMessage(chat, 'hello', workingDirectories, undefined, 'turn-1');
+		const start = await readNextRequest(peer.outbound);
+		peer.push({ id: start.id, result: { thread: { id: 'thread', cwd: primary.fsPath } } });
+		const turn = await readNextRequest(peer.outbound);
+		peer.push({ id: turn.id, result: {} });
+		await sending;
+
+		assert.deepStrictEqual({
+			prewarmed,
+			files: reads.args.map(([uri]) => uri.path).filter(path => path.endsWith('/.mcp.json')),
+			start: start.method,
+			servers: start.params.config?.['mcp_servers'],
+			turn: turn.method,
+		}, {
+			prewarmed: false,
+			files: ['/workspace/one/.mcp.json'],
+			start: 'thread/start',
+			servers: { one: { url: 'https://one.invalid/mcp' } },
+			turn: 'turn/start',
+		});
+	});
+
+	test('workspace hook trust: ordinary start preserves Codex keys and selects unmanaged project hooks', async () => {
+		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true });
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const session = AgentSession.uri('codex', 'hook-trust-start');
 		const chat = URI.parse(buildDefaultChatUri(session));
@@ -638,7 +688,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: direct-backing start receives the thread overlay', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const session = AgentSession.uri('codex', 'hook-trust-direct');
 		const defaultChat = URI.parse(buildDefaultChatUri(session));
@@ -649,6 +699,7 @@ suite('CodexAgent createChat', () => {
 			model: { id: COPILOT_TEST_MODEL },
 		});
 		const entry = agent['_sessions'].get(AgentSession.id(session))!;
+		respondToHooksList(peer, await readNextRequest(peer.outbound), folder.fsPath, []);
 		const ownerStart = await readNextRequest(peer.outbound);
 		peer.push({ id: ownerStart.id, result: { thread: { id: 'hook-trust-owner-thread', cwd: folder.fsPath } } });
 		await entry.materializePromise;
@@ -677,7 +728,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: fork uses the inherited source cwd', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const sourceSession = AgentSession.uri('codex', 'hook-trust-fork-source');
 		const sourceChat = URI.parse(buildDefaultChatUri(sourceSession));
@@ -687,6 +738,7 @@ suite('CodexAgent createChat', () => {
 			model: { id: COPILOT_TEST_MODEL },
 		});
 		const sourceEntry = agent['_sessions'].get(AgentSession.id(sourceSession))!;
+		respondToHooksList(peer, await readNextRequest(peer.outbound), folder.fsPath, []);
 		const sourceStart = await readNextRequest(peer.outbound);
 		peer.push({ id: sourceStart.id, result: { thread: { id: 'hook-trust-source-thread', cwd: folder.fsPath } } });
 		await sourceEntry.materializePromise;
@@ -725,15 +777,18 @@ suite('CodexAgent createChat', () => {
 	});
 
 	for (const revokeTrust of [false, true]) {
-		test(`workspace hook trust: cold reload resume ${revokeTrust ? 'rechecks trust after unsubscribe' : 'receives the thread overlay'}`, async () => {
+		test(`workspace trust: cold reload resume ${revokeTrust ? 'rechecks trust after unsubscribe' : 'receives the thread overlay'}`, async () => {
 			const agent = await createAgent(disposables);
-			const peer = disposables.add(createTestPeer());
+			const peer = disposables.add(createTestPeer({ manualHooks: true }));
 			connectPeer(agent, peer);
 			const session = AgentSession.uri('codex', 'hook-trust-resume');
 			const chat = URI.parse(buildDefaultChatUri(session));
 			const folder = URI.file('/repo/hook-trust-resume');
+			const other = URI.file('/repo/other');
+			await writeWorkspaceMcpServer(agent, folder, 'workspace');
+			await writeWorkspaceMcpServer(agent, other, 'other');
 			await createSessionBackedChat(agent, chat, hostChatContext(session, chat), {
-				workingDirectories: [folder],
+				workingDirectories: [folder, other],
 				model: { id: COPILOT_TEST_MODEL },
 			});
 			const entry = agent['_sessions'].get(AgentSession.id(session))!;
@@ -742,7 +797,7 @@ suite('CodexAgent createChat', () => {
 			entry.unsubscribeBeforeResume = true;
 			entry.hasNativeHistory = undefined;
 			agent['_sessionIdByThreadId'].set(entry.threadId, entry.sessionId);
-			setWorkspaceTrust(agent, [folder]);
+			setWorkspaceTrust(agent, [folder, other]);
 
 			const resuming = agent['_resumeSession'](entry);
 			const providerRead = await readNextRequest(peer.outbound);
@@ -762,7 +817,7 @@ suite('CodexAgent createChat', () => {
 			respondToHooksList(peer, hooks, folder.fsPath);
 			const unsubscribe = await readNextRequest(peer.outbound);
 			if (revokeTrust) {
-				setWorkspaceTrust(agent, []);
+				setWorkspaceTrust(agent, [other]);
 			}
 			peer.push({ id: unsubscribe.id, result: {} });
 			const resume = await readNextRequest(peer.outbound);
@@ -773,9 +828,14 @@ suite('CodexAgent createChat', () => {
 
 			assert.deepStrictEqual({
 				methods: [providerRead.method, hooks.method, unsubscribe.method, resume.method],
+				servers: resume.params.config?.['mcp_servers'],
 				state: resume.params.config?.['hooks.state'],
 			}, {
 				methods: ['thread/read', 'hooks/list', 'thread/unsubscribe', 'thread/resume'],
+				servers: {
+					...(revokeTrust ? {} : { workspace: { url: 'https://workspace.invalid/mcp' } }),
+					other: { url: 'https://other.invalid/mcp' },
+				},
 				state: revokeTrust ? undefined : {
 					[`${folder.fsPath}/.codex/hooks.json:session_start:0:0`]: { trusted_hash: 'current-project-hash' },
 				},
@@ -786,7 +846,7 @@ suite('CodexAgent createChat', () => {
 	for (const scenario of ['empty catalog', 'populated catalog without eligible project hooks', 'trust revoked during unsubscribe']) {
 		test(`workspace hook trust: late resume discovery with ${scenario}`, async () => {
 			const agent = await createAgent(disposables);
-			const peer = disposables.add(createTestPeer());
+			const peer = disposables.add(createTestPeer({ manualHooks: true }));
 			connectPeer(agent, peer);
 			const session = AgentSession.uri('codex', 'hook-trust-late-resume');
 			const chat = URI.parse(buildDefaultChatUri(session));
@@ -854,7 +914,7 @@ suite('CodexAgent createChat', () => {
 	test('workspace hook trust: hooks/list failure continues without an overlay', async () => {
 		const logService = new RecordingLogService();
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true, logService });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const session = AgentSession.uri('codex', 'hook-trust-failure');
 		const chat = URI.parse(buildDefaultChatUri(session));
@@ -889,27 +949,35 @@ suite('CodexAgent createChat', () => {
 		test(`workspace hook trust: missing, invalid or unrelated trust fails closed (${JSON.stringify(trust)})`, async () => {
 			const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true });
 			agent['_configurationService'].updateRootConfig({ [AgentHostWorkspaceTrustConfigKey]: trust });
-			const peer = disposables.add(createTestPeer());
+			const peer = disposables.add(createTestPeer({ manualHooks: true }));
 			connectPeer(agent, peer);
 			const session = AgentSession.uri('codex', 'hook-trust-untrusted');
 			const chat = URI.parse(buildDefaultChatUri(session));
 			const folder = URI.file('/repo/untrusted');
+			await writeWorkspaceMcpServer(agent, folder, 'workspace');
 			await createSessionBackedChat(agent, chat, hostChatContext(session, chat), {
 				workingDirectories: [folder],
 				model: { id: COPILOT_TEST_MODEL },
 				config: { [AgentHostWorkspaceTrustConfigKey]: { enabled: false, trustedUris: [] } },
 			});
+			await new Promise(resolve => setImmediate(resolve));
+			const prewarmed = peer.outbound.readableLength > 0;
+			const sending = agent.chats.sendMessage(chat, 'hello', [folder], undefined, 'turn-1');
 			const start = await readNextRequest(peer.outbound);
 			peer.push({ id: start.id, result: { thread: { id: 'untrusted-thread', cwd: folder.fsPath } } });
-			await agent['_sessions'].get(AgentSession.id(session))!.materializePromise;
+			const turn = await readNextRequest(peer.outbound);
+			peer.push({ id: turn.id, result: {} });
+			await sending;
 
-			assert.deepStrictEqual({ method: start.method, trust: start.params.config?.['hooks.state'] }, { method: 'thread/start', trust: undefined });
+			assert.deepStrictEqual({ prewarmed, method: start.method, trust: start.params.config?.['hooks.state'], servers: start.params.config?.['mcp_servers'], turn: turn.method }, {
+				prewarmed: false, method: 'thread/start', trust: undefined, servers: undefined, turn: 'turn/start',
+			});
 		});
 	}
 
 	test('workspace hook trust: native discovery covers inherited hooks and updated hashes for all events', async () => {
 		const agent = await createAgent(disposables);
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		const client = disposables.add(new CodexAppServerClient(peer.transport));
 		const folder = URI.file('/worktrees/project');
 		setWorkspaceTrust(agent, [folder, URI.file('/repo/project')]);
@@ -927,7 +995,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: disabled Workspace Trust still uses per-hook hashes', async () => {
 		const agent = await createAgent(disposables);
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		const client = disposables.add(new CodexAppServerClient(peer.transport));
 		const folder = URI.file('/repo/hooks');
 		setWorkspaceTrust(agent, [], false);
@@ -941,7 +1009,7 @@ suite('CodexAgent createChat', () => {
 	test('workspace hook trust: successful discovery surfaces errors and warnings', async () => {
 		const logService = new RecordingLogService();
 		const agent = await createAgent(disposables, { logService });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		const client = disposables.add(new CodexAppServerClient(peer.transport));
 		const folder = URI.file('/repo/hooks');
 		setWorkspaceTrust(agent, [folder]);
@@ -968,7 +1036,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: revocation during discovery prevents a grant', async () => {
 		const agent = await createAgent(disposables);
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		const client = disposables.add(new CodexAppServerClient(peer.transport));
 		const folder = URI.file('/repo/hooks');
 		setWorkspaceTrust(agent, [folder]);
@@ -982,7 +1050,7 @@ suite('CodexAgent createChat', () => {
 	for (const change of ['workspace trust', 'working directory']) {
 		test(`workspace hook trust: rejects a grant when ${change} changes after discovery`, async () => {
 			const agent = await createAgent(disposables);
-			const peer = disposables.add(createTestPeer());
+			const peer = disposables.add(createTestPeer({ manualHooks: true }));
 			const client = disposables.add(new CodexAppServerClient(peer.transport));
 			const folder = URI.file('/repo/hooks');
 			const otherFolder = URI.file('/repo/other');
@@ -1000,24 +1068,29 @@ suite('CodexAgent createChat', () => {
 		});
 	}
 
-	test('workspace hook trust: granting trust after prewarm refreshes the thread before sending', async () => {
+	test('workspace hook trust: trusting an inherited hook after prewarm refreshes the thread before sending', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true, sessionStore: createTestSessionStore() });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const receipts: IAgentMaterializeChatEvent[] = [];
 		disposables.add(agent.onDidMaterializeChat(event => receipts.push(event)));
 		const session = AgentSession.uri('codex', 'hook-trust-prewarm');
 		const chat = URI.parse(buildDefaultChatUri(session));
 		const folder = URI.file('/repo/hooks');
+		const sourceFolder = URI.file('/repo/shared-hooks');
+		const hook = projectHook(sourceFolder.fsPath);
+		setWorkspaceTrust(agent, [folder]);
 		const context = hostChatContext(session, chat);
 		await createSessionBackedChat(agent, chat, context, { workingDirectories: [folder], model: { id: COPILOT_TEST_MODEL } });
+		const initialHooks = await readNextRequest(peer.outbound);
+		respondToHooksList(peer, initialHooks, folder.fsPath, [hook]);
 		const prewarm = await readNextRequest(peer.outbound);
 		peer.push({ id: prewarm.id, result: { thread: { id: 'prewarm-thread', cwd: folder.fsPath } } });
 		await agent['_sessions'].get(AgentSession.id(session))!.materializePromise;
-		setWorkspaceTrust(agent, [folder]);
+		setWorkspaceTrust(agent, [folder, sourceFolder]);
 		const sending = agent.chats.sendMessage(chat, 'hello', [folder], undefined, 'turn-1', undefined, undefined, context);
 		const hooks = await readNextRequest(peer.outbound);
-		respondToHooksList(peer, hooks, folder.fsPath);
+		respondToHooksList(peer, hooks, folder.fsPath, [hook]);
 		const unsubscribe = await readNextRequest(peer.outbound);
 		peer.push({ id: unsubscribe.id, result: {} });
 		const start = await readNextRequest(peer.outbound);
@@ -1027,15 +1100,15 @@ suite('CodexAgent createChat', () => {
 		peer.push({ id: turn.id, result: {} });
 		await sending;
 		assert.deepStrictEqual({
-			methods: [prewarm, hooks, unsubscribe, start, turn].map(request => request.method),
+			methods: [initialHooks, prewarm, hooks, unsubscribe, start, turn].map(request => request.method),
 			prewarmTrust: prewarm.params.config?.['hooks.state'],
 			trust: start.params.config?.['hooks.state'],
 			thread: turn.params.threadId,
 			announcedBacking,
 		}, {
-			methods: ['thread/start', 'hooks/list', 'thread/unsubscribe', 'thread/start', 'turn/start'],
+			methods: ['hooks/list', 'thread/start', 'hooks/list', 'thread/unsubscribe', 'thread/start', 'turn/start'],
 			prewarmTrust: undefined,
-			trust: { [projectHook(folder.fsPath).key]: { trusted_hash: 'current-project-hash' } },
+			trust: { [hook.key]: { trusted_hash: 'current-project-hash' } },
 			thread: 'trusted-thread',
 			announcedBacking: AgentSession.uri('codex', 'trusted-thread').toString(),
 		});
@@ -1044,7 +1117,7 @@ suite('CodexAgent createChat', () => {
 	for (const revokeSourceOnly of [false, true]) {
 		test(`workspace hook trust: replacement rechecks ${revokeSourceOnly ? 'inherited source' : 'workspace'} trust after unsubscribe`, async () => {
 			const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true, sessionStore: createTestSessionStore() });
-			const peer = disposables.add(createTestPeer());
+			const peer = disposables.add(createTestPeer({ manualHooks: true }));
 			connectPeer(agent, peer);
 			const session = AgentSession.uri('codex', 'hook-trust-replacement-revocation');
 			const chat = URI.parse(buildDefaultChatUri(session));
@@ -1092,7 +1165,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: a failed replacement cannot retain revoked grants for a retry', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true, sessionStore: createTestSessionStore() });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const receipts: IAgentMaterializeChatEvent[] = [];
 		disposables.add(agent.onDidMaterializeChat(event => receipts.push(event)));
@@ -1146,7 +1219,7 @@ suite('CodexAgent createChat', () => {
 
 	test('workspace hook trust: failed post-start discovery does not restart the thread', async () => {
 		const agent = await createAgent(disposables, { sdkResolvableWithoutDownload: true, sessionStore: createTestSessionStore() });
-		const peer = disposables.add(createTestPeer());
+		const peer = disposables.add(createTestPeer({ manualHooks: true }));
 		connectPeer(agent, peer);
 		const session = AgentSession.uri('codex', 'hook-trust-post-start-failure');
 		const chat = URI.parse(buildDefaultChatUri(session));
@@ -2191,6 +2264,90 @@ suite('CodexAgent createChat', () => {
 			],
 		});
 	});
+
+	suite('subagent usage model attribution', () => {
+		const CHILD_MODEL = 'gpt-child/with spaces?';
+
+		async function notify(peer: ITestPeer, message: object): Promise<void> {
+			peer.push(message);
+			await new Promise(resolve => setImmediate(resolve));
+		}
+
+		for (const scenario of [
+			{ name: 'an explicit child model', slug: 'proxy-explicit', itemModel: CHILD_MODEL, expectedModel: toCodexModelSelectionId('vscode-proxy', CHILD_MODEL), parentModel: COPILOT_TEST_MODEL, materializedModelProvider: undefined },
+			{ name: 'a missing child model', slug: 'proxy-inherit', itemModel: null, expectedModel: COPILOT_TEST_MODEL, parentModel: COPILOT_TEST_MODEL, materializedModelProvider: undefined },
+			{ name: 'a native OpenAI child model', slug: 'openai-explicit', itemModel: CHILD_MODEL, expectedModel: toCodexModelSelectionId('openai', CHILD_MODEL), parentModel: toCodexModelSelectionId('openai', 'gpt-parent'), materializedModelProvider: 'openai' },
+		] as const) {
+			test(`attributes subagent usage to ${scenario.name} without changing the parent`, async () => {
+				const agent = await createAgent(disposables);
+				const peer = disposables.add(createTestPeer());
+				connectPeer(agent, peer);
+				const session = AgentSession.uri('codex', `subagent-usage-${scenario.slug}`);
+				const chat = URI.parse(buildDefaultChatUri(session));
+				await createSessionBackedChat(agent, chat, hostChatContext(session, chat), { model: { id: COPILOT_TEST_MODEL } });
+				const parent = agent['_sessions'].get(AgentSession.id(session))!;
+				const parentThreadId = 'subagent-usage-parent-thread';
+				const childThreadId = 'subagent-usage-child-thread';
+				const spawnItemId = 'subagent-usage-spawn-item';
+				parent.threadId = parentThreadId;
+				parent.model = { id: scenario.parentModel };
+				parent.materializedModelProvider = scenario.materializedModelProvider;
+				parent.currentTurnId = 'subagent-usage-parent-turn';
+				agent['_sessionIdByThreadId'].set(parentThreadId, parent.sessionId);
+
+				const connection = agent['_connection'];
+				assert.ok(connection.kind === 'ready');
+				peer.disposables.add(connection.client.onNotification('item/started', params => agent['_dispatchByThread'](params.threadId, s => agent['_handleItemStarted'](s, params))));
+				peer.disposables.add(connection.client.onNotification('item/completed', params => agent['_dispatchItemCompleted'](params)));
+				peer.disposables.add(connection.client.onNotification('thread/tokenUsage/updated', params => agent['_dispatchTokenUsageUpdated'](params)));
+
+				const signals: AgentSignal[] = [];
+				disposables.add(agent.onDidChatProgress(signal => signals.push(signal)));
+				const spawnItem = {
+					type: 'collabAgentToolCall',
+					id: spawnItemId,
+					tool: 'spawnAgent',
+					status: 'inProgress',
+					senderThreadId: parentThreadId,
+					receiverThreadIds: [childThreadId],
+					prompt: 'Inspect the child path',
+					model: scenario.itemModel,
+					reasoningEffort: null,
+					agentsStates: {},
+				};
+				await notify(peer, { method: 'item/started', params: { item: spawnItem, threadId: parentThreadId, turnId: 'parent-app-turn', startedAtMs: 0 } });
+				await notify(peer, { method: 'item/completed', params: { item: { ...spawnItem, status: 'completed' }, threadId: parentThreadId, turnId: 'parent-app-turn', completedAtMs: 1 } });
+				const tokenCounts = { inputTokens: 10, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 5, reasoningOutputTokens: 0, totalTokens: 15 };
+				await notify(peer, {
+					method: 'thread/tokenUsage/updated',
+					params: {
+						threadId: childThreadId,
+						turnId: 'child-app-turn',
+						tokenUsage: { last: tokenCounts, total: tokenCounts, modelContextWindow: 200000 },
+					},
+				});
+
+				const started = signals.find(signal => signal.kind === 'subagent_started');
+				assert.ok(started);
+				const usage = signals.find(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
+				assert.ok(usage?.kind === 'action' && usage.action.type === ActionType.ChatUsage);
+				const usageMeta = readUsageInfoMeta(usage.action.usage);
+				assert.deepStrictEqual({
+					parentModel: parent.model?.id,
+					parentToolCallId: usage.parentToolCallId,
+					model: usage.action.usage.model,
+					turnModels: usageMeta.turnTokenTotals?.map(total => total.model),
+					directTurnModels: usageMeta.directTurnTokenTotals?.map(total => total.model),
+				}, {
+					parentModel: scenario.parentModel,
+					parentToolCallId: started.toolCallId,
+					model: scenario.expectedModel,
+					turnModels: [scenario.expectedModel],
+					directTurnModels: [scenario.expectedModel],
+				});
+			});
+		}
+	});
 });
 
 suite('CodexAgent workspace conversion', () => {
@@ -2281,6 +2438,35 @@ suite('CodexAgent workspace conversion', () => {
 		}, {
 			request: { threadId: target.entry.threadId, cwd: folder.fsPath },
 			roots: [scratch.fsPath, folder.fsPath], history, persisted: [scratch.fsPath, folder.fsPath],
+		});
+	});
+
+	test('chat isolation keeps the other folders the host passes after the new working directory', async () => {
+		const harness = await createWorkspaceHarness();
+		const { agent, peer, session, folder } = harness;
+		const target = await addIsolationPeer(harness, 'multi-folder-peer');
+		const other = URI.file(`${folder.fsPath}-other`);
+		// A chat of several folders, as the host offers moving its main folder
+		target.entry.workingDirectories = [target.entry.workingDirectory!, other];
+		const context = { sessionSettings: undefined, launchWorkingDirectories: undefined, workspaceless: false, owner: fixedChatOwnerRef(session), resource: target.chat };
+		// Without keeping its other folders, a multi-root chat still cannot move
+		const withoutOthers = await agent.setChatWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		// Nor can a session-wide move of a multi-root configuration
+		const sessionWide = await agent.setWorkingDirectory(target.chat, context, folder).then(() => 'moved', error => String(error).includes('multi-root') ? 'rejected' : String(error));
+		const changing = agent.setChatWorkingDirectory(target.chat, context, folder, { additionalDirectories: [other] });
+		const request = await readNextRequest(peer.outbound);
+		confirmIsolationUpdate(harness, request);
+		await changing;
+		assert.deepStrictEqual({
+			withoutOthers,
+			sessionWide,
+			live: target.entry.workingDirectories?.map(directory => directory.fsPath),
+			persisted: (await agent['_metadataStore'].read(target.entry.sessionUri)).workingDirectories?.map(directory => directory.fsPath),
+		}, {
+			withoutOthers: 'rejected',
+			sessionWide: 'rejected',
+			live: [folder.fsPath, other.fsPath],
+			persisted: [folder.fsPath, other.fsPath],
 		});
 	});
 
@@ -5466,6 +5652,25 @@ suite('CodexAgent live approvals', () => {
 			assert.deepStrictEqual({ duringTurn, approvalPolicy: next.params.approvalPolicy, fullAccess: next.params.permissions === ':danger-full-access', approvalsReviewer: next.params.approvalsReviewer }, { duringTurn: [], approvalPolicy, fullAccess, approvalsReviewer });
 		});
 	}
+
+	test('downgrades the reviewer under a managed restriction after the saved permissions changed during the turn', async () => {
+		const harness = await setup('auto-review');
+		const turn = await harness.start('first');
+		// Network access changes the sandbox profile, so the selection cannot change the running turn.
+		harness.stateManager.setSessionConfig(harness.session.toString(), await harness.agent.resolveChatConfig({ config: { [CodexSessionConfigKey.PermissionsPreset]: 'auto-review', [CodexSessionConfigKey.NetworkAccessEnabled]: true } }));
+		harness.select('full-access');
+		await timeout(0);
+		const pending = readNextRequest(harness.peer.outbound);
+		harness.agent['_configurationService'].updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		const request = await pending;
+		harness.peer.push({ id: request.id, result: { status: 'applied' } });
+		assert.deepStrictEqual({ permissions: turn.params.permissions, reviewer: turn.params.approvalsReviewer, method: request.method, params: request.params }, {
+			permissions: 'vscode-workspace',
+			reviewer: 'auto_review',
+			method: 'turn/settings/update',
+			params: { threadId: harness.threadId, turnId: 'app-first', approvalsReviewer: 'user' },
+		});
+	});
 
 	test('does not send a queued update to a replacement turn', async () => {
 		const harness = await setup();

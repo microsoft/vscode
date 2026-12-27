@@ -27,7 +27,7 @@ import { IAgentPluginRepositoryService } from '../common/plugins/agentPluginRepo
 import { IAgentPluginEnablementService } from '../common/plugins/agentPluginEnablement.js';
 import { ChatConfiguration } from '../common/constants.js';
 import { IPluginInstallService, IInstallPluginFromSourceOptions, IInstallPluginFromSourceResult, IUpdateAllPluginsOptions, IUpdateAllPluginsResult } from '../common/plugins/pluginInstallService.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, hasSourceChanged, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
+import { IMarketplacePlugin, IMarketplaceReference, IPluginMarketplaceService, MarketplaceReferenceKind, MarketplaceType, checkPluginSourceSupported, hasSourceChanged, isPluginSourceSupported, parseMarketplaceReference, parseMarketplaceReferences, PluginSourceKind, readConfiguredMarketplaces } from '../common/plugins/pluginMarketplaceService.js';
 
 const maxPluginSubdirectoryLength = 8192;
 
@@ -52,6 +52,7 @@ export class PluginInstallService implements IPluginInstallService {
 
 	async installPlugin(plugin: IMarketplacePlugin, token: CancellationToken = CancellationToken.None): Promise<void> {
 		this.throwIfCancelled(token);
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
 		if (!await this.ensureMarketplaceTrusted(plugin.marketplaceReference, token)) {
 			throw new CancellationError();
 		}
@@ -127,8 +128,8 @@ export class PluginInstallService implements IPluginInstallService {
 	private async _doInstallFromSource(reference: IMarketplaceReference, options?: IInstallPluginFromSourceOptions): Promise<IInstallPluginFromSourceResult> {
 		// Build a source descriptor for the git clone.
 		const sourceDescriptor = reference.kind === MarketplaceReferenceKind.GitHubShorthand
-			? { kind: PluginSourceKind.GitHub as const, repo: reference.githubRepo!, ...(options?.path !== undefined && reference.ref ? { ref: reference.ref } : {}) }
-			: { kind: PluginSourceKind.GitUrl as const, url: reference.cloneUrl, ...(options?.path !== undefined && reference.ref ? { ref: reference.ref } : {}) };
+			? { kind: PluginSourceKind.GitHub as const, repo: reference.githubRepo!, ...(reference.ref ? { ref: reference.ref } : {}) }
+			: { kind: PluginSourceKind.GitUrl as const, url: reference.cloneUrl, ...(reference.ref ? { ref: reference.ref } : {}) };
 
 		// Build a temporary plugin object for the trust gate and clone step.
 		const tempPlugin: IMarketplacePlugin = {
@@ -439,6 +440,8 @@ export class PluginInstallService implements IPluginInstallService {
 	}
 
 	private async _updatePlugin(plugin: IMarketplacePlugin, silent: boolean | undefined, token: CancellationToken): Promise<boolean> {
+		this.throwIfCancelled(token);
+		checkPluginSourceSupported(plugin.sourceDescriptor.kind);
 		if (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(plugin.marketplaceReference)) {
 			this._notificationService.notify({
 				severity: Severity.Warning,
@@ -473,6 +476,7 @@ export class PluginInstallService implements IPluginInstallService {
 			failureLabel: plugin.name,
 			marketplaceType: plugin.marketplaceType,
 			silent,
+			token,
 		});
 		this.throwIfCancelled(token);
 		if (installed && (changed || moved)) {
@@ -533,11 +537,15 @@ export class PluginInstallService implements IPluginInstallService {
 							failureLabel: ref.displayLabel,
 							marketplaceType: entry.plugin.marketplaceType,
 							silent: options.silent,
+							token,
 						});
 						if (changed) {
 							updatedNames.push(ref.displayLabel);
 						}
 					} catch (err) {
+						if (token.isCancellationRequested) {
+							return;
+						}
 						this._logService.error(`[PluginInstallService] Failed to pull marketplace '${ref.displayLabel}':`, err);
 						failedNames.push(ref.displayLabel);
 					}
@@ -545,11 +553,14 @@ export class PluginInstallService implements IPluginInstallService {
 			}
 
 			await Promise.all(gitTasks);
+			if (token.isCancellationRequested) {
+				return;
+			}
 
 			// 2. Re-fetch marketplace data *after* pulling so we see any
 			//    updated plugin descriptors (new versions, refs, etc.).
 			const marketplaceIds = new Set(installed.map(entry => entry.plugin.marketplaceReference.canonicalId));
-			const marketplacePlugins = await this._pluginMarketplaceService.fetchMarketplacePlugins(token, marketplaceIds, { refresh: true });
+			const marketplacePlugins = await this._pluginMarketplaceService.fetchMarketplacePlugins(token, marketplaceIds, { refresh: true, priority: options.automatic ? 'background' : undefined });
 			const marketplaceByKey = new Map<string, IMarketplacePlugin>();
 			for (const mp of marketplacePlugins) {
 				marketplaceByKey.set(`${mp.marketplaceReference.canonicalId}::${mp.name}`, mp);
@@ -563,7 +574,7 @@ export class PluginInstallService implements IPluginInstallService {
 				}
 
 				const livePlugin = marketplaceByKey.get(`${entry.plugin.marketplaceReference.canonicalId}::${entry.plugin.name}`);
-				if (!livePlugin || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
+				if (!livePlugin || !isPluginSourceSupported(livePlugin.sourceDescriptor.kind) || (this._pluginMarketplaceService.isStrictMarketplacePolicyActive() && !this._pluginMarketplaceService.isMarketplaceTrusted(livePlugin.marketplaceReference))) {
 					continue;
 				}
 

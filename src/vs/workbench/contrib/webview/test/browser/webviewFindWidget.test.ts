@@ -15,6 +15,8 @@ import { WebviewFindDelegate, WebviewFindWidget } from '../../browser/webviewFin
 suite('WebviewFindWidget', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	let widget: WebviewFindWidget;
+	let webviewFocusSpy: sinon.SinonSpy;
 	let input: HTMLInputElement;
 	let nextButton: HTMLElement;
 	let hasFindResult: Emitter<boolean>;
@@ -24,6 +26,7 @@ suite('WebviewFindWidget', () => {
 
 	setup(async () => {
 		searches = [];
+		webviewFocusSpy = sinon.spy();
 		hasFindResult = store.add(new Emitter<boolean>());
 		const delegate: WebviewFindDelegate = {
 			hasFindResult: hasFindResult.event,
@@ -32,7 +35,7 @@ suite('WebviewFindWidget', () => {
 			find: () => { },
 			updateFind: value => { searches.push(value); },
 			stopFind: () => { },
-			focus: () => { },
+			focus: webviewFocusSpy,
 		};
 
 		const container = document.createElement('div');
@@ -41,7 +44,7 @@ suite('WebviewFindWidget', () => {
 		store.add(toDisposable(() => container.remove()));
 
 		const instantiationService = workbenchInstantiationService(undefined, store);
-		const widget = store.add(instantiationService.createInstance(WebviewFindWidget, delegate));
+		widget = store.add(instantiationService.createInstance(WebviewFindWidget, delegate));
 		container.appendChild(widget.getDomNode());
 		widget.show();
 		await timeout(0);
@@ -62,6 +65,16 @@ suite('WebviewFindWidget', () => {
 
 	teardown(() => {
 		sinon.restore();
+	});
+
+	test('hiding Find programmatically does not refocus the webview', () => {
+		widget.hide(false);
+		assert.strictEqual(webviewFocusSpy.callCount, 0);
+	});
+
+	test('dismissing Find returns focus to the webview', () => {
+		widget.hide();
+		assert.strictEqual(webviewFocusSpy.callCount, 1);
 	});
 
 	test('compositionend updates search without moving focus', () => {

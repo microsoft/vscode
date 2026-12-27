@@ -85,6 +85,8 @@ export interface ICustomizationMarketplaceEntry {
 	readonly url?: URI;
 	/** Validated original URL for external opening, preserving escaped path separators. */
 	readonly externalUrl?: string;
+	/** Validated original homepage URL, distinct from the source page and publisher URL. */
+	readonly homepage?: string;
 	readonly repository?: URI;
 	readonly readmeUri?: URI;
 	readonly icon?: CustomizationMarketplaceIcon;
@@ -206,6 +208,8 @@ export interface ICustomizationMarketplaceSourceInfo {
 	readonly id: string;
 	readonly displayName?: string;
 	readonly enablementSetting: string;
+	/** Set when the user's GitHub Team provides this source and the organization doesn't manage it. */
+	readonly teamProvided?: boolean;
 	/** Sources without a legacy management surface are unavailable while Marketplace is hidden. */
 	readonly requiresMarketplaceVisibility?: boolean;
 	/** Configuration settings that change the source's availability or query identity. */
@@ -265,6 +269,12 @@ export interface ICustomizationMarketplaceService {
 	getBrowseSections?(options: Pick<ICustomizationMarketplaceQuery, 'sourceIds'>, token: CancellationToken, onProgress?: (progress: ICustomizationMarketplaceBrowseSectionsProgress) => void): Promise<ICustomizationMarketplaceBrowseSections | undefined>;
 	/** Optional renderer-owned recovery; not part of the catalog transport. */
 	getSourceRecoveryAction?(sourceId: string): ICustomizationMarketplaceSourceRecoveryAction | undefined;
+	/**
+	 * The source that lists the plugins of a plugin marketplace that the harness of `sessionResource` configured,
+	 * identified by its ID in that harness and its source. `undefined` when no source lists the marketplace on its
+	 * own, for example because another source includes its plugins. Renderer-owned.
+	 */
+	getPluginMarketplaceSourceId?(sessionResource: URI, marketplace: { readonly id: string; readonly source: string }): string | undefined;
 }
 
 export interface ICustomizationMarketplaceQueryService {

@@ -369,6 +369,7 @@ suite('RipgrepTextSearchEngine', () => {
 		test('exclude exception run', () => {
 			const options: RipgrepTextSearchOptions = {
 				folderOptions: {
+					ignoreGlobCase: true,
 					includes: ['src/**'],
 					excludes: ['node_modules'],
 					useIgnoreFiles: {
@@ -383,15 +384,16 @@ suite('RipgrepTextSearchEngine', () => {
 				maxResults: 1000,
 			};
 
-			assert.deepStrictEqual(getRgArgs({ pattern: 'test' }, options, ['node_modules/@types']), [
+			assert.deepStrictEqual(getRgArgs({ pattern: 'test' }, options, ['.GIT/hooks']), [
 				'--hidden',
 				'--no-require-git',
 				'--ignore-case',
+				'--glob-case-insensitive',
+				'--ignore-file-case-insensitive',
 				'-g', '!*',
-				'-g', '/node_modules/',
-				'-g', '/node_modules/@types',
-				'-g', '/node_modules/@types/**',
-				'-g', '!**/.git',
+				'-g', '/.GIT/',
+				'-g', '/.GIT/hooks',
+				'-g', '/.GIT/hooks/**',
 				'-g', '!**/.svn',
 				'-g', '!**/.hg',
 				'-g', '!**/.jj',

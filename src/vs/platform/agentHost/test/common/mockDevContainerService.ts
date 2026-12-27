@@ -5,7 +5,7 @@
 
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import type { IDevContainerAgentHostConfig, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport } from '../../common/devContainerAgentHost.js';
+import type { DevContainerAgentHostSource, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostConnectResult, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer } from '../../common/devContainerAgentHost.js';
 import type { IRelayMessage } from '../../common/relayTransport.js';
 
 export class MockDevContainerService extends Disposable implements IDevContainerAgentHostMainService {
@@ -22,15 +22,31 @@ export class MockDevContainerService extends Disposable implements IDevContainer
 	readonly onDidOutput = this.output.event;
 	readonly sandboxSupport = this._register(new Emitter<IDevContainerAgentHostSandboxSupport>());
 	readonly onDidChangeSandboxSupport = this.sandboxSupport.event;
+	readonly userState = this._register(new Emitter<IDevContainerAgentHostUserStateReport>());
+	readonly onDidReportUserState = this.userState.event;
+	readonly connectFailure = this._register(new Emitter<IDevContainerAgentHostConnectFailure>());
+	readonly onDidFailConnect = this.connectFailure.event;
 	readonly connects: IDevContainerAgentHostConfig[] = [];
 	readonly disconnects: string[] = [];
 	readonly stops: string[] = [];
-	readonly removes: string[] = [];
+	readonly removes: DevContainerAgentHostSource[] = [];
 	readonly sent: IRelayMessage[] = [];
+	readonly engineSources: (DevContainerAgentHostSource | undefined)[] = [];
+	engines: IDevContainerEngines = { available: ['docker'] };
 	connectResult: Promise<IDevContainerAgentHostConnectResult> | undefined;
+	folderContainers: readonly IDevContainerHostFolderContainer[] = [];
 
 	async isDockerAvailable(): Promise<boolean> {
 		return true;
+	}
+
+	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
+		return this.folderContainers;
+	}
+
+	async getEngines(source?: DevContainerAgentHostSource): Promise<IDevContainerEngines> {
+		this.engineSources.push(source);
+		return this.engines;
 	}
 
 	async connect(config: IDevContainerAgentHostConfig): Promise<IDevContainerAgentHostConnectResult> {
@@ -47,8 +63,8 @@ export class MockDevContainerService extends Disposable implements IDevContainer
 		return true;
 	}
 
-	async removeContainer(workspaceFolder: string): Promise<boolean> {
-		this.removes.push(workspaceFolder);
+	async removeContainer(source: DevContainerAgentHostSource): Promise<boolean> {
+		this.removes.push(source);
 		return true;
 	}
 

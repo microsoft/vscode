@@ -7,10 +7,14 @@ import { ChildProcess, execFile, fork } from 'child_process';
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'fs/promises';
 import { DeferredPromise, Promises, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { getErrorCode } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { createRequire } from 'module';
 import { appendFileSync, mkdirSync } from 'fs';
+import type { IncomingMessage, ServerResponse } from 'http';
 import { userInfo } from 'os';
+import { StringDecoder } from 'string_decoder';
 import { promisify } from 'util';
 import { fileURLToPath } from 'url';
 import { WebSocket } from 'ws';
@@ -987,9 +991,12 @@ interface IMockLlmServerHandleWithLog extends IMockLlmServerHandle {
 }
 
 interface IMockLlmServerModule {
-	startServer(port: number, options?: { logger?: (msg: string) => void; verbose?: boolean; captureRequests?: boolean }): Promise<IMockLlmServerHandle>;
+	startServer(port: number, options?: { logger?: (msg: string) => void; verbose?: boolean; captureRequests?: boolean; routes?: MockLlmRoutes }): Promise<IMockLlmServerHandle>;
 	registerScenario(id: string, definition: unknown): void;
 }
+
+/** Serves extra endpoints from the mock LLM origin before its built-in handlers; returns `true` when handled. */
+export type MockLlmRoutes = (req: IncomingMessage, res: ServerResponse, path: string) => boolean;
 
 /** A mock-LLM scenario to register before recording (see `mock-llm-server.ts`). */
 export interface IMockScenario {
@@ -1027,7 +1034,7 @@ function buildCopilotChatToken(mockUrl: string, copilotPlan: 'free' | 'pro' = 'f
 	})).toString('base64');
 }
 
-async function startMockLlmServer(scenarios?: readonly IMockScenario[]): Promise<IMockLlmServerHandleWithLog> {
+async function startMockLlmServer(scenarios?: readonly IMockScenario[], routes?: MockLlmRoutes): Promise<IMockLlmServerHandleWithLog> {
 	const mockServerPath = fileURLToPath(new URL('../../../../../../scripts/chat-simulation/common/mock-llm-server.ts', import.meta.url));
 	const nodeRequire = createRequire(import.meta.url);
 	const mockModule = nodeRequire(mockServerPath) as IMockLlmServerModule;
@@ -1039,7 +1046,7 @@ async function startMockLlmServer(scenarios?: readonly IMockScenario[]): Promise
 		mockModule.registerScenario(scenario.id, scenario.definition);
 	}
 	const messages: string[] = [];
-	const serverHandle = await mockModule.startServer(0, { logger: msg => messages.push(msg), verbose: true, captureRequests: true });
+	const serverHandle = await mockModule.startServer(0, { logger: msg => messages.push(msg), verbose: true, captureRequests: true, routes });
 	return { ...serverHandle, logMessages: messages };
 }
 
@@ -1088,16 +1095,43 @@ export async function startServer(options?: { readonly quiet?: boolean; readonly
 	});
 }
 
+/** Characters of each output stream kept to explain a server that did not become ready. */
+const SERVER_STARTUP_OUTPUT_LIMIT = 8_192;
+
+/** Keeps the end of a starting server's stdout and stderr until disposed, to explain a failed startup. */
+export class ServerStartupOutput extends Disposable {
+	private readonly _streams: { readonly name: string; text: string; length: number }[] = [];
+
+	constructor(server: ChildProcess, maxLength: number) {
+		super();
+		for (const [name, stream] of [['stdout', server.stdout!], ['stderr', server.stderr!]] as const) {
+			const decoder = new StringDecoder('utf8');
+			const output = { name, text: '', length: 0 };
+			this._streams.push(output);
+			this._register(Event.fromNodeEventEmitter<Buffer>(stream, 'data')(data => {
+				const text = decoder.write(data);
+				output.length += text.length;
+				output.text = (output.text + text).slice(-maxLength);
+			}));
+		}
+		this._register(toDisposable(() => { this._streams.length = 0; }));
+	}
+
+	describe(): string {
+		return this._streams.map(({ name, text, length }) => `--- ${name}: last ${text.length} of ${length} characters ---\n${text}`).join('\n');
+	}
+}
+
 /**
  * Start the agent host server with the Copilot SDK agent with either a real or mocked LLM.
  * The server is started with logging enabled so the CopilotAgent is registered.
  */
-export async function startRealServer(options: { readonly homeDir: string; readonly claudeSdkRoot?: string; readonly codexSdkRoot?: string; readonly codexHomeDir?: string; readonly codexAgentEnabled?: boolean; readonly mockLlm?: boolean; readonly userDataDir?: string; readonly logLevel?: string; readonly env?: NodeJS.ProcessEnv; readonly capiReplay?: { readonly fixturePath: string; readonly mode?: CapiReplayMode; readonly workDir?: string; readonly real?: boolean; readonly allowPosixCommands?: boolean; readonly allowStaleRecordedRequest?: boolean; readonly matchModelRequestsByProjection?: boolean; readonly recordingModelResponse?: ICapiReplayResponse }; readonly existingCapiReplay?: CapiReplayProxy; readonly mockScenarios?: readonly IMockScenario[] }): Promise<IServerHandle> {
+export async function startRealServer(options: { readonly homeDir: string; readonly claudeSdkRoot?: string; readonly codexSdkRoot?: string; readonly codexHomeDir?: string; readonly codexAgentEnabled?: boolean; readonly mockLlm?: boolean; readonly userDataDir?: string; readonly logLevel?: string; readonly env?: NodeJS.ProcessEnv; readonly capiReplay?: { readonly fixturePath: string; readonly mode?: CapiReplayMode; readonly workDir?: string; readonly real?: boolean; readonly allowPosixCommands?: boolean; readonly allowStaleRecordedRequest?: boolean; readonly matchModelRequestsByProjection?: boolean; readonly recordingModelResponse?: ICapiReplayResponse }; readonly existingCapiReplay?: CapiReplayProxy; readonly mockScenarios?: readonly IMockScenario[]; readonly mockRoutes?: MockLlmRoutes }): Promise<IServerHandle> {
 	// `capiReplay` records/replays in front of the mock LLM server, so it implies
 	// a mock upstream even when `mockLlm` was not explicitly requested — unless
 	// `real` is set, in which case the proxy forwards to real CAPI/GitHub.
 	const realCapture = options.capiReplay?.real === true;
-	const mockLlmServer = (options.mockLlm || (options.capiReplay && !realCapture)) ? await startMockLlmServer(options.mockScenarios) : undefined;
+	const mockLlmServer = (options.mockLlm || (options.capiReplay && !realCapture)) ? await startMockLlmServer(options.mockScenarios, options.mockRoutes) : undefined;
 	let capiReplayProxy = options.existingCapiReplay;
 	if (capiReplayProxy && !options.capiReplay) {
 		throw new Error('Reusing a CAPI replay proxy requires its replay configuration');
@@ -1131,7 +1165,8 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 	}
 	// The agent host talks to the proxy (when replaying) or directly to the mock.
 	const capiUrl = capiReplayProxy?.url ?? mockLlmServer?.url;
-	return new Promise((resolve, reject) => {
+	const startup = new DisposableStore();
+	return new Promise<IServerHandle>((resolve, reject) => {
 		const serverPath = fileURLToPath(new URL('../../node/agentHostServerMain.js', import.meta.url));
 		const args = ['--port', '0', '--without-connection-token', '--shutdown-timeout', String(SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS)];
 		if (options.claudeSdkRoot) {
@@ -1215,10 +1250,11 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 			void closeMockServer();
 		});
 
+		const startupOutput = startup.add(new ServerStartupOutput(child, SERVER_STARTUP_OUTPUT_LIMIT));
 		const timer = setTimeout(() => {
 			child.kill();
 			void closeMockServer();
-			reject(new Error('Real server startup timed out'));
+			reject(new Error(`Real server startup timed out\n${startupOutput.describe()}`));
 		}, 30_000);
 
 		child.stdout!.on('data', (data: Buffer) => {
@@ -1248,7 +1284,7 @@ export async function startRealServer(options: { readonly homeDir: string; reado
 			void closeMockServer();
 			reject(new Error(`Real server exited prematurely with code ${code}`));
 		});
-	});
+	}).finally(() => startup.dispose());
 }
 
 // ---- Helpers ----------------------------------------------------------------

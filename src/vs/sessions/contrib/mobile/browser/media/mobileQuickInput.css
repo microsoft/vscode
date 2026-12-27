@@ -1,0 +1,136 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.monaco-workbench.mobile-workbench .quick-input-widget .monaco-inputbox,
+.monaco-workbench.mobile-workbench .quick-input-widget .monaco-inputbox .input {
+	min-height: var(--mobile-target);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.monaco-workbench.mobile-workbench .quick-input-list .quick-input-list-entry-action-bar,
+.monaco-workbench.mobile-workbench .quick-input-tree .quick-input-tree-entry-action-bar {
+	margin-top: 0;
+}
+
+/* Every quick input docks to the bottom edge as a full-width sheet
+ * (`dockToBottom` in MobileQuickInputService), so a picker opens where the
+ * thumb is and never floats over the control that opened it. The container
+ * already ends above an on-screen keyboard. The insets outrank the phone
+ * layout's floating card. */
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .quick-input-widget {
+	left: 0 !important;
+	right: 0 !important;
+	box-sizing: border-box;
+	border-width: var(--vscode-strokeThickness) 0 0 !important;
+	border-radius: var(--vscode-cornerRadius-large) var(--vscode-cornerRadius-large) 0 0;
+	box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.25) !important;
+	padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--vscode-keyboard-height, 0px)));
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .quick-input-widget > :is(.quick-input-list, .quick-input-tree) {
+	max-height: none;
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench.monaco-enable-motion .quick-input-widget {
+	/* Backwards fill only: a lingering transform would contain fixed-position hovers. */
+	animation: mobile-quick-input-sheet-in var(--mobile-motion-push) var(--mobile-ease-out) backwards;
+}
+
+@keyframes mobile-quick-input-sheet-in {
+	from {
+		transform: translateY(100%);
+	}
+}
+
+/* Checkboxes sit at the top of a compact row on desktop. Rows are 44px here,
+ * so centre them, and the label lines, on the row instead. */
+.monaco-workbench.mobile-workbench .quick-input-tree .quick-input-tree-entry {
+	align-items: center;
+}
+
+.monaco-workbench.mobile-workbench .quick-input-list .quick-input-list-rows,
+.monaco-workbench.mobile-workbench .quick-input-tree .quick-input-tree-rows {
+	justify-content: center;
+}
+
+.monaco-workbench.mobile-workbench .quick-input-widget .quick-input-header .monaco-checkbox,
+.monaco-workbench.mobile-workbench .quick-input-widget .quick-input-list .monaco-checkbox,
+.monaco-workbench.mobile-workbench .quick-input-widget .quick-input-tree .monaco-checkbox {
+	margin-top: 0;
+}
+
+/* Tapping a row toggles its checkbox, but "toggle all" is only its 15px box:
+ * centre it on the filter field and widen its hit area to a full target. */
+.monaco-workbench.mobile-workbench .quick-input-widget .quick-input-header > .monaco-checkbox {
+	position: relative;
+	align-self: center;
+	margin-inline: var(--vscode-spacing-size160, 16px);
+	overflow: visible;
+}
+
+.monaco-workbench.mobile-workbench .quick-input-widget .quick-input-header > .monaco-checkbox::after {
+	content: '';
+	position: absolute;
+	inset: calc((100% - var(--mobile-target)) / 2);
+}
+
+/* Phone input sheet: a prompt, a 48px field, and one filled action. */
+
+.mobile-content-sheet-body .mobile-quick-input-prompt {
+	margin: 0 0 var(--vscode-spacing-size120);
+	padding: 0 var(--vscode-spacing-size160);
+	font-size: var(--vscode-fontSize-body2);
+	color: var(--vscode-descriptionForeground);
+}
+
+.mobile-content-sheet-body .mobile-quick-input-field {
+	display: block;
+	width: calc(100% - 2 * var(--vscode-spacing-size160));
+	margin: 0 var(--vscode-spacing-size160);
+	min-height: 48px;
+	padding: 0 var(--vscode-spacing-size160);
+	box-sizing: border-box;
+	border-radius: var(--vscode-cornerRadius-small);
+	border: 1px solid var(--vscode-input-border, transparent);
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.mobile-content-sheet-body .mobile-quick-input-field:focus {
+	outline: none;
+	border-color: var(--vscode-focusBorder);
+}
+
+.mobile-content-sheet-body .mobile-quick-input-validation {
+	display: none;
+	margin: var(--vscode-spacing-size80) var(--vscode-spacing-size160) 0;
+	font-size: var(--vscode-fontSize-label1);
+	color: var(--vscode-inputValidation-errorForeground, var(--vscode-errorForeground));
+}
+
+.mobile-content-sheet-body .mobile-quick-input-validation.visible {
+	display: block;
+}
+
+.mobile-content-sheet-body .mobile-quick-input-submit {
+	display: block;
+	width: calc(100% - 2 * var(--vscode-spacing-size160));
+	margin: var(--vscode-spacing-size160) var(--vscode-spacing-size160) calc(var(--vscode-spacing-size160) + env(safe-area-inset-bottom));
+	min-height: 48px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	cursor: pointer;
+}
+
+.mobile-content-sheet-body .mobile-quick-input-submit:active {
+	background: var(--vscode-button-hoverBackground);
+}

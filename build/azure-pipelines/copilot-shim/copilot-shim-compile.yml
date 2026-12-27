@@ -1,4 +1,4 @@
-# Builds the native Copilot CLI shim in a VS Code CLI job, after cli-compile.yml has installed Rust and sccache, and
+# Builds the native Copilot CLI shim in a VS Code CLI job, after cli-compile.yml has set up sccache and any sysroot, and
 # stages it as <COPILOT_SHIM_ARTIFACT>.zip (Windows, macOS) or .tar.gz (Linux, Alpine). The shim is published
 # unsigned; the product build places it in bin/copilot-shim of the client and server builds before signing them.
 # The build shares the CLI's sccache directory and cache, because the sccache server that the CLI build started keeps
@@ -25,7 +25,6 @@ steps:
         set -e
         if [ -n "$SYSROOT_ARCH" ]; then
           export VSCODE_SYSROOT_DIR=$(Build.SourcesDirectory)/.build/sysroots
-          node -e 'import { getVSCodeSysroot } from "../build/linux/debian/install-sysroot.ts"; (async () => { await getVSCodeSysroot(process.env["SYSROOT_ARCH"], process.env["IS_MUSL"] === "1"); })()'
           if [ "$SYSROOT_ARCH" = "arm64" ]; then
             if [ "$IS_MUSL" = "1" ]; then
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$VSCODE_SYSROOT_DIR/output/bin/aarch64-linux-musl-gcc"
@@ -46,13 +45,6 @@ steps:
             export PKG_CONFIG_LIBDIR_x86_64_unknown_linux_gnu="$VSCODE_SYSROOT_DIR/x86_64-linux-gnu/x86_64-linux-gnu/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:$VSCODE_SYSROOT_DIR/x86_64-linux-gnu/x86_64-linux-gnu/sysroot/usr/share/pkgconfig"
             export PKG_CONFIG_SYSROOT_DIR_x86_64_unknown_linux_gnu="$VSCODE_SYSROOT_DIR/x86_64-linux-gnu/x86_64-linux-gnu/sysroot"
             export OBJDUMP="$VSCODE_SYSROOT_DIR/x86_64-linux-gnu/x86_64-linux-gnu/bin/objdump"
-          elif [ "$SYSROOT_ARCH" = "armhf" ]; then
-            export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/bin/arm-rpi-linux-gnueabihf-gcc"
-            export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_RUSTFLAGS="-C link-arg=--sysroot=$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/sysroot"
-            export CC_armv7_unknown_linux_gnueabihf="$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/bin/arm-rpi-linux-gnueabihf-gcc --sysroot=$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/sysroot"
-            export PKG_CONFIG_LIBDIR_armv7_unknown_linux_gnueabihf="$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/sysroot/usr/lib/arm-rpi-linux-gnueabihf/pkgconfig:$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/sysroot/usr/share/pkgconfig"
-            export PKG_CONFIG_SYSROOT_DIR_armv7_unknown_linux_gnueabihf="$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/sysroot"
-            export OBJDUMP="$VSCODE_SYSROOT_DIR/arm-rpi-linux-gnueabihf/arm-rpi-linux-gnueabihf/bin/objdump"
           fi
         fi
 
@@ -85,7 +77,10 @@ steps:
           ${{ pair.key }}: ${{ pair.value }}
 
   - ${{ else }}:
-    - script: cargo build --config http.multiplexing=false --config net.retry=5 --release --locked --target ${{ parameters.COPILOT_SHIM_TARGET }} --bin copilot
+    # cargo build can hang on Windows until the CLI job's 90 min timeout (498225, the same failure the
+    # CLI build hit in #344111). The shim builds in about 15 s, so the script fails itself after 10 min
+    # and resets sccache, which lets the step's retry run.
+    - script: node ../build/azure-pipelines/common/runWithTimeout.ts 600 --on-timeout "sccache --stop-server" -- cargo build --config http.multiplexing=false --config net.retry=5 --release --locked --target ${{ parameters.COPILOT_SHIM_TARGET }} --bin copilot
       displayName: Compile ${{ parameters.COPILOT_SHIM_TARGET }}
       retryCountOnTaskFailure: 2
       workingDirectory: $(Build.SourcesDirectory)/copilot_shim

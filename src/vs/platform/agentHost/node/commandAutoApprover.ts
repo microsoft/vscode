@@ -9,10 +9,11 @@ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
 import { ILogService } from '../../log/common/log.js';
-import { convertAutoApproveEntryToRegex } from '../../terminal/common/autoApprove/autoApproveEntryToRegex.js';
+import { convertAutoApproveEntryToRegex, neverMatchRegex } from '../../terminal/common/autoApprove/autoApproveEntryToRegex.js';
 import { shouldRequireConfirmationForAutoApproveParse } from '../../terminal/common/autoApprove/autoApproveParseSafety.js';
 import { defaultTerminalAutoApproveRules } from '../../terminal/common/autoApprove/defaultAutoApproveRules.js';
 import { SedFileWriteParser } from '../../terminal/common/autoApprove/sedFileWriteParser.js';
+import { getBashEffectiveCommand, getPowerShellEffectiveCommand, mayUseBashHistoryExpansion, type IEffectiveShellCommand } from './shellEffectiveCommand.js';
 
 /**
  * Redirect destinations that do not result in a write to an arbitrary file
@@ -111,8 +112,14 @@ function classifyFileRedirect(redirectText: string, isPowerShell?: boolean): Fil
 const pwshFlagEqualsRegex = /(^|\s)(-{1,2}[\w-]+)=/g;
 
 // TODO: Remove once upstream tree-sitter PowerShell grammar is updated.
-function maskPwshFlagEquals(commandLine: string): string {
-	return commandLine.replace(pwshFlagEqualsRegex, (_, pre, flag) => `${pre}${flag} `);
+function maskPwshFlagEquals(commandLine: string): { commandLine: string; equalsOffsets: ReadonlyMap<number, boolean> } {
+	const equalsOffsets = new Map<number, boolean>();
+	const maskedCommandLine = commandLine.replace(pwshFlagEqualsRegex, (_match: string, pre: string, flag: string, offset: number) => {
+		const equalsOffset = offset + pre.length + flag.length;
+		equalsOffsets.set(equalsOffset, equalsOffset + 1 < commandLine.length && !/\s/.test(commandLine.charAt(equalsOffset + 1)));
+		return `${pre}${flag} `;
+	});
+	return { commandLine: maskedCommandLine, equalsOffsets };
 }
 
 /**
@@ -163,6 +170,8 @@ export interface IShouldAutoApproveOptions {
 	readonly isWriteDestApproved?: (dest: string) => boolean;
 	/** Implicit terminal rules; omitted uses shared defaults and an empty object disables them. */
 	readonly defaultRules?: typeof defaultTerminalAutoApproveRules;
+	/** Allow unmatched commands when the runtime already classified the outstanding request as read-only. */
+	readonly allowUnmatchedCommands?: boolean;
 	/**
 	 * Shell grammar to parse the command line with. PowerShell commands are
 	 * parsed with the PowerShell grammar. Sub-command rules are matched
@@ -175,6 +184,83 @@ interface IAutoApproveRule {
 	readonly regex: RegExp;
 	/** Case-insensitive variant of {@link regex}, used for PowerShell matching. */
 	readonly regexCaseInsensitive: RegExp;
+	/** Literal command name the rule is anchored to, or undefined when it may match any command. */
+	readonly commandName: string | undefined;
+	/** Whether the rule inspects arguments rather than only the command name. */
+	readonly constrainsArguments: boolean;
+}
+
+/**
+ * Determines which command a rule applies to from its regex: rules are
+ * normally anchored to a literal command name followed by a word boundary
+ * or whitespace. Rules that do not follow that shape are conservatively
+ * treated as applying to every command and inspecting its arguments.
+ */
+function getRuleCommandScope(regex: RegExp): Pick<IAutoApproveRule, 'commandName' | 'constrainsArguments'> {
+	const match = /^\^((?:[\w-]|\\[.-])+)/.exec(regex.source);
+	const rest = match ? regex.source.slice(match[0].length) : '';
+	if (!match || !/^(?:\\b|\\s|\(\?:\\s|\(\\s| |\$|$)/.test(rest) || hasTopLevelAlternation(regex.source)) {
+		return { commandName: undefined, constrainsArguments: true };
+	}
+	return { commandName: match[1].replace(/\\(.)/g, '$1'), constrainsArguments: rest !== '\\b' };
+}
+
+/** Whether a regex source has a `|` outside any group, so it may match more than one command. */
+function hasTopLevelAlternation(source: string): boolean {
+	let depth = 0;
+	let inClass = false;
+	for (let i = 0; i < source.length; i++) {
+		const char = source.charAt(i);
+		if (char === '\\') {
+			i++;
+		} else if (inClass) {
+			inClass = char !== ']';
+		} else if (char === '[') {
+			inClass = true;
+		} else if (char === '(') {
+			depth++;
+		} else if (char === ')') {
+			depth--;
+		} else if (char === '|' && depth === 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Commands that run another command given as an argument. Implicit rules only
+ * inspect the first word, so these hide the command they run from deny rules.
+ */
+const commandWrappers: ReadonlySet<string> = new Set([
+	'arch', 'bash', 'builtin', 'caffeinate', 'chrt', 'cmd', 'command', 'dash', 'doas', 'env', 'exec', 'fc', 'fish', 'flock', 'ionice', 'ksh', 'nice', 'nohup',
+	'powershell', 'pwsh', 'r', 'script', 'setsid', 'sh', 'stdbuf', 'sudo', 'taskset', 'time', 'timeout', 'watch', 'xcrun', 'zsh',
+]);
+
+/** Wrappers that run code from stdin when given no arguments. */
+const shellInterpreters: ReadonlySet<string> = new Set(['bash', 'cmd', 'dash', 'fish', 'ksh', 'powershell', 'pwsh', 'sh', 'zsh']);
+
+function getWrapperName(baseName: string): string {
+	return baseName.toLowerCase().replace(/\.exe$/, '');
+}
+
+/** Whether wrapper arguments only query a command rather than run it, as `command -v rg` does. */
+function isCommandLookup(baseName: string, args: readonly string[] | undefined): boolean {
+	return getWrapperName(baseName) === 'command' && args?.length === 2 && (args[0] === '-v' || args[0] === '-V');
+}
+
+/**
+ * Deny rules for a command are matched case-insensitively against its name,
+ * since case-insensitive file systems resolve any casing to the same program.
+ */
+function ruleAppliesToCommand(rule: IAutoApproveRule, commandName: string, isPowerShell: boolean, ignoreCase?: boolean): boolean {
+	if (rule.commandName === undefined) {
+		return true;
+	}
+	const caseInsensitive = ignoreCase || isPowerShell || rule.regex.flags.includes('i');
+	const name = caseInsensitive ? commandName.toLowerCase() : commandName;
+	const prefix = caseInsensitive ? rule.commandName.toLowerCase() : rule.commandName;
+	return name === prefix || name === `${prefix}.exe`;
 }
 
 interface IAutoApproveRules {
@@ -293,7 +379,7 @@ export class CommandAutoApprover extends Disposable {
 		let denied = false;
 		let hasUnsafeSubCommand = false;
 		let hasAskRule = commandLineDecision === 'ask';
-		for (const subCommand of parsed.subCommands) {
+		for (const [index, subCommand] of parsed.subCommands.entries()) {
 			const decision = options?.classify?.(subCommand);
 			hasAskRule ||= decision === 'ask';
 			let result: CommandApprovalResult;
@@ -306,7 +392,17 @@ export class CommandAutoApprover extends Disposable {
 				result = 'approved';
 			} else {
 				result = defaultCommandLineDenied ? 'denied' : this._matchSingleCommand(subCommand, rules, isPowerShell);
-				if (result !== 'denied' && defaultCommandLineAllowed) {
+				if (result !== 'denied' && parsed.hasBashHistoryExpansion) {
+					result = 'noMatch';
+				} else if (result !== 'denied') {
+					result = this._checkEffectiveCommand(subCommand, parsed.effectiveCommands[index], result, rules, isPowerShell);
+				}
+				// The runtime's read-only claim does not see the implicit deny rules, so it is not
+				// trusted for a command that could hand its arguments to a command they cover.
+				if (result === 'noMatch' && options?.allowUnmatchedCommands && !defaultCommandLineAllowed && this._argumentsMayRunDeniedCommand(parsed.effectiveCommands[index], rules, isPowerShell)) {
+					result = 'denied';
+				}
+				if (result !== 'denied' && !parsed.hasBashHistoryExpansion && (defaultCommandLineAllowed || options?.allowUnmatchedCommands)) {
 					result = 'approved';
 				}
 			}
@@ -343,6 +439,82 @@ export class CommandAutoApprover extends Disposable {
 		return 'noMatch';
 	}
 
+	/**
+	 * Implicit rules match the command as written, but the shell removes quotes
+	 * and escapes and performs expansions before the command parses its
+	 * options. Re-checks an implicit decision against the words the command
+	 * effectively receives, and requires confirmation when those words cannot
+	 * be determined for a command whose implicit rules depend on its arguments.
+	 */
+	private _checkEffectiveCommand(subCommand: string, effective: IEffectiveShellCommand, result: CommandApprovalResult, rules: IAutoApproveRules, isPowerShell: boolean): CommandApprovalResult {
+		const { name, args } = effective;
+		// Deny rules also apply to a path-qualified command (`/usr/bin/rg`). Allow rules
+		// are not widened this way.
+		const baseName = name?.split(isPowerShell ? /[\\/]/ : /\//).pop() || name;
+		if (name === undefined || baseName === undefined || (commandWrappers.has(getWrapperName(baseName)) && (args?.length !== 0 || shellInterpreters.has(getWrapperName(baseName))) && !isCommandLookup(baseName, args))) {
+			// Any command could run, including one that deny rules cover.
+			this._logService.trace('[CommandAutoApprover] The command that runs could not be determined, requiring confirmation');
+			return result === 'approved' || rules.denyRules.length ? 'denied' : result;
+		}
+		if (this._matchesEffectiveDenyRule([...new Set([name, baseName])], args, rules, isPowerShell)) {
+			this._logService.trace('[CommandAutoApprover] Effective command matches a deny rule or has unclassifiable arguments, requiring confirmation');
+			return 'denied';
+		}
+		if (args === undefined) {
+			if (result === 'approved' && rules.allowRules.some(rule => rule.constrainsArguments && ruleAppliesToCommand(rule, name, isPowerShell))) {
+				return 'noMatch';
+			}
+			return result;
+		}
+		const effectiveText = [name, ...args].join(' ');
+		if (result === 'approved' && effectiveText !== subCommand && !this._matchesRule(effectiveText, rules.allowRules, isPowerShell)) {
+			return 'noMatch';
+		}
+		return result;
+	}
+
+	/**
+	 * Whether an unmatched command's arguments could name a command that implicit
+	 * deny rules cover, for example through an unlisted wrapper or an interpreter
+	 * given a script. Unclassifiable arguments are treated as possibly doing so.
+	 */
+	private _argumentsMayRunDeniedCommand(effective: IEffectiveShellCommand, rules: IAutoApproveRules, isPowerShell: boolean): boolean {
+		if (!rules.denyRules.length) {
+			return false;
+		}
+		if (effective.args === undefined) {
+			return true;
+		}
+		const baseName = effective.name?.split(isPowerShell ? /[\\/]/ : /\//).pop();
+		if (baseName && isCommandLookup(baseName, effective.args)) {
+			return false;
+		}
+		const words = effective.args.flatMap(arg => arg.split(/[\s;&|()`]+/));
+		return words.some(word => {
+			const baseName = word.split(isPowerShell ? /[\\/]/ : /\//).pop();
+			return !!baseName && rules.denyRules.some(rule => rule.commandName !== undefined && ruleAppliesToCommand(rule, baseName, isPowerShell, true));
+		});
+	}
+
+	/**
+	 * Whether a deny rule covers the effective command under any of the given
+	 * names. When the arguments are unknown, any deny rule for the command
+	 * counts, since it could match them.
+	 */
+	private _matchesEffectiveDenyRule(names: readonly string[], args: readonly string[] | undefined, rules: IAutoApproveRules, isPowerShell: boolean): boolean {
+		return rules.denyRules.some(rule => names.some(name => {
+			if (!ruleAppliesToCommand(rule, name, isPowerShell, true)) {
+				return false;
+			}
+			if (args === undefined) {
+				return true;
+			}
+			// Use the rule's casing for the name so case-sensitive rules still see the arguments.
+			const casedName = rule.commandName === undefined ? name : rule.commandName + name.slice(rule.commandName.length);
+			return this._matchesRule([casedName, ...args].join(' '), [rule], isPowerShell);
+		}));
+	}
+
 	private _matchesRule(command: string, rules: readonly IAutoApproveRule[], isPowerShell?: boolean): boolean {
 		for (const rule of rules) {
 			// PowerShell rule matching is case-insensitive, like the shell itself.
@@ -360,7 +532,7 @@ export class CommandAutoApprover extends Disposable {
 
 	// ---- Tree-sitter --------------------------------------------------------
 
-	private _extractSubCommands(commandLine: string, isPowerShell: boolean): { subCommands: string[]; unsafeWriteDests: (string | undefined)[] } | undefined {
+	private _extractSubCommands(commandLine: string, isPowerShell: boolean): { subCommands: string[]; effectiveCommands: IEffectiveShellCommand[]; unsafeWriteDests: (string | undefined)[]; hasBashHistoryExpansion: boolean } | undefined {
 		const language = isPowerShell ? this._powershellLanguage : this._bashLanguage;
 		if (!this._parser || !language || !this._queryClass) {
 			return undefined;
@@ -371,7 +543,8 @@ export class CommandAutoApprover extends Disposable {
 			// The PowerShell grammar truncates commands around `--flag=value`
 			// arguments, so they are masked before parsing (positions are
 			// preserved) and capture text is sliced from the original.
-			const masked = isPowerShell ? maskPwshFlagEquals(commandLine) : commandLine;
+			const maskedPowerShell = isPowerShell ? maskPwshFlagEquals(commandLine) : undefined;
+			const masked = maskedPowerShell?.commandLine ?? commandLine;
 			const tree = this._parser.parse(masked);
 			if (!tree) {
 				return undefined;
@@ -381,6 +554,11 @@ export class CommandAutoApprover extends Disposable {
 				if (shouldRequireConfirmationForAutoApproveParse(isPowerShell ? 'powershell' : 'bash', tree.rootNode.hasError)) {
 					this._logService.trace('[CommandAutoApprover] PowerShell parse contains errors, requiring confirmation');
 					return undefined;
+				}
+				// Agent terminals are interactive, so bash may rewrite the line before parsing it.
+				const hasBashHistoryExpansion = !isPowerShell && mayUseBashHistoryExpansion(commandLine);
+				if (hasBashHistoryExpansion) {
+					this._logService.trace('[CommandAutoApprover] Command line may use history expansion; implicit approval requires confirmation');
 				}
 				// No-space PowerShell redirects (`2>$null`) parse as generic_token
 				// command arguments rather than redirection nodes, so both are
@@ -392,12 +570,14 @@ export class CommandAutoApprover extends Disposable {
 					: '(command) @command (file_redirect) @file_redirect (heredoc_redirect) @heredoc_redirect (herestring_redirect) @herestring_redirect (variable_assignment) @unanalyzable (declaration_command) @unanalyzable');
 				const captures: QueryCapture[] = query.captures(tree.rootNode);
 				const subCommands: string[] = [];
+				const effectiveCommands: IEffectiveShellCommand[] = [];
 				const unsafeWriteDests: (string | undefined)[] = [];
 				let unanalyzableType: string | undefined;
 				for (const capture of captures) {
 					const text = masked === commandLine ? capture.node.text : commandLine.substring(capture.node.startIndex, capture.node.endIndex);
 					if (capture.name === 'command') {
 						subCommands.push(text);
+						effectiveCommands.push(isPowerShell ? getPowerShellEffectiveCommand(capture.node, pwshNoSpaceRedirectRegex, maskedPowerShell?.equalsOffsets) : getBashEffectiveCommand(capture.node, commandLine));
 					} else if (capture.name === 'unanalyzable' && (capture.node.type !== 'variable_assignment' || capture.node.parent?.type !== 'command')) {
 						unanalyzableType ??= capture.node.type;
 					} else if (capture.name === 'file_redirect' || capture.name === 'redirection' || (capture.name === 'generic_token' && pwshNoSpaceRedirectRegex.test(text))) {
@@ -418,7 +598,7 @@ export class CommandAutoApprover extends Disposable {
 					this._logService.trace(`[CommandAutoApprover] Command line contains an unanalyzable ${unanalyzableType}, requiring confirmation`);
 					return undefined;
 				}
-				return subCommands.length > 0 || unsafeWriteDests.length > 0 ? { subCommands, unsafeWriteDests } : undefined;
+				return subCommands.length > 0 || unsafeWriteDests.length > 0 ? { subCommands, effectiveCommands, unsafeWriteDests, hasBashHistoryExpansion } : undefined;
 			} finally {
 				tree.delete();
 			}
@@ -485,9 +665,13 @@ export class CommandAutoApprover extends Disposable {
 
 		for (const [key, value] of Object.entries(ruleConfig)) {
 			const regex = convertAutoApproveEntryToRegex(key);
-			const rule = {
+			if (regex === neverMatchRegex) {
+				continue;
+			}
+			const rule: IAutoApproveRule = {
 				regex,
 				regexCaseInsensitive: regex.flags.includes('i') ? regex : new RegExp(regex.source, regex.flags + 'i'),
+				...getRuleCommandScope(regex),
 			};
 			if (value === true) {
 				allowRules.push(rule);
