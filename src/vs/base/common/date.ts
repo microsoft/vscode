@@ -93,7 +93,10 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < hour) {
+	// Each unit owns the durations that round into it: a duration that rounds to 60 minutes
+	// is shown as 1 hour, one that rounds to 24 hours as 1 day, to 7 days as 1 week and to
+	// 12 months as 1 year.
+	if (seconds < hour - minute / 2) {
 		value = Math.round(seconds / minute);
 		if (appendAgoLabel) {
 			if (value === 1) {
@@ -118,7 +121,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < day) {
+	if (seconds < day - hour / 2) {
 		value = Math.round(seconds / hour);
 		if (appendAgoLabel) {
 			if (value === 1) {
@@ -143,7 +146,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < week) {
+	if (seconds < week - day / 2) {
 		value = Math.round(seconds / day);
 		if (appendAgoLabel) {
 			return value === 1
@@ -181,7 +184,7 @@ export function fromNow(date: number | Date, appendAgoLabel?: boolean, useFullTi
 		}
 	}
 
-	if (seconds < year) {
+	if (seconds < month * 11.5) {
 		value = Math.round(seconds / month);
 		if (appendAgoLabel) {
 			if (value === 1) {

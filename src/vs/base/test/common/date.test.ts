@@ -47,6 +47,17 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, false), 'now');
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, true), '5 secs');
 		});
+		test('units roll over into the next unit', () => {
+			// https://github.com/microsoft/vscode/issues/353257
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 45 * 1000), '1 hr');
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000), '59 mins');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 40 * 60 * 1000), '1 day');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000), '23 hrs');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 18 * 60 * 60 * 1000), '1 wk');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000), '6 days');
+			strictEqual(fromNow(Date.now() - 350 * 24 * 60 * 60 * 1000), '1 yr');
+			strictEqual(fromNow(Date.now() - 340 * 24 * 60 * 60 * 1000), '11 mos');
+		});
 	});
 
 	suite('fromNowByDay', () => {
