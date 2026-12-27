@@ -19,7 +19,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IImageCarouselMarkUp } from '../../imageCarousel/browser/imageCarouselTypes.js';
 import { OPEN_IMAGE_CAROUSEL_COMMAND_ID } from '../../imageCarousel/browser/imageCarouselCommand.js';
-import { getAttachmentLabel, getAttachmentMention } from '../common/attachments/chatInlineAttachments.js';
+import { getAttachmentLabel, getAttachmentMention, isStandaloneAttachmentMention } from '../common/attachments/chatInlineAttachments.js';
 import type { IChatRequestVariableEntry } from '../common/attachments/chatVariableEntries.js';
 import { extractImagesFromChatRequest, extractImagesFromChatResponse, extractImagesFromChatVariables, getChatImageResourceComparisonKey, IChatExtractedImage } from '../common/chatImageExtraction.js';
 import { IChatSessionsService } from '../common/chatSessionsService.js';
@@ -165,7 +165,8 @@ export async function collectCarouselSections(
 				}
 			}
 			const pattern = [...labels.keys()].sort((a, b) => b.length - a.length).map(escapeRegExpCharacters).join('|');
-			const title = currentInput.text.trim().replace(new RegExp(pattern, 'g'), mention => labels.get(mention)!);
+			const title = currentInput.text.trim().replace(new RegExp(pattern, 'g'), (mention, offset: number, text: string) =>
+				isStandaloneAttachmentMention(text, offset, offset + mention.length) ? labels.get(mention)! : mention);
 			sections.push({
 				title: title || localize('chatImageCarousel.currentInput', "Current Input"),
 				images: inputImages.map(image => toCarouselImage(image, true))

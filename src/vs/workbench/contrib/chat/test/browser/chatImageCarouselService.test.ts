@@ -335,12 +335,20 @@ suite('ChatImageCarouselService helpers', () => {
 		test('matches the longest attachment mention in draft preview titles regardless of attachment order', async () => {
 			const task: IChatRequestVariableEntry = { kind: 'generic', id: 'task', name: 'build', fullName: 'Build task', value: 'build' };
 			const image = makeImageVariableEntry({ name: 'build (log).png', value: new Uint8Array([1]) });
-			const text = 'Compare #attachment:build with #attachment:build (log).png';
+			const text = 'Compare #attachment:build with #attachment:build (log).png and #attachment:build (log).png.bak';
 			const titles = await Promise.all([[task, image], [image, task]].map(async attachments => {
 				const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
 				return sections[0].title;
 			}));
-			assert.deepStrictEqual(titles, ['Compare Build task with build (log).png', 'Compare Build task with build (log).png']);
+			const expected = 'Compare Build task with build (log).png and #attachment:build (log).png.bak';
+			assert.deepStrictEqual(titles, [expected, expected]);
+		});
+
+		test('preserves partial and embedded attachment mentions in draft preview titles', async () => {
+			const attachments = [makeImageVariableEntry({ name: 'cat.png', value: new Uint8Array([1]) })];
+			const text = '#attachment:cat.png.bak prefix#attachment:cat.png\n#attachment:cat.png';
+			const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
+			assert.strictEqual(sections[0].title, '#attachment:cat.png.bak prefix#attachment:cat.png\ncat.png');
 		});
 
 		test('collects all current input image attachments', async () => {
