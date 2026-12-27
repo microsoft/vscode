@@ -25,6 +25,8 @@ export async function getHashedRemotesFromConfig(text: string, stripEndingDotGit
 
 export class WorkspaceTags implements IWorkbenchContribution {
 
+	static readonly ID = 'workbench.contrib.workspaceTags';
+
 	constructor(
 		@IFileService private readonly fileService: IFileService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
@@ -146,7 +148,7 @@ export class WorkspaceTags implements IWorkbenchContribution {
 				const names = (<IFileStat[]>[]).concat(...results.map(result => result.success ? (result.stat!.children || []) : [])).map(c => c.name);
 				const referencesAzure = WorkspaceTags.searchArray(names, /azure/i);
 				if (referencesAzure) {
-					tags['node'] = true;
+					tags.node = true;
 				}
 				return tags;
 			},
@@ -179,7 +181,7 @@ export class WorkspaceTags implements IWorkbenchContribution {
 			});
 		})).then(javas => {
 			if (javas.indexOf(true) !== -1) {
-				tags['java'] = true;
+				tags.java = true;
 			}
 			return tags;
 		});

@@ -5,6 +5,8 @@
 
 import electron from 'electron';
 import { Queue } from '../../../base/common/async.js';
+import { CancellationToken } from '../../../base/common/cancellation.js';
+import { Event } from '../../../base/common/event.js';
 import { hash } from '../../../base/common/hash.js';
 import { mnemonicButtonLabel } from '../../../base/common/labels.js';
 import { Disposable, dispose, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
@@ -30,9 +32,14 @@ export interface IDialogMainService {
 	pickFile(options: INativeOpenDialogOptions, window?: electron.BrowserWindow): Promise<string[] | undefined>;
 	pickWorkspace(options: INativeOpenDialogOptions, window?: electron.BrowserWindow): Promise<string[] | undefined>;
 
-	showMessageBox(options: electron.MessageBoxOptions, window?: electron.BrowserWindow): Promise<electron.MessageBoxReturnValue>;
+	showMessageBox(options: electron.MessageBoxOptions, window?: electron.BrowserWindow, token?: CancellationToken): Promise<electron.MessageBoxReturnValue>;
 	showSaveDialog(options: electron.SaveDialogOptions, window?: electron.BrowserWindow): Promise<electron.SaveDialogReturnValue>;
 	showOpenDialog(options: electron.OpenDialogOptions, window?: electron.BrowserWindow): Promise<electron.OpenDialogReturnValue>;
+
+	/**
+	 * Whether a message box or file dialog is showing or waiting to show.
+	 */
+	hasOpenDialogs(): boolean;
 }
 
 interface IInternalNativeOpenDialogOptions extends INativeOpenDialogOptions {
@@ -135,10 +142,12 @@ export class DialogMainService implements IDialogMainService {
 		// Queue message box requests per window so that one can show
 		// after the other.
 		if (window) {
-			let windowDialogQueue = this.windowDialogQueues.get(window.id);
+			const windowId = window.id;
+			let windowDialogQueue = this.windowDialogQueues.get(windowId);
 			if (!windowDialogQueue) {
 				windowDialogQueue = new Queue<electron.MessageBoxReturnValue | electron.SaveDialogReturnValue | electron.OpenDialogReturnValue>();
-				this.windowDialogQueues.set(window.id, windowDialogQueue);
+				this.windowDialogQueues.set(windowId, windowDialogQueue);
+				Event.once(windowDialogQueue.onDrained)(() => this.windowDialogQueues.delete(windowId));
 			}
 
 			return windowDialogQueue as unknown as Queue<T>;
@@ -147,22 +156,25 @@ export class DialogMainService implements IDialogMainService {
 		}
 	}
 
-	showMessageBox(rawOptions: electron.MessageBoxOptions, window?: electron.BrowserWindow): Promise<electron.MessageBoxReturnValue> {
-		return this.getWindowDialogQueue<electron.MessageBoxReturnValue>(window).queue(async () => {
-			const { options, buttonIndeces } = massageMessageBoxOptions(rawOptions, this.productService);
+	hasOpenDialogs(): boolean {
+		return this.noWindowDialogueQueue.size > 0 || Array.from(this.windowDialogQueues.values()).some(queue => queue.size > 0);
+	}
 
-			let result: electron.MessageBoxReturnValue | undefined = undefined;
-			if (window) {
-				result = await electron.dialog.showMessageBox(window, options);
-			} else {
-				result = await electron.dialog.showMessageBox(options);
-			}
+	showMessageBox(rawOptions: electron.MessageBoxOptions, window?: electron.BrowserWindow, token: CancellationToken = CancellationToken.None): Promise<electron.MessageBoxReturnValue> {
+		return this.getWindowDialogQueue<electron.MessageBoxReturnValue>(window).queue(async () => {
+			CancellationToken.throwIfCanceled(token);
+			const { options, buttonIndeces } = massageMessageBoxOptions(rawOptions, this.productService);
+			const result = await this.doShowMessageBox(options, window);
 
 			return {
 				response: buttonIndeces[result.response],
 				checkboxChecked: result.checkboxChecked
 			};
 		});
+	}
+
+	protected doShowMessageBox(options: electron.MessageBoxOptions, window?: electron.BrowserWindow): Promise<electron.MessageBoxReturnValue> {
+		return window ? electron.dialog.showMessageBox(window, options) : electron.dialog.showMessageBox(options);
 	}
 
 	async showSaveDialog(options: electron.SaveDialogOptions, window?: electron.BrowserWindow): Promise<electron.SaveDialogReturnValue> {

@@ -95,11 +95,19 @@ Name: "runcode"; Description: "{cm:RunAfter,{#NameShort}}"; GroupDescription: "{
 Name: "{app}"; AfterInstall: DisableAppDirInheritance
 
 [Files]
+#ifdef CopilotShim
+; Listed first so it can be extracted quickly from the solid archive. The Copilot code publishes it to {app}\bin\copilot-shim.
+Source: "bin\copilot-shim\copilot.exe"; Flags: dontcopy noencryption
+#ifdef CopilotShimLauncher
+; The copilot command for WSL, Git Bash, and Cygwin, which the Copilot code publishes next to the shim.
+Source: "bin\copilot-shim\copilot"; Flags: dontcopy noencryption
+#endif
+#endif
 Source: "*"; Excludes: "\CodeSignSummary*.md,\tools,\tools\*,\policies,\policies\*,\appx,\appx\*,\{#ProductJsonRelativePath},\{#ExeBasename}.exe,\{#ExeBasename}.VisualElementsManifest.xml,\bin,\bin\*"; DestDir: "{code:GetDestDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ExeBasename}.exe"; DestDir: "{code:GetDestDir}"; DestName: "{code:GetExeBasename}"; Flags: ignoreversion
 Source: "{#ExeBasename}.VisualElementsManifest.xml"; DestDir: "{code:GetDestDir}"; DestName: "{code:GetVisualElementsManifest}"; Flags: ignoreversion
 Source: "tools\*"; DestDir: "{app}\{#VersionedResourcesFolder}\tools"; Flags: ignoreversion
-Source: "policies\*"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\policies"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "policies\*"; DestDir: "{code:GetDestDir}\{#VersionedResourcesFolder}\policies"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "bin\{#TunnelApplicationName}.exe"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirTunnelApplicationFilename}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "bin\{#ApplicationName}.cmd"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirApplicationCmdFilename}"; Flags: ignoreversion
 Source: "bin\{#ApplicationName}"; DestDir: "{code:GetDestDir}\bin"; DestName: "{code:GetBinDirApplicationFilename}"; Flags: ignoreversion
@@ -1719,8 +1727,8 @@ begin
 
   Command :=
     '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "' +
-    'Get-CimInstance Win32_Process -Filter ""Name = ''dllhost.exe''"" | ' +
-    'Where-Object { $_.CommandLine -like ''*/Processid:{#FileExplorerContextMenuCLSID}*'' } | ' +
+    'Get-CimInstance Win32_Process -Filter \"Name = ''dllhost.exe''\" | ' +
+    'Where-Object { $_.CommandLine -like ''*{#FileExplorerContextMenuCLSID}*'' } | ' +
     'ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch {} }"';
 
   if not ShellExec('', 'powershell.exe', Command, '', SW_HIDE, ewWaitUntilTerminated, KillErrorCode) then
@@ -1805,6 +1813,10 @@ begin
 end;
 #endif
 
+#ifdef CopilotShim
+#include AddBackslash(SourcePath) + "copilot.iss"
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   UpdateResultCode: Integer;
@@ -1880,6 +1892,12 @@ begin
       Log('Starting the tunnel service completed with result code ' + IntToStr(StartServiceResultCode));
       ShouldRestartTunnelService := False
     end;
+
+#ifdef CopilotShim
+    // Background updates publish the shim only after inno_updater has applied the update.
+    if IsNotBackgroundUpdate() or (not SessionEndFileExists() and not CancelFileExists()) then
+      CopilotPostInstall();
+#endif
   end;
 end;
 
@@ -1935,12 +1953,15 @@ var
   NewPath: string;
   i: Integer;
 begin
-  if not CurUninstallStep = usUninstall then begin
+  if CurUninstallStep <> usUninstall then begin
     exit;
   end;
 
 #ifdef AppxPackageName
   RemoveAppxPackage();
+#endif
+#ifdef CopilotShim
+  CopilotUninstall();
 #endif
   if not RegQueryStringValue({#EnvironmentRootKey}, '{#EnvironmentKey}', 'Path', Path)
   then begin
@@ -1970,13 +1991,22 @@ end;
 procedure DisableAppDirInheritance();
 var
   ResultCode: Integer;
+  AppContainerPermissions: string;
   Permissions: string;
 begin
-  Permissions := '/grant:r "*S-1-5-18:(OI)(CI)F" /grant:r "*S-1-5-32-544:(OI)(CI)F" /grant:r "*S-1-5-11:(OI)(CI)RX" /grant:r "*S-1-5-32-545:(OI)(CI)RX"';
+  // Grant read/execute to ALL APPLICATION PACKAGES (S-1-15-2-1) and ALL RESTRICTED APPLICATION PACKAGES (S-1-15-2-2)
+  // so sandboxed Electron child processes can read install assets even when stray AppContainer package SIDs exist in the DACL.
+  AppContainerPermissions := '/grant:r "*S-1-15-2-1:(OI)(CI)RX" /grant:r "*S-1-15-2-2:(OI)(CI)RX"';
+  Permissions := '/grant:r "*S-1-5-18:(OI)(CI)F" /grant:r "*S-1-5-32-544:(OI)(CI)F" /grant:r "*S-1-5-11:(OI)(CI)RX" /grant:r "*S-1-5-32-545:(OI)(CI)RX" ' + AppContainerPermissions;
 
   #if "user" == InstallTarget
     Permissions := Permissions + Format(' /grant:r "*S-1-3-0:(OI)(CI)F" /grant:r "%s:(OI)(CI)F"', [GetUserNameString()]);
   #endif
 
-  Exec(ExpandConstant('{sys}\icacls.exe'), ExpandConstant('"{app}" /inheritancelevel:r ') + Permissions, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if (not Exec(ExpandConstant('{sys}\icacls.exe'), ExpandConstant('"{app}" /inheritancelevel:r ') + Permissions, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    Log('DisableAppDirInheritance: icacls failed with result code ' + IntToStr(ResultCode) + ', falling back to granting AppContainer read permissions');
+    if (not Exec(ExpandConstant('{sys}\icacls.exe'), ExpandConstant('"{app}" ') + AppContainerPermissions, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+      Log('DisableAppDirInheritance: fallback icacls failed with result code ' + IntToStr(ResultCode));
+  end;
 end;

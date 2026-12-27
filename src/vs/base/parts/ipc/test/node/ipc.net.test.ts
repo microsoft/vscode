@@ -5,13 +5,17 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
-import { EventEmitter } from 'events';
+import { createHash } from 'crypto';
+import { EventEmitter, once } from 'events';
+import { mkdtemp, rmdir } from 'fs/promises';
 import { AddressInfo, connect, createServer, Server, Socket } from 'net';
 import { tmpdir } from 'os';
 import { Barrier, timeout } from '../../../../common/async.js';
 import { VSBuffer } from '../../../../common/buffer.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../common/lifecycle.js';
+import { basename, dirname, join } from '../../../../common/path.js';
+import { consumeStream } from '../../../../common/stream.js';
 import { ILoadEstimator, PersistentProtocol, Protocol, ProtocolConstants, SocketCloseEvent, SocketDiagnosticsEventType, SocketTimeoutReason } from '../../common/ipc.net.js';
 import { createRandomIPCHandle, createStaticIPCHandle, NodeSocket, WebSocketNodeSocket } from '../../node/ipc.net.js';
 import { flakySuite } from '../../../../test/common/testUtils.js';
@@ -635,32 +639,76 @@ suite('PersistentProtocol reconnection', () => {
 
 flakySuite('IPC, create handle', () => {
 
+	let runtimeDir: string;
+	setup(async () => { runtimeDir = await mkdtemp(join(tmpdir(), 'vsc-ipc-')); });
+	teardown(async () => { await rmdir(runtimeDir); });
+
 	test('createRandomIPCHandle', async () => {
-		return testIPCHandle(createRandomIPCHandle());
+		await testIPCHandles([createRandomIPCHandle()]);
 	});
 
 	test('createStaticIPCHandle', async () => {
-		return testIPCHandle(createStaticIPCHandle(tmpdir(), 'test', '1.64.0'));
+		await testIPCHandles([createStaticIPCHandle(runtimeDir, 'test', '1.64.0')]);
 	});
 
-	function testIPCHandle(handle: string): Promise<void> {
-		return new Promise<void>((resolve, reject) => {
-			const pipeName = createRandomIPCHandle();
+	test('createStaticIPCHandle uses XDG_RUNTIME_DIR when the portable path is too long', function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
 
-			const server = createServer();
+		const handle = (dir: string, portable = true) => createStaticIPCHandle(dir, 'test', '1.64.0', { runtimeDir, portable });
+		const short = '/portable/user-data';
+		const exactLimit = '/' + 'a'.repeat(92); // 108-byte handle
+		const long = '/' + 'a'.repeat(93);
+		const multibyte = '/' + '\u00e9'.repeat(50);
+		assert.deepStrictEqual(
+			[handle(short), handle(exactLimit), dirname(handle(long)), dirname(handle(multibyte)), handle(long, false)],
+			[join(short, '1.64-test.sock'), join(exactLimit, '1.64-test.sock'), runtimeDir, runtimeDir, join(runtimeDir, `vscode-${createHash('sha256').update(long).digest('hex').slice(0, 8)}-1.64-test.sock`)]
+		);
+		assert.match(basename(handle(long)), /^vs-[A-Za-z0-9_-]{22}\.sock$/);
+		assert.strictEqual(new Set([
+			handle(long),
+			createStaticIPCHandle(long, 'main', '1.64.0', { runtimeDir, portable: true }),
+			createStaticIPCHandle(long, 'test', '1.65.0', { runtimeDir, portable: true })
+		]).size, 3);
+	});
 
-			server.on('error', () => {
-				return new Promise(() => server.close(() => reject()));
-			});
+	test('portable copies sharing a runtime directory route clients to their own servers', async function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
 
-			server.listen(pipeName, () => {
-				server.removeListener('error', reject);
+		const copies = ['one', 'two'].map(copy => join(runtimeDir, 'p'.repeat(108), copy, 'data', 'user-data'));
+		const handles = () => copies.map(copy => createStaticIPCHandle(copy, 'main', '1.150.0', { runtimeDir, portable: true }));
+		await testIPCHandles(handles(), handles());
+	});
 
-				return new Promise(() => {
-					server.close(() => resolve());
-				});
-			});
-		});
+	test('portable fallback checks the final Linux socket path in UTF-8 bytes', function () {
+		if (process.platform !== 'linux') {
+			this.skip();
+		}
+
+		const directory = '/' + 'a'.repeat(120);
+		const handle = (runtimeDir: string) => createStaticIPCHandle(directory, 'main', '1.150.0', { runtimeDir, portable: true });
+		const exactLimit = '/' + '\u00e9'.repeat(38);
+		assert.strictEqual(VSBuffer.byteLength(handle(exactLimit)), 108);
+		assert.throws(() => handle(`${exactLimit}a`), /108 bytes/);
+	});
+
+	async function testIPCHandles(handles: string[], clientHandles = handles): Promise<void> {
+		const servers: Server[] = [];
+		try {
+			for (const [index, handle] of handles.entries()) {
+				const server = createServer(socket => socket.end(String(index))).listen(handle);
+				await once(server, 'listening');
+				servers.push(server);
+			}
+
+			const replies = await Promise.all(clientHandles.map(handle => consumeStream<string>(connect(handle).setEncoding('utf8'), chunks => chunks.join(''))));
+			assert.deepStrictEqual(replies, handles.map((_, index) => String(index)));
+		} finally {
+			await Promise.all(servers.map(server => server[Symbol.asyncDispose]()));
+		}
 	}
 
 });
