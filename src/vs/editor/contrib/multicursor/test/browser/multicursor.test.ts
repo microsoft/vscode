@@ -69,6 +69,19 @@ suite('Multicursor', () => {
 		});
 	});
 
+	test('distributed paste preserves cursors when an empty line is pasted above a selection', () => {
+		withTestCodeEditor(['top', 'price=123'], {}, (editor) => {
+			editor.setSelections([new Selection(2, 1, 2, 6), new Selection(1, 1, 1, 1)]);
+			editor.trigger('test', Handler.Paste, { text: '\nX' });
+
+			assert.deepStrictEqual(editor.getModel()!.getLinesContent(), ['top', 'X=123']);
+			assert.deepStrictEqual(editor.getSelections()!.map(fromRange), [[2, 2, 2, 2], [1, 1, 1, 1]]);
+
+			editor.trigger('test', Handler.Type, { text: 'Z' });
+			assert.deepStrictEqual(editor.getModel()!.getLinesContent(), ['Ztop', 'XZ=123']);
+		});
+	});
+
 	test('issue #1336: Insert cursor below on last line adds a cursor to the end of the current line', () => {
 		withTestCodeEditor([
 			'abc'
