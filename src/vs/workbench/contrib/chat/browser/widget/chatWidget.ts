@@ -4556,8 +4556,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			this.input.acceptInput(options.storeToHistory ?? isUserQuery, options.preserveFocus, true);
 			return this._trackOptimisticInput(optimisticInput);
 		});
-		const immediateCommandResult = !options.suggestedRequestId && this.viewModel.model.hasActiveRequest.get()
-			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions, onWillExecuteImmediately)
+		const isBusy = this.viewModel.model.hasActiveRequest.get();
+		const immediateCommandResult = !options.suggestedRequestId && (isBusy || inputValue.startsWith(chatSubcommandLeader))
+			? await this._tryExecuteImmediateSlashCommand(inputValue, isUserQuery ? this.parsedInput : undefined, immediateCommandOptions, onWillExecuteImmediately, !isBusy)
 			: undefined;
 		if (immediateCommandResult?.executed) {
 			if (optimisticInput) {
@@ -5038,8 +5039,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	/**
 	 * @param onWillExecuteOptimisticInput Given for a submission with optimistic input, which runs here wherever its
 	 * command starts in the draft: queued instead, it could run where it reports no outcome, such as in an agent host.
+	 * @param onlyBypassingRequest Whether to run only a command that bypasses the request, as while the chat is idle.
 	 */
-	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions, onWillExecuteOptimisticInput?: () => IDisposable): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
+	private async _tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest | undefined, requestOptions: IChatSendRequestOptions, onWillExecuteOptimisticInput?: () => IDisposable, onlyBypassingRequest?: boolean): Promise<{ readonly executed: boolean; readonly preserveInput: boolean }> {
 		const viewModel = this.viewModel;
 		if (!viewModel) {
 			return { executed: false, preserveInput: false };
@@ -5052,7 +5054,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			sessionType: getChatSessionType(viewModel.model.sessionResource)
 		});
 		const commandPart = getImmediateSilentSlashCommandPart(parsedRequest, { anywhere: !!onWillExecuteOptimisticInput });
-		if (!commandPart) {
+		if (!commandPart || onlyBypassingRequest && !commandPart.slashCommand.bypassesRequest) {
 			return { executed: false, preserveInput: false };
 		}
 
