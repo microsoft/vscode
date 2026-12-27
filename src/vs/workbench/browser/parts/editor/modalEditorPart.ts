@@ -1432,17 +1432,20 @@ class ModalEditorPartImpl extends EditorPart implements IModalEditorPart {
 		}
 
 		const mainPart = this.editorPartsView.getWindowMainPart(this.windowId);
-		const activeMainGroup = mainPart.activeGroup;
-		mainPart.activateGroup(activeMainGroup, undefined, GroupActivationReason.PART_CLOSE);
+		// A standalone window without an editor area falls back to the main window's part.
+		const activeMainGroup = mainPart.windowId === this.windowId
+			? mainPart.activateGroup(mainPart.activeGroup, undefined, GroupActivationReason.PART_CLOSE)
+			: undefined;
 
 		// Restore the invoker without revealing an editor area that was hidden before.
 		const mainEditorPartContainer = this.windowId === mainWindow.vscodeWindowId ? this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART) : undefined;
 		if (
 			!isHTMLElement(this.previousActiveElement) ||
 			!this.previousActiveElement.isConnected ||
+			getWindow(this.previousActiveElement).vscodeWindowId !== this.windowId ||
 			mainEditorPartContainer?.contains(this.previousActiveElement)
 		) {
-			activeMainGroup.focus();
+			activeMainGroup?.focus();
 		} else {
 			this.previousActiveElement.focus();
 		}

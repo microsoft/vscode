@@ -1692,16 +1692,21 @@ suite('Modal Editor Group', () => {
 			await main.close();
 		});
 
-		test('a maximized modal clears the active auxiliary window’s title bar and ordinary editors stay in that window', async () => {
-			const { instantiationService, parts, container, windowId } = await createAuxiliaryWindow(true);
-			const titleBar = container.appendChild(mainWindow.document.createElement('div'));
-			titleBar.style.height = '35px';
-			instantiationService.stub(IWorkbenchLayoutService, 'getContainer', (window: Window, part: Parts) =>
-				window === container.ownerDocument.defaultView && part === Parts.TITLEBAR_PART ? titleBar : undefined);
+		async function createAuxiliaryEditor(focused: boolean) {
+			const { instantiationService, parts, container, windowId } = await createAuxiliaryWindow(focused);
 			instantiationService.stub(IStatusbarService, new class extends mock<IStatusbarService>() { override createScoped() { return this; } }());
 			instantiationService.stub(IEditorService, disposables.add(instantiationService.createInstance(EditorService, undefined)));
 			const owner = parts.createEditorPart({ container: container.appendChild(mainWindow.document.createElement('div')) });
 			disposables.add(toDisposable(() => owner.forceClose()));
+			return { instantiationService, parts, container, windowId, owner };
+		}
+
+		test('a maximized modal clears the active auxiliary window’s title bar and ordinary editors stay in that window', async () => {
+			const { instantiationService, parts, container, windowId, owner } = await createAuxiliaryEditor(true);
+			const titleBar = container.appendChild(mainWindow.document.createElement('div'));
+			titleBar.style.height = '35px';
+			instantiationService.stub(IWorkbenchLayoutService, 'getContainer', (window: Window, part: Parts) =>
+				window === container.ownerDocument.defaultView && part === Parts.TITLEBAR_PART ? titleBar : undefined);
 			const modal = await parts.createModalEditorPart({ maximized: true });
 			const top = (modal.modalElement as HTMLElement).querySelector<HTMLElement>('.modal-editor-resizable')!.style.top;
 			const input = createTestFileEditorInput(URI.file('/ordinary'), TEST_EDITOR_INPUT_ID);
@@ -1709,6 +1714,38 @@ suite('Modal Editor Group', () => {
 
 			assert.deepStrictEqual({ windowId: modal.windowId, top, redirected: group === owner.activeGroup, closed: !parts.activeModalEditorPart },
 				{ windowId, top: '35px', redirected: true, closed: true });
+		});
+
+		test('an explicit open in another window only dismisses the destination modal', async () => {
+			const { instantiationService, parts, windowId, owner } = await createAuxiliaryEditor(false);
+			const main = await parts.createModalEditorPart();
+			const input = createTestFileEditorInput(URI.file('/ordinary'), TEST_EDITOR_INPUT_ID);
+
+			for (const target of ['regular', 'modal']) {
+				const modal = await parts.createModalEditorPart({ windowId });
+				const modalGroupId = modal.activeGroup.id;
+				const group = target === 'modal' ? modal.activeGroup : owner.activeGroup;
+				const [destination] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: input }, group));
+				assert.deepStrictEqual({
+					regularGroup: destination === owner.activeGroup,
+					destinationClosed: !parts.getGroup(modalGroupId),
+					foregroundUnchanged: parts.activeModalEditorPart === main
+				}, { regularGroup: true, destinationClosed: true, foregroundUnchanged: true }, target);
+			}
+			await main.close();
+		});
+
+		test('closing a modal in a window without an editor area restores the invoker without activating the main window', async () => {
+			const { parts, container } = await createAuxiliaryWindow(true);
+			const invoker = container.appendChild(mainWindow.document.createElement('button'));
+			invoker.focus();
+			const modal = await parts.createModalEditorPart();
+			await modal.activeGroup.openEditor(createTestFileEditorInput(URI.file('/markup'), TEST_EDITOR_INPUT_ID));
+			let mainActivated = false;
+			disposables.add(parts.mainPart.onDidActivateGroup(() => mainActivated = true));
+			await modal.close();
+
+			assert.deepStrictEqual({ mainActivated, restored: container.ownerDocument.activeElement === invoker }, { mainActivated: false, restored: true });
 		});
 
 		test('a request for a closed window does not fall back to a main window modal', async () => {

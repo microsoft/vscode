@@ -251,7 +251,11 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	//#region Modal Editor Part
 
 	private readonly modalEditorParts = new Map<number, IModalEditorPart>();
-	get activeModalEditorPart(): IModalEditorPart | undefined { return this.modalEditorParts.get(getActiveWindow().vscodeWindowId); }
+	get activeModalEditorPart(): IModalEditorPart | undefined { return this.getModalEditorPart(getActiveWindow().vscodeWindowId); }
+
+	getModalEditorPart(windowId: number): IModalEditorPart | undefined {
+		return this.modalEditorParts.get(windowId);
+	}
 
 	private modalEditorMaximized = false;
 	private modalEditorSize: IDimension | undefined;
@@ -261,7 +265,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 
 	async createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart> {
 		const windowId = options?.windowId ?? getActiveWindow().vscodeWindowId;
-		const existing = this.modalEditorParts.get(windowId);
+		const existing = this.getModalEditorPart(windowId);
 		if (existing) {
 			existing.updateOptions(options);
 			return existing;

@@ -925,6 +925,9 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	 */
 	readonly activeModalEditorPart: IModalEditorPart | undefined;
 
+	/** The modal editor part of the specified window, if any. */
+	getModalEditorPart(windowId: number): IModalEditorPart | undefined;
+
 	/**
 	 * Returns the instantiation service that is scoped to the
 	 * provided editor part. Use this method when building UI

@@ -60,7 +60,7 @@ function requiresModalEditorPart(editor: EditorInput | IUntypedEditorInput, moda
 }
 
 function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, preferredGroup: PreferredGroup | undefined, editorGroupService: IEditorGroupsService, configurationService: IConfigurationService): FindGroupResult {
-	const modalEditorPart = editorGroupService.activeModalEditorPart;
+	const modalEditorPart = editorGroupService.getModalEditorPart(group.windowId);
 	const modalEditorMode = configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING);
 	const editorInput = isEditorInputWithOptions(editor) ? editor.editor : editor;
 	const requiresModal = requiresModalEditorPart(editorInput, modalEditorMode);
