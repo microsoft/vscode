@@ -84,10 +84,10 @@ export class HighlightedLabel extends Disposable {
 		this.title = title;
 		this.highlights = highlights;
 		this.supportIcons = supportIcons;
-		this.render(supportIcons);
+		this.render();
 	}
 
-	private render(supportIcons?: boolean): void {
+	private render(): void {
 
 		const children: Array<HTMLSpanElement | string> = [];
 		let pos = 0;
@@ -99,7 +99,7 @@ export class HighlightedLabel extends Disposable {
 
 			if (pos < highlight.start) {
 				const substring = this.text.substring(pos, highlight.start);
-				if (supportIcons) {
+				if (this.supportIcons) {
 					children.push(...renderLabelWithIcons(substring, true));
 				} else {
 					children.push(substring);
@@ -108,7 +108,7 @@ export class HighlightedLabel extends Disposable {
 			}
 
 			const substring = this.text.substring(pos, highlight.end);
-			const element = dom.$('span.highlight', undefined, ...supportIcons ? renderLabelWithIcons(substring, true) : [substring]);
+			const element = dom.$('span.highlight', undefined, ...this.supportIcons ? renderLabelWithIcons(substring, true) : [substring]);
 
 			if (highlight.extraClasses) {
 				element.classList.add(...highlight.extraClasses);
@@ -120,7 +120,7 @@ export class HighlightedLabel extends Disposable {
 
 		if (pos < this.text.length) {
 			const substring = this.text.substring(pos,);
-			if (supportIcons) {
+			if (this.supportIcons) {
 				children.push(...renderLabelWithIcons(substring, true));
 			} else {
 				children.push(substring);

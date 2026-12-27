@@ -1473,7 +1473,7 @@ export class QuickInputList extends Disposable {
 		else {
 			let currentSeparator: IQuickPickSeparator | undefined;
 			this._itemElements.forEach(element => {
-				const supportIcons = !element.item || supportsIcons(element.item);
+				const supportIcons = supportsIcons(element.item);
 				let labelHighlights: IMatch[] | undefined;
 				if (this.matchOnLabelMode === 'fuzzy') {
 					labelHighlights = this.matchOnLabel ? matchesFuzzyIconAware(query, parseLabel(element.saneLabel, supportIcons)) ?? undefined : undefined;

@@ -521,7 +521,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		const rows = () => Array.from(fixture.querySelectorAll<HTMLElement>('.quick-input-list .monaco-list-row'), row => ({
 			texts: Array.from(row.querySelectorAll<HTMLElement>('.label-name, .label-description'), element => element.textContent),
 			icons: row.querySelectorAll('.codicon-document').length,
-			highlight: row.querySelector<HTMLElement>('.highlight')?.textContent,
+			highlights: Array.from(row.querySelectorAll<HTMLElement>('.highlight'), element => element.textContent),
 			ariaLabel: row.getAttribute('aria-label'),
 		}));
 		picker.items = [
@@ -530,6 +530,7 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		];
 		picker.show();
 		const all = rows();
+		picker.matchOnDescription = picker.matchOnDetail = true;
 		picker.value = 'document';
 		const filtered = rows();
 
@@ -539,11 +540,11 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 
 		assert.deepStrictEqual({ all, filtered, provided: rows() }, {
 			all: [
-				{ texts: ['.ready()', '.ready()', '.ready()'], icons: 3, highlight: undefined, ariaLabel: 'document .ready(), document .ready(), document .ready()' },
-				{ texts: [text, text, text], icons: 0, highlight: undefined, ariaLabel: `${text}, ${text}, ${text}` },
+				{ texts: ['.ready()', '.ready()', '.ready()'], icons: 3, highlights: [], ariaLabel: 'document .ready(), document .ready(), document .ready()' },
+				{ texts: [text, text, text], icons: 0, highlights: [], ariaLabel: `${text}, ${text}, ${text}` },
 			],
-			filtered: [{ texts: [text, text, text], icons: 0, highlight: 'document', ariaLabel: `${text}, ${text}, ${text}` }],
-			provided: [{ texts: [text, text, text], icons: 0, highlight: 'document', ariaLabel: `${text}, ${text}, ${text}` }],
+			filtered: [{ texts: [text, text, text], icons: 0, highlights: ['document', 'document', 'document'], ariaLabel: `${text}, ${text}, ${text}` }],
+			provided: [{ texts: [text, text, text], icons: 0, highlights: ['document'], ariaLabel: `${text}, ${text}, ${text}` }],
 		});
 	});
 
