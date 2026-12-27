@@ -49,14 +49,15 @@ import { IMcpAppRenderData } from './chatMcpAppSubPart.js';
 /**
  * Schemes a CSP source in an MCP App's domain lists may carry.
  *
- * The MCP Apps schema documents every one of `connectDomains`,
- * `resourceDomains`, `frameDomains` and `baseUriDomains` as origins, and a
- * network origin is what each of the directives they feed is for.
+ * The MCP Apps schema documents `connectDomains`, `resourceDomains` and
+ * `frameDomains` as origins and `baseUriDomains` as base URIs. `data:` and
+ * `blob:` are not origins, but they hold content the app already has and reach
+ * nothing outside the frame.
  */
 const mcpAppCspSourceSchemes = new Set(['http', 'https', 'ws', 'wss', 'data', 'blob']);
 
 /**
- * Keeps the entries of a server supplied CSP domain list that are network origins.
+ * Keeps the entries of a server supplied CSP domain list whose scheme is allowed.
  *
  * These lists widen the policy the MCP App frame runs under, so an entry naming
  * a privileged application scheme would grant the frame reach that the sandbox
@@ -70,6 +71,11 @@ const mcpAppCspSourceSchemes = new Set(['http', 'https', 'ws', 'wss', 'data', 'b
  */
 export function toNetworkOrigins(domains: readonly string[] | undefined): string[] | undefined {
 	return domains?.filter(domain => {
+		// The list is JSON from the server and is not validated before this.
+		if (typeof domain !== 'string') {
+			return false;
+		}
+
 		const source = domain.trim();
 		// Whitespace and `;` would let one entry add further sources or directives to the policy.
 		if (!source || /[\s;]/.test(source)) {

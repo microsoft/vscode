@@ -77,6 +77,12 @@ suite('MCP App CSP origins', () => {
 		assert.deepStrictEqual(toNetworkOrigins(['', '   ', 'https://example.com']), ['https://example.com']);
 	});
 
+	test('drops entries that are not strings', () => {
+		const sources: string[] = JSON.parse('[null, 1, {}, "https://example.com"]');
+
+		assert.deepStrictEqual(toNetworkOrigins(sources), ['https://example.com']);
+	});
+
 	test('passes undefined through', () => {
 		assert.strictEqual(toNetworkOrigins(undefined), undefined);
 	});
