@@ -66,8 +66,9 @@ const mcpAppCspSourceSchemes = new Set(['http', 'https', 'ws', 'wss', 'data', 'b
  * list being refused, so one bad entry does not cost an app the rest of its policy.
  *
  * A source with no scheme is a host source (`example.com`, `*.example.com`,
- * `example.com:443`, `*`) and is left alone. A port is not mistaken for a scheme:
- * a scheme source is either `scheme:` on its own or followed by `//`.
+ * `example.com:443`, `*`) or a quoted keyword (`'self'`), and is left alone. A port
+ * is not mistaken for a scheme: a scheme source is either `scheme:` on its own or
+ * followed by `//`.
  */
 export function toNetworkOrigins(domains: readonly string[] | undefined): string[] | undefined {
 	return domains?.filter(domain => {
