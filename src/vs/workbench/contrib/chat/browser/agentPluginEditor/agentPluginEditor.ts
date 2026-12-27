@@ -429,12 +429,14 @@ export class AgentPluginEditor extends EditorPane {
 
 			webview.initialScrollProgress = this.initialScrollProgress.get(webviewIndex) || 0;
 
-			webview.claim(this, this.window, undefined);
+			// The overlay lives outside the modal DOM, so it cannot inherit the editor's keybindings from its anchor.
+			const readmeContext = this.contentDisposables.add(this.group.scopedContextKeyService.createScoped(container));
+			webview.claim(this, this.window, readmeContext);
 			setParentFlowTo(webview.container, container);
 			webview.setAnchorElement(container);
 
 			webview.setHtml(body);
-			webview.claim(this, this.window, undefined);
+			webview.claim(this, this.window, readmeContext);
 
 			this.contentDisposables.add(webview.onDidFocus(() => this._onDidFocus?.fire()));
 

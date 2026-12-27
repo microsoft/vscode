@@ -309,6 +309,26 @@ suite('ChatWidget Slash Commands', () => {
 		]);
 	});
 
+	test('while its chat is idle, only a command that bypasses the request runs in the widget', async () => {
+		const executed: string[] = [];
+		const commands = ['clear', 'models'].map(command => ({ command, detail: '', executeImmediately: true, silent: true, bypassesRequest: command === 'clear', locations: [ChatAgentLocation.Chat] }));
+		const widget = {
+			viewModel: { sessionResource: URI.parse('agent-host-copilot:/source'), model: { getRequests: () => [] } },
+			location: ChatAgentLocation.Chat,
+			chatSlashCommandService: { executeCommand: async (command: string) => { executed.push(command); } },
+			chatTipService: { recordSlashCommandUsage: () => { } },
+		} as unknown as ChatWidget;
+		const privateMethods = ChatWidget.prototype as unknown as {
+			_tryExecuteImmediateSlashCommand(input: string, parsedInput: IParsedChatRequest, requestOptions: IChatSendRequestOptions, onWillExecuteOptimisticInput: undefined, onlyBypassingRequest: boolean): Promise<{ readonly executed: boolean }>;
+		};
+		for (const command of commands) {
+			const text = `/${command.command}`;
+			const parsedInput: IParsedChatRequest = { text, parts: [new ChatRequestSlashCommandPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), command)] };
+			await privateMethods._tryExecuteImmediateSlashCommand.call(widget, text, parsedInput, {}, undefined, true);
+		}
+		assert.deepStrictEqual(executed, ['clear']);
+	});
+
 	test('during-request execution retains attachments for a non-preserved slash command', async () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IStorageService, disposables.add(new TestStorageService()));
