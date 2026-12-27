@@ -10,7 +10,7 @@ import { EditorAction } from '../../../../browser/editorExtensions.js';
 import { Position } from '../../../../common/core/position.js';
 import { Selection } from '../../../../common/core/selection.js';
 import { Handler } from '../../../../common/editorCommon.js';
-import { ITextModel } from '../../../../common/model.js';
+import { EndOfLineSequence, ITextModel } from '../../../../common/model.js';
 import { ViewModel } from '../../../../common/viewModel/viewModelImpl.js';
 import { CamelCaseAction, PascalCaseAction, DeleteAllLeftAction, DeleteAllRightAction, DeleteDuplicateLinesAction, DeleteLinesAction, IndentLinesAction, InsertLineAfterAction, InsertLineBeforeAction, JoinLinesAction, KebabCaseAction, LowerCaseAction, SnakeCaseAction, SortLinesAscendingAction, SortLinesDescendingAction, TitleCaseAction, TransposeAction, UpperCaseAction, ReverseLinesAction } from '../../browser/linesOperations.js';
 import { withTestCodeEditor } from '../../../../test/browser/testCodeEditor.js';
@@ -924,6 +924,21 @@ suite('Editor Contrib - Line Operations', () => {
 				assertSelection(editor, new Selection(8, 12, 8, 12));
 			}
 		);
+	});
+
+	test('Pascal case capitalizes each selected line and preserves line endings', function () {
+		for (const eol of [EndOfLineSequence.LF, EndOfLineSequence.CRLF]) {
+			withTestCodeEditor(['first_name', 'last_name', 'EMAIL_ADDRESS'], {}, editor => {
+				const model = editor.getModel()!;
+				model.setEOL(eol);
+				editor.setSelection(new Selection(1, 1, 3, 14));
+				executeAction(new PascalCaseAction(), editor);
+
+				const separator = eol === EndOfLineSequence.LF ? '\n' : '\r\n';
+				assert.strictEqual(model.getValue(), ['FirstName', 'LastName', 'EmailAddress'].join(separator));
+				assertSelection(editor, new Selection(1, 1, 3, 13));
+			});
+		}
 	});
 
 	test('toggle case', function () {
