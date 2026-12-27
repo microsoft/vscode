@@ -6,10 +6,7 @@
 import { hasKey } from '../../../../base/common/types.js';
 import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../common/meta/agentChatInputRequestMeta.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ChatInputAnswer, type ChatInputOption, type ChatInputQuestion, type ChatInputRequest } from '../../common/state/sessionState.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { McpElicitationPrimitiveSchema } from './protocol/generated/v2/McpElicitationPrimitiveSchema.js';
-import type { McpServerElicitationRequestParams } from './protocol/generated/v2/McpServerElicitationRequestParams.js';
-import type { McpServerElicitationRequestResponse } from './protocol/generated/v2/McpServerElicitationRequestResponse.js';
+import type { JsonValue, McpElicitationPrimitiveSchema, McpServerElicitationRequestParams, McpServerElicitationRequestResponse } from './protocol/generated/codexProtocol.js';
 
 /**
  * Translate a codex `mcpServer/elicitation/request` into an agent-host
@@ -28,8 +25,12 @@ import type { McpServerElicitationRequestResponse } from './protocol/generated/v
  *
  * MCP field names are used directly as the stable question id (the key
  * the answer map is later read back by).
+ * User-verification challenges cannot be fulfilled by ordinary input answers.
  */
-export function buildElicitationRequest(requestId: string, params: McpServerElicitationRequestParams): ChatInputRequest {
+export function buildElicitationRequest(requestId: string, params: McpServerElicitationRequestParams): ChatInputRequest | undefined {
+	if (params.mode === 'openai/userVerification') {
+		return undefined;
+	}
 	if (params.mode === 'url') {
 		const request: ChatInputRequest = { id: requestId, message: params.message };
 		if (params.url) {
@@ -75,6 +76,9 @@ export function elicitationResponseFromAnswers(
 	}
 	if (response !== ChatInputResponseKind.Accept) {
 		return { action: 'cancel', content: null, _meta: null };
+	}
+	if (params.mode === 'openai/userVerification') {
+		return declinedElicitationResponse();
 	}
 	if (params.mode !== 'form') {
 		// `url` and `openai/form` acceptances carry no projected content.

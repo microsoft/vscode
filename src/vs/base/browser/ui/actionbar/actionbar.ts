@@ -210,7 +210,8 @@ export class ActionBar extends Disposable implements IActionRunner {
 
 		this.focusTracker = this._register(DOM.trackFocus(this.domNode));
 		this._register(this.focusTracker.onDidBlur(() => {
-			if (DOM.getActiveElement() === this.domNode || !DOM.isAncestor(DOM.getActiveElement(), this.domNode)) {
+			const activeElement = DOM.getActiveElement(this.domNode.ownerDocument);
+			if (activeElement === this.domNode || !DOM.isAncestor(activeElement, this.domNode)) {
 				this._onDidBlur.fire();
 				this.previouslyFocusedItem = this.focusedItem;
 				this.focusedItem = undefined;
@@ -258,7 +259,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 	setFocusable(focusable: boolean): void {
 		this.focusable = focusable;
 		if (this.focusable) {
-			const firstEnabled = this.viewItems.find(vi => vi instanceof BaseActionViewItem && vi.isEnabled());
+			const firstEnabled = this.viewItems.find((vi, index) => vi instanceof BaseActionViewItem && vi.isEnabled() && !this.isItemInert(index));
 			if (firstEnabled instanceof BaseActionViewItem) {
 				firstEnabled.setFocusable(true);
 			}
@@ -271,10 +272,21 @@ export class ActionBar extends Disposable implements IActionRunner {
 		}
 	}
 
+	/**
+	 * Whether the item is marked inert, such as while something covers it. It can't take focus, so keyboard navigation
+	 * and the tab stop skip it.
+	 */
+	private isItemInert(index: number): boolean {
+		const element = this.actionsList.children[index];
+		return DOM.isHTMLElement(element) && element.inert;
+	}
+
 	private isTriggerKeyEvent(event: StandardKeyboardEvent): boolean {
+		const item = this.focusedItem !== undefined ? this.viewItems[this.focusedItem] : undefined;
+		const hasAlternative = item instanceof BaseActionViewItem && item.getActionToRun(event) !== item._action;
 		let ret = false;
 		this._triggerKeys.keys.forEach(keyCode => {
-			ret = ret || event.equals(keyCode);
+			ret = ret || event.equals(keyCode) || (hasAlternative && event.equals(keyCode | (event.altKey ? KeyMod.Alt : 0) | (event.shiftKey ? KeyMod.Shift : 0)));
 		});
 
 		return ret;
@@ -393,7 +405,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 		// We need to allow for the first enabled item to be focused on using tab navigation #106441
 		if (this.focusable) {
 			let didFocus = false;
-			for (const item of this.viewItems) {
+			for (const [index, item] of this.viewItems.entries()) {
 				if (!(item instanceof BaseActionViewItem)) {
 					continue;
 				}
@@ -405,6 +417,8 @@ export class ActionBar extends Disposable implements IActionRunner {
 					focus = false; // never focus a separator
 				} else if (!item.isEnabled() && this.options.focusOnlyEnabledItems) {
 					focus = false; // never focus a disabled item
+				} else if (this.isItemInert(index)) {
+					focus = false; // never focus an item that can't take focus
 				} else {
 					focus = true;
 				}
@@ -447,6 +461,10 @@ export class ActionBar extends Disposable implements IActionRunner {
 			return;
 		}
 
+		if (!this.isFocused()) {
+			this.focusedItem = undefined;
+		}
+
 		this._viewItems = dispose(this._viewItems);
 		this.viewItemDisposables.clearAndDisposeAll();
 		DOM.clearNode(this.actionsList);
@@ -481,7 +499,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 		}
 
 		if (selectFirst && typeof this.focusedItem === 'undefined') {
-			const firstEnabled = this.viewItems.findIndex(item => item.isEnabled());
+			const firstEnabled = this.viewItems.findIndex((item, index) => item.isEnabled() && !this.isItemInert(index));
 			// Focus the first enabled item
 			this.focusedItem = firstEnabled === -1 ? undefined : firstEnabled;
 			this.updateFocus(undefined, undefined, true);
@@ -522,7 +540,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 
 			this.focusedItem = (this.focusedItem + 1) % this.viewItems.length;
 			item = this.viewItems[this.focusedItem];
-		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID));
+		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID || this.isItemInert(this.focusedItem)));
 
 		this.updateFocus(undefined, undefined, forceFocus);
 		return true;
@@ -549,7 +567,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 				this.focusedItem = this.viewItems.length - 1;
 			}
 			item = this.viewItems[this.focusedItem];
-		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID));
+		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID || this.isItemInert(this.focusedItem)));
 
 
 		this.updateFocus(true);
@@ -601,7 +619,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 		const actionViewItem = this.viewItems[this.focusedItem];
 		if (actionViewItem instanceof BaseActionViewItem) {
 			const context = (actionViewItem._context === null || actionViewItem._context === undefined) ? event : actionViewItem._context;
-			this.run(actionViewItem._action, context);
+			this.run(actionViewItem.getActionToRun(event), context);
 		}
 	}
 

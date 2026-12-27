@@ -12,7 +12,6 @@
 	line-height: 19px;
 	transition: transform 200ms linear;
 	padding: 0 4px 0 9px;
-	margin-top: 4px;
 	box-sizing: border-box;
 	transform: translateY(calc(-100% - 10px)); /* shadow (10px) */
 	box-shadow: var(--vscode-shadow-lg);
@@ -224,7 +223,7 @@
 }
 
 .monaco-editor .findMatch {
-	animation-duration: 0;
+	animation-duration: 0s;
 	animation-name: inherit !important;
 	background-color: var(--vscode-editor-findMatchHighlightBackground);
 }
@@ -249,6 +248,13 @@
 	position: relative;
 	top: 1px;
 	left: 2px;
+}
+
+/* Use a whole-pixel correction for the right-biased arrow glyphs. */
+.monaco-editor:not(.hc-black) .find-widget .button.codicon-find-previous-match::before,
+.monaco-editor:not(.hc-black) .find-widget .button.codicon-find-next-match::before {
+	position: relative;
+	left: -1px;
 }
 
 /* Action bars */

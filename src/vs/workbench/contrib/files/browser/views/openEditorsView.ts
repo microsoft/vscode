@@ -16,6 +16,7 @@ import { IKeybindingService } from '../../../../../platform/keybinding/common/ke
 import { Verbosity, EditorResourceAccessor, SideBySideEditor, IEditorIdentifier, GroupModelChangeKind, preventEditorClose, EditorCloseMethod } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { SaveAllInGroupAction, CloseGroupAction } from '../fileActions.js';
+import { shouldPreserveFocusOnOpen } from '../files.js';
 import { OpenEditorsFocusedContext, ExplorerFocusedContext, IFilesConfiguration, OpenEditor } from '../../common/files.js';
 import { CloseAllEditorsAction, CloseEditorAction, UnpinEditorAction } from '../../../../browser/parts/editor/editorActions.js';
 import { IContextKeyService, ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -325,7 +326,8 @@ export class OpenEditorsView extends ViewPane {
 				}
 
 				this.withActiveEditorFocusTrackingDisabled(() => {
-					this.openEditor(element, { preserveFocus: e.editorOptions.preserveFocus, pinned: e.editorOptions.pinned, sideBySide: e.sideBySide });
+					const preserveFocus = shouldPreserveFocusOnOpen(e, this.configurationService);
+					this.openEditor(element, { preserveFocus, pinned: e.editorOptions.pinned, sideBySide: e.sideBySide });
 				});
 			} else {
 				this.withActiveEditorFocusTrackingDisabled(() => {
@@ -633,7 +635,7 @@ export class OpenEditorsView extends ViewPane {
 		}
 
 		const parentNode = this.list.getHTMLElement();
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const childNodes: HTMLElement[] = [].slice.call(parentNode.querySelectorAll('.open-editor > a'));
 
 		return dom.getLargestChildWidth(parentNode, childNodes);

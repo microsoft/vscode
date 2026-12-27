@@ -797,20 +797,24 @@ export class RawDebugSession implements IDisposable {
 		const error: DebugProtocol.Message | undefined = errorResponse?.body?.error;
 		const errorMessage = errorResponse?.message || '';
 
-		const userMessage = error ? formatPII(error.format, false, error.variables) : errorMessage;
-		const url = error?.url;
-		if (error && url) {
+		const userMessage = error?.format ? formatPII(error.format, false, error.variables) : errorMessage;
+		let result: Error;
+		if (error?.url) {
 			const label = error.urlLabel ? error.urlLabel : nls.localize('moreInfo', "More Info");
-			const uri = URI.parse(url);
+			const uri = URI.parse(error.url);
 			// Use a suffixed id if uri invokes a command, so default 'Open launch.json' command is suppressed on dialog
 			const actionId = uri.scheme === Schemas.command ? 'debug.moreInfo.command' : 'debug.moreInfo';
-			return createErrorWithActions(userMessage, [toAction({ id: actionId, label, run: () => this.openerService.open(uri, { allowCommands: true }) })]);
+			result = createErrorWithActions(userMessage, [toAction({ id: actionId, label, run: () => this.openerService.open(uri, { allowCommands: true }) })]);
+		} else {
+			result = new errors.ErrorNoTelemetry(userMessage);
 		}
-		if (showErrors && error && error.format && error.showUser) {
-			this.notificationService.error(userMessage);
-		}
-		const result = new errors.ErrorNoTelemetry(userMessage);
+
+		// For DAP notifications, `showUser` controls visibility; a `url` only adds an action.
+		// Requests sent with `showErrors: false` (initialize, launch/attach) leave showing it to the caller, which honors `showUser`.
 		(result as { showUser?: boolean }).showUser = error?.showUser;
+		if (showErrors && error?.showUser) {
+			this.notificationService.error(result);
+		}
 
 		return result;
 	}

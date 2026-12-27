@@ -50,13 +50,19 @@ The main VS Code build pipeline:
 - **Definition ID**: `111`
 - **URL**: https://dev.azure.com/monacotools/Monaco/_build?definitionId=111
 
-## VS Code Insider Scheduled Builds
+## VS Code CI Build
 
-Two Insider builds run automatically on a scheduled basis:
-- **Morning build**: ~7:00 AM CET
-- **Evening build**: ~7:00 PM CET
+The CI builds of `main` and `release/*` commits run in their own pipeline, `build/azure-pipelines/product-build-ci.yml`. It has the quality checks and the CI test jobs of the product build, and it never signs or publishes:
+- **Definition ID**: `727`
+- **URL**: https://dev.azure.com/monacotools/Monaco/_build?definitionId=727
 
-These scheduled builds use the same pipeline definition (`111`) but run on the `main` branch to produce Insider releases.
+To investigate a red `main` CI, list the builds of definition `727` (`--definition 727`). Definition `111` runs only the scheduled and manual product builds.
+
+## VS Code Product Scheduled Builds
+
+The product pipeline (`111`) runs on `main` at 05:00, 11:00, 17:00, and 23:00 UTC, Monday through Friday. The 05:00 and 17:00 builds also release; the 11:00 and 23:00 builds only publish. The schedules use the default `VSCODE_QUALITY` in `build/azure-pipelines/product-build.yml`.
+
+For the holiday, the default is `exploration`: scheduled builds are signed and published as exploration builds, and the 05:00 and 17:00 builds release exploration instead of Insider. To restore the normal Insider schedule after the holiday, change the default back to `insider`. Manual runs can still explicitly select `insider` or `stable`; only Insider supports the manual release option.
 
 ---
 
@@ -73,9 +79,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --branch my-feature-
 
 # Queue with custom parameters
 node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_BUILD_WEB=false" --parameter "VSCODE_PUBLISH=false"
-
-# Parameter value with spaces
-node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_BUILD_TYPE=Product Build"
 ```
 
 > **Important**: Before queueing a new build, cancel any previous builds on the same branch that you no longer need. This frees up build agents and reduces resource waste:
@@ -100,16 +103,12 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 
 | Name | Type | Default | Allowed Values | Description |
 |------|------|---------|----------------|-------------|
-| `VSCODE_QUALITY` | string | `insider` | `exploration`, `insider`, `stable` | Build quality channel |
-| `VSCODE_BUILD_TYPE` | string | `Product Build` | `Product`, `CI` | Build mode for Product vs CI |
-| `NPM_REGISTRY` | string | `https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/npm/registry/` | any URL | Custom npm registry |
-| `CARGO_REGISTRY` | string | `sparse+https://pkgs.dev.azure.com/monacotools/Monaco/_packaging/vscode/Cargo/index/` | any URL | Custom Cargo registry |
+| `VSCODE_QUALITY` | string | `exploration` | `exploration`, `insider`, `stable` | Build quality channel (restore `insider` after the holiday) |
 | `VSCODE_BUILD_WIN32` | boolean | `true` | `true`, `false` | Build Windows x64 |
 | `VSCODE_BUILD_WIN32_ARM64` | boolean | `true` | `true`, `false` | Build Windows arm64 |
 | `VSCODE_BUILD_LINUX` | boolean | `true` | `true`, `false` | Build Linux x64 |
 | `VSCODE_BUILD_LINUX_SNAP` | boolean | `true` | `true`, `false` | Build Linux x64 Snap |
 | `VSCODE_BUILD_LINUX_ARM64` | boolean | `true` | `true`, `false` | Build Linux arm64 |
-| `VSCODE_BUILD_LINUX_ARMHF` | boolean | `true` | `true`, `false` | Build Linux armhf |
 | `VSCODE_BUILD_ALPINE` | boolean | `true` | `true`, `false` | Build Alpine x64 |
 | `VSCODE_BUILD_ALPINE_ARM64` | boolean | `true` | `true`, `false` | Build Alpine arm64 |
 | `VSCODE_BUILD_MACOS` | boolean | `true` | `true`, `false` | Build macOS x64 |
@@ -118,16 +117,12 @@ node .github/skills/azure-pipelines/azure-pipeline.ts queue --parameter "VSCODE_
 | `VSCODE_BUILD_WEB` | boolean | `true` | `true`, `false` | Build Web artifacts |
 | `VSCODE_PUBLISH` | boolean | `true` | `true`, `false` | Publish to builds.code.visualstudio.com |
 | `VSCODE_RELEASE` | boolean | `false` | `true`, `false` | Trigger release flow if successful |
-| `VSCODE_STEP_ON_IT` | boolean | `false` | `true`, `false` | Skip tests |
 | `VSCODE_USE_LEGACY_OSS_NOTICE` | boolean | `false` | `true`, `false` | Keep the legacy mixin ThirdPartyNotices.txt instead of the Component Governance notice |
 
-Example: run a quick CI-oriented validation with minimal publish/release side effects:
+Example: run the CI build (quality checks and the Windows, Linux and macOS CI test jobs) of the current branch, which never signs or publishes:
 
 ```bash
-node .github/skills/azure-pipelines/azure-pipeline.ts queue \
-   --parameter "VSCODE_BUILD_TYPE=CI Build" \
-   --parameter "VSCODE_PUBLISH=false" \
-   --parameter "VSCODE_RELEASE=false"
+node .github/skills/azure-pipelines/azure-pipeline.ts queue --definition 727
 ```
 
 ---
@@ -158,7 +153,7 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --watch 60
 | `--branch <name>` | Filter builds by branch name (shows last 20 builds for branch) |
 | `--reason <reason>` | Filter builds by reason: `manual`, `individualCI`, `batchedCI`, `schedule`, `pullRequest` |
 | `--definition <id>` | Pipeline definition ID (default: 111) |
-| `--watch [seconds]` | Continuously poll status until build completes (default: 30s) |
+| `--watch [seconds]` | Continuously poll status until build completes (default: 30s); exits non-zero unless the build succeeded |
 | `--download-log <id>` | Download a specific log to /tmp |
 | `--download-artifact <name>` | Download artifact to /tmp |
 | `--json` | Output raw JSON for programmatic consumption |
@@ -261,7 +256,6 @@ node .github/skills/azure-pipelines/azure-pipeline.ts status --build-id 123456 -
 ```bash
 # Customize build matrix for quicker validation
 node .github/skills/azure-pipelines/azure-pipeline.ts queue \
-   --parameter "VSCODE_BUILD_TYPE=CI Build" \
    --parameter "VSCODE_BUILD_WEB=false" \
    --parameter "VSCODE_BUILD_ALPINE=false" \
    --parameter "VSCODE_BUILD_ALPINE_ARM64=false" \

@@ -27,6 +27,7 @@ export class SessionIndexingPreference {
 
 	constructor(
 		private readonly _configService: IConfigurationService,
+		private readonly _isUsageTelemetryEnabled: () => boolean,
 	) { }
 
 	/**
@@ -43,10 +44,10 @@ export class SessionIndexingPreference {
 
 	/**
 	 * Check if session sync is enabled for a given repo.
-	 * Returns true if `chat.sessionSync.enabled` is true AND the repo is not excluded.
+	 * Requires usage telemetry, an enabled sync setting, and no repository exclusion.
 	 */
 	hasCloudConsent(repoNwo?: string): boolean {
-		if (!(this._configService.getNonExtensionConfig<boolean>('chat.sessionSync.enabled') ?? false)) {
+		if (!this._isUsageTelemetryEnabled() || !this._configService.getNonExtensionConfig<boolean>('chat.sessionSync.enabled')) {
 			return false;
 		}
 

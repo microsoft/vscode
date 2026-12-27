@@ -21,8 +21,8 @@
 
 .ai-customization-management-editor .welcome-prompts-inner {
 	margin: 0 auto;
-	max-width: 840px;
-	padding: var(--vscode-spacing-size240) var(--vscode-spacing-size200) var(--vscode-spacing-size320);
+	width: min(calc(100% - var(--vscode-spacing-size400) - var(--vscode-spacing-size400)), 840px);
+	padding: 0 0 var(--vscode-spacing-size320);
 	box-sizing: border-box;
 }
 
@@ -273,29 +273,5 @@
 	margin-top: var(--vscode-spacing-size100);
 	font-size: var(--vscode-agents-fontSize-body2);
 	font-weight: var(--vscode-agents-fontWeight-semiBold);
-	color: var(--vscode-textLink-foreground);
-}
-
-.ai-customization-management-editor .welcome-prompts-card-footer {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	margin-top: 10px;
-}
-
-.ai-customization-management-editor .welcome-prompts-card-action {
-	font-size: 11px;
-	color: var(--vscode-button-secondaryForeground);
-	cursor: pointer;
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 4px 6px;
-	border-radius: 4px;
-	background: var(--vscode-button-secondaryBackground);
-	border: 1px solid var(--vscode-button-secondaryBorder, var(--vscode-button-border, var(--vscode-contrastBorder, transparent)));
-}
-
-.ai-customization-management-editor .welcome-prompts-card-action:hover {
-	background: var(--vscode-button-secondaryHoverBackground);
+	color: var(--vscode-inputValidation-warningForeground, var(--vscode-foreground));
 }

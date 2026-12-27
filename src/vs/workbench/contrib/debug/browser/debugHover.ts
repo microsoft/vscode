@@ -93,6 +93,7 @@ export class DebugHoverWidget implements IContentWidget {
 	private domNode!: HTMLElement;
 	private tree!: AsyncDataTree<IExpression, IExpression, any>;
 	private showAtPosition: Position | null;
+	private showAtSecondaryPosition: Position | null = null;
 	private positionPreference: ContentWidgetPositionPreference[];
 	private readonly highlightDecorations: IEditorDecorationsCollection;
 	private complexValueContainer!: HTMLElement;
@@ -284,7 +285,9 @@ export class DebugHoverWidget implements IContentWidget {
 			options: DebugHoverWidget._HOVER_HIGHLIGHT_DECORATION_OPTIONS
 		}]);
 
-		return this.doShow(session, result.range.getStartPosition(), expression, focus, mouseEvent);
+		// Anchor at the hovered position, extending towards the expression start like the editor hover does
+		this.showAtSecondaryPosition = result.range.getStartPosition();
+		return this.doShow(session, position, expression, focus, mouseEvent);
 	}
 
 	private static readonly _HOVER_HIGHLIGHT_DECORATION_OPTIONS = ModelDecorationOptions.register({
@@ -298,6 +301,7 @@ export class DebugHoverWidget implements IContentWidget {
 		}
 
 		this.showAtPosition = position;
+		this.positionPreference = [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW];
 		const store = new lifecycle.DisposableStore();
 		this._isVisible = { store };
 
@@ -373,6 +377,8 @@ export class DebugHoverWidget implements IContentWidget {
 			this.isUpdatingTree = true;
 			this.tree.setInput(expression).finally(() => {
 				this.isUpdatingTree = false;
+				// Content size events fired during setInput were skipped (and are latched), so lay out now
+				this.layoutTreeAndContainer();
 			});
 		}
 
@@ -380,7 +386,8 @@ export class DebugHoverWidget implements IContentWidget {
 	}
 
 	afterRender(positionPreference: ContentWidgetPositionPreference | null) {
-		if (positionPreference) {
+		// Children are still loading, so the hover will grow: don't lock a side chosen for its initial size #192968
+		if (positionPreference && !this.isUpdatingTree) {
 			// Remember where the editor placed you to keep position stable #109226
 			this.positionPreference = [positionPreference];
 		}
@@ -405,12 +412,12 @@ export class DebugHoverWidget implements IContentWidget {
 
 		this.highlightDecorations.clear();
 		this.editor.layoutContentWidget(this);
-		this.positionPreference = [ContentWidgetPositionPreference.ABOVE, ContentWidgetPositionPreference.BELOW];
 	}
 
 	getPosition(): IContentWidgetPosition | null {
 		return this._isVisible ? {
 			position: this.showAtPosition,
+			secondaryPosition: this.showAtSecondaryPosition,
 			preference: this.positionPreference
 		} : null;
 	}
