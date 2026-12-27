@@ -113,15 +113,19 @@ suite('RunTaskTool', () => {
 		});
 
 		const results = [];
-		for (const { inputs, active } of [
+		for (const { inputs, active, activeOnInvoke } of [
 			{ inputs: undefined, active: [] },
 			{ inputs: { environment: 'Production' }, active: [] },
 			{ inputs: { environment: 'prod' }, active: [] },
-			{ inputs: undefined, active: [tasks[1]] }
+			{ inputs: undefined, active: [tasks[1]] },
+			// The dependency starts or stops after the confirmation was prepared
+			{ inputs: undefined, active: [], activeOnInvoke: [tasks[1]] },
+			{ inputs: { environment: 'prod' }, active: [tasks[1]], activeOnInvoke: [] }
 		]) {
 			activeTasks = active;
 			const parametersWithInputs = { ...parameters, inputs };
 			const prepared = await tool.prepareToolInvocation({ toolCallId: 'call', parameters: parametersWithInputs, chatSessionResource: sessionResource }, CancellationToken.None);
+			activeTasks = activeOnInvoke ?? active;
 			const result = await tool.invoke({ ...invocation({ sessionResource }), parameters: parametersWithInputs }, async () => 0, progress, CancellationToken.None);
 			results.push({
 				confirmation: prepared?.confirmationMessages?.message,
@@ -135,6 +139,8 @@ suite('RunTaskTool', () => {
 			{ confirmation: undefined, returnsInputs: true, runs: [] },
 			{ confirmation: 'Allow to run the task `build` with `environment: prod`?', returnsInputs: false, runs: [[['environment', 'prod']]] },
 			{ confirmation: undefined, returnsInputs: false, runs: [[]] },
+			{ confirmation: undefined, returnsInputs: false, runs: [] },
+			{ confirmation: undefined, returnsInputs: false, runs: [] },
 		]);
 	}));
 });

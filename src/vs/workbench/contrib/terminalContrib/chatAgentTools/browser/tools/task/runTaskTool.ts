@@ -18,6 +18,7 @@ import { Codicon } from '../../../../../../../base/common/codicons.js';
 import { taskInvocationUnavailable, toolResultDetailsFromResponse, toolResultMessageFromResponse } from './taskHelpers.js';
 import { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { DisposableStore } from '../../../../../../../base/common/lifecycle.js';
+import { LRUCache } from '../../../../../../../base/common/map.js';
 import { TaskToolClassification, TaskToolEvent } from './taskToolsTelemetry.js';
 import { TerminalToolId } from '../toolIds.js';
 import { isString } from '../../../../../../../base/common/types.js';
@@ -30,6 +31,12 @@ interface IRunTaskToolInput extends IToolInvocation {
 
 export class RunTaskTool implements IToolImpl {
 
+	/**
+	 * The input values each call was prepared with, or `undefined` if it was prepared as a call that doesn't start the task.
+	 * Limited in size, since calls that are declined are never invoked.
+	 */
+	private readonly _preparedInputs = new LRUCache<string, ReadonlyMap<string, string> | undefined>(100);
+
 	constructor(
 		@ITaskService private readonly _tasksService: ITaskService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
@@ -41,6 +48,9 @@ export class RunTaskTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const args = invocation.parameters as IRunTaskToolInput;
 		const context = invocation.context;
+		const wasPrepared = this._preparedInputs.has(invocation.callId);
+		const preparedInputs = this._preparedInputs.get(invocation.callId);
+		this._preparedInputs.delete(invocation.callId);
 
 		if (!context) {
 			return taskInvocationUnavailable();
@@ -60,6 +70,10 @@ export class RunTaskTool implements IToolImpl {
 		const { inputValues, invalidInputs } = await this._getInputs(task, args);
 		if (invalidInputs.length > 0) {
 			return { content: [{ kind: 'text', value: `The task ${taskLabel} was not started because "inputs" needs the value of an option for each of these: ${JSON.stringify(invalidInputs)}. If it is not clear which option the user wants, ask them.` }], toolResultMessage: new MarkdownString(localize('chat.taskNeedsInputs', 'The task \`{0}\` needs inputs.', taskLabel)) };
+		}
+		// The needed inputs change when a dependency starts or stops, so don't start the task with anything that wasn't part of the confirmation
+		if (wasPrepared && (!preparedInputs || Array.from(inputValues.keys()).some(id => !preparedInputs.has(id)))) {
+			return { content: [{ kind: 'text', value: `The task ${taskLabel} was not started because the inputs it needs have changed. Run it again.` }], toolResultMessage: new MarkdownString(localize('chat.taskInputsChanged', 'The inputs of the task \`{0}\` have changed.', taskLabel)) };
 		}
 
 		const dependencyTasks = await resolveDependencyTasks(task, args.workspaceFolder, this._configurationService, this._tasksService);
@@ -168,6 +182,7 @@ export class RunTaskTool implements IToolImpl {
 		}
 
 		const { inputValues, invalidInputs } = await this._getInputs(task, args);
+		this._preparedInputs.set(context.toolCallId, invalidInputs.length > 0 ? undefined : inputValues);
 		if (invalidInputs.length > 0) {
 			// The task won't be started, so there is nothing to confirm
 			return { invocationMessage: new MarkdownString(localize('chat.checkingTaskInputs', 'Checking inputs for \`{0}\`', taskLabel)) };
