@@ -26,11 +26,6 @@
 	visibility: hidden;
 }
 
-/* Out-specifies Monaco's token colors, like the interim color that it refines. */
-.monaco-editor .view-line span.dictation-interim-processing.dictation-settled {
-	color: var(--vscode-input-foreground);
-}
-
 /* Only provisional text hides, never text that the user edited. */
 .dictation-interim-processing.dictation-flying {
 	opacity: 0;

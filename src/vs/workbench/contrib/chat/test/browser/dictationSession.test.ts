@@ -402,14 +402,15 @@ suite('DictationSession', () => {
 				onDidChangeReducedMotion.fire();
 			},
 			isOpen: () => container.classList.contains('dictation-heap-open'),
-			/** The text with a class, which only provisional text can have. */
-			textOf: (className: string) => model.getAllDecorations().filter(decoration => decoration.options.inlineClassName === className && processingRanges(model).length)
+			hasCanvas: () => !!container.querySelector('canvas'),
+			/** The hidden text, which only provisional text can be. */
+			flyingText: () => model.getAllDecorations().filter(decoration => decoration.options.inlineClassName === 'dictation-flying' && processingRanges(model).length)
 				.map(decoration => model.getValueInRange(decoration.range)).join(''),
 		};
 	}
 
 	test('heap never hides readable text again', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const { say, textOf } = await startWithHeap();
+		const { say, flyingText, reduceMotion } = await startWithHeap();
 		const flying = [];
 		for (const [readable, next] of [
 			['trans', 'transcript'],
@@ -421,39 +422,45 @@ suite('DictationSession', () => {
 			say(readable);
 			await timeout(300);
 			say(next);
-			flying.push(textOf('dictation-flying'));
+			flying.push(flyingText());
 			say('');
 		}
+		say('hello');
+		await timeout(300);
+		reduceMotion(true);
+		reduceMotion(false);
+		for (const next of ['hello world', 'hello world again']) {
+			say(next);
+			flying.push(flyingText());
+		}
 		await stopDictation();
-		assert.deepStrictEqual(flying, ['cript', ' login.', '', '', ' files']);
+		assert.deepStrictEqual(flying, ['cript', ' login.', '', '', ' files', '', ' again']);
 	}));
 
-	test('heap text lands, settles and starts over after an edit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-		const { editor, say, textOf } = await startWithHeap();
-		const states: string[][] = [];
-		const record = () => states.push([textOf('dictation-flying'), textOf('dictation-settled')]);
+	test('heap text lands and starts over after an edit', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const { editor, say, flyingText } = await startWithHeap();
+		const flying: string[] = [];
 		say('fix the');
 		await timeout(200);
 		say('fix the login');
-		record();
+		flying.push(flyingText());
 		await timeout(150);
-		record();
-		await timeout(1000);
-		record();
+		flying.push(flyingText());
+		await timeout(200);
+		flying.push(flyingText());
 		editor.trigger('test', 'type', { text: '!' });
-		record();
 		say('fix the login bug');
-		record();
+		flying.push(flyingText());
 		await stopDictation();
-		record();
-		assert.deepStrictEqual(states, [['fix the login', ''], [' login', ''], ['', 'fix the'], ['', ''], [' bug', ''], ['', '']]);
+		flying.push(flyingText());
+		assert.deepStrictEqual(flying, ['fix the login', ' login', '', ' bug', '']);
 	}));
 
 	test('heap shows only while dictating with motion', async () => {
-		const { reduceMotion, isOpen } = await startWithHeap();
+		const { reduceMotion, isOpen, hasCanvas } = await startWithHeap();
 		const open = [isOpen()];
 		reduceMotion(true);
-		open.push(isOpen());
+		open.push(isOpen() || hasCanvas());
 		reduceMotion(false);
 		open.push(isOpen());
 		await stopDictation();

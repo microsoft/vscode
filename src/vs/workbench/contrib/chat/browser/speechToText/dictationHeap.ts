@@ -51,16 +51,19 @@ export function setupDictationHeap(container: HTMLElement, buttons: HTMLElement,
 		reader.store.add(toDisposable(() => {
 			decorations.clear();
 			container.classList.remove('dictation-heap-open');
-			canvas.animate({ transform: ['none', 'scaleY(0)'], opacity: [1, 0] }, 200).onfinish = () => canvas.remove();
+			if (accessibilityService.isMotionReduced()) {
+				canvas.remove();
+			} else {
+				canvas.animate({ transform: ['none', 'scaleY(0)'], opacity: [1, 0] }, 200).onfinish = () => canvas.remove();
+			}
 		}));
 
-		// Offsets in the dictated text: up to where it got grains, is readable, and is settled.
+		// Offsets in the dictated text: up to where it got grains, and is readable.
 		// They can exceed its length, because the transcript can shrink.
-		let text = '', start = 0, sent = 0, shown = 0, settled = 0;
+		let text = '', start = 0, sent = 0, shown = 0;
 		const reveals = reader.store.add(new DisposableStore());
 		const positionAt = (offset: number) => editor.getModel()!.getPositionAt(start + Math.min(offset, text.length));
 		const decorate = () => decorations.set([
-			{ range: Range.fromPositions(positionAt(0), positionAt(settled)), options: { description: 'dictation-settled', inlineClassName: 'dictation-settled' } },
 			{ range: Range.fromPositions(positionAt(shown), positionAt(text.length)), options: { description: 'dictation-flying', inlineClassName: 'dictation-flying' } },
 		]);
 		reader.store.add(editor.onDidChangeModelContent(({ changes: [change], detailedReasons: [reason] }) => {
@@ -70,18 +73,19 @@ export function setupDictationHeap(container: HTMLElement, buttons: HTMLElement,
 			// An update replaces the text of the previous one, unless there is none or the user edited it.
 			if (!change.rangeLength) {
 				reveals.clear();
-				sent = shown = settled = 0;
+				sent = shown = 0;
 			}
+			// It can replace text that arrived while the heap was closed, and that is readable.
+			const reopened = !text && change.rangeLength > 0;
 			const readable = text.slice(0, shown);
 			text = change.text;
 			start = change.rangeOffset;
 			// Text that extends the readable text flies. A correction just appears, so that readable text never hides again.
 			const same = commonPrefixLength(readable, text), end = text.length;
-			shown = /[\p{L}\p{N}]/u.test(readable.slice(same)) ? end : same;
+			shown = reopened || /[\p{L}\p{N}]/u.test(readable.slice(same)) ? end : same;
 			decorate();
 			// Timers rather than frames, so text cannot stay hidden in a window that stopped painting.
 			disposableTimeout(() => { shown = Math.max(shown, end); decorate(); }, LAND, reveals);
-			disposableTimeout(() => { settled = Math.max(settled, end); decorate(); }, 1300, reveals);
 			editor.revealPosition(positionAt(end));
 		}));
 
@@ -95,8 +99,13 @@ export function setupDictationHeap(container: HTMLElement, buttons: HTMLElement,
 			last = now;
 
 			const width = buttons.offsetLeft - LEFT, height = canvas.clientHeight;
-			canvas.width = canvas.clientWidth * scale;
-			canvas.height = height * scale;
+			const pixelWidth = Math.round(canvas.clientWidth * scale), pixelHeight = Math.round(height * scale);
+			if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+				canvas.width = pixelWidth;
+				canvas.height = pixelHeight;
+			}
+			context.resetTransform();
+			context.clearRect(0, 0, pixelWidth, pixelHeight);
 			context.scale(scale, scale);
 			context.fillStyle = style.color;
 
