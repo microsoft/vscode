@@ -479,14 +479,18 @@ suite('ChatSpeechToTextService', () => {
 			outcomes: ['completed'],
 		});
 
-		// Cleanup replaces it, unless the user edits it meanwhile.
-		let edited = false;
+		// Cleanup replaces it, unless the user edits it meanwhile. It doesn't run when the user already did.
+		let edited = false, cleanups = 0;
 		service._configurationService = { getValue: () => true };
 		service._logService = new NullLogService();
 		service._cleanupCts = { value: undefined };
-		service._cleanupWithLanguageModel = async () => { edited = true; return 'Cleaned.'; };
-		const results = [await service._stopAndTranscribe(0, { isTranscriptEdited: () => edited }), await service._stopAndTranscribe(0)];
-		assert.deepStrictEqual(results, ['partial transcript', 'Cleaned.']);
+		service._cleanupWithLanguageModel = async () => { cleanups++; edited = true; return 'Cleaned.'; };
+		const stop = async (options?: IChatSpeechToTextStopOptions) => [await service._stopAndTranscribe(0, options), cleanups];
+		const isTranscriptEdited = () => edited;
+		assert.deepStrictEqual(
+			[await stop({ isTranscriptEdited }), await stop({ isTranscriptEdited }), await stop()],
+			[['partial transcript', 1], ['partial transcript', 1], ['Cleaned.', 2]],
+		);
 	});
 
 	test('handles an initial on-device model error', async () => {
