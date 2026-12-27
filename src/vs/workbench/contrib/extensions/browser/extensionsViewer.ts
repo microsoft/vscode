@@ -397,6 +397,8 @@ export class ExtensionsTree extends WorkbenchAsyncDataTree<IExtensionData, IExte
 				indent: 40,
 				identityProvider,
 				multipleSelectionSupport: false,
+				// Lets the extension editor's page scroll once the tree can't, see `ExtensionEditor.layoutPage`.
+				alwaysConsumeMouseWheel: false,
 				overrideStyles,
 				accessibilityProvider: {
 					getAriaLabel(extensionData: IExtensionData): string {

@@ -25,10 +25,10 @@ import { IRemoteAgentHostLocationPreferenceService } from '../../../../../platfo
 import { ChangeRemoteAgentHostLocationPreferenceCommandId } from '../../../../../platform/agentHost/common/remoteAgentHostLocationPreferenceDialog.js';
 import { CHAT_CATEGORY } from '../../../../../workbench/contrib/chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { IAgentHostSessionsProvider, isAgentHostProvider } from '../../../../common/agentHostSessionsProvider.js';
-import { ISessionsProvider } from '../../../../services/sessions/common/sessionsProvider.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { changeRemoteAgentHostLocationPreference } from '../browser/remoteHostOptions.js';
+import { IAgentHostSessionsProvider, isAgentHostProvider } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
+import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { changeRemoteAgentHostLocationPreference } from '../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteHostOptions.js';
 
 /** A remote host that can have a preferred agent run location, deduplicated by its stable preference key. */
 export interface IRemoteAgentHostLocationTarget {
@@ -136,7 +136,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: ChangeRemoteAgentHostLocationPreferenceCommandId,
-			title: localize2('changeRemoteAgentHostLocationPreference', "Change Preferred Remote Agent Location"),
+			title: localize2('changeRemoteAgentHostLocationPreference', "Configure Remote Agent Run Behavior"),
 			category: CHAT_CATEGORY,
 			f1: true,
 			precondition: ContextKeyExpr.and(
@@ -157,9 +157,14 @@ registerAction2(class extends Action2 {
 		const progressService = accessor.get(IProgressService);
 		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 
-		const targets = collectRemoteAgentHostLocationTargets(remoteAgentHostService.configuredEntries, tunnelAgentHostService.getCachedTunnels());
-		if (targets.length === 0) {
+		const knownTargets = collectRemoteAgentHostLocationTargets(remoteAgentHostService.configuredEntries, tunnelAgentHostService.getCachedTunnels());
+		if (knownTargets.length === 0) {
 			notificationService.info(localize('remoteAgentHostLocation.noHosts', "No remote agent hosts are configured yet. Connect to one first, then change its preferred agent run location."));
+			return;
+		}
+		const targets = knownTargets.filter(target => !locationPreferenceService.isEditorBound(target.preferenceKey));
+		if (targets.length === 0) {
+			notificationService.info(localize('remoteAgentHostLocation.onlyEditorBound', "Agents on your remote hosts run in the VS Code window that shares them. To let agents run in the background, turn on Remote Tunnel Access with Install as a service on the remote computer."));
 			return;
 		}
 

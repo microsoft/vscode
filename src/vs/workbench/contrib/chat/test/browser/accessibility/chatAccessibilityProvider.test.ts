@@ -10,10 +10,17 @@ import { marked } from '../../../../../../base/common/marked/marked.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAccessibleViewService } from '../../../../../../platform/accessibility/browser/accessibleView.js';
+import { withNextActionPredictionSteer } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
+import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ChatAccessibilityProvider } from '../../../browser/accessibility/chatAccessibilityProvider.js';
+import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
+import { ChatAccessibilityProvider, getToolConfirmationAlert } from '../../../browser/accessibility/chatAccessibilityProvider.js';
 import { Response } from '../../../common/model/chatModel.js';
-import { IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatResponseIdentity } from '../../../browser/chat.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
+import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
+import { IChatSuggestedRequestViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 
 suite('ChatAccessibilityProvider', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -26,12 +33,31 @@ suite('ChatAccessibilityProvider', () => {
 	const inline = '`value` and **emphasis** with [a link](https://example.com)';
 	let accessibleViewHint: string;
 	let provider: ChatAccessibilityProvider;
+	let responseIdentity: IChatResponseIdentity | undefined;
 
 	setup(() => {
 		accessibleViewHint = '';
+		responseIdentity = undefined;
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IAccessibleViewService, { getOpenAriaHint: () => accessibleViewHint });
-		provider = instantiationService.createInstance(ChatAccessibilityProvider);
+		provider = instantiationService.createInstance(ChatAccessibilityProvider, () => responseIdentity);
+	});
+
+	test('names the harness answering a chat answered by another agent than its session type serves', () => {
+		const element = createViewModel(store.add(new Response(new MarkdownString('Hello'))));
+		const ownAgent = provider.getAriaLabel(element);
+		responseIdentity = { label: 'Claude', icon: Codicon.claude };
+
+		assert.deepStrictEqual([ownAgent, provider.getAriaLabel(element)], [' Hello', 'Claude:  Hello']);
+	});
+
+	test('distinguishes unsent drafts, with their warning, and assistant steers', () => {
+		const request = upcastPartial<IChatRequestViewModel>({ message: { text: 'Run tests', parts: [] }, messageText: 'Run tests', variables: [] });
+		const draft = upcastPartial<IChatSuggestedRequestViewModel>({ kind: 'suggestedRequest', text: 'Run tests', label: 'Suggested', warning: 'Review first' });
+		const steer = upcastPartial<IChatRequestViewModel>({ ...request, agentHostMetadata: withNextActionPredictionSteer(undefined) });
+		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer)], [
+			'Run tests', 'Suggested draft, not sent: Run tests, Review first', 'Steered by your assistant: Run tests',
+		]);
 	});
 
 	teardown(() => {
@@ -66,6 +92,49 @@ suite('ChatAccessibilityProvider', () => {
 			assert.deepStrictEqual([withoutHint, provider.getAriaLabel(element)], labels);
 		});
 	}
+
+	for (const terminal of [false, true]) {
+		for (const restored of [false, true]) {
+			test(`announces failure in the response label (terminal: ${terminal}, restored: ${restored})`, async () => {
+				const invocation = new ChatToolInvocation({
+					invocationMessage: 'Read issue',
+					toolSpecificData: terminal ? {
+						kind: 'terminal',
+						commandLine: { original: 'npm test' },
+						language: 'bash',
+						terminalCommandState: { exitCode: 2 },
+					} : undefined,
+				}, {
+					id: 'read', displayName: 'Read', modelDescription: 'Read an issue', source: ToolDataSource.Internal,
+				}, 'read', undefined, {});
+				await invocation.didExecuteTool(terminal ? undefined : { content: [], toolResultError: 'Connection refused' });
+				const response = store.add(new Response(restored ? [invocation.toJSON()] : []));
+				if (!restored) {
+					response.updateContent(invocation);
+				}
+				assert.strictEqual(provider.getAriaLabel(createViewModel(response)).trim(), terminal
+					? 'Ran terminal command: npm test\nTool execution failed with exit code 2'
+					: 'Read issue\nTool execution failed: Connection refused');
+			});
+		}
+	}
+
+	test('announces where a terminal command awaiting confirmation runs', () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IKeybindingService, { lookupKeybinding: () => undefined });
+		instantiationService.stub(IContextKeyService, {});
+		const confirmation = (workingDirectory: string) => new ChatToolInvocation({
+			confirmationMessages: { title: 'Run the tests', message: './test.sh' },
+			toolSpecificData: { kind: 'terminal', commandLine: { original: './test.sh' }, language: 'sh', executionTarget: { workingDirectory } },
+		}, {
+			id: 'shell', displayName: 'Run shell command', modelDescription: 'Run a shell command', source: ToolDataSource.Internal,
+		}, 'shell', undefined, {});
+
+		assert.deepStrictEqual(['/work/web', '/work/api'].map(directory => instantiationService.invokeFunction(accessor => getToolConfirmationAlert(accessor, [confirmation(directory)]))), [
+			'Chat confirmation required: Run the tests: ./test.sh (Working directory: /work/web)',
+			'Chat confirmation required: Run the tests: ./test.sh (Working directory: /work/api)',
+		]);
+	});
 
 	test('updates labels when the response content and accessibility hint change', () => {
 		const response = store.add(new Response(new MarkdownString(table)));

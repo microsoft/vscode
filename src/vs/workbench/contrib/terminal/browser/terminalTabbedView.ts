@@ -6,6 +6,7 @@
 import { LayoutPriority, Orientation, Sizing, SplitView } from '../../../../base/browser/ui/splitview/splitview.js';
 import { Disposable, dispose, IDisposable } from '../../../../base/common/lifecycle.js';
 import { Event } from '../../../../base/common/event.js';
+import { isLinux } from '../../../../base/common/platform.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ITerminalChatService, ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, TerminalConnectionState, TerminalDataTransfers } from './terminal.js';
@@ -28,6 +29,7 @@ import { containsDragType } from '../../../../platform/dnd/browser/dnd.js';
 import { getTerminalResourcesFromDragEvent, parseTerminalUri } from './terminalUri.js';
 import type { IProcessDetails } from '../../../../platform/terminal/common/terminalProcess.js';
 import { TerminalContribContextKeyStrings } from '../terminalContribExports.js';
+import { ITerminalAppearanceCustomization } from './terminalActions.js';
 
 const $ = dom.$;
 
@@ -87,6 +89,7 @@ export class TerminalTabbedView extends Disposable {
 		@IStorageService private readonly _storageService: IStorageService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IHoverService private readonly _hoverService: IHoverService,
+		@ITerminalAppearanceCustomization private readonly _appearanceCustomization: ITerminalAppearanceCustomization,
 	) {
 		super();
 
@@ -104,6 +107,8 @@ export class TerminalTabbedView extends Disposable {
 		this._tabList = this._register(this._instantiationService.createInstance(TerminalTabList, this._tabListElement));
 		this._tabListDomElement = this._tabList.getHTMLElement();
 		this._chatEntry = this._register(this._instantiationService.createInstance(TerminalTabsChatEntry, tabListContainer, this._tabContainer));
+		const listResizeObserver = this._register(new dom.DisposableResizeObserver('TerminalTabbedView.tabsList', () => this._tabList.layout(), dom.getWindow(parentElement)));
+		this._register(listResizeObserver.observe(this._tabListElement));
 
 		const terminalOuterContainer = $('.terminal-outer-container');
 		this._terminalContainer = $('.terminal-groups-container');
@@ -212,6 +217,7 @@ export class TerminalTabbedView extends Disposable {
 
 	private _updateChatTerminalsEntry(): void {
 		this._chatEntry?.update();
+		this._tabList.layout();
 	}
 
 	private _getLastListWidth(): number {
@@ -303,7 +309,7 @@ export class TerminalTabbedView extends Disposable {
 	private _addTabTree() {
 		this._splitView.addView({
 			element: this._tabContainer,
-			layout: width => this._tabList.layout(this._height || 0, width),
+			layout: width => this._tabList.layout(undefined, width),
 			minimumSize: TerminalTabsListSizes.NarrowViewWidth,
 			maximumSize: TerminalTabsListSizes.MaximumWidth,
 			onDidChange: () => Disposable.None,
@@ -408,7 +414,15 @@ export class TerminalTabbedView extends Disposable {
 			void this._handleContainerDrop(event);
 		}));
 		this._register(dom.addDisposableListener(terminalContainer, 'mousedown', async (event: MouseEvent) => {
-			const terminal = this._terminalGroupService.activeInstance;
+			const target = event.target;
+			let terminal = this._terminalGroupService.activeInstance;
+			if (isLinux && event.button === 1 && dom.isHTMLElement(target)) {
+				// Pressing a split's host background doesn't focus its xterm before this event bubbles.
+				const pane = target.closest('.terminal-split-pane');
+				if (pane) {
+					terminal = this._terminalGroupService.activeGroup?.terminalInstances.find(instance => pane.contains(instance.domElement)) ?? terminal;
+				}
+			}
 			if (this._terminalGroupService.instances.length > 0 && terminal) {
 				const result = await terminal.handleMouseEvent(event, this._instanceMenu);
 				if (typeof result === 'object' && result.cancelContextMenu) {
@@ -435,24 +449,17 @@ export class TerminalTabbedView extends Disposable {
 				this._cancelContextMenu = true;
 			}
 			if (!this._cancelContextMenu) {
-				const emptyList = this._tabList.getFocus().length === 0;
-				if (!emptyList) {
-					this._terminalGroupService.lastAccessedMenu = 'tab-list';
-				}
-
-				// Put the focused item first as it's used as the first positional argument
-				const selectedInstances = this._tabList.getSelectedElements();
-				const focusedInstance = this._tabList.getFocusedElements()?.[0];
-				if (focusedInstance) {
-					selectedInstances.splice(selectedInstances.findIndex(e => e.instanceId === focusedInstance.instanceId), 1);
-					selectedInstances.unshift(focusedInstance);
-				}
-
-				openContextMenu(dom.getWindow(this._tabContainer), event, selectedInstances, emptyList ? this._tabsListEmptyMenu : this._tabsListMenu, this._contextMenuService, emptyList ? this._getTabActions() : undefined);
+				this._openTabContextMenu(event, event.detail === 0 && event.button !== 2 ? 'keyboardContext' : 'pointerContext');
 			}
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			this._cancelContextMenu = false;
+		}));
+		// The list consumes Shift+F10 and the ContextMenu key, so no contextmenu event reaches the tab container
+		this._register(this._tabList.onContextMenu(e => {
+			if (this._appearanceCustomization.enabled && dom.isKeyboardEvent(e.browserEvent) && e.element && dom.isHTMLElement(e.anchor)) {
+				this._openTabContextMenu(e.anchor, 'keyboardContext');
+			}
 		}));
 		this._register(dom.addDisposableListener(terminalContainer.ownerDocument, 'keydown', (event: KeyboardEvent) => {
 			terminalContainer.classList.toggle('alt-active', !!event.altKey);
@@ -472,6 +479,29 @@ export class TerminalTabbedView extends Disposable {
 		this._register(dom.addDisposableListener(this._tabContainer, dom.EventType.FOCUS_OUT, () => {
 			this._terminalTabsFocusContextKey.set(false);
 		}));
+	}
+
+	private _openTabContextMenu(anchor: MouseEvent | HTMLElement, entryPoint: 'pointerContext' | 'keyboardContext'): void {
+		const emptyList = this._tabList.getFocus().length === 0;
+		if (!emptyList) {
+			this._terminalGroupService.lastAccessedMenu = 'tab-list';
+		}
+
+		// Use only the focused item unless it belongs to the selection; put it first.
+		let selectedInstances = this._tabList.getSelectedElements();
+		const focusedInstance = this._tabList.getFocusedElements()?.[0];
+		if (focusedInstance) {
+			const focusedIndex = selectedInstances.findIndex(e => e.instanceId === focusedInstance.instanceId);
+			if (focusedIndex === -1) {
+				selectedInstances = [focusedInstance];
+			} else {
+				selectedInstances.splice(focusedIndex, 1);
+				selectedInstances.unshift(focusedInstance);
+			}
+		}
+
+		const appearanceActions = emptyList || !this._appearanceCustomization.enabled ? undefined : this._appearanceCustomization.createMenuActions(selectedInstances, this._tabListDomElement, entryPoint, dom.isHTMLElement(anchor) ? anchor : { x: anchor.clientX, y: anchor.clientY });
+		openContextMenu(dom.getWindow(this._tabContainer), anchor, selectedInstances, emptyList ? this._tabsListEmptyMenu : this._tabsListMenu, this._contextMenuService, emptyList ? this._getTabActions() : undefined, appearanceActions);
 	}
 
 	private _shouldHandleEmptyAreaDrop(event: DragEvent): boolean {

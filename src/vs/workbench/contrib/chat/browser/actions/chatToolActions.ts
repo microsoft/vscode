@@ -66,6 +66,10 @@ abstract class ToolConfirmationAction extends Action2 {
 			widget.focusInput();
 			return;
 		}
+		// A question may be the active page. Never fall back to approving a hidden tool.
+		if (widget?.inputPart.hasActiveToolConfirmationCarousel) {
+			return;
+		}
 		const lastItem = widget?.viewModel?.getItems().at(-1);
 		if (!isResponseVM(lastItem)) {
 			return;
@@ -122,7 +126,7 @@ class SkipToolConfirmation extends ToolConfirmationAction {
 	}
 
 	protected override getReason(): ConfirmedReason {
-		return { type: ToolConfirmKind.Skipped };
+		return { type: ToolConfirmKind.Skipped, source: 'user' };
 	}
 }
 

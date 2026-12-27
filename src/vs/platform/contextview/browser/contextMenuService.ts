@@ -57,16 +57,19 @@ export class ContextMenuService extends Disposable implements IContextMenuServic
 
 		delegate = ContextMenuMenuDelegate.transform(delegate, this.menuService, this.contextKeyService);
 
-		this.contextMenuHandler.showContextMenu({
+		const didShow = this.contextMenuHandler.showContextMenu({
 			...delegate,
 			onHide: (didCancel) => {
 				delegate.onHide?.(didCancel);
 
+				ModifierKeyEmitter.getInstance().resetKeyStatus();
 				this._onDidHideContextMenu.fire();
 			}
 		});
-		ModifierKeyEmitter.getInstance().resetKeyStatus();
-		this._onDidShowContextMenu.fire();
+		if (didShow) {
+			delegate.onShow?.();
+			this._onDidShowContextMenu.fire();
+		}
 	}
 }
 

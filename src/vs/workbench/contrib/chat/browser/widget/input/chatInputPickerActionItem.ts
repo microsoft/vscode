@@ -3,9 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getActiveWindow } from '../../../../../../base/browser/dom.js';
+import './media/chatInputPicker.css';
+import { $, addDisposableListener, EventType, getActiveElement, getActiveWindow, getWindow, isHTMLElement, reset } from '../../../../../../base/browser/dom.js';
 import { IAction } from '../../../../../../base/common/actions.js';
+import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 import { AnchorPosition } from '../../../../../../base/common/layout.js';
+import { DisposableStore, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, IObservable } from '../../../../../../base/common/observable.js';
 import { ActionWidgetDropdownActionViewItem } from '../../../../../../platform/actions/browser/actionWidgetDropdownActionViewItem.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -30,6 +34,9 @@ export interface IChatInputPickerOptions {
 	readonly minimal?: IObservable<boolean>;
 
 	readonly listOptions?: IActionListOptions;
+
+	/** Context view layer used when the picker is hosted inside another context view. */
+	readonly contextViewLayer?: number;
 }
 
 export function withChatInputPickerMotion(listOptions: IActionListOptions | undefined): IActionListOptions {
@@ -37,6 +44,59 @@ export function withChatInputPickerMotion(listOptions: IActionListOptions | unde
 		...withActionWidgetDropdownMotion(listOptions),
 		anchorPosition: AnchorPosition.ABOVE,
 	};
+}
+
+export function renderModelChipChevron(): HTMLElement {
+	const chevron = renderIcon(Codicon.chevronDown);
+	chevron.classList.add('chat-phone-input-chip-chevron');
+	chevron.ariaHidden = 'true';
+	return chevron;
+}
+
+export function renderChatInputPickerSplit(container: HTMLElement, primaryButton = $('a'), secondaryButton = $('a')): { primaryButton: HTMLElement; secondaryButton: HTMLElement } {
+	container.classList.add('chat-input-picker-split');
+	container.role = 'group';
+	container.tabIndex = -1;
+	container.removeAttribute('aria-haspopup');
+	container.removeAttribute('aria-expanded');
+	primaryButton.classList.add('chat-input-picker-split-button', 'chat-input-picker-split-primary');
+	secondaryButton.classList.add('chat-input-picker-split-button', 'chat-input-picker-split-secondary');
+	for (const button of [primaryButton, secondaryButton]) {
+		button.role = 'button';
+		button.tabIndex = container.ariaDisabled === 'true' ? -1 : 0;
+		button.ariaDisabled = container.ariaDisabled;
+		button.ariaHasPopup ??= 'true';
+		button.ariaExpanded ??= 'false';
+	}
+	if (primaryButton.parentElement !== container || secondaryButton.parentElement !== container) {
+		reset(container, primaryButton, secondaryButton);
+	}
+	return { primaryButton, secondaryButton };
+}
+
+export function trackChatInputPickerFocus(container: HTMLElement, input?: { container: HTMLElement; editor: HTMLElement; focus(): void }): IDisposable {
+	const store = new DisposableStore();
+	const targetWindow = getWindow(container);
+	container.classList.add('chat-input-picker-focus-scope');
+	// Popup focus restoration can inherit :focus-visible from an input even after a pointer dismissal.
+	store.add(addDisposableListener(targetWindow, EventType.POINTER_DOWN, e => {
+		container.classList.add('pointer-focus');
+		if (!input || e.button !== 0 || !isHTMLElement(e.target) || !e.target.classList.contains('context-view-block')) {
+			return;
+		}
+		if (!getActiveElement(container.ownerDocument)?.closest('.chat-model-picker-widget')) {
+			return;
+		}
+		// The backdrop consumes the press, so the editor won't receive its usual mousedown.
+		const target = container.ownerDocument.elementsFromPoint(e.clientX, e.clientY).find(element => element !== e.target);
+		if (target && (target === input.container || input.editor.contains(target))) {
+			e.preventDefault();
+			input.focus();
+		}
+	}, true));
+	store.add(addDisposableListener(targetWindow, EventType.KEY_DOWN, () => container.classList.remove('pointer-focus'), true));
+	store.add(toDisposable(() => container.classList.remove('chat-input-picker-focus-scope', 'pointer-focus')));
+	return store;
 }
 
 /**

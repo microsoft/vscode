@@ -12,7 +12,7 @@ export class FakeCopilotTokenManager implements ICompletionsCopilotTokenManager 
 	private _token: CopilotToken;
 
 	constructor() {
-		this._token = FakeCopilotTokenManager.createTestCopilotToken({ token: 'tid=test;rt=1' });
+		this._token = FakeCopilotTokenManager.createTestCopilotToken({ token: 'tid=test', restricted_telemetry: true });
 	}
 
 	get token(): CopilotToken | undefined {

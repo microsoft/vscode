@@ -8,6 +8,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IStorageChangeEvent } from '../../../../../base/parts/storage/common/storage.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -15,12 +16,38 @@ import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { AgentSessionApprovalKind, AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentSessionApprovalModel.js';
-import { IChat, ISession, SessionRemoteConnectionStatus, SessionStatus } from '../../../../services/sessions/common/session.js';
-import { IActiveSession, ISessionsChangeEvent, ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { BlockedSessionReason, BlockedSessions, IBlockedSession } from '../../../blockedSessions/browser/blockedSessions.js';
+import { IAgentHostFilterEntry, IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
+import { IChat, ISession, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { BlockedSessionReason, BlockedSessions, IBlockedSession } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { BlockedSessionsCIFixModel } from '../../browser/blockedSessionsCIFixModel.js';
 import { BlockedSessionsIndicatorModel, RequiresInputKind } from '../../browser/blockedSessionsIndicatorModel.js';
+import { ITestSessionWithChat, testGridPanes } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+
+class PausedStorageEventsService extends InMemoryStorageService {
+	private paused = false;
+	private readonly pendingChanges: { readonly scope: StorageScope; readonly event: IStorageChangeEvent }[] = [];
+
+	pauseChangeEvents(): void {
+		this.paused = true;
+	}
+
+	flushChangeEvents(): void {
+		this.paused = false;
+		for (const change of this.pendingChanges.splice(0)) {
+			super.emitDidChangeValue(change.scope, change.event);
+		}
+	}
+
+	protected override emitDidChangeValue(scope: StorageScope, event: IStorageChangeEvent): void {
+		if (this.paused) {
+			this.pendingChanges.push({ scope, event });
+			return;
+		}
+		super.emitDidChangeValue(scope, event);
+	}
+}
 
 suite('BlockedSessionsIndicatorModel', () => {
 
@@ -35,6 +62,7 @@ suite('BlockedSessionsIndicatorModel', () => {
 		const approvalModel = new TestApprovalModel();
 		const ciFixModel = new TestCIFixModel();
 		const sessionsService = new TestSessionsService();
+		const filterService = new TestAgentHostFilterService(store.add(new Emitter<void>()));
 		const productService = { quality: options?.quality ?? 'insider' } as unknown as IProductService;
 		const instantiationService = new class extends mock<IInstantiationService>() { }();
 		const model = store.add(new BlockedSessionsIndicatorModel(
@@ -47,23 +75,147 @@ suite('BlockedSessionsIndicatorModel', () => {
 			options?.logService ?? new NullLogService(),
 			storageService,
 			sessionsManagementService,
+			filterService,
 		));
 		// Keep the derived live so it recomputes on visibility/dismissal changes.
 		store.add(autorun(reader => { model.blockedSessions.read(reader); }));
-		return { model, blockedModel, approvalModel, ciFixModel, sessionsService, storageService, sessionsManagementService };
+		return { model, blockedModel, approvalModel, ciFixModel, sessionsService, storageService, sessionsManagementService, filterService };
 	}
 
 	function blockedIds(model: BlockedSessionsIndicatorModel): string[] {
 		return model.blockedSessions.get().map(entry => entry.session.sessionId);
 	}
 
-	test('excludes visible sessions from the blocked set', () => {
+	function unacknowledgedBlockedIds(model: BlockedSessionsIndicatorModel): string[] {
+		return model.unacknowledgedBlockedSessions.get().map(entry => entry.session.sessionId);
+	}
+
+	function reminderIds(model: BlockedSessionsIndicatorModel): string[] {
+		return model.reminderSessions.get().map(entry => entry.session.sessionId);
+	}
+
+	function attentionCount(model: BlockedSessionsIndicatorModel): number {
+		return model.attentionSessionCount.get();
+	}
+
+	test('excludes visible sessions and keeps unseen away sessions in the full attention set', () => {
 		const { model, blockedModel, sessionsService } = createModel();
 		const s1 = new TestSession('s1');
 		const s2 = new TestSession('s2');
 		blockedModel.setBlocked([needsInput(s1), needsInput(s2)]);
 		sessionsService.setVisible([s1]);
-		assert.deepStrictEqual(blockedIds(model), ['s2']);
+		assert.deepStrictEqual({
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+			attentionCount: attentionCount(model),
+		}, {
+			blocked: ['s2'],
+			unacknowledged: ['s2'],
+			reminders: [],
+			attentionCount: 2,
+		});
+	});
+
+	test('scopes the blocked set, count and label to the selected host providers', () => {
+		const { model, blockedModel, approvalModel, filterService } = createModel();
+		const remote = new TestSession('remote', 'remote-host');
+		const sandboxOne = new TestSession('sandbox-one', 'sandbox-one-host');
+		const sandboxTwo = new TestSession('sandbox-two', 'sandbox-two-host');
+		approvalModel.setApproval(remote.resource, approval(AgentSessionApprovalKind.Question));
+		approvalModel.setApproval(sandboxOne.resource, approval(AgentSessionApprovalKind.Terminal));
+		approvalModel.setApproval(sandboxTwo.resource, approval(AgentSessionApprovalKind.Terminal));
+		blockedModel.setBlocked([needsInput(remote), needsInput(sandboxOne), needsInput(sandboxTwo)]);
+
+		const snapshot = () => {
+			const ids = blockedIds(model);
+			return { ids, label: ids.length ? model.getRequiresInputLabel(ids.length, model.requiresInputKind.get()) : undefined };
+		};
+		filterService.setSelectedProviders(['remote-host']);
+		const remoteScope = snapshot();
+		filterService.setSelectedProviders(['sandbox-one-host', 'sandbox-two-host']);
+		const groupedScope = snapshot();
+		filterService.setSelectedProviders([]);
+		const emptyGroup = snapshot();
+		filterService.setSelectedProviders(['sandbox-two-host']);
+		const changedMembership = snapshot();
+		filterService.setSelectedProviders(undefined);
+
+		assert.deepStrictEqual({ remoteScope, groupedScope, emptyGroup, changedMembership, unscoped: snapshot() }, {
+			remoteScope: { ids: ['remote'], label: '1 session has a question' },
+			groupedScope: { ids: ['sandbox-one', 'sandbox-two'], label: '2 sessions require terminal approval' },
+			emptyGroup: { ids: [], label: undefined },
+			changedMembership: { ids: ['sandbox-two'], label: '1 session requires terminal approval' },
+			unscoped: { ids: ['remote', 'sandbox-one', 'sandbox-two'], label: '3 sessions require input' },
+		});
+	});
+
+	test('does not request a blink for an excluded host or when switching into its scope', () => {
+		const { model, blockedModel, filterService } = createModel();
+		filterService.setSelectedProviders(['remote-host']);
+		let blinkRequests = 0;
+		store.add(model.onDidRequestBlink(() => blinkRequests++));
+		blockedModel.setBlocked([needsInput(new TestSession('sandbox', 'sandbox-host'))]);
+		const excluded = { ids: blockedIds(model), blink: model.consumePendingBlink(), blinkRequests };
+		filterService.setSelectedProviders(['sandbox-host']);
+
+		assert.deepStrictEqual({ excluded, selected: { ids: blockedIds(model), blink: model.consumePendingBlink(), blinkRequests } }, {
+			excluded: { ids: [], blink: false, blinkRequests: 0 },
+			selected: { ids: ['sandbox'], blink: false, blinkRequests: 0 },
+		});
+	});
+
+	test('drops a queued blink when its host is excluded before the blink plays', () => {
+		const { model, blockedModel, filterService } = createModel();
+		filterService.setSelectedProviders(['sandbox-host']);
+		blockedModel.setBlocked([needsInput(new TestSession('sandbox', 'sandbox-host'))]);
+		filterService.setSelectedProviders(['remote-host']);
+		filterService.setSelectedProviders(['sandbox-host']);
+
+		assert.deepStrictEqual({ ids: blockedIds(model), blink: model.consumePendingBlink() }, { ids: ['sandbox'], blink: false });
+	});
+
+	test('ignore all acknowledges only the selected host and survives scope changes', () => {
+		const { model, blockedModel, filterService } = createModel();
+		const remote = new TestSession('remote', 'remote-host');
+		const sandbox = new TestSession('sandbox', 'sandbox-host');
+		blockedModel.setBlocked([needsInput(remote), needsInput(sandbox)]);
+		filterService.setSelectedProviders(['remote-host']);
+		model.ignoreAllSessions();
+		filterService.setSelectedProviders(['sandbox-host']);
+		const sandboxScope = blockedIds(model);
+		filterService.setSelectedProviders(['remote-host']);
+		const remoteScope = blockedIds(model);
+		filterService.setSelectedProviders(undefined);
+
+		assert.deepStrictEqual({ sandboxScope, remoteScope, unscoped: blockedIds(model) }, {
+			sandboxScope: ['sandbox'],
+			remoteScope: [],
+			unscoped: ['sandbox'],
+		});
+	});
+
+	test('tracks requests arriving and resolving while their host is excluded', () => {
+		const { model, blockedModel, filterService } = createModel();
+		const sandbox = new TestSession('sandbox', 'sandbox-host');
+		filterService.setSelectedProviders(['sandbox-host']);
+		blockedModel.setBlocked([needsInput(sandbox)]);
+		model.ignoreAllSessions();
+		filterService.setSelectedProviders(['remote-host']);
+		blockedModel.setBlocked([]);
+		blockedModel.setBlocked([needsInput(sandbox)]);
+		const excluded = blockedIds(model);
+		filterService.setSelectedProviders(['sandbox-host']);
+		const newRequest = blockedIds(model);
+		filterService.setSelectedProviders(['remote-host']);
+		blockedModel.setBlocked([]);
+		filterService.setSelectedProviders(['sandbox-host']);
+
+		assert.deepStrictEqual({ excluded, newRequest, resolved: blockedIds(model) }, {
+			excluded: [],
+			newRequest: ['sandbox'],
+			resolved: [],
+		});
 	});
 
 	test('excludes sessions whose CI fix is being submitted', () => {
@@ -87,36 +239,85 @@ suite('BlockedSessionsIndicatorModel', () => {
 		const s1 = new TestSession('s1');
 		sessionsService.setVisible([s1]);
 		blockedModel.setBlocked([needsInput(s1)]);
-		assert.strictEqual(model.consumePendingBlink(), false);
+		assert.deepStrictEqual({
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+			blink: model.consumePendingBlink(),
+		}, {
+			blocked: [],
+			unacknowledged: [],
+			reminders: [],
+			blink: false,
+		});
 	});
 
-	test('acknowledges a blocked session when it becomes visible', () => {
+	test('shows a compact reminder after leaving a viewed unresolved session', () => {
 		const { model, blockedModel, sessionsService } = createModel();
 		const s1 = new TestSession('s1');
 		blockedModel.setBlocked([needsInput(s1)]);
 		assert.strictEqual(model.consumePendingBlink(), true);
 
 		sessionsService.setVisible([s1]);
-		assert.deepStrictEqual({ blocked: blockedIds(model), blink: model.consumePendingBlink() }, { blocked: [], blink: false });
+		const visible = {
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+			attentionCount: attentionCount(model),
+			blink: model.consumePendingBlink(),
+		};
 
 		sessionsService.setVisible([]);
-		assert.deepStrictEqual({ blocked: blockedIds(model), blink: model.consumePendingBlink() }, { blocked: [], blink: false });
+		assert.deepStrictEqual({
+			visible,
+			away: {
+				blocked: blockedIds(model),
+				unacknowledged: unacknowledgedBlockedIds(model),
+				reminders: reminderIds(model),
+				attentionCount: attentionCount(model),
+				blink: model.consumePendingBlink(),
+			},
+		}, {
+			visible: { blocked: [], unacknowledged: [], reminders: [], attentionCount: 1, blink: false },
+			away: { blocked: ['s1'], unacknowledged: [], reminders: ['s1'], attentionCount: 1, blink: false },
+		});
 	});
 
-	test('keeps an approval acknowledged when its chat model reloads', () => {
+	test('keeps a viewed approval as a reminder while its chat model reloads', () => {
 		const { model, blockedModel, approvalModel, sessionsService } = createModel();
 		const s1 = new TestSession('s1');
 		approvalModel.setApproval(s1.resource, approval(AgentSessionApprovalKind.Terminal, new Date(1000), 'tool-call-1'));
 		blockedModel.setBlocked([needsInput(s1)]);
 		sessionsService.setVisible([s1]);
+		const visible = {
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+		};
 		sessionsService.setVisible([]);
 
 		approvalModel.setApproval(s1.resource, undefined);
 		approvalModel.setApproval(s1.resource, approval(AgentSessionApprovalKind.Terminal, new Date(2000), 'tool-call-1'));
-		const afterReload = blockedIds(model);
+		const afterReload = {
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+		};
 		approvalModel.setApproval(s1.resource, approval(AgentSessionApprovalKind.Terminal, new Date(3000), 'tool-call-2'));
 
-		assert.deepStrictEqual({ afterReload, afterNewApproval: blockedIds(model) }, { afterReload: [], afterNewApproval: ['s1'] });
+		assert.deepStrictEqual({
+			visible,
+			afterReload,
+			afterNewApproval: {
+				blocked: blockedIds(model),
+				unacknowledged: unacknowledgedBlockedIds(model),
+				reminders: reminderIds(model),
+			},
+		}, {
+			visible: { blocked: [], unacknowledged: [], reminders: [] },
+			afterReload: { blocked: ['s1'], unacknowledged: [], reminders: ['s1'] },
+			afterNewApproval: { blocked: ['s1'], unacknowledged: ['s1'], reminders: [] },
+		});
 	});
 
 	test('blinks again when an additional, not-yet-visible session becomes blocked', () => {
@@ -142,13 +343,23 @@ suite('BlockedSessionsIndicatorModel', () => {
 		assert.strictEqual(model.consumePendingBlink(), false);
 	});
 
-	test('does not blink when a queued block becomes visible then remains acknowledged', () => {
+	test('does not blink when a queued block becomes visible then resurfaces away', () => {
 		const { model, blockedModel, sessionsService } = createModel();
 		const s1 = new TestSession('s1');
 		blockedModel.setBlocked([needsInput(s1)]);
 		sessionsService.setVisible([s1]);
 		sessionsService.setVisible([]);
-		assert.deepStrictEqual({ blocked: blockedIds(model), blink: model.consumePendingBlink() }, { blocked: [], blink: false });
+		assert.deepStrictEqual({
+			blocked: blockedIds(model),
+			unacknowledged: unacknowledgedBlockedIds(model),
+			reminders: reminderIds(model),
+			blink: model.consumePendingBlink(),
+		}, {
+			blocked: ['s1'],
+			unacknowledged: [],
+			reminders: ['s1'],
+			blink: false,
+		});
 	});
 
 	test('does not blink when a queued block unblocks before the blink plays', () => {
@@ -318,7 +529,7 @@ suite('BlockedSessionsIndicatorModel', () => {
 		});
 	});
 
-	for (const acknowledge of ['ignore', 'view', 'approve'] as const) {
+	for (const acknowledge of ['ignore', 'approve'] as const) {
 		test(`persists ${acknowledge} acknowledgements across reload`, () => {
 			const first = createModel();
 			const session = new TestSession('input');
@@ -328,10 +539,6 @@ suite('BlockedSessionsIndicatorModel', () => {
 			switch (acknowledge) {
 				case 'ignore':
 					first.model.ignoreSession(session);
-					break;
-				case 'view':
-					first.sessionsService.setVisible([session]);
-					first.sessionsService.setVisible([]);
 					break;
 				case 'approve':
 					first.model.dismissApproval({ session, approvalId: agentSessionApprovalId(pendingApproval) });
@@ -345,6 +552,30 @@ suite('BlockedSessionsIndicatorModel', () => {
 			assert.deepStrictEqual({ blocked: blockedIds(restored.model), blink: restored.model.consumePendingBlink() }, { blocked: [], blink: false });
 		});
 	}
+
+	test('viewing a blocked session persists a reminder without ignoring it', () => {
+		const first = createModel();
+		const session = new TestSession('input');
+		first.blockedModel.setBlocked([needsInput(session)]);
+		first.sessionsService.setVisible([session]);
+		first.sessionsService.setVisible([]);
+		first.model.dispose();
+
+		const restored = createModel({ storageService: first.storageService });
+		restored.blockedModel.setBlocked([needsInput(session)]);
+
+		assert.deepStrictEqual({
+			blocked: blockedIds(restored.model),
+			unacknowledged: unacknowledgedBlockedIds(restored.model),
+			reminders: reminderIds(restored.model),
+			stored: restored.storageService.getObject(storageKey, StorageScope.PROFILE),
+		}, {
+			blocked: ['input'],
+			unacknowledged: [],
+			reminders: ['input'],
+			stored: [['input', { occurrenceId: 'needsInput', reason: BlockedSessionReason.NeedsInput, kind: 'viewed' }]],
+		});
+	});
 
 	test('keeps restored input ignores while a provider is temporarily absent', () => {
 		const first = createModel();
@@ -447,6 +678,50 @@ suite('BlockedSessionsIndicatorModel', () => {
 				['c', { occurrenceId: 'failingCI:sha', reason: BlockedSessionReason.FailingCI }],
 				['a', { occurrenceId: 'failingCI:new-sha', reason: BlockedSessionReason.FailingCI }],
 			],
+		});
+	});
+
+	test('preserves an external ignore when the same occurrence is viewed before its storage event arrives', () => {
+		const storageService = store.add(new PausedStorageEventsService());
+		const first = createModel({ storageService });
+		const second = createModel({ storageService });
+		const session = new TestSession('input');
+		first.blockedModel.setBlocked([needsInput(session)]);
+		second.blockedModel.setBlocked([needsInput(session)]);
+
+		storageService.pauseChangeEvents();
+		first.model.ignoreSession(session);
+		second.sessionsService.setVisible([session]);
+		second.sessionsService.setVisible([]);
+		const beforeStorageEvent = {
+			blocked: blockedIds(second.model),
+			unacknowledged: unacknowledgedBlockedIds(second.model),
+			reminders: reminderIds(second.model),
+			stored: storageService.getObject(storageKey, StorageScope.PROFILE),
+		};
+		storageService.flushChangeEvents();
+
+		assert.deepStrictEqual({
+			beforeStorageEvent,
+			afterStorageEvent: {
+				blocked: blockedIds(second.model),
+				unacknowledged: unacknowledgedBlockedIds(second.model),
+				reminders: reminderIds(second.model),
+				stored: storageService.getObject(storageKey, StorageScope.PROFILE),
+			},
+		}, {
+			beforeStorageEvent: {
+				blocked: [],
+				unacknowledged: [],
+				reminders: [],
+				stored: [['input', { occurrenceId: 'needsInput', reason: BlockedSessionReason.NeedsInput }]],
+			},
+			afterStorageEvent: {
+				blocked: [],
+				unacknowledged: [],
+				reminders: [],
+				stored: [['input', { occurrenceId: 'needsInput', reason: BlockedSessionReason.NeedsInput }]],
+			},
 		});
 	});
 
@@ -599,7 +874,7 @@ suite('BlockedSessionsIndicatorModel', () => {
 		});
 	});
 
-	for (const invalid of ['{', '{}', '[null]', '[["ci", null]]', '[["ci", {"occurrenceId": 1, "reason": "failingCI"}]]', '[["ci", {"occurrenceId": "sha", "reason": "invalid"}]]']) {
+	for (const invalid of ['{', '{}', '[null]', '[["ci", null]]', '[["ci", {"occurrenceId": 1, "reason": "failingCI"}]]', '[["ci", {"occurrenceId": "sha", "reason": "invalid"}]]', '[["ci", {"occurrenceId": "sha", "reason": "failingCI", "kind": "invalid"}]]']) {
 		test(`logs and recovers from invalid persisted state: ${invalid}`, () => {
 			const storageService = store.add(new InMemoryStorageService());
 			storageService.store(storageKey, invalid, StorageScope.PROFILE, StorageTarget.MACHINE);
@@ -617,7 +892,7 @@ suite('BlockedSessionsIndicatorModel', () => {
 				blocked: blockedIds(model),
 				stored: storageService.getObject(storageKey, StorageScope.PROFILE),
 			}, {
-				warnings: ['[BlockedSessionsIndicator] Failed to load ignored occurrences'],
+				warnings: ['[BlockedSessionsIndicator] Failed to load acknowledged occurrences'],
 				blocked: [],
 				stored: [['ci', { occurrenceId: 'failingCI:sha', reason: BlockedSessionReason.FailingCI }]],
 			});
@@ -650,10 +925,25 @@ class TestSession extends mock<ISession>() {
 	override readonly status = observableValue('status', SessionStatus.Completed);
 	override readonly remoteConnectionStatus = observableValue<SessionRemoteConnectionStatus>('remoteConnectionStatus', { kind: 'connected' });
 
-	constructor(override readonly sessionId: string) {
+	constructor(override readonly sessionId: string, override readonly providerId: string = 'test-provider') {
 		super();
 		this.resource = URI.parse(`test-session:/${sessionId}`);
 		this.chats = constObservable([upcastPartial<IChat>({ resource: this.resource })]);
+	}
+}
+
+class TestAgentHostFilterService extends mock<IAgentHostFilterService>() {
+	override readonly onDidChange;
+	override selectedHost: IAgentHostFilterEntry | undefined;
+
+	constructor(private readonly _onDidChange: Emitter<void>) {
+		super();
+		this.onDidChange = _onDidChange.event;
+	}
+
+	setSelectedProviders(providerIds: readonly string[] | undefined): void {
+		this.selectedHost = providerIds === undefined ? undefined : upcastPartial<IAgentHostFilterEntry>({ providerIds });
+		this._onDidChange.fire();
 	}
 }
 
@@ -733,9 +1023,10 @@ class TestCIFixModel {
 }
 
 class TestSessionsService {
-	readonly visibleSessions = observableValue<readonly (IActiveSession | undefined)[]>('visible', []);
+	readonly visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visible', []);
+	readonly slotPanes = testGridPanes(this.visibleSessions);
 
 	setVisible(sessions: readonly TestSession[]): void {
-		this.visibleSessions.set(sessions as unknown as readonly IActiveSession[], undefined);
+		this.visibleSessions.set(sessions as unknown as readonly ITestSessionWithChat[], undefined);
 	}
 }

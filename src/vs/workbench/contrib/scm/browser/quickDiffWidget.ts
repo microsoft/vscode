@@ -384,7 +384,7 @@ class QuickDiffWidget extends PeekViewWidget {
 
 	protected _fillBody(container: HTMLElement): void {
 		const options: IDiffEditorOptions = {
-			diffAlgorithm: 'advanced',
+			diffAlgorithm: 'advanced-wasm',
 			fixedOverflowWidgets: true,
 			ignoreTrimWhitespace: false,
 			minimap: { enabled: false },
@@ -394,7 +394,6 @@ class QuickDiffWidget extends PeekViewWidget {
 			renderOverviewRuler: false,
 			renderSideBySide: false,
 			scrollbar: {
-				verticalScrollbarSize: 14,
 				horizontal: 'auto',
 				useShadows: true,
 				verticalHasArrows: false,
@@ -442,6 +441,10 @@ class QuickDiffWidget extends PeekViewWidget {
 		}
 
 		this.diffEditor.revealLinesInCenter(start, end, ScrollType.Immediate);
+
+		// Place the cursor of the embedded editor on the change so that
+		// moving focus into the widget keeps the change in view
+		this.diffEditor.getModifiedEditor().setPosition(new Position(Math.max(1, change.modifiedStartLineNumber), 1));
 	}
 
 	private _applyTheme(theme: IColorTheme) {
@@ -539,6 +542,11 @@ export class QuickDiffEditorController extends Disposable implements IEditorCont
 					bottom: 0;
 					border-top-width: 0;
 					border-bottom-width: 0;
+				}
+
+				.monaco-editor .margin-view-overlays .dirty-diff-deleted.top:hover::after {
+					top: 0;
+					bottom: auto;
 				}
 			`;
 		} else {

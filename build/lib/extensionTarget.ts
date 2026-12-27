@@ -29,42 +29,30 @@ export function isAlpineLinux(): boolean {
  */
 const supportedTargets = new Set([
 	'win32-x64', 'win32-arm64',
-	'linux-x64', 'linux-arm64', 'linux-armhf',
+	'linux-x64', 'linux-arm64',
 	'alpine-x64', 'alpine-arm64',
 	'darwin-x64', 'darwin-arm64',
 ]);
 
 /**
- * Normalizes an architecture (from `VSCODE_ARCH` or `process.arch`) to the suffix used
- * by the marketplace target platform identifiers.
- */
-function toTargetArch(arch: string): string {
-	switch (arch) {
-		case 'arm': return 'armhf';
-		default: return arch;
-	}
-}
-
-/**
- * Returns the marketplace target platform (e.g. `win32-x64`, `linux-armhf`, `alpine-x64`)
+ * Returns the marketplace target platform (e.g. `win32-x64`, `linux-arm64`, `alpine-x64`)
  * for the given platform and architecture. Mirrors the `TargetPlatform` enum in
  * `src/vs/platform/extensions/common/extensions.ts`.
  *
  * @returns the target platform string, or `undefined` when the combination is not a supported
- * marketplace target (e.g. an unsupported OS or architecture such as `win32-ia32` or `linux-riscv64`).
+ * marketplace target (e.g. an unsupported OS or architecture such as `win32-ia32`, `linux-armhf`, or `linux-riscv64`).
  */
 export function getExtensionTarget(platform: string, arch: string, isAlpine: () => boolean = isAlpineLinux): string | undefined {
-	const targetArch = toTargetArch(arch);
 	let target: string | undefined;
 	switch (platform) {
 		case 'darwin':
-			target = `darwin-${targetArch}`;
+			target = `darwin-${arch}`;
 			break;
 		case 'win32':
-			target = `win32-${targetArch}`;
+			target = `win32-${arch}`;
 			break;
 		case 'linux':
-			target = isAlpine() ? `alpine-${targetArch}` : `linux-${targetArch}`;
+			target = isAlpine() ? `alpine-${arch}` : `linux-${arch}`;
 			break;
 	}
 	return target && supportedTargets.has(target) ? target : undefined;
