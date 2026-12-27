@@ -42,6 +42,11 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 35000, undefined, true), '35 seconds');
 			strictEqual(fromNow(Date.now() + 4 * 60 * 60 * 1000, false, true), 'in 4 hours');
 		});
+		test('near future with and without the now label', () => {
+			const future = Date.now() + 5000;
+			strictEqual(fromNow(future), 'now');
+			strictEqual(fromNow(future, true, true, true), 'in 5 seconds');
+		});
 		test('disallowNow', () => {
 			strictEqual(fromNow(Date.now() - 5000), 'now');
 			strictEqual(fromNow(Date.now() - 5000, undefined, undefined, false), 'now');
