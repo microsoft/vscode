@@ -5967,6 +5967,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			}
 		}));
 
+		let isFinalized = false;
 		store.add(autorun(reader => {
 			const tc = part$.read(reader).toolCall;
 			// A tool search this client asked to approve may be approved by another client first. Settle the
@@ -5988,8 +5989,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (cancellation && !invocation.cancelFromStreaming({ type: cancellation.reason }, cancellation.reasonMessage)) {
 				IChatToolInvocation.confirmWith(invocation, { type: cancellation.reason });
 			}
-			if ((tc.status === ToolCallStatus.Cancelled || tc.status === ToolCallStatus.Completed)
-				&& !IChatToolInvocation.isComplete(invocation, reader)) {
+			if ((tc.status === ToolCallStatus.Cancelled || tc.status === ToolCallStatus.Completed) && !isFinalized) {
+				isFinalized = true;
 				this._finalizeToolInvocation(invocation, tc, opts);
 			}
 		}));
@@ -7357,8 +7358,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	/** Completes a live invocation and publishes its edit results and response text on every observation path. */
 	private _finalizeToolInvocation(invocation: ChatToolInvocation, toolCall: ICompletedToolCall, opts: IObserveTurnOptions): void {
-		const edits = finalizeToolInvocation(invocation, toolCall, opts.backendSession, this._config.connectionAuthority, this._config.connection.resourceUris);
-		const responseMarkdown = toolCallToResponseMarkdown(toolCall, invocation.subAgentInvocationId, this._config.connection.resourceUris);
+		// A tool that this window ran has completed the invocation already.
+		const edits = IChatToolInvocation.isComplete(invocation) ? [] : finalizeToolInvocation(invocation, toolCall, opts.backendSession, this._config.connectionAuthority, this._config.connection.resourceUris);
+		const responseMarkdown = toolCallToResponseMarkdown(toolCall, opts.subAgentInvocationId, this._config.connection.resourceUris);
 		if (responseMarkdown) {
 			opts.sink([responseMarkdown]);
 		}

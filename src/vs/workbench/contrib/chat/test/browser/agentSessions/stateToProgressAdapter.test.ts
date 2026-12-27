@@ -1512,6 +1512,23 @@ suite('stateToProgressAdapter', () => {
 			});
 		}
 
+		test('a successful app test shows its result in place of the call, with its recording as it is', () => {
+			const result = JSON.stringify({ title: 'Promo codes', solution: '1 of 1 checks passed', media: [{ type: 'video', path: 'file:///window/test.mp4', checks: [{ title: 'Valid code', passed: true }] }] });
+			const content = [{ type: ToolResultContentType.Text as const, text: result }];
+			const turn = createTurn({
+				responseParts: [
+					{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'tested', toolName: 'testApp', content }) },
+					{ kind: ResponsePartKind.ToolCall, toolCall: createCompletedToolCall({ toolCallId: 'failed', toolName: 'testApp', content, success: false }) },
+				],
+			});
+			const response = rawTurnsToHistory(URI.parse('copilot:/test'), [turn], 'agent-host-copilot', 'local')[1];
+			assert.deepStrictEqual(response.type === 'response' && response.parts.map(part => part.kind === 'markdownContent' ? part.content.value : part.kind), [
+				'toolInvocationSerialized',
+				`\n\n\`\`\`vscode-presentation\n${result}\n\`\`\`\n\n`,
+				'toolInvocationSerialized',
+			]);
+		});
+
 		test('thread coordination tools restore deterministic target-session chips', () => {
 			const createLink = 'agent-host-session://codex/created-thread';
 			const createChatLink = 'agent-host-session://codex/source-thread?chat=peer';

@@ -431,7 +431,7 @@ export function registerChatFixtureServices(reg: ServiceRegistration, options: I
 		override getModelConfiguration() { return undefined; }
 		override getModelConfigurationActions() { return []; }
 	}());
-	reg.defineInstance(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { override onDidChangeTools = Event.None; override onDidPrepareToolCallBecomeUnresponsive = Event.None; override getTools() { return []; } }());
+	reg.defineInstance(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { override onDidChangeTools = Event.None; override onDidPrepareToolCallBecomeUnresponsive = Event.None; override getTools() { return []; } override observeTools() { return constObservable([]); } }());
 	reg.defineInstance(IChatToolRiskAssessmentService, new class extends mock<IChatToolRiskAssessmentService>() {
 		override isEnabled() { return false; }
 		override getCached() { return undefined; }

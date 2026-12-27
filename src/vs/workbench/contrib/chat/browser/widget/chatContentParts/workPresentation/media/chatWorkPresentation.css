@@ -16,7 +16,8 @@
 	border-radius: var(--vscode-cornerRadius-large);
 }
 
-.monaco-workbench .chat-work-presentation[tabindex="0"]:focus:not(:focus-visible) {
+.monaco-workbench .chat-work-presentation[tabindex="0"]:focus:not(:focus-visible),
+.layout-test button:focus:not(:focus-visible) {
 	outline: none;
 }
 
@@ -62,7 +63,7 @@
 	display: flex;
 	align-items: flex-start;
 	justify-content: space-between;
-	gap: var(--vscode-spacing-size120);
+	gap: var(--vscode-spacing-size60) var(--vscode-spacing-size120);
 	flex-wrap: wrap;
 }
 
@@ -151,6 +152,7 @@ a.chat-wp-issue:hover {
 .chat-wp-icon-button:focus-visible,
 .chat-wp-timeline-add:focus-visible,
 .chat-wp-timeline-marker:focus-visible,
+.chat-wp-timeline-track > input:focus-visible,
 .chat-wp-timeline-submit:focus-visible,
 .chat-wp-timeline-cancel:focus-visible,
 .chat-wp-option:focus-visible,
@@ -734,6 +736,65 @@ a.chat-wp-issue:hover {
 
 .chat-wp-timeline-cancel:hover {
 	background-color: var(--vscode-button-secondaryHoverBackground);
+}
+
+/* App test: the recording with its player, next to the verdict and the checks where both fit. */
+
+.chat-wp.layout-test {
+	--vscode-codiconFontSize-compact: var(--vscode-chat-font-size-body-xl);
+	flex-flow: row wrap;
+	gap: 0;
+	padding: 0;
+	overflow: hidden;
+}
+
+.layout-test > .chat-wp-media {
+	flex: 1.75 1 400px;
+	box-shadow: var(--vscode-strokeThickness) 0 var(--vscode-chat-requestBorder, var(--vscode-widget-border));
+}
+
+.layout-test .chat-wp-timeline {
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size160) var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	font-variant-numeric: tabular-nums;
+}
+
+.layout-test .chat-wp-timeline-track {
+	height: 6px;
+	background: none;
+}
+
+/* Wider than the bars by the size of its knob, whose center then is exactly at the time. */
+.chat-wp-timeline-track > input {
+	all: unset;
+	position: absolute;
+	inset: -9px -6px;
+}
+
+.chat-wp-timeline-track > input::-webkit-slider-thumb {
+	appearance: none;
+	width: 12px;
+	border: 6px solid var(--vscode-foreground);
+	border-radius: var(--vscode-cornerRadius-circle);
+	box-shadow: 0 0 0 2px var(--vscode-editorWidget-background);
+}
+
+.layout-test > .chat-wp-variant-panel {
+	flex: 1 1 250px;
+	padding: var(--vscode-spacing-size160);
+}
+
+.chat-wp-check {
+	/* The space between its lines. */
+	--vscode-spacing-size60: 0;
+	align-items: start;
+	margin: 0 -11px;
+	color: inherit;
+	text-align: start;
+}
+
+.chat-wp-check[aria-current="true"] {
+	border-color: var(--vscode-contrastActiveBorder, transparent);
+	background-color: var(--vscode-list-inactiveSelectionBackground);
 }
 
 /* Footer: the decision. */

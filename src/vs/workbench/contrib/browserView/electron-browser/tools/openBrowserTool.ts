@@ -13,6 +13,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IPlaywrightService } from '../../../../../platform/browserView/common/playwrightService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IAgentNetworkFilterService } from '../../../../../platform/networkFilter/common/networkFilterService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -70,15 +71,16 @@ const DECLINE_OPTION_ID = '__decline__';
 
 export class OpenBrowserTool implements IToolImpl {
 	constructor(
-		@IPlaywrightService private readonly playwrightService: IPlaywrightService,
+		@IPlaywrightService protected readonly playwrightService: IPlaywrightService,
 		@IEditorService private readonly editorService: IEditorService,
-		@IBrowserViewWorkbenchService private readonly browserViewService: IBrowserViewWorkbenchService,
-		@IRemoteExplorerService private readonly remoteExplorerService: IRemoteExplorerService,
+		@IBrowserViewWorkbenchService protected readonly browserViewService: IBrowserViewWorkbenchService,
+		@IRemoteExplorerService protected readonly remoteExplorerService: IRemoteExplorerService,
 		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		@IChatService private readonly chatService: IChatService,
 		@IConfigurationService private readonly configService: IConfigurationService,
 		@ILogService private readonly logService: ILogService,
-		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IWorkbenchEnvironmentService protected readonly environmentService: IWorkbenchEnvironmentService,
+		@IFileService protected readonly fileService: IFileService,
 	) { }
 
 	async prepareToolInvocation(context: IToolInvocationPreparationContext, _token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {

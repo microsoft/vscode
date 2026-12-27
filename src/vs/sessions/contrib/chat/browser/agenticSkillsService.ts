@@ -170,7 +170,7 @@ export class AgenticSkillsService extends Disposable implements IAgenticSkillsSe
 			if (s.name === 'vscode-ui') {
 				return !!getChatNativeComponentsRenderer(this.configurationService);
 			}
-			if (s.name === 'present-work') {
+			if (s.name === 'present-work' || s.name === 'test-app') {
 				return !!getChatWorkPresentationRenderer(this.configurationService);
 			}
 			if (s.name === 'automate') {

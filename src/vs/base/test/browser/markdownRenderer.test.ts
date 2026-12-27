@@ -663,6 +663,13 @@ suite('MarkdownRenderer', () => {
 				codeBlockDisconnected: false,
 			});
 		});
+
+		test('removes the inputs of the markdown, but not those of code blocks', () => {
+			const codeBlock = createCodeBlock('test', 'first');
+			codeBlock.appendChild(mainWindow.document.createElement('input')).type = 'range';
+			const { element } = store.add(renderMarkdown({ value: `<input type="text">\n\n${first}`, supportHtml: true }, { codeBlockRendererSync: () => codeBlock }));
+			assert.deepStrictEqual([...element.querySelectorAll('input')].map(input => input.type), ['range']);
+		});
 	});
 
 	test('npm Hover Run Script not working #90855', function () {

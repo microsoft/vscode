@@ -106,7 +106,7 @@ suite('Sessions - Appearance tools', () => {
 			findAgentSkills: async () => localSkills,
 		});
 		await Promise.all([
-			...['automate', 'commit', 'dev-container-handoff', 'generate-chat-background', 'html-preview', 'present-work', 'vscode-ui'].map(name => ({ name, uri: joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md') })),
+			...['automate', 'commit', 'dev-container-handoff', 'generate-chat-background', 'html-preview', 'present-work', 'test-app', 'vscode-ui'].map(name => ({ name, uri: joinPath(BUILTIN_SKILLS_URI, name, 'SKILL.md') })),
 			...localSkills.map(skill => ({ name: skill.name, uri: skill.uri })),
 		].map(({ name, uri }) => files.writeFile(uri, VSBuffer.fromString(`---\nname: ${name}\ndescription: A test skill.\n---\nTest instructions.`))));
 
@@ -191,9 +191,9 @@ suite('Sessions - Appearance tools', () => {
 		})));
 	});
 
-	test('the present-work skill reaches agents only while presentations render, following their setting and AI enablement', async () => {
+	test('the present-work and test-app skills reach agents only while presentations render, following their setting and AI enablement', async () => {
 		const fixture = await setup(false);
-		const visible = async () => Object.fromEntries(Object.entries(await fixture.snapshot()).map(([key, names]) => [key, names?.includes('present-work') === true]));
+		const visible = async () => Object.fromEntries(Object.entries(await fixture.snapshot()).map(([key, names]) => [key, names?.filter(name => name === 'present-work' || name === 'test-app').length]));
 		// Off by default, and an entry without the renderer, such as an editor window, would show the presentations as source.
 		const snapshots = [await visible()];
 		await fixture.setSetting(WorkPresentationSettingId, true);
@@ -208,7 +208,7 @@ suite('Sessions - Appearance tools', () => {
 			await fixture.setSetting(setting, value);
 			snapshots.push(await visible());
 		}
-		assert.deepStrictEqual(snapshots, [false, false, false, true, false, true].map(offered => ({
+		assert.deepStrictEqual(snapshots, [0, 0, 0, 2, 0, 2].map(offered => ({
 			skills: offered, slashCommands: offered, allFiles: offered, builtinFiles: offered, forwarded: offered,
 		})));
 	});

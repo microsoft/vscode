@@ -2982,6 +2982,28 @@ suite('AgentHostClientTools', () => {
 			});
 		});
 
+		test('shows the result of an app test that this window ran, once', async () => {
+			const invokeResult = new DeferredPromise<IToolResult>();
+			const { handler, connection } = createHandlerWithMocks(disposables, [{ ...testRunTaskTool, id: 'test_app', toolReferenceName: 'testApp' }], { invokeResult });
+			const chatURI = URI.parse(buildDefaultChatUri(AgentSession.uri('copilot', 'session-1').toString()));
+			const toolCall = { toolCallId: 'tool-call-1', toolName: 'testApp', displayName: 'Test App', invocationMessage: 'Testing', toolInput: '{}' };
+			connection.applySessionAction(chatURI, chatTurnStarted('turn-1', 'test the app', '2025-01-01T00:00:00.000Z'));
+			connection.applySessionAction(chatURI, {
+				type: ActionType.ChatToolCallStart, turnId: 'turn-1', ...toolCall,
+				contributor: { kind: ToolCallContributorKind.Client, clientId: connection.clientId },
+			} as ChatAction);
+			connection.applySessionAction(chatURI, { type: ActionType.ChatToolCallReady, turnId: 'turn-1', ...toolCall, confirmed: ToolCallConfirmationReason.NotNeeded } as ChatAction);
+			const session = await handler.provideChatSessionContent(URI.parse('agent-host-copilot:/session-1'), CancellationToken.None);
+			applyRunningClientExecution(connection, chatURI.toString(), 'turn-1', toolCall);
+			await timeout(0);
+
+			invokeResult.complete({ content: [{ kind: 'text', value: '{"title":"Promo codes"}' }] });
+			await connection.whenDispatched(({ action }) => action.type === ActionType.ChatToolCallComplete);
+			await timeout(0);
+
+			assert.deepStrictEqual(session.progressObs?.get().flatMap(part => part.kind === 'markdownContent' ? part.content.value : []), ['\n\n```vscode-presentation\n{"title":"Promo codes"}\n```\n\n']);
+		});
+
 		test('ignores protocol confirmation when the client tool does not require it', async () => {
 			const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);
 			await provideSessionWithPendingConfirmationClientTool(handler, connection);

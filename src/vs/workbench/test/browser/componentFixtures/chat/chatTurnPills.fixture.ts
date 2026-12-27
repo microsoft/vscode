@@ -66,7 +66,7 @@ function renderTurnPills(ctx: ComponentFixtureContext, options: IRenderTurnPills
 		sessionResource: URI.parse('vscode-chat-session://agent-host/session-1'),
 		isLastTurn: true,
 	};
-	const partContext = upcastPartial<IChatContentPartRenderContext>({ container });
+	const partContext = upcastPartial<IChatContentPartRenderContext>({ container, content: [] });
 
 	const listPool = disposableStore.add(instantiationService.createInstance(ChangesSummaryFileListPool, undefined));
 	const part = disposableStore.add(instantiationService.createInstance(ChatTurnPillsContentPart, content, partContext, listPool, { open: !!options.expanded }));

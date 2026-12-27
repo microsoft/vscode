@@ -64,6 +64,7 @@ suite('Work Presentation Server Tools', () => {
 		const harness = createHarness(true, ['/work/before.mp4']);
 		await assert.rejects(() => harness.execute(fix), /these media files do not exist: \/work\/after\.mp4\./);
 		await assert.rejects(() => harness.execute({ title: 'No solution' }), /Invalid present_work input: "solution" is required\./);
+		await assert.rejects(() => harness.execute({ ...fix, media: [{ type: 'video', path: '/work/before.mp4', checks: [{ title: 'Made up', passed: true, start: 0, end: 1, expected: 'Paid', found: 'Paid' }] }] }), /only an app test reports checks/);
 		await assert.rejects(() => harness.execute({ ...fix, media: [{ type: 'image', path: 'vscode-remote://ssh-remote+box/work/a.png' }] }), /media paths must be absolute local paths or file URIs: vscode-remote:\/\/ssh-remote\+box\/work\/a\.png\./);
 		await assert.rejects(() => harness.execute({ ...fix, media: [{ type: 'image', path: '/work/before.bmp' }] }), /these media files have an unsupported format: \/work\/before\.bmp\./);
 	});
