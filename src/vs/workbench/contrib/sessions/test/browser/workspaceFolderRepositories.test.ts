@@ -14,12 +14,14 @@ import { FileOperationError, FileOperationResult, IFileContent, IFileService, IF
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, WorkbenchState, WorkbenchMode } from '../../../../../platform/workspace/common/workspace.js';
-import { WorkspaceFolderRepositories } from '../../browser/workspaceFolderRepositories.js';
+import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories, WorkspaceFolderRepositoriesPreviousWorkspaceFiles } from '../../browser/workspaceFolderRepositories.js';
 import { parseGitHubRepositoryFromGitConfig } from '../../browser/gitHubRepositoryResolver.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { SessionsListingScopeFilter } from '../../browser/sessionScope.js';
 import { buildTestSession, buildTestWorkspace } from '../common/testSessionBuilder.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from './testSessionWorkspacesService.js';
 
 suite('WorkspaceFolderRepositories', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -360,6 +362,58 @@ suite('WorkspaceFolderRepositories', () => {
 			agentsMode: { repositories: [], gitHub: [], reads: 1 },
 			// The window's folder was read before, so it is not read again
 			left: { repositories: ['/work/a'], gitHub: ['owner/a'], reads: 1 },
+		});
+	});
+
+	test('scopes to the window\'s workspace file only while it is a scoped workspace window, so its sessions are matched by the file they record', async () => {
+		let state = WorkbenchState.FOLDER;
+		let scope: URI | undefined = URI.file('/workspace');
+		let mode = WorkbenchMode.Editor;
+		const onDidChangeWorkbenchState = store.add(new Emitter<WorkbenchState>());
+		const onDidChangeWorkbenchScope = store.add(new Emitter<URI | undefined>());
+		const onDidChangeWorkbenchMode = store.add(new Emitter<WorkbenchMode>());
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IFileService, createFileService({}).fileService);
+		instantiationService.stub(ILogService, upcastPartial<ILogService>({ warn: () => { } }));
+		instantiationService.stub(IWorkspaceContextService, upcastPartial<IWorkspaceContextService>({
+			onDidChangeWorkspaceFolders: Event.None,
+			onDidChangeWorkbenchState: onDidChangeWorkbenchState.event,
+			onDidChangeWorkbenchScope: onDidChangeWorkbenchScope.event,
+			onDidChangeWorkbenchMode: onDidChangeWorkbenchMode.event,
+			getWorkbenchMode: () => mode,
+			getWorkbenchState: () => state,
+			getWorkbenchScope: () => scope,
+			getWorkspace: () => upcastPartial<IWorkspace>(state === WorkbenchState.WORKSPACE
+				? { configuration: URI.file('/work/team.code-workspace'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/repo') })] }
+				: { uri: URI.file('/work/repo'), folders: [upcastPartial<IWorkspaceFolder>({ uri: URI.file('/work/repo') })] }),
+		}));
+		// The window's workspace file was renamed from `old-team`
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([upcastPartial<IRecentSessionWorkspace>({ uri: URI.file('/work/team.code-workspace'), previousUris: [URI.file('/work/old-team.code-workspace')], folders: [URI.file('/work/repo')] })]));
+		const repositories = store.add(instantiationService.createInstance(WorkspaceFolderRepositories));
+		instantiationService.stub(IWorkspaceFolderRepositories, repositories);
+		store.add(instantiationService.createInstance(WorkspaceFolderRepositoriesPreviousWorkspaceFiles));
+		const read = () => repositories.workspaceFile.get()?.path;
+		const readPrevious = () => repositories.previousWorkspaceFiles.get().map(uri => uri.path);
+
+		const folderWindow = read();
+		state = WorkbenchState.WORKSPACE;
+		onDidChangeWorkbenchState.fire(state);
+		const workspaceWindow = read();
+		const previousOfWorkspaceWindow = readPrevious();
+		scope = undefined;
+		onDidChangeWorkbenchScope.fire(scope);
+		const allSessions = read();
+		scope = URI.file('/workspace');
+		onDidChangeWorkbenchScope.fire(scope);
+		mode = WorkbenchMode.Agents;
+		onDidChangeWorkbenchMode.fire(mode);
+
+		assert.deepStrictEqual({ folderWindow, workspaceWindow, previousOfWorkspaceWindow, allSessions, agentsMode: read() }, {
+			folderWindow: undefined,
+			workspaceWindow: '/work/team.code-workspace',
+			previousOfWorkspaceWindow: ['/work/old-team.code-workspace'],
+			allSessions: undefined,
+			agentsMode: undefined,
 		});
 	});
 

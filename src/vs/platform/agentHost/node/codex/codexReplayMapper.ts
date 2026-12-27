@@ -40,12 +40,11 @@ import {
 	webSearchPastTenseMessage,
 } from './codexMapAppServerEvents.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
+import { CodexItemToolName } from './codexToolNames.js';
 import { parseCodexDelegation } from './codexDelegation.js';
 import { buildCodexThreadOpenLink, extractCodexCreatedThreadDirectives, getCodexThreadCoordinationCall, type ICodexThreadCoordinationCall } from './codexThreadCoordination.js';
 import { getServerToolDisplay } from '../shared/serverToolGroups.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
-import type { ThreadItem } from './protocol/generated/v2/ThreadItem.js';
-import type { Turn as CodexTurn } from './protocol/generated/v2/Turn.js';
+import type { Thread, ThreadItem, Turn as CodexTurn } from './protocol/generated/codexProtocol.js';
 
 /**
  * Reconstruct protocol {@link Turn}s from codex's `thread/read` response.
@@ -198,6 +197,16 @@ function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefine
 					}));
 				}
 			}
+		} else if (item.type === 'plan') {
+			if (item.text.trim().length > 0) {
+				const separator = agentMessageCount > 0 ? '\n\n' : '';
+				agentMessageCount++;
+				parts.push({
+					kind: ResponsePartKind.Markdown,
+					id: generateUuid(),
+					content: separator + item.text,
+				});
+			}
 		} else if (item.type === 'webSearch') {
 			parts.push(webSearchToolCallPart(item));
 		} else if (item.type === 'imageGeneration') {
@@ -224,7 +233,7 @@ function replayTurnToTurn(codexTurn: CodexTurn, model: ModelSelection | undefine
 			}
 			parts.push(compactionToolCallPart());
 		}
-		// Other item types (plan/reasoning/mcpToolCall/collabAgentToolCall/…)
+		// Other item types (reasoning/mcpToolCall/collabAgentToolCall/…)
 		// are not yet reconstructed in replay.
 	}
 	flushPreflight();
@@ -345,7 +354,7 @@ function shellToolCall(item: CommandExecutionItem, command: string, toolCallId: 
 	return {
 		status: ToolCallStatus.Completed,
 		toolCallId,
-		toolName: 'shell',
+		toolName: CodexItemToolName.Shell,
 		displayName: 'Run shell command',
 		_meta: toToolCallMeta({ toolKind: 'terminal' }),
 		invocationMessage: command,
@@ -365,7 +374,7 @@ function webSearchToolCallPart(item: Extract<ThreadItem, { type: 'webSearch' }>)
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'web_search',
+			toolName: CodexItemToolName.WebSearch,
 			displayName: 'Web search',
 			_meta: toToolCallMeta({ toolKind: 'search' }),
 			invocationMessage: webSearchInvocationMessage(query),
@@ -386,7 +395,7 @@ function imageGenerationToolCallPart(item: Extract<ThreadItem, { type: 'imageGen
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'image_gen.imagegen',
+			toolName: CodexItemToolName.ImageGeneration,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			toolInput: codexImageGenerationToolInput(item.revisedPrompt),
@@ -408,7 +417,7 @@ function fileChangeToolCallPart(item: Extract<ThreadItem, { type: 'fileChange' }
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'file_edit',
+			toolName: CodexItemToolName.FileEdit,
 			displayName: 'Apply file changes',
 			invocationMessage: summary,
 			confirmed: ToolCallConfirmationReason.NotNeeded,
@@ -427,7 +436,7 @@ function compactionToolCallPart(): ToolCallResponsePart {
 		toolCall: {
 			status: ToolCallStatus.Completed,
 			toolCallId: generateUuid(),
-			toolName: 'compact',
+			toolName: CodexItemToolName.Compact,
 			displayName: labels.displayName,
 			invocationMessage: labels.invocationMessage,
 			confirmed: ToolCallConfirmationReason.NotNeeded,

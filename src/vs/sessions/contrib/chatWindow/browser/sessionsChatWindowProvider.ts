@@ -22,6 +22,7 @@ import { GroupModelChangeKind } from '../../../../workbench/common/editor.js';
 import { IChatService } from '../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { getChatWindowMainPartOptions, IChatWindow, IChatWindowChat, IChatWindowChrome, IChatWindowChromeElement, IChatWindowContent, IChatWindowEditors, IChatWindowLook, IChatWindowNewChatFolder, IChatWindowNewChatOptions, IChatWindowProvider, IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
+import { AccountPolicyGateState, IAccountPolicyGateService } from '../../../../workbench/services/policies/common/accountPolicyService.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
 import { IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
@@ -49,7 +50,7 @@ import { bindSessionScopeContextKeys } from '../../../../workbench/contrib/sessi
 import { SessionChangesEditorFileListContext } from '../../../../workbench/contrib/sessions/common/changes.js';
 import { IChangesViewService } from '../../../../workbench/contrib/sessions/common/changesViewService.js';
 import { ISessionEditorWorkingSetService } from '../../layout/common/sessionEditorWorkingSet.js';
-import { CHAT_WINDOWS_ENABLED_SETTING, ChatWindowHasUnsentComposerContext, getUnsentComposerMoveReason } from '../common/chatWindows.js';
+import { ChatWindowHasUnsentComposerContext, getUnsentComposerMoveReason } from '../common/chatWindows.js';
 import { isChatWindowChatGone } from '../../../../workbench/contrib/sessions/browser/chatEditor/sessionChatOpening.js';
 import { IResolvedSessionChat, ISessionChatEditorShown, resolveSessionChat, SessionChatEditorEntry, waitForSessionChat } from '../../../../workbench/contrib/sessions/browser/chatEditor/sessionChatEditorHost.js';
 import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
@@ -472,6 +473,7 @@ export class SessionsChatWindowProvider extends Disposable implements IChatWindo
 		@ITitleService private readonly _titleService: ITitleService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
+		@IAccountPolicyGateService accountPolicyGateService: IAccountPolicyGateService,
 		@IChatWindowService private readonly _chatWindowService: IChatWindowService,
 		@IChatHostOpenerService chatHostOpenerService: IChatHostOpenerService,
 		@ISessionHostService private readonly _sessionHostService: ISessionHostService,
@@ -510,8 +512,10 @@ export class SessionsChatWindowProvider extends Disposable implements IChatWindo
 			},
 		}));
 
-		const enabled = observableConfigValue<boolean>(CHAT_WINDOWS_ENABLED_SETTING, false, _configurationService);
-		this.restoreEnabled = derived(this, reader => enabled.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
+		// The Agents window blocks behind its own overlay while the account policy gate restricts it, including while the
+		// policy resolves, without hiding AI features: stored windows wait until the gate permits them.
+		const gatePermits = observableFromEvent(this, accountPolicyGateService.onDidChangeGateInfo, () => accountPolicyGateService.gateInfo.state !== AccountPolicyGateState.Restricted);
+		this.restoreEnabled = derived(this, reader => gatePermits.read(reader) && !chatEntitlementService.sentimentObs.read(reader).hidden);
 		this.onDidRemoveChats = Event.filter(Event.map(_sessionsManagementService.onDidChangeSessions, e => e.removed.flatMap(session => [session.resource, ...session.chats.get().map(chat => chat.resource)])), chats => chats.length > 0);
 
 		const density = observableConfigValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY, ModernUIDensity.Default, _configurationService);

@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IObservable } from '../../../../base/common/observable.js';
+import { localize } from '../../../../nls.js';
 import { isMobile, isWeb } from '../../../../base/common/platform.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ISessionGridPane, SessionGridPaneKind } from '../../../services/sessions/browser/sessionGridPane.js';
 import { ISessionHost } from '../../../services/sessions/browser/sessionHost.js';
-import { IChat, ISession } from '../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionWorkspaceConfig } from '../../../services/sessions/common/session.js';
 import { ISessionsPartService } from '../../../services/sessions/browser/sessionsPartService.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { WorkspaceSelectionOrigin } from '../../../services/sessions/common/workspaceSelection.js';
@@ -78,6 +79,45 @@ export class SessionsServiceNavigationService implements ISessionsNavigationServ
 			sessionView?.selectWorkspace(target.folderUri ?? folderUri, { providerId: target.providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
 		}
 
+		this.revealNewSession();
+	}
+
+	/** In the new-session view of the grid, picking `workspace` as its workspace picker does. */
+	async openNewSessionInWorkspace(workspace: ISessionWorkspaceConfig, like: ISession | undefined): Promise<void> {
+		this.newSessionComposerService.notifyUserWorkspaceSelection();
+		await this.sessionsService.openNewSession();
+
+		const folderUri = workspace.folders[0];
+		// The agent of `like` where it starts in the workspace's folder, not in another host's checkout of it
+		const target = like ? inheritableSessionTarget(this.sessionsManagementService, like, folderUri) : {};
+		const providerId = target.providerId && (!target.folderUri || isEqual(target.folderUri, folderUri)) ? target.providerId : this.sessionsManagementService.resolveWorkspace(folderUri)?.providerId;
+		this.sessionsPartService.getSessionView(this.mainWindowHost.session.get()?.sessionId)?.selectWorkspace(folderUri, { providerId, selectionOrigin: WorkspaceSelectionOrigin.User, workspaceConfig: workspace });
+
+		this.revealNewSession();
+	}
+
+	/** In the new-session view of the grid, picking `folderUri` as its workspace picker does. */
+	async openNewSessionInFolder(folderUri: URI, providerId: string | undefined): Promise<void> {
+		this.newSessionComposerService.notifyUserWorkspaceSelection();
+		providerId ??= this.sessionsManagementService.resolveWorkspace(folderUri)?.providerId;
+		await this.sessionsService.openNewSession();
+		const result = this.sessionsPartService.getActiveSessionView()?.selectWorkspace(folderUri, { providerId, selectionOrigin: WorkspaceSelectionOrigin.User });
+		if (result !== 'applied') {
+			throw new Error(localize('sessions.newSession.pickFolderQuickPick.failed', "Unable to select the folder for the new session."));
+		}
+	}
+
+	/** In the new-session view of the grid, picking No Workspace, where a quick chat can start. */
+	async openNewQuickChat(): Promise<void> {
+		this.newSessionComposerService.notifyUserNavigation();
+		if (this.sessionsManagementService.isQuickChatTargetAvailable()) {
+			this.sessionsService.unsetNewSession();
+			this.sessionsPartService.getSessionView(undefined)?.selectNoWorkspace();
+		}
+		this.revealNewSession();
+	}
+
+	private revealNewSession(): void {
 		// On mobile web, the sidebar drawer covers the viewport; close it so the new session view becomes visible after
 		// creation. Routes through the drawer-close command to keep the mobile nav/history stack in sync.
 		if (isWeb && isMobile) {

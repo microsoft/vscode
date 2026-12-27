@@ -3,18 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer } from '../../../../base/common/async.js';
-import { onUnexpectedError } from '../../../../base/common/errors.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { disposableTimeout, IntervalTimer, raceCancellation } from '../../../../base/common/async.js';
+import { cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { asGitHubAccount, IDefaultAccount } from '../../../../base/common/defaultAccount.js';
+import { isCancellationError, onUnexpectedError } from '../../../../base/common/errors.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { MessageKind } from '../../../../platform/agentHost/common/state/protocol/state.js';
+import { IDefaultAccountService } from '../../../../platform/defaultAccount/common/defaultAccount.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
-import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryService, TelemetryLevel, telemetryLevelEnabled } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { ChatEntitlement, getQuotaUsage, IChatEntitlementService, isProUser, QuotaUsageKind } from '../../../services/chat/common/chatEntitlementService.js';
+import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { ChatEntitlement, getQuotaUsage, IChatEntitlementService, isProUser, parseQuotas, QuotaUsageKind } from '../../../services/chat/common/chatEntitlementService.js';
+import { IWorkbenchGitHubService } from '../../../services/github/common/githubService.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IChatService } from '../common/chatService/chatService.js';
 import { ChatDailyUsage, IChatDailyUsageTelemetry } from '../common/chatDailyUsage.js';
+import { canRequestCopilotSeat, getAccountEntitlement, getSeatRequestKey, isUnpaidCopilotUser } from './planAwareness/chatSeatRequests.js';
 
 interface ICreditUsage {
 	readonly creditsUsed: number | undefined;
@@ -24,10 +31,12 @@ interface ICreditUsage {
 type ChatDailyUsageEvent = IChatDailyUsageTelemetry & ICreditUsage & {
 	readonly plan: string;
 	readonly aiFeaturesDisabled: boolean;
+	readonly canRequestCopilotSeat: boolean | undefined;
 };
 
 type ChatDailyUsageClassification = {
-	plan: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Copilot plan of the signed-in user as a ChatEntitlement name, e.g. Free, Pro or Business.' };
+	plan: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Resolved ChatEntitlement of the signed-in user, including Available and Unavailable for users without a plan.' };
+	canRequestCopilotSeat: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether a signed-in user without a paid plan can request a Copilot seat from at least one organization. Absent for paid plans and when eligibility is unknown.' };
 	aiFeaturesDisabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether built-in AI features are disabled and hidden in the window that sent this event, e.g. by the chat.disableAIFeatures setting or an account policy. Same as chatHidden in chatEntitlements. The setting can differ per workspace.' };
 	creditsUsed: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Included AI credits the user consumed in the current billing period, as last reported to this window. Only for users on usage-based billing. Excludes additional spend. Absent when unknown.' };
 	creditsTotal: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Included AI credits of the user for the current billing period, as last reported to this window. Only for users on usage-based billing. Excludes additional spend. Absent for unlimited organization plans and when unknown. creditsTotal minus creditsUsed is the remaining credits.' };
@@ -43,21 +52,18 @@ type ChatDailyUsageClassification = {
 	minutesSinceLastMessage: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Minutes since the user last sent a chat message on this machine. Like the message counts, excludes messages sent by agents, tools or automations. Before tracking began, falls back to the last editor chat message or Agents Window session start recorded by older counters. Absent when no usage was recorded.' };
 	trackedDays: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'UTC days since this machine started recording daily chat usage, capped at 30. The 7 and 30 day counts cover all of their days once this reaches 7 and 30.' };
 	owner: 'benibenj';
-	comment: 'Daily summary of chat messages, active days, new chats or sessions across all windows on this machine and included AI credits, sent at most once per UTC day for users with a Copilot plan, including users who disabled AI features.';
+	comment: 'Daily summary of chat activity across all windows on this machine, included AI credits and seat request eligibility. Sent at most once per UTC day for signed-in users with a resolved entitlement, including users who disabled AI features.';
 };
 
 const reportCheckInterval = 60 * 60 * 1000;
-
-function hasCopilotPlan(entitlement: ChatEntitlement): boolean {
-	return entitlement === ChatEntitlement.Free || isProUser(entitlement);
-}
+const seatLookupTimeout = 5_000;
 
 /**
  * Included AI credits of users on usage-based billing, from the quota the Copilot status dashboard shows as credits.
  * Unlimited organization plans only report credits used.
  */
 export function getCreditUsage(entitlement: ChatEntitlement, quotas: IChatEntitlementService['quotas']): ICreditUsage {
-	if (!quotas.usageBasedBilling) {
+	if (!quotas.usageBasedBilling || (entitlement !== ChatEntitlement.Free && !isProUser(entitlement))) {
 		return { creditsUsed: undefined, creditsTotal: undefined };
 	}
 	// Copilot Free counts its credits in the chat quota rather than the premium one.
@@ -72,20 +78,25 @@ export function getCreditUsage(entitlement: ChatEntitlement, quotas: IChatEntitl
 	}
 }
 
-/** Records the user's chat messages and reports recent usage once per UTC day for users with a Copilot plan. */
+/** Records the user's chat messages and reports recent usage once per UTC day for signed-in users. */
 export class ChatDailyUsageContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.chatDailyUsage';
+	private readonly disposed = cancelOnDispose(this._store);
 
 	constructor(
 		@IChatService chatService: IChatService,
-		@IStorageService storageService: IStorageService,
+		@IStorageService private readonly storageService: IStorageService,
 		@ITelemetryService telemetryService: ITelemetryService,
 		@IHostService hostService: IHostService,
 		@ILifecycleService lifecycleService: ILifecycleService,
-		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
+		@IChatEntitlementService private readonly chatEntitlementService: IChatEntitlementService,
+		@IDefaultAccountService private readonly defaultAccountService: IDefaultAccountService,
+		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
+		@IWorkbenchGitHubService private readonly gitHubService: IWorkbenchGitHubService,
+		@ILogService private readonly logService: ILogService,
 	) {
 		super();
-		const usage = new ChatDailyUsage(storageService);
+		const usage = new ChatDailyUsage(this.storageService);
 		usage.startTracking();
 		this._register(chatService.onDidAcceptRequest(event => {
 			// Messages an agent, tool or automation produced are not the user's own activity.
@@ -96,16 +107,31 @@ export class ChatDailyUsageContribution extends Disposable implements IWorkbench
 
 		let startupCompleted = false;
 		const report = async () => {
-			const entitlement = chatEntitlementService.entitlement;
-			const aiFeaturesDisabled = chatEntitlementService.sentiment.hidden === true;
-			const credits = getCreditUsage(entitlement, chatEntitlementService.quotas);
 			// Only a focused window tries to claim the day's report, and the atomic claim lets at most one window send it.
-			if (!startupCompleted || !hostService.hasFocus || !hasCopilotPlan(entitlement)) {
+			if (!startupCompleted || !hostService.hasFocus || !telemetryLevelEnabled(telemetryService, TelemetryLevel.USAGE)) {
 				return;
 			}
+			const account = defaultAccountService.currentDefaultAccount;
+			const entitlement = chatEntitlementService.entitlement;
+			const unpaid = isUnpaidCopilotUser(entitlement);
+			if (!account || (!unpaid && !isProUser(entitlement))) {
+				return;
+			}
+			// The cached entitlement can briefly belong to the previous account during sign-in.
+			if (!account.entitlementsData || getAccountEntitlement(account) !== entitlement || chatEntitlementService.simulatedEntitlementObs?.get() !== undefined) {
+				return;
+			}
+			const aiFeaturesDisabled = chatEntitlementService.sentiment.hidden === true;
+			const trackingId = account.entitlementsData.analytics_tracking_id;
+			const quotas = trackingId && trackingId === chatEntitlementService.quotaCopilotTrackingId ? chatEntitlementService.quotas : parseQuotas(account.entitlementsData);
+			const credits = getCreditUsage(entitlement, quotas);
 			const telemetry = await usage.takeDailyReport();
-			if (telemetry) {
-				telemetryService.publicLog2<ChatDailyUsageEvent, ChatDailyUsageClassification>('chatDailyUsage', { plan: ChatEntitlement[entitlement], aiFeaturesDisabled, ...credits, ...telemetry });
+			if (!telemetry || this.disposed.isCancellationRequested) {
+				return;
+			}
+			const eligibility = unpaid && !aiFeaturesDisabled ? await this.checkSeatEligibility(account, entitlement) : undefined;
+			if (!this.disposed.isCancellationRequested) {
+				telemetryService.publicLog2<ChatDailyUsageEvent, ChatDailyUsageClassification>('chatDailyUsage', { plan: ChatEntitlement[entitlement], aiFeaturesDisabled, canRequestCopilotSeat: eligibility, ...credits, ...telemetry });
 			}
 		};
 		const reportIfDue = () => {
@@ -117,12 +143,42 @@ export class ChatDailyUsageContribution extends Disposable implements IWorkbench
 			}
 		}));
 		this._register(chatEntitlementService.onDidChangeEntitlement(reportIfDue));
+		this._register(defaultAccountService.onDidChangeDefaultAccount(reportIfDue));
 		this._register(new IntervalTimer()).cancelAndSet(reportIfDue, reportCheckInterval);
-		lifecycleService.when(LifecyclePhase.Eventually).then(() => {
+		Promise.all([lifecycleService.when(LifecyclePhase.Eventually), defaultAccountService.getDefaultAccount()]).then(() => {
 			if (!this._store.isDisposed) {
 				startupCompleted = true;
 				reportIfDue();
 			}
 		});
+	}
+
+	private async checkSeatEligibility(account: IDefaultAccount, entitlement: ChatEntitlement): Promise<boolean | undefined> {
+		const github = asGitHubAccount(account);
+		const storageKey = github && getSeatRequestKey(github, this.defaultAccountService);
+		const sentiment = this.chatEntitlementService.sentiment;
+		if (!github || !storageKey || sentiment.hidden || sentiment.disabled || sentiment.disabledInWorkspace
+			|| account !== this.defaultAccountService.currentDefaultAccount || entitlement !== this.chatEntitlementService.entitlement) {
+			return undefined;
+		}
+
+		// A slow lookup or a sign-out must not lose the already claimed usage report.
+		const lifetime = new DisposableStore();
+		const token = cancelOnDispose(lifetime);
+		lifetime.add(this.disposed.onCancellationRequested(() => lifetime.dispose()));
+		lifetime.add(this.defaultAccountService.onDidChangeDefaultAccount(() => lifetime.dispose()));
+		const deadline = Date.now() + seatLookupTimeout;
+		disposableTimeout(() => lifetime.dispose(), seatLookupTimeout, lifetime);
+		try {
+			const result = await raceCancellation(canRequestCopilotSeat(this.authenticationService, this.gitHubService, this.storageService, this.logService, { github, storageKey, token, deadline }), token);
+			return this.chatEntitlementService.entitlement === entitlement ? result : undefined;
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this.logService.debug('[chatDailyUsage] Could not check Copilot seat eligibility', error);
+			}
+			return undefined;
+		} finally {
+			lifetime.dispose();
+		}
 	}
 }

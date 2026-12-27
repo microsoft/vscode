@@ -2,121 +2,6 @@
 title: "Elevation"
 kind: "foundation"
 isDraft: true
-order: 13
-presentation: "foundations"
-specimens:
-  construction:
-    caption:
-      $text: "Surface construction study"
-    labels:
-      - "Receiving surface"
-      - "Overlay"
-      - "Contained group"
-    parts:
-      - title: "Fill and foreground"
-        description:
-          $text: "Fill and foreground"
-        tokens:
-          - "editorHoverWidget.background"
-          - "editorHoverWidget.foreground"
-      - title: "Boundary and shape"
-        description:
-          $text: "Boundary and shape"
-        tokens:
-          - "editorHoverWidget.border"
-          - "cornerRadius.large"
-      - title: "Shadow and receiving surface"
-        description:
-          $text: "Shadow and receiving surface"
-        tokens:
-          - "--vscode-shadow-lg"
-  hosting:
-    caption:
-      $text: "Overlay hosting study"
-    labels:
-      - "Clipped descendant"
-      - "Owned overlay host"
-      - "Scroll container"
-      - "Overlay"
-  scenarios:
-    - id: "navigation"
-      title: "Navigate without losing the editor"
-      description:
-        $text: "Navigate without losing the editor"
-      caption:
-        $text: "Navigation relationship"
-    - id: "inspection"
-      title: "Inspect a symbol in place"
-      description:
-        $text: "Inspect a symbol in place"
-      caption:
-        $text: "Inspection relationship"
-    - id: "picker"
-      title: "Jump to another file or command"
-      description:
-        $text: "Jump to another file or command"
-      caption:
-        $text: "Picker relationship"
-    - id: "decision"
-      title: "Resolve a decision before continuing"
-      description:
-        $text: "Resolve a decision before continuing"
-      caption:
-        $text: "Decision relationship"
-  shadowRoles:
-    - id: "sm"
-      description:
-        $text: "Small shadow"
-    - id: "md"
-      description:
-        $text: "Medium shadow"
-    - id: "lg"
-      description:
-        $text: "Large shadow"
-    - id: "xl"
-      description:
-        $text: "Extra-large shadow"
-tokenDomain: true
-sectionCopy:
-  scenarios:
-    title: "Apply elevation to real tasks"
-    label: "Product scenarios"
-    description:
-      $text:
-        heading: "Product scenarios"
-        paragraph: 0
-  anatomy:
-    label: "Depth cues"
-    description:
-      $text:
-        heading: "What makes elevation"
-        paragraph: 0
-    paragraphs:
-      - $text: "Placement and behavior"
-  shadows:
-    title: "Use the existing shadow scale"
-    label: "Shadow scale"
-    description:
-      $text:
-        heading: "Shadow scale"
-        paragraph: 0
-    paragraphs:
-      - $text: "Shadow comparison study"
-      - $text:
-          heading: "Shadow scale"
-          paragraph: 1
-      - $text: "Existing surface treatments"
-  role:
-    title: "Compose a reusable surface"
-    label: "Implementation"
-    paragraphs:
-      - $text: "Implementation"
-  tiers:
-    title: "Choose the surface relationship"
-    label: "Surface relationships"
-  guidance:
-    title: "Keep surfaces accessible and responsive"
-    label: "Accessibility and performance"
 ---
 
 # Elevation
@@ -125,8 +10,7 @@ sectionCopy:
 
 Use elevation to show which surface owns the next action while keeping the underlying work recognizable. Choose a working relationship before styling depth; visual lift does not determine paint order or modality.
 
-<a id="elevation-tiers"></a>
-## Surface hierarchy
+## Choose the surface relationship
 
 Apply [Elevation is encoded](principles.design.md#5-elevation-is-encoded-not-eyeballed) by choosing the least intrusive relationship that supports the task:
 
@@ -151,7 +35,6 @@ The [modal editor](../../../../src/vs/workbench/browser/parts/editor/modalEditor
 
 Reuse that host when the feature needs it. An ordinary editor over a dimmed rectangle does not implement its contract.
 
-<a id="elevation-anatomy"></a>
 ## What makes elevation
 
 Depth is a combination of cues. A shadow alone cannot explain ownership, interactivity, or whether the underlying task is available.
@@ -168,18 +51,25 @@ Preserve the component's border and radius. In high contrast, a solid contour mu
 
 Let the outer overlapping surface own the shared shadow. Rows and contained groups do not need independent lift.
 
+### Surface construction study
+
+The numbered cues pair fill and text, define the boundary, and separate the overlay from its receiving surface. Only the outer overlay casts a shadow.
+
+The contained group belongs to that surface. This geometry is illustrative, not a popup layout specification.
+
 ### Placement and behavior
 
 Anchor local help to its source and reserve window-level placement for window-level tasks. Use the owning modal host or dialog service for blocking behavior.
 
 Transparency and blur are optional materials, not prerequisites for elevation.
 
-<a id="elevation-scenarios"></a>
-## Product scenarios
+## Apply elevation to real tasks
 
 Use the following relationships to shorten the path from finding something to acting on it.
 
 ### Navigate without losing the editor
+
+Peer regions remain available together. The editor leads; navigation and tools support it without becoming independent floating layers.
 
 Keep Explorer and Terminal beside the editor for repeated navigation and checking output. Separate floating cards would compete with the working layout.
 
@@ -187,11 +77,15 @@ Use `sideBar.background`, `editor.background`, and `panel.background` for their 
 
 ### Inspect a symbol in place
 
+The overlay stays visually connected to the content it explains. The underlying document remains recognizable and in place.
+
 Place a hover near the symbol it explains, avoiding relevant code where possible. Let the existing controller handle repositioning and dismissal.
 
 Reuse `editorHoverWidget.background`, `editorHoverWidget.foreground`, `editorHoverWidget.border`, and the shared `lg` shadow. Keep content hoverable and dismissible without requiring precise pointer movement across a gap.
 
 ### Jump to another file or command
+
+One temporary choice surface sits above the workspace. Its shadow separates the choice from the work without suggesting a permanent layout region.
 
 Quick Open and the Command Palette use window-level placement and an `xl` shadow for a workspace-wide choice. The editor remains in place underneath.
 
@@ -199,52 +93,37 @@ Reuse Quick Input with its keyboard navigation, filtering, Escape, and focus res
 
 ### Resolve a decision before continuing
 
+The dialog and backdrop signal an unavailable underlying task. This relationship requires modal behavior, not just modal styling.
+
 Use the dialog service for decisions such as closing an unsaved file. It keeps focus trapping, accessible naming, dismissal policy, and return focus together.
 
 Reuse the complete dialog, not one styling layer. Native dialogs retain platform styling; a completed background task normally needs a notification, not modal interruption.
 
-## Relationship summaries
-
-### Navigation relationship
-
-Peer regions remain available together. The editor leads; navigation and tools support it without becoming independent floating layers.
-
-### Inspection relationship
-
-The overlay stays visually connected to the content it explains. The underlying document remains recognizable and in place.
-
-### Picker relationship
-
-One temporary choice surface sits above the workspace. Its shadow separates the choice from the work without suggesting a permanent layout region.
-
-### Decision relationship
-
-The dialog and backdrop signal an unavailable underlying task. This relationship requires modal behavior, not just modal styling.
-
-## Construction studies
-
-### Surface construction study
-
-The numbered cues pair fill and text, define the boundary, and separate the overlay from its receiving surface. Only the outer overlay casts a shadow.
-
-The contained group belongs to that surface. This geometry is illustrative, not a popup layout specification.
-
-### Overlay hosting study
-
-Both overlays extend beyond a scroll container; raising the descendant's z-index cannot escape its clipping. The supported overlay host keeps content visible without removing necessary scrolling.
-
-A modal's child surface must retain that modal's ownership.
-
-### Shadow comparison study
-
-Only the shadow changes; size, fill, and shape stay fixed. These recipes are not four prescribed component styles or z-index levels.
-
-<a id="elevation-shadows"></a>
-## Shadow scale
+## Use the existing shadow scale
 
 Reuse the `--vscode-shadow-*` scale in [workbench styles](../../../../src/vs/workbench/browser/media/style.css). These CSS recipes are not distances, z-index values, or theme-color IDs.
 
 Do not create a feature-specific elevation scale or treat the ramp as a theme-dependent lighting model. Colors and contours must carry separation when shadows are subtle.
+
+### Small shadow
+
+Subtle workbench separation, suppressed by the shadow preference and Modern UI's flat-part treatment. Do not use it for overlays that must retain separation.
+
+### Medium shadow
+
+Workbench chrome such as title and activity bars. This is not a prescribed card level.
+
+### Large shadow
+
+Local floating surfaces: editor hovers, menus, custom select dropdowns, and notification toasts. Keep the component's own surface colors and border.
+
+### Extra-large shadow
+
+Used by Quick Input, custom-dialog shells, and modal-editor wrappers. A shadow doesn't make a surface modal; its interaction contract does.
+
+### Shadow comparison study
+
+Only the shadow changes; size, fill, and shape stay fixed. These recipes are not four prescribed component styles or z-index levels.
 
 ### Existing surface treatments
 
@@ -263,28 +142,17 @@ These are implemented treatments, not a requirement to make every surface look i
 
 Preserve component-owned differences in shadow ownership, theme fallbacks, corners, and high-contrast suppression. Shared-component changes need checks of normal, high-contrast, native, and embedded uses.
 
-### Small shadow
-
-Subtle workbench separation, suppressed by the shadow preference and Modern UI's flat-part treatment. Do not use it for overlays that must retain separation.
-
-### Medium shadow
-
-Workbench chrome such as title and activity bars. This is not a prescribed card level.
-
-### Large shadow
-
-Local floating surfaces: editor hovers, menus, custom select dropdowns, and notification toasts. Keep the component's own surface colors and border.
-
-### Extra-large shadow
-
-Used by Quick Input, custom-dialog shells, and modal-editor wrappers. A shadow doesn't make a surface modal; its interaction contract does.
-
-<a id="elevation-role"></a>
-## Elevation by role
+## Compose a reusable surface
 
 Choose radius by [surface family](shape.design.md#round-by-surface-role), not shadow size. Preserve existing component geometry, including notification containers, instead of forcing a universal radius.
 
-## Implementation
+### Overlay hosting study
+
+Both overlays extend beyond a scroll container; raising the descendant's z-index cannot escape its clipping. The supported overlay host keeps content visible without removing necessary scrolling.
+
+A modal's child surface must retain that modal's ownership.
+
+### Use the owning component or service
 
 Prefer the existing component or service over a hand-built overlay. Its positioning, keyboard behavior, and lifecycle matter as much as its CSS.
 
@@ -350,8 +218,9 @@ For a genuinely new local inspection surface, compose existing tokens as below. 
 
 `widget.shadow` is a themeable color, not a complete `box-shadow` value; `widget.border` supplies a generic high-contrast boundary. Prefer the component's specific style contract.
 
-<a id="elevation-guidance"></a>
-## High contrast
+## Keep surfaces accessible and responsive
+
+### High contrast
 
 Preserve separation when shadows are weak or absent. Check the composited surface, text, boundary, and focus colors together.
 

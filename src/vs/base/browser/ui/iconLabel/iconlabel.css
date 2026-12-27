@@ -43,6 +43,22 @@
 	display: flex;
 }
 
+.monaco-file-icon {
+	display: var(--file-icon-display, none);
+	position: relative;
+	width: 16px;
+	height: 16px;
+	flex-shrink: 0;
+	pointer-events: none;
+	background-size: 16px;
+	background-position: left center;
+	background-repeat: no-repeat;
+}
+
+.monaco-icon-label > .monaco-file-icon {
+	height: 22px;
+}
+
 /* A theme icon in its own element, such as a spinning one, centered so that it turns in place. */
 .monaco-icon-label > .monaco-icon-label-iconpath.codicon {
 	display: flex;

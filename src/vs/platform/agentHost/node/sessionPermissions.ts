@@ -23,7 +23,7 @@ import { ILogService } from '../../log/common/log.js';
 import { containsCmdDelayedExpansion } from '../../terminal/common/autoApprove/cmdDelayedExpansion.js';
 import { suggestAutoApproveRuleKeys } from '../../terminal/common/autoApprove/suggestAutoApproveRules.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostDefaultUrlAllowRulesConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, type IPermissionsValue, platformRootSchema, platformSessionSchema } from '../common/agentHostSchema.js';
-import { AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../common/agent.js';
+import { AgentApprovalRequirement, AgentPermissionKind, type IAgentToolPendingConfirmationSignal } from '../common/agent.js';
 import { getAttachedLocalPaths } from '../common/attachedLocalPaths.js';
 import { ISessionDataService, isSessionAttachmentPath } from '../common/sessionDataService.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
@@ -65,6 +65,8 @@ export interface IToolApprovalEvent {
 	readonly toolInput?: string;
 	readonly requestSandboxBypass?: boolean;
 	readonly shellLanguage?: IAgentToolPendingConfirmationSignal['shellLanguage'];
+	readonly shellReadOnly?: IAgentToolPendingConfirmationSignal['shellReadOnly'];
+	readonly approvalRequirement?: IAgentToolPendingConfirmationSignal['approvalRequirement'];
 }
 
 function getPermissionResource(e: IToolApprovalEvent): URI | undefined {
@@ -88,9 +90,14 @@ const SANDBOX_CONFIRMATION_OPTIONS: readonly ConfirmationOption[] = [
 ];
 const SANDBOX_BYPASS_META_KEY = 'agentHost.sandboxBypass';
 
-function permissionGrantOption(label: string, rules: readonly string[], scope: PermissionGrantScope = PermissionGrantScope.Session): ConfirmationOption {
-	return { id: permissionGrantOptionId(scope, rules), label, kind: ConfirmationOptionKind.Approve, group: 1 };
+function permissionGrantOption(label: string, rules: readonly string[], scope: PermissionGrantScope = PermissionGrantScope.Session, group = 1): ConfirmationOption {
+	return { id: permissionGrantOptionId(scope, rules), label, kind: ConfirmationOptionKind.Approve, group };
 }
+
+/** The bare rule that allows every shell command. Ask rules, unsafe sub-commands and unapproved redirect targets still confirm. */
+const ALLOW_ALL_COMMANDS_RULE = 'Shell';
+/** Sets the session-wide shell grant apart from the scoped grants (group 1) and from Skip (group 2). */
+const ALLOW_ALL_COMMANDS_GROUP = 3;
 
 const HOME_DIR = URI.file(homedir());
 
@@ -258,18 +265,23 @@ export class SessionPermissionManager extends Disposable {
 	 * 3. Permission asks, protected writes (except exact absolute-file grants), then permission allows
 	 * 4. Read path rules (within working directory)
 	 * 5. Write path rules (within working directory + glob patterns)
-	 * 6. Explicit shell allow/ask rules, then implicit terminal defaults
+	 * 6. Explicit shell allow/ask rules, then implicit terminal defaults and runtime-classified read-only shell requests
 	 *
 	 * The caller rejects permission deny rules before checking auto-approval.
 	 *
-	 * With `explicitRulesOnly`, a reviewer has required confirmation: only a
-	 * saved allow rule may approve, so Allow All (1, 2) and the implicit
-	 * defaults (mirrored URL defaults, surface scope, 4, 5, terminal defaults
-	 * and workspace redirect targets in 6) are skipped while asks and protected
-	 * writes still apply.
+	 * The event's {@link AgentApprovalRequirement} restricts these checks:
+	 * - `Managed` never auto-approves.
+	 * - `AssistedReview` approves with saved allow rules only, so Allow All
+	 *   (1, 2) and the implicit defaults (mirrored URL defaults, surface write
+	 *   scope, 5, terminal defaults and workspace redirect targets in 6) are
+	 *   skipped while asks and protected writes still apply. The implicit read
+	 *   defaults (the surface target and 4) still apply, as under Manual.
 	 */
-	async getAutoApproval(e: IToolApprovalEvent, sessionKey: ProtocolURI, options?: { readonly explicitRulesOnly?: boolean }): Promise<ToolCallConfirmationReason | undefined> {
-		const explicitRulesOnly = options?.explicitRulesOnly === true;
+	async getAutoApproval(e: IToolApprovalEvent, sessionKey: ProtocolURI): Promise<ToolCallConfirmationReason | undefined> {
+		if (e.approvalRequirement === AgentApprovalRequirement.Managed) {
+			return undefined;
+		}
+		const explicitRulesOnly = e.approvalRequirement === AgentApprovalRequirement.AssistedReview;
 		// `sessionKey` is the chat channel URI (see `_handleToolReady`), so the
 		// state manager returns that chat's *effective* working-directory set
 		// (its own subset override when present, else the session's full set —
@@ -329,7 +341,8 @@ export class SessionPermissionManager extends Disposable {
 		if (matchingAllowRules.length) {
 			return ToolCallConfirmationReason.Setting;
 		}
-		if (explicitRulesOnly && e.permissionKind !== AgentPermissionKind.Shell) {
+		// Shell evaluates saved rules per sub-command below; reads keep the read defaults Manual applies silently.
+		if (explicitRulesOnly && e.permissionKind !== AgentPermissionKind.Shell && e.permissionKind !== AgentPermissionKind.Read) {
 			return undefined;
 		}
 
@@ -585,7 +598,9 @@ export class SessionPermissionManager extends Disposable {
 	createToolReadyAction(e: IAgentToolPendingConfirmationSignal, sessionKey: ProtocolURI, turnId: string, pathOptions: readonly ConfirmationOption[] = []): IToolCallReadyAction {
 		const state = e.state;
 		if (state.confirmationTitle) {
-			const scoped = !e.managedApprovalRequired && !e.requestSandboxBypass && !e.requestSandboxPermissive
+			const readOnlyShell = e.permissionKind === AgentPermissionKind.Shell && e.shellReadOnly === true;
+			const managed = e.approvalRequirement === AgentApprovalRequirement.Managed;
+			const scoped = !managed && !e.requestSandboxBypass && !e.requestSandboxPermissive && !readOnlyShell
 				? this._scopedConfirmationOptions(e, sessionKey, pathOptions) : undefined;
 			const oneTimeOptions = e.requestSandboxBypass || e.requestSandboxPermissive ? SANDBOX_CONFIRMATION_OPTIONS : MANAGED_CONFIRMATION_OPTIONS;
 			return {
@@ -603,14 +618,14 @@ export class SessionPermissionManager extends Disposable {
 				...(e.requestSandboxBypass
 					? { _meta: { ...state._meta, [SANDBOX_BYPASS_META_KEY]: true } }
 					: state._meta ? { _meta: state._meta } : {}),
-				// Managed asks are one-time only. Other agents can supply tool-specific
+				// Managed asks and runtime-classified read-only shell requests are one-time only. Other agents can supply tool-specific
 				// buttons (e.g. ExitPlanMode's `Approve`/`Deny`) via `state.options`;
 				// otherwise the standard once/session/skip set is used.
-				options: e.managedApprovalRequired
+				options: managed
 					? oneTimeOptions.slice()
 					: e.requestSandboxBypass && readToolCallMeta(state)['vscode.sandboxPathGrant'] && state.options
 						? state.options.slice()
-						: e.requestSandboxPermissive || e.requestSandboxBypass
+						: e.requestSandboxPermissive || e.requestSandboxBypass || readOnlyShell
 							? oneTimeOptions.slice()
 							: scoped ?? (state.options ? state.options.slice() : CONFIRMATION_OPTIONS.slice()),
 			};
@@ -731,6 +746,7 @@ export class SessionPermissionManager extends Disposable {
 		const result = this._commandAutoApprover.shouldAutoApprove(e.toolInput ?? '', {
 			...this._shellAutoApproveOptions(sessionKey, this._permissionRequest(e, sessionKey)),
 			...(explicitRulesOnly ? { defaultRules: {} } : {}),
+			allowUnmatchedCommands: !explicitRulesOnly && e.shellReadOnly === true,
 			isWriteDestApproved: dest => {
 				writeDestinations.push(dest);
 				return true;
@@ -979,7 +995,7 @@ export class SessionPermissionManager extends Disposable {
 	/** Builds canonical exact-file grants and, for unprotected targets, canonical Git-root or parent-folder grants. */
 	async getPathConfirmationOptions(e: IAgentToolPendingConfirmationSignal): Promise<readonly ConfirmationOption[]> {
 		if ((e.permissionKind !== AgentPermissionKind.Read && e.permissionKind !== AgentPermissionKind.Write) || !e.permissionPath || !e.state.confirmationTitle
-			|| e.managedApprovalRequired || e.requestSandboxBypass || e.requestSandboxPermissive) {
+			|| e.approvalRequirement === AgentApprovalRequirement.Managed || e.requestSandboxBypass || e.requestSandboxPermissive) {
 			return [];
 		}
 		const tool = e.permissionKind === AgentPermissionKind.Write ? 'Edit' : 'Read';
@@ -1063,7 +1079,9 @@ export class SessionPermissionManager extends Disposable {
 				// When one of them has no exact rule, or the surface confirms every shell command whatever the rules (inline chat),
 				// the prompt offers what it would without the reviewer. So does a command that only a file redirect keeps from
 				// approval: no saved shell rule approves its destination.
-				const defaultApproved = e.requiresUserConfirmation && !this._getSurfaceEditScope(sessionKey)
+				const confirmsEveryShellCommand = !!this._getSurfaceEditScope(sessionKey);
+				const reviewerRequired = e.approvalRequirement === AgentApprovalRequirement.AssistedReview;
+				const defaultApproved = reviewerRequired && !confirmsEveryShellCommand
 					? [...new Set(this._commandAutoApprover.evaluate(commandLine, { ...shellOptions, defaultRules: {} }).unapprovedSubCommands
 						?.filter(command => !unapproved.includes(command)))]
 					: [];
@@ -1087,6 +1105,11 @@ export class SessionPermissionManager extends Disposable {
 						alwaysOptions.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowExactCommand', "Always Allow Exact Command"), exactRules, PermissionGrantScope.Host));
 					}
 					options.push(...alwaysOptions);
+					// Offered only where it would have approved this command: a reviewer's requirement is not waived
+					// wholesale, and inline chat confirms every shell command whatever the rules.
+					if (unapproved.length && !reviewerRequired && !confirmsEveryShellCommand) {
+						options.push(permissionGrantOption(localize('sessionPermissions.allowAllCommands', "Allow All Commands in this Session"), [ALLOW_ALL_COMMANDS_RULE], PermissionGrantScope.Session, ALLOW_ALL_COMMANDS_GROUP));
+					}
 				}
 			}
 		} else if (e.permissionKind === AgentPermissionKind.Url && e.permissionUrl) {

@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as vscode from 'vscode';
 import type { ICompletionResource } from '../types';
 import type { Uri } from 'vscode';

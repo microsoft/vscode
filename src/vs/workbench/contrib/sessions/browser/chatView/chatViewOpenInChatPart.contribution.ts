@@ -131,6 +131,10 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 	async openComposer(target: INewSessionTarget | undefined, options?: IEditorWindowPresenterOpenOptions): Promise<void> {
 		if (this._openComposerInEditor) {
 			const folder = target?.folderUri;
+			if (target?.noWorkspace) {
+				this._notificationService.error(localize('editorArea.noWorkspace', "Cannot start a chat without a workspace in Editor Area. Chat editors work in a folder. Switch Show Chat In to Chat Area to start it there."));
+				return;
+			}
 			if (target?.requireDevContainer) {
 				this._notificationService.error(folder
 					? localize('editorArea.devContainerFolder', "Cannot start a Dev Container chat for {0} in Editor Area. Chat editors do not support Dev Containers. Switch Show Chat In to Chat Area to start it there.", this._labelService.getUriLabel(folder))
@@ -176,7 +180,7 @@ class EditorAreaSessionsPresenter implements IEditorWindowSessionsPresenter {
 			}
 			return;
 		}
-		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer };
+		const aimed = target && { folder: target.folderUri, providerId: target.providerId, sessionType: target.sessionTypeId, modelId: target.modelId, modeId: target.modeId, requireDevContainer: target.requireDevContainer, ...(target.noWorkspace ? { noWorkspace: true } : {}) };
 		await this._chatViewHostService.newChat(aimed, { ownChat: true, preserveFocus: options?.preserveFocus });
 	}
 

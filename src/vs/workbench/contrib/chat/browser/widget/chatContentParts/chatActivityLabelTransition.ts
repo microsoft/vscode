@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { addDisposableListener, EventType } from '../../../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getWindow, measure } from '../../../../../../base/browser/dom.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { hasKey } from '../../../../../../base/common/types.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
@@ -94,24 +94,14 @@ export class ChatActivityLabelTransition extends Disposable {
 
 	private animate(wipe: ActivityLabelWipe): boolean {
 		const element = this.delegate.getElement();
-		if (!element) {
+		if (!element?.isConnected || !element.closest('.monaco-enable-motion')) {
 			return false;
 		}
 		this.clearAnimationClasses();
 		const animation = new DisposableStore();
 		this.animation.value = animation;
 		this.animatedElement = element;
-		void element.offsetWidth;
 		element.classList.add(wipe);
-		// Match by name instead of `instanceof CSSAnimation`: that constructor can be missing, and labels
-		// in auxiliary windows run animations created by another window's constructor.
-		const animations = element.getAnimations().filter((running: Animation | CSSAnimation) => hasKey(running, { animationName: true }) && running.animationName === wipe);
-		if (animations.length === 0) {
-			this.animation.clear();
-			this.clearAnimationClasses();
-			return false;
-		}
-
 		animation.add(this.accessibilityService.onDidChangeReducedMotion(() => {
 			if (this.accessibilityService.isMotionReduced()) {
 				this.finish();
@@ -129,9 +119,16 @@ export class ChatActivityLabelTransition extends Disposable {
 		};
 		animation.add(addDisposableListener(element, EventType.ANIMATION_END, onAnimationEvent));
 		animation.add(addDisposableListener(element, 'animationcancel', onAnimationEvent));
-		// Animation events may not reach a label removed from the document, such as
-		// in a row scrolled out of a virtualized list, but the animation still settles.
-		void Promise.allSettled(animations.map(running => running.finished)).then(settle);
+		// Batch style reads across labels instead of flushing layout after every class change.
+		animation.add(measure(getWindow(element), () => {
+			const animations = element.getAnimations().filter((running: Animation | CSSAnimation) => hasKey(running, { animationName: true }) && running.animationName === wipe);
+			if (!animations.length) {
+				this.finish();
+				return;
+			}
+			// Detached labels may not receive animation events.
+			void Promise.allSettled(animations.map(running => running.finished)).then(settle);
+		}));
 		return true;
 	}
 

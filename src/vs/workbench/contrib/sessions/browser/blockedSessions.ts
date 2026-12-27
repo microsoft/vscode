@@ -6,13 +6,15 @@
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { derived, derivedOpts, IObservable, IReaderWithStore, observableFromEvent } from '../../../../base/common/observable.js';
 import { equals } from '../../../../base/common/arrays.js';
+import { URI } from '../../../../base/common/uri.js';
 import { ILogService, LogLevel } from '../../../../platform/log/common/log.js';
 import { ISessionAgentMergeService, isPullRequestCIFixedByAgentMerge } from './sessionAgentMerge.js';
 import { ISession, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IGitHubService } from './github/githubService.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState } from '../common/github/types.js';
-import { getSessionPullRequests } from '../common/github/sessionGitHubReferences.js';
+import { getSessionPullRequestChatOwners, getSessionPullRequests } from '../common/github/sessionGitHubReferences.js';
+import { linkKey } from '../common/sessionLinks.js';
 
 const LOG_PREFIX = '[BlockedSessions]';
 
@@ -56,6 +58,9 @@ export class BlockedSessions extends Disposable {
 
 	/** Sessions with eligible CI failures, including sessions that also need input. */
 	readonly failingCISessions: IObservable<readonly ISession[]>;
+
+	/** Chats owning a failed PR in each session, including working sessions, independent of list visibility. */
+	readonly failingCIIncludingWorking: IObservable<ReadonlyMap<ISession, ReadonlySet<URI>>>;
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -106,6 +111,16 @@ export class BlockedSessions extends Disposable {
 
 		this.failingCISessions = derived(this, reader => this._allSessions.read(reader)
 			.filter(session => this._getFailingCISession(reader, session) !== undefined));
+		this.failingCIIncludingWorking = derived(this, reader => {
+			const owners = new Map<ISession, ReadonlySet<URI>>();
+			for (const session of this._allSessions.read(reader)) {
+				const failures = this._getFailingPullRequests(reader, session, true);
+				if (failures.length) {
+					owners.set(session, getSessionPullRequestChatOwners(session, new Set(failures.map(pr => pr.key)), reader));
+				}
+			}
+			return owners;
+		});
 	}
 
 	private _getBlockedSession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
@@ -126,11 +141,20 @@ export class BlockedSessions extends Disposable {
 	}
 
 	private _getFailingCISession(reader: IReaderWithStore, session: ISession): IBlockedSession | undefined {
-		if (session.isArchived.read(reader) || session.status.read(reader) === SessionStatus.InProgress) {
-			return undefined;
+		const failures = this._getFailingPullRequests(reader, session);
+		return failures.length ? {
+			session,
+			reason: BlockedSessionReason.FailingCI,
+			occurrenceId: `${BlockedSessionReason.FailingCI}:${failures.map(pr => pr.headSha).join(',')}`,
+		} : undefined;
+	}
+
+	private _getFailingPullRequests(reader: IReaderWithStore, session: ISession, includeWorking = false): { key: string; headSha: string }[] {
+		if (session.isArchived.read(reader) || (!includeWorking && session.status.read(reader) === SessionStatus.InProgress)) {
+			return [];
 		}
 
-		const failingHeadShas: string[] = [];
+		const failures: { key: string; headSha: string }[] = [];
 		for (const pullRequest of getSessionPullRequests(session, reader)) {
 			// `delayedStore` (released *after* the recompute) rather than `store`
 			// (released *before* it): these are ref-counted, shared models that are
@@ -146,17 +170,10 @@ export class BlockedSessions extends Disposable {
 
 			const ciRef = reader.delayedStore.add(this._gitHubService.createPullRequestCIModelReference(pullRequest.owner, pullRequest.repo, livePR.number, livePR.headSha));
 			if (ciRef.object.overallStatus.read(reader) === GitHubCIOverallStatus.Failure && !isPullRequestCIFixedByAgentMerge(session, pullRequest, this._sessionAgentMergeService, reader)) {
-				failingHeadShas.push(livePR.headSha);
+				failures.push({ key: linkKey(pullRequest.uri.toString()), headSha: livePR.headSha });
 			}
 		}
-		if (failingHeadShas.length === 0) {
-			return undefined;
-		}
-		return {
-			session,
-			reason: BlockedSessionReason.FailingCI,
-			occurrenceId: `${BlockedSessionReason.FailingCI}:${failingHeadShas.join(',')}`,
-		};
+		return failures;
 	}
 }
 

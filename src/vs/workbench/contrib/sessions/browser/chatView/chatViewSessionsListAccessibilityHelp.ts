@@ -16,7 +16,7 @@ import { SESSIONS_LIST_MARK_READ_COMMAND_ID, SESSIONS_LIST_MARK_UNREAD_COMMAND_I
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatViewId } from '../../../chat/browser/chat.js';
 import { RENAME_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
+import { SESSIONS_LIST_INBOX_ENABLED_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING } from '../../common/sessionConfig.js';
 import { SessionsListNotificationFocused } from '../views/sessionsListNotification.js';
 import { ISessionsViewLocator, SessionsView, SessionsViewFocusedContext, SessionsViewId } from '../views/sessionsView.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
@@ -62,6 +62,7 @@ export class ChatViewSessionsListAccessibilityHelp implements IAccessibleViewImp
 			...inboxEnabled ? [
 				localize('chatViewSessionsList.inbox', "Run Toggle Inbox{0} to group the sessions by what they need from you, with those that need your attention first, followed by working, on hold and acknowledged sessions. Run it again to return to the grouping you had. The Chat view remembers its own Inbox Mode, apart from the Agents window. Replying to or approving a session keeps you in the current chat.", '<keybinding:sessionsViewPane.inboxMode>'),
 				localize('chatViewSessionsList.inboxToggle', "Toggle Inbox is also a toggle button in the Chat view's title, next to Filter. Press Tab to move into the title's toolbar, then the Left Arrow and Right Arrow keys to reach Toggle Inbox, or More Actions, where it moves when the title has no room for it. Press Enter or Space to toggle it; it tells whether it is checked."),
+				...this._configurationService.getValue<boolean>(SESSIONS_LIST_INBOX_TABS_SETTING) ? [localize('chatViewSessionsList.inboxTabs', "Inbox categories appear as a radio group above the list. Use Shift+Tab from the list to reach it, Left or Right Arrow to select a category, and Tab to return to its sessions.")] : [],
 				...inboxScopeShown ? [localize('chatViewSessionsList.inboxScope', "In Inbox Mode in a window without a folder or workspace, the workspace and environment pickers above the list narrow the sessions that it lists. Press Shift+Tab from the list to reach them, Enter or Space to open one, and Escape to close it.")] : [],
 			] : [],
 			localize('chatViewSessionsList.undo', "After you archive or delete sessions, a notice above the list offers Undo for 10 seconds. Focus it and open accessibility help{0} for how to use it.", '<keybinding:editor.action.accessibilityHelp>'),

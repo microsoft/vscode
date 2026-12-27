@@ -6,7 +6,7 @@
 import { GroupIdentifier, IWorkbenchEditorConfiguration, IEditorIdentifier, IEditorCloseEvent, IEditorPartOptions, IEditorPartOptionsChangeEvent, SideBySideEditor, EditorCloseContext, IEditorPane, IEditorPartLimitOptions, IEditorPartDecorationOptions, IEditorWillOpenEvent, EditorInputWithOptions } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IMenuActionOptions, MenuId } from '../../../../platform/actions/common/actions.js';
-import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason, ICloseEditorOptions } from '../../../services/editor/common/editorGroupsService.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
@@ -20,7 +20,6 @@ import { IWindowsConfiguration } from '../../../../platform/window/common/window
 import { BooleanVerifier, EnumVerifier, NumberVerifier, ObjectVerifier, SetVerifier, verifyObject } from '../../../../base/common/verifier.js';
 import { IAuxiliaryWindowOpenOptions } from '../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { ContextKeyValue, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { coalesce } from '../../../../base/common/arrays.js';
 import type { IEditorTransferVeto } from './editorTransferVeto.js';
 
 export interface IEditorPartCreationOptions {
@@ -65,6 +64,7 @@ export const DEFAULT_EDITOR_PART_OPTIONS: IEditorPartOptions = {
 	dragToOpenWindow: true,
 	centeredLayoutFixedWidth: false,
 	doubleClickTabToToggleEditorGroupSizes: 'expand',
+	autoExpandMinimizedGroups: true,
 	editorActionsLocation: 'default',
 	wrapTabs: false,
 	enablePreviewFromQuickOpen: false,
@@ -153,6 +153,7 @@ function validateEditorPartOptions(options: IEditorPartOptions): IEditorPartOpti
 		'allowDropIntoGroup': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.allowDropIntoGroup),
 		'dragToOpenWindow': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.dragToOpenWindow),
 		'centeredLayoutFixedWidth': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.centeredLayoutFixedWidth),
+		'autoExpandMinimizedGroups': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.autoExpandMinimizedGroups),
 		'hasIcons': new BooleanVerifier(DEFAULT_EDITOR_PART_OPTIONS.hasIcons),
 
 		'tabSizingFixedMinWidth': new NumberVerifier(DEFAULT_EDITOR_PART_OPTIONS.tabSizingFixedMinWidth),
@@ -412,6 +413,20 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 
 	openEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined>;
 
+	/**
+	 * Moves an editor to another group, as {@link IEditorGroup.moveEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	moveEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalMoveCopyOptions): boolean;
+
+	/**
+	 * Copies an editor to another group, as {@link IEditorGroup.copyEditor} does, with the options for opening it there, such as
+	 * whether to bring its window to the front.
+	 */
+	copyEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): void;
+
+	closeEditor(editor?: EditorInput, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean>;
+
 	relayout(): void;
 }
 
@@ -441,43 +456,20 @@ export function prepareMoveCopyEditors(sourceGroup: IEditorGroup, editors: Edito
 		return [];
 	}
 
-	const editorsWithOptions: EditorInputWithOptions[] = [];
+	// keep the visual order of the source group: the target group
+	// places each editor right after the previous one
+	const sortedEditors = editors.slice(0).sort((a, b) => sourceGroup.getIndexOfEditor(a) - sourceGroup.getIndexOfEditor(b));
+	const activeEditor = sortedEditors.find(editor => sourceGroup.isActive(editor)) ?? sortedEditors[0]; // just take the first editor as active if none is active
 
-	let activeEditor: EditorInput | undefined;
-	const inactiveEditors: EditorInput[] = [];
-	for (const editor of editors) {
-		if (!activeEditor && sourceGroup.isActive(editor)) {
-			activeEditor = editor;
-		} else {
-			inactiveEditors.push(editor);
+	return sortedEditors.map(editor => ({
+		editor,
+		options: {
+			pinned: true,
+			sticky: sourceGroup.isSticky(editor),
+			inactive: editor !== activeEditor,
+			preserveFocus
 		}
-	}
-
-	if (!activeEditor) {
-		activeEditor = inactiveEditors.shift(); // just take the first editor as active if none is active
-	}
-
-	// ensure inactive editors are then sorted by inverse visual order
-	// so that we can preserve the order in the target group. we inverse
-	// because editors will open to the side of the active editor as
-	// inactive editors, and the active editor is always the reference
-	inactiveEditors.sort((a, b) => sourceGroup.getIndexOfEditor(b) - sourceGroup.getIndexOfEditor(a));
-
-	const sortedEditors = coalesce([activeEditor, ...inactiveEditors]);
-	for (let i = 0; i < sortedEditors.length; i++) {
-		const editor = sortedEditors[i];
-		editorsWithOptions.push({
-			editor,
-			options: {
-				pinned: true,
-				sticky: sourceGroup.isSticky(editor),
-				inactive: i > 0,
-				preserveFocus
-			}
-		});
-	}
-
-	return editorsWithOptions;
+	}));
 }
 
 /**
@@ -552,6 +544,12 @@ export interface IInternalEditorCloseOptions extends IInternalEditorTitleControl
 	 * `EditorInputCapabilities.CannotClose`.
 	 */
 	readonly force?: boolean;
+
+	/**
+	 * Closes the editor without asking to save it, for an editor that does
+	 * not hold the changes it reports, such as one that failed to resolve.
+	 */
+	readonly skipConfirmation?: boolean;
 }
 
 export interface IInternalMoveCopyOptions extends IInternalEditorOpenOptions {

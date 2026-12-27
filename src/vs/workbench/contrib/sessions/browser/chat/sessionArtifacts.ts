@@ -27,13 +27,14 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { WebFileSystemAccess } from '../../../../../platform/files/browser/webFileSystemAccess.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { GitHubCommit } from '../../../../../platform/github/common/githubQueryService.js';
-import { parseGitHubCommitTarget, type IGitHubCommitTarget } from '../../../../../platform/github/common/githubUrls.js';
+import { parseGitHubCommitTarget, parseGitHubPullRequestUrl, type IGitHubCommitTarget } from '../../../../../platform/github/common/githubUrls.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
@@ -187,6 +188,12 @@ function copyArtifactAction(artifact: ISessionArtifact, actions: ISessionArtifac
 		class: ThemeIcon.asClassName(Codicon.copy),
 		run: () => actions.copy(text),
 	});
+}
+
+/** Whether the entry is a GitHub pull request recorded as an artifact, which the GitHub pull request integration presents. */
+function isGitHubPullRequestArtifact(artifact: ISessionArtifact): boolean {
+	return artifact.isArtifact && artifact.kind === SessionArtifactKind.PullRequest && artifact.isGitHub !== false
+		&& !!artifact.link && !!parseGitHubPullRequestUrl(artifact.link.toString(true));
 }
 
 function artifactValueKey(artifact: ISessionArtifact): string {
@@ -776,7 +783,12 @@ export class SessionArtifacts extends Disposable {
 			if (!current) {
 				return;
 			}
-			if (!integrationsEnabled.read(reader) || !current.capabilities.read(reader).supportsArtifactIntegrations) {
+			const supportsIntegrations = current.capabilities.read(reader).supportsArtifactIntegrations === true;
+			if (supportsIntegrations && artifacts.some(isGitHubPullRequestArtifact)) {
+				// Logged in every arm, where the setting decides whether the pull request gets live state, actions and Autopilot.
+				logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, ArtifactIntegrationsSettingId);
+			}
+			if (!integrationsEnabled.read(reader) || !supportsIntegrations) {
 				lifetimes.clearAndDisposeAll();
 				presentations.set(new Map(), undefined);
 				return;

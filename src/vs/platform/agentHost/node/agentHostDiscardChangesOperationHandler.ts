@@ -11,7 +11,7 @@ import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../files/common/files.js';
 import { findDeepestContainingWorkingDirectory } from '../common/agentHostWorkingDirectories.js';
-import { EMPTY_TREE_OBJECT, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
 import { AGENT_HOST_DISCARD_CHANGES_OPERATION_ID, type IChangesetOperationHandler } from '../common/agentHostChangesetOperationService.js';
 import { IAgentHostChangesetService, type ITrackedEditSource } from '../common/agentHostChangesetService.js';
@@ -175,7 +175,7 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 			if (!repositoryRoot) {
 				throw new Error(`No changeset repository contains '${resource.fsPath}'.`);
 			}
-			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot?.(repositoryRoot, resource);
+			const submoduleRoot = await this._agentHostGitService.getSubmoduleRoot(repositoryRoot, resource);
 			this._throwIfCancelled(token);
 
 			// Both changesets diff a file inside a submodule against the commit
@@ -261,7 +261,12 @@ export class AgentHostDiscardChangesOperationHandler implements IChangesetOperat
 		const isUntracked = await this._isUntracked(repositoryRoot, resource);
 		this._throwIfCancelled(token);
 		if (!isUntracked) {
-			await this._agentHostGitService.restore(repositoryRoot, [this._getRepositoryRelativePath(repositoryRoot, resource)], { staged: true, ref: EMPTY_TREE_OBJECT });
+			const emptyTree = await this._agentHostGitService.getEmptyTree(repositoryRoot);
+			if (!emptyTree) {
+				throw new Error(localize('agentHost.changeset.discardChanges.noEmptyTree', "Unable to resolve the empty tree of repository '{0}'.", repositoryRoot.fsPath));
+			}
+			this._throwIfCancelled(token);
+			await this._agentHostGitService.restore(repositoryRoot, [this._getRepositoryRelativePath(repositoryRoot, resource)], { staged: true, ref: emptyTree });
 			this._throwIfCancelled(token);
 		}
 		await this._deleteResource(resource, sessionUri);

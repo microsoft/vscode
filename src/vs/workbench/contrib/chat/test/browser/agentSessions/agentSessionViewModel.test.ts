@@ -272,6 +272,55 @@ suite('AgentSessions', () => {
 			});
 		});
 
+		test('drops stale cached legacy copilotcli sessions when the retired provider is neither contributed nor registered', async () => {
+			return runWithFakedTimers({}, async () => {
+				instantiationService.get(IStorageService).store(
+					'agentSessions.model.cache',
+					JSON.stringify([
+						{
+							providerType: AgentSessionProviders.Background,
+							providerLabel: 'Copilot CLI',
+							resource: URI.from({ scheme: COPILOT_CLI_EH_SCHEME, path: '/untitled-stale-1' }).toString(),
+							icon: Codicon.copilot.id,
+							label: 'Stale Untitled Legacy Session',
+							status: ChatSessionStatus.Completed,
+							timing: { created: 1 },
+						},
+						{
+							providerType: AgentSessionProviders.Background,
+							providerLabel: 'Copilot CLI',
+							resource: URI.from({ scheme: COPILOT_CLI_EH_SCHEME, path: '/session-1' }).toString(),
+							icon: Codicon.copilot.id,
+							label: 'Migrated Legacy Session',
+							status: ChatSessionStatus.Completed,
+							timing: { created: 2 },
+						},
+					]),
+					StorageScope.WORKSPACE,
+					StorageTarget.MACHINE,
+				);
+
+				const agentHostResource = URI.from({ scheme: COPILOT_CLI_LOCAL_AH_SCHEME, path: '/session-1' });
+				disposables.add(mockChatSessionsService.registerChatSessionItemController(
+					AgentSessionProviders.AgentHostCopilot,
+					new StaticChatSessionItemController([makeSimpleSessionItem('session-1', { resource: agentHostResource, label: 'Migrated Session' })]),
+				));
+
+				viewModel = createViewModel();
+				await viewModel.resolve(undefined);
+
+				assert.deepStrictEqual({
+					sessions: viewModel.sessions.map(session => session.resource.toString()),
+					staleUntitledLookup: viewModel.getSession(URI.from({ scheme: COPILOT_CLI_EH_SCHEME, path: '/untitled-stale-1' })),
+					staleLegacyLookup: viewModel.getSession(URI.from({ scheme: COPILOT_CLI_EH_SCHEME, path: '/session-1' })),
+				}, {
+					sessions: [agentHostResource.toString()],
+					staleUntitledLookup: undefined,
+					staleLegacyLookup: undefined,
+				});
+			});
+		});
+
 		test('should preserve change summaries when lazy refresh omits changes', async () => {
 			return runWithFakedTimers({}, async () => {
 				const controller = new StaticChatSessionItemController([

@@ -71,11 +71,19 @@ The narrow exception is shared focus/active-outline suppression, where `outline:
 
 Represent semantic state explicitly rather than inferring it from incidental DOM order. For example, a content node ceasing to be `:last-child` does not prove a footer exists: completion widgets can append siblings and leave them mounted while hidden. Let the component that creates/removes the footer own its state class, and test unrelated trailing siblings.
 
+### Selector Contracts
+
+- **Shared DOM**: Search CSS, renderers, fixtures and tests before changing glyph classes, pseudo-elements or label DOM. Preserve a fallback or migrate consumers that do not create the new child element, including standalone `getIconClasses` consumers.
+- **Presentation scope**: Keep live items and loaded history distinct when they share a renderer. Limit tree inset changes to the intended row depth and verify nested indentation remains unchanged.
+- **Consumer overrides**: Check duplicated icons, inherited dimensions and combined spacing. A child icon's margin plus its container's `gap` can double the intended inset.
+- **Hidden content**: An empty-state overlay does not remove covered focus targets, hit regions or layout work. Use the owning visibility/layout lifecycle and test empty/populated transitions.
+
 ### Clipping ownership and native corners
 
 - Assign rounded clipping to the surface that owns it. If an outer card already clips to its padding edge, a second concentric rounded clip on the content can add offscreen render surfaces on every scroll or keystroke without improving the pixels. Preserve independently positioned webview/notebook overlays that genuinely escape the card's clip; do not remove their clipping mechanically.
 - For a changed rounded clip, compare the painted result and, on frequently repainted surfaces, compositor work during scroll/typing. Tests should establish the owning card's clip and effective border, not require a redundant child radius. Supply a valid border color in the test host: an invalid border shorthand can silently remove the inset being tested.
 - Native-window corner geometry is not an ordinary control radius. CSS normalizes oversized radii to fit a short box, so an item can report the requested radius yet still paint the wrong native curve. Verify zoomed-out docked items as well as floating items; use an appropriately sized frame-relative paint/clipping surface when necessary.
+- Gate native-edge curves by the touching layout position, not only platform or Modern UI state. Test applicable and excluded positions and transitions between them.
 - Test geometry invalidation on the existing instance. Custom size/radius and theme changes can update CSS without triggering layout. Observe the owning size/theme events and wait for style application instead of relying exclusively on layout callbacks or directly calling the refresh helper in tests.
 
 ## 5. SplitView Layout
@@ -140,6 +148,14 @@ Keep scroll handlers lightweight: batch layout reads before writes, coalesce dup
 For content-sized lists and trees, distinguish logical item height from the complete scroll extent. Horizontal-scrollbar reservation can make `scrollHeight` larger than `contentHeight`; size a floating host from the extent it must actually display, with its own chrome accounted for separately. Test horizontal scrolling enabled and disabled.
 
 Verify actual scrollbar dragging and pointer acquisition after changing margins or clipping. In maximized/fullscreen layouts, check screen-edge hit regions as well as visual placement; an inset control must not become unnecessarily difficult to acquire.
+
+### Nested Scroll Regions
+
+An outer `DomScrollableElement` can consume wheel events intended for an inner `overflow-x: auto` region.
+
+- Reuse the feature's table/scroll wrapper and layout/disposal lifecycle. Verify horizontal trackpad gestures and Shift+wheel with simultaneous vertical overflow; vertical input must still scroll the intended parent.
+- Remeasure after content updates and resizing. Keep custom scrollbar state synchronized with focus-induced native scrolling.
+- Test keyboard access to a wide, link-free table across supported engines. See [Scrollable Regions](../accessibility/SKILL.md#scrollable-regions).
 
 ## 8. Responsive Layout
 

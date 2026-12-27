@@ -17,7 +17,7 @@ import { createDecorator } from '../../../../platform/instantiation/common/insta
 import { IAutomationSessionTemplate } from '../../chat/common/automations/automation.js';
 import { IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionCreationReference, ISessionWorkspaceConfig, ISessionType, ISessionWorkspace, ISideChatSelection, isSessionCreated, type SessionCanvasDefinitionSnapshot } from '../../../services/sessions/common/session.js';
 import type { ICanvasOpenOptions, ICanvasReference } from '../../../common/canvasReference.js';
-import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, type ISessionReplacedEvent, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions, ISessionDraftConfiguration } from './sessionsProvider.js';
+import { IAutomationSessionConfiguration, IChatMovedEvent, IDeleteChatOptions, type IFolderBranchInfo, type IForkChatOptions, type INestedChatWorkspace, ISessionChangesetOperationInvokedEvent, ISessionConfigurationSnapshot, ISessionCreationTarget, type ISessionReplacedEvent, ISendRequestOptions as ISessionsProviderSendRequestOptions, type SessionResourceResolveReason, ICreateNewChatOptions, ISessionDraftConfiguration } from './sessionsProvider.js';
 
 export interface IManagedSessionWorktree extends IAgentHostManagedWorktree {
 	readonly providerId: string;
@@ -71,6 +71,12 @@ export type NewSessionRequestOptions = ISendRequestOptions | IDeferredNewSession
 export interface IProviderSessionType {
 	readonly providerId: string;
 	readonly sessionType: ISessionType;
+}
+
+/** Options selecting the target provider and session type for {@link ISessionsManagementService.resolveFolderBranches}. */
+export interface IResolveFolderBranchesOptions {
+	readonly providerId?: string;
+	readonly sessionTypeId?: string;
 }
 
 /**
@@ -267,11 +273,17 @@ export interface INewSessionDraftSlot {
 	readonly id: string;
 	/** The draft this slot holds, or `undefined` when there is none. */
 	readonly newSession: IObservable<ISession | undefined>;
-	/** Creates a draft for the folder and makes it this slot's draft, replacing (and deleting) the previous one. */
+	/**
+	 * Creates a draft for the folder and makes it this slot's draft, replacing (and deleting) the previous one. A previous
+	 * draft whose first request is being prepared is not deleted: the slot lets go of it, and its request goes on.
+	 */
 	createNewSession(folderUri: URI, options?: ICreateNewSessionOptions): ISession;
-	/** Creates a workspace-less draft and makes it this slot's draft, replacing (and deleting) the previous one. */
+	/** Creates a workspace-less draft and makes it this slot's draft, replacing the previous one as {@link createNewSession} does. */
 	createQuickChat(options?: ICreateNewSessionOptions): ISession;
-	/** Discards this slot's draft; when `session` is given, only if it is that draft. */
+	/**
+	 * Discards this slot's draft; when `session` is given, only if it is that draft. A draft whose first request is being
+	 * prepared is not deleted: the slot lets go of it, and its request goes on.
+	 */
 	discardNewSession(session?: ISession): void;
 }
 
@@ -347,12 +359,14 @@ export interface ISessionsManagementService {
 	 * than only being hidden from the list. Returns `resource` unchanged when
 	 * no provider claims it.
 	 */
-	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason): Promise<URI>;
+	resolveSessionResource(resource: URI, reason?: SessionResourceResolveReason | 'automationHistory'): Promise<URI>;
 
 	/**
 	 * Get the session and chat that own the given chat resource URI, also of a session outside a provider's listing scope.
+	 * Reads the chats of the sessions through `reader`, so that a caller follows a chat into the session whose chats load
+	 * with it.
 	 */
-	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined;
+	getSessionForChatResource(resource: URI, reader?: IReader): { session: ISession; chat: IChat } | undefined;
 
 	/**
 	 * Returns an opaque provider-owned target for reading a chat through the
@@ -418,6 +432,15 @@ export interface ISessionsManagementService {
 	 */
 	getRemoteHostLabel(workspace: ISessionWorkspace, providerId: string): string | undefined;
 
+	/** Whether a matching registered provider implements {@link ISessionsProvider.resolveFolderBranches} for `folderUri`. */
+	canResolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions): boolean;
+
+	/**
+	 * Resolves Git repository availability, current/default branch, and local branches for `folderUri`
+	 * through the matching provider, or `undefined` when no matching provider implements it.
+	 */
+	resolveFolderBranches?(folderUri: URI, options?: IResolveFolderBranchesOptions, token?: CancellationToken): Promise<IFolderBranchInfo | undefined>;
+
 	/**
 	 * Fires when available session types change (providers added/removed).
 	 */
@@ -477,13 +500,16 @@ export interface ISessionsManagementService {
 	 * {@link discardNewSession}: either the composer draft is abandoned without
 	 * sending, or {@link sendRequest} sends into an existing session in the foreground (which
 	 * discards any pending draft first). Sending the draft itself via
-	 * {@link sendNewChatRequest} clears it without firing this event.
+	 * {@link sendNewChatRequest} clears it without firing this event, as does discarding a
+	 * draft whose first request is being prepared, which its request keeps.
 	 */
 	readonly onDidDiscardNewSession: Event<ISession>;
 	/**
 	 * Fires when an in-progress draft is replaced before sending,
 	 * either by {@link createNewSession} or new-session preparation.
-	 * Draft graduation uses {@link onDidReplaceSession} instead.
+	 * Draft graduation uses {@link onDidReplaceSession} instead. A draft
+	 * whose first request is being prepared is not replaced by another draft:
+	 * its request keeps it.
 	 */
 	readonly onDidReplaceNewDraftSession: Event<{ readonly from: ISession; readonly to: ISession }>;
 
@@ -500,7 +526,8 @@ export interface ISessionsManagementService {
 	readonly defaultNewSessionSlot: INewSessionDraftSlot;
 
 	/**
-	 * Creates an independent new-session draft slot. Disposing it discards its draft, not requests it already sent.
+	 * Creates an independent new-session draft slot. Disposing it discards its draft, not requests it already sent,
+	 * also one whose preparation is under way.
 	 * Its drafts' replacements and discards fire {@link onDidReplaceNewDraftSession} and {@link onDidDiscardNewSession}
 	 * as those of {@link newSession} do.
 	 */
@@ -514,7 +541,8 @@ export interface ISessionsManagementService {
 
 	/**
 	 * Fires synchronously when {@link sendNewChatRequest} accepts a slot's draft, before the slot lets go of it: for a
-	 * background request when it is dispatched, for a foreground request after its preparation.
+	 * background request when it is dispatched, for a foreground request after its preparation, or as a background
+	 * request when the slot lets go of the draft while its preparation is under way.
 	 */
 	readonly onDidAcceptNewSessionRequest: Event<INewSessionRequestAcceptedEvent>;
 
@@ -637,6 +665,9 @@ export interface ISessionsManagementService {
 	 *   unconditionally.
 	 * - When `session` is provided, discards only if it is the current new
 	 *   session (so closing an unrelated session never drops the draft).
+	 *
+	 * A draft whose first request is being prepared is not disposed: the
+	 * composer only lets go of it, and its request goes on.
 	 *
 	 * No-op when there is no matching new session.
 	 */

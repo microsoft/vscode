@@ -6,7 +6,7 @@
 import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { AccountLinks, IAccountLink } from '../common/accountLinks';
+import { AccountLinks, gitHubAccountsNamedBy, IAccountLink } from '../common/accountLinks';
 import { AuthProviderType } from '../github';
 import { Log } from '../common/logger';
 import { SecretStorageMemento } from '../common/secretStorageMemento';
@@ -566,5 +566,31 @@ suite('AccountLinks', () => {
 			current: await links.microsoftAccountFor('mona_contoso'),
 			writes: writes().length
 		}, { stored: ['mona_contoso'], current: 'mona@contoso.com', writes: 0 });
+	});
+});
+
+suite('GitHub accounts named by a requested account', () => {
+
+	test('a GitHub account names itself first, a Microsoft account names every GitHub account linked through it, and nothing else names any', () => {
+		const links: IAccountLink[] = [
+			{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'mona_contoso', gitHubAccountId: '42' },
+			{ microsoftAccountLabel: 'mona@contoso.com', gitHubAccountLabel: 'hubot_contoso', gitHubAccountId: '7' },
+			// A Microsoft account whose label is also the login of a held GitHub account.
+			{ microsoftAccountLabel: 'octocat', gitHubAccountLabel: 'octocat_work', gitHubAccountId: '9' }
+		];
+
+		assert.deepStrictEqual({
+			heldGitHubAccount: [...gitHubAccountsNamedBy('octocat', ['octocat'], links)],
+			linkedGitHubAccount: [...gitHubAccountsNamedBy('hubot_contoso', [], links)],
+			microsoftAccount: [...gitHubAccountsNamedBy('mona@contoso.com', ['mona_contoso'], links)],
+			linksUnreadable: [...gitHubAccountsNamedBy('mona@contoso.com', ['mona_contoso'], undefined)],
+			unknown: [...gitHubAccountsNamedBy('nobody', ['mona_contoso'], links)]
+		}, {
+			heldGitHubAccount: ['octocat'],
+			linkedGitHubAccount: ['hubot_contoso'],
+			microsoftAccount: ['mona_contoso', 'hubot_contoso'],
+			linksUnreadable: [],
+			unknown: []
+		});
 	});
 });

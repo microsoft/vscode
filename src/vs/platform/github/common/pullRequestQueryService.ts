@@ -98,8 +98,8 @@ const checksQuery = (includeRequiredness: boolean, includeWorkflowNames: boolean
 								nodes {
 									__typename
 									... on CheckRun {
-										databaseId name status conclusion detailsUrl
-										${includeWorkflowNames ? 'checkSuite { workflowRun { databaseId file { path } workflow { name } } }' : ''}
+										databaseId name status conclusion detailsUrl startedAt
+										${includeWorkflowNames ? 'checkSuite { workflowRun { databaseId event file { path } workflow { name } } }' : ''}
 										${includeRequiredness ? 'isRequired(pullRequestNumber: $number)' : ''}
 									}
 									... on StatusContext {
@@ -669,7 +669,7 @@ export class PullRequestQueryService implements IPullRequestQuery {
 			checks.push(...arrayProperty(contexts, 'nodes').map(toCheck));
 			const pageInfo = pageInfoFrom(contexts);
 			if (!pageInfo.hasNextPage) {
-				return { headSha: observedHead, checks };
+				return { headSha: observedHead, checks: withoutSupersededChecks(checks) };
 			}
 			after = requiredCursor(pageInfo.endCursor);
 		}
@@ -1015,6 +1015,8 @@ function toCheck(value: unknown): PullRequestCheck {
 		const file = workflowRun ? optionalObjectProperty(workflowRun, 'file') : undefined;
 		const workflowRunId = workflowRun ? idProperty(workflowRun, 'databaseId') : undefined;
 		const workflowPath = file ? stringProperty(file, 'path') : undefined;
+		const workflowEvent = workflowRun ? stringProperty(workflowRun, 'event') : undefined;
+		const startedAt = stringProperty(item, 'startedAt');
 		return {
 			id: requiredId(item, 'databaseId'),
 			type: 'checkRun',
@@ -1026,6 +1028,8 @@ function toCheck(value: unknown): PullRequestCheck {
 			workflowName: workflow ? stringProperty(workflow, 'name') : undefined,
 			...(workflowRunId !== undefined ? { workflowRunId } : {}),
 			...(workflowPath !== undefined ? { workflowPath } : {}),
+			...(workflowEvent !== undefined ? { workflowEvent } : {}),
+			...(startedAt !== undefined ? { startedAt } : {}),
 		};
 	}
 	return {
@@ -1099,6 +1103,43 @@ function toExpectedCheckSuite(value: unknown, now: number): PullRequestCheckSuit
 		conclusion: normalizedEnumProperty(item, 'conclusion'),
 		checkRunsReported,
 	};
+}
+
+/**
+ * When several runs of one workflow file for the same event reported a check on the head, keeps only the check of the
+ * run that started it most recently, as GitHub's checks list does. Reopening a pull request, for example, runs its
+ * workflows again on the same head, while its rollup still returns the checks of every run. A rerun keeps its run's ID,
+ * so runs are ordered by when they started the check rather than by ID; a check that has not started yet is the newest.
+ * Checks whose workflow file, run or event is unknown always stay, as do jobs of the newest run that share a name.
+ */
+function withoutSupersededChecks(checks: readonly PullRequestCheck[]): readonly PullRequestCheck[] {
+	const keys = checks.map(check => check.workflowPath !== undefined && check.workflowEvent !== undefined && check.workflowRunId !== undefined
+		? JSON.stringify([check.workflowPath, check.workflowEvent, check.name])
+		: undefined);
+	const newest = new Map<string, PullRequestCheck>();
+	checks.forEach((check, index) => {
+		const key = keys[index];
+		const current = key === undefined ? undefined : newest.get(key);
+		if (key !== undefined && (!current || isStartedLater(check, current))) {
+			newest.set(key, check);
+		}
+	});
+	return checks.filter((check, index) => {
+		const key = keys[index];
+		return key === undefined || check.workflowRunId === newest.get(key)?.workflowRunId;
+	});
+}
+
+/** Whether a check started after another one, counting a check that has not started yet as the latest. */
+function isStartedLater(check: PullRequestCheck, other: PullRequestCheck): boolean {
+	const startedAt = (value: PullRequestCheck) => {
+		const time = Date.parse(value.startedAt ?? '');
+		return Number.isNaN(time) ? Infinity : time;
+	};
+	const time = startedAt(check);
+	const otherTime = startedAt(other);
+	// GitHub numbers check runs in the order it creates them, which orders checks that started at the same time.
+	return time !== otherTime ? time > otherTime : Number(check.id) > Number(other.id);
 }
 
 /** Drops the checks GitHub reports as optional, unless a required check that has not finished waits for them. */

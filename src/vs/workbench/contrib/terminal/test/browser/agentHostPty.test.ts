@@ -101,7 +101,7 @@ class MockAgentConnection implements IAgentConnection {
 	async moveChat(): Promise<URI> { throw new Error('not supported'); }
 	async resolveSessionConfig(_params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> { return { schema: { type: 'object', properties: {} }, values: {} }; }
 	async sessionConfigCompletions(_params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult> { return { items: [] }; }
-	async completions(_params: CompletionsParams): Promise<CompletionsResult> { return { items: [] }; }
+	async completions(_chat: URI, _params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> { return { items: [] }; }
 	async listAutomationTriggerDefinitions(_params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> { return { items: [] }; }
 	async runAutomation(_params: RunAutomationParams): Promise<RunAutomationResult> { throw new Error('Not implemented'); }
 	async fetchAutomationRuns(_params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult> { return {}; }

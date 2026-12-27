@@ -4,13 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, IObservable, observableFromEventOpts, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, IReader, observableFromEventOpts, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { getMainWindowHost, ISessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
 import { IChatWidgetService } from '../../../chat/browser/chat.js';
-import { ISessionPorts, ISessionPortsProvider, ISessionPortsService } from '../../common/sessionPorts.js';
+import { ISessionPorts, ISessionPortsProvider, ISessionPortsService } from '../../../../services/sessions/common/sessionPorts.js';
 
 /**
  * The forwarded ports of the session a window currently shows, from the first provider that provides them.
@@ -32,16 +32,7 @@ export class SessionPortsService extends Disposable implements ISessionPortsServ
 
 		this.current = derived(this, reader => {
 			const resource = currentSessionResource.read(reader);
-			if (!resource) {
-				return undefined;
-			}
-			for (const provider of this._providers.read(reader)) {
-				const ports = provider.getPorts(resource, reader);
-				if (ports) {
-					return ports;
-				}
-			}
-			return undefined;
+			return resource && this.getPorts(resource, reader);
 		});
 
 		let opened: { readonly resource: string; readonly ports: ISessionPorts } | undefined;
@@ -55,6 +46,16 @@ export class SessionPortsService extends Disposable implements ISessionPortsServ
 				ports.refresh();
 			}
 		}));
+	}
+
+	getPorts(sessionResource: URI, reader: IReader | undefined): ISessionPorts | undefined {
+		for (const provider of this._providers.read(reader)) {
+			const ports = provider.getPorts(sessionResource, reader);
+			if (ports) {
+				return ports;
+			}
+		}
+		return undefined;
 	}
 
 	registerProvider(provider: ISessionPortsProvider): IDisposable {

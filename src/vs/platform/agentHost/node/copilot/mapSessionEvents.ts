@@ -27,8 +27,10 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutAutomaticAnswerNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
-import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
+import { buildChatErrorInfoFromCopilotSdkFields, createStaticContextBlockedError, STATIC_CONTEXT_BLOCKED_WARNING_TYPE } from './copilotSdkChatError.js';
+import { isModelSourceProviderName } from './copilotModelSources.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
 import { decodeTextBlobAttachmentData, normalizeBase64AttachmentData, readSimpleAttachmentDisplayKindFromMimeType } from './copilotAttachmentUtils.js';
 import { IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, parseImportedToolCalls, parseImportedTurnDurations, withImportedToolCalls, withImportedTurnDurations } from './buildSessionEvents.js';
@@ -74,7 +76,7 @@ function resolveToolDisplayPath(path: string, pathMapper: ICopilotSdkPathMapper,
  * leaves nothing — content that is only a `<userRequest>` wrapper — we fall
  * back to the wrapper's inner text so the message is not lost.
  */
-function stripPromptScaffolding(text: string): string {
+export function stripPromptScaffolding(text: string): string {
 	const withoutAux = text
 		.replace(/<reminder>[\s\S]*?<\/reminder>\s*/g, '')
 		.replace(/<system[-_]reminder>[\s\S]*?<\/system[-_]reminder>\s*/g, '')
@@ -91,6 +93,52 @@ function stripPromptScaffolding(text: string): string {
 	}
 	const inner = withoutAux.match(/<userRequest>([\s\S]*?)<\/userRequest>/) ?? withoutAux.match(/<user_query>([\s\S]*?)<\/user_query>/);
 	return inner ? inner[1].trim() : withoutAux.trim();
+}
+
+type CopilotUserMessage = Extract<SessionEvent, { type: 'user.message' }>;
+
+/** Newer SDK histories may store the model source provider separately from the model ID. */
+function restoredModelId(model: string, providerId: string | undefined): string {
+	return providerId && isModelSourceProviderName(providerId) && !model.startsWith(`${providerId}/`) ? `${providerId}/${model}` : model;
+}
+
+export function getCopilotUserMessageText(event: CopilotUserMessage, savedText: string | undefined): string {
+	return savedText ?? stripPromptScaffolding(event.data.content ?? '');
+}
+
+/** Finds a leading user turn, or requests reconstruction if the prefix may produce an earlier turn. */
+export async function findCopilotFirstTurnPrompt(pages: AsyncIterable<readonly SessionEvent[]>): Promise<CopilotUserMessage | 'reconstruct' | undefined> {
+	for await (const page of pages) {
+		for (const event of page) {
+			if (event.checkpoint) {
+				return 'reconstruct';
+			}
+			switch (event.type) {
+				case 'user.message':
+					if (isSyntheticUserMessage(event)) {
+						if (isNextActionPredictionSteer(event) && event.id) {
+							return 'reconstruct';
+						}
+					} else if (!event.agentId) {
+						return event;
+					}
+					break;
+				case 'session.start':
+				case 'session.resume':
+				case 'session.info':
+				case 'session.model_change':
+				case 'session.mode_changed':
+				case 'session.permissions_changed':
+				case 'session.context_changed':
+				case 'session.auto_mode_resolved':
+				case 'subagent.selected':
+					break;
+				default:
+					return 'reconstruct';
+			}
+		}
+	}
+	return undefined;
 }
 
 /**
@@ -561,7 +609,7 @@ export async function mapSessionEvents(
 			const phaseToolCallId = resolveFusionPhaseToolCallId(event.agentId, event.data.fusion);
 			if (phaseToolCallId !== undefined && !isProvisionalFusionConversationEvent(event)) {
 				const call = fusionMessageChunks.accept(event, phaseToolCallId);
-				if (call?.hasToolRequests) {
+				if (call?.hasToolWork) {
 					for (const message of call.messages) {
 						fusionToolRoundMessages.add(message);
 					}
@@ -695,6 +743,7 @@ export async function mapSessionEvents(
 	const subagentModels = new Map<string, string>();
 	const subagentConfigurations = new Map<string, IAgentRuntimeModelConfiguration>();
 	const fusionReplay = new FusionReplayState(events);
+	const automaticAnswers = new AutomaticAnswers();
 
 	const recordSubagentModel = (parentToolCallId: string | undefined, model: string | undefined, configuration?: IAgentRuntimeModelConfiguration): void => {
 		if (!parentToolCallId || !model) {
@@ -716,6 +765,11 @@ export async function mapSessionEvents(
 
 	/** Envelope timestamp of the event currently being processed. */
 	let currentEventTimestamp: string | undefined;
+	/**
+	 * Whether a root model call was blocked on its static context since the open turn's last root
+	 * answer text or task_complete summary, which are the only recoveries the live session accepts.
+	 */
+	let rootStaticContextBlocked = false;
 
 	/** Records the current event as belonging to `builder`, so it bounds that turn's duration. */
 	const touch = (builder: ITurnBuilder | undefined): void => {
@@ -724,10 +778,30 @@ export async function mapSessionEvents(
 		}
 	};
 
+	/**
+	 * Ends an unanswered root turn whose model call was blocked on its static context
+	 * with that error. The runtime can end such a turn without a `session.error`, and an
+	 * empty final message does not count as an answer.
+	 */
+	const failStaticContextBlockedTurn = (): void => {
+		const blocked = rootStaticContextBlocked;
+		rootStaticContextBlocked = false;
+		if (!blocked || !parentBuilder || parentTurnTerminated || parentTurnState === TurnState.Error) {
+			return;
+		}
+		rootAssistantTurnActive = false;
+		rootRequestActive = false;
+		parentTurnState = TurnState.Error;
+		parentTurnTerminated = true;
+		parentBuilder.responseParts.push(createErrorResponsePart(createStaticContextBlockedError(), true));
+		parentBuilder.waitingStartedAt = currentEventTimestamp;
+	};
+
 	const flushParent = (): void => {
 		if (!parentBuilder) {
 			return;
 		}
+		failStaticContextBlockedTurn();
 		turns.push(finalizeTurn(parentBuilder, parentTurnState, options?.logService));
 		parentBuilder = undefined;
 		parentTurnState = TurnState.Cancelled;
@@ -853,17 +927,17 @@ export async function mapSessionEvents(
 					touch(parentBuilder);
 				}
 				break;
-			case 'session.start': {
-				// Restore the initial model; later model-change events take precedence.
+			case 'session.start':
+			case 'session.resume': {
 				if (!e.agentId && e.data.selectedModel) {
-					currentModel = { id: e.data.selectedModel };
+					currentModel = { id: restoredModelId(e.data.selectedModel, e.data.providerId) };
 				}
 				break;
 			}
 			case 'session.model_change': {
 				if (e.agentId) {
 					const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);
-					recordSubagentModel(parentToolCallId, e.data.newModel);
+					recordSubagentModel(parentToolCallId, restoredModelId(e.data.newModel, e.data.providerId));
 					if (parentToolCallId && e.data.previousModel !== e.data.newModel) {
 						pendingSubagentAutoModeResolved.delete(parentToolCallId);
 						const builder = subagentBuilders.get(parentToolCallId);
@@ -875,7 +949,7 @@ export async function mapSessionEvents(
 						}
 					}
 				} else {
-					currentModel = { id: e.data.newModel };
+					currentModel = { id: restoredModelId(e.data.newModel, e.data.providerId) };
 				}
 				break;
 			}
@@ -899,12 +973,20 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
+					if (isNextActionPredictionSteer(e) && e.id) {
+						flushParent();
+						fusionReplay.beginTurn(e.id);
+						parentBuilder = newTurnBuilder(e.id, '', { startedAt: currentEventTimestamp });
+						parentBuilder.message = { ...appliedSteerMessage(e.data.content ?? ''), ...(currentModel ? { model: currentModel } : {}), ...(currentAgent ? { agent: currentAgent } : {}) };
+						fusionReplay.drain(parentBuilder.responseParts);
+						rootRequestActive = true;
+					}
 					continue;
 				}
 				const d = e.data;
 				const messageId = d.interactionId ?? '';
 				const completionReferenceMessage = completionReferences.get(e.id);
-				const content = completionReferenceMessage?.text ?? stripPromptScaffolding(d.content ?? '');
+				const content = getCopilotUserMessageText(e, completionReferenceMessage?.text);
 				const attachments = mergeCopilotCompletionReferences(sdkAttachmentsToProtocol(d.attachments, pathMapper), completionReferenceMessage?.references);
 				// User messages carry no deprecated `parentToolCallId`; route
 				// sub-agent user messages by the envelope `agentId` only.
@@ -959,8 +1041,11 @@ export async function mapSessionEvents(
 				const content = d.content ?? '';
 				const reasoningText = d.reasoningText;
 				const hasToolRequests = !!d.toolRequests && d.toolRequests.length > 0;
-				const isPhaseWork = hasToolRequests || fusionToolRoundMessages.has(e);
-				const parentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId')) ?? (isPhaseWork ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined);
+				// A chunk with real tool work is phase work even when replay ends before its call's last chunk.
+				const isPhaseWork = fusionToolRoundMessages.has(e) || !!d.toolRequests?.some(request => !isTaskCompleteTool(request.name));
+				const explicitParentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId'));
+				const fusionPhaseToolCallId = explicitParentToolCallId === undefined ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined;
+				const parentToolCallId = explicitParentToolCallId ?? (isPhaseWork ? fusionPhaseToolCallId : undefined);
 				if ((!parentToolCallId && parentTurnTerminated && parentTurnState === TurnState.Error)
 					|| (parentToolCallId && terminatedSubagentTurns.has(parentToolCallId) && subagentTurnStates.get(parentToolCallId) === TurnState.Error)) {
 					break;
@@ -1011,11 +1096,16 @@ export async function mapSessionEvents(
 				if (!parentToolCallId && builder === parentBuilder && !parentTurnTerminated) {
 					parentTurnState = hasToolRequests ? TurnState.Cancelled : TurnState.Complete;
 				}
+				// Root answer text after a static-context block means the request recovered, as in the live session.
+				if (!parentToolCallId && builder === parentBuilder && content) {
+					rootStaticContextBlocked = false;
+				}
 				if (d.toolRequests?.length) {
 					if (!parentToolCallId && d.turnId && d.toolRequests.some(request => request.name === CopilotToolName.ImageGeneration)) {
 						builder.imageGenerationSdkTurnId = d.turnId;
 					}
-					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId);
+					// A phase answer shows in the main chat, but its task_complete still belongs to the phase.
+					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId ?? fusionPhaseToolCallId);
 				}
 				break;
 			}
@@ -1050,18 +1140,26 @@ export async function mapSessionEvents(
 					const builder = ensureSubagentBuilder(parentToolCallId);
 					subagentTurnStates.set(parentToolCallId, TurnState.Error);
 					terminatedSubagentTurns.add(parentToolCallId);
-					builder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data)));
+					builder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, subagentModels.get(parentToolCallId))));
 					touch(builder);
 					break;
 				}
+				rootStaticContextBlocked = false;
 				if (parentBuilder && !parentTurnTerminated) {
 					rootAssistantTurnActive = false;
 					rootRequestActive = false;
 					parentTurnState = TurnState.Error;
 					parentTurnTerminated = true;
-					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data), true));
+					parentBuilder.responseParts.push(createErrorResponsePart(buildChatErrorInfoFromCopilotSdkFields(e.data, currentModel?.id), true));
 					parentBuilder.waitingStartedAt = currentEventTimestamp;
 					touch(parentBuilder);
+				}
+				break;
+			}
+			case 'session.warning': {
+				// A Keep Going run's block can arrive before its `assistant.turn_start` reopens the errored turn.
+				if (!e.agentId && e.data.warningType === STATIC_CONTEXT_BLOCKED_WARNING_TYPE && parentBuilder) {
+					rootStaticContextBlocked = true;
 				}
 				break;
 			}
@@ -1109,9 +1207,20 @@ export async function mapSessionEvents(
 				}
 				const completedPart = makeToolCallPart(d.toolCallId, d, info, sessionUriStr, routingSession, providerId, rawSessionId, routingChatUri, storedEdits, storedResources, subagentInfoByToolCallId.get(d.toolCallId), pathMapper, workingDirectory, resolveAgentName, resolveAgentChat, binaryAssets, readEventTimestamp(e));
 				builder.responseParts.push(completedPart);
+				const automaticAnswer = automaticAnswers.completed(e);
+				if (automaticAnswer) {
+					builder.responseParts.push(automaticAnswer);
+				}
 				// Background task launch completion is not a child-turn boundary.
 				if (!parentToolCallId && subagentInfoByToolCallId.has(d.toolCallId) && info.parameters?.mode !== 'background') {
 					flushSubagent(d.toolCallId);
+				}
+				break;
+			}
+			case 'human_response.recorded': {
+				const automaticAnswer = automaticAnswers.recorded(e, toolCallId => toolInfoByCallId.has(toolCallId));
+				if (automaticAnswer) {
+					targetBuilderFor(undefined)?.responseParts.push(automaticAnswer);
 				}
 				break;
 			}
@@ -1167,6 +1276,11 @@ export async function mapSessionEvents(
 			case 'session.idle':
 				if (!e.agentId) {
 					rootRequestActive = false;
+					// The blocked execution ends here, as it does live; a later retry reopens the errored turn.
+					if (rootStaticContextBlocked) {
+						failStaticContextBlockedTurn();
+						touch(parentBuilder);
+					}
 				}
 				break;
 			default:
@@ -1174,6 +1288,7 @@ export async function mapSessionEvents(
 		}
 	}
 
+	failStaticContextBlockedTurn();
 	if (options && !(options instanceof URI) && options.interruptedTurnError && parentBuilder && rootRequestActive && parentTurnState !== TurnState.Error) {
 		parentBuilder.responseParts.push(createErrorResponsePart(options.interruptedTurnError, true));
 		parentTurnState = TurnState.Error;
@@ -1253,6 +1368,9 @@ export async function mapSessionEvents(
 		const summary = getTaskCompleteMarkdown(parameters, toolOutput, review);
 		if (summary) {
 			builder.responseParts.push({ kind: ResponsePartKind.Markdown, id: generateUuid(), content: summary });
+			if (!subagentParentToolCallId && builder === parentBuilder) {
+				rootStaticContextBlocked = false;
+			}
 		}
 		if (!subagentParentToolCallId && review?.outcome !== 'continue' && builder === parentBuilder && !parentTurnTerminated) {
 			parentTurnState = TurnState.Complete;
@@ -1452,7 +1570,9 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	const displayOutput = d.error?.message ?? getSdkToolResultText(d.result);
+	// An answer Next Action Prediction gave carries a note for the model, never shown.
+	const resultText = getSdkToolResultText(d.result);
+	const displayOutput = d.error?.message ?? (info.toolName === CopilotToolName.AskUser && resultText !== undefined ? withoutAutomaticAnswerNote(resultText) : resultText);
 	const content: ToolResultContent[] = [];
 	if (displayOutput !== undefined) {
 		content.push({ type: ToolResultContentType.Text, text: displayOutput });

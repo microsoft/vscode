@@ -63,7 +63,8 @@ export function getOllamaByokEndpoint(url: unknown): IByokEndpoint {
 /**
  * The runtime endpoint of a Custom OpenAI Compatible model. Its provider has no
  * `apiType` and no key template: it picks Responses from the URL, and sends
- * `requestHeaders` as extra headers besides the key.
+ * `requestHeaders` as extra headers besides the key. It never applies
+ * `modelOptions`.
  */
 export function resolveCustomOAIRuntimeEndpoint(settings: ICustomEndpointModelSettings): CustomEndpointRuntimeEndpointResolution {
 	const headers = readExtraRequestHeaders(settings.requestHeaders);
@@ -74,15 +75,16 @@ export function resolveCustomOAIRuntimeEndpoint(settings: ICustomEndpointModelSe
 	if (settings.url.includes('/messages')) {
 		return { bridgeReason: 'apiPath' };
 	}
-	return withRequestHeaders(resolveCustomEndpointRuntimeEndpoint({ ...settings, apiType: undefined, requestHeaders: undefined }), headers);
+	return withRequestHeaders(resolveCustomEndpointRuntimeEndpoint({ ...settings, apiType: undefined, requestHeaders: undefined, modelOptions: undefined }), headers);
 }
 
 /**
  * The runtime endpoint of an Azure model, from the URL the extension's Azure
  * provider resolves: an Azure OpenAI deployment, an Azure AI model inference
  * endpoint, or a URL naming its API path. It sends `requestHeaders` as extra
- * headers. A group without a key signs in with a Microsoft account, whose
- * token goes in `Authorization: Bearer` instead of the `api-key` header.
+ * headers, and never applies `modelOptions`. A group without a key signs in
+ * with a Microsoft account, whose token goes in `Authorization: Bearer`
+ * instead of the `api-key` header.
  */
 export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEndpointModelSettings, signsIn: boolean): CustomEndpointRuntimeEndpointResolution {
 	const headers = readExtraRequestHeaders(settings.requestHeaders);
@@ -94,7 +96,7 @@ export function resolveAzureRuntimeEndpoint(modelId: string, settings: ICustomEn
 	if (!url) {
 		return { bridgeReason: 'url' };
 	}
-	const resolution = resolveCustomEndpointRuntimeEndpoint({ ...settings, url, apiType: undefined, requestHeaders: undefined });
+	const resolution = resolveCustomEndpointRuntimeEndpoint({ ...settings, url, apiType: undefined, requestHeaders: undefined, modelOptions: undefined });
 	// Other endpoints take the token as a bearer token already.
 	const endpoint = resolution.endpoint && signsIn && resolution.endpoint.type === 'azure' ? { endpoint: { ...resolution.endpoint, auth: 'bearer' as const } } : resolution;
 	return withRequestHeaders(endpoint, headers);

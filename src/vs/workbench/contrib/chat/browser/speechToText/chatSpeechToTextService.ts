@@ -32,6 +32,7 @@ import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../..
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AgentsVoiceStorageKeys } from '../../../agentsVoice/common/agentsVoice.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
+import { ChatAIDisabledSettingId } from '../../common/constants.js';
 import { ChatMessageRole, ILanguageModelsService } from '../../common/languageModels.js';
 import { IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { IPromptsService } from '../../common/promptSyntax/service/promptsService.js';
@@ -489,8 +490,13 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 	private _maiFinalTranscript: DeferredPromise<void> | undefined;
 	private _maiReceivedFinal = false;
 
+	private get _isEnabled(): boolean {
+		return this._configurationService.getValue<boolean>(ChatAIDisabledSettingId) !== true
+			&& this._configurationService.getValue<boolean>(ENABLED_SETTING) !== false;
+	}
+
 	get isConfigured(): boolean {
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return false;
 		}
 		const backend = this._getBackend();
@@ -591,8 +597,12 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			}
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+			if (e.affectsConfiguration(ChatAIDisabledSettingId) || e.affectsConfiguration(ENABLED_SETTING) || e.affectsConfiguration(DICTATION_MODEL_SETTING)) {
+				void this._refreshGitHubSession();
 				this._updateConfiguredContextKey();
+				if (!this._isEnabled && this.isBusy) {
+					void this.cancel();
+				}
 			}
 		}));
 		this._register(this._chatEntitlementService.onDidChangeEntitlement(() => {
@@ -676,6 +686,10 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 
 	private async _refreshGitHubSession(): Promise<void> {
 		const generation = ++this._githubSessionGeneration;
+		if (!this._isEnabled || this._getBackend() !== 'mai') {
+			this._hasGitHubSession = false;
+			return;
+		}
 		try {
 			const sessions = await this._authenticationService.getSessions('github', [], { silent: true });
 			if (generation !== this._githubSessionGeneration || this._store.isDisposed) {
@@ -786,7 +800,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			return;
 		}
 
-		if (this._configurationService.getValue<boolean>(ENABLED_SETTING) === false) {
+		if (!this._isEnabled) {
 			return;
 		}
 
@@ -1419,35 +1433,34 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			const modelSelector = cleanupModel === LLM_CLEANUP_LUNA_MODEL_ID
 				? LLM_CLEANUP_LUNA_MODEL_SELECTOR
 				: LLM_CLEANUP_MODEL_SELECTOR;
+			// The small utility model comes from the utility model service, which applies the user's utility model settings.
+			const selectSmallModel = () => this._chatUtilityModelService.selectSmallModel();
 			this._logService.info(`[chat-stt] selecting language model cleanup model (vendor=${modelSelector.vendor}, id=${modelSelector.id})`);
-			let models = await raceCancellation(
-				this._languageModelsService.selectLanguageModels(modelSelector),
+			let model = await raceCancellation(
+				modelSelector === LLM_CLEANUP_LUNA_MODEL_SELECTOR
+					? this._languageModelsService.selectLanguageModels(modelSelector).then(models => models.at(0))
+					: selectSmallModel(),
 				cts.token,
-				[],
 			);
 			let selectedCleanupModel = cleanupModel;
 			if (cts.token.isCancellationRequested) {
 				this._logService.info(`[chat-stt] skipped language model cleanup (reason=${timedOut ? 'timeout' : 'cancelledBeforeRequest'}, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 				return undefined;
 			}
-			if (!models.length && cleanupModel !== LLM_CLEANUP_MODEL_SELECTOR.id) {
+			if (!model && cleanupModel !== LLM_CLEANUP_MODEL_SELECTOR.id) {
 				this._logService.info(`[chat-stt] ${cleanupModel} cleanup model unavailable; falling back to copilot-utility-small`);
-				models = await raceCancellation(
-					this._languageModelsService.selectLanguageModels(LLM_CLEANUP_MODEL_SELECTOR),
-					cts.token,
-					[],
-				);
+				model = await raceCancellation(selectSmallModel(), cts.token);
 				selectedCleanupModel = LLM_CLEANUP_MODEL_SELECTOR.id;
 				if (cts.token.isCancellationRequested) {
 					this._logService.info(`[chat-stt] skipped language model cleanup (reason=${timedOut ? 'timeout' : 'cancelledBeforeRequest'}, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 					return undefined;
 				}
 			}
-			if (!models.length) {
+			if (!model) {
 				this._logService.info(`[chat-stt] skipped language model cleanup (reason=noModel, phase=${phase}, elapsedMs=${Date.now() - cleanupStartMs}); using raw transcript`);
 				return undefined;
 			}
-			this._logService.info(`[chat-stt] selected language model cleanup model (id=${selectedCleanupModel}, elapsedMs=${Date.now() - cleanupStartMs}, modelCount=${models.length})`);
+			this._logService.info(`[chat-stt] selected language model cleanup model (id=${selectedCleanupModel}, elapsedMs=${Date.now() - cleanupStartMs})`);
 
 			phase = 'loadInstructions';
 			const dictationInstructions = await raceCancellation(
@@ -1476,7 +1489,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 				: {};
 			let cleaned = await this._chatUtilityModelService.sendRequest({
 				purpose: 'dictationCleanup',
-				model: models[0],
+				model,
 				messages: [
 					{ role: ChatMessageRole.System, content: [{ type: 'text', value: systemPrompt }] },
 					{ role: ChatMessageRole.User, content: [{ type: 'text', value: transcriptPayload }] },

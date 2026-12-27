@@ -40,8 +40,6 @@ export const Menus = {
 	SessionsViewExternalFilter: new MenuId('SessionsViewExternalFilter'),
 	/** When automation sessions also appear in the Sessions list, a submenu of {@link SessionsViewShow}. */
 	SessionsViewAutomations: new MenuId('SessionsViewAutomations'),
-	SidebarCustomizations: new MenuId('SessionsSidebarCustomizations'),
-	SidebarCustomizationsEntryPoint: new MenuId('SessionsSidebarCustomizationsEntryPoint'),
 	SidebarAgentHost: new MenuId('SessionsSidebarAgentHost'),
 	AgentFeedbackEditorContent: new MenuId('AgentFeedbackEditorContent'),
 	/** Context menu of a pinned canvas row in the sidebar. */
@@ -72,6 +70,8 @@ export const Menus = {
 	SessionChatTab: new MenuId('SessionsSessionChatTab'),
 	SessionChatItemContext: new MenuId('SessionsSessionChatItemContext'),
 	SessionItemOpenIn: new MenuId('SessionsSessionItemOpenIn'),
+	/** Where else a session can be continued, such as on the web or in GitHub Mobile: a submenu of the session's menus, the Agent Sessions list's item menu, and a chat editor's title menu. */
+	SessionOpenOn: new MenuId('SessionsSessionOpenOn'),
 	SessionChatItemOpenIn: new MenuId('SessionsSessionChatItemOpenIn'),
 	SessionChatItemToolbar: new MenuId('SessionsSessionChatItemToolbar'),
 	SessionChatBackgroundContext: new MenuId('SessionsSessionChatBackgroundContext'),
@@ -87,6 +87,8 @@ export const Menus = {
 	/** Actions of the editor header row after {@link SessionsEditorHeaderSecondary}, behind a separator. */
 	SessionsEditorHeaderLayout: new MenuId('SessionsEditorHeaderLayout'),
 	DetailsPosition: new MenuId('SessionsDetailsPosition'),
+	/** The modes of `sessions.sidePane.autoHideSessionsList`, which link opening the side panel and showing the Sessions list. */
+	SessionsListAutoHide: new MenuId('SessionsListAutoHide'),
 	/**
 	 * The Toggle Details split button of the editor title layout actions for Changes, Files, and other tabs with docked
 	 * details. Toggle Details is its primary action, and its dropdown lists the entries of {@link DetailsPosition}.
@@ -163,8 +165,10 @@ export const SessionActivityBarGroup = {
 	WindowLayout: '0_windowLayout',
 	/** The side panel toggle, followed by the entries that open its tabs. */
 	SidePanel: '1_sidePanel',
-	/** The terminal and the forwarded ports of the session, followed by the panel toggle. */
+	/** Terminal, Ports and Desktop, followed by the panel toggle. */
 	Panel: '2_panel',
 	/** Links to the active chat's pull requests and issues. */
 	GitHub: '3_github',
+	/** Opens the window's notification center. */
+	Notifications: '4_notifications',
 } as const;

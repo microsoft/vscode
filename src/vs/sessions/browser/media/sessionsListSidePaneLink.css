@@ -1,0 +1,29 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The link badge of the Sessions list and side panel toggles while opening the side panel hides the Sessions list. */
+.monaco-workbench .part.titlebar .monaco-action-bar .action-item.sessions-layout-link-toggle {
+	position: relative;
+}
+
+/* Cut out of the toggle's icon rather than a colored count badge; its glyph keeps the title bar's icon color. */
+.monaco-workbench .part.titlebar .monaco-action-bar .action-item.sessions-layout-link-toggle > .sessions-layout-link-badge {
+	display: none;
+	position: absolute;
+	right: -1px;
+	bottom: 0;
+	width: 11px;
+	height: 11px;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--vscode-cornerRadius-circle);
+	background-color: var(--vscode-titleBar-activeBackground);
+	font-size: 9px;
+	pointer-events: none;
+}
+
+.monaco-workbench .part.titlebar .monaco-action-bar .action-item.sessions-layout-link-toggle > .sessions-layout-link-badge.linked {
+	display: flex;
+}

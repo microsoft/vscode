@@ -14,6 +14,7 @@ import { withChangesetFolderFailures } from '../../../../../../platform/agentHos
 import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { withSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { readSessionMultiRootMetadata, withFolderScopeGitState, type SessionMeta } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
 import { ISessionFolder, ISessionWorkspace } from '../../../../../../workbench/services/sessions/common/session.js';
 import { getSessionWorkingDirectories, readSessionChangesetFolderFailures, readSessionWorkspaceConfig, withSessionFolderState, withSessionWorkspaceConfig } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionFolders.js';
@@ -59,7 +60,7 @@ suite('agentHostSessionFolders', () => {
 		meta = withSessionRepositories(meta, {
 			[getWorkingDirectoryKey(hostWeb)]: [{ root: hostWeb, kind: 'folder' }, { root: 'file:///c%3A/work/WEB', kind: 'folder' }],
 		});
-		const result = withSessionFolderState(workspace([encoded, winWeb]), meta, uri => uri, uri => uri, extUriBiasedIgnorePathCase);
+		const result = withSessionFolderState(workspace([encoded, winWeb]), meta, identityAgentHostResourceUriMapper, extUriBiasedIgnorePathCase);
 		const config = { uri: URI.parse('file:///c%3A/work/project.code-workspace'), name: 'project', folders: [upper, winWeb] };
 		assert.deepStrictEqual({
 			folders: getSessionWorkingDirectories(encoded, undefined, [encoded, upper, winWeb]).length,
@@ -78,8 +79,7 @@ suite('agentHostSessionFolders', () => {
 
 	for (const kind of agentHostConnectionKinds) {
 		suite(kind.name, () => {
-			const toHost = (uri: URI) => kind.resourceUris.toAgentHost(uri);
-			const toClient = (uri: URI) => kind.resourceUris.fromAgentHost(uri);
+			const uris = kind.resourceUris;
 			const clientApi = kind.toClient(api);
 			const clientWeb = kind.toClient(web);
 			const clientDocs = kind.toClient(docs);
@@ -87,13 +87,13 @@ suite('agentHostSessionFolders', () => {
 
 			test('records only the workspace file, in the host URI space, and reads it named after the file with the session\'s folders', () => {
 				const config = { uri: kind.toClient(URI.file('/work/project.code-workspace')), name: 'Project', folders: [clientApi, clientWeb] };
-				const meta = withSessionWorkspaceConfig({ other: true }, config, toHost);
-				const read = readSessionWorkspaceConfig(meta, toClient, [clientApi, clientDocs]);
+				const meta = withSessionWorkspaceConfig({ other: true }, config, uris);
+				const read = readSessionWorkspaceConfig(meta, uris, [clientApi, clientDocs]);
 				assert.deepStrictEqual({
 					recorded: readSessionMultiRootMetadata(meta),
 					read: { uri: read?.uri.toString(), name: read?.name, folders: read?.folders.map(String) },
 					// No folders: no workspace configuration to show
-					withoutFolders: readSessionWorkspaceConfig(meta, toClient, []),
+					withoutFolders: readSessionWorkspaceConfig(meta, uris, []),
 				}, {
 					recorded: { workspaceFile: URI.file('/work/project.code-workspace').toString() },
 					read: { uri: config.uri.toString(), name: 'project', folders: [clientApi, clientDocs].map(String) },
@@ -108,7 +108,7 @@ suite('agentHostSessionFolders', () => {
 					[hostKey(api)]: [{ root: api.toString(), kind: 'folder' }, { root: URI.file('/work/api/lib').toString(), kind: 'nested' }],
 					[hostKey(web)]: [{ root: web.toString(), kind: 'folder' }, { root: api.toString(), kind: 'folder' }],
 				});
-				const result = withSessionFolderState(workspace([clientApi, clientWeb, clientDocs]), meta, toHost, toClient, extUri);
+				const result = withSessionFolderState(workspace([clientApi, clientWeb, clientDocs]), meta, uris, extUri);
 				assert.deepStrictEqual({
 					folders: result?.folders.map(folder => ({ folder: folder.workingDirectory.toString(), branch: folder.gitRepository?.branchName, isRepository: folder.gitRepository?.isRepository?.get() })),
 					repositories: result?.repositories?.map(repository => ({ root: repository.root.toString(), folder: repository.folder.toString(), kind: repository.kind, branch: repository.gitRepository?.branchName })),
@@ -130,12 +130,12 @@ suite('agentHostSessionFolders', () => {
 
 			test('leaves a workspace without repository records as it is, and lists the repositories nested in its only folder', () => {
 				const single = workspace([clientApi]);
-				const multi = withSessionFolderState(workspace([clientApi, clientWeb]), undefined, toHost, toClient, extUri);
+				const multi = withSessionFolderState(workspace([clientApi, clientWeb]), undefined, uris, extUri);
 				const nested = withSessionFolderState(single, withSessionRepositories(undefined, {
 					[hostKey(api)]: [{ root: api.toString(), kind: 'folder' }, { root: URI.file('/work/api/lib').toString(), kind: 'nested' }],
-				}), toHost, toClient, extUri);
+				}), uris, extUri);
 				assert.deepStrictEqual({
-					single: withSessionFolderState(single, withSessionNonRepositoryFolders(undefined, [hostKey(api)]), toHost, toClient, extUri) === single,
+					single: withSessionFolderState(single, withSessionNonRepositoryFolders(undefined, [hostKey(api)]), uris, extUri) === single,
 					repositories: multi?.repositories,
 					webRepository: multi?.folders[1].gitRepository,
 					nested: nested?.repositories?.map(repository => [repository.root.toString(), repository.kind]),
@@ -151,7 +151,7 @@ suite('agentHostSessionFolders', () => {
 				// The host records each folder's own repository when several folders are in Git, also a root above the folder
 				const [mono, monoA, monoB, apiSub] = ['/work/mono', '/work/mono/a', '/work/mono/b', '/work/api/sub'].map(path => URI.file(path));
 				const read = (folders: URI[], roots: URI[]) => withSessionFolderState(workspace(folders.map(folder => kind.toClient(folder))), withSessionRepositories(undefined,
-					Object.fromEntries(folders.map((folder, index) => [hostKey(folder), [{ root: roots[index].toString(), kind: 'folder' as const }]]))), toHost, toClient, extUri)
+					Object.fromEntries(folders.map((folder, index) => [hostKey(folder), [{ root: roots[index].toString(), kind: 'folder' as const }]]))), uris, extUri)
 					?.repositories?.map(repository => ({ root: repository.root.toString(), folder: repository.folder.toString() }));
 				assert.deepStrictEqual({
 					foldersOfOneRepository: read([monoA, monoB, web], [mono, mono, web]),
@@ -174,9 +174,9 @@ suite('agentHostSessionFolders', () => {
 					[hostKey(api)]: [{ root: URI.file('/work').toString(), kind: 'folder' }],
 					[hostKey(web)]: [{ root: URI.file('/Work').toString(), kind: 'folder' }],
 				});
-				const reported = withSessionFolderState(workspace([clientApi, clientWeb]), meta, toHost, toClient, extUri);
+				const reported = withSessionFolderState(workspace([clientApi, clientWeb]), meta, uris, extUri);
 				// The host stops recording repositories, as when the folders turn out to be in one repository
-				const cleared = withSessionFolderState(reported, withSessionNonRepositoryFolders(undefined, []), toHost, toClient, extUri);
+				const cleared = withSessionFolderState(reported, withSessionNonRepositoryFolders(undefined, []), uris, extUri);
 				assert.deepStrictEqual({
 					reported: reported?.repositories?.map(repository => repository.root.toString()),
 					cleared: cleared && Object.keys(cleared).includes('repositories'),
@@ -189,10 +189,10 @@ suite('agentHostSessionFolders', () => {
 			test('reads a changeset\'s folder failures', () => {
 				const changeset = 'copilot:/session/changeset/branch';
 				const meta = withChangesetFolderFailures(undefined, changeset, [{ folder: web.toString(), message: 'Not a repository', detail: 'fatal' }]);
-				assert.deepStrictEqual(readSessionChangesetFolderFailures(meta, changeset, toClient).map(failure => ({ ...failure, workingDirectory: failure.workingDirectory.toString() })), [
+				assert.deepStrictEqual(readSessionChangesetFolderFailures(meta, changeset, uris).map(failure => ({ ...failure, workingDirectory: failure.workingDirectory.toString() })), [
 					{ workingDirectory: clientWeb.toString(), message: 'Not a repository', detail: 'fatal' },
 				]);
-				assert.deepStrictEqual(readSessionChangesetFolderFailures(meta, 'copilot:/session/changeset/other', toClient), []);
+				assert.deepStrictEqual(readSessionChangesetFolderFailures(meta, 'copilot:/session/changeset/other', uris), []);
 			});
 		});
 	}

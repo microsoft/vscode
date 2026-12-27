@@ -47,7 +47,7 @@ export interface IChatMoveEligibility extends IChatMoveStructuralEligibility {
 	readonly workspaceless: boolean;
 	/** Its session is quarantined, or it or a descendant is changing its workspace ({@link AgentChatMoveRefusal.SessionQuarantined}, {@link AgentChatMoveRefusal.ConversionInProgress}). */
 	readonly converting: boolean;
-	/** It works in an additional worktree recorded for it that a chat staying in its session also uses ({@link AgentChatMoveRefusal.WorktreeFolder}). */
+	/** An unarchived chat staying in its session also uses its own additional worktree ({@link AgentChatMoveRefusal.WorktreeFolder}). */
 	readonly worktreeFolder: boolean;
 	/** Its session's legacy chat catalog can't be converted for now: its conversion is parked ({@link AgentChatMoveRefusal.LegacyCatalog}). */
 	readonly legacyCatalog: boolean;

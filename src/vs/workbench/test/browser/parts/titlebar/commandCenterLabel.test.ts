@@ -127,5 +127,19 @@ suite('CommandCenterLabel', () => {
 
 		assert.deepStrictEqual([hoverContents.get(name)?.(), hoverContents.get(branch)?.()], ['Open Quick Access (⌘P)', 'agents/a-really-long-branch-name-that-will-not-fit']);
 	});
+
+	test('renders the workspace icon color and clears it when the workspace changes', () => {
+		const { element, label } = createLabel();
+		label.update('Personal', undefined, { label: 'Personal (Workspace)', icon: Codicon.beaker, color: 'var(--vscode-terminal-ansiBlue)', branch: undefined });
+		const initial = element.querySelector<HTMLElement>('.codicon-beaker')?.style.color;
+		label.update('Other', undefined, { label: 'Other (Workspace)', icon: Codicon.folder, branch: undefined });
+
+		assert.deepStrictEqual({
+			initial,
+			color: element.querySelector<HTMLElement>('.codicon-folder')?.style.color,
+			aria: element.getAttribute('aria-label'),
+			hidden: element.querySelector('.codicon-folder')?.getAttribute('aria-hidden'),
+		}, { initial: 'var(--vscode-terminal-ansiBlue)', color: '', aria: 'Other (Workspace)', hidden: 'true' });
+	});
 });
 

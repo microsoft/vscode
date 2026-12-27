@@ -7,7 +7,7 @@ import { appendEscapedMarkdownInlineCode, MarkdownString, type IMarkdownString }
 import { ResourceSet } from '../../../../base/common/map.js';
 import { escapeControlAndFormatCharacters } from '../../../../base/common/strings.js';
 import { localize } from '../../../../nls.js';
-import { chatEditingSessionIsReady } from './editing/chatEditingService.js';
+import { chatEditingSessionIsReady, ChatEditingSessionState, ModifiedFileEntryState } from './editing/chatEditingService.js';
 import { IChatModel } from './model/chatModel.js';
 import { isLegacyChatTerminalToolInvocationData, type IChatSessionStats, type IChatTerminalToolInvocationData, type ILegacyChatTerminalToolInvocationData } from './chatService/chatService.js';
 import { ChatModeKind } from './constants.js';
@@ -79,12 +79,20 @@ export async function awaitStatsForSession(model: IChatModel): Promise<IChatSess
 		return undefined;
 	}
 
-	await Promise.all(model.editingSession.entries.get().map(entry => entry.getDiffInfo?.()));
-	if (!model.editingSession) {
+	const resolved = await Promise.all(model.editingSession.entries.get().map(async entry => {
+		await entry.getDiffInfo?.();
+		return entry.updateSessionDiffStats?.();
+	}));
+	if (!model.editingSession || resolved.includes(false)) {
 		return undefined;
 	}
 
-	return getStatsForSession(model);
+	const stats = getStatsForSession(model);
+	// An omitted summary keeps the sidebar's cached diff, even after the last edit was undone.
+	if (!stats && model.editingSession.state.get() === ChatEditingSessionState.Idle) {
+		return { fileCount: 0, added: 0, removed: 0 };
+	}
+	return stats;
 }
 
 export function getStatsForSession(model: IChatModel): IChatSessionStats | undefined {
@@ -94,9 +102,15 @@ export function getStatsForSession(model: IChatModel): IChatSessionStats | undef
 
 	const diffs = model.editingSession.entries.get();
 	const reduceResult = diffs.reduce((acc, diff) => {
+		const stats = diff.sessionDiffStats;
+		// Rejecting the last pending hunk can leave earlier kept edits in the file.
+		const unchanged = stats ? stats.added === 0 && stats.removed === 0 : diff.state.get() === ModifiedFileEntryState.Rejected;
+		if (unchanged) {
+			return acc;
+		}
 		acc.fileUris.add(diff.originalURI);
-		acc.added += diff.linesAdded?.get() ?? 0;
-		acc.removed += diff.linesRemoved?.get() ?? 0;
+		acc.added += stats?.added ?? diff.linesAdded?.get() ?? 0;
+		acc.removed += stats?.removed ?? diff.linesRemoved?.get() ?? 0;
 		return acc;
 	}, { fileUris: new ResourceSet(), added: 0, removed: 0 });
 

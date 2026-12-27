@@ -20,7 +20,7 @@ import { IInstantiationService } from '../../../../../platform/instantiation/com
 import { asCssVariable } from '../../../../../platform/theme/common/colorUtils.js';
 import { UNKNOWN_SESSION_APPLICATION_ID } from '../../../../services/sessions/common/sessionApplication.js';
 import { getScheduledRequestTimeLabel, renderScheduledRequestTime } from '../../../chat/browser/widget/chatScheduledRequestTime.js';
-import { ISessionWorkspacesService } from '../../common/sessionWorkspaces.js';
+import { ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { SessionsListFilters } from './sessionsListFilters.js';
 import type { SessionListItem } from './sessionsListCommon.js';
 

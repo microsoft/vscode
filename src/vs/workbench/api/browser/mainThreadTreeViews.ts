@@ -4,12 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
-import { ExtHostContext, MainThreadTreeViewsShape, ExtHostTreeViewsShape, MainContext, CheckboxUpdate } from '../common/extHost.protocol.js';
+import { ExtHostContext, MainThreadTreeViewsShape, ExtHostTreeViewsShape, MainContext, CheckboxUpdate, TreeChildrenGroupDto } from '../common/extHost.protocol.js';
 import { ITreeItem, ITreeView, IViewsRegistry, ITreeViewDescriptor, IRevealOptions, Extensions, ResolvableTreeItem, ITreeViewDragAndDropController, IViewBadge, NoTreeViewError, ITreeViewDataProvider } from '../../common/views.js';
 import { extHostNamedCustomer, IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
 import { distinct } from '../../../base/common/arrays.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
-import { isUndefinedOrNull, isNumber } from '../../../base/common/types.js';
+import { isUndefinedOrNull, isNumber, hasKey } from '../../../base/common/types.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { IExtensionService } from '../../services/extensions/common/extensions.js';
 import { ILogService } from '../../../platform/log/common/log.js';
@@ -324,10 +324,15 @@ class TreeViewDataProvider implements ITreeViewDataProvider {
 				});
 	}
 
-	private convertTransferChildren(parents: ITreeItem[], children: (readonly (number | ITreeItem)[])[] | undefined) {
+	private convertTransferChildren(parents: ITreeItem[], children: TreeChildrenGroupDto[] | undefined) {
 		const convertedChildren: (readonly ITreeItem[] | undefined)[] = Array(parents.length);
 		if (children) {
 			for (const childGroup of children) {
+				if (hasKey(childGroup, { message: true })) {
+					// Only this parent failed, it gets no children as if it had been requested on its own
+					this.notificationService.error(childGroup.message);
+					continue;
+				}
 				const childGroupIndex = childGroup[0] as number;
 				convertedChildren[childGroupIndex] = childGroup.slice(1) as readonly ITreeItem[];
 			}

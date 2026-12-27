@@ -30,12 +30,6 @@ export function setup(context: TestContext) {
 		await testCliApp(entryPoint);
 	});
 
-	context.test('dev-tunnel-linux-armhf', ['linux', 'arm32', 'browser', 'github-account'], async () => {
-		const dir = await context.downloadAndUnpack('cli-linux-armhf');
-		const entryPoint = context.getCliEntryPoint(dir);
-		await testCliApp(entryPoint);
-	});
-
 	context.test('dev-tunnel-linux-x64', ['linux', 'x64', 'browser', 'github-account'], async () => {
 		const dir = await context.downloadAndUnpack('cli-linux-x64');
 		const entryPoint = context.getCliEntryPoint(dir);

@@ -2,10 +2,8 @@
 title: "Design tokens"
 kind: "foundation"
 isDraft: true
-order: 4
 aliases:
   - "token lookup"
-presentation: "tokens"
 ---
 
 # Design tokens
@@ -18,7 +16,6 @@ Sources: [baseSizes.ts](../../../../src/vs/platform/theme/common/sizes/baseSizes
 
 VS Code's registered design values are exposed as `--vscode-*` CSS variables and, where supported, through programmatic APIs. The [CSS instructions](../../../instructions/design-tokens.instructions.md) define the terminology, mapping, and usage rules for this repository. Read the relevant foundation before changing a value; do not infer a new contract from a matching number or current rendered color.
 
-<a id="tokens-usage"></a>
 ## Find the owning foundation
 
 | Decision | Guidance owner |
@@ -34,7 +31,6 @@ VS Code's registered design values are exposed as `--vscode-*` CSS variables and
 
 These summaries route to the owning guidance; they do not register tokens or replace the source documents. Use product registrations for current identifiers, values, units, deprecation messages, and replacements.
 
-<a id="tokens-scope"></a>
 ## Keep token scope deliberate
 
 Only explicitly registered, scoped layout decisions are tokens; ordinary component dimensions remain local implementation details. Deprecated aliases exist for existing code, but new or changed code should use their registered replacements.

@@ -2,9 +2,6 @@
 title: "Layout"
 kind: "foundation"
 isDraft: true
-order: 8
-presentation: "foundations"
-tokenDomain: true
 ---
 
 # Layout
@@ -13,7 +10,6 @@ tokenDomain: true
 
 Keep the user's main task usable while navigation and supporting tools share the available space. This topic covers composition and resizing, not individual component dimensions.
 
-<a id="layout-hierarchy"></a>
 ## Arrange the primary task
 
 Apply [One thing leads](principles.design.md#4-one-thing-leads-the-rest-supports) by allocating the leading area to the current work. Place navigation and supporting details around it.
@@ -23,11 +19,10 @@ Apply [One thing leads](principles.design.md#4-one-thing-leads-the-rest-supports
 | Read, edit, or compare primary content | Give the content a stable leading region |
 | Keep supporting tools available | Use adjacent, resizable regions |
 | Group related content within a region | Use [spacing](spacing.design.md) before adding separators |
-| Inspect temporary detail without leaving the task | Follow [elevation guidance](elevation.design.md#surface-hierarchy) for an owned overlay |
+| Inspect temporary detail without leaving the task | Follow [elevation guidance](elevation.design.md#choose-the-surface-relationship) for an owned overlay |
 
 Reuse the owning layout instead of wrapping every region in another card. Keep exterior gutters, inter-pane gaps, and component padding separate.
 
-<a id="layout-responsive"></a>
 ## Adapt to available space
 
 Use the container's available space, not window width alone. A wide window can still contain a narrow pane.
@@ -38,7 +33,6 @@ Allow reading content to reflow and controls to wrap where their contracts suppo
 
 Keep focused controls reachable during resizing and collapse. Check long translations and zoom rather than compensating with smaller type or hit targets.
 
-<a id="layout-review"></a>
 ## Build and review
 
 Use the [layout workflow](../../ux-css-layout/SKILL.md#8-responsive-layout) for constraints, sizing propagation, and implementation checks.

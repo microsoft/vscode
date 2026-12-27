@@ -17,6 +17,7 @@ import { IAgentConnection } from '../../../../../platform/agentHost/common/agent
 import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../platform/agentHost/common/state/protocol/actions.js';
+import type { CreateTerminalParams } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { TerminalClaimKind, type TerminalContentPart } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import type { ActionEnvelope, ClientAnnotationsAction, IRootConfigChangedAction, SessionAction, TerminalAction } from '../../../../../platform/agentHost/common/state/sessionActions.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -91,6 +92,7 @@ class TestTerminalService extends mock<ITerminalService>() {
 
 class TestAgentConnection extends mock<IAgentConnection>() {
 	createTerminalCallCount = 0;
+	readonly createdChannels: string[] = [];
 	disposeTerminalCallCount = 0;
 	disposedSubscriptions = 0;
 	/** The terminal history the host's snapshot replays when a pty attaches or reconnects. */
@@ -101,8 +103,9 @@ class TestAgentConnection extends mock<IAgentConnection>() {
 		super();
 	}
 
-	override async createTerminal(): Promise<void> {
+	override async createTerminal(params: CreateTerminalParams): Promise<void> {
 		this.createTerminalCallCount++;
+		this.createdChannels.push(params.channel);
 	}
 
 	override async disposeTerminal(): Promise<void> {
@@ -397,6 +400,14 @@ suite('AgentHostTerminalService', () => {
 			hostDisposeCallCount: 0,
 			reconnectResult: { recovered: 0, total: 0 },
 		});
+	});
+
+	test('createTerminal mints an ahp-terminal URI', async () => {
+		await service.createTerminal(connection);
+		const pty = terminalService.createPty();
+		await pty.start();
+
+		assert.strictEqual(URI.parse(connection.createdChannels[0]).scheme, 'ahp-terminal');
 	});
 
 	test('cleanup runs immediately for an instance already disposed when creation resolves', async () => {

@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { createHash } from 'crypto';
 import { disposableTimeout } from '../../../base/common/async.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
@@ -39,11 +38,6 @@ export function deriveToolInvokedResult(result: ToolCallResult): ToolInvokedResu
 		return 'userCancelled';
 	}
 	return 'error';
-}
-
-/** Telemetry identity of a tool name the model invented, which is arbitrary model output. */
-function hashUnknownToolName(toolName: string): string {
-	return `sha256:${createHash('sha256').update(toolName).digest('hex')}`;
 }
 
 /** Per-tool-call timing state, keyed by `session:toolCallId`. */
@@ -190,7 +184,7 @@ export class AgentHostToolCallTracker extends Disposable {
 			owner: timing.owner,
 			subagentKind: timing.subagentKind,
 			turnId: timing.turnId,
-			toolId: unknownTool ? hashUnknownToolName(timing.toolId) : timing.toolId,
+			toolId: timing.toolId,
 			toolSourceKind: unknownTool ? 'unknown' : timing.toolSourceKind,
 			mcpSourceKind: timing.mcpSourceKind,
 			toolCallId,
@@ -223,6 +217,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId,
 				toolId: timing.toolId,
 				toolSourceKind: timing.toolSourceKind,
+				mcpSourceKind: timing.mcpSourceKind,
 				executorClientConnectionState: stalled.executorClientConnectionState,
 				result: resultBucket,
 				totalTimeMs,
@@ -255,6 +250,7 @@ export class AgentHostToolCallTracker extends Disposable {
 				toolCallId: request.toolCall.toolCallId,
 				toolId: request.toolCall.toolName,
 				toolSourceKind: toolSourceKindFromContributor(request.toolCall.contributor),
+				mcpSourceKind: this._toolCalls.get(toolCallKey)?.mcpSourceKind,
 				executorClientConnectionState,
 				stalledTimeMs,
 			});

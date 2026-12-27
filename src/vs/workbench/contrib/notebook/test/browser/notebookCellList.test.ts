@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IListService } from '../../../../../platform/list/browser/listService.js';
 import { CellKind, NotebookSetting } from '../../common/notebookCommon.js';
 import { createNotebookCellList, setupInstantiationService, withTestNotebook } from './testNotebookEditor.js';
 
@@ -468,5 +469,20 @@ suite('NotebookCellList', () => {
 
 				assert.deepStrictEqual(cellList.visibleRanges, [{ start: 0, end: 1 }]);
 			});
+	});
+
+	test('notifyWebviewFocused updates IListService.lastFocusedList', () => {
+		const listService = instantiationService.get(IListService);
+		const firstList = createNotebookCellList(instantiationService, testDisposables);
+		const secondList = createNotebookCellList(instantiationService, testDisposables);
+
+		firstList.getHTMLElement().dispatchEvent(new FocusEvent('focus'));
+		assert.strictEqual(listService.lastFocusedList, firstList);
+
+		secondList.notifyWebviewFocused();
+		assert.strictEqual(listService.lastFocusedList, secondList);
+
+		firstList.notifyWebviewFocused();
+		assert.strictEqual(listService.lastFocusedList, firstList);
 	});
 });

@@ -14,41 +14,15 @@ suite('window', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	const snapWaylandTest = isLinux && !isWeb ? test : test.skip;
-
-	snapWaylandTest('uses custom window controls for Snap Wayland by default', () => {
-		const configurationService = new TestConfigurationService({});
-		assert.strictEqual(getWindowControlsStyle(configurationService, {
-			isLinuxSnap: true,
-			xdgSessionType: 'wayland',
-		}), WindowControlsStyle.CUSTOM);
-	});
-
-	snapWaylandTest('Snap Wayland overrides the registered native default with custom controls', () => {
-		const configurationService = new class extends TestConfigurationService {
-			override inspect<T>(key: string) {
-				const inspected = super.inspect<T>(key);
-				return key === 'window.controlsStyle'
-					? { ...inspected, defaultValue: 'native' as T, value: 'native' as T, userValue: undefined, userLocalValue: undefined }
-					: inspected;
-			}
-		}({});
-		assert.strictEqual(getWindowControlsStyle(configurationService, {
-			isLinuxSnap: true,
-			xdgSessionType: 'wayland',
-		}), WindowControlsStyle.CUSTOM);
-	});
-
-	snapWaylandTest('preserves explicit Snap Wayland window control choices', () => {
+	(isLinux && !isWeb ? test : test.skip)('defaults to native window controls on Linux and honors the configured style', () => {
 		assert.deepStrictEqual([
-			new TestConfigurationService({ window: { controlsStyle: 'native' } }),
-			new TestConfigurationService({ window: { controlsStyle: 'custom' } }),
-			new TestConfigurationService({ window: { controlsStyle: 'hidden' } }),
-			new TestConfigurationService({ window: { titleBarStyle: 'native' } }),
-		].map(configurationService => getWindowControlsStyle(configurationService, {
-			isLinuxSnap: true,
-			xdgSessionType: 'wayland',
-		})), [
+			{},
+			{ controlsStyle: 'native' },
+			{ controlsStyle: 'custom' },
+			{ controlsStyle: 'hidden' },
+			{ titleBarStyle: 'native', controlsStyle: 'hidden' },
+		].map(window => getWindowControlsStyle(new TestConfigurationService({ window }))), [
+			WindowControlsStyle.NATIVE,
 			WindowControlsStyle.NATIVE,
 			WindowControlsStyle.CUSTOM,
 			WindowControlsStyle.HIDDEN,

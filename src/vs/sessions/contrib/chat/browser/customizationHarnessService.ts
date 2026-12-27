@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IDisposable } from '../../../../base/common/lifecycle.js';
-import { CustomizationHarnessServiceBase, IHarnessDescriptor } from '../../../../workbench/contrib/chat/common/customizationHarnessService.js';
+import { CustomizationHarnessServiceBase } from '../../../../workbench/contrib/chat/common/customizationHarnessService.js';
+import { IActiveChatSessionService } from '../../../../workbench/contrib/chat/common/activeChatSessionService.js';
 import { IPromptsService } from '../../../../workbench/contrib/chat/common/promptSyntax/service/promptsService.js';
 
 /**
@@ -16,15 +16,8 @@ export class SessionsCustomizationHarnessService extends CustomizationHarnessSer
 
 	constructor(
 		@IPromptsService promptsService: IPromptsService,
+		@IActiveChatSessionService activeChatSessionService: IActiveChatSessionService,
 	) {
-		super([], '', promptsService);
-	}
-
-	override registerExternalHarness(descriptor: IHarnessDescriptor): IDisposable {
-		const registration = super.registerExternalHarness(descriptor);
-		if (!this.findHarnessById(this.activeHarness.get())) {
-			this.setActiveSession(this.getSessionResourceForHarness(descriptor.id));
-		}
-		return registration;
+		super([], '', promptsService, activeChatSessionService.activeContext);
 	}
 }

@@ -10,15 +10,14 @@ import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Iterable } from '../../../../../base/common/iterator.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { COPILOT_API_ERROR_STATUS_STREAMING, CopilotApiError, CopilotApiService, type FetchFunction } from '../../../node/shared/copilotApiService.js';
+import { COPILOT_API_ERROR_STATUS_STREAMING, COPILOT_EMBEDDINGS_MODEL, CopilotApiError, CopilotApiService, type FetchFunction } from '../../../node/shared/copilotApiService.js';
 import { createTestGitHubEndpointService } from '../testGitHubEndpointService.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { IProductService } from '../../../../product/common/productService.js';
 import product from '../../../../product/common/product.js';
 import { captureCopilotTelemetryContext, toCopilotTelemetryData } from '../../../node/shared/copilotSkuTelemetry.js';
 import { ITelemetryData, ITelemetryService } from '../../../../telemetry/common/telemetry.js';
-import { NullTelemetryService, NullTelemetryServiceShape, TelemetryTrustedValue } from '../../../../telemetry/common/telemetryUtils.js';
-import type { IAgentHostGitHubTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../../node/agentHostRestrictedTelemetry.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../telemetry/common/telemetryUtils.js';
 
 // #region Test Helpers
 
@@ -29,14 +28,6 @@ class DiscoveryTelemetryService extends NullTelemetryServiceShape {
 
 	override publicLog2(name?: string, data?: ITelemetryData): void {
 		this.events.push({ name, data });
-	}
-}
-
-class UtilityTelemetryService extends DiscoveryTelemetryService {
-	readonly ghEvents: { context: IAgentHostGitHubTelemetryContext; name: string; properties?: TelemetryProps; measurements?: TelemetryMeasurements }[] = [];
-
-	sendGHTelemetryEventForContext(context: IAgentHostGitHubTelemetryContext, name: string, properties?: TelemetryProps, measurements?: TelemetryMeasurements): void {
-		this.ghEvents.push({ context, name, properties, measurements });
 	}
 }
 
@@ -731,7 +722,7 @@ suite('CopilotApiService', () => {
 		});
 	});
 
-	test('disables restricted telemetry for internal and VS Code team accounts even when server sets restricted_telemetry', async () => {
+	test('honors restricted_telemetry for internal and VS Code team accounts', async () => {
 		const service = createService(async input => {
 			const url = getUrl(input);
 			if (url.endsWith('/copilot_internal/user')) {
@@ -748,9 +739,9 @@ suite('CopilotApiService', () => {
 		});
 
 		assert.deepStrictEqual(await service.resolveRestrictedTelemetryContext('gh-token'), {
-			restrictedTelemetryEnabled: false,
+			restrictedTelemetryEnabled: true,
 			trackingId: 'tracking-id',
-			telemetryEndpoint: undefined,
+			telemetryEndpoint: 'https://telemetry.example',
 			isInternal: true,
 			userName: 'octocat',
 			isVscodeTeamMember: true,
@@ -777,7 +768,7 @@ suite('CopilotApiService', () => {
 			const refreshed: { githubToken: string; restrictedTelemetryEnabled: boolean }[] = [];
 			disposables.add(service.onDidRefreshCopilotUser(e => refreshed.push({
 				githubToken: e.githubToken,
-				restrictedTelemetryEnabled: e.context.restrictedTelemetryEnabled,
+				restrictedTelemetryEnabled: e.context?.restrictedTelemetryEnabled === true,
 			})));
 
 			await service.resolveRestrictedTelemetryContext('gh-token');
@@ -1213,6 +1204,17 @@ suite('CopilotApiService', () => {
 				}
 			});
 
+			test('embeddings are refused with an override instead of sending the token to GitHub', async () => {
+				process.env[ENV] = 'http://127.0.0.1:12345';
+				const urls: string[] = [];
+				const service = createService(async input => {
+					urls.push(getUrl(input));
+					return userResponse();
+				});
+				await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /not available with a CAPI URL override/);
+				assert.deepStrictEqual(urls, []);
+			});
+
 			test('a loopback override skips discovery and routes CAPI at the override', async () => {
 				process.env[ENV] = 'http://127.0.0.1:12345';
 				let discoveryHit = false;
@@ -1308,175 +1310,6 @@ suite('CopilotApiService', () => {
 			const body = JSON.parse(captured().init?.body as string);
 
 			assert.strictEqual(body.max_tokens, 8192);
-		});
-
-		test('sends utility maxTokens as max_tokens in the body', async () => {
-			let capturedBody: string | undefined;
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				if (url.includes('/copilot_internal')) {
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				capturedBody = init?.body as string;
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-tok', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-				maxTokens: 32,
-				telemetry: { source: 'title' },
-			});
-
-			assert.strictEqual(JSON.parse(capturedBody ?? '{}').max_tokens, 32);
-		});
-
-		test('uses the GitHub OAuth token directly for utility completions', async () => {
-			const requests: Array<{ url: string; authorization: string | undefined }> = [];
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				requests.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.['Authorization'] });
-				if (url.endsWith('/models')) {
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-
-			await service.utilityChatCompletion('gh-oauth-token', {
-				messages: [{ role: 'user', content: 'Generate a title' }],
-				telemetry: { source: 'title' },
-			});
-
-			assert.deepStrictEqual(requests.map(request => ({
-				path: new URL(request.url).pathname,
-				authorization: request.authorization,
-			})), [
-				{ path: '/copilot_internal/user', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/models', authorization: 'Bearer gh-oauth-token' },
-				{ path: '/chat/completions', authorization: 'Bearer gh-oauth-token' },
-			]);
-		});
-
-		test('utility auth failure rediscovers endpoints and utility model', async () => {
-			let userCount = 0;
-			let modelsCount = 0;
-			let completionCount = 0;
-			const service = createService(async input => {
-				const url = getUrl(input);
-				if (url.endsWith('/copilot_internal/user')) {
-					userCount++;
-					return userResponse();
-				}
-				if (url.endsWith('/models')) {
-					modelsCount++;
-					return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-				}
-				completionCount++;
-				return completionCount === 1
-					? new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' })
-					: new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			});
-			const request = { messages: [{ role: 'user' as const, content: 'Generate a title' }], telemetry: { source: 'title' as const } };
-
-			await assert.rejects(() => service.utilityChatCompletion('gh-oauth-token', request));
-			await service.utilityChatCompletion('gh-oauth-token', request);
-
-			assert.deepStrictEqual({ userCount, modelsCount, completionCount }, {
-				userCount: 2,
-				modelsCount: 2,
-				completionCount: 2,
-			});
-		});
-
-		test('reports utility completion telemetry on both streams without content', async () => {
-			const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
-			try {
-				const telemetry = new UtilityTelemetryService();
-				const requestIds: string[] = [];
-				const service = createService(async (input, init) => {
-					const url = getUrl(input);
-					if (url.endsWith('/copilot_internal/user')) {
-						return userResponse({
-							analytics_tracking_id: 'tracking-1',
-							restricted_telemetry: true,
-							endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example/' },
-						});
-					}
-					if (url.endsWith('/models')) {
-						return modelsResponse([{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }]);
-					}
-					requestIds.push((init?.headers as Record<string, string>)['X-Request-Id']);
-					clock.tick(40);
-					const response = requestIds.length === 1
-						? new Response(JSON.stringify({
-							model: 'gpt-4o-mini-2024-07-18',
-							choices: [{ message: { content: 'Generated title' }, finish_reason: 'stop' }],
-							usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens_details: { reasoning_tokens: 1 } },
-						}), { status: 200 })
-						: new Response('Server error', { status: 500, statusText: 'Internal Server Error' });
-					response.headers.set('x-github-request-id', 'D3ED:ABCD:1234');
-					response.headers.set('x-copilot-service-request-id', requestIds.length === 1 ? 'service-1' : 'not a token');
-					return response;
-				}, undefined, telemetry);
-				const request = { messages: [{ role: 'user' as const, content: 'Generate a title' }], telemetry: { source: 'title' as const, agentSessionId: 'session-1' } };
-
-				await service.utilityChatCompletion('gh-tok', request);
-				await assert.rejects(() => service.utilityChatCompletion('gh-tok', request));
-
-				const properties = { source: 'title', initiatorType: 'agent', requestKind: 'conversation-background', gitHubRequestId: 'D3ED:ABCD:1234' };
-				const success = { ...properties, outcome: 'success', reason: 'stop', requestId: requestIds[0], copilotServiceRequestId: 'service-1' };
-				const failure = { ...properties, outcome: 'error', requestId: requestIds[1] };
-				const successMeasurements = { isBYOK: -1, httpStatus: 200, promptTokenCount: 12, promptCacheTokenCount: 4, completionTokens: 3, tokenCount: 15, reasoningTokens: 1, timeToComplete: 40 };
-				const failureMeasurements = { isBYOK: -1, httpStatus: 500, timeToComplete: 40 };
-				const context = { trackingId: 'tracking-1', telemetryEndpoint: 'https://telemetry.example/telemetry' };
-				assert.deepStrictEqual({
-					events: telemetry.events.filter(event => event.name === 'agentHost.utilityModelCall'),
-					ghEvents: telemetry.ghEvents,
-				}, {
-					events: [
-						{ name: 'agentHost.utilityModelCall', data: { ...success, ...successMeasurements, agentSessionId: 'session-1', model: new TelemetryTrustedValue('gpt-4o-mini-model'), modelInvoked: new TelemetryTrustedValue('gpt-4o-mini-2024-07-18') } },
-						{ name: 'agentHost.utilityModelCall', data: { ...failure, ...failureMeasurements, agentSessionId: 'session-1', model: new TelemetryTrustedValue('gpt-4o-mini-model') } },
-					],
-					ghEvents: [
-						{ context, name: 'agentHost.utilityModelCall', properties: { ...success, conversationId: 'session-1', model: 'gpt-4o-mini-model', modelInvoked: 'gpt-4o-mini-2024-07-18' }, measurements: successMeasurements },
-						{ context, name: 'agentHost.utilityModelCall', properties: { ...failure, conversationId: 'session-1', model: 'gpt-4o-mini-model' }, measurements: failureMeasurements },
-					],
-				});
-			} finally {
-				clock.restore();
-			}
-		});
-
-		test('attributes utility telemetry to the sending account and skips calls that fail before sending', async () => {
-			const telemetry = new UtilityTelemetryService();
-			const service = createService(async (input, init) => {
-				const url = getUrl(input);
-				const token = (init?.headers as Record<string, string> | undefined)?.['Authorization']?.replace('Bearer ', '');
-				if (url.endsWith('/copilot_internal/user')) {
-					return userResponse({
-						analytics_tracking_id: `tracking-${token}`,
-						endpoints: { api: 'https://api.githubcopilot.com', telemetry: 'https://telemetry.example' },
-					});
-				}
-				if (url.endsWith('/models')) {
-					return modelsResponse(token === 'gh-a' ? [{ id: 'gpt-4o-mini-model', capabilities: { family: 'gpt-4o-mini' } }] : []);
-				}
-				return new Response(JSON.stringify({ choices: [{ message: { content: 'Generated title' } }] }), { status: 200 });
-			}, undefined, telemetry);
-			const request = { messages: [{ role: 'user' as const, content: 'Generate a title' }], telemetry: { source: 'title' as const } };
-
-			await service.utilityChatCompletion('gh-a', request);
-			await assert.rejects(() => service.utilityChatCompletion('gh-b', request), /No CAPI model available/);
-
-			assert.deepStrictEqual({
-				events: telemetry.events.filter(event => event.name === 'agentHost.utilityModelCall').map(event => event.data?.outcome),
-				ghEvents: telemetry.ghEvents.map(event => ({ context: event.context, outcome: event.properties?.outcome })),
-			}, {
-				events: ['success'],
-				ghEvents: [{ context: { trackingId: 'tracking-gh-a', telemetryEndpoint: undefined }, outcome: 'success' }],
-			});
 		});
 
 		test('non-streaming sends stream=false in the body', async () => {
@@ -2495,6 +2328,41 @@ suite('CopilotApiService', () => {
 	// #endregion
 
 	// #region Models
+
+	suite('Embeddings', () => {
+
+		test('sends inputs to GitHub and returns vectors in input order', async () => {
+			const requests: { url: string; authorization: string | undefined; inputType: string; model: string; count: number }[] = [];
+			const service = createService(async (input, init) => {
+				const url = getUrl(input);
+				if (url.includes('/copilot_internal')) {
+					return userResponse();
+				}
+				const body = JSON.parse(String(init?.body)) as { inputs: string[]; input_type: string; embedding_model: string };
+				requests.push({ url, authorization: (init?.headers as Record<string, string>)['Authorization'], inputType: body.input_type, model: body.embedding_model, count: body.inputs.length });
+				return new Response(JSON.stringify({ embedding_model: body.embedding_model, embeddings: body.inputs.map(value => ({ embedding: [Number(value)] })) }));
+			});
+
+			const vectors = await service.embeddings('gh-tok', ['2', '1'], 'document');
+			const request = { url: 'https://api.github.com/embeddings', authorization: 'Bearer gh-tok', inputType: 'document', model: COPILOT_EMBEDDINGS_MODEL };
+			assert.deepStrictEqual({ requests, order: vectors.map(([value]) => value) }, {
+				requests: [{ ...request, count: 2 }],
+				order: [2, 1],
+			});
+		});
+
+		test('rejects failed responses and vectors that do not match the request', async () => {
+			const responses = [
+				new Response('forbidden', { status: 403, statusText: 'Forbidden' }),
+				new Response(JSON.stringify({ embedding_model: COPILOT_EMBEDDINGS_MODEL, embeddings: [] })),
+				new Response(JSON.stringify({ embedding_model: 'other', embeddings: [{ embedding: [1] }] })),
+			];
+			const service = createService(async input => getUrl(input).includes('/copilot_internal') ? userResponse() : responses.shift()!);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), (error: CopilotApiError) => error.status === 403);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /Unexpected embeddings response/);
+			await assert.rejects(service.embeddings('gh-tok', ['a'], 'query'), /Unexpected embeddings response/);
+		});
+	});
 
 	suite('Models', () => {
 

@@ -33,6 +33,8 @@ logExperimentTrigger(telemetryService, 'myTreatment'); // treatment
 
 They log the shared `experimentTrigger` event with the treatment name as `treatmentName`, at most once per window or process, so they can run on every evaluation. Base the scorecard's trigger on that event (`monacoworkbench/experimentTrigger`) and its `treatmentName`. Don't add feature-specific trigger events.
 
+When users who configured an experiment-controlled setting themselves can't be affected by the experiment, use `logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, MY_SETTING_ID)` instead of `logSettingExperimentTrigger`.
+
 ### When to use one
 
 Use a trigger when only some assigned users are affected, at an identifiable moment: an action, a surface that only appears in some situations, or a code path that only some sessions reach. Don't use one when:
@@ -72,7 +74,7 @@ Common pitfalls:
 - **Data only the treatment computes**, like CI status that is only polled for an indicator. Use an arm-independent superset, or compute it in every arm until the trigger has fired.
 - **Missed exposure**, like accessible labels, menus, or features that the setting suppresses. Find every place where the setting or treatment changes behavior, because a user affected before their first trigger biases the result.
 
-Excluding users who can't be affected, such as reduced-motion users for an animation, is fine when the condition is the same in every arm. Agent host telemetry only carries the assignment context once the workbench has forwarded it, so hold earlier triggers until then (see `AgentHostGitStateService`).
+Excluding users who can't be affected, such as reduced-motion users for an animation, is fine when the condition is the same in every arm. Agent host events that a client initiates carry that client's assignment context, but `experimentTrigger` events carry the host's, which only the local Agent Host receives, once the workbench has forwarded it. Hold earlier triggers until then (see `AgentHostGitStateService`).
 
 Test each trigger in every arm with `TestExperimentTriggerTelemetryService`. After adding or moving a trigger, start a new experiment iteration, because earlier exposures have no trigger events.
 

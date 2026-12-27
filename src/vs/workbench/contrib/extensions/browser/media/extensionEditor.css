@@ -3,6 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Scrolls the page when its header takes too much of its height, see `layoutPage` */
+.monaco-scrollable-element.extension-editor-scrollable {
+	height: 100%;
+}
+
 .extension-editor {
 	height: 100%;
 	overflow: hidden;
@@ -18,6 +23,7 @@
 
 .extension-editor > .header {
 	display: flex;
+	flex-shrink: 0;
 	padding-top: 20px;
 	padding-bottom: 12px;
 	padding-left: 20px;
@@ -336,6 +342,17 @@
 .extension-editor > .body {
 	flex: 1;
 	overflow: hidden;
+}
+
+/* The tabs and their content are as tall as the page, which they fill once its header scrolls out of view */
+.extension-editor.scrolls > .body {
+	flex: none;
+	height: 100%;
+}
+
+/* What webviews show over, see `createWebviewAnchor` */
+.extension-editor .webview-anchor {
+	height: 100%;
 }
 
 .extension-editor > .body > .navbar {
@@ -787,26 +804,39 @@
 
 .extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper {
 	height: 100%;
+}
+
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper,
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-measure {
 	padding-left: 24px;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item {
+/* All rows of the list, hidden, to measure how wide the list needs to be, see `createFeaturesListMeasure` */
+.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-measure {
+	position: absolute;
+	visibility: hidden;
+	width: max-content;
+	height: 0;
+	overflow: hidden;
+}
+
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item {
 	padding-left: 10px;
 	padding-right: 10px;
 	display: flex;
 	align-items: center;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-label {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-label {
 	flex: 1;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-disabled-label {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-disabled-label {
 	opacity: 0.8;
 	font-size: 12px;
 }
 
-.extension-editor .subcontent.feature-contributions .features-list-container > .features-list-wrapper .monaco-list-row.extension-feature-list-item .extension-feature-status {
+.extension-editor .subcontent.feature-contributions .features-list-container .extension-feature-list-item .extension-feature-status {
 	padding-left: 5px;
 }
 
@@ -867,6 +897,20 @@
 
 .extension-editor .subcontent.feature-contributions .extension-feature-content .feature-body .feature-body-content .feature-content.markdown .codicon {
 	vertical-align: sub;
+}
+
+/* Wraps the words that are longer than the columns of tables that fit to width, see `fitTableToWidth` */
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table th,
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table td {
+	overflow-wrap: break-word;
+}
+
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table.fit-to-width {
+	table-layout: fixed;
+}
+
+.extension-editor .subcontent.feature-contributions .extension-feature-content .feature-content table.fit-to-width th {
+	box-sizing: border-box;
 }
 
 .extension-editor .subcontent.feature-contributions .extension-feature-content .feature-chart-container {

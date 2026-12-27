@@ -158,7 +158,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({});
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.deepStrictEqual(result, []);
 		});
@@ -167,7 +167,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({ workingDirectory: URI.parse('vscode-vfs://github/foo/bar') });
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.deepStrictEqual(result, []);
 		});
@@ -178,7 +178,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({ workingDirectory: wd, files });
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: 'hello world', offset: 5 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.deepStrictEqual(result, []);
 		});
@@ -193,7 +193,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({ workingDirectory: wd, files });
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: 'see @util', offset: 9 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.strictEqual(result.length, 1);
 			assert.deepStrictEqual(result[0], {
@@ -215,7 +215,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({ workingDirectory: wd, files });
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: 'see #util', offset: 9 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.strictEqual(result.length, 1);
 			assert.strictEqual(result[0].insertText, '#util.ts');
@@ -228,7 +228,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const { sessionUri, provider } = setup({ workingDirectory: wd, files });
 			const result = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			assert.strictEqual(result.length, 50);
 			assertResourceUri(result[0].attachment, files[0].toString());
@@ -253,7 +253,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({
@@ -280,7 +280,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({
@@ -304,7 +304,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({
@@ -336,7 +336,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({
@@ -365,7 +365,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@index', offset: 6 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			const items = completions.map(item => ({
@@ -400,7 +400,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@package', offset: 8 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual(completions.map(item => item.attachment.label).sort(), [
@@ -424,7 +424,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@target', offset: 7 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual(completions.map(item =>
@@ -446,7 +446,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@target', offset: 7 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({
@@ -471,7 +471,7 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const completions = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: sessionUri, text: '@target', offset: 7 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual(completions, []);
@@ -482,7 +482,7 @@ suite('AgentHostFileCompletionProvider', () => {
 			const rootB = URI.file('/project/b');
 			const fileA = URI.joinPath(rootA, 'a.ts');
 			const fileB = URI.joinPath(rootB, 'b.ts');
-			const { defaultChatUri, provider, stateManager, workspaceFiles } = setup({
+			const { sessionUri, defaultChatUri, provider, stateManager, workspaceFiles } = setup({
 				workingDirectories: [rootA, rootB],
 				results: new Map([
 					[rootA.path, [fileA]],
@@ -493,12 +493,12 @@ suite('AgentHostFileCompletionProvider', () => {
 
 			const subset = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: defaultChatUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 			stateManager.dispatchServerAction(defaultChatUri, { type: ActionType.ChatWorkingDirectoryRemoved, directory: rootB.toString() });
 			const emptySubset = await provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel: defaultChatUri, text: '@', offset: 1 },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: sessionUri, chat: undefined }, CancellationToken.None,
 			);
 
 			assert.deepStrictEqual({

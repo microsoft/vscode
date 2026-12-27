@@ -28,7 +28,8 @@ import { IViewsService } from '../../../../services/views/common/viewsService.js
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
 import { copyAddressIcon, forwardPortIcon, openBrowserIcon, stopForwardIcon } from '../../../remote/browser/remoteIcons.js';
 import { SessionsCategories } from '../../common/categories.js';
-import { ISessionPortItem, ISessionPortsService, parseSessionPort, SESSION_PORTS_VIEW_ID, SessionHasPortsContext, SessionPortsAvailable, SessionPortsCommandId, SessionPortsState, SessionPortsStateContext, SessionPortsViewState } from '../../common/sessionPorts.js';
+import { ISessionPortItem, ISessionPortsService, SessionPortsState } from '../../../../services/sessions/common/sessionPorts.js';
+import { parseSessionPort, SESSION_PORTS_VIEW_ID, SessionHasPortsContext, SessionPortsAvailable, SessionPortsCommandId, SessionPortsStateContext, SessionPortsViewState } from '../../common/sessionPorts.js';
 import { Menus } from '../menus.js';
 import { SessionPortsView } from './sessionPortsView.js';
 

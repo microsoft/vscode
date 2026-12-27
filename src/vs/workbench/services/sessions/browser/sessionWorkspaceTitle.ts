@@ -16,6 +16,8 @@ import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 export interface ISessionWorkspaceTitle {
 	readonly label: string;
 	readonly icon: ThemeIcon | undefined;
+	/** The resolved CSS color of the workspace icon. */
+	readonly color?: string;
 	readonly branch: string | undefined;
 }
 
@@ -38,7 +40,9 @@ export function renderSessionWorkspaceTitle(container: HTMLElement, title: ISess
 
 	const workspaceGroup = $('div.agent-sessions-titlebar-workspace-group');
 	if (title.icon) {
-		workspaceGroup.appendChild($(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(title.icon)}`, { 'aria-hidden': 'true' }));
+		const icon = $(`div.agent-sessions-titlebar-workspace-icon${ThemeIcon.asCSSSelector(title.icon)}`, { 'aria-hidden': 'true' });
+		icon.style.color = title.color ?? '';
+		workspaceGroup.appendChild(icon);
 	}
 	const workspaceEl = $('div.agent-sessions-titlebar-workspace');
 	workspaceEl.textContent = title.label;

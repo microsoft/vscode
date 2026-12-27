@@ -5,12 +5,13 @@
 
 import { distinct } from '../../../../base/common/arrays.js';
 import { Barrier, RunOnceScheduler, ThrottledDelayer, timeout } from '../../../../base/common/async.js';
-import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IEntitlementsData, IPolicyData, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, asGitHubAccount } from '../../../../base/common/defaultAccount.js';
+import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { CopilotServiceKind, ICopilotTokenInfo, IDefaultAccount, IDefaultAccountAuthenticationProvider, IEntitlementsData, IPolicyData, MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID, asGitHubAccount, parseCopilotTokenFields } from '../../../../base/common/defaultAccount.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
+import { derived, IObservable, runOnChange } from '../../../../base/common/observable.js';
 import { isWeb } from '../../../../base/common/platform.js';
 import { IDefaultChatAgent } from '../../../../base/common/product.js';
 import { extUri } from '../../../../base/common/resources.js';
@@ -19,13 +20,13 @@ import { URI } from '../../../../base/common/uri.js';
 import { IRequestContext } from '../../../../base/parts/request/common/request.js';
 import { localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { AgentHostCopilotM365EnabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
-import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { AgentHostCopilotM365EnabledSettingId, ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDefaultAccountProvider, IDefaultAccountRefreshOptions, IDefaultAccountService, IManagedSettingsCompatibilityError, MANAGED_SETTINGS_UPDATE_REQUIRED_ERROR_CODE, ManagedSettingsFetchStatus } from '../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IFileManagedSettingsService, INativeManagedSettingsService, ManagedSettingsChannel, ManagedSettingsData, resolveForceRemoteSettingsRefresh } from '../../../../platform/policy/common/copilotManagedSettings.js';
 import { IManagedSettingsFreshness, IManagedSettingsFreshnessScope, isManagedSettingsFreshnessBlocking, isManagedSettingsFreshnessSatisfiedFor, MANAGED_SETTINGS_FRESHNESS_NOT_REQUIRED, ManagedSettingsFreshnessFailure, ManagedSettingsFreshnessState } from '../../../../platform/policy/common/managedSettingsFreshness.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
@@ -33,6 +34,8 @@ import { asJson, asText, IRequestService, isSuccess, readHeader, retryAfterFromH
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IAuthenticationAccessService } from '../../authentication/browser/authenticationAccessService.js';
+import { IAuthenticationUsageService } from '../../authentication/browser/authenticationUsageService.js';
 import { AuthenticationSession, AuthenticationSessionAccount, AuthenticationSessionsChangeEvent, IAuthenticationExtensionsService, IAuthenticationService } from '../../authentication/common/authentication.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -367,7 +370,9 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	private initialized = false;
 	private readonly initPromise: Promise<void>;
 	private readonly updateThrottler = this._register(new ThrottledDelayer(100));
+	private pendingAccountUpdate: (() => Promise<void>) | undefined;
 	private readonly accountDataPollScheduler = this._register(new RunOnceScheduler(() => this.refetchDefaultAccount(), ACCOUNT_DATA_POLL_INTERVAL_MS));
+	private readonly mcpRegistryToken: IObservable<CancellationToken>;
 	private readonly failedManagedSettingsFreshness = new Map<string, ManagedSettingsBlockedFreshness>();
 
 	constructor(
@@ -384,12 +389,15 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IHostService private readonly hostService: IHostService,
-		@ICommandService private readonly commandService: ICommandService,
+		@IAuthenticationUsageService private readonly authenticationUsageService: IAuthenticationUsageService,
+		@IAuthenticationAccessService private readonly authenticationAccessService: IAuthenticationAccessService,
 		@INativeManagedSettingsService private readonly nativeManagedSettingsService: INativeManagedSettingsService,
 		@IFileManagedSettingsService private readonly fileManagedSettingsService: IFileManagedSettingsService,
 	) {
 		super();
 		this.accountStatusContext = CONTEXT_DEFAULT_ACCOUNT_STATE.bindTo(contextKeyService);
+		const aiDisabled = observableConfigValue<boolean>(ChatAIDisabledSettingId, false, configurationService);
+		this.mcpRegistryToken = derived(this, reader => aiDisabled.read(reader) ? CancellationToken.Cancelled : cancelOnDispose(reader.store));
 		const cachedAccountData = this.getCachedAccountData();
 		this._policyData = cachedAccountData?.accountPolicyData ?? null;
 		this._copilotTokenInfo = cachedAccountData?.copilotTokenInfo ?? null;
@@ -406,6 +414,13 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 				this.telemetryService.publicLog2<DefaultAccountStatusTelemetry, DefaultAccountStatusTelemetryClassification>('defaultaccount:status', { status: this.defaultAccount ? 'available' : 'unavailable', initial: true });
 				this.initialized = true;
 			});
+		this._register(runOnChange(this.mcpRegistryToken, async token => {
+			await this.initPromise;
+			// A pending update will see the new token. Replacing it would lose explicit refresh options.
+			if (!token.isCancellationRequested && this.defaultAccount && this.policyData?.mcp && !this.pendingAccountUpdate) {
+				await this.updateDefaultAccount();
+			}
+		}));
 	}
 
 	private getCachedAccountData(): ICachedAccountData | null {
@@ -616,7 +631,14 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private async updateDefaultAccount(options?: IDefaultAccountRefreshOptions): Promise<void> {
-		await this.updateThrottler.trigger(() => this.doUpdateDefaultAccount(options));
+		const update = () => {
+			if (this.pendingAccountUpdate === update) {
+				this.pendingAccountUpdate = undefined;
+			}
+			return this.doUpdateDefaultAccount(options);
+		};
+		this.pendingAccountUpdate = update;
+		await this.updateThrottler.trigger(update);
 	}
 
 	private async doUpdateDefaultAccount(options?: IDefaultAccountRefreshOptions): Promise<void> {
@@ -652,15 +674,14 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			try {
 				const microsoftAccount = await this.getMicrosoftDefaultAccount();
 				if (microsoftAccount) {
-					this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
-					return microsoftAccount;
+					return await this.withLinkedGitHubAccount(microsoftAccount, managedSettingsSources, refreshRequirement, options);
 				}
 			} catch (error) {
 				this.logService.error('[DefaultAccount] Error while reading the Microsoft default account', getErrorMessage(error));
 				// A failed lookup is neither a sign-in nor a sign-out: keep the current account.
 				// A GitHub account goes on to the GitHub path below, which resolves it together with its managed settings.
 				const keptAccount = this._defaultAccount;
-				if (!keptAccount || !asGitHubAccount(keptAccount.defaultAccount)) {
+				if (!keptAccount || keptAccount.defaultAccount.authenticationProvider.id === MICROSOFT_DEFAULT_ACCOUNT_PROVIDER_ID) {
 					this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
 					return keptAccount;
 				}
@@ -676,6 +697,39 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		return await this.getDefaultAccountForAuthenticationProvider(defaultAccountProvider, managedSettingsSources, refreshRequirement, options);
 	}
 
+	/**
+	 * Returns a Microsoft account on GitHub Copilot with the entitlements and policy of its linked GitHub account.
+	 * Without a linked answer it keeps the linked data of the same Microsoft session, or else returns the account alone.
+	 */
+	private async withLinkedGitHubAccount(
+		microsoftAccount: IDefaultAccountData,
+		managedSettingsSources: IManagedSettingsSources,
+		refreshRequirement: ReturnType<typeof resolveForceRemoteSettingsRefresh>,
+		options?: IDefaultAccountRefreshOptions
+	): Promise<IDefaultAccountData> {
+		if (microsoftAccount.defaultAccount.copilotService === 'github') {
+			const provider = this.getDefaultAccountAuthenticationProvider();
+			let sessions: readonly AuthenticationSession[] = [];
+			try {
+				const account = { id: microsoftAccount.accountId, label: microsoftAccount.defaultAccount.accountName };
+				sessions = await this.authenticationService.getSessions(provider.id, this.defaultAccountConfig.authenticationProvider.scopes[0], { account }, true);
+			} catch (error) {
+				this.logService.error('[DefaultAccount] Failed to get the linked GitHub account', getErrorMessage(error));
+			}
+			const linked = sessions.length ? await this.getDefaultAccountFromAuthenticatedSessions(provider, [...sessions], options, managedSettingsSources) : null;
+			if (linked) {
+				const { authenticationProvider, accountName, sessionId, enterprise, entitlementsData } = linked.defaultAccount;
+				return { ...linked, defaultAccount: { ...microsoftAccount.defaultAccount, entitlementsData, linkedGitHubAccount: { authenticationProvider, accountId: linked.accountId, accountName, sessionId, enterprise } } };
+			}
+			const kept = this._defaultAccount;
+			if (kept?.defaultAccount.sessionId === microsoftAccount.defaultAccount.sessionId && asGitHubAccount(kept.defaultAccount)) {
+				return kept;
+			}
+		}
+		this.blockManagedSettingsFreshnessWithoutToken(refreshRequirement);
+		return microsoftAccount;
+	}
+
 	private isAccountProviderAvailable(accountProvider: Pick<IDefaultAccountAuthenticationProvider, 'id'>): boolean {
 		return this.authenticationService.declaredProviders.some(p => p.id === accountProvider.id)
 			|| this.authenticationService.isAuthenticationProviderRegistered(accountProvider.id);
@@ -686,7 +740,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 			return;
 		}
 
-		// Policy state changes only when a GitHub account is gained, replaced or lost: a Microsoft account is invisible to it.
+		// Policy state changes only when a GitHub account, or a Microsoft account's linked GitHub account, is gained, replaced or lost.
 		const hadGitHubAccount = !!asGitHubAccount(this._defaultAccount?.defaultAccount);
 		this.logService.trace('[DefaultAccount] Updating default account:', account);
 		if (account) {
@@ -858,13 +912,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private extractFromToken(token: string): Map<string, string> {
-		const result = new Map<string, string>();
-		const firstPart = token?.split(':')[0];
-		const fields = firstPart?.split(';');
-		for (const field of fields) {
-			const [key, value] = field.split('=');
-			result.set(key, value);
-		}
+		const result = parseCopilotTokenFields(token);
 		this.logService.debug(`[DefaultAccount] extractFromToken: ${JSON.stringify(Object.fromEntries(result))}`);
 		return result;
 	}
@@ -968,9 +1016,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 						policyData.mcpRegistryUrl = mcpRegistryResult.data?.url;
 						policyData.mcpAccess = mcpRegistryResult.data?.registry_access;
 					} else {
-						// A failed fetch is not evidence that the registry policy was withdrawn: keep the last known
-						// registry URL and access level (already copied from the same account's cached policy) and its
-						// original timestamp, so the failure does not count as a refresh and the next refresh retries.
+						// A skipped or failed fetch neither withdraws the cached registry policy nor refreshes its timestamp.
 						mcpRegistryDataFetchedAt = accountPolicyData?.mcpRegistryDataFetchedAt;
 					}
 				} else {
@@ -984,6 +1030,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 
 			const defaultAccount: IDefaultAccount = {
 				authenticationProvider,
+				accountId,
 				accountName: sessions[0].account.label,
 				sessionId: sessions[0].id,
 				enterprise: authenticationProvider.enterprise || sessions[0].account.label.includes('_'),
@@ -1158,16 +1205,20 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	private async getMcpRegistryProvider(sessions: AuthenticationSession[], accountPolicyData: IAccountPolicyData | undefined, options?: IDefaultAccountRefreshOptions, sessionContext = this.getAccountSessionContext(sessions[0])): Promise<{ data: IMcpRegistryProvider | null; fetchedAt: number } | undefined> {
+		const token = this.mcpRegistryToken.get();
+		if (token.isCancellationRequested) {
+			return undefined;
+		}
 		if (!options?.forceRefresh && accountPolicyData?.mcpRegistryDataFetchedAt && !this.isDataStale(accountPolicyData.mcpRegistryDataFetchedAt)) {
 			this.logService.debug('[DefaultAccount] Using last fetched MCP registry data');
 			const data = accountPolicyData.policyData.mcpRegistryUrl && accountPolicyData.policyData.mcpAccess ? { url: accountPolicyData.policyData.mcpRegistryUrl, registry_access: accountPolicyData.policyData.mcpAccess } : null;
 			return { data, fetchedAt: accountPolicyData.mcpRegistryDataFetchedAt };
 		}
-		const data = await this.requestMcpRegistryProvider(sessions, sessionContext);
-		return !isUndefined(data) ? { data, fetchedAt: Date.now() } : undefined;
+		const data = await this.requestMcpRegistryProvider(sessions, token, sessionContext);
+		return !token.isCancellationRequested && !isUndefined(data) ? { data, fetchedAt: Date.now() } : undefined;
 	}
 
-	private async requestMcpRegistryProvider(sessions: AuthenticationSession[], sessionContext = this.getAccountSessionContext(sessions[0])): Promise<IMcpRegistryProvider | null | undefined> {
+	private async requestMcpRegistryProvider(sessions: AuthenticationSession[], token: CancellationToken, sessionContext = this.getAccountSessionContext(sessions[0])): Promise<IMcpRegistryProvider | null | undefined> {
 		const mcpRegistryDataUrl = this.getMcpRegistryDataUrl(sessionContext);
 		if (!mcpRegistryDataUrl) {
 			this.logService.debug('[DefaultAccount] No MCP registry data URL found');
@@ -1175,7 +1226,7 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 		}
 
 		this.logService.debug('[DefaultAccount] Fetching MCP registry data from:', mcpRegistryDataUrl);
-		const response = await this.request(mcpRegistryDataUrl, 'GET', undefined, sessions, CancellationToken.None, 'defaultAccount.mcpRegistryProvider', { sessionContext });
+		const response = await this.request(mcpRegistryDataUrl, 'GET', undefined, sessions, token, 'defaultAccount.mcpRegistryProvider', { sessionContext });
 		if (!response) {
 			return undefined;
 		}
@@ -1709,10 +1760,18 @@ export class DefaultAccountProvider extends Disposable implements IDefaultAccoun
 	}
 
 	async signOut(): Promise<void> {
-		if (!this.defaultAccount) {
+		const account = this.defaultAccount;
+		if (!account) {
 			return;
 		}
-		await this.commandService.executeCommand('_signOutOfAccount', { providerId: this.defaultAccount.authenticationProvider.id, accountLabel: this.defaultAccount.accountName });
+		const linked = asGitHubAccount(account);
+		const accounts = linked && linked.authenticationProvider.id !== account.authenticationProvider.id ? [linked, account] : [account];
+		for (const { authenticationProvider: { id: providerId }, accountName } of accounts) {
+			const sessions = (await this.authenticationService.getSessions(providerId)).filter(session => session.account.label === accountName);
+			await Promise.all(sessions.map(session => this.authenticationService.removeSession(providerId, session.id)));
+			this.authenticationUsageService.removeAccountUsage(providerId, accountName);
+			this.authenticationAccessService.removeAllowedExtensions(providerId, accountName);
+		}
 	}
 
 	async rememberMicrosoftAccount(account: { readonly id: string; readonly label: string }, service: CopilotServiceKind): Promise<void> {

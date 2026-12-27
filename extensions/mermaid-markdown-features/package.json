@@ -173,9 +173,19 @@
           "description": "%config.markdown-mermaid.resizable.description%"
         },
         "markdown-mermaid.maxHeight": {
+          "order": 7,
           "type": "string",
           "default": "",
           "markdownDescription": "%config.markdown-mermaid.maxHeight.markdownDescription%"
+        },
+        "markdown-mermaid.interactiveEditing.enabled": {
+          "order": 8,
+          "type": "boolean",
+          "default": false,
+          "tags": [
+            "experimental"
+          ],
+          "description": "%config.markdown-mermaid.interactiveEditing.enabled.description%"
         }
       }
     },

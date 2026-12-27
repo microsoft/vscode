@@ -93,13 +93,13 @@ export function isStoredWorkspaceFolder(obj: unknown): obj is IStoredWorkspaceFo
 function isRawFileWorkspaceFolder(obj: unknown): obj is IRawFileWorkspaceFolder {
 	const candidate = obj as IRawFileWorkspaceFolder | undefined;
 
-	return typeof candidate?.path === 'string' && (!candidate.name || typeof candidate.name === 'string');
+	return typeof candidate?.path === 'string' && (candidate.name === undefined || typeof candidate.name === 'string');
 }
 
 function isRawUriWorkspaceFolder(obj: unknown): obj is IRawUriWorkspaceFolder {
 	const candidate = obj as IRawUriWorkspaceFolder | undefined;
 
-	return typeof candidate?.uri === 'string' && (!candidate.name || typeof candidate.name === 'string');
+	return typeof candidate?.uri === 'string' && (candidate.name === undefined || typeof candidate.name === 'string');
 }
 
 export type IStoredWorkspaceFolder = IRawFileWorkspaceFolder | IRawUriWorkspaceFolder;

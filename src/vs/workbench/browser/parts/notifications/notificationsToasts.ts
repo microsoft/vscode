@@ -31,6 +31,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT } from '../../../../platform/window/common/window.js';
 import { PendingNotificationToasts } from './pendingNotificationToasts.js';
 import { onDidChangeNotificationRowHeight } from './notificationsViewer.js';
+import { getNotificationActivityBarColumnWidth, observeNotificationActivityBarColumn } from './notificationsLayout.js';
 
 interface INotificationToast {
 	readonly item: INotificationViewItem;
@@ -126,8 +127,10 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(NotificationsSettings.NOTIFICATIONS_POSITION)) {
 				this.updateNotificationPosition();
+				this.layout(this.workbenchDimensions);
 			}
 		}));
+		this._register(observeNotificationActivityBarColumn(this.container, () => this.layout(this.workbenchDimensions)));
 
 		// Delay some tasks until after we have restored
 		// to reduce UI pressure from the startup phase
@@ -638,6 +641,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 			// Make sure notifications are not exceding available width
 			availableWidth = this.workbenchDimensions.width;
 			availableWidth -= (2 * 8); // adjust for paddings left and right
+			availableWidth -= getNotificationActivityBarColumnWidth(this.container);
 
 			// Make sure notifications are not exceeding available height
 			availableHeight = this.workbenchDimensions.height;
@@ -652,7 +656,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
 			availableHeight -= (2 * 12); // adjust for paddings top and bottom
 		}
 
-		return new Dimension(Math.min(maxWidth, availableWidth), availableHeight ?? 0);
+		return new Dimension(Math.max(0, Math.min(maxWidth, availableWidth)), availableHeight ?? 0);
 	}
 
 	private layoutLists(width: number): void {

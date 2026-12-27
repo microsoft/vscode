@@ -30,11 +30,11 @@ export class StructuralDiffContribution extends Disposable {
 			const resources = new DisposableStore();
 			registration.value = resources;
 			const provider = resources.add(version7 ? new TS7StructuralDiffProvider(logService) : new TS6StructuralDiffProvider());
+			// The providers parse only the texts of the documents, so they support documents of any scheme, for example
+			// those of a pull request, besides working files and Git snapshots.
 			resources.add(vscode.languages.registerStructuralDiffProvider([
-				{ language: 'typescript', scheme: 'file' },
-				{ language: 'typescriptreact', scheme: 'file' },
-				{ language: 'typescript', scheme: 'git' },
-				{ language: 'typescriptreact', scheme: 'git' },
+				{ language: 'typescript' },
+				{ language: 'typescriptreact' },
 			], {
 				provideStructuralDiff: (original, modified, context, token) => runsVersion7() === version7
 					? provider.provideStructuralDiff(original, modified, context, token)

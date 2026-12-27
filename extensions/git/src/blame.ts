@@ -8,7 +8,7 @@ import { Model } from './model';
 import { dispose, fromNow, getCommitShortHash, IDisposable, truncate } from './util';
 import { Repository } from './repository';
 import { throttle } from './decorators';
-import { BlameInformation, Commit } from './git';
+import { BlameInformation, Commit, isObjectId } from './git';
 import { fromGitUri, isGitUri, toGitUri } from './uri';
 import { emojify, ensureEmojis } from './emoji';
 import { getWorkingTreeAndIndexDiffInformation, getWorkingTreeDiffInformation } from './staging';
@@ -113,6 +113,8 @@ type BlameInformationTemplateTokens = {
 	readonly authorEmail: string;
 	readonly authorDate: string;
 	readonly authorDateAgo: string;
+	readonly committerDate: string;
+	readonly committerDateAgo: string;
 };
 
 interface ResourceBlameInformation {
@@ -191,14 +193,18 @@ export class GitBlameController {
 	}
 
 	formatBlameInformationMessage(documentUri: Uri, template: string, blameInformation: BlameInformation): string {
+		const authorDate = new Date(blameInformation.authorDate ?? Date.now());
+		const committerDate = new Date(blameInformation.committerDate ?? Date.now());
 		const templateTokens = {
 			hash: blameInformation.hash,
 			hashShort: getCommitShortHash(documentUri, blameInformation.hash),
 			subject: emojify(truncate(blameInformation.subject ?? '', this._subjectMaxLength)),
 			authorName: blameInformation.authorName ?? '',
 			authorEmail: blameInformation.authorEmail ?? '',
-			authorDate: new Date(blameInformation.authorDate ?? new Date()).toLocaleString(),
-			authorDateAgo: fromNow(blameInformation.authorDate ?? new Date(), true, true)
+			authorDate: authorDate.toLocaleString(),
+			authorDateAgo: fromNow(authorDate, true, true),
+			committerDate: committerDate.toLocaleString(),
+			committerDateAgo: fromNow(committerDate, true, true)
 		} satisfies BlameInformationTemplateTokens;
 
 		return template.replace(/\$\{(.+?)\}/g, (_, token) => {
@@ -421,7 +427,7 @@ export class GitBlameController {
 			// 1) Commit - Resource in the multi-file diff editor when viewing the details of a commit.
 			// 2) HEAD   - Resource on the left-hand side of the diff editor when viewing a resource from the index.
 			// 3) ~      - Resource on the left-hand side of the diff editor when viewing a resource from the working tree.
-			if (/^[0-9a-f]{40}$/i.test(ref) || ref === 'HEAD' || ref === '~') {
+			if (isObjectId(ref) || ref === 'HEAD' || ref === '~') {
 				workingTreeChanges = allChanges = [];
 				workingTreeAndIndexChanges = undefined;
 			} else if (ref === '') {
@@ -480,7 +486,7 @@ export class GitBlameController {
 		} else {
 			// Resource with the `git` scheme
 			const { ref } = fromGitUri(textEditor.document.uri);
-			commit = /^[0-9a-f]{40}$/i.test(ref) ? ref : repository.HEAD.commit;
+			commit = isObjectId(ref) ? ref : repository.HEAD.commit;
 		}
 
 		// Git blame information

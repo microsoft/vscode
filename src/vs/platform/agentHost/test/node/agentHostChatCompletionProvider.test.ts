@@ -137,7 +137,7 @@ suite('AgentHostChatCompletionProvider', () => {
 			const provider = new AgentHostChatCompletionProvider(stateManager);
 			return provider.provideCompletionItems(
 				{ kind: CompletionItemKind.UserMessage, channel, text, offset },
-				{ chat: undefined }, CancellationToken.None,
+				{ session: SESSION_URI, chat: undefined }, CancellationToken.None,
 			);
 		}
 

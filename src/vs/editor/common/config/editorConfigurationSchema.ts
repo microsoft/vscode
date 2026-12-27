@@ -190,6 +190,20 @@ const editorConfiguration: IConfigurationNode = {
 				mode: 'auto'
 			}
 		},
+		'editor.dirtyDiff.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.dirtyDiff.useDiffPackage', "Controls whether Format Modified Lines finds the modified lines with the @vscode/diff package instead of the legacy diff algorithm."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+		},
+		'editor.minimalEdits.useDiffPackage': {
+			type: 'boolean',
+			default: false,
+			description: nls.localize('editor.minimalEdits.useDiffPackage', "Controls whether formatting and other edits are reduced to minimal changes with the @vscode/diff package instead of the legacy character diff."),
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+		},
 		'editor.language.brackets': {
 			type: ['array', 'null'],
 			default: null, // We want to distinguish the empty array from not configured.

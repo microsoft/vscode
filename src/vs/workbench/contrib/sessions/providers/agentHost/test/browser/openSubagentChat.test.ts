@@ -27,7 +27,7 @@ import { ISessionsProvidersService } from '../../../../browser/sessionsProviders
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../common/sessionsProvider.js';
 import { IChat } from '../../../../../../services/sessions/common/session.js';
-import { OpenSubagentChatActionViewItem, OpenSubagentChatActionViewItemContribution, shouldShowSubagentModel } from '../../browser/openSubagentChat.js';
+import { OpenSubagentChatActionViewItem, OpenSubagentChatActionViewItemContribution } from '../../browser/openSubagentChat.js';
 import { ITestSessionsService, ITestSessionWithChat, testGridPanes } from '../../../../test/browser/sessionHostTestUtils.js';
 
 class TestOpenSubagentChatActionViewItem extends OpenSubagentChatActionViewItem {
@@ -308,45 +308,6 @@ suite('OpenSubagentChatActionViewItem', () => {
 		});
 	});
 
-	test('shows the subagent model unless it matches the parent model', () => {
-		assert.deepStrictEqual([
-			shouldShowSubagentModel(undefined, 'agent-host-copilotcli:gpt-5.6-sol', 'GPT-5.6 Sol', 'gpt-5.6-sol'),
-			shouldShowSubagentModel('GPT-5.6 Sol', undefined, undefined, undefined),
-			shouldShowSubagentModel('gpt-5.6-sol', 'agent-host-copilotcli:gpt-5.6-sol', 'GPT-5.6 Sol', 'gpt-5.6-sol'),
-			shouldShowSubagentModel('GPT-5.6 Sol', 'agent-host-copilotcli:gpt-5.6-sol', 'GPT-5.6 Sol', 'gpt-5.6-sol'),
-			shouldShowSubagentModel('Claude Opus 4.8', 'agent-host-copilotcli:gpt-5.6-sol', 'GPT-5.6 Sol', 'gpt-5.6-sol'),
-		], [
-			false,
-			true,
-			false,
-			false,
-			true,
-		]);
-	});
-
-	test('shows a concrete model under an Auto parent but never shows Auto itself', () => {
-		assert.deepStrictEqual([
-			// Auto names no real model, so it is never worth showing.
-			shouldShowSubagentModel('Auto', 'agent-host-copilotcli:auto', 'Auto', 'auto'),
-			shouldShowSubagentModel('Auto', 'agent-host-copilotcli:gpt-5.6-sol', 'GPT-5.6 Sol', 'gpt-5.6-sol'),
-			// Under Auto the routed model is new information, even when it is what Auto picked.
-			shouldShowSubagentModel('GPT-5.6 Sol', 'agent-host-copilotcli:auto', 'Auto', 'auto'),
-			shouldShowSubagentModel('Claude Opus 4.8', 'agent-host-copilotcli:auto', 'Auto', 'auto'),
-			// The parent resolved to this very model, yet its chip still only says "Auto".
-			shouldShowSubagentModel('gpt-5.6-sol', 'agent-host-copilotcli:auto', 'Auto', 'gpt-5.6-sol'),
-			// The picker moved to Auto after the request started, but the request itself
-			// ran on a concrete model, so a matching subagent model is still redundant.
-			shouldShowSubagentModel('gpt-5.6-sol', 'agent-host-copilotcli:gpt-5.6-sol', 'Auto', 'auto'),
-		], [
-			false,
-			false,
-			true,
-			true,
-			true,
-			false,
-		]);
-	});
-
 	test('keeps the rich pill visible but disables opening until its peer chat resolves', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
@@ -487,7 +448,7 @@ suite('OpenSubagentChatActionViewItem', () => {
 		});
 	});
 
-	test('keeps matching model metadata in the hover while hiding it inline', () => {
+	test('shows the model inline, in the hover and in the accessible label', () => {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
 			activeSession: observableValue<ITestSessionWithChat | undefined>('activeSession', undefined),
@@ -503,7 +464,6 @@ suite('OpenSubagentChatActionViewItem', () => {
 			{
 				chatResource: 'ahp-chat://subagent/session/tool-call',
 				modelName: 'GPT-5.6 Sol',
-				parentModelName: 'GPT-5.6 Sol',
 			},
 			action,
 			{},
@@ -518,11 +478,11 @@ suite('OpenSubagentChatActionViewItem', () => {
 		viewItem.render(container);
 
 		assert.deepStrictEqual({
-			modelHidden: container.querySelector('.chat-subagent-pill-model')?.classList.contains('hidden'),
+			model: container.querySelector('.chat-subagent-pill-model:not(.hidden)')?.textContent,
 			tooltip: viewItem.tooltip,
 			ariaLabel: container.querySelector('.chat-subagent-pill-content')?.getAttribute('aria-label'),
 		}, {
-			modelHidden: true,
+			model: 'GPT-5.6 Sol',
 			tooltip: 'Open Subagent\nModel: GPT-5.6 Sol',
 			ariaLabel: 'Open Subagent. Model GPT-5.6 Sol',
 		});
@@ -545,7 +505,6 @@ suite('OpenSubagentChatActionViewItem', () => {
 			{
 				chatResource: 'ahp-chat://subagent/session/tool-call',
 				modelName: 'Claude Opus 4.8',
-				parentModelName: 'GPT-5.6 Sol',
 				credits: 2.5,
 			},
 			action,

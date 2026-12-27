@@ -9,7 +9,7 @@ import { IInstantiationService } from '../../../../../../platform/instantiation/
 import { autoModeRoutingTitle } from '../../../common/chatAutoModeExplainability.js';
 import { IChatAutoModeResolutionPart } from '../../../common/chatService/chatService.js';
 import { IChatRendererContent } from '../../../common/model/chatViewModel.js';
-import { modelRouterIcon } from '../input/modelPicker/modelProviderIcons.js';
+import { modelRouterIcon } from '../../languageModels/modelProviderIcons.js';
 import { IChatContentPart, IChatContentPartRenderContext } from './chatContentParts.js';
 import { SubagentChatToolbar } from './chatSubagentOpenChat.js';
 
@@ -33,6 +33,7 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 			parentSessionResource: context.element.sessionResource.toString(),
 			title: autoModeRoutingTitle(content),
 			keepChatTitle: true,
+			revealRequestId: content.decisionRequestId,
 			icon: modelRouterIcon,
 		});
 	}
@@ -40,6 +41,7 @@ export class ChatModelRouterDecisionContentPart extends Disposable implements IC
 	hasSameContent(other: IChatRendererContent): boolean {
 		return other.kind === 'autoModeResolution'
 			&& other.decisionChat === this.content.decisionChat
+			&& other.decisionRequestId === this.content.decisionRequestId
 			&& autoModeRoutingTitle(other) === autoModeRoutingTitle(this.content);
 	}
 }

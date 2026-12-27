@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { createHash } from 'crypto';
 import { timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -36,9 +37,12 @@ import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/loca
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
 import { IAgentHostPeerChatPersistenceService } from '../../node/agentHostPeerChatStore.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { nullNextActionPrediction } from './agentServiceTestUtils.js';
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
+import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostSubscriptionService } from '../../node/agentHostSubscriptionService.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
@@ -46,6 +50,7 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { createTestAgentHostProviderService } from './testAgentHostProviderService.js';
@@ -272,6 +277,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 			[IAgentHostTerminalManager, disposables.add(new TestAgentHostTerminalManager())],
 			[ISessionDataService, sessionDataService],
 			[IAgentHostSessionStateStore, sessionStateStore],
+			[IAgentHostManagedSettingsService, disposables.add(new AgentHostManagedSettingsService())],
 			[IAgentHostWorktreeIsolation, worktreeIsolation],
 			[IAgentHostWorktreeCleanupService, worktreeCleanup],
 			[IAdditionalWorktreeLifecycleService, new AdditionalWorktreeLifecycleService(sessionStateStore, worktreeCleanup)],
@@ -296,6 +302,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 				updateSessionWorkspace: async () => { },
 			} satisfies ISessionWorkspaceConversionService],
 			[IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves],
+			[IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart],
 			[IAgentHostArchivedChatWorkspaceService, { _serviceBrand: undefined, setChatWorkspaceAttached: async () => { } } satisfies IAgentHostArchivedChatWorkspaceService],
 		);
 		const instantiationService = disposables.add(new InstantiationService(services, /*strict*/ true));
@@ -325,6 +332,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 		// Blocked/unblocked tool-call telemetry is reported by
 		// `SessionInputNeededContribution`, so the built-in contributions must be
 		// registered for this graph to mirror production wiring.
+		services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 		disposables.add(registerBuiltInChatContributions(chatContributions));
 		sideEffects = disposables.add(instantiationService.createInstance(AgentSideEffects, stateManager, customizationEnablementService, {
 			getAgent: () => agent,
@@ -464,7 +472,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 			data: {
 				result: 'userCancelled',
 				chatSessionId: sessionKey,
-				toolId: 'lookup',
+				toolId: `sha256:${createHash('sha256').update('lookup').digest('hex')}`,
 				toolExtensionId: undefined,
 				toolSourceKind: 'mcp',
 				mcpSourceKind: 'managed',
@@ -481,7 +489,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 			agentSessionId: 'session-1',
 			chatSessionId: getTelemetryChatSessionId(defaultChatUri),
 			isSubagentSession: false,
-			toolId: 'lookup',
+			toolId: `sha256:${createHash('sha256').update('lookup').digest('hex')}`,
 			toolExtensionId: undefined,
 			toolSourceKind: 'mcp',
 			mcpSourceKind: 'managed',
@@ -558,12 +566,12 @@ suite('AgentSideEffects — tool call telemetry', () => {
 			mcpSourceKind: event.data.mcpSourceKind,
 		}));
 		const expected = [
-			{ toolId: 'user', mcpSourceKind: 'user' },
-			{ toolId: 'workspace', mcpSourceKind: 'workspace' },
+			{ toolId: `sha256:${createHash('sha256').update('user').digest('hex')}`, mcpSourceKind: 'user' },
+			{ toolId: `sha256:${createHash('sha256').update('workspace').digest('hex')}`, mcpSourceKind: 'workspace' },
 			{ toolId: 'builtin', mcpSourceKind: 'builtin' },
-			{ toolId: 'managed', mcpSourceKind: 'managed' },
-			{ toolId: 'account', mcpSourceKind: 'account' },
-			{ toolId: 'unknown', mcpSourceKind: undefined },
+			{ toolId: `sha256:${createHash('sha256').update('managed').digest('hex')}`, mcpSourceKind: 'managed' },
+			{ toolId: `sha256:${createHash('sha256').update('account').digest('hex')}`, mcpSourceKind: 'account' },
+			{ toolId: `sha256:${createHash('sha256').update('unknown').digest('hex')}`, mcpSourceKind: undefined },
 		];
 		assert.deepStrictEqual({
 			languageModelToolInvoked: summarize(toolEvents()),
@@ -588,7 +596,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 			data: {
 				result: 'success',
 				chatSessionId: sessionKey,
-				toolId: 'run_tests',
+				toolId: `sha256:${createHash('sha256').update('run_tests').digest('hex')}`,
 				toolExtensionId: undefined,
 				toolSourceKind: 'client',
 				toolCallId: 'tc-client',
@@ -641,7 +649,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 		assert.deepStrictEqual(toolEvents()[0].data, {
 			result: 'success',
 			chatSessionId: sessionKey,
-			toolId: 'read_file',
+			toolId: `sha256:${createHash('sha256').update('read_file').digest('hex')}`,
 			toolExtensionId: undefined,
 			toolSourceKind: 'agentHost',
 			toolCallId: 'tc-model',
@@ -859,7 +867,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 				isSubagentSession: false,
 				blockerKind: SessionInputRequestKind.ToolConfirmation,
 				toolCallId: 'tc-confirm',
-				toolId: 'write',
+				toolId: `sha256:${createHash('sha256').update('write').digest('hex')}`,
 				toolSourceKind: 'agentHost',
 				executorClientConnectionState: undefined,
 				stalledTimeMs: true,
@@ -891,7 +899,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 				isSubagentSession: false,
 				blockerKind: SessionInputRequestKind.ToolClientExecution,
 				toolCallId: 'tc-client-stall',
-				toolId: 'run_tests',
+				toolId: `sha256:${createHash('sha256').update('run_tests').digest('hex')}`,
 				toolSourceKind: 'client',
 				executorClientConnectionState: 'unknown',
 				stalledTimeMs: true,
@@ -952,7 +960,7 @@ suite('AgentSideEffects — tool call telemetry', () => {
 				isSubagentSession: false,
 				blockerKind: SessionInputRequestKind.ToolClientExecution,
 				toolCallId: 'tc-recovered',
-				toolId: 'run_tests',
+				toolId: `sha256:${createHash('sha256').update('run_tests').digest('hex')}`,
 				toolSourceKind: 'client',
 				executorClientConnectionState: 'connected',
 				result: 'success',

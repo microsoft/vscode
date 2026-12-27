@@ -11,13 +11,19 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { Separator } from '../../../../../../base/common/actions.js';
 import { ILanguageModelChatMetadata, ILanguageModelProviderDescriptor } from '../../../common/languageModels.js';
-import { buildAddModelsDropdownActions, getModelAriaLabel, getModelNameHoverContent, TokenLimitsColumnRenderer } from '../../../browser/chatManagement/chatModelsWidget.js';
+import { buildAddModelsDropdownActions, getModelAriaLabel, getModelNameHoverContent, ModelNameColumnRenderer, TokenLimitsColumnRenderer } from '../../../browser/chatManagement/chatModelsWidget.js';
 import { ILanguageModel, ILanguageModelEntry } from '../../../browser/chatManagement/chatModelsViewModel.js';
 import { ChatAgentLocation } from '../../../common/constants.js';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import type { ByokModelUnavailableReason } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 
 function createModel(overrides: Partial<ILanguageModelChatMetadata> = {}): ILanguageModel {
 	return {
@@ -171,6 +177,59 @@ suite('ChatModelsWidget', () => {
 				links: [],
 				icons: 1,
 				text: [true, true, true],
+			});
+		});
+
+		test('says why the agent host the editor lists models for doesn\'t have a model, in the hover and the screen reader label', () => {
+			const model = createModel();
+
+			const nameHover = render(getModelNameHoverContent(model, 'modelOptions'));
+
+			assert.deepStrictEqual({
+				icons: nameHover.icons,
+				reason: nameHover.text.includes('Not available on this agent host: its modelOptions set temperature or top_p'),
+				ariaLabel: getModelAriaLabel(model, 'modelOptions').split('. ').slice(0, 2),
+				available: getModelAriaLabel(model).includes('agent host'),
+			}, {
+				icons: 1,
+				reason: true,
+				ariaLabel: ['GPT-4 from GitHub Copilot', 'Not available on this agent host: its modelOptions set temperature or top_p'],
+				available: false,
+			});
+		});
+	});
+
+	suite('model name', () => {
+
+		test('shows why the agent host the editor lists models for doesn\'t have a model, without a hover', () => {
+			const hovers: string[] = [];
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(IHoverService, {
+				...NullHoverService,
+				setupDelayedHoverAtMouse: (_target, options) => {
+					const content = (typeof options === 'function' ? options() : options).content;
+					hovers.push(isMarkdownString(content) ? content.value : String(content));
+					return Disposable.None;
+				}
+			});
+			instantiationService.stub(IOpenerService, { ...NullOpenerService });
+			instantiationService.stub(IProductService, {});
+			instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: false });
+			const reasons = new Map<string, ByokModelUnavailableReason>([['unavailable', 'requestHeaders']]);
+			const renderer = instantiationService.createInstance(ModelNameColumnRenderer, (model: ILanguageModel) => reasons.get(model.identifier));
+			const render = (identifier: string) => {
+				hovers.length = 0;
+				const model = { ...createModel(), identifier };
+				const templateData = renderer.renderTemplate(DOM.append(document.createElement('div'), DOM.$('div')));
+				renderer.renderElement({ type: 'model', id: identifier, templateId: ModelNameColumnRenderer.TEMPLATE_ID, model }, 0, templateData);
+				const description = templateData.sourceDescription.style.display === 'none' ? undefined : templateData.sourceDescription.textContent;
+				renderer.disposeTemplate(templateData);
+				return { description, reasonInHover: hovers.some(hover => hover.includes('Not available on this agent host')) };
+			};
+
+			assert.deepStrictEqual({ available: render('available'), unavailable: render('unavailable') }, {
+				available: { description: undefined, reasonInHover: false },
+				unavailable: { description: 'Unavailable: its requestHeaders include a header the agent host can\'t send', reasonInHover: true },
 			});
 		});
 	});

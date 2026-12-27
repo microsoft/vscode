@@ -1494,13 +1494,14 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
-		test('an editor that fits content below the minimum size centers the modal at its minimum size', async () => {
+		test('an editor that fits content below the minimum size centers the modal at its minimum width, and as tall as the content, which cannot be resized', async () => {
 			const { parts } = await createParts('some');
 			const modalPart = await parts.createModalEditorPart();
 
 			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 200 }), { pinned: true });
 
-			assert.deepStrictEqual(getModalBounds(modalPart), { left: '200px', top: '150px', width: '400px', height: '300px' });
+			// The content's height, with the modal's header and border
+			assert.deepStrictEqual(getModalBounds(modalPart), { left: '200px', top: '182.5px', width: '400px', height: '235px' });
 
 			await modalPart.close();
 		});
@@ -1574,6 +1575,23 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
+		test('an editor that fits content taller than the window gets the height of a maximized modal, off the window\'s edges', async () => {
+			const { parts } = await createParts('some');
+			const modalPart = await parts.createModalEditorPart();
+
+			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 500, height: 1000 }), { pinned: true });
+			const fitted = getModalBounds(modalPart);
+			modalPart.toggleMaximized();
+			const { top, height } = getModalBounds(modalPart);
+
+			assert.deepStrictEqual({ fitted, maximized: { top, height } }, {
+				fitted: { left: '149px', top: '8px', width: '502px', height: '584px' },
+				maximized: { top: '8px', height: '584px' },
+			});
+
+			await modalPart.close();
+		});
+
 		test('an editor that fits its content centers the modal at the default size until its editor pane reports a size, then fits it', async () => {
 			const { parts } = await createParts('some');
 			const modalPart = await parts.createModalEditorPart({ position: { left: 10, top: 20 } });
@@ -1603,14 +1621,15 @@ suite('Modal Editor Group', () => {
 			await modalPart.close();
 		});
 
-		test('an editor that fits its content shows the modal at its minimum size at the top left of a window smaller than that', async () => {
+		test('an editor that fits its content shows the modal at its minimum width at the left of a window narrower than that, and as tall as the content allows', async () => {
 			const { instantiationService, parts } = await createParts('some');
 			(instantiationService.get(IWorkbenchLayoutService) as TestLayoutService).mainContainerDimension = { width: 350, height: 250 };
 			const modalPart = await parts.createModalEditorPart();
 
 			await modalPart.activeGroup.openEditor(createFitToContentInput({ width: 300, height: 200 }), { pinned: true });
 
-			assert.deepStrictEqual(getModalBounds(modalPart), { left: '0px', top: '0px', width: '400px', height: '300px' });
+			// Too tall for the window, so the height of a maximized modal, off the window's edges
+			assert.deepStrictEqual(getModalBounds(modalPart), { left: '0px', top: '8px', width: '400px', height: '234px' });
 
 			await modalPart.close();
 		});

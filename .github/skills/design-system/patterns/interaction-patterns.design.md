@@ -2,7 +2,6 @@
 title: "Interaction patterns"
 kind: "pattern"
 isDraft: true
-order: 3
 id: "patterns"
 hidden: true
 ---

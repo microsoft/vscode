@@ -206,7 +206,7 @@ suite('ByokLmProxyService', () => {
 		assert.deepStrictEqual(captured?.input, [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }]);
 	});
 
-	test('forwards the authenticated session as conversation ID while preserving model options', async () => {
+	test('forwards the authenticated session as conversation ID, and enables thinking as extension-host chat does, while preserving model options', async () => {
 		const captured: IByokLmChatRequest[] = [];
 		await withProxy(
 			async request => {
@@ -226,9 +226,9 @@ suite('ByokLmProxyService', () => {
 			},
 		);
 		assert.deepStrictEqual(captured.map(request => request.modelOptions), [
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId },
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId },
-			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: 'sess-2' },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId, _enableThinking: true },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: sessionId, _enableThinking: true },
+			{ temperature: 0.5, top_p: 0.9, max_tokens: 100, _conversationId: 'sess-2', _enableThinking: true },
 		]);
 	});
 
@@ -460,13 +460,13 @@ suite('ByokLmProxyService', () => {
 
 		assert.strictEqual(captured[1]?.previousResponseId, 'resp_explicit');
 		assert.deepStrictEqual(captured.map(request => request.modelOptions), [
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: 'sess-2' },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
-			{ _conversationId: sessionId },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: 'sess-2', _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
+			{ _conversationId: sessionId, _enableThinking: true },
 		]);
 		assert.deepStrictEqual(captured.slice(2, 5).map(request => request.previousResponseId), [undefined, undefined, undefined]);
 		assert.deepStrictEqual({
@@ -583,6 +583,72 @@ suite('ByokLmProxyService', () => {
 				previousResponseId: 'resp_provider_1',
 				reasoningEffort: 'high',
 				input: [{ type: 'function_call_output', callId: 'call_1', output: 'done' }],
+			},
+		]);
+	});
+
+	test('recovers the continuations of a tool search, with the tools it loaded', async () => {
+		const captured: IByokLmChatRequest[] = [];
+		const user = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] };
+		// Client-executed tool search, as the runtime sends it for a model it serves with native tool search.
+		const tools = [
+			{ type: 'tool_search', execution: 'client', description: 'Search for tools.', parameters: { type: 'object' } },
+			{ type: 'function', name: 'readFile', parameters: { type: 'object' } },
+		];
+		// The runtime replays the search the model ran through the function as native items.
+		const searchedInput = [
+			user,
+			{ type: 'tool_search_call', execution: 'client', call_id: 'call_search', status: 'completed', arguments: { query: 'weather' } },
+			{ type: 'tool_search_output', execution: 'client', call_id: 'call_search', status: 'completed', tools: [{ type: 'function', name: 'getWeather', parameters: { type: 'object' }, defer_loading: true }] },
+		];
+		const calledInput = [
+			...searchedInput,
+			{ type: 'function_call', call_id: 'call_weather', name: 'getWeather', arguments: '{}' },
+			{ type: 'function_call_output', call_id: 'call_weather', output: 'sunny' },
+		];
+
+		await withProxy(
+			async request => {
+				captured.push(request);
+				switch (captured.length) {
+					case 1: return { responseId: 'resp_provider_1', output: [{ type: 'function_call', callId: 'call_search', name: 'tool_search_tool', argumentsJson: '{"query":"weather"}' }] };
+					case 2: return { responseId: 'resp_provider_2', output: [{ type: 'function_call', callId: 'call_weather', name: 'getWeather', argumentsJson: '{}' }] };
+					default: return { output: [{ type: 'message', content: [{ type: 'text', text: 'done' }] }] };
+				}
+			},
+			async handle => {
+				for (const input of [[user], searchedInput, calledInput]) {
+					const response = await fetch(responsesUrl(handle, 'acme'), {
+						method: 'POST',
+						headers: authHeaders(handle),
+						body: JSON.stringify({ model: 'gpt-5.4', tools, input }),
+					});
+					assert.strictEqual(response.status, 200);
+					await response.text();
+				}
+			},
+		);
+
+		assert.deepStrictEqual(captured.map(request => ({
+			previousResponseId: request.previousResponseId,
+			tools: request.tools?.map(tool => tool.name),
+			input: request.input,
+		})), [
+			{
+				previousResponseId: undefined,
+				tools: ['tool_search_tool', 'readFile'],
+				input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+			},
+			{
+				previousResponseId: 'resp_provider_1',
+				tools: ['tool_search_tool', 'readFile', 'getWeather'],
+				input: [{ type: 'function_call_output', callId: 'call_search', output: 'Loaded tools: getWeather' }],
+			},
+			// The tool the search loaded stays available after the input that lists it is trimmed.
+			{
+				previousResponseId: 'resp_provider_2',
+				tools: ['tool_search_tool', 'readFile', 'getWeather'],
+				input: [{ type: 'function_call_output', callId: 'call_weather', output: 'sunny' }],
 			},
 		]);
 	});

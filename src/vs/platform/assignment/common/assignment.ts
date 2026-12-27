@@ -7,9 +7,12 @@ import { Event } from '../../../base/common/event.js';
 import * as platform from '../../../base/common/platform.js';
 import type { IExperimentationFilterProvider } from 'tas-client';
 import { COPILOT_INTEGRATION_ID } from '../../endpoint/common/licenseAgreement.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
 
 export const ASSIGNMENT_STORAGE_KEY = 'VSCode.ABExp.FeatureData';
 export const ASSIGNMENT_REFETCH_INTERVAL = 60 * 60 * 1000; // 1 hour
+
+export const IAssignmentService = createDecorator<IAssignmentService>('assignmentService');
 
 export interface IAssignmentService {
 	readonly _serviceBrand: undefined;
@@ -17,6 +20,8 @@ export interface IAssignmentService {
 	/** Signals refreshed live assignments, including periodic refreshes. Consumers should read their treatments again. */
 	readonly onDidRefetchAssignments: Event<void>;
 	getTreatment<T extends string | number | boolean>(name: string): Promise<T | undefined>;
+	/** The experiments in the telemetry assignment context, or `undefined` when experiments are disabled. */
+	getCurrentExperiments(): Promise<string[] | undefined>;
 }
 
 export enum TargetPopulation {

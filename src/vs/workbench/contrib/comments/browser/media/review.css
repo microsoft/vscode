@@ -789,6 +789,21 @@ div.preview.inline .monaco-editor .comment-range-glyph {
 	margin: 8px 0 0;
 }
 
+/* The form's buttons float. Their container holds them without clipping, so that a button's focus outline shows in full. */
+.monaco-editor .comment-thread-floating-widget .review-widget .body .comment-form-container.expand .form-actions,
+.monaco-editor .comment-thread-floating-widget .review-widget .body .review-comment .edit-container .form-actions {
+	display: flow-root;
+	overflow: visible;
+}
+
+/*
+ * A clicked button keeps focus, such as while its action runs, but shows its focus outline only for keyboard focus.
+ * The selector stays less specific than the high contrast hover and active outlines, so that those still show.
+ */
+.comment-thread-floating-widget .monaco-button:focus:not(:focus-visible) {
+	outline: none;
+}
+
 .monaco-editor .comment-thread-floating-widget .review-widget .body .comment-additional-actions {
 	margin: 0 12px 12px;
 }

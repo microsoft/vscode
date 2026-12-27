@@ -16,7 +16,7 @@ import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/regi
 import { AgentHostWorkspaceTrustConfigKey } from '../../../../common/agentHostSchema.js';
 import { createRealSession, driveTurnToCompletion, initTestGitRepo, resolveGitHubToken } from '../harness/agentHostE2ETestHarness.js';
 import { defaultChatChannel, getActionEnvelope, isActionNotification } from '../../serverIntegrationTestHelpers.js';
-import type { IAgentHostE2ETestContext } from './e2eTestContext.js';
+import { providerHostOnlyTest, type IAgentHostE2ETestContext } from './e2eTestContext.js';
 import { createTestDirectory } from '../harness/testDirectories.js';
 
 export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestContext): void {
@@ -164,6 +164,39 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 	});
 
 	if (config.provider === 'copilotcli') {
+		providerHostOnlyTest(context, 'customization discovery: nested workspace resolves repository instruction paths', async function () {
+			const repository = createWorkspace('parent-instructions');
+			initTestGitRepo(repository);
+			const workspace = join(repository, 'extensions');
+			const parentDirectory = join(repository, '.github', 'instructions');
+			const localDirectory = join(workspace, '.github', 'instructions');
+			mkdirSync(parentDirectory, { recursive: true });
+			mkdirSync(localDirectory, { recursive: true });
+			const parent = join(parentDirectory, 'parent.instructions.md');
+			const local = join(localDirectory, 'local.instructions.md');
+			writeFileSync(parent, '---\napplyTo: "**"\n---\nParent instruction.');
+			writeFileSync(local, '---\napplyTo: "**"\n---\nLocal instruction.');
+
+			const sessionUri = await createRealSession(context.client, config, 'customizations-parent-instructions', createdSessions, URI.file(workspace));
+			const ruleUris = (customizations: readonly Customization[]) => customizations
+				.filter((customization): customization is DirectoryCustomization => customization.type === CustomizationType.Directory)
+				.flatMap(customization => customization.children ?? [])
+				.filter(child => child.type === CustomizationType.Rule && (child.uri.endsWith('/parent.instructions.md') || child.uri.endsWith('/local.instructions.md')))
+				.map(child => child.uri)
+				.sort();
+			let customizations = await sessionCustomizations(sessionUri);
+			if (ruleUris(customizations).length < 2) {
+				const notification = await context.client.waitForNotification(n =>
+					isActionNotification(n, ActionType.SessionCustomizationsChanged)
+					&& getActionEnvelope(n).channel === sessionUri
+					&& ruleUris((getActionEnvelope(n).action as SessionCustomizationsChangedAction).customizations).length >= 2,
+					60_000,
+				);
+				customizations = (getActionEnvelope(notification).action as SessionCustomizationsChangedAction).customizations;
+			}
+			assert.deepStrictEqual(ruleUris(customizations), [URI.file(parent).toString(), URI.file(local).toString()].sort());
+		});
+
 		customizationDiscoveryTest('customization discovery: agents instructions and skills from multiple roots reach the model', async function () {
 			const workspace = createWorkspace('multiple-roots');
 			const roots = ['primary', 'secondary'].map(name => ({ name, path: join(workspace, name) }));

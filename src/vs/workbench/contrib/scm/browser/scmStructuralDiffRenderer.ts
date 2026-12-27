@@ -111,7 +111,7 @@ export function openSCMStructuralDiff(element: SCMStructuralDiffNode, options: I
 	}, options, editorService, isCurrent, sideBySide);
 }
 
-/** Opens the diff of the file of a structural change in a text diff editor, and selects the structural change in it. */
+/** Opens the diff of the file of a structural change in a text diff editor, and places the cursor at its first text change. */
 export async function openStructuralDiff(element: SCMStructuralDiffNode<object>, diff: Omit<IResourceDiffEditorInput, 'options'>, options: IEditorOptions, editorService: IEditorService, isCurrent: () => boolean, sideBySide = false): Promise<void> {
 	if (!isCurrent()) {
 		return;

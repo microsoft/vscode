@@ -88,6 +88,12 @@ export interface IRefreshBranchChangesetOptions {
 	 * when something the Branch changeset shows changed without them, such as a file's review state.
 	 */
 	readonly force?: boolean;
+	/**
+	 * The base branch changed, so the files the Branch changeset shows are no result for its inputs. Implies
+	 * {@link force}. The changeset reports `Computing`, keeping its files for clients to show, until a computation that
+	 * started after the call publishes its result.
+	 */
+	readonly baseBranchChanged?: boolean;
 }
 
 /**
@@ -295,11 +301,10 @@ export interface IAgentHostChangesetService {
 	onFileEditsDiscarded(owner: ProtocolURI, turnIds: readonly string[]): void;
 
 	/**
-	 * Hook called after the changes of a file in the tracked edits of `chat`
-	 * were accepted. Recomputes the Working Set changesets of the chat and its
-	 * session; the other changesets don't show acceptance.
+	 * Refreshes the Working Sets of `chat` and its session after accepting edits.
+	 * Pass `resource` when only that file's acceptance changed.
 	 */
-	onFileEditsAccepted(chat: ProtocolURI): void;
+	onFileEditsAccepted(chat: ProtocolURI, resource?: URI): void;
 
 	/** Cancels pending changeset work after a chat or folder owner is removed. */
 	onChangesetOwnerRemoved?(owner: ProtocolURI): void;

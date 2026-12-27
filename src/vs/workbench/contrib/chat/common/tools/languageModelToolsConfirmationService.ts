@@ -9,7 +9,7 @@ import { URI } from '../../../../../base/common/uri.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputButton, IQuickTreeItem } from '../../../../../platform/quickinput/common/quickInput.js';
 import { ConfirmedReason } from '../chatService/chatService.js';
-import { IToolData, ToolDataSource } from './languageModelToolsService.js';
+import { IExternalReadTarget, IToolData, ToolDataSource } from './languageModelToolsService.js';
 
 /**
  * Computes a stable, bounded key for a tool+parameters combination
@@ -41,6 +41,7 @@ export interface ILanguageModelToolConfirmationRef {
 	toolId: string;
 	source: ToolDataSource;
 	parameters: unknown;
+	externalReadTarget?: IExternalReadTarget;
 	chatSessionResource?: URI;
 	/**
 	 * The working directory URI for the session, if set.

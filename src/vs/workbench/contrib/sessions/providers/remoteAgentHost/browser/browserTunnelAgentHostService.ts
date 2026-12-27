@@ -63,6 +63,7 @@ const LOG_PREFIX = '[BrowserTunnelAgentHost]';
 class BrowserTunnelConnectionFactory extends Disposable implements IRemoteAgentHostConnectionFactory {
 	readonly kind = RemoteAgentHostEntryType.Tunnel;
 	readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>;
+	readonly knownEntries: IObservable<readonly IRemoteAgentHostEntry[]>;
 
 	private readonly _onDidStageTunnel = this._register(new Emitter<void>());
 	private readonly _stagedAuthProviders = new Map<string, 'github' | 'microsoft' | undefined>();
@@ -82,6 +83,11 @@ class BrowserTunnelConnectionFactory extends Disposable implements IRemoteAgentH
 		private readonly _createConnection: (entry: IRemoteAgentHostEntry, authProvider: 'github' | 'microsoft' | undefined, options: IRemoteAgentHostConnectOptions) => Promise<IRemoteAgentHostCreatedConnection>,
 	) {
 		super();
+		this.knownEntries = derived(this, reader => {
+			this._onDidStageTunnelSignal.read(reader);
+			return this._storage.cachedTunnels.read(reader)
+				.map(tunnel => this._entryForTunnel(tunnel, tunnel.authProvider));
+		});
 		this.entries = derived(this, reader => {
 			this._onDidStageTunnelSignal.read(reader);
 			const autoConnectSuppressedTunnels = this._storage.autoConnectSuppressedTunnels.read(reader);
@@ -309,8 +315,11 @@ export class BrowserTunnelAgentHostService extends Disposable implements ITunnel
 	}
 
 	getAutoConnectMode(tunnel: ITunnelInfo): TunnelAutoConnectMode {
+		const hostKey = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		// An editor-bound tunnel selects its editor without asking.
 		return tunnel.protocolVersion >= TUNNEL_GATEWAY_MIN_PROTOCOL_VERSION
-			&& this._locationPreferenceService.getPreference(`${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`) === undefined
+			&& this._locationPreferenceService.getPreference(hostKey) === undefined
+			&& !this._locationPreferenceService.isEditorBound(hostKey)
 			? 'prompt'
 			: 'background';
 	}

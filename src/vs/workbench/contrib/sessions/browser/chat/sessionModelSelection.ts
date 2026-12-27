@@ -10,6 +10,7 @@ import { autorun, IObservable, observableValue } from '../../../../../base/commo
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { ChatInputModelSelectionController, IChatInputModelSelectionRuntime } from '../../../chat/browser/widget/input/chatInputModelSelectionController.js';
 import { ChatModelSelectionDiagnostics } from '../../../chat/browser/widget/input/chatModelSelectionDiagnostics.js';
@@ -19,7 +20,7 @@ import { ILanguageModelChatMetadataAndIdentifier, type IModelConfigurationAccess
 import { IntendedModelSlot } from '../../../chat/common/model/chatModel.js';
 import { getAgentModelPolicyError, resolveAgentModelPreferences } from '../../../chat/common/promptSyntax/languageProviders/promptModelResolver.js';
 import { IModelPickerComparison } from '../../../chat/browser/widget/input/modelPicker/modelPickerComparison.js';
-import { IPendingModelSelection, isInConversationModelChoice, ModelSelectionReason, RestoredModelReason } from '../../../chat/common/modelSelection.js';
+import { getDefaultModelPreference, IDefaultModelPreference, IPendingModelSelection, isInConversationModelChoice, ModelSelectionReason, RestoredModelReason } from '../../../chat/common/modelSelection.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
 import { ChatModelSource, IChat, ISession, ISessionType, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
@@ -143,6 +144,7 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		@IStorageService private readonly _storageService: IStorageService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ILogService logService: ILogService,
+		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 	) {
 		super();
 		this.comparison = options.comparison;
@@ -186,8 +188,16 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 		}));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration(ChatConfiguration.DefaultModel)) {
+				// A policy is removed after managed settings report the organization's new default mode.
+				this._controller.releaseSupersededConfiguredDefault();
 				this._refresh('configuration');
 			}
+		}));
+		// Unless the organization's model is enforced, it arrives through managed settings rather
+		// than `chat.defaultModel`.
+		this._register(this._managedSettingsService.onDidChangeManagedSettings(() => {
+			this._controller.releaseSupersededConfiguredDefault();
+			this._refresh('configuration');
 		}));
 		this._register(this._sessionsProvidersService.onDidChangeProviders(() => this._refresh('providers')));
 		this._register(this._storageService.onDidChangeValue(StorageScope.PROFILE, undefined, this._store)(event => {
@@ -326,7 +336,9 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 			isEmpty: () => this._chatIsEmpty,
 			getModels: () => [...this._models],
 			getAllModels: () => [...this._models],
-			getConfiguredModelValue: () => this._configurationService.getValue<string>(ChatConfiguration.DefaultModel),
+			getConfiguredModelValue: () => this._getDefaultModelPreference().configured,
+			getPersonalDefaultModelValue: () => this._getDefaultModelPreference().personal,
+			getOrganizationFallbackModelValue: () => this._getDefaultModelPreference().organizationFallback,
 			// A session runs whatever its provider published: no mode, nowhere else to show it.
 			isModelSupportedHere: () => true,
 			getDeclaredDefaultModel: models => models.find(model => model.metadata.isDefaultForLocation[ChatAgentLocation.Chat]),
@@ -340,6 +352,11 @@ export class SessionModelSelection extends Disposable implements ISessionModelSe
 			},
 			// The provider owns Automation model preferences; the controller only selects the model.
 		};
+	}
+
+	/** Where a new conversation's default model comes from; see {@link getDefaultModelPreference}. */
+	private _getDefaultModelPreference(): IDefaultModelPreference {
+		return getDefaultModelPreference(this._configurationService, this._managedSettingsService.getManagedSettings());
 	}
 
 	/** Unreachable while another chat is bound, so one chat's selection cannot reach another. */

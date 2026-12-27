@@ -29,6 +29,7 @@ const experimentalPicker = [
 	'media/mobileHostPickerSheet.css',
 ].map(file => hostPickerRoot + file);
 const dependenciesByFile = new Map<string, readonly string[]>();
+const sourceFilesByFile = new Map<string, ts.SourceFile>();
 const composerRoot = 'src/vs/sessions/contrib/providers/agentHost/browser/mobile/';
 const originalConfigurationPresenter = 'src/vs/workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatPhoneInputPresenter.ts';
 const mobileConfigurationPresenter = composerRoot + 'mobileChatPhoneInputPresenter.ts';
@@ -52,6 +53,21 @@ const mobileNewSessionPresentation = [
 	'src/vs/sessions/contrib/mobile/browser/mobileNewSessionPresentation.ts',
 	'src/vs/sessions/contrib/mobile/browser/media/mobileNewSessionPresentation.css',
 ];
+/** Services injected by mobile-reachable code whose users the phone never creates, so it leaves them unregistered. */
+const servicesMobileNeverCreates: Record<string, string> = {
+	IDiffEditorCommandsService: 'Used only by diff editor commands; the phone opens no diff editor.',
+	IDiffEditorOptionsService: 'Used by the session changes editor, which only the desktop layout opens.',
+	IExtensionRecommendationsService: 'Used by extension widgets and actions, which the phone never shows.',
+	IInteractiveHistoryService: 'Used by the interactive window editor, which the phone never opens.',
+	INotebookCellOutlineDataSourceFactory: 'Used by notebook outline and sticky scroll, which the phone never shows.',
+	INotebookOutlineEntryFactory: 'Used by the notebook outline, which the phone never shows.',
+	INotebookSearchService: 'Used by the search view model, which the phone never shows.',
+	IPinnedCanvasService: 'Used by a sessions list action whose when clause requires a pinned canvas, which the phone cannot create.',
+	IReplaceService: 'Used by the search view and its results, which the phone never shows.',
+	ISearchHistoryService: 'Used by the search view and its actions, which the phone never shows.',
+	ISessionPortsService: 'Used by the Sandbox Desktop pill, which shared chat only creates in native windows.',
+	IWorkbenchIssueService: 'Used by an extension install failure action, which the phone never shows.',
+};
 const chatBackgroundPresentation = [
 	'src/vs/sessions/contrib/chat/browser/chatBackground.contribution.ts',
 	'src/vs/sessions/contrib/chat/browser/getThemeColorsTool.ts',
@@ -255,6 +271,31 @@ suite('Sessions presentation entry isolation', () => {
 			});
 		});
 
+		test(`${entry} selects only its own Automations view, dialog and accessible view`, () => {
+			const mobile = entry.includes('.mobile.');
+			const dependencies = collectSourceDependencies(entry);
+			const automationsRoot = 'src/vs/sessions/contrib/automations/browser/';
+			const normal = [
+				automationsRoot + 'automations.desktop.contribution.ts',
+				automationsRoot + 'defaultAutomationDialogService.ts',
+				automationsRoot + 'automationsEditor.ts',
+				automationsRoot + 'automationsModalWidget.ts',
+				'src/vs/sessions/contrib/sessions/browser/views/automationsView.ts',
+				'src/vs/sessions/contrib/sessions/browser/views/automationsAccessibility.ts',
+			];
+			const experimental = ['mobileAutomationsView.ts', 'mobileAutomationDialogService.ts', 'mobileAutomationsAccessibility.ts'].map(file => mobilePresentationRoot + file);
+			const registrations = [
+				automationsRoot + 'automations.contribution.ts', automationsRoot + 'automations.desktop.contribution.ts', mobilePresentationRoot + 'mobile.contribution.ts',
+			].filter(file => dependencies.has(file)).flatMap(getSingletonRegistrations);
+			assert.deepStrictEqual({
+				files: [...normal, ...experimental].filter(file => dependencies.has(file)),
+				dialog: registrations.filter(([id]) => id === 'IAutomationDialogService'),
+			}, {
+				files: mobile ? experimental : normal,
+				dialog: [['IAutomationDialogService', mobile ? 'MobileAutomationDialogService' : 'DefaultAutomationDialogService']],
+			});
+		});
+
 		test(`${entry} loads policy-continuation and shared composer contributions`, () => {
 			const dependencies = collectSourceDependencies(entry);
 			const contributions = [
@@ -304,6 +345,22 @@ suite('Sessions presentation entry isolation', () => {
 			['IAgentHostMcpOAuthMetadataService', 'AgentHostMcpOAuthMetadataService'],
 		];
 		assert.deepStrictEqual(required.map(([id]) => registrations.find(([service]) => service === id)), required);
+	});
+
+	test('mobile registers every service its code injects that the web Agents window registers', () => {
+		const mobile = collectServiceUsage(collectSourceDependencies('src/vs/sessions/agents.web.mobile.main.internal.ts'));
+		const web = collectServiceUsage(collectSourceDependencies('src/vs/sessions/sessions.web.main.internal.ts'));
+		const missing = [...mobile.injected]
+			.filter(([service]) => !mobile.isRegistered(service) && web.isRegistered(service))
+			.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+		const unexpected = missing
+			.filter(([service]) => !Object.hasOwn(servicesMobileNeverCreates, service))
+			.map(([service, users]) => `${service} <- ${[...users].sort().join(', ')}`);
+		// A constructor that injects a missing service throws `UNKNOWN service` the first time it runs on a phone.
+		// Register a phone implementation of a narrow service the shared code needs, rather than a null of a
+		// desktop service. List a service below only when its users are never created on a phone.
+		assert.deepStrictEqual(missing.map(([service]) => service), Object.keys(servicesMobileNeverCreates).sort(),
+			`Mobile does not register:\n${unexpected.join('\n')}`);
 	});
 
 	for (const entry of [
@@ -388,6 +445,87 @@ function getSingletonRegistrations(file: string): string[][] {
 		}
 		return [statement.expression.arguments.slice(0, 2).map(argument => argument.getText(source))];
 	});
+}
+
+/**
+ * Finds the services, by decorator name, that constructors and `accessor.get` calls in the given files ask for,
+ * and whether the files register them. Registrations match by decorator id, so a refined decorator matches its base.
+ */
+function collectServiceUsage(files: Iterable<string>): { injected: Map<string, Set<string>>; isRegistered(service: string): boolean } {
+	const sources = [...files].filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts')).map(file => {
+		let source = sourceFilesByFile.get(file);
+		if (!source) {
+			source = ts.createSourceFile(file, fs.readFileSync(path.join(repositoryRoot, file), 'utf8'), ts.ScriptTarget.Latest, true);
+			sourceFilesByFile.set(file, source);
+		}
+		return source;
+	});
+	const decoratorIds = new Map<string, string>();
+	const refinements = new Map<string, string>();
+	for (const source of sources) {
+		for (const match of source.text.matchAll(/const (?<name>I\w+)\s*=\s*createDecorator\b[^(]*\(\s*'(?<id>[^']+)'/g)) {
+			decoratorIds.set(match.groups!.name, match.groups!.id);
+		}
+		for (const match of source.text.matchAll(/const (?<name>I\w+)\s*=\s*refineServiceDecorator\b[^(]*\(\s*(?<base>I\w+)\s*\)/g)) {
+			refinements.set(match.groups!.name, match.groups!.base);
+		}
+	}
+	for (let changed = true; changed;) {
+		changed = false;
+		for (const [name, base] of refinements) {
+			const id = decoratorIds.get(base);
+			if (id && !decoratorIds.has(name)) {
+				decoratorIds.set(name, id);
+				changed = true;
+			}
+		}
+	}
+	const serviceOf = (node: ts.Node | undefined) => node && ts.isIdentifier(node) && decoratorIds.has(node.text) ? node.text : undefined;
+	const injected = new Map<string, Set<string>>();
+	const registered = new Set<string>();
+	const addUser = (service: string, user: string) => {
+		let users = injected.get(service);
+		if (!users) {
+			users = new Set();
+			injected.set(service, users);
+		}
+		users.add(user);
+	};
+	for (const source of sources) {
+		const visit = (node: ts.Node): void => {
+			if (ts.isClassLike(node)) {
+				for (const parameter of node.members.find(ts.isConstructorDeclaration)?.parameters ?? []) {
+					for (const decorator of ts.getDecorators(parameter) ?? []) {
+						const service = serviceOf(decorator.expression);
+						if (service) {
+							addUser(service, `${source.fileName}#${node.name?.text ?? '<anonymous>'}`);
+						}
+					}
+				}
+			}
+			if (ts.isCallExpression(node)) {
+				const callee = node.expression;
+				const calleeName = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+				const service = serviceOf(node.arguments[0]);
+				if (service && calleeName === 'get' && ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && /accessor$/i.test(callee.expression.text)) {
+					addUser(service, source.fileName);
+				}
+				if (service && (calleeName === 'registerSingleton' || calleeName === 'set' || calleeName === 'defineInstance')) {
+					registered.add(decoratorIds.get(service)!);
+				}
+			}
+			// `new ServiceCollection([IFoo, instance], ...)`
+			if (ts.isArrayLiteralExpression(node) && node.elements.length === 2) {
+				const service = serviceOf(node.elements[0]);
+				if (service) {
+					registered.add(decoratorIds.get(service)!);
+				}
+			}
+			ts.forEachChild(node, visit);
+		};
+		visit(source);
+	}
+	return { injected, isRegistered: service => registered.has(decoratorIds.get(service)!) };
 }
 
 function isMobileEntryFile(file: string): boolean {

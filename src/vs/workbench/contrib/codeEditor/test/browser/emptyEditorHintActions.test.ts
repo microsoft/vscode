@@ -97,18 +97,34 @@ suite('EmptyEditorHintActionsWidget', () => {
 			await timeout(0);
 		};
 		await click('Open in Hex Editor');
+		const footerLinks = [...domNode.querySelectorAll<HTMLElement>('.empty-editor-hint-actions-footer-link')];
+		footerLinks.find(link => link.textContent === 'dismiss')!.click();
 		domNode.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
 		await timeout(0);
 
-		assert.deepStrictEqual({ rowLabels, hasDropdown: !!domNode.querySelector('.empty-editor-hint-actions-dropdown'), commands, selectedEditors: selectedEditors.map(input => input === thisInput ? 'this' : 'other'), callbacks, events }, {
+		assert.deepStrictEqual({
+			rowLabels,
+			hasCloseButton: !!domNode.querySelector('.empty-editor-hint-actions-close'),
+			footerText: domNode.querySelector('.empty-editor-hint-actions-footer')?.textContent,
+			footerLinks: footerLinks.map(link => link.textContent),
+			hasDropdown: !!domNode.querySelector('.empty-editor-hint-actions-dropdown'),
+			commands,
+			selectedEditors: selectedEditors.map(input => input === thisInput ? 'this' : 'other'),
+			callbacks,
+			events,
+		}, {
 			rowLabels: ['Select a Language', '---', 'Open in Hex Editor', 'New Chat Editor'],
+			hasCloseButton: false,
+			footerText: 'Start typing to dismiss\u00b7Don\'t Show Again',
+			footerLinks: ['dismiss', 'Don\'t Show Again'],
 			hasDropdown: true,
 			commands: [['reopenActiveEditorWith', 'hexEditor.hexedit', { groupId: 1, editorIndex: 0 }]],
 			selectedEditors: ['this'],
-			callbacks: ['close'],
+			callbacks: ['close', 'close'],
 			events: [
 				{ eventName: 'emptyEditorHint', data: { kind: 'shown', action: undefined, variant: 'actions', scheme: 'untitled', untitledDocumentId: 'doc-1' } },
 				{ eventName: 'emptyEditorHint', data: { kind: 'action', action: 'openEditor', variant: 'actions', scheme: 'untitled', untitledDocumentId: 'doc-1' } },
+				{ eventName: 'emptyEditorHint', data: { kind: 'action', action: 'close', variant: 'actions', scheme: 'untitled', untitledDocumentId: 'doc-1' } },
 				{ eventName: 'emptyEditorHint', data: { kind: 'action', action: 'closeEscape', variant: 'actions', scheme: 'untitled', untitledDocumentId: 'doc-1' } },
 			],
 		});

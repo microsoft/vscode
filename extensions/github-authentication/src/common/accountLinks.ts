@@ -47,6 +47,17 @@ function isSameLink(one: IAccountLink, other: IAccountLink): boolean {
 }
 
 /**
+ * The GitHub accounts a requested name stands for: that GitHub account when it is held or linked,
+ * else those linked through a Microsoft account of that name, none when the links cannot be read.
+ */
+export function gitHubAccountsNamedBy(name: string, gitHubAccounts: readonly string[], links: readonly IAccountLink[] | undefined): ReadonlySet<string> {
+	if (gitHubAccounts.includes(name) || links?.some(link => link.gitHubAccountLabel === name)) {
+		return new Set([name]);
+	}
+	return new Set((links ?? []).filter(link => link.microsoftAccountLabel === name).map(link => link.gitHubAccountLabel));
+}
+
+/**
  * The account links. A link is one person's confirmation, "sign me in to GitHub account G through
  * Microsoft account M": at most one per GitHub account and one per Microsoft account, shared by
  * every window of the application. It is what lets a window sign G in again with nothing shown.

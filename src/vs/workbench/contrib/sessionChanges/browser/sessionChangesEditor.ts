@@ -47,7 +47,7 @@ import { IResourceLabel, IWorkbenchUIElementFactory, MultiDiffEditorItemLabelKin
 import { Menus } from '../../sessions/browser/menus.js';
 import { AgentWorkbenchLayout, ISessionsHostLayoutService } from '../../../services/sessions/browser/sessionsHostLayoutService.js';
 import { ActiveSessionContextKeys, SessionChangesEditorFileListContext } from '../../sessions/common/changes.js';
-import { ISessionHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
+import { getWindowHost, ISessionHost, ISessionHostService, SessionHostKind } from '../../../services/sessions/browser/sessionHost.js';
 import { ISessionsManagementService } from '../../sessions/common/sessionsManagement.js';
 import { SessionChangesEditorDrawsHeaderContext } from '../../sessions/common/contextkeys.js';
 import { getChangesEditorChanges, observeChangesEditorChat } from './changesMultiDiffSourceResolver.js';
@@ -281,14 +281,15 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	/** The multi-diff input of the view model the editor shows. */
 	private readonly _shownMultiDiffInput = observableValue<MultiDiffEditorInput | undefined>(this, undefined);
 	/**
-	 * Whether the editor shows no diffs while those of the changes of the input are still resolving: the multi-diff keeps
-	 * the documents it shows until those of all the changes resolved or failed to, then its view model computes their diffs.
+	 * Whether the diffs of the changes of the input are still resolving: the multi-diff keeps the documents it shows until
+	 * those of all the changes resolved or failed to, then its view model computes their diffs.
 	 */
-	private readonly _inputDiffsResolvingObs = derived(this, reader => {
+	private readonly _diffsResolvingObs = derived(this, reader => {
 		const viewModel = this.widget?.viewModel.read(reader);
-		return !!viewModel && viewModel.items.read(reader).length === 0
-			&& ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
+		return !!viewModel && ((this._shownMultiDiffInput.read(reader)?.isResolvingDocuments.read(reader) ?? false) || viewModel.isLoading.read(reader));
 	});
+	/** Whether the editor shows no diffs while those of the changes of the input are still resolving. */
+	private readonly _inputDiffsResolvingObs = derived(this, reader => this._diffsResolvingObs.read(reader) && this.widget?.viewModel.read(reader)?.items.read(reader).length === 0);
 	/** The input whose diffs this editor resolves to show instead of those of another input, which it no longer shows. */
 	private readonly _resolvingInput = observableValue<SessionChangesEditorInput | undefined>(this, undefined);
 	/**
@@ -339,7 +340,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 	private readonly _logger: MultiDiffEditorLogger;
 	private _scopeInstance: IChangesSessionScope | undefined;
 	private get _scope(): IChangesSessionScope {
-		return this._scopeInstance ??= createChangesEditorScope(this.changesViewService, this.sessionsManagementService, this.sessionHost, this._inputChangesSource, !!this.hostLayoutService.editorsBindSessionContext);
+		return this._scopeInstance ??= createChangesEditorScope(this.changesViewService, this.sessionsManagementService, this.sessionHost, this._inputChangesSource, this.followsInputSession);
 	}
 
 	/** Whether it follows the session of its input, as in an editor window, and acts on the chat of its diffs. */
@@ -386,7 +387,9 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 			editorGroupService,
 		);
 
-		this.followsInputSession = !!hostLayoutService.editorsBindSessionContext;
+		// Floating editors inherit the main host, but must not act on a different session after it switches.
+		this.followsInputSession = !!hostLayoutService.editorsBindSessionContext
+			|| (group.windowId !== mainWindow.vscodeWindowId && getWindowHost(this.sessionHost).kind === SessionHostKind.MainWindow);
 		this._logger = this._register(new MultiDiffEditorLogger(logService));
 
 		this._register(autorun(reader => {
@@ -406,10 +409,12 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const scopedInstantiationService = this._register(this.instantiationService.createChild(
 			new ServiceCollection([IContextKeyService, scopedContextKeyService], [IChangesEditorScope, { _serviceBrand: undefined, scope: this._scope, changesPendingObs: this._changesPendingObs } satisfies IChangesEditorScope])));
 		this._scopedInstantiationService = scopedInstantiationService;
-		if (this.hostLayoutService.editorsBindSessionContext) {
+		if (this.followsInputSession) {
 			// The keys of its session, for the actions of its header and of its files: the window binds none for the sessions its
 			// editors show.
 			this._register(this.instantiationService.createInstance(SessionScopeContextKeys, this._scope, { contextKeyService: scopedContextKeyService }));
+		}
+		if (this.hostLayoutService.editorsBindSessionContext) {
 			root.classList.add('offers-header-actions');
 		}
 
@@ -434,7 +439,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		// Where the editor draws its header itself and binds the keys of its session, in its own context instead, which its header
 		// and the toolbars of its files read.
 		const paneInstantiationService = this._register(this.instantiationService.createChild(
-			new ServiceCollection([IContextKeyService, this.hostLayoutService.editorsBindSessionContext ? scopedContextKeyService : this.contextKeyService])));
+			new ServiceCollection([IContextKeyService, this.followsInputSession ? scopedContextKeyService : this.contextKeyService])));
 		const variant = observableWorkbenchMultiDiffEditorVariant(this, this.configurationService);
 		// The changed files list shows beside the diffs when the host enables it, unless the user hides it with Toggle Files.
 		this.fileListWidget = this._register(this.createFileListWidget(
@@ -477,9 +482,11 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 		const loadingEnd = this._register(new MutableDisposable());
 		let loadingSince: number | undefined;
 		this._register(autorun(reader => {
-			const loading = this._changesPendingObs.read(reader);
+			const pending = this._changesPendingObs.read(reader);
 			const visible = this._paneVisible.read(reader);
-			this.bodyContainer?.classList.toggle('changes-loading', loading);
+			this.bodyContainer?.classList.toggle('changes-loading', pending);
+			// Also while it keeps the diffs of before, such as of another changeset or base branch, until these replace them.
+			const loading = pending || this._diffsResolvingObs.read(reader);
 			this._showProgressAgain.read(reader);
 			if (loading && visible) {
 				loadingEnd.clear();
@@ -592,7 +599,7 @@ export class SessionChangesEditor extends AbstractEditorWithViewState<IMultiDiff
 
 		// Create Pull Request (and related) actions render on the right of the header row.
 		const operations = this.hostLayoutService.editorsBindSessionContext ? append(right, $('.session-changes-editor-header-operations')) : right;
-		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>()));
+		store.add(instantiationService.createInstance(ChangesActionsBar, operations, this._scope, new Set<string>(), undefined));
 
 		// Where no editor part offers them, the diff actions of the header row of the Agents window follow, with its More Actions.
 		if (this.hostLayoutService.editorsBindSessionContext) {

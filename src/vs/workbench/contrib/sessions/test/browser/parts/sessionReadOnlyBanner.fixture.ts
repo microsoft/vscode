@@ -66,6 +66,16 @@ export default defineThemedFixtureGroup({ path: 'sessions/readOnlyBanner/' }, {
 		}),
 	}),
 
+	// A Dev Container that stopped after inactivity, rather than one that cannot be reached.
+	DevContainerStopped: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		render: (context) => renderBanner(context, {
+			icon: Codicon.debugPause,
+			message: 'vscode-remote-try-node [Dev Container] stopped after 15 minutes of inactivity. Start it to continue.',
+			action: { label: 'Start vscode-remote-try-node [Dev Container]', run: () => console.log('Start') },
+		}),
+	}),
+
 	HostDisconnected: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		render: (context) => renderBanner(context, {

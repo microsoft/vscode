@@ -14,7 +14,7 @@ const content = Array.from({ length: 60 }, (_, i) => `Paragraph ${i}. ${'Some wr
 
 async function openEditor(t: TestContext) {
 	const initialState = {
-		content, readonly: false, documentReadonly: false, readonlyMessage: '', lineBreak: '\n', renderWhitespace: false, highlightActiveBlock: true, zoomPercent: 100,
+		content, readonly: false, documentReadonly: false, readonlyMessage: '', lineBreak: '\n', renderWhitespace: false, highlightActiveBlock: true, insertActionsEnabled: false, zoomPercent: 100,
 		richLinksEnabled: false, linkPresentationRules: [], taskProgressLabels: { title: 'Tasks', summary: '{0}/{1}', language: 'en' },
 	};
 	const secret = 'zoom-test';
@@ -37,7 +37,7 @@ async function openEditor(t: TestContext) {
 				const range = { start, endExclusive: start + 9 };
 				connection.register(markdownEditorHost, {
 					async ready() {
-						renderer.comments({ version: host.version, comments: [{ ...range, id: 'one', body: 'A note' }], acceptsComments: false });
+						renderer.comments({ version: host.version, threads: [{ ...range, id: 'one', collapsed: false, comments: [{ id: '1', body: 'A note', renderedBody: '<p>A note</p>', openLinkActionId: 'open', author: 'Ada', actions: [], reactions: [], reactionPicker: [] }], actions: [], replyActions: [] }], canCreateThread: false });
 						await renderer.diagnosticsChanged({});
 						document.body.dataset.ready = 'true';
 					},
@@ -46,7 +46,7 @@ async function openEditor(t: TestContext) {
 					completions() { return { items: Array.from({length: 20}, (_, i) => ({ id: String(i), label: 'Item ' + i })), incomplete: false }; },
 				});
 				window.command = command => renderer.command({ command: 'markdown.editor.' + command });
-				window.setZoom = zoomPercent => renderer.configurationChanged({ highlightActiveBlock: true, renderWhitespace: false, lineBreak: '\\n', zoomPercent, documentReadonly: false });
+				window.setZoom = zoomPercent => renderer.configurationChanged({ highlightActiveBlock: true, insertActionsEnabled: false, renderWhitespace: false, lineBreak: '\\n', zoomPercent, documentReadonly: false });
 				window.acquireVsCodeApi = () => ({
 					postMessage: m => queueMicrotask(() => receive(wire(m))),
 					getState: () => JSON.parse(sessionStorage.getItem('pane') ?? '{}'),
@@ -124,8 +124,9 @@ it('keeps diagnostic hovers, comments and suggestions anchored to zoomed text', 
 	const mark = page.locator('.md-diagnostic-warning');
 	const text = await paragraph.boundingBox();
 	const underline = await mark.boundingBox();
-	const comment = await page.locator('.md-comment-widget').boundingBox();
-	assert.ok(text && underline && comment && Math.abs(comment.y - text.y) < 10, 'comment follows its source line');
+	const comment = await page.locator('.md-thread').boundingBox();
+	// The editor is too narrow for comments beside the text, so the comment is docked right below its paragraph.
+		assert.ok(text && underline && comment && comment.y >= text.y + text.height && comment.y - (text.y + text.height) < 24, `comment is docked below its paragraph: ${JSON.stringify({ text, comment })}`);
 	const glyphs = await paragraph.evaluate(p => {
 		const range = document.createRange();
 		range.selectNodeContents(p.firstChild!);

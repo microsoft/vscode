@@ -161,7 +161,7 @@ const MAX_REPAIRS = 10;
 /**
  * The keys that can be written on a line after `prefix`, its indentation and the `- ` of a list item: those of the
  * router, and those of a route in `routes`. `used` are the ones the router or that route already has. Anywhere
- * else, such as in text or in `examples`, there are none.
+ * else, such as in text or in a list, there are none.
  *
  * The file is read with the parser the agent reads it with, so that a line is what it is to the agent. The line at
  * the cursor is read as a key of its own with `value` after it, since what is written of it is often not something

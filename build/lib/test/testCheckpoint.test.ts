@@ -58,9 +58,9 @@ function server(responses: Record<string, unknown>, requested: string[] = []): t
 }
 
 suite('Product test checkpoints', () => {
-	test('the first attempt of a job reuses nothing and makes no request', async () => {
+	test('the first attempt of a job needs no token, reuses nothing and makes no request', async () => {
 		const messages: string[] = [];
-		await testCheckpoint(['restore'], { ...environment, SYSTEM_JOBATTEMPT: '1' }, async () => { throw new Error('Unexpected network access'); }, message => messages.push(message));
+		await testCheckpoint(['restore'], { ...environment, SYSTEM_JOBATTEMPT: '1', SYSTEM_ACCESSTOKEN: undefined }, async () => { throw new Error('Unexpected network access'); }, message => messages.push(message));
 		assert.deepStrictEqual({ restored: variables(messages).TEST_CHECKPOINTS_RESTORED, hits: hits(messages) }, { restored: 'true', hits: [] });
 	});
 

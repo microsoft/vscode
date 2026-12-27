@@ -13,15 +13,17 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
+import { identityAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { isMultiRootSession } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { AGENT_MERGE_CHANGESET_ID, ChangesetKind, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { SET_BASE_BRANCH_OPERATION_ID } from '../../../../../../platform/agentHost/common/meta/agentBaseBranchOperationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { ChangesetOperationTargetKind, InvokeChangesetOperationResult } from '../../../../../../platform/agentHost/common/state/protocol/channels-changeset/commands.js';
 import { ChangesetOperation, ChangesetOperationScope, type ChangesetFile, ChangesetOperationStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { ChangesetStatus, Changeset, isHostNoticeTurn, lastAttributableTurnId, MessageKind, StateComponents, TurnState, type ChangesetState, type ChatState, type ChatSummary, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
-import { ISessionChangeset, ISessionChangesetBaseBranchSelection, ISessionChangesetCapabilities, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesetOperationTarget, ISessionFileChange, ISessionTurnFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, sessionFileChangesEqual } from '../../../../../services/sessions/common/session.js';
+import { ISessionChangeset, ISessionChangesetBaseBranchSelection, ISessionChangesetCapabilities, ISessionChangesetFolderFailure, ISessionChangesetOperation, ISessionChangesetOperationTarget, ISessionFileChange, ISessionTurnFileChange, SessionChangesetOperationScope, SessionChangesetOperationStatus, sessionFileChangesEqual, sessionTurnFileChangesEqual } from '../../../../../services/sessions/common/session.js';
 import { AgentHostBaseBranchSelection } from './agentHostBaseBranchSelection.js';
 import { readSessionChangesetFolderFailures } from './agentHostSessionFolders.js';
 import { changesetFileToChange } from './agentHostDiffs.js';
@@ -45,6 +47,54 @@ export interface IAgentHostChangeset extends Changeset {
 export interface IAgentHostCurrentTurnChanges {
 	readonly id: string;
 	readonly changes: readonly ISessionTurnFileChange[];
+}
+
+function currentTurnChangesEqual(a: IAgentHostCurrentTurnChanges | undefined, b: IAgentHostCurrentTurnChanges | undefined): boolean {
+	if (a === b) {
+		return true;
+	}
+	if (!a || !b) {
+		return false;
+	}
+	return a.id === b.id && sessionTurnFileChangesEqual(a.changes, b.changes);
+}
+
+/**
+ * Live active-turn workspace file changes for a chat while the session is active,
+ * or `undefined` when no turn is active. Stabilized so streaming chat deltas
+ * without turn-change or turn-id mutations do not re-emit downstream.
+ */
+export function createChatCurrentTurnChangesObservable(
+	options: IAgentHostAdapterOptions,
+	isActiveSessionObs: IObservable<boolean>,
+	chatUriObs: IObservable<URI | undefined>,
+	getLastTurnChanges: (chatUri: URI) => IObservable<readonly ISessionTurnFileChange[]>,
+	owner?: object,
+): IObservable<IAgentHostCurrentTurnChanges | undefined> {
+	const chatStateObs = createActiveSessionSubscriptionObs<ChatState>(
+		options,
+		isActiveSessionObs,
+		StateComponents.Chat,
+		chatUriObs,
+	);
+	const activeTurnIdObs = derivedOpts<string | undefined>({ owner }, reader => {
+		const chatState = chatStateObs.read(reader).read(reader);
+		return !chatState || chatState instanceof Error ? undefined : chatState.activeTurn?.id;
+	});
+	return derivedOpts<IAgentHostCurrentTurnChanges | undefined>({ owner, equalsFn: currentTurnChangesEqual }, reader => {
+		const chatUri = chatUriObs.read(reader);
+		if (!chatUri) {
+			return undefined;
+		}
+		const activeTurnId = activeTurnIdObs.read(reader);
+		if (activeTurnId === undefined) {
+			return undefined;
+		}
+		return {
+			id: activeTurnId,
+			changes: getLastTurnChanges(chatUri).read(reader).filter(change => !change.isOutsideWorkspace),
+		};
+	});
 }
 
 /**
@@ -386,7 +436,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			if (!sessionState || sessionState instanceof Error || !channel) {
 				return [];
 			}
-			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), uri => _options.mapWorkingDirectoryUri?.(uri) ?? uri);
+			return readSessionChangesetFolderFailures(sessionState._meta, channel.toString(), _options.workingDirectoryUris ?? identityAgentHostResourceUriMapper);
 		});
 
 		const retainUntilChangesetFilesPublished = <T extends readonly ISessionFileChange[]>(source: IObservable<T | undefined> | undefined) => {
@@ -443,10 +493,29 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			});
 		})();
 
+		/**
+		 * How far a base branch change this client started got: from the pick until the host reports the Branch changeset
+		 * `Computing` against the new base, then `computing`, during which loading follows the host, whose `Ready` shows
+		 * the new files while the operation still refreshes the Git state.
+		 */
+		const baseBranchChangeObs = derivedObservableWithCache<'none' | 'awaitingComputation' | 'computing'>(this, (reader, lastValue) => {
+			if (!this._locallyRunningOperationCounts.read(reader).has(SET_BASE_BRANCH_OPERATION_ID)) {
+				return 'none';
+			}
+			const changesetState = this.changesetStateObs.read(reader).read(reader);
+			const computing = !!changesetState && !(changesetState instanceof Error) && changesetState.status === ChangesetStatus.Computing;
+			return computing || lastValue === 'computing' ? 'computing' : 'awaitingComputation';
+		});
+
 		this.isLoadingChanges = derived(reader => {
 			if (providedChangesObs.read(reader) !== undefined || streamingChangesObs.read(reader) !== undefined) {
 				return false;
 			}
+
+			if (baseBranchChangeObs.read(reader) === 'awaitingComputation') {
+				return true;
+			}
+
 			const changesetState = this.changesetStateObs.read(reader).read(reader);
 
 			// If the changeset state is `undefined`, it means that the first snapshot
@@ -519,6 +588,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			() => this.channelUriObs.get(),
 			(operationId, metadata) => this._invokeOperation(operationId, undefined, metadata),
 			chat => this._options.getBackendChatResource?.(chat),
+			this._options.signIn,
 		);
 		const baseBranchSelection = new AgentHostBaseBranchSelection(
 			() => this._options.getConnection(),

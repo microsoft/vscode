@@ -112,10 +112,12 @@ export interface IGitHubService {
 	getPullRequestChanges(owner: string, repo: string, pullRequestNumber: number): Promise<IGitHubPullRequestChanges>;
 	getFileContent(owner: string, repo: string, path: string, ref: string): Promise<string>;
 
-	/** List one page of open pull requests, ordered by most recently updated. */
-	getPullRequests(owner: string, repo: string, cursor?: string): Promise<IGitHubPullRequestsPage>;
-	getPullRequestsWaitingForReview(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]>;
-	getPullRequestsAssignedToViewer(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]>;
+	/** List one page of open pull requests, ordered by most recently updated, of `first` (100 by default) at most. */
+	getPullRequests(owner: string, repo: string, cursor?: string, first?: number): Promise<IGitHubPullRequestsPage>;
+	/** List the first open pull requests waiting for the viewer's review, `first` (100 by default) at most. */
+	getPullRequestsWaitingForReview(owner: string, repo: string, first?: number): Promise<readonly IGitHubPullRequestSummary[]>;
+	/** List the first open pull requests assigned to the viewer, `first` (100 by default) at most. */
+	getPullRequestsAssignedToViewer(owner: string, repo: string, first?: number): Promise<readonly IGitHubPullRequestSummary[]>;
 	getPullRequestContext(owner: string, repo: string, number: number): Promise<IGitHubPullRequestContext>;
 
 	/**
@@ -380,16 +382,16 @@ export class GitHubService extends Disposable implements IGitHubService {
 		});
 	}
 
-	getPullRequests(owner: string, repo: string, cursor?: string): Promise<IGitHubPullRequestsPage> {
-		return this._pullRequestsFetcher.getPullRequests(owner, repo, cursor);
+	getPullRequests(owner: string, repo: string, cursor?: string, first?: number): Promise<IGitHubPullRequestsPage> {
+		return this._pullRequestsFetcher.getPullRequests(owner, repo, cursor, first);
 	}
 
-	getPullRequestsWaitingForReview(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]> {
-		return this._pullRequestsFetcher.getPullRequestsWaitingForReview(owner, repo);
+	getPullRequestsWaitingForReview(owner: string, repo: string, first?: number): Promise<readonly IGitHubPullRequestSummary[]> {
+		return this._pullRequestsFetcher.getPullRequestsWaitingForReview(owner, repo, first);
 	}
 
-	getPullRequestsAssignedToViewer(owner: string, repo: string): Promise<readonly IGitHubPullRequestSummary[]> {
-		return this._pullRequestsFetcher.getPullRequestsAssignedToViewer(owner, repo);
+	getPullRequestsAssignedToViewer(owner: string, repo: string, first?: number): Promise<readonly IGitHubPullRequestSummary[]> {
+		return this._pullRequestsFetcher.getPullRequestsAssignedToViewer(owner, repo, first);
 	}
 
 	getPullRequestContext(owner: string, repo: string, number: number): Promise<IGitHubPullRequestContext> {

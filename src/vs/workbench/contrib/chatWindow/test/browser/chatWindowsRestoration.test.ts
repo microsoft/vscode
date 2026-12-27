@@ -156,7 +156,7 @@ suite('ChatWindowsRestoration', () => {
 		assert.strictEqual(whilePending, JSON.stringify(stored));
 	});
 
-	test('keeps the stored chat windows until the provider registers, and while it does not restore, such as while chat windows are disabled or AI features are hidden', async () => {
+	test('keeps the stored chat windows until the provider registers, and while it does not restore, such as while AI features are hidden', async () => {
 		const stored = [{ chat: 'test:/chat' }];
 		const unregistered = createRestoration({ stored, registered: false });
 		unregistered.storageService.willSave();

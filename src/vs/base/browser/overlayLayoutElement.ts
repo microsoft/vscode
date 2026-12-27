@@ -244,6 +244,16 @@ export class OverlayLayoutElement implements IDisposable {
 	public readonly content: HTMLElement;
 
 	/**
+	 * Keep the iframe viewport stable when its anchor is about to be hidden or detached.
+	 * Anchored sizing resumes when {@link setAnchorElement} is called again.
+	 */
+	public preserveSize(): void {
+		const { width, height } = this.content.getBoundingClientRect();
+		this.content.style.width = `${width}px`;
+		this.content.style.height = `${height}px`;
+	}
+
+	/**
 	 * Position the content over `anchorElement`.
 	 *
 	 * This only needs to be called when the anchor element or the clipping container changes.
@@ -254,6 +264,10 @@ export class OverlayLayoutElement implements IDisposable {
 			readonly clippingContainer?: HTMLElement;
 		},
 	): void {
+		if (anchorElement.isConnected && anchorElement.getClientRects().length > 0) {
+			this.content.style.width = 'anchor-size(width)';
+			this.content.style.height = 'anchor-size(height)';
+		}
 		const parent = this._root.parentElement;
 		if (parent && typeof parent.moveBefore === 'function' && this._root.isConnected && (this._root.compareDocumentPosition(anchorElement) & Node.DOCUMENT_POSITION_FOLLOWING)) {
 			// CSS anchors must precede the overlay; moveBefore preserves iframe state.
@@ -263,6 +277,10 @@ export class OverlayLayoutElement implements IDisposable {
 		if (this._currentAnchor?.element !== anchorElement) {
 			const name = getOrCreateAnchorName(anchorElement);
 			this.content.style.setProperty('position-anchor', name);
+			// What has the focus in the content counts as inside the anchor, which it flows to by the ID of the anchor
+			if (!anchorElement.id) {
+				anchorElement.id = `overlay-anchor-${generateUuid()}`;
+			}
 			setParentFlowTo(this.content, anchorElement);
 			// Registered with the new element first, the overlay stays hidden as long as what hid it does
 			const registration = registerOverlayAnchor(anchorElement, this._anchorHost);

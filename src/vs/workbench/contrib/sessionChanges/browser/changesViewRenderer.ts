@@ -89,8 +89,6 @@ export interface IChangesRootItem {
 	readonly type: 'root';
 	readonly uri: URI;
 	readonly name: string;
-	/** Such as the branch of a repository's root. */
-	readonly description?: string;
 	/** Why a repository's changes could not be computed. */
 	readonly failure?: ISessionChangesetFolderFailure;
 }
@@ -459,7 +457,7 @@ export class ChangesTreeRenderer implements ICompressibleTreeRenderer<ChangesTre
 		templateData.label.setResource({
 			resource: data.uri,
 			name: data.name,
-			description: data.failure?.message ?? data.description,
+			description: data.failure?.message,
 		}, {
 			fileKind: FileKind.ROOT_FOLDER,
 			separator: this.labelService.getSeparator(data.uri.scheme, data.uri.authority),

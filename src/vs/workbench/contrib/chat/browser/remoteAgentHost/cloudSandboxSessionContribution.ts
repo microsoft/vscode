@@ -18,7 +18,6 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import {
 	CLOUD_SANDBOX_AGENT_PROVIDER,
 	CLOUD_SANDBOX_SESSION_SCHEME,
-	CloudSandboxEnabledSettingId,
 	CloudSandboxAutoConnectOnOpenSettingId,
 	CloudSandboxSessionFeedEnabledSettingId,
 	CloudSandboxAuthenticationRequiredError,
@@ -269,7 +268,7 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 		// when disabled, so enabling the setting doesn't require a reload and disabling it doesn't
 		// leave stale providers, connections, or credential refreshers behind.
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(CloudSandboxEnabledSettingId) || e.affectsConfiguration(RemoteAgentHostsEnabledSettingId)) {
+			if (e.affectsConfiguration(RemoteAgentHostsEnabledSettingId)) {
 				this._updateEnablement();
 			}
 			if (e.affectsConfiguration(CloudSandboxSessionFeedEnabledSettingId)) {
@@ -327,6 +326,11 @@ export abstract class CloudSandboxSessionContribution<T extends ICloudSandboxSes
 
 	protected _refreshFromFeed(refresh: CloudSandboxSessionFeedRefresh): Promise<void> {
 		return this._discoveryController.refreshFromFeed(refresh);
+	}
+
+	/** Discovers a task that inventory scans may not reach, such as an older one a link names. */
+	protected _discoverTask(taskId: string): Promise<void> {
+		return this._discoveryController.discoverTasks([taskId]);
 	}
 
 	protected _updateDiscoveryActivity(): void {

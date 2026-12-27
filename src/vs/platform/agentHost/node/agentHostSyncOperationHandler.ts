@@ -60,7 +60,7 @@ export class AgentHostSyncOperationHandler implements IChangesetOperationHandler
 		}
 		const workingDirectory = URI.parse(workingDirectoryStr);
 
-		const branchName = await (this._gitService.getCurrentBranchName?.(workingDirectory) ?? this._gitService.getCurrentBranch(workingDirectory));
+		const branchName = await this._gitService.getCurrentBranchName(workingDirectory);
 		if (!branchName) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, `Could not determine current branch for ${workingDirectory}`);
 		}

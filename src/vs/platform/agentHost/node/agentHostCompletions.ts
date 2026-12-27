@@ -61,9 +61,17 @@ export interface IAgentHostCompletionItemProvider {
 /** What the host knows about a completion request beyond its parameters. */
 export interface IAgentHostCompletionContext {
 	/**
+	 * The session that owns the requested channel, from recorded state: the recorded owner when the
+	 * channel is a chat, else the channel itself. Providers use this, not `params.channel`, for
+	 * session lookups. `undefined` when the channel is a chat the host does not know.
+	 */
+	readonly session: ProtocolURI | undefined;
+
+	/**
 	 * The chat the request is for, from recorded state: the requested channel
-	 * when it is a chat, else the default chat of the session it names (what
-	 * current clients send). `undefined` when the host knows neither.
+	 * when it is a chat, else the default chat of the session it names (for
+	 * older clients or clients without a known chat). `undefined` when the host
+	 * knows neither.
 	 */
 	readonly chat: ProtocolURI | undefined;
 
@@ -139,11 +147,15 @@ export class AgentHostCompletions extends Disposable implements IAgentHostComple
 		if (matching.length === 0) {
 			return { items: [] };
 		}
+		const session = isAhpChatChannel(params.channel)
+			? this._stateManager.getChatOwner(params.channel)
+			: params.channel;
 		const context: IAgentHostCompletionContext = {
+			session,
 			chat: isAhpChatChannel(params.channel)
-				? (this._stateManager.getChatOwner(params.channel) !== undefined ? params.channel : undefined)
+				? (session !== undefined ? params.channel : undefined)
 				: this._stateManager.getDefaultChat(params.channel),
-			customizations: this._stateManager.getSessionState(params.channel)?.customizations,
+			customizations: session !== undefined ? this._stateManager.getSessionState(session)?.customizations : undefined,
 		};
 		const settled = await Promise.allSettled(
 			matching.map(p => p.provideCompletionItems(params, context, token)),

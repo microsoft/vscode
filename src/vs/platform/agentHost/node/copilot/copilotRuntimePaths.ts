@@ -6,6 +6,7 @@
 import * as fs from 'fs/promises';
 import { dirname } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { detectLibcSync } from '../../../../base/node/libc.js';
 
 export interface ICopilotRuntimePaths {
 	readonly runtimePath: string;
@@ -25,15 +26,6 @@ async function fileExists(filePath: string): Promise<boolean> {
 	}
 }
 
-function isLinuxMuslRuntime(): boolean {
-	if (process.platform !== 'linux') {
-		return false;
-	}
-
-	const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
-	return report?.header?.glibcVersionRuntime === undefined;
-}
-
 function getCopilotPlatformPackageCandidates(): string[] {
 	const platformArch = `${process.platform}-${process.arch}`;
 	if (process.platform !== 'linux') {
@@ -41,7 +33,7 @@ function getCopilotPlatformPackageCandidates(): string[] {
 	}
 
 	const linuxCandidates = [`linux-${process.arch}`, `linuxmusl-${process.arch}`];
-	return isLinuxMuslRuntime() ? linuxCandidates.reverse() : linuxCandidates;
+	return detectLibcSync() === 'musl' ? linuxCandidates.reverse() : linuxCandidates;
 }
 
 /**

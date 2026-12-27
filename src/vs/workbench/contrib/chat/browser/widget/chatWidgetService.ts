@@ -4,10 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../base/browser/dom.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { disposableTimeout, RunOnceScheduler, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { combinedDisposable, Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
@@ -21,6 +21,9 @@ import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetRevealer, IChat
 import { IChatViewHostService } from '../chatViewHost.js';
 import { ChatEditor, IChatEditorOptions } from '../widgetHosts/editor/chatEditor.js';
 import { ChatEditorInput } from '../widgetHosts/editor/chatEditorInput.js';
+
+/** How long a chat that was just opened is given to be shown by a widget. */
+const REVEAL_REQUEST_WIDGET_TIMEOUT = 10_000;
 
 export class ChatWidgetService extends Disposable implements IChatWidgetService {
 
@@ -47,6 +50,9 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 
 	private readonly _onDidChangeFocusedSession = this._register(new Emitter<void>());
 	readonly onDidChangeFocusedSession = this._onDidChangeFocusedSession.event;
+
+	private readonly _onDidChangeWidgetSession = this._register(new Emitter<void>());
+	private readonly _requestReveal = this._register(new MutableDisposable());
 
 	constructor(
 		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
@@ -86,6 +92,23 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 			}
 		}
 		return this._widgets.find(matches);
+	}
+
+	revealRequest(sessionResource: URI, requestId: string): void {
+		const store = this._requestReveal.value = new DisposableStore();
+		// In a later task: what binds a widget to the chat may restore the chat's scroll position right after.
+		const reveal = store.add(new RunOnceScheduler(() => {
+			// Another widget may show the chat as well, such as a preview of it: the one that was opened has focus.
+			const focused = this.lastFocusedWidget;
+			const widget = focused && isEqual(focused.viewModel?.sessionResource, sessionResource) ? focused : this.getWidgetBySessionResource(sessionResource);
+			if (widget) {
+				this._requestReveal.clear();
+				widget.revealRequest(requestId);
+			}
+		}, 0));
+		store.add(this._onDidChangeWidgetSession.event(() => reveal.schedule()));
+		store.add(disposableTimeout(() => this._requestReveal.clear(), REVEAL_REQUEST_WIDGET_TIMEOUT));
+		reveal.schedule();
 	}
 
 	async revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined> {
@@ -304,6 +327,7 @@ export class ChatWidgetService extends Disposable implements IChatWidgetService 
 			newWidget.onDidShow(() => this._onDidChangeWidgetVisibility.fire(newWidget)),
 			newWidget.onDidHide(() => this._onDidChangeWidgetVisibility.fire(newWidget)),
 			newWidget.onDidChangeViewModel(({ previousSessionResource, currentSessionResource }) => {
+				this._onDidChangeWidgetSession.fire();
 				if (this._lastFocusedWidget === newWidget && !isEqual(previousSessionResource, currentSessionResource)) {
 					this._onDidChangeFocusedSession.fire();
 				}
