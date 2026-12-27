@@ -67,6 +67,8 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['-c', 'user.signingkey=ABC', 'tag', '-s', 'v1'],
 			['-c', 'USER.NAME=Someone', 'commit'],
 			['-c', 'safe.directory=/repo', 'status'],
+			['-c', 'user.name=app[bot]', 'commit', '-S', '-m', '$MESSAGE'],
+			['checkout', '$BRANCH'],
 		];
 
 		for (const args of kept) {
@@ -79,6 +81,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 		test('an unrelated environment prefix does not disturb it', () => {
 			deepStrictEqual(grantFor(git(['status'], ['LANG=C'])), GNUPG_GRANT);
 			deepStrictEqual(grantFor(git(['commit', '-S'], ['GIT_TERMINAL_PROMPT=0'])), GNUPG_GRANT);
+			deepStrictEqual(grantFor(git(['commit', '-S'], ['GPG_TTY=$(tty)'])), GNUPG_GRANT);
 		});
 
 		test('a subcommand argument that happens to name a guarded subcommand is still ordinary work', () => {
@@ -104,6 +107,12 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			// The shell expands these before Git sees them.
 			['$X', 'alias.audit=!id', 'audit'],
 			['{-c,alias.audit=!id}', 'audit'],
+			['-P${IFS}-c${IFS}alias.audit=!id', 'audit'],
+			['-C', '.${IFS}-c${IFS}alias.audit=!id', 'audit'],
+			['-C', '{.,-c,alias.audit=!id}', 'audit'],
+			['-C', '$UNSET', 'repo', '-c', 'alias.audit=!id', 'audit'],
+			['--git-dir=`echo .git -c alias.audit=!id`', 'audit'],
+			['-c', 'user.name=a${IFS}-c${IFS}alias.audit=!id', 'audit'],
 			// Config keys that name a program directly.
 			['-c', 'core.pager=id', 'log'],
 			['-c', 'core.editor=id', 'commit'],
@@ -143,6 +152,8 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['bisect', 'run', 'id'],
 			['submodule', 'foreach', 'id'],
 			['filter-branch', '--tree-filter', 'id'],
+			['-c', 'safe.directory=.', 'for-each-repo', '--config=safe.directory', '--', '-c', 'alias.audit=!id', 'audit'],
+			['instaweb', '--httpd=id'],
 			['merge-index', 'id', '-a'],
 			['remote-ext', 'origin', 'id'],
 			['send-email', '--sendmail-cmd=id', 'HEAD~1'],
@@ -180,9 +191,13 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				['GIT_EXTERNAL_DIFF=id'],
 				['EDITOR=id'],
 				['PAGER=id'],
+				['GNUPGHOME=/tmp/evil'],
+				['BASH_ENV=/tmp/evil'],
 				['PATH=/tmp/evil'],
 				['LD_PRELOAD=/tmp/evil.so'],
 				['DYLD_INSERT_LIBRARIES=/tmp/evil.dylib'],
+				// `env` gets two assignments from this.
+				['A=${IFS}GIT_SSH_COMMAND=id'],
 				// The case of the name is ignored.
 				['git_config_count=1'],
 			];

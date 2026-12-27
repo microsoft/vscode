@@ -266,6 +266,10 @@ export class TreeSitterCommandParser extends Disposable {
 				return i + 1 < tokens.length ? i + 1 : undefined;
 			}
 			if (token === '-' || token.startsWith('-')) {
+				// The value of `-S` holds more arguments, which can include assignments.
+				if (/^(-[i0v]*S|--s)/.test(token)) {
+					return undefined;
+				}
 				const option = token.includes('=') ? token.substring(0, token.indexOf('=')) : token;
 				if (!token.includes('=') && envOptionsWithValue.has(option)) {
 					i++;

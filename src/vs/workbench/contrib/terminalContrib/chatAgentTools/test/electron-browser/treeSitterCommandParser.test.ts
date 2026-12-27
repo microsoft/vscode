@@ -331,6 +331,16 @@ suite('TreeSitterCommandParser', () => {
 			[{ keyword: 'git', args: ['-c', 'alias.audit=!id', 'audit', 'ab', 'a\\\nb'] }]
 		));
 
+		test('does not look for the command behind the split string option of env', async () => {
+			for (const option of ['-SGIT_SSH_COMMAND=id', '-iSGIT_SSH_COMMAND=id', '--split-string=GIT_SSH_COMMAND=id']) {
+				await t(
+					TreeSitterCommandParserLanguage.Bash,
+					`env ${option} git fetch`,
+					[{ keyword: 'env', args: [option, 'git', 'fetch'] }]
+				);
+			}
+		});
+
 		test('does not extract quoted command text as a command', () => t(
 			TreeSitterCommandParserLanguage.Bash,
 			'echo "git commit"',

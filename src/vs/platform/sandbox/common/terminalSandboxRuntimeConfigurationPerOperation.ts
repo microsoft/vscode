@@ -68,6 +68,8 @@ const gitSubcommandOptionsThatNameAProgram = new Map([
 const gitSubcommandsThatRunSuppliedCommands = new Set([
 	'bisect',        // `git bisect run <command>`
 	'filter-branch', // `--tree-filter`, `--index-filter`, ...
+	'for-each-repo', // `git for-each-repo --config=<key> -- <Git options>`
+	'instaweb',      // `--httpd=<command>`
 	'merge-index',   // `git merge-index <command>`
 	'remote-ext',    // `git remote-ext <remote> <command>`
 	'send-email',    // `--sendmail-cmd`, `--to-cmd`, ...
@@ -119,7 +121,10 @@ const environmentVariablesThatCanRunAProgram = new Set([
 	'VISUAL',
 	'PAGER',
 	'SSH_ASKPASS',
+	'GNUPGHOME', // `agent-program` in its `gpg.conf`
+	'BASH_ENV',
 	'PATH',
+	'LD_AUDIT',
 	'LD_PRELOAD',
 	'LD_LIBRARY_PATH',
 	'DYLD_INSERT_LIBRARIES',
@@ -155,12 +160,16 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 		if (environmentVariablePrefixesThatCanRunAProgram.some(prefix => name.startsWith(prefix))) {
 			return true;
 		}
+		// `env A=${IFS}GIT_SSH_COMMAND=id` passes two assignments on.
+		const expansionIndex = assignment.search(/[$`]/);
+		if (expansionIndex !== -1 && assignment.includes('=', expansionIndex)) {
+			return true;
+		}
 	}
 
 	const subcommand = getCommandSubcommand(command.args, gitOptionsWithValue);
 	if (subcommand !== undefined) {
-		// Anything but a plain word is still to be expanded by the shell, as in
-		// `git $X` or `git {-c,alias.audit=!id} audit`, so what Git gets is unknown.
+		// Anything but a plain word is still to be expanded by the shell, as in `git $X`.
 		if (!/^[\w-]+$/.test(subcommand)) {
 			return true;
 		}
@@ -191,10 +200,18 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 	// belongs to it: `git commit -c <commit>` reuses a commit message, and
 	// reading that as a configuration key would refuse the grant to an ordinary
 	// signing command. `git clone -c` does set configuration and is covered above.
+	//
+	// A word that the shell has yet to expand can become none or several, which
+	// moves or adds options: `-C .${IFS}-c${IFS}alias.audit=!id` holds a `-c`. The
+	// quotes that would prevent it are gone by now, so `-C "$DIR"` is refused too.
+	const canExpand = /[$`{*?[(]/;
 	for (let i = 0; i < command.args.length; i++) {
 		const arg = command.args[i];
 		if (arg === '--' || !arg.startsWith('-')) {
 			break;
+		}
+		if (canExpand.test(arg)) {
+			return true;
 		}
 
 		const hasInlineValue = arg.includes('=');
@@ -202,6 +219,9 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 		if (option !== '-c' && option !== '--config-env') {
 			if (!hasInlineValue && gitOptionsWithValue.has(option)) {
 				i++;
+				if (i < command.args.length && canExpand.test(command.args[i])) {
+					return true;
+				}
 			}
 			continue;
 		}
@@ -213,6 +233,11 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 		const separatorIndex = override.indexOf('=');
 		const key = (separatorIndex === -1 ? override : override.substring(0, separatorIndex)).toLowerCase();
 		if (!gitConfigOverridesThatCannotRunAProgram.has(key)) {
+			return true;
+		}
+		// Every word a brace or a wildcard makes of this starts with the key, so
+		// only these can add an option. `user.name=app[bot]` is an ordinary value.
+		if (/[$`]/.test(override)) {
 			return true;
 		}
 	}
