@@ -1288,10 +1288,11 @@ export class CamelCaseAction extends AbstractCaseAction {
 			// cannot support this
 			return text;
 		}
-		const words = text.split(wordBoundary);
-		const firstWord = words.shift()?.replace(validWordStart, (start: string) => start.toLocaleLowerCase());
-		return firstWord + words.map((word: string) => word.substring(0, 1).toLocaleUpperCase() + word.substring(1))
-			.join('');
+		return text.replace(/[^\r\n]+/g, line => {
+			const [firstWord, ...words] = line.split(wordBoundary);
+			const start = firstWord.replace(validWordStart, match => match.toLocaleLowerCase());
+			return start + words.map(word => word.substring(0, 1).toLocaleUpperCase() + word.substring(1)).join('');
+		});
 	}
 }
 
