@@ -6,6 +6,7 @@
 import { deepStrictEqual, strictEqual } from 'assert';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { getTerminalSandboxReadAllowListForCommands } from '../../common/terminalSandboxReadAllowList.js';
 import { getTerminalSandboxRuntimeConfigurationForCommands } from '../../common/terminalSandboxRuntimeConfigurationPerOperation.js';
 import { ITerminalSandboxCommand } from '../../common/terminalSandboxService.js';
 
@@ -31,6 +32,11 @@ function hasGnuPGGrant(command: ITerminalSandboxCommand): boolean {
 	return network?.allowAllUnixSockets === true;
 }
 
+/** The read allow list names the keyring as well, separately from the runtime values. */
+function canReadKeyring(...commands: ITerminalSandboxCommand[]): boolean {
+	return getTerminalSandboxReadAllowListForCommands(OperatingSystem.Linux, commands.map(command => command.keyword), commands).includes('~/.gnupg');
+}
+
 suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -50,6 +56,8 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['revert', 'abc123'],
 			['push'],
 			['push', '-u', 'origin', 'main'],
+			['clone', '-q', '--no-checkout', '--branch', 'main', 'repo'],
+			['submodule', 'update', '--init'],
 			['status'],
 			['log', '--oneline'],
 			['-C', 'repo', 'commit', '-S', '-m', 'test'],
@@ -64,6 +72,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 		for (const args of kept) {
 			test(`git ${args.join(' ')}`, () => {
 				deepStrictEqual(grantFor(git(args)), GNUPG_GRANT);
+				strictEqual(canReadKeyring(git(args)), true);
 			});
 		}
 
@@ -89,6 +98,12 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['-c', 'alias.audit=!cat ~/.gnupg/private-keys-v1.d/*', 'audit'],
 			['-c', 'alias.audit=!id', 'audit'],
 			['--config-env=alias.audit=EVIL', 'audit'],
+			// The value of an option in front of it must not hide the `-c`.
+			['--attr-source', 'HEAD', '-c', 'alias.audit=!id', 'audit'],
+			['--shallow-file', 'file', '-c', 'alias.audit=!id', 'audit'],
+			// The shell expands these before Git sees them.
+			['$X', 'alias.audit=!id', 'audit'],
+			['{-c,alias.audit=!id}', 'audit'],
 			// Config keys that name a program directly.
 			['-c', 'core.pager=id', 'log'],
 			['-c', 'core.editor=id', 'commit'],
@@ -116,6 +131,11 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['grep', '-FOid', 'text'],
 			['clone', '-u', 'id', 'repo'],
 			['clone', '-4uid', 'repo'],
+			['clone', '-c', 'core.sshCommand=id', 'repo'],
+			['clone', '-qccore.sshCommand=id', 'repo'],
+			['clone', '--config=core.sshCommand=id', 'repo'],
+			['clone', '--conf', 'core.sshCommand=id', 'repo'],
+			['clone', '--template=/tmp/evil', 'repo'],
 			['--exec-path=/tmp/evil', 'status'],
 			['fetch', '--upload-pack', 'id'],
 			['push', '--receive-pack=id'],
@@ -123,7 +143,11 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['bisect', 'run', 'id'],
 			['submodule', 'foreach', 'id'],
 			['filter-branch', '--tree-filter', 'id'],
+			['merge-index', 'id', '-a'],
+			['remote-ext', 'origin', 'id'],
+			['send-email', '--sendmail-cmd=id', 'HEAD~1'],
 			['-C', 'repo', 'submodule', 'foreach', 'id'],
+			['submodule', '--quiet', 'foreach', 'id'],
 			// A `-c` with no value at all is not something to reason about.
 			['-c'],
 		];
@@ -131,6 +155,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 		for (const args of refused) {
 			test(`git ${args.join(' ')}`, () => {
 				deepStrictEqual(grantFor(git(args)), {}, `git ${args.join(' ')} should not receive the GnuPG grant`);
+				strictEqual(canReadKeyring(git(args)), false, `git ${args.join(' ')} should not be able to read the keyring`);
 			});
 		}
 
@@ -144,6 +169,8 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				['GIT_CONFIG_PARAMETERS=\'alias.audit\'=\'!id\''],
 				['GIT_DIR=/tmp/evil/.git'],
 				['GIT_COMMON_DIR=/tmp/evil/.git'],
+				['GIT_TEMPLATE_DIR=/tmp/evil'],
+				['GIT_ALLOW_PROTOCOL=ext'],
 				['GIT_EXEC_PATH=/tmp/evil'],
 				['GIT_SSH_COMMAND=id'],
 				['GIT_EDITOR=id'],
@@ -160,23 +187,39 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				['git_config_count=1'],
 			];
 			for (const environmentAssignments of redirecting) {
+				const command = git(['commit', '-S'], environmentAssignments);
 				strictEqual(
-					hasGnuPGGrant(git(['commit', '-S'], environmentAssignments)),
+					hasGnuPGGrant(command),
 					false,
 					`${environmentAssignments.join(' ')} git commit -S should not receive the GnuPG grant`
+				);
+				strictEqual(
+					canReadKeyring(command),
+					false,
+					`${environmentAssignments.join(' ')} git commit -S should not be able to read the keyring`
 				);
 			}
 		});
 
 		test('a guarded command in a chain refuses the grant for the whole invocation', () => {
-			const config = getTerminalSandboxRuntimeConfigurationForCommands(OperatingSystem.Linux, [
+			const commands = [
 				git(['commit', '-S', '-m', 'test']),
 				git(['-c', 'alias.audit=!id', 'audit']),
-			]);
+			];
+			const config = getTerminalSandboxRuntimeConfigurationForCommands(OperatingSystem.Linux, commands);
 
 			// The grant is applied to the sandboxed process tree, so it is enough for
 			// one command in the chain to be able to spawn an arbitrary child.
 			strictEqual(config.network, undefined, 'a chain containing a guarded Git command should not receive the grant');
+			strictEqual(canReadKeyring(...commands), false, 'a chain containing a guarded Git command should not be able to read the keyring');
+		});
+
+		test('a gpg command and the other Git read paths are unaffected', () => {
+			const guarded = git(['-c', 'alias.audit=!id', 'audit']);
+			strictEqual(canReadKeyring(guarded, { keyword: 'gpg', args: ['--list-keys'] }), true);
+
+			const paths = getTerminalSandboxReadAllowListForCommands(OperatingSystem.Linux, ['git'], [guarded]);
+			deepStrictEqual(['~/.gitconfig', '~/.ssh'].filter(path => !paths.includes(path)), []);
 		});
 	});
 

@@ -6,6 +6,7 @@
 import { OperatingSystem } from '../../../base/common/platform.js';
 import type { ITerminalSandboxCommand } from './terminalSandboxService.js';
 import { type ITerminalSandboxCommandRule, matchesTerminalSandboxCommandRule } from './terminalSandboxCommandRules.js';
+import { someGitCommandCanRunASuppliedProgram } from './terminalSandboxRuntimeConfigurationPerOperation.js';
 
 export const enum TerminalSandboxReadAllowListOperation {
 	Git = 'git',
@@ -340,11 +341,18 @@ function getTerminalSandboxReadAllowListForOperation(operation: TerminalSandboxR
 
 function getTerminalSandboxReadAllowListForCommandDetails(os: OperatingSystem, commandDetails: readonly ITerminalSandboxCommand[]): readonly string[] {
 	const operations = new Set<TerminalSandboxReadAllowListOperation>();
+	const gitCanRunASuppliedProgram = someGitCommandCanRunASuppliedProgram(commandDetails);
 	for (const command of commandDetails) {
 		for (const rule of terminalSandboxReadAllowListCommandDetailRules) {
-			if (matchesTerminalSandboxCommandRule(command, rule, { os })) {
-				operations.add(rule.value);
+			if (!matchesTerminalSandboxCommandRule(command, rule, { os })) {
+				continue;
 			}
+			// Same reasoning as for the GnuPG runtime values: the supplied program
+			// would be able to read the private keys.
+			if (gitCanRunASuppliedProgram && rule.value === TerminalSandboxReadAllowListOperation.GnuPG && command.keyword.toLowerCase() === 'git') {
+				continue;
+			}
+			operations.add(rule.value);
 		}
 	}
 

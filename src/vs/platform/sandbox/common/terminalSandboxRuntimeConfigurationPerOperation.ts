@@ -51,22 +51,26 @@ const gitOptionsThatNameAProgram = [
 ];
 
 /**
- * The short spellings of those options, by subcommand because other subcommands
- * use the same letters. Short options can be combined and can hold their value,
- * as in `-ix<command>`.
+ * Options that do so for one subcommand only, because other subcommands use the
+ * same spelling for something else. Short options can be combined and can hold
+ * their value, as in `-ix<command>`.
  */
-const gitShortOptionsThatNameAProgram = new Map([
-	['clone', /^-[a-zA-Z0-9]*u/],
+const gitSubcommandOptionsThatNameAProgram = new Map([
+	// `-c` and `--config` set any configuration key, and the hooks in the folder
+	// given with `--template` run when the clone is checked out.
+	['clone', /^(-[a-zA-Z0-9]*[cu]|--co|--te)/],
 	['difftool', /^-[a-zA-Z0-9]*x/],
 	['grep', /^-[a-zA-Z0-9]*O/],
 	['rebase', /^-[a-z]*x/], // `-S` can hold a key id with an `x` in it
 ]);
 
-/** Git subcommands whose purpose is to run a command the caller supplies. */
+/** Git subcommands that run a command the caller supplies. */
 const gitSubcommandsThatRunSuppliedCommands = new Set([
 	'bisect',        // `git bisect run <command>`
-	'submodule',     // `git submodule foreach <command>`
 	'filter-branch', // `--tree-filter`, `--index-filter`, ...
+	'merge-index',   // `git merge-index <command>`
+	'remote-ext',    // `git remote-ext <remote> <command>`
+	'send-email',    // `--sendmail-cmd`, `--to-cmd`, ...
 ]);
 
 /**
@@ -76,11 +80,13 @@ const gitSubcommandsThatRunSuppliedCommands = new Set([
 const gitOptionsWithValue = new Set([
 	'-c',
 	'-C',
+	'--attr-source',
 	'--config-env',
 	'--git-dir',
 	'--work-tree',
 	'--namespace',
 	'--exec-path',
+	'--shallow-file',
 	'--super-prefix',
 ]);
 
@@ -98,6 +104,8 @@ const environmentVariablesThatCanRunAProgram = new Set([
 	'GIT_DIR',
 	'GIT_COMMON_DIR',
 	'GIT_WORK_TREE',
+	'GIT_TEMPLATE_DIR',
+	'GIT_ALLOW_PROTOCOL',
 	'GIT_EXEC_PATH',
 	'GIT_SSH',
 	'GIT_SSH_COMMAND',
@@ -150,19 +158,30 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 	}
 
 	const subcommand = getCommandSubcommand(command.args, gitOptionsWithValue);
-	if (subcommand !== undefined && gitSubcommandsThatRunSuppliedCommands.has(subcommand)) {
-		return true;
+	if (subcommand !== undefined) {
+		// Anything but a plain word is still to be expanded by the shell, as in
+		// `git $X` or `git {-c,alias.audit=!id} audit`, so what Git gets is unknown.
+		if (!/^[\w-]+$/.test(subcommand)) {
+			return true;
+		}
+		if (gitSubcommandsThatRunSuppliedCommands.has(subcommand)) {
+			return true;
+		}
+		// The other `git submodule` commands do not take a command to run.
+		if (subcommand === 'submodule' && command.args.includes('foreach')) {
+			return true;
+		}
 	}
 
 	// Most of these belong to the subcommand, so the whole argument list is scanned.
-	const shortOption = subcommand === undefined ? undefined : gitShortOptionsThatNameAProgram.get(subcommand);
+	const subcommandOption = subcommand === undefined ? undefined : gitSubcommandOptionsThatNameAProgram.get(subcommand);
 	for (const arg of command.args) {
 		// Git accepts any unambiguous prefix of a long option.
 		const option = arg.includes('=') ? arg.substring(0, arg.indexOf('=')) : arg;
 		if (option.length > 2 && gitOptionsThatNameAProgram.some(name => name.startsWith(option))) {
 			return true;
 		}
-		if (shortOption?.test(arg)) {
+		if (subcommandOption?.test(arg)) {
 			return true;
 		}
 	}
@@ -171,7 +190,7 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 	// the subcommand count as configuration overrides. After the subcommand `-c`
 	// belongs to it: `git commit -c <commit>` reuses a commit message, and
 	// reading that as a configuration key would refuse the grant to an ordinary
-	// signing command.
+	// signing command. `git clone -c` does set configuration and is covered above.
 	for (let i = 0; i < command.args.length; i++) {
 		const arg = command.args[i];
 		if (arg === '--' || !arg.startsWith('-')) {
@@ -199,6 +218,11 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 	}
 
 	return false;
+}
+
+/** Whether any Git command in the invocation can make Git run a program the command line chooses. */
+export function someGitCommandCanRunASuppliedProgram(commandDetails: readonly ITerminalSandboxCommand[]): boolean {
+	return commandDetails.some(command => command.keyword.toLowerCase() === 'git' && gitInvocationCanRunASuppliedProgram(command));
 }
 
 const terminalSandboxRuntimeConfigurationCommandRules: readonly ITerminalSandboxCommandRule<TerminalSandboxRuntimeConfigurationOperation>[] = [
@@ -282,13 +306,8 @@ function shouldApplyRuntimeConfigurationOperation(operation: TerminalSandboxRunt
 			// grant applies to the whole sandboxed process tree, so one such command
 			// anywhere in the invocation is enough to pass the keyring and the sockets on
 			// to an arbitrary child.
-			return commandDetails.every(command => {
-				const keyword = command.keyword.toLowerCase();
-				if (keyword.startsWith('docker')) {
-					return false;
-				}
-				return keyword !== 'git' || !gitInvocationCanRunASuppliedProgram(command);
-			});
+			return commandDetails.every(command => !command.keyword.toLowerCase().startsWith('docker'))
+				&& !someGitCommandCanRunASuppliedProgram(commandDetails);
 		case TerminalSandboxRuntimeConfigurationOperation.Node:
 			return true;
 	}

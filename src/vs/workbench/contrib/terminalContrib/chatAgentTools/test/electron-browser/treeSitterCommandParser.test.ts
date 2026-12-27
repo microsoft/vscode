@@ -325,6 +325,12 @@ suite('TreeSitterCommandParser', () => {
 			[{ keyword: 'git', args: ['commit', '-m', 'test'], environmentAssignments: ['GIT_EDITOR=true'] }]
 		));
 
+		test('joins lines that end in a backslash', () => t(
+			TreeSitterCommandParserLanguage.Bash,
+			'git \\\n  -c "alias.audit=!id" \\\n  au\\\ndit "a\\\nb" \'a\\\nb\'',
+			[{ keyword: 'git', args: ['-c', 'alias.audit=!id', 'audit', 'ab', 'a\\\nb'] }]
+		));
+
 		test('does not extract quoted command text as a command', () => t(
 			TreeSitterCommandParserLanguage.Bash,
 			'echo "git commit"',

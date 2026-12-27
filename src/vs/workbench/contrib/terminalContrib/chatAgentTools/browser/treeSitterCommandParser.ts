@@ -116,7 +116,7 @@ export class TreeSitterCommandParser extends Disposable {
 	 * Example: `PATH=/bin /usr/bin/git commit -S -m "test" && npm install`
 	 * returns:
 	 * `[
-	 * 	{ keyword: 'git', args: ['commit', '-S', '-m', 'test'] },
+	 * 	{ keyword: 'git', args: ['commit', '-S', '-m', 'test'], environmentAssignments: ['PATH=/bin'] },
 	 * 	{ keyword: 'npm', args: ['install'] }
 	 * ]`.
 	 */
@@ -279,7 +279,8 @@ export class TreeSitterCommandParser extends Disposable {
 
 	/**
 	 * Splits enough shell syntax for sandbox allow-listing: whitespace separates
-	 * tokens, quotes are removed, and backslash escapes preserve the escaped char.
+	 * tokens, quotes are removed, and backslash escapes preserve the escaped char
+	 * unless it is a line break.
 	 */
 	private _splitCommandTokens(commandText: string): string[] {
 		const tokens: string[] = [];
@@ -289,7 +290,10 @@ export class TreeSitterCommandParser extends Disposable {
 
 		for (const char of commandText.trim()) {
 			if (escaping) {
-				current += char;
+				// The shell drops an escaped line break, which continues the line.
+				if (char !== '\n') {
+					current += char;
+				}
 				escaping = false;
 				continue;
 			}
