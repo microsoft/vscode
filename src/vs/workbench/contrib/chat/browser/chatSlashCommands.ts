@@ -5,7 +5,7 @@
 
 import { timeout } from '../../../../base/common/async.js';
 import { MarkdownString, isMarkdownString } from '../../../../base/common/htmlContent.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
@@ -19,13 +19,14 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { IChatAgentService } from '../common/participants/chatAgents.js';
 import { ChatContextKeys } from '../common/actions/chatContextKeys.js';
-import { IChatSlashCommandService } from '../common/participants/chatSlashCommands.js';
+import { IChatSlashCommandService, IChatSlashData } from '../common/participants/chatSlashCommands.js';
 import { IChatService } from '../common/chatService/chatService.js';
-import { IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, SessionType } from '../common/chatSessionsService.js';
+import { ChatSessionForkError, IChatSessionsService, IChatSessionProviderOptionGroup, IChatSessionProviderOptionItem, isAgentHostTarget, SessionType } from '../common/chatSessionsService.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatPermissionLevel } from '../common/constants.js';
 import { getChatSessionType, isUntitledChatSession } from '../common/model/chatUri.js';
 import { ACTION_ID_NEW_CHAT } from './actions/chatActions.js';
 import { ChatSubmitAction, OpenModePickerAction, OpenModelPickerAction } from './actions/chatExecuteActions.js';
+import { forkPromptOptimisticInput, parseForkPromptArgument } from './actions/chatForkActions.js';
 import { ManagePluginsAction } from './actions/chatPluginActions.js';
 import { ConfigureToolsAction } from './actions/chatToolActions.js';
 import { IAgentSessionsService } from './agentSessions/agentSessionsService.js';
@@ -34,7 +35,6 @@ import { toAgentHostBackendSessionUri } from './agentSessions/agentHost/agentHos
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { CONFIGURE_INSTRUCTIONS_ACTION_ID } from './promptSyntax/attachInstructionsAction.js';
-import { showConfigureHooksQuickPick } from './promptSyntax/hookActions.js';
 import { CONFIGURE_PROMPTS_ACTION_ID } from './promptSyntax/runPromptAction.js';
 import { CONFIGURE_SKILLS_ACTION_ID } from './promptSyntax/skillActions.js';
 import { IChatWidgetService } from './chat.js';
@@ -45,6 +45,33 @@ import { AICustomizationManagementCommands, AICustomizationManagementSection } f
 import { IChatPetService } from './chatPetService.js';
 import { CHAT_PET_BLOBBY_COMMAND_ID } from './chatPetColors.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../platform/chat/common/sessionArchiveActions.js';
+
+/** Registers `/clear`, which `clear` runs for the chat it is submitted in, described in the configured archive wording. */
+export function registerClearSlashCommand(slashCommandService: IChatSlashCommandService, configurationService: IConfigurationService, options: Pick<IChatSlashData, 'silent' | 'bypassesRequest'>, clear: (sessionResource: URI) => Promise<void>): IDisposable {
+	const store = new DisposableStore();
+	const registration = store.add(new MutableDisposable());
+	const register = () => {
+		const wording = getChatSessionArchiveActionWording(configurationService);
+		registration.clear();
+		registration.value = slashCommandService.registerSlashCommand({
+			...options,
+			command: 'clear',
+			detail: wording === ChatSessionArchiveActionWording.MarkAsDone
+				? nls.localize('clear.markDone', "Start a new chat and mark the current one as done")
+				: nls.localize('clear.archive', "Start a new chat and archive the current one"),
+			sortText: 'z2_clear',
+			executeImmediately: true,
+			locations: [ChatAgentLocation.Chat]
+		}, (_prompt, _progress, _history, _location, sessionResource) => clear(sessionResource));
+	};
+	register();
+	store.add(configurationService.onDidChangeConfiguration(event => {
+		if (event.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
+			register();
+		}
+	}));
+	return store;
+}
 
 export class ChatSlashCommandsContribution extends Disposable {
 
@@ -91,29 +118,13 @@ export class ChatSlashCommandsContribution extends Disposable {
 		}, async () => {
 			await commandService.executeCommand(CHAT_PET_BLOBBY_COMMAND_ID);
 		}));
-		const clearCommandRegistration = this._register(new MutableDisposable());
-		const registerClearCommand = () => {
-			const wording = getChatSessionArchiveActionWording(configurationService);
-			clearCommandRegistration.clear();
-			clearCommandRegistration.value = slashCommandService.registerSlashCommand({
-				command: 'clear',
-				detail: wording === ChatSessionArchiveActionWording.MarkAsDone
-					? nls.localize('clear.markDone', "Start a new chat and mark the current one as done")
-					: nls.localize('clear.archive', "Start a new chat and archive the current one"),
-				sortText: 'z2_clear',
-				executeImmediately: true,
-				locations: [ChatAgentLocation.Chat]
-			}, async (_prompt, _progress, _history, _location, sessionResource) => {
+		// The Agents window has its own `/clear`, for its sessions: see `clearSlashCommand.contribution.ts`.
+		if (!this.environmentService.isSessionsWindow) {
+			this._register(registerClearSlashCommand(slashCommandService, configurationService, {}, async sessionResource => {
 				agentSessionsService.getSession(sessionResource)?.setArchived(true);
 				commandService.executeCommand(ACTION_ID_NEW_CHAT);
-			});
-		};
-		registerClearCommand();
-		this._register(configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(ChatSessionArchiveActionWordingSettingId)) {
-				registerClearCommand();
-			}
-		}));
+			}));
+		}
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'hooks',
 			detail: nls.localize('hooks', "Configure hooks"),
@@ -122,12 +133,8 @@ export class ChatSlashCommandsContribution extends Disposable {
 			silent: true,
 			locations: [ChatAgentLocation.Chat],
 			sessionTypes: [SessionType.Local, SessionType.AgentHostCopilot],
-		}, async (_prompt, _progress, _history, _location, sessionResource) => {
-			if (getChatSessionType(sessionResource) === SessionType.AgentHostCopilot) {
-				await commandService.executeCommand(AICustomizationManagementCommands.OpenEditor, AICustomizationManagementSection.Hooks);
-			} else {
-				await instantiationService.invokeFunction(showConfigureHooksQuickPick);
-			}
+		}, async () => {
+			await commandService.executeCommand(AICustomizationManagementCommands.OpenEditor, AICustomizationManagementSection.Hooks);
 		}));
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'models',
@@ -227,13 +234,49 @@ export class ChatSlashCommandsContribution extends Disposable {
 			sortText: 'z2_fork',
 			executeImmediately: true,
 			silent: true,
+			completionVariants: [
+				{ label: '/fork', insertText: '', executeImmediately: true },
+				{ label: '/fork <prompt>', insertText: '/fork ', detail: nls.localize('fork.promptDetail', "Fork conversation and send a prompt"), argumentHint: nls.localize('fork.promptArgumentHint', "prompt") },
+			],
+			optimisticInput: forkPromptOptimisticInput,
 			locations: [ChatAgentLocation.Chat],
 			when: ContextKeyExpr.or(
 				ChatContextKeys.lockedToCodingAgent.negate(),
 				ChatContextKeys.chatSessionSupportsFork
 			),
-		}, async (_prompt, _progress, _history, _location, sessionResource) => {
+		}, async (prompt, _progress, _history, _location, sessionResource, _token, options, executionContext) => {
+			// The callback normally receives a trimmed remainder. Retain the original
+			// input for the offset used to rebase inline attachment references.
+			const input = executionContext?.input ?? `/fork${prompt ? ` ${prompt}` : ''}`;
+			const commandEnd = input.indexOf('/fork') + '/fork'.length;
+			// Only agent-host chats can send a prompt in the fork; other chats fork without it.
+			const forkPrompt = isAgentHostTarget(getChatSessionType(sessionResource)) ? parseForkPromptArgument(input.slice(commandEnd)) : undefined;
+			if (forkPrompt) {
+				try {
+					await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource, {
+						initialMessage: {
+							text: forkPrompt.text,
+							textOffset: commandEnd + forkPrompt.offset,
+							requestOptions: options ? {
+								attachedContext: options.attachedContext,
+								resolvedVariables: options.resolvedVariables,
+							} : undefined,
+						},
+					});
+				} catch (error) {
+					// The fork may already have the prompt. Its outcome is reported with a way to
+					// inspect the fork, so the prompt does not return to the composer to resend.
+					if (!(error instanceof ChatSessionForkError)) {
+						throw error;
+					}
+				}
+				// The submitting widget owns this draft until this command
+				// settles; see `forkPromptOptimisticInput`.
+				return { followUp: [], preserveInput: true };
+			}
+
 			await commandService.executeCommand('workbench.action.chat.forkConversation', sessionResource);
+			return undefined;
 		}));
 		this._store.add(slashCommandService.registerSlashCommand({
 			command: 'rename',

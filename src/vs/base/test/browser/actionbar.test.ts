@@ -9,6 +9,8 @@ import { Action, Separator } from '../../common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
 import { createToggleActionViewItemProvider, ToggleActionViewItem, unthemedToggleStyles } from '../../browser/ui/toggle/toggle.js';
 import { ActionViewItem } from '../../browser/ui/actionbar/actionViewItems.js';
+import { $, append } from '../../browser/dom.js';
+import { toDisposable } from '../../common/lifecycle.js';
 
 suite('Actionbar', () => {
 
@@ -61,6 +63,60 @@ suite('Actionbar', () => {
 		assert.strictEqual(actionbar.hasAction(a1), true);
 		actionbar.clear();
 		assert.strictEqual(actionbar.hasAction(a1), false);
+	});
+
+	for (const focusElsewhere of [false, true]) {
+		test(`clear preserves focus only while the action bar owns it (focus elsewhere: ${focusElsewhere})`, () => {
+			const container = append(document.body, $('div'));
+			store.add(toDisposable(() => container.remove()));
+			const button = append(container, $('button'));
+			const actionbar = store.add(new ActionBar(container));
+			const action = store.add(new Action('action', 'Action'));
+			actionbar.push(action);
+			actionbar.focus(0);
+			assert.strictEqual(actionbar.isFocused(0), true);
+
+			if (focusElsewhere) {
+				button.focus();
+			}
+			actionbar.clear();
+			actionbar.push(action);
+
+			assert.deepStrictEqual({
+				actionFocused: actionbar.isFocused(0),
+				buttonFocused: document.activeElement === button,
+			}, { actionFocused: !focusElsewhere, buttonFocused: focusElsewhere });
+		});
+	}
+
+	test('keyboard navigation and the tab stop skip items marked inert', () => {
+		const container = append(document.body, $('div'));
+		store.add(toDisposable(() => container.remove()));
+		const actionbar = store.add(new ActionBar(container));
+		const actions = ['a', 'b', 'c', 'd'].map(id => store.add(new Action(id, id)));
+		const items = () => [...container.querySelectorAll<HTMLElement>('.action-item')];
+		const labels = () => [...container.querySelectorAll<HTMLElement>('.action-label')];
+		const focused = () => labels().indexOf(document.activeElement as HTMLElement);
+		const press = (key: string, keyCode: number) => {
+			document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true }));
+			return focused();
+		};
+		actionbar.push(actions[0]);
+		items()[0].inert = true;
+		actionbar.push(actions.slice(1));
+		const tabStops = labels().map(label => label.tabIndex);
+		items()[2].inert = true;
+		actionbar.focus();
+		const first = focused();
+		const navigation = [press('ArrowRight', 39), press('ArrowRight', 39), press('ArrowLeft', 37), press('Home', 36), press('End', 35)];
+		actionbar.setFocusable(false);
+		actionbar.setFocusable(true);
+		assert.deepStrictEqual({ tabStops, first, navigation, refocusable: labels().map(label => label.tabIndex) }, {
+			tabStops: [-1, 0, -1, -1],
+			first: 1,
+			navigation: [3, 1, 3, 1, 3],
+			refocusable: [-1, 0, -1, -1],
+		});
 	});
 
 	suite('ToggleActionViewItemProvider', () => {

@@ -5,7 +5,7 @@
 
 import { IStringDictionary } from '../../../../../../base/common/collections.js';
 import { IJSONSchema } from '../../../../../../base/common/jsonSchema.js';
-import { ILanguageModelConfigurationSchema } from '../../../common/languageModels.js';
+import { ILanguageModelConfigurationSchema, isDisabledEnumValue } from '../../../common/languageModels.js';
 import { modelConfigurationSourceKey, isModelConfigurationDefault } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
 import { localize } from '../../../../../../nls.js';
 
@@ -95,7 +95,7 @@ export function extractSchemaDefaults(schema: ILanguageModelConfigurationSchema 
  * as an invalid override. A value is kept only when its property is declared and every
  * constraint this understands is satisfied:
  *   1. Keys absent from the current schema are dropped (removed properties).
- *   2. `enum` and `const` must contain the value.
+ *   2. `enum` and `const` must contain the value, and `enumItemDisabled` must not mark it.
  *   3. `type` must match, including a union of types.
  *   4. Numeric bounds and string `pattern`/length are enforced when declared.
  * A property using a composite schema (`anyOf`, `oneOf`, `allOf`, `not`, `$ref`) is failed
@@ -131,7 +131,7 @@ function satisfiesPropertySchema(value: unknown, schema: IJSONSchema): boolean {
 	if (schema.const !== undefined && value !== schema.const) {
 		return false;
 	}
-	if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+	if (Array.isArray(schema.enum) && (!schema.enum.includes(value) || isDisabledEnumValue(value, schema))) {
 		return false;
 	}
 	if (schema.type !== undefined) {

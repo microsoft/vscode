@@ -3,11 +3,27 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { ConnectorStatus, CopilotSession } from '@github/copilot-sdk';
+import type { ConnectorStatus, CopilotSession } from '@microsoft/copilot-sdk';
 import { raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage, isCancellationError } from '../../../../base/common/errors.js';
 import { ILogService } from '../../../log/common/log.js';
+
+/** One Connector-owned runtime MCP server. */
+export interface ICopilotConnectorServer {
+	/** Canonical Connector name, used for targeted reconciliation. */
+	readonly connectorName: string;
+	/** Catalog display name, falling back to {@link connectorName}. */
+	readonly displayName: string;
+}
+
+/** The Connector-owned runtime servers of one SDK session and whether the account must authorize Connectors. */
+export interface ICopilotConnectorServers {
+	/** Keyed by runtime server ID, which is also the MCP server name. */
+	readonly servers: ReadonlyMap<string, ICopilotConnectorServer>;
+	/** The runtime reports that the session account lacks the Connector authorization scope. */
+	readonly authorizationRequired: boolean;
+}
 
 /** Uses this SDK session's account handle; a failed attempt retains current state for publication and retry. */
 export async function reconcileCopilotConnectors(
@@ -20,7 +36,7 @@ export async function reconcileCopilotConnectors(
 		readonly token?: CancellationToken;
 		readonly onReconcileRequested?: (rpc: Promise<ConnectorStatus>) => void;
 	} = {},
-): Promise<{ readonly reconciled: boolean; readonly displayNames?: ReadonlyMap<string, string> }> {
+): Promise<{ readonly reconciled: boolean; readonly connectorServers?: ICopilotConnectorServers }> {
 	const { forceConnectorName, canReconcile = () => true, token = CancellationToken.None } = options;
 	let status: ConnectorStatus;
 	let reconciled = false;
@@ -59,7 +75,7 @@ export async function reconcileCopilotConnectors(
 				&& (server.status === 'stopped' || server.status === 'not_configured' || server.status === 'disabled')
 			)) {
 				logService.info(`[Copilot:${session.sessionId}] Deferring Connector MCP reconciliation to preserve stopped or disabled servers`);
-				return { reconciled, displayNames: connectorDisplayNames(current) };
+				return { reconciled, connectorServers: copilotConnectorServers(current) };
 			}
 		}
 		const reconcile = session.rpc.connectors.reconcile({
@@ -91,11 +107,30 @@ export async function reconcileCopilotConnectors(
 	}
 	return {
 		reconciled,
-		displayNames: connectorDisplayNames(status),
+		connectorServers: copilotConnectorServers(status),
 	};
 }
 
-function connectorDisplayNames(status: ConnectorStatus): ReadonlyMap<string, string> {
+/** Reads the Connector-owned runtime servers from the runtime's authoritative Connector state. */
+export function copilotConnectorServers(status: ConnectorStatus): ICopilotConnectorServers {
 	const names = new Map(status.catalog?.connectors.map(connector => [connector.name, connector.displayName.trim() || connector.name]));
-	return new Map(status.runtimeServers.map(server => [server.runtimeServerId, names.get(server.connectorName) ?? server.connectorName]));
+	return {
+		servers: new Map(status.runtimeServers.map(server => [server.runtimeServerId, {
+			connectorName: server.connectorName,
+			displayName: names.get(server.connectorName) ?? server.connectorName,
+		}])),
+		authorizationRequired: status.authorizationRequirement !== undefined,
+	};
+}
+
+const connectorRecoveryActionPattern = /"com\.github\/copilot-connector-errors"\s*:\s*\{[^{}]*"action"\s*:\s*"(?<action>reconnect|connect)"/;
+
+/**
+ * Reads how a failed Connector server's own connection is restored. The runtime reports the Connector service's
+ * structured error only inside the server's error text, after the message:
+ * `...({"com.github/copilot-connector-errors":{"action":"reconnect",...}})`.
+ */
+export function copilotConnectorRecoveryAction(error: string | undefined): 'reconnect' | 'connect' | undefined {
+	const action = error && connectorRecoveryActionPattern.exec(error)?.groups?.action;
+	return action === 'reconnect' || action === 'connect' ? action : undefined;
 }

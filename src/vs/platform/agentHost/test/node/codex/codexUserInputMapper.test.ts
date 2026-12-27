@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ChatInputRequestPurpose } from '../../../common/meta/agentChatInputRequestMeta.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { answerStrings, buildUserInputRequest, emptyUserInputResponse, userInputResponseFromAnswers } from '../../../node/codex/codexUserInputMapper.js';
-import type { ToolRequestUserInputQuestion } from '../../../node/codex/protocol/generated/v2/ToolRequestUserInputQuestion.js';
+import type { ToolRequestUserInputQuestion } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('codexUserInputMapper', () => {
 
@@ -46,6 +46,18 @@ suite('codexUserInputMapper', () => {
 		assert.deepStrictEqual(
 			userInputResponseFromAnswers([selectQuestion, textQuestion], ChatInputResponseKind.Accept, answers),
 			{ answers: { q1: { answers: ['Banana'] }, q2: { answers: ['Ada'] } } },
+		);
+	});
+
+	test('freeform-only selections do not add an empty Codex answer', () => {
+		assert.deepStrictEqual(
+			userInputResponseFromAnswers([selectQuestion], ChatInputResponseKind.Accept, {
+				q1: {
+					state: ChatInputAnswerState.Submitted,
+					value: { kind: ChatInputAnswerValueKind.Selected, value: '', freeformValues: ['Cherry'] },
+				},
+			}),
+			{ answers: { q1: { answers: ['Cherry'] } } },
 		);
 	});
 

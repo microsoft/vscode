@@ -11,8 +11,8 @@ import { URI } from '../../../../base/common/uri.js';
 import { IChatRequestTranscriptContextVariableEntry } from '../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import { localize } from '../../../../nls.js';
 import { IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { GITHUB_REMOTE_FILE_SCHEME, ISession } from '../../../services/sessions/common/session.js';
-import { IGitHubPullRequestContext, IGitHubPullRequestSummary } from '../common/types.js';
+import { GITHUB_REMOTE_FILE_SCHEME, ISession } from '../../../../workbench/services/sessions/common/session.js';
+import { IGitHubPullRequestContext, IGitHubPullRequestSummary } from '../../../../workbench/contrib/sessions/common/github/types.js';
 
 export interface IPullRequestQuickPickItem extends IQuickPickItem {
 	readonly pullRequest: IGitHubPullRequestSummary;
@@ -126,42 +126,8 @@ export function createPullRequestQuickPickItems(pullRequests: readonly IGitHubPu
 	return items;
 }
 
-export function pullRequestMatchesQuery(pullRequest: IGitHubPullRequestSummary, query: string): boolean {
-	const normalizedQuery = query.trim().toLowerCase();
-	if (!normalizedQuery) {
-		return true;
-	}
-	return `#${pullRequest.number} ${pullRequest.title} ${pullRequest.author.login}`.toLowerCase().includes(normalizedQuery);
-}
-
-export function mergePullRequestSummaries(existing: readonly IGitHubPullRequestSummary[], incoming: readonly IGitHubPullRequestSummary[]): IGitHubPullRequestSummary[] {
-	const result = [...existing];
-	const indices = new Map(result.map((pullRequest, index) => [pullRequest.number, index]));
-	for (const pullRequest of incoming) {
-		const index = indices.get(pullRequest.number);
-		if (index === undefined) {
-			indices.set(pullRequest.number, result.length);
-			result.push(pullRequest);
-		} else {
-			const current = result[index];
-			result[index] = {
-				...current,
-				...pullRequest,
-				reviewRequestedFromViewer: current.reviewRequestedFromViewer || pullRequest.reviewRequestedFromViewer,
-				assignedToViewer: current.assignedToViewer || pullRequest.assignedToViewer,
-			};
-		}
-	}
-	return result;
-}
-
 export function createPullRequestBootstrapPrompt(pullRequest: IGitHubPullRequestSummary): string {
 	return `Initialize this session for pull request #${pullRequest.number}. The attached JSON is a complete pull request snapshot. For future questions about this pull request, use the attached snapshot as the primary source and do not fetch pull request data or run tools unless the user explicitly asks for refreshed information or the requested information is absent from the snapshot. Do not inspect or modify files, use tools, or take any other action until the user sends a visible follow-up request. Reply only with "Ready".`;
-}
-
-/** Builds the URL of a pull request on github.com, or on `enterpriseHost` when the account is on GitHub Enterprise. */
-export function createPullRequestUrl(owner: string, repo: string, pullRequestNumber: number, enterpriseHost?: string): string {
-	return URI.from({ scheme: 'https', authority: enterpriseHost ?? 'github.com', path: `/${owner}/${repo}/pull/${pullRequestNumber}` }).toString();
 }
 
 export function createPullRequestContextAttachment(context: IGitHubPullRequestContext): IChatRequestTranscriptContextVariableEntry {

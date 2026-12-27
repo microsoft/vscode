@@ -7,11 +7,15 @@ import type { CCAModel } from '@vscode/copilot-api';
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
-import { CancellationError } from '../../../../base/common/errors.js';
+import { equals as arraysEqual } from '../../../../base/common/arrays.js';
 import { DeferredPromise, disposableTimeout, Limiter, raceCancellationError, raceTimeout, Sequencer, SequencerByKey, ThrottlerByKey } from '../../../../base/common/async.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { fetchResourceMetadata } from '../../../../base/common/oauth.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
+import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { equals } from '../../../../base/common/objects.js';
 import { type IObservable, observableValue } from '../../../../base/common/observable.js';
@@ -28,19 +32,20 @@ import { IProductService } from '../../../product/common/productService.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { IAgentHostStartupPerformance } from '../agentHostStartupPerformance.js';
 import { createSchema, platformRootSchema, platformSessionSchema, schemaProperty, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey, AgentHostMcpServersConfigKey, AgentHostWorkspaceTrustConfigKey, type ISchemaProperty, type SessionMode } from '../../common/agentHostSchema.js';
+import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { createPricingMetaFromBilling, normalizeCAPIBilling, type ICAPIModelBilling } from '../../common/meta/agentModelMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaProperty, createContextSizeConfigSchemaPropertyFromLimits, getModelContextSize } from '../../common/agentModelConfiguration.js';
 import { CHATGPT_SUBSCRIPTION_MODEL_SOURCE_ID, createAgentModelGroupMeta, createAgentModelSourceMeta } from '../../common/agentModelSource.js';
 import { withCodexSessionModel } from '../../common/meta/codexSessionModel.js';
-import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
-import { AgentHostConfigKey, agentHostCustomizationConfigSchema } from '../../common/agentHostCustomizationConfig.js';
+import { AgentSystemNotificationKind, AgentSystemNotificationSeverity, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
+import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { AgentSdkSetupChannel } from '../agentSdkSetupChannel.js';
 import { CODEX_ACCOUNT_META_KEY, CODEX_ACCOUNT_REFRESH_REQUEST_KEY, CODEX_ACCOUNT_SIGN_IN_REQUEST_KEY, CODEX_ACCOUNT_SIGN_OUT_REQUEST_KEY, type ICodexAccountInfo } from '../../common/codexAccount.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel, resolveDefaultReasoningEffort } from '../../common/reasoningEffort.js';
-import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentSession, fixedChatOwnerRef, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, AgentWorkingDirectoryChangedError, CODEX_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatConfigCompletionsParams, IAgentChatContext, IAgentChatDataChange, IAgentChatHistoryChange, IAgentChatMetadata, type IAgentChatMetadataOptions, IAgentChats, IAgentCreateChatForkSource, IAgentCreateChatResult, IAgentCreateChatOptions, IAgentDescriptor, IAgentDiscoveredChat, IAgentListedChat, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, IAgentSpawnChatEvent, IMcpNotification, resolveAgentChatContext, resolveAgentHostInstructions, type AgentProvider, type AuthenticateParams } from '../../common/agent.js';
-import { AgentHostCodexAgentBinaryArgsEnvVar, AgentHostCodexAgentCodexHomeEnvVar } from '../../common/agentService.js';
+import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentSession, fixedChatOwnerRef, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, AgentWorkingDirectoryChangedError, CODEX_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatConfigCompletionsParams, IAgentChatContext, IAgentChatDataChange, IAgentChatHistoryChange, IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, IAgentChats, IAgentCreateChatForkSource, IAgentCreateChatResult, IAgentCreateChatOptions, IAgentDescriptor, IAgentDiscoveredChat, IAgentListedChat, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPermissionResponseContext, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, isUserPermissionDecision, IAgentSpawnChatEvent, IMcpNotification, resolveAgentChatContext, resolveAgentHostInstructions, type AgentProvider, type AuthenticateParams } from '../../common/agent.js';
+import { AgentHostCodexAgentBinaryArgsEnvVar, AgentHostCodexAgentCodexHomeEnvVar, AgentHostCodexTurnEditsWaitMsEnvVar } from '../../common/agentService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { AHP_AUTH_REQUIRED, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { AHP_AUTH_REQUIRED, isMcpServerAuthenticateTarget, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ActionType, isChatAction, type SessionAction, type ChatAction } from '../../common/state/sessionActions.js';
 import { parseLeadingSlashCommand } from '../../common/agentHostSlashCommand.js';
 import type { ConfigSchema, ModelSelection, ProtectedResourceMetadata, ToolDefinition, AgentSelection } from '../../common/state/protocol/state.js';
@@ -51,13 +56,12 @@ import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { ActiveClientToolSet } from '../activeClientState.js';
 import { CodexChatDiscovery } from './codexChatDiscovery.js';
 import { CodexChatHistory } from './codexChatHistory.js';
-import type { InitializeResponse } from './protocol/generated/InitializeResponse.js';
 import { applyMcpServerRuntimeStates, McpCustomizationController } from '../shared/mcpCustomizationController.js';
-import { buildCodexMcpReadResult, CodexMcpInventory, codexMcpListToInventory, codexMcpServersFromConfig, codexMcpToolsChanged, codexStartupErrorNeedsAuth, injectCodexMcpAuthTokens, inventoryToSdkServers, normalizeCodexMcpResourceUrl, toCodexMcpServerJson, translateCodexMcpStartupState, type ICodexMcpServerConfigJson } from './codexMcpServers.js';
+import { buildCodexMcpReadResult, CodexMcpInventory, codexMcpListToInventory, codexMcpServersFromConfig, codexMcpToolsChanged, codexStartupErrorNeedsAuth, injectCodexMcpAuthTokens, inventoryToSdkServers, normalizeCodexMcpResourceUrl, toCodexMcpServerJson, translateCodexMcpStartupState, type ICodexMcpAuthToken, type ICodexMcpServerConfigJson } from './codexMcpServers.js';
 import { codexHooksToContainers, codexSelectedCapabilityRootCandidates, codexSkillsToContainers, discoverCodexWorkspaceAgents, discoverCodexWorkspaceInstructions, discoverCodexWorkspaceSkills, excludeCodexWorkspaceSkillDuplicates } from './codexCustomizations.js';
 import { CodexClientCustomizationStore, codexAgentRoleToml, codexClientSkillInstructions, codexCustomizationConfig, codexMcpServersFromDefinitions, codexMcpServersFromPlugins, codexPluginMcpServerSources, parsedPluginChildren, type ICodexClientPlugin } from './codexClientCustomizations.js';
 import { IAgentHostCustomizationEnablementService, targetForUnownedMcpServer } from '../agentHostCustomizationEnablementService.js';
-import { isCustomizationSdkEligible, resolveCustomizationEnablement, targetForMcpServer } from '../shared/customizationEnablementGate.js';
+import { isCustomizationSdkEligible, publishedCustomizationEnablement, resolveCustomizationEnablement, targetForMcpServer } from '../shared/customizationEnablementGate.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { buildElicitationRequest, cancelledElicitationResponse, declinedElicitationResponse, elicitationResponseFromAnswers } from './codexElicitationMapper.js';
 import { McpAuthRequiredReason, McpServerStatus, type AhpMcpUiHostCapabilities, type Customization, type McpServerState } from '../../common/state/protocol/channels-session/state.js';
@@ -76,8 +80,10 @@ import { IAgentHostSessionTitleSignal } from '../agentHostSessionTitleSignal.js'
 import { IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
 import { MODEL_REFRESH_BASE_DELAY_MS, MODEL_REFRESH_MAX_ATTEMPTS, MODEL_REFRESH_MAX_DELAY_MS, modelRefreshBackoff } from '../shared/modelRefreshRetry.js';
 import { AGENT_HOST_WORKSPACELESS_INSTRUCTIONS } from '../shared/workspacelessInstructions.js';
+import { ensureWorkspacelessScratchDir } from '../workspacelessScratchDir.js';
 import { IAgentHostCheckpointService } from '../../common/agentHostCheckpointService.js';
 import { ISessionDataService, MAX_TERMINAL_OUTPUT_BYTES } from '../../common/sessionDataService.js';
+import { IAgentHostFileEditCoordinator } from '../agentHostFileEditCoordinator.js';
 import { ICopilotApiService } from '../shared/copilotApiService.js';
 import { extractForwardedErrorInfo } from '../shared/proxyChatError.js';
 import { IAgentHostWorktreeIsolation, type IAgentHostWorktreePendingState } from '../shared/worktreeIsolation.js';
@@ -88,24 +94,25 @@ import { PendingRequestRegistry } from '../../common/pendingRequestRegistry.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
 import { CodexAppServerClient, JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError, transportFromChildProcess, type ICodexAppServerClient, type ServerRequestHandlerResult } from './codexAppServerClient.js';
 import { decodeCodexChat, encodeCodexChat, type ICodexPersistedChat } from './codexChatBacking.js';
-import { CodexSdkPackage, codexPackageSuffix, codexBinaryTriple, resolveCodexDevSdkRoot } from './codexSdk.js';
+import { CodexSdkPackage, codexPackageSuffix, codexBinaryTriple, resolveCodexBinaryPath, resolveCodexDevSdkRoot } from './codexSdk.js';
 import { CODEX_PORTABLE_HISTORY_HEADER, ICodexProxyService, type ICodexProxyHandle } from './codexProxyService.js';
 import { GITHUB_MCP_SERVER_NAME, resolveGitHubMcpServerConfiguration } from '../shared/githubMcpServer.js';
 import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
 import { captureCopilotTelemetryContext } from '../shared/copilotSkuTelemetry.js';
 import { AGENT_MERGE_GITHUB_TOOL_RESTRICTION, getAgentMergeGitHubToolRestriction, isAgentMergeRestrictedMcpServer, isGitHubMcpToolName } from '../shared/agentMergeToolRestrictions.js';
 import { createCodexSessionMapState, extractUserInputText, finalizeCodexTurnMapState, mapAgentMessageDelta, mapCommandExecutionOutputDelta, mapFileChangeOutputDelta, mapFileChangePatchUpdated, mapItemCompleted, mapItemStarted, mapMcpToolCallProgress, mapReasoningSummaryPartAdded, mapReasoningSummaryTextDelta, mapReasoningTextDelta, mapTokenUsageModelCallCompleted, mapTokenUsageUpdated, mapTurnCompleted, mapTurnStarted, shouldRecoverCommandCompletion, type ICodexSessionMapState } from './codexMapAppServerEvents.js';
-import type { ThreadTokenUsageUpdatedNotification } from './protocol/generated/v2/ThreadTokenUsageUpdatedNotification.js';
 import { unwrapShellInvocation } from './codexShellCommand.js';
 import { planForkedTurnIdMap, resolveForkBoundary } from './codexForkPlan.js';
 import { resolveCodexInput } from './codexPromptResolver.js';
 import { buildUserInputRequest, emptyUserInputResponse, userInputResponseFromAnswers } from './codexUserInputMapper.js';
 import { replayThreadToTurns, type ICodexReplayedCommand } from './codexReplayMapper.js';
 import { codexRetainedCommandOutputContent, shouldRetainCodexCommandOutput } from './codexTerminalOutput.js';
+import { storeCodexTurnDiffs } from './codexTurnDiff.js';
+import { CodexTurnDiffTracker } from './codexTurnDiffTracker.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CodexSessionMetadataStore } from './codexSessionMetadataStore.js';
-import { buildCodexLaunchConfig, buildCodexResumeParams, codexPermissionProfile, codexPermissionProfileReadRoots, CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY } from './codexLaunchConfig.js';
+import { buildCodexLaunchConfig, buildCodexResumeParams, codexPermissionProfile, codexPermissionProfileReadRoots, codexServiceTierOverride, CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY } from './codexLaunchConfig.js';
 import { codexDelegationDisplayText } from './codexDelegation.js';
 import { THREAD_LIST_MAX_PAGES, collectThreadListPages } from './codexThreadList.js';
 import { ICodexRolloutMetadata, ICodexRolloutModel, readCodexRolloutMetadata } from './codexRolloutMetadata.js';
@@ -113,65 +120,72 @@ import { codexAccountRateLimitsFromResponse, codexAccountStateFromResponse, type
 import { getCodexAccountTelemetryContext } from './codexAccountTelemetry.js';
 import type { IAgentProviderTurnTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { CodexProfileImageStore, fetchCodexProfileImage } from './codexProfileImage.js';
-import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowBoolean, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowWebSearchMode, resolveCodexPermissions, type CodexApprovalPolicy, type CodexPermissionsPreset, type ICodexResolvedPermissions } from './codexSessionConfigKeys.js';
-import type { ReasoningEffort } from './protocol/generated/ReasoningEffort.js';
-import type { ReasoningSummary } from './protocol/generated/ReasoningSummary.js';
-import type { Personality } from './protocol/generated/Personality.js';
-import type { WebSearchMode } from './protocol/generated/WebSearchMode.js';
-import type { SandboxMode } from './protocol/generated/v2/SandboxMode.js';
-import type { SelectedCapabilityRoot } from './protocol/generated/v2/SelectedCapabilityRoot.js';
-import type { CommandExecutionApprovalDecision } from './protocol/generated/v2/CommandExecutionApprovalDecision.js';
-import type { CommandExecutionRequestApprovalParams } from './protocol/generated/v2/CommandExecutionRequestApprovalParams.js';
-import type { CommandExecutionRequestApprovalResponse } from './protocol/generated/v2/CommandExecutionRequestApprovalResponse.js';
-import type { FileChangeApprovalDecision } from './protocol/generated/v2/FileChangeApprovalDecision.js';
-import type { FileChangeRequestApprovalParams } from './protocol/generated/v2/FileChangeRequestApprovalParams.js';
-import type { FileChangeRequestApprovalResponse } from './protocol/generated/v2/FileChangeRequestApprovalResponse.js';
-import type { PermissionsRequestApprovalParams } from './protocol/generated/v2/PermissionsRequestApprovalParams.js';
-import type { PermissionsRequestApprovalResponse } from './protocol/generated/v2/PermissionsRequestApprovalResponse.js';
-import type { DynamicToolSpec } from './protocol/generated/v2/DynamicToolSpec.js';
-import type { DynamicToolCallParams } from './protocol/generated/v2/DynamicToolCallParams.js';
-import type { DynamicToolCallResponse } from './protocol/generated/v2/DynamicToolCallResponse.js';
-import type { DynamicToolCallOutputContentItem } from './protocol/generated/v2/DynamicToolCallOutputContentItem.js';
-import type { ToolRequestUserInputParams } from './protocol/generated/v2/ToolRequestUserInputParams.js';
-import type { ToolRequestUserInputQuestion } from './protocol/generated/v2/ToolRequestUserInputQuestion.js';
-import type { ToolRequestUserInputResponse } from './protocol/generated/v2/ToolRequestUserInputResponse.js';
-import type { JsonValue } from './protocol/generated/serde_json/JsonValue.js';
-import type { GetAccountResponse } from './protocol/generated/v2/GetAccountResponse.js';
-import type { GetAccountRateLimitsResponse } from './protocol/generated/v2/GetAccountRateLimitsResponse.js';
-import type { GetAuthStatusResponse } from './protocol/generated/GetAuthStatusResponse.js';
-import type { LoginAccountResponse } from './protocol/generated/v2/LoginAccountResponse.js';
-import type { ModelListResponse } from './protocol/generated/v2/ModelListResponse.js';
-import type { Thread } from './protocol/generated/v2/Thread.js';
-import type { ThreadListResponse } from './protocol/generated/v2/ThreadListResponse.js';
-import type { ThreadReadResponse } from './protocol/generated/v2/ThreadReadResponse.js';
-import type { ThreadTurnsListResponse } from './protocol/generated/v2/ThreadTurnsListResponse.js';
-import type { ThreadForkResponse } from './protocol/generated/v2/ThreadForkResponse.js';
-import type { ThreadStartResponse } from './protocol/generated/v2/ThreadStartResponse.js';
-import type { ThreadResumeResponse } from './protocol/generated/v2/ThreadResumeResponse.js';
-import type { TurnCompletedNotification } from './protocol/generated/v2/TurnCompletedNotification.js';
-import type { TurnStartedNotification } from './protocol/generated/v2/TurnStartedNotification.js';
-import type { ItemStartedNotification } from './protocol/generated/v2/ItemStartedNotification.js';
-import type { ItemCompletedNotification } from './protocol/generated/v2/ItemCompletedNotification.js';
-import type { TurnStartParams } from './protocol/generated/v2/TurnStartParams.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { ListMcpServerStatusResponse } from './protocol/generated/v2/ListMcpServerStatusResponse.js';
-import type { McpServerToolCallResponse } from './protocol/generated/v2/McpServerToolCallResponse.js';
-import type { McpResourceReadResponse } from './protocol/generated/v2/McpResourceReadResponse.js';
-import type { McpServerStartupState } from './protocol/generated/v2/McpServerStartupState.js';
-import type { McpServerElicitationRequestParams } from './protocol/generated/v2/McpServerElicitationRequestParams.js';
-import type { McpServerElicitationRequestResponse } from './protocol/generated/v2/McpServerElicitationRequestResponse.js';
-import type { SkillsListResponse } from './protocol/generated/v2/SkillsListResponse.js';
-import type { HooksListResponse } from './protocol/generated/v2/HooksListResponse.js';
-import type { ItemGuardianApprovalReviewCompletedNotification } from './protocol/generated/v2/ItemGuardianApprovalReviewCompletedNotification.js';
-import type { GuardianWarningNotification } from './protocol/generated/v2/GuardianWarningNotification.js';
-import type { ThreadApproveGuardianDeniedActionResponse } from './protocol/generated/v2/ThreadApproveGuardianDeniedActionResponse.js';
-import type { ConfigReadResponse } from './protocol/generated/v2/ConfigReadResponse.js';
-import type { ConfigWriteResponse } from './protocol/generated/v2/ConfigWriteResponse.js';
+import { CodexSessionConfigKey, CODEX_DEFAULT_PERMISSIONS_PRESET, CODEX_PERMISSIONS_PRESETS, CODEX_PERMISSIONS_PRESET_LABELS, collaborationModeKind, getCodexAutonomousSessionConfig, migrateCodexPermissionValues, narrowAdditionalDirectories, narrowBoolean, narrowPersonality, narrowReasoningEffort, narrowReasoningSummary, narrowWebSearchMode, resolveCodexPermissions, restrictCodexPermissions, type CodexApprovalPolicy, type CodexPermissionsPreset, type ICodexResolvedPermissions } from './codexSessionConfigKeys.js';
+import type {
+	CollabAgentTool,
+	CommandExecutionApprovalDecision,
+	CommandExecutionRequestApprovalParams,
+	CommandExecutionRequestApprovalResponse,
+	ConfigReadResponse,
+	ConfigWriteResponse,
+	DynamicToolCallOutputContentItem,
+	DynamicToolCallParams,
+	DynamicToolCallResponse,
+	DynamicToolSpec,
+	FileChangeApprovalDecision,
+	FileChangeRequestApprovalParams,
+	FileChangeRequestApprovalResponse,
+	GetAccountRateLimitsResponse,
+	GetAccountResponse,
+	GetAuthStatusResponse,
+	GuardianWarningNotification,
+	HooksListResponse,
+	InitializeResponse,
+	ItemCompletedNotification,
+	ItemGuardianApprovalReviewCompletedNotification,
+	ItemStartedNotification,
+	JsonValue,
+	ListMcpServerStatusResponse,
+	LoginAccountResponse,
+	McpResourceReadResponse,
+	McpServerElicitationRequestParams,
+	McpServerElicitationRequestResponse,
+	McpServerStartupState,
+	McpServerToolCallResponse,
+	ModelListResponse,
+	PermissionsRequestApprovalParams,
+	PermissionsRequestApprovalResponse,
+	Personality,
+	ReasoningEffort,
+	ReasoningSummary,
+	SandboxMode,
+	SelectedCapabilityRoot,
+	SkillsListResponse,
+	Thread,
+	ThreadApproveGuardianDeniedActionResponse,
+	ThreadForkResponse,
+	ThreadListResponse,
+	ThreadReadResponse,
+	ThreadResumeResponse,
+	ThreadStartResponse,
+	ThreadTokenUsageUpdatedNotification,
+	ThreadTurnsListResponse,
+	ToolRequestUserInputParams,
+	ToolRequestUserInputQuestion,
+	ToolRequestUserInputResponse,
+	TurnCompletedNotification,
+	TurnDiffUpdatedNotification,
+	TurnSettingsUpdateResponse,
+	TurnStartParams,
+	TurnStartedNotification,
+	UserInput,
+	WebSearchMode,
+} from './protocol/generated/codexProtocol.js';
 import { ensurePortableCodexProxyProvider } from './codexProviderConfiguration.js';
-import { parseCodexModelSelection, toCodexModelSelectionId, toCodexModelProvider } from '../../common/codexModelSelection.js';
+import { CODEX_COPILOT_MODEL_PROVIDER, parseCodexModelSelection, toCodexModelSelectionId, toCodexModelProvider } from '../../common/codexModelSelection.js';
 export { parseCodexModelSelection, toCodexModelSelectionId } from '../../common/codexModelSelection.js';
 import { reportCodexProviderSwitch } from './codexProviderSwitchTelemetry.js';
-import { formatGuardianDenialNotification, formatGuardianReviewStatusNotification, summarizeGuardianReviewAction, toGuardianAssessmentEventJson } from './codexGuardianReview.js';
+import { formatGuardianApprovalMessage, formatGuardianDenialNotification, formatGuardianReviewStatusNotification, summarizeGuardianReviewAction, toGuardianAssessmentEventJson } from './codexGuardianReview.js';
 import { CodexThreadCreationSequencer } from './codexThreadCreationSequencer.js';
 import { CODEX_COMPACT_SLASH_COMMAND } from '../codexCompactCommand.js';
 
@@ -189,9 +203,13 @@ const CODEX_DESKTOP_ROLLOUT_PREFIX_CONCURRENCY = 8;
 const CODEX_COLD_SESSION_READ_CONCURRENCY = 8;
 const CODEX_THREAD_TURNS_PAGE_SIZE = 100;
 const CODEX_ON_DEMAND_CONNECTION_TIMEOUT_MS = 30_000;
+/** Collab calls that give an existing child more work; the child's next turns belong to the caller's current host turn. */
+const CODEX_CHILD_REUSE_TOOLS: ReadonlySet<CollabAgentTool> = new Set(['sendInput', 'resumeAgent', 'sendMessage', 'followupTask']);
 const CODEX_DESKTOP_WORKSPACE_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const CODEX_DESKTOP_SESSION_META_PATTERN = /"type"\s*:\s*"session_meta".*"payload"\s*:\s*\{[^}]*"originator"\s*:\s*"Codex Desktop"/s;
 const CODEX_GUARDIAN_TURN_INTERRUPTION_PREFIX = 'Automatic approval review rejected too many approval requests for this turn';
+/** Codex's id for running on the app-server's own machine (`codex_exec_server::LOCAL_ENVIRONMENT_ID`). */
+const CODEX_LOCAL_ENVIRONMENT_ID = 'local';
 
 function isCodexWriterLockError(error: unknown, threadId: string | undefined): error is JsonRpcError {
 	// InvalidRequest is shared by unrelated failures; Codex has no dedicated lock code.
@@ -202,6 +220,11 @@ function isCodexWriterLockError(error: unknown, threadId: string | undefined): e
 function isCodexArchivedThreadError(error: unknown, threadId: string): error is JsonRpcError {
 	return error instanceof JsonRpcError && error.code === JsonRpcErrorCode.InvalidRequest
 		&& error.message.startsWith(`session ${threadId} is archived.`);
+}
+
+/** The physical paths a native file change touched, including a move's destination. */
+function fileChangePaths(item: Extract<ItemCompletedNotification['item'], { type: 'fileChange' }>): string[] {
+	return item.changes.flatMap(change => change.kind.type === 'update' && change.kind.move_path ? [change.path, change.kind.move_path] : [change.path]);
 }
 
 function isCodexDesktopGeneratedWorkspace(cwd: string, userHome: URI): boolean {
@@ -265,6 +288,17 @@ const MCP_TOOL_APPROVAL_ANSWER_ALLOW = 'Allow';
 const MCP_TOOL_APPROVAL_ANSWER_DECLINE = '__codex_mcp_decline__';
 
 /**
+ * Message for an approval prompt. Codex's reason is model-authored text of any
+ * length, so it is sent as the message, which clients show in full, rather than
+ * as the prompt's short title. It stays a plain string so that clients render
+ * it literally, under a label that marks it as the reason given for the request.
+ */
+function codexApprovalMessage(reason: string | null | undefined, fallback: string): string {
+	const text = reason?.trim();
+	return text ? localize('codex.approval.reason', "Reason: {0}", text) : fallback;
+}
+
+/**
  * `supported_endpoints` value (on a Copilot CAPI {@link CCAModel}) that marks
  * a model as reachable through CAPI's OpenAI-shaped Responses endpoint. Codex
  * only drives models via this endpoint (the `vscode-proxy` provider uses
@@ -274,7 +308,6 @@ const MCP_TOOL_APPROVAL_ANSWER_DECLINE = '__codex_mcp_decline__';
  * chat-only models carry `/chat/completions` (neither is usable by codex).
  */
 const CODEX_RESPONSES_ENDPOINT = '/responses';
-const CODEX_COPILOT_MODEL_PROVIDER = 'vscode-proxy';
 const CODEX_COPILOT_MODEL_GROUP = 'copilot';
 const CODEX_OPENAI_MODEL_PROVIDER = 'openai';
 const CODEX_MODEL_CATALOG_TIMEOUT_MS = 15_000;
@@ -388,11 +421,7 @@ const codexSessionConfigSchema = createSchema({
 		title: localize('codex.sessionConfig.permissionsPreset', "Approvals"),
 		description: localize('codex.sessionConfig.permissionsPresetDescription', "How much Codex can do on its own before asking for approval."),
 		enum: [...CODEX_PERMISSIONS_PRESETS],
-		enumLabels: [
-			localize('codex.sessionConfig.permissionsPreset.default', "Default Permissions"),
-			localize('codex.sessionConfig.permissionsPreset.autoReview', "Auto-Review"),
-			localize('codex.sessionConfig.permissionsPreset.fullAccess', "Full Access"),
-		],
+		enumLabels: CODEX_PERMISSIONS_PRESETS.map(preset => CODEX_PERMISSIONS_PRESET_LABELS[preset]),
 		enumDescriptions: [
 			localize('codex.sessionConfig.permissionsPreset.defaultDescription', "Codex can read and edit workspace files and run routine local commands under the platform sandbox. It asks before using the internet or requesting broader access."),
 			localize('codex.sessionConfig.permissionsPreset.autoReviewDescription', "Same sandboxed access as Default, but approval requests are routed through the auto-reviewer instead of prompting you."),
@@ -595,6 +624,12 @@ function filesystemPathComparisonKey(path: string): string | undefined {
 
 const CodexPrewarmTtlMs = 60_000;
 
+/** How long a changeset read waits for the file snapshots of a running Codex turn. */
+function turnEditsWaitMs(): number {
+	const override = parseInt(process.env[AgentHostCodexTurnEditsWaitMsEnvVar] ?? '', 10);
+	return Number.isFinite(override) && override >= 0 ? override : 30_000;
+}
+
 /**
  * Per-session bookkeeping. The codex thread is owned by the shared
  * connection in {@link CodexAgent}; this struct only tracks what the
@@ -620,6 +655,8 @@ interface ICodexTargetChat {
 interface ICodexPendingSteering {
 	readonly pendingMessage: PendingMessage;
 	readonly inputText: string;
+	/** Set once codex accepts `turn/steer`. Until then, the turn it targets can still end and reject it. */
+	accepted?: boolean;
 }
 
 interface ICodexSessionHookTrust {
@@ -694,7 +731,7 @@ interface ICodexSession {
 	 * replaced with the host-resolved working directory (the isolated worktree
 	 * for worktree-isolation sessions) before `thread/start` locks the codex
 	 * subprocess `cwd`. When the client supplies none (e.g. an editor window
-	 * with no workspace folder open), a managed temp folder is lazily created
+	 * with no workspace folder open), a managed scratch directory is lazily created
 	 * as a fallback at materialize time (tracked by
 	 * {@link managedWorkingDirectory} for cleanup). Mutable so both the
 	 * worktree swap and the lazy assignment can happen after a provisional
@@ -710,7 +747,7 @@ interface ICodexSession {
 	 */
 	workingDirectories?: readonly URI[];
 	/**
-	 * Set to the temp folder created for this session when no working
+	 * Set to the scratch directory created for this session when no working
 	 * directory was supplied, so the chat-dispose ref-tracking reclaim
 	 * (see {@link CodexAgent._reclaimManagedWorkingDirectoryIfNotLive}) can
 	 * remove it. `undefined` when the client supplied a working directory.
@@ -814,6 +851,16 @@ interface ICodexSession {
 	turnStopWatch: StopWatch | undefined;
 	/** Codex app-server turn id for the active turn. */
 	currentAppTurnId: string | undefined;
+	/** App-server turn that rejected `turn/steer`. Later steering waits for the next turn instead of retrying it. */
+	steeringRejectedAppTurnId?: string;
+	/** Applied permissions stay with this turn when the saved preset changes. */
+	turnPermissions?: {
+		readonly turnId: string;
+		applied: Pick<TurnStartParams, 'approvalPolicy' | 'permissions' | 'approvalsReviewer'>;
+		readonly updates: Sequencer;
+	};
+	/** Request settings awaiting the native turn-start notification. */
+	pendingTurnPermissions?: Pick<TurnStartParams, 'approvalPolicy' | 'permissions' | 'approvalsReviewer'>;
 	/** Codex app-server turn id -> workbench-facing turn id. */
 	readonly hostTurnIdByAppTurnId: Map<string, string>;
 	/**
@@ -910,6 +957,8 @@ interface ICodexSubagent {
 	readonly parentSessionId: string;
 	/** Host-side toolCallId of the parent `spawnAgent` collab tool call (routing key). */
 	readonly toolCallId: string;
+	/** The host turn that spawned the child, retained across parent cancellation and replacement sends. */
+	readonly hostTurnId: string;
 	/**
 	 * Isolated session used to run the shared event mappers for the child
 	 * thread. Shares the parent's `sessionUri` and `acceptedForSession` memo so
@@ -1110,6 +1159,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	readonly onDidChatProgress = this._onDidChatProgress.event;
 	private readonly _pendingCommandOutputs = new WeakMap<ICodexSession, Map<string, Promise<ToolResultContent[]>>>();
 	private readonly _pendingChatProgress = new WeakMap<ICodexSession, Promise<void>>();
+	private readonly _turnDiffs = new WeakMap<ICodexSession, CodexTurnDiffTracker>();
 
 	private readonly _onDidMaterializeChat = this._register(new Emitter<IAgentMaterializeChatEvent>());
 	readonly onDidMaterializeChat = this._onDidMaterializeChat.event;
@@ -1183,6 +1233,21 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * {@link _sessionIdByThreadId}. Removed on the child's `turn/completed`.
 	 */
 	private readonly _subagentsByThreadId = new Map<string, ICodexSubagent>();
+	/**
+	 * `spawnAgent` calls that started but have not completed, keyed by calling
+	 * thread and item id, with the session that made each call. Codex starts a
+	 * child thread before the call's completion names it, so the child's first
+	 * notifications can arrive before the child is in {@link _subagentsByThreadId}.
+	 */
+	private readonly _spawnsInFlight = new Map<string, ICodexSession>();
+	/**
+	 * Notifications from unknown threads received while a spawn is in flight, replayed in order once their
+	 * thread is registered. Each keeps the edit-order position it reserved on arrival in the turn diff
+	 * tracker of every session that may own it.
+	 */
+	private readonly _unregisteredThreadNotifications = new Map<string, { readonly dispatch: () => void; readonly reserved: ReadonlyMap<ICodexSession, number> }[]>();
+	/** Which parent session and host turn own a child thread's edits; outlives the child's subagent conversation, so a reused child keeps recording. */
+	private readonly _childTurnDiffOwners = new Map<string, { readonly parentSessionId: string; hostTurnId: string }>();
 	private readonly _mcpInventory = new CodexMcpInventory();
 	private readonly _mcpPublisherSessionIdByConfiguration = new Map<string, string>();
 	private readonly _publishedMcpTopLevelIdsByConfiguration = new Map<string, Set<string>>();
@@ -1190,7 +1255,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	private readonly _directoryCustomizationSequencers = new WeakMap<ICodexSession, Sequencer>();
 	private readonly _workingDirectoryMutations = new WeakMap<ICodexSession, ICodexWorkingDirectoryChange>();
 	private readonly _mcpInventoryRefreshThrottler = this._register(new ThrottlerByKey<string>());
-	private readonly _sessionMcpDiscoveries = new Map<string, { readonly rootsSignature: string; readonly discovery: SessionMcpDiscovery; dispose(): void }>();
+	private readonly _sessionMcpDiscoveries = this._register(new DisposableMap<string, { readonly roots: readonly URI[]; readonly discovery: SessionMcpDiscovery; dispose(): void }>());
 	private readonly _pendingMcpStartupStatuses = new Map<string, Array<{ readonly client: ICodexAppServerClient; readonly name: string; readonly status: McpServerStartupState; readonly error: string | null }>>();
 	/**
 	 * OAuth bearer tokens acquired for auth-gated http MCP servers, keyed by
@@ -1202,6 +1267,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * shared app-server).
 	 */
 	private readonly _mcpAuthTokens = new Map<string, string>();
+	private readonly _mcpAuthTokensBySession = new ResourceMap<Map<string, ICodexMcpAuthToken>>();
 	/**
 	 * Association from a normalized OAuth `resource` (what the workbench
 	 * authenticates) to the normalized MCP server URL(s) it unlocks. RFC 9728
@@ -1218,6 +1284,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	private _githubAuthenticationGeneration = 0;
 	private _telemetryAuthenticationGeneration = 0;
 	private _githubMcpServerEnabled = true;
+	private _autoApprovePolicyRestricted = false;
 	/**
 	 * Whether the user has explicitly entered a Codex flow in this host process.
 	 * Provider registration, authentication replay, and ambient session listing
@@ -1306,6 +1373,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		@IAgentHostSessionTitleSignal sessionTitleSignal: IAgentHostSessionTitleSignal,
 		@IAgentHostWorktreeIsolation worktree: IAgentHostWorktreeIsolation,
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
+		@IAgentHostFileEditCoordinator private readonly _fileEditCoordinator: IAgentHostFileEditCoordinator,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IAgentHostStartupPerformance private readonly _startupPerformance: IAgentHostStartupPerformance,
 	) {
@@ -1313,6 +1381,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		this._worktree = worktree;
 		this._metadataStore = this._instantiationService.createInstance(CodexSessionMetadataStore);
 		this._githubMcpServerEnabled = this._isGitHubMcpServerEnabled();
+		this._autoApprovePolicyRestricted = this._isAutoApprovePolicyRestricted();
 		this._publishAccountInfo({ status: 'unknown' });
 		if (isAgentHostTelemetryService(this._telemetryService)) {
 			this._register(this._telemetryService.registerCopilotTelemetryProvider(this.id, () => this.getTelemetryContext()));
@@ -1328,6 +1397,16 @@ export class CodexAgent extends Disposable implements IAgent {
 			}
 		}));
 		this._register(this._gitHubEndpointService.onDidChange(() => this._handleGitHubEndpointChange()));
+		this._register(this._configurationService.onDidChatConfigChange(event => {
+			if (![CodexSessionConfigKey.PermissionsPreset, CodexSessionConfigKey.ApprovalPolicy, CodexSessionConfigKey.SandboxMode].some(key => Object.hasOwn(event.config, key))) {
+				return;
+			}
+			const sessionId = this._sessionIdByChatUri.get(event.chat);
+			const session = sessionId ? this._sessions.get(sessionId) : undefined;
+			if (session?.chatChannel?.toString() === event.chat) {
+				this._updateTurnReviewer(session);
+			}
+		}));
 		this._register(this._customizationEnablementService.onDidChange(event => {
 			const affectedConfigurations = new Map<string, URI>();
 			for (const session of this._sessions.values()) {
@@ -1350,11 +1429,25 @@ export class CodexAgent extends Disposable implements IAgent {
 		}));
 
 		this._register(this._configurationService.onDidRootConfigChange(() => {
+			const trust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+			for (const [sessionId, entry] of this._sessionMcpDiscoveries) {
+				if (entry.roots.some(root => !this._isWorkspaceTrusted(root, trust))) {
+					this._sessionMcpDiscoveries.deleteAndDispose(sessionId);
+				}
+			}
 			const githubMcpServerEnabled = this._isGitHubMcpServerEnabled();
 			if (this._githubMcpServerEnabled !== githubMcpServerEnabled) {
 				this._githubMcpServerEnabled = githubMcpServerEnabled;
 				for (const session of this._sessions.values()) {
 					void this._reconcileMaterializedCustomizations(session);
+				}
+			}
+			const autoApprovePolicyRestricted = this._isAutoApprovePolicyRestricted();
+			if (this._autoApprovePolicyRestricted !== autoApprovePolicyRestricted) {
+				this._autoApprovePolicyRestricted = autoApprovePolicyRestricted;
+				// Active turns can only change their reviewer; the sandbox and approval policy follow on the next turn.
+				for (const session of this._sessions.values()) {
+					this._updateTurnReviewer(session);
 				}
 			}
 			const refreshRequest = this._configurationService.getRootConfigValues?.()[CODEX_ACCOUNT_REFRESH_REQUEST_KEY];
@@ -1651,6 +1744,32 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (normalizedResource === undefined) {
 			return false;
 		}
+		if (params.target) {
+			if (!isMcpServerAuthenticateTarget(params.target)) {
+				return false;
+			}
+			const targetSession = URI.parse(params.target.session);
+			const session = this._sessionForMcpControl(targetSession);
+			if (!session || session.disposed || !isEqual(session.owner.get(), targetSession)) {
+				return false;
+			}
+			const serverName = this._resolveMcpServerName(session, params.target.customizationId);
+			const serverUrl = serverName === undefined ? undefined : this._httpMcpServerUrls(session).get(serverName);
+			if (serverName === undefined || serverUrl === undefined || (serverUrl !== normalizedResource
+				&& !this._mcpAuthServerUrlsByResource.get(normalizedResource)?.has(serverUrl))) {
+				return false;
+			}
+			let tokens = this._mcpAuthTokensBySession.get(targetSession);
+			if (!tokens) {
+				tokens = new Map();
+				this._mcpAuthTokensBySession.set(targetSession, tokens);
+			}
+			if (tokens.get(serverName)?.token !== params.token || tokens.get(serverName)?.url !== serverUrl) {
+				tokens.set(serverName, { url: serverUrl, token: params.token });
+				await this._reconnectSessionsForMcpAuth(new Set([serverUrl]), targetSession);
+			}
+			return true;
+		}
 		// The workbench authenticates the OAuth `resource`, which RFC 9728
 		// discovery may report as different from the configured server URL.
 		// Resolve the server URL(s) this resource unlocks: the association
@@ -1669,6 +1788,16 @@ export class CodexAgent extends Disposable implements IAgent {
 			if (this._mcpAuthTokens.get(serverUrl) !== params.token) {
 				this._mcpAuthTokens.set(serverUrl, params.token);
 				changed = true;
+			}
+		}
+		for (const session of this._sessions.values()) {
+			const tokens = this._mcpAuthTokensBySession.get(session.owner.get());
+			if (tokens) {
+				for (const [name, url] of this._httpMcpServerUrls(session)) {
+					if (serverUrls.has(url)) {
+						changed = tokens.delete(name) || changed;
+					}
+				}
 			}
 		}
 		if (!changed) {
@@ -1698,9 +1827,9 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * (`thread/resume` carries the same `config` field, loading history from the
 	 * rollout) on its next turn via {@link ICodexSession.needsResume}.
 	 */
-	private async _reconnectSessionsForMcpAuth(normalizedUrls: ReadonlySet<string>): Promise<void> {
+	private async _reconnectSessionsForMcpAuth(normalizedUrls: ReadonlySet<string>, targetSession?: URI): Promise<void> {
 		for (const session of this._sessions.values()) {
-			if (session.disposed || session.threadId === undefined) {
+			if (session.disposed || session.threadId === undefined || (targetSession && !isEqual(session.owner.get(), targetSession))) {
 				continue;
 			}
 			if (![...this._httpMcpServerUrls(session).values()].some(url => normalizedUrls.has(url))) {
@@ -1914,12 +2043,27 @@ export class CodexAgent extends Disposable implements IAgent {
 	 *   running commands unprompted while the chip claims it would ask.
 	 */
 	private _resolveSessionPermissions(configResource: URI, chat: URI | undefined): ICodexResolvedPermissions {
-		const rawValues = this._configValues(configResource, chat);
+		return this._resolvePermissions(this._configValues(configResource, chat));
+	}
+
+	/**
+	 * Resolve raw permission config values into the axes sent to the
+	 * app-server. Every launch seam goes through here so the managed
+	 * auto-approval restriction applies whenever the saved values run.
+	 */
+	private _resolvePermissions(rawValues: Record<string, unknown> | undefined): ICodexResolvedPermissions {
 		const defaults = {
 			approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
 			sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
 		};
-		return resolveCodexPermissions(migrateCodexPermissionValues(rawValues, defaults), defaults);
+		return restrictCodexPermissions(
+			resolveCodexPermissions(migrateCodexPermissionValues(rawValues, defaults), defaults),
+			this._isAutoApprovePolicyRestricted(),
+		);
+	}
+
+	private _isAutoApprovePolicyRestricted(): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true;
 	}
 
 	private _permissionProfile(config: ReturnType<typeof codexSessionConfigSchema.validateOrDefault>, mode: SandboxMode, networkAccessOverride?: boolean): string {
@@ -1972,8 +2116,67 @@ export class CodexAgent extends Disposable implements IAgent {
 		};
 	}
 
+	private _updateTurnReviewer(session: ICodexSession): void {
+		const turn = session.turnPermissions;
+		const turnId = turn?.turnId;
+		const threadId = session.threadId;
+		const connection = this._connection;
+		if (!turn || !turnId || !threadId || connection.kind !== 'ready') {
+			return;
+		}
+		const owner = session.owner.get();
+		const resolved = this._resolveSessionPermissions(owner, session.chatChannel);
+		const requested = {
+			approvalPolicy: resolved.approvalPolicy,
+			permissions: this._permissionProfile(this._readSessionConfig(owner, session.chatChannel), resolved.sandboxMode, session.agentMergeTurn ? false : undefined),
+			approvalsReviewer: resolved.approvalsReviewer,
+		};
+		// A managed restriction downgrades the reviewer even when the saved sandbox or
+		// approval policy no longer matches the ones this turn was started with.
+		const managedDowngrade = this._isAutoApprovePolicyRestricted() && requested.approvalsReviewer === 'user';
+		const isCurrent = () => !session.disposed && session.turnPermissions === turn
+			&& session.currentAppTurnId === turnId
+			&& session.threadId === threadId && this._isCurrentConnection(connection);
+		void turn.updates.queue(async () => {
+			if (!isCurrent() || requested.approvalsReviewer === turn.applied.approvalsReviewer
+				|| (!managedDowngrade && (requested.approvalPolicy !== turn.applied.approvalPolicy || requested.permissions !== turn.applied.permissions))) {
+				return;
+			}
+			// The live API changes only the reviewer for subsequent steps. Sandbox
+			// and approval-policy changes wait for the next turn; pending approvals
+			// retain the reviewer that originally handled them.
+			const result = await connection.client.request<'turn/settings/update', TurnSettingsUpdateResponse>('turn/settings/update', {
+				threadId,
+				turnId,
+				approvalsReviewer: requested.approvalsReviewer,
+			});
+			if (result.status === 'applied' && isCurrent()) {
+				turn.applied = { ...turn.applied, approvalsReviewer: requested.approvalsReviewer };
+			}
+		}).catch(error => {
+			this._logService.warn(`[Codex:${session.sessionId}] Failed to update the active turn's approvals`, error);
+			const hostTurnId = session.currentTurnId;
+			if (isCurrent() && hostTurnId) {
+				this._fire(session.sessionUri, {
+					type: ActionType.ChatResponsePart,
+					turnId: hostTurnId,
+					part: {
+						kind: ResponsePartKind.SystemNotification,
+						content: localize('codex.turnApprovalsUpdateFailed', "Could not change approvals for the current turn. It will keep its previous permissions. {0}", error instanceof Error ? error.message : String(error)),
+						_meta: toAgentSystemNotificationMeta({ severity: AgentSystemNotificationSeverity.Warning }),
+					},
+				});
+			}
+		});
+	}
+
 	private _workingDirectories(session: ICodexSession): readonly URI[] {
 		return session.workingDirectories ?? (session.workingDirectory ? [session.workingDirectory] : []);
+	}
+
+	private _areWorkingDirectoriesTrusted(session: ICodexSession): boolean {
+		const trust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+		return this._workingDirectories(session).every(root => this._isWorkspaceTrusted(root, trust));
 	}
 
 	private _customizationWorkingDirectories(session: ICodexSession): readonly URI[] {
@@ -2122,7 +2325,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		const plugins = session.clientCustomizations.plugins();
 		const candidates = plugins.map(plugin => ({
 			...plugin.synced.customization,
-			...(plugin.parsed ? { children: parsedPluginChildren(plugin.parsed) } : {}),
+			...(plugin.parsed ? { children: parsedPluginChildren(plugin.parsed, plugin.synced) } : {}),
 		}));
 		const clientPlugins = new Map<string, ClientPluginCustomization>();
 		const childEnablement = new Map<string, NonNullable<ClientPluginCustomization['childEnablement']>>();
@@ -2188,8 +2391,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * not start the app-server.
 	 */
 	private _startModelRefreshWhenSdkIsLocal(): void {
-		const allowSignedOutWhenUsable = this._configurationService.getRootValue(agentHostCustomizationConfigSchema, AgentHostConfigKey.AllowSignedOutWhenUsable) === true;
-		if (this._isShuttingDown || this._store.isDisposed || !this._activated || !allowSignedOutWhenUsable || this._codexModels.length > 0) {
+		if (this._isShuttingDown || this._store.isDisposed || !this._activated || this._codexModels.length > 0) {
 			return;
 		}
 		queueMicrotask(async () => {
@@ -2516,8 +2718,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (!triple) {
 			throw new Error(`Codex: no binary triple known for sdkTarget '${codexTarget}'`);
 		}
-		const binaryName = process.platform === 'win32' ? 'codex.exe' : 'codex';
-		const binaryPath = join(root, 'node_modules', `@openai/codex-${codexTarget}`, 'vendor', triple, 'bin', binaryName);
+		const binaryPath = await resolveCodexBinaryPath(root, codexTarget, triple);
 		try {
 			await fs.promises.access(binaryPath, fs.constants.X_OK);
 		} catch (err) {
@@ -2654,7 +2855,14 @@ export class CodexAgent extends Disposable implements IAgent {
 			}
 		}));
 		subscriptions.add(client.onNotification('skills/changed', () => this._queueSkillHookCustomizationRefresh(client)));
-		subscriptions.add(client.onNotification('turn/started', params => this._dispatchByThread(params.threadId, s => this._handleTurnStartedNotification(s, params))));
+		subscriptions.add(client.onNotification('turn/started', params => {
+			this._detachedChildTurnDiffs(params.threadId, params.turn.id);
+			this._dispatchByThread(params.threadId, s => this._handleTurnStartedNotification(s, params));
+		}));
+		subscriptions.add(client.onNotification('turn/diff/updated', params => {
+			this._detachedChildTurnDiffs(params.threadId, params.turnId)?.tracker.update(params);
+			this._dispatchByThread(params.threadId, s => this._handleTurnDiffUpdated(s, params));
+		}));
 		subscriptions.add(client.onNotification('item/started', params => this._dispatchByThread(params.threadId, s => this._handleItemStarted(s, params))));
 		subscriptions.add(client.onNotification('item/agentMessage/delta', params => this._dispatchByThread(params.threadId, s => mapAgentMessageDelta(s.mapState, this._withHostTurnId(s, params)))));
 		subscriptions.add(client.onNotification('item/commandExecution/outputDelta', params => this._dispatchByThread(params.threadId, s => mapCommandExecutionOutputDelta(s.mapState, this._withHostTurnId(s, params)))));
@@ -2727,34 +2935,24 @@ export class CodexAgent extends Disposable implements IAgent {
 		return ready;
 	}
 
-	/**
-	 * Builds the `mcp_servers` object for a session's `thread/start.config`:
-	 * the workbench's root `mcpServers` config merged with the session's
-	 * enabled client-plugin MCP servers. Passing them per-thread (rather than
-	 * as process-global `-c` spawn overrides) means each new session picks up
-	 * the current root config without restarting the shared app-server, and it
-	 * merges with (leaves intact) the user's global `~/.codex/config.toml`.
-	 * Client-plugin servers win a name collision with the root config. Any
-	 * OAuth bearer token acquired for an auth-gated http server (see
-	 * {@link handleAuthenticationToken}) is injected as an `Authorization`
-	 * header so codex connects authenticated. Agent Merge turns omit GitHub MCP
-	 * servers so they use only the dedicated Agent Merge GitHub tools.
-	 */
-	private _buildSessionMcpServers(session: ICodexSession): Record<string, ICodexMcpServerConfigJson> {
-		const configuredRoot = codexMcpServersFromConfig(this._configurationService.getRootValue(platformRootSchema, AgentHostMcpServersConfigKey));
-		const root = Object.fromEntries(
-			Object.entries(configuredRoot)
-				.filter(([name]) => this._isMcpServerEnabledForSdk(session, name)),
-		);
-		const workspace = codexMcpServersFromDefinitions(this._sessionMcpDiscoveries.get(session.sessionId)?.discovery.definitions ?? []);
-		const enabledWorkspace = Object.fromEntries(Object.entries(workspace).filter(([name]) => this._isMcpServerEnabledForSdk(session, name)));
+	private _configuredMcpServers(session: ICodexSession): Record<string, ICodexMcpServerConfigJson> {
+		const root = codexMcpServersFromConfig(this._configurationService.getRootValue(platformRootSchema, AgentHostMcpServersConfigKey));
+		const definitions = this._sessionMcpDiscoveries.get(session.sessionId)?.discovery.definitions ?? [];
+		const trust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+		const workspace = codexMcpServersFromDefinitions(definitions.filter(definition => definition.defaultCwd && this._isWorkspaceTrusted(definition.defaultCwd, trust)));
+		const enabled = Object.fromEntries(Object.entries({ ...root, ...workspace }).filter(([name]) => this._isMcpServerEnabledForSdk(session, name)));
 		const clientPlugins = codexMcpServersFromPlugins(this._enabledClientPlugins(session), session.workingDirectory);
-		const configuredServers = { ...root, ...enabledWorkspace, ...clientPlugins };
+		return { ...enabled, ...clientPlugins };
+	}
+
+	/** Per-thread overrides leave the shared app-server and the user's global Codex configuration intact. */
+	private _buildSessionMcpServers(session: ICodexSession): Record<string, ICodexMcpServerConfigJson> {
+		const configuredServers = this._configuredMcpServers(session);
 		const enabledConfiguredServers = session.agentMergeTurn
 			? Object.fromEntries(Object.entries(configuredServers).filter(([name, server]) => !isAgentMergeRestrictedMcpServer(name, server)))
 			: configuredServers;
 		const builtInGitHub = this._builtInGitHubMcpServer(session, enabledConfiguredServers);
-		return injectCodexMcpAuthTokens({ ...builtInGitHub, ...enabledConfiguredServers }, this._mcpAuthTokens);
+		return injectCodexMcpAuthTokens({ ...builtInGitHub, ...enabledConfiguredServers }, this._mcpAuthTokens, this._mcpAuthTokensBySession.get(this._launchOwner(session)));
 	}
 
 	private _builtInGitHubMcpServer(session: ICodexSession, configuredServers: Record<string, ICodexMcpServerConfigJson>): Record<string, ICodexMcpServerConfigJson> {
@@ -2782,16 +2980,17 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	private async _refreshSessionMcpDiscovery(session: ICodexSession): Promise<void> {
-		const roots = session.workingDirectories?.length
-			? session.workingDirectories
-			: session.workingDirectory ? [session.workingDirectory] : [];
-		if (roots.length === 0) {
+		if (session.disposed) {
 			return;
 		}
-		const rootsSignature = JSON.stringify(roots.map(root => root.toString()));
+		const trust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+		const roots = this._workingDirectories(session).filter(root => this._isWorkspaceTrusted(root, trust));
+		if (roots.length === 0) {
+			this._sessionMcpDiscoveries.deleteAndDispose(session.sessionId);
+			return;
+		}
 		let entry = this._sessionMcpDiscoveries.get(session.sessionId);
-		if (entry?.rootsSignature !== rootsSignature) {
-			entry?.dispose();
+		if (!entry || !arraysEqual(entry.roots, roots, isEqual)) {
 			const store = new DisposableStore();
 			const discovery = store.add(new SessionMcpDiscovery(roots, this._fileService));
 			store.add(discovery.onDidChange(() => {
@@ -2800,7 +2999,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					this._markSessionForReload(session);
 				}
 			}));
-			entry = { rootsSignature, discovery, dispose: () => store.dispose() };
+			entry = { roots, discovery, dispose: () => store.dispose() };
 			this._sessionMcpDiscoveries.set(session.sessionId, entry);
 		}
 		await entry.discovery.refresh();
@@ -2819,14 +3018,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * Computed from a token-free build so the URLs are the bare server URLs.
 	 */
 	private _httpMcpServerUrls(session: ICodexSession): Map<string, string> {
-		const root = Object.fromEntries(
-			Object.entries(codexMcpServersFromConfig(this._configurationService.getRootValue(platformRootSchema, AgentHostMcpServersConfigKey)))
-				.filter(([name]) => this._isMcpServerEnabledForSdk(session, name)),
-		);
-		const workspace = codexMcpServersFromDefinitions(this._sessionMcpDiscoveries.get(session.sessionId)?.discovery.definitions ?? []);
-		const enabledWorkspace = Object.fromEntries(Object.entries(workspace).filter(([name]) => this._isMcpServerEnabledForSdk(session, name)));
-		const clientPlugins = codexMcpServersFromPlugins(this._enabledClientPlugins(session), session.workingDirectory);
-		const configuredServers = { ...root, ...enabledWorkspace, ...clientPlugins };
+		const configuredServers = this._configuredMcpServers(session);
 		const builtInGitHub = this._builtInGitHubMcpServer(session, configuredServers);
 		const urls = new Map<string, string>();
 		for (const [name, server] of Object.entries({ ...builtInGitHub, ...configuredServers })) {
@@ -2910,29 +3102,43 @@ export class CodexAgent extends Disposable implements IAgent {
 				if (!chatChannel) {
 					return { result: this._toolFailure(`No chat channel for server tool ${params.tool}`) };
 				}
-				const { approvalPolicy, sandboxMode } = this._resolveSessionPermissions(session.owner.get(), session.chatChannel);
-				const fullAccess = !session.agentMergeTurn && approvalPolicy === 'never' && sandboxMode === 'danger-full-access';
+				const turnPermissions = session.turnPermissions;
+				let fullAccess: boolean;
+				if (turnPermissions) {
+					fullAccess = turnPermissions.turnId === params.turnId && turnPermissions.applied.approvalPolicy === 'never' && turnPermissions.applied.permissions === ':danger-full-access';
+				} else {
+					const { approvalPolicy, sandboxMode } = this._resolveSessionPermissions(session.owner.get(), session.chatChannel);
+					fullAccess = approvalPolicy === 'never' && sandboxMode === 'danger-full-access';
+				}
+				fullAccess &&= !session.agentMergeTurn && !this._isAutoApprovePolicyRestricted();
 				if (host.requiresConfirmation(chatChannel, params.tool) && !fullAccess) {
 					const entry = session.mapState.itemToToolCall.get(params.callId);
 					if (!entry) {
 						return { result: this._toolFailure(`No pending server tool call for ${params.tool} (callId ${params.callId})`) };
 					}
+					const confirmation = host.getConfirmationDisplay(params.tool, params.arguments);
 					const display = getServerToolDisplay(params.tool, params.arguments);
-					const invocationMessage = display?.confirmationMessage ?? display?.invocationMessage ?? `Calling ${params.tool}`;
+					const invocationMessage = confirmation?.confirmationMessage ?? display?.confirmationMessage ?? display?.invocationMessage ?? `Calling ${params.tool}`;
 					const decision = await session.pendingCommandApprovals.registerAndFire(entry.toolCallId, () => {
 						this._fire(session.sessionUri, {
 							type: ActionType.ChatToolCallReady,
 							turnId: entry.turnId,
 							toolCallId: entry.toolCallId,
 							invocationMessage,
-							confirmationTitle: display?.confirmationTitle ?? localize('codex.serverToolConfirmation.title', "Allow tool call?"),
+							confirmationTitle: confirmation?.confirmationTitle ?? display?.confirmationTitle ?? localize('codex.serverToolConfirmation.title', "Allow tool call?"),
 						});
 					});
 					if (decision !== 'accept' && decision !== 'acceptForSession') {
+						// A person skipping a server tool that keeps working without it: the call succeeds with the tool's
+						// skip result, so the agent continues the task instead of reading the skip as a denial
+						const skipped = session.mapState.userDeclinedToolCalls.delete(entry.toolCallId) ? host.getSkippedResult?.(params.tool, params.arguments) : undefined;
+						if (skipped !== undefined) {
+							return { result: { contentItems: [{ type: 'inputText', text: skipped }], success: true } };
+						}
 						return { result: this._toolFailure(`Server tool ${params.tool} was not approved`) };
 					}
 				}
-				const text = host.executeTool(chatChannel, params.tool, params.arguments);
+				const text = host.executeTool(chatChannel, params.tool, params.arguments, session.mapState.itemToToolCall.get(params.callId)?.toolCallId);
 				return { result: { contentItems: [{ type: 'inputText', text: await text }], success: true } };
 			} catch (err) {
 				return { result: this._toolFailure(`Server tool ${params.tool} failed: ${err instanceof Error ? err.message : String(err)}`) };
@@ -3018,9 +3224,14 @@ export class CodexAgent extends Disposable implements IAgent {
 	private async _handleMcpToolApprovalViaCard(
 		session: ICodexSession,
 		question: ToolRequestUserInputQuestion,
-		entry: { readonly toolCallId: string; readonly turnId: string },
+		entry: { readonly toolCallId: string; readonly turnId: string; readonly toolName: string },
 	): Promise<{ readonly result: ToolRequestUserInputResponse }> {
-		const confirmationTitle = question.question || question.header || 'Run MCP tool';
+		// The question can be long, so it is the message. The title stays short
+		// but names the tool, because some surfaces show only the title next to
+		// their approve button. The name comes from the server, so it is escaped
+		// to render literally. The tool input stays the call's arguments.
+		const invocationMessage = question.question.trim() || question.header.trim()
+			|| localize('codex.approval.mcp.message', "Codex wants to call an MCP tool.");
 		let decision: CommandExecutionApprovalDecision;
 		try {
 			decision = await session.pendingCommandApprovals.registerAndFire(entry.toolCallId, () => {
@@ -3028,9 +3239,8 @@ export class CodexAgent extends Disposable implements IAgent {
 					type: ActionType.ChatToolCallReady,
 					turnId: entry.turnId,
 					toolCallId: entry.toolCallId,
-					invocationMessage: confirmationTitle,
-					toolInput: confirmationTitle,
-					confirmationTitle,
+					invocationMessage,
+					confirmationTitle: { markdown: localize('codex.approval.mcp.title', "Allow MCP tool {0}?", escapeMarkdownSyntaxTokens(escapeIcons(entry.toolName))) },
 				});
 			});
 		} catch (err) {
@@ -3096,7 +3306,18 @@ export class CodexAgent extends Disposable implements IAgent {
 		const appTurnId = params.turn.id;
 		session.hostTurnIdByAppTurnId.set(appTurnId, session.currentTurnId ?? this._hostTurnId(session, appTurnId));
 		session.currentAppTurnId = appTurnId;
+		if (session.pendingTurnPermissions) {
+			session.turnPermissions = { turnId: appTurnId, applied: session.pendingTurnPermissions, updates: new Sequencer() };
+			session.pendingTurnPermissions = undefined;
+		}
+		this._updateTurnReviewer(session);
 		const mapped = this._withHostTurn(session, params);
+		const subagent = this._subagentsByThreadId.get(params.threadId);
+		const owner = this._turnDiffOwner(session);
+		if (owner) {
+			this._getTurnDiffTracker(owner).start(params.threadId, appTurnId, subagent?.hostTurnId ?? mapped.turn.id);
+		}
+		session.codexTurnIdByHostTurnId.set(mapped.turn.id, appTurnId);
 		this._persistTurnEventId(session, mapped.turn.id, appTurnId);
 		mapTurnStarted(session.mapState, mapped, session.lastPromptText);
 		return [];
@@ -3112,6 +3333,103 @@ export class CodexAgent extends Disposable implements IAgent {
 		ref.object.setTurnEventId(hostTurnId, appTurnId).catch(error => {
 			this._logService.warn(`[Codex:${session.threadId}] Failed to persist turn id mapping ${hostTurnId} -> ${appTurnId}`, error);
 		}).finally(() => ref.dispose());
+	}
+
+	private _handleTurnDiffUpdated(session: ICodexSession, params: TurnDiffUpdatedNotification): (SessionAction | ChatAction)[] {
+		const owner = this._turnDiffOwner(session);
+		if (owner) {
+			this._turnDiffs.get(owner)?.update(params);
+		}
+		return [];
+	}
+
+	private _turnDiffOwner(session: ICodexSession): ICodexSession | undefined {
+		const subagent = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
+		return subagent ? this._sessions.get(subagent.parentSessionId) : session;
+	}
+
+	/**
+	 * Tracks a turn of a child whose subagent conversation already completed, such as one
+	 * resumed by `send_input`, under the host turn of the collab call that gave it the work.
+	 */
+	private _detachedChildTurnDiffs(threadId: string, nativeTurnId: string): { readonly parent: ICodexSession; readonly tracker: CodexTurnDiffTracker } | undefined {
+		const owner = this._subagentsByThreadId.has(threadId) ? undefined : this._childTurnDiffOwners.get(threadId);
+		const parent = owner && this._sessions.get(owner.parentSessionId);
+		if (!owner || !parent || parent.disposed) {
+			return undefined;
+		}
+		const tracker = this._getTurnDiffTracker(parent);
+		tracker.start(threadId, nativeTurnId, owner.hostTurnId);
+		return { parent, tracker };
+	}
+
+	/** Moves a reused child's later edits to the caller's current host turn. */
+	private _bindReusedChildren(session: ICodexSession, params: ItemStartedNotification | ItemCompletedNotification): void {
+		if (params.item.type !== 'collabAgentToolCall' || !CODEX_CHILD_REUSE_TOOLS.has(params.item.tool)) {
+			return;
+		}
+		const caller = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
+		const hostTurnId = caller?.hostTurnId ?? this._hostTurnId(session, params.turnId);
+		for (const threadId of params.item.receiverThreadIds) {
+			const owner = this._childTurnDiffOwners.get(threadId);
+			if (owner) {
+				owner.hostTurnId = hostTurnId;
+			}
+		}
+	}
+
+	private _getTurnDiffTracker(session: ICodexSession): CodexTurnDiffTracker {
+		let tracker = this._turnDiffs.get(session);
+		if (!tracker) {
+			tracker = new CodexTurnDiffTracker(async (captures, relatedDiffs, discardedTurnIds) => {
+				const storage = session.chatStorage;
+				const chat = session.chatChannel;
+				if (!storage || !chat || !session.workingDirectory || session.disposed) {
+					return;
+				}
+				const database = this._sessionDataService.openDatabase(storage);
+				const cwd = session.workingDirectory;
+				try {
+					const nativeCwd = URI.file(await fs.promises.realpath(cwd.fsPath).catch(() => cwd.fsPath));
+					await storeCodexTurnDiffs(captures, {
+						relatedDiffs, cwd, nativeCwd, fileService: this._fileService, logService: this._logService, discardedTurnIds,
+						storeFileEdit: edit => this._fileEditCoordinator.storeFileEdit(chat, database.object, edit),
+					});
+				} finally {
+					database.dispose();
+				}
+			});
+			this._turnDiffs.set(session, tracker);
+		}
+		return tracker;
+	}
+
+	async waitForTurnEdits(chat: URI, turnId: string): Promise<void> {
+		const sessionId = this._sessionIdByChatUri.get(chat.toString());
+		const session = sessionId ? this._sessions.get(sessionId) : undefined;
+		if (session) {
+			const tracker = this._turnDiffs.get(session);
+			const ready = await raceTimeout(tracker?.waitForTurnEdits(turnId).then(() => true) ?? Promise.resolve(true), turnEditsWaitMs());
+			if (!ready) {
+				// The snapshots are still stored once the native turn completes, and storing them refreshes the turn's changesets.
+				throw new Error(localize('codex.turnSnapshotsTimeout', "Timed out waiting for Codex file snapshots."));
+			}
+		}
+	}
+
+	/** Completes native capture without blocking child progress; changeset reads wait on the tracker. */
+	private _stageTurnDiff(session: ICodexSession, appTurnId: string, publisher = session): void {
+		const tracker = this._turnDiffs.get(publisher);
+		if (!tracker) {
+			return;
+		}
+		const captured = tracker.complete(appTurnId).catch(error => {
+			this._logService.warn(`[Codex:${session.threadId}] Failed to capture turn diff`, error);
+		});
+		if (!tracker.isWaitingForRelatedTurns(appTurnId)) {
+			const previous = this._pendingChatProgress.get(publisher);
+			this._pendingChatProgress.set(publisher, Promise.all([previous, captured]).then(() => { }));
+		}
 	}
 
 	private _handleTurnCompletedNotification(session: ICodexSession, params: TurnCompletedNotification, retainRecoveredOutput = true): (SessionAction | ChatAction)[] {
@@ -3137,10 +3455,14 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (session.currentAppTurnId === appTurnId) {
 			session.currentAppTurnId = undefined;
 		}
+		if (session.turnPermissions?.turnId === appTurnId) {
+			session.turnPermissions = undefined;
+		}
 		session.hostTurnIdByAppTurnId.delete(appTurnId);
-		// Any steering still buffered was never echoed as a `userMessage`
-		// item; clear the pending bubble now that the turn is over.
-		this._drainPendingSteering(session);
+		// Any steering codex accepted but never echoed as a `userMessage` item
+		// is over with the turn; clear its pending bubble. Steering codex has not
+		// answered yet reached it after the turn ended, so its rejection hands it back.
+		this._drainPendingSteering(session, true);
 		// Unwind any still-pending "Approve anyway" guardian cards. codex does not
 		// block on them, so the reducer cancels the card when the turn ends; here
 		// we resolve the parked deferred (`cancel`) so the suspended
@@ -3176,8 +3498,12 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * other item kinds defer to {@link mapItemStarted}.
 	 */
 	private _handleItemStarted(session: ICodexSession, params: ItemStartedNotification): (SessionAction | ChatAction)[] {
+		this._bindReusedChildren(session, params);
 		if (params.item.type === 'userMessage') {
 			return this._handleSteeredUserMessage(session, params.item.content, params.item.clientId);
+		}
+		if (params.item.type === 'collabAgentToolCall' && params.item.tool === 'spawnAgent') {
+			this._spawnsInFlight.set(`${params.threadId}/${params.item.id}`, session);
 		}
 		return mapItemStarted(session.mapState, this._withHostTurnId(session, params));
 	}
@@ -3234,7 +3560,10 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		const newHostTurnId = generateUuid();
 		if (appTurnId) {
+			this._turnDiffs.get(session)?.split(appTurnId, newHostTurnId);
 			session.hostTurnIdByAppTurnId.set(appTurnId, newHostTurnId);
+			session.codexTurnIdByHostTurnId.set(newHostTurnId, appTurnId);
+			this._persistTurnEventId(session, newHostTurnId, appTurnId);
 		}
 		session.currentTurnId = newHostTurnId;
 		actions.push({
@@ -3252,15 +3581,15 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * Clear any steering messages still buffered (never echoed by codex)
 	 * and fire `steering_consumed` for each so the chat UI removes the
 	 * lingering pending bubble. Called on turn completion, abort, dispose,
-	 * and connection loss.
+	 * and connection loss. With `keepUnanswered`, steering whose `turn/steer`
+	 * request codex has not answered stays buffered for that answer to settle.
 	 */
-	private _drainPendingSteering(session: ICodexSession): void {
-		if (session.pendingSteeringFlips.size === 0) {
-			return;
-		}
-		const ids = [...session.pendingSteeringFlips.keys()];
-		session.pendingSteeringFlips.clear();
-		for (const id of ids) {
+	private _drainPendingSteering(session: ICodexSession, keepUnanswered = false): void {
+		for (const [id, steering] of [...session.pendingSteeringFlips]) {
+			if (keepUnanswered && !steering.accepted) {
+				continue;
+			}
+			session.pendingSteeringFlips.delete(id);
 			this._fireSteeringConsumed(session, id);
 		}
 	}
@@ -3553,6 +3882,9 @@ export class CodexAgent extends Disposable implements IAgent {
 		const sessionId = this._sessionIdByThreadId.get(threadId);
 		const session = sessionId ? this._sessions.get(sessionId) : undefined;
 		if (!session) {
+			if (this._deferUntilSpawned(threadId, () => this._dispatchByThread(threadId, mapFn))) {
+				return;
+			}
 			// Usually an unclaimed prewarm; ignore.
 			this._logService.trace(`[Codex] Ignoring notification for untracked threadId=${threadId}; likely unclaimed prewarm`);
 			return;
@@ -3560,6 +3892,64 @@ export class CodexAgent extends Disposable implements IAgent {
 		const actions = mapFn(session);
 		for (const action of actions) {
 			this._fire(session.sessionUri, action);
+		}
+	}
+
+	/** Keeps a notification from an unknown thread while a `spawnAgent` call that may name it is in flight. */
+	private _deferUntilSpawned(threadId: string, dispatch: () => void): boolean {
+		if (this._spawnsInFlight.size === 0) {
+			return false;
+		}
+		const reserved = new Map<ICodexSession, number>();
+		for (const spawner of this._spawnsInFlight.values()) {
+			const owner = this._turnDiffOwner(spawner) ?? spawner;
+			if (!reserved.has(owner)) {
+				reserved.set(owner, this._getTurnDiffTracker(owner).reserveSequence());
+			}
+		}
+		let pending = this._unregisteredThreadNotifications.get(threadId);
+		if (!pending) {
+			pending = [];
+			this._unregisteredThreadNotifications.set(threadId, pending);
+		}
+		pending.push({ dispatch, reserved });
+		return true;
+	}
+
+	/** Stops tracking finished spawns and replays, in arrival order, what the children they registered sent before. */
+	private _settleSpawns(finished: (spawn: string, spawner: ICodexSession) => boolean, children: readonly string[] = []): void {
+		for (const [spawn, spawner] of [...this._spawnsInFlight]) {
+			if (finished(spawn, spawner)) {
+				this._spawnsInFlight.delete(spawn);
+			}
+		}
+		for (const child of children) {
+			const pending = this._unregisteredThreadNotifications.get(child);
+			this._unregisteredThreadNotifications.delete(child);
+			const subagent = this._subagentsByThreadId.get(child);
+			if (!subagent) {
+				continue;
+			}
+			const owner = this._turnDiffOwner(subagent.session);
+			const tracker = owner && this._turnDiffs.get(owner);
+			for (const { dispatch, reserved } of pending ?? []) {
+				const position = owner && reserved.get(owner);
+				if (tracker && position !== undefined) {
+					tracker.replayAt(position, dispatch);
+				} else {
+					dispatch();
+				}
+			}
+		}
+		if (this._spawnsInFlight.size === 0) {
+			this._unregisteredThreadNotifications.clear();
+		}
+	}
+
+	/** Settles the spawns of a thread whose turn ended or which went away without completing them. */
+	private _settleSpawnsOf(threadId: string | undefined): void {
+		if (threadId !== undefined && this._spawnsInFlight.size > 0) {
+			this._settleSpawns(spawn => spawn.startsWith(`${threadId}/`));
 		}
 	}
 
@@ -3579,6 +3969,9 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		const sessionId = this._sessionIdByThreadId.get(params.threadId);
 		const session = sessionId ? this._sessions.get(sessionId) : undefined;
+		if (!session && this._deferUntilSpawned(params.threadId, () => this._dispatchTokenUsageUpdated(params))) {
+			return;
+		}
 		if (!session?.chatChannel) {
 			this._logService.trace(`[Codex] Ignoring token usage for inactive threadId=${params.threadId}`);
 			return;
@@ -3609,15 +4002,27 @@ export class CodexAgent extends Disposable implements IAgent {
 	private _dispatchItemCompleted(params: ItemCompletedNotification): void {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
 		if (subagent) {
+			this._recordTurnFileChanges(subagent.session, params);
 			const actions = mapItemCompleted(subagent.session.mapState, this._withHostTurnId(subagent.session, params));
 			for (const action of actions) {
 				this._fireSubagent(subagent, action);
 			}
+			this._settleSpawnItem(params);
 			return;
 		}
 		const sessionId = this._sessionIdByThreadId.get(params.threadId);
 		const session = sessionId ? this._sessions.get(sessionId) : undefined;
 		if (!session) {
+			// A child reused after its subagent conversation completed still records the files it edits.
+			if (this._childTurnDiffOwners.has(params.threadId)) {
+				if (params.item.type === 'fileChange' && params.item.status === 'completed') {
+					this._detachedChildTurnDiffs(params.threadId, params.turnId)?.tracker.markEdited(params.turnId, fileChangePaths(params.item));
+				}
+				return;
+			}
+			if (this._deferUntilSpawned(params.threadId, () => this._dispatchItemCompleted(params))) {
+				return;
+			}
 			this._logService.trace(`[Codex] Ignoring item/completed for untracked threadId=${params.threadId}; likely unclaimed prewarm`);
 			return;
 		}
@@ -3626,10 +4031,35 @@ export class CodexAgent extends Disposable implements IAgent {
 		// may clear), and firing `subagent_started` first lets the orchestrator
 		// attach the child-conversation block to the still-open parent tool call.
 		this._maybeRegisterSubagents(session, params);
+		this._bindReusedChildren(session, params);
+		this._recordTurnFileChanges(session, params);
 		const retainedOutputResource = this._retainCommandOutput(session, params.item);
 		const actions = mapItemCompleted(session.mapState, this._withHostTurnId(session, params), retainedOutputResource);
 		for (const action of actions) {
 			this._fire(session.sessionUri, action);
+		}
+		this._settleSpawnItem(params);
+	}
+
+	/** A completed `spawnAgent` call replays what its children sent before it named them. */
+	private _settleSpawnItem(params: ItemCompletedNotification): void {
+		const item = params.item;
+		if (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
+			this._settleSpawns(spawn => spawn === `${params.threadId}/${item.id}`, item.receiverThreadIds);
+		}
+	}
+
+	/** Uses native file-change notifications only for path ordering; contents come from cumulative turn diffs. */
+	private _recordTurnFileChanges(session: ICodexSession, params: ItemCompletedNotification): void {
+		if (params.item.type !== 'fileChange' || params.item.status !== 'completed') {
+			return;
+		}
+		const owner = this._turnDiffOwner(session);
+		if (owner) {
+			const tracker = this._getTurnDiffTracker(owner);
+			const child = this._subagentsByThreadId.get(params.threadId);
+			tracker.start(params.threadId, params.turnId, child?.hostTurnId ?? this._hostTurnId(session, params.turnId));
+			tracker.markEdited(params.turnId, fileChangePaths(params.item));
 		}
 	}
 
@@ -3682,7 +4112,17 @@ export class CodexAgent extends Disposable implements IAgent {
 	 */
 	private _dispatchTurnCompleted(params: TurnCompletedNotification): void {
 		const subagent = this._subagentsByThreadId.get(params.threadId);
+		if (!subagent && !this._sessionIdByThreadId.has(params.threadId) && !this._childTurnDiffOwners.has(params.threadId) && this._deferUntilSpawned(params.threadId, () => this._dispatchTurnCompleted(params))) {
+			return;
+		}
+		// A spawn its turn ended without completing will not name a child.
+		this._settleSpawnsOf(params.threadId);
 		if (subagent) {
+			const parent = this._sessions.get(subagent.parentSessionId);
+			if (parent) {
+				this._getTurnDiffTracker(parent).start(params.threadId, params.turn.id, subagent.hostTurnId);
+				this._stageTurnDiff(subagent.session, params.turn.id, parent);
+			}
 			const actions = this._handleTurnCompletedNotification(subagent.session, params, false);
 			for (const action of actions) {
 				if (action.type === ActionType.ChatTurnComplete) {
@@ -3699,7 +4139,15 @@ export class CodexAgent extends Disposable implements IAgent {
 			});
 			return;
 		}
-		this._dispatchByThread(params.threadId, s => this._handleTurnCompletedNotification(s, params));
+		const detached = this._detachedChildTurnDiffs(params.threadId, params.turn.id);
+		if (detached) {
+			this._stageTurnDiff(detached.parent, params.turn.id, detached.parent);
+			return;
+		}
+		this._dispatchByThread(params.threadId, s => {
+			this._stageTurnDiff(s, params.turn.id);
+			return this._handleTurnCompletedNotification(s, params);
+		});
 	}
 
 	/**
@@ -3726,10 +4174,16 @@ export class CodexAgent extends Disposable implements IAgent {
 			if (this._subagentsByThreadId.has(childThreadId)) {
 				continue;
 			}
-			const subSession = this._createSubagentSession(session, childThreadId);
+			const subSession = this._createSubagentSession(session, childThreadId, model);
+			const spawningChild = session.threadId ? this._subagentsByThreadId.get(session.threadId) : undefined;
+			const hostTurnId = spawningChild?.hostTurnId ?? this._hostTurnId(session, params.turnId);
+			const owner = this._turnDiffOwner(session) ?? session;
+			this._getTurnDiffTracker(owner).trackChild(childThreadId, hostTurnId);
+			this._childTurnDiffOwners.set(childThreadId, { parentSessionId: owner.sessionId, hostTurnId });
 			this._subagentsByThreadId.set(childThreadId, {
 				parentSessionId: session.sessionId,
 				toolCallId: entry.toolCallId,
+				hostTurnId,
 				session: subSession,
 			});
 			this._emitChatProgress(session, {
@@ -3755,7 +4209,18 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * fresh map/turn state and approval registry so the child's events don't
 	 * collide with the parent's.
 	 */
-	private _createSubagentSession(parent: ICodexSession, childThreadId: string): ICodexSession {
+	private _createSubagentSession(parent: ICodexSession, childThreadId: string, childModelId?: string): ICodexSession {
+		let model = parent.model;
+		if (childModelId) {
+			// An explicit child model is a bare id from Codex. Carry the parent's effective provider, but do not inherit the parent model's config as the child's settings.
+			let modelProvider = CODEX_COPILOT_MODEL_PROVIDER;
+			if (parent.materializedModelProvider !== undefined) {
+				modelProvider = parent.materializedModelProvider;
+			} else if (parent.model) {
+				modelProvider = parseCodexModelSelection(parent.model).modelProvider;
+			}
+			model = { id: toCodexModelSelectionId(modelProvider, childModelId) };
+		}
 		const clientToolSet = new ActiveClientToolSet();
 		return {
 			sessionId: parent.sessionId,
@@ -3789,7 +4254,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			materializedModelProvider: parent.materializedModelProvider,
 			hasNativeHistory: parent.hasNativeHistory,
 			firstTurnSent: true,
-			model: parent.model,
+			model,
 			agent: parent.agent,
 			customizationDirectory: undefined,
 			currentTurnId: undefined,
@@ -3845,13 +4310,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		return { result: { decision } };
 	}
 
-	private async _handleCommandApprovalRequest(params: {
-		readonly threadId: string;
-		readonly turnId: string;
-		readonly itemId: string;
-		readonly command?: string | null;
-		readonly reason?: string | null;
-	}): Promise<CommandExecutionApprovalDecision> {
+	private async _handleCommandApprovalRequest(params: CommandExecutionRequestApprovalParams): Promise<CommandExecutionApprovalDecision> {
 		const target = this._resolveApprovalTarget(params.threadId);
 		if (!target) {
 			this._logService.warn(`[Codex] commandExecution/requestApproval for unknown threadId=${params.threadId}; declining`);
@@ -3879,7 +4338,11 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (command && session.acceptedForSession.has(command)) {
 			return 'acceptForSession';
 		}
-		const confirmationTitle = params.reason ?? 'Run shell command';
+		// Where the command runs is part of what the user approves: the same
+		// relative command line runs a different program in another directory
+		// or environment.
+		const workingDirectory = params.cwd || undefined;
+		const environment = params.environmentId && params.environmentId !== CODEX_LOCAL_ENVIRONMENT_ID ? params.environmentId : undefined;
 		// Atomically register the deferred and fire the
 		// PendingConfirmation signal so a synchronous responder can't
 		// miss the registration.
@@ -3888,9 +4351,18 @@ export class CodexAgent extends Disposable implements IAgent {
 				type: ActionType.ChatToolCallReady,
 				turnId: entry.turnId,
 				toolCallId: entry.toolCallId,
-				invocationMessage: displayCommand,
+				invocationMessage: codexApprovalMessage(params.reason, displayCommand),
 				toolInput: displayCommand,
-				confirmationTitle,
+				confirmationTitle: localize('codex.approval.shell.title', "Run in terminal?"),
+				// The reducer replaces the whole `_meta` bag, so restate the terminal kind.
+				_meta: {
+					...entry.meta,
+					...toToolCallMeta({
+						toolKind: 'terminal',
+						'vscode.terminalWorkingDirectory': workingDirectory,
+						'vscode.terminalEnvironment': environment,
+					}),
+				},
 			});
 		});
 		// Track accept-for-session decisions for the next request.
@@ -3901,7 +4373,9 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	private async _handleFileChangeApprovalRequestRpc(params: FileChangeRequestApprovalParams): Promise<{ readonly result: FileChangeRequestApprovalResponse }> {
-		const decision = await this._requestItemApproval(params.threadId, params.itemId, params.reason ?? 'Apply file changes');
+		const decision = await this._requestItemApproval(params.threadId, params.itemId,
+			localize('codex.approval.fileChange.title', "Apply file changes?"),
+			codexApprovalMessage(params.reason, localize('codex.approval.fileChange.message', "Codex wants to apply file changes.")));
 		return { result: { decision: narrowFileChangeDecision(decision) } };
 	}
 
@@ -3911,7 +4385,9 @@ export class CodexAgent extends Disposable implements IAgent {
 			this._logService.warn(`[Codex:${target.session.sessionId}] Denying network escalation during Agent Merge turn`);
 			return { result: { permissions: {}, scope: 'turn' } };
 		}
-		const decision = await this._requestItemApproval(params.threadId, params.itemId, params.reason ?? 'Grant elevated permissions');
+		const decision = await this._requestItemApproval(params.threadId, params.itemId,
+			localize('codex.approval.permissions.title', "Grant elevated permissions?"),
+			codexApprovalMessage(params.reason, localize('codex.approval.permissions.message', "Codex is requesting elevated permissions.")));
 		const granted = decision === 'accept' || decision === 'acceptForSession';
 		return {
 			result: {
@@ -3929,9 +4405,10 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * don't carry their own command string: look up the host tool call for
 	 * the item, fire a pending-confirmation `ChatToolCallReady`, and resolve
 	 * when the user (via {@link respondToPermissionRequest}) decides. Declines
-	 * if the session or item is unknown.
+	 * if the session or item is unknown. The tool call keeps its own input, so
+	 * the prompt shows what is being approved next to the message.
 	 */
-	private async _requestItemApproval(threadId: string, itemId: string, confirmationTitle: string): Promise<CommandExecutionApprovalDecision> {
+	private async _requestItemApproval(threadId: string, itemId: string, confirmationTitle: string, invocationMessage: string): Promise<CommandExecutionApprovalDecision> {
 		const target = this._resolveApprovalTarget(threadId);
 		if (!target) {
 			this._logService.warn(`[Codex] approval request for unknown threadId=${threadId}; declining`);
@@ -3948,8 +4425,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				type: ActionType.ChatToolCallReady,
 				turnId: entry.turnId,
 				toolCallId: entry.toolCallId,
-				invocationMessage: confirmationTitle,
-				toolInput: confirmationTitle,
+				invocationMessage,
 				confirmationTitle,
 			});
 		});
@@ -4073,7 +4549,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		// block on this card, so if the turn ends first the reducer cancels it and
 		// {@link _handleTurnCompletedNotification} unwinds the parked deferred.
 		const toolCallId = generateUuid();
-		const invocationMessage = summary.detail || summary.title;
+		const intention = summary.detail || summary.title;
 		const confirmationTitle = 'Approve anyway';
 		// Deliberately render this as a PLAIN confirmation card, NOT a terminal
 		// pill: the denied action already appears as its real commandExecution
@@ -4095,13 +4571,13 @@ export class CodexAgent extends Disposable implements IAgent {
 					toolCallId,
 					toolName: 'auto_review_denied',
 					displayName: summary.title,
-					intention: invocationMessage,
+					intention,
 				});
 				this._fire(session.sessionUri, {
 					type: ActionType.ChatToolCallReady,
 					turnId,
 					toolCallId,
-					invocationMessage,
+					invocationMessage: formatGuardianApprovalMessage(summary),
 					confirmationTitle,
 				});
 			});
@@ -4180,9 +4656,27 @@ export class CodexAgent extends Disposable implements IAgent {
 		this._pendingMcpStartupStatuses.clear();
 		this._mcpInventory.clear();
 		this._applyGlobalMcpInventoryToSessions();
+		this._spawnsInFlight.clear();
+		this._unregisteredThreadNotifications.clear();
 		if (state.kind === 'starting') {
 			this._disposeConnectionResources(connection);
 			return;
+		}
+		for (const subagent of this._subagentsByThreadId.values()) {
+			const parent = this._sessions.get(subagent.parentSessionId);
+			if (parent && subagent.session.threadId) {
+				void this._turnDiffs.get(parent)?.completeThread(subagent.session.threadId).catch(error => {
+					this._logService.warn('[Codex] Failed to capture child edits on disconnect', error);
+				});
+			}
+		}
+		for (const [threadId, owner] of this._childTurnDiffOwners) {
+			const parent = this._subagentsByThreadId.has(threadId) ? undefined : this._sessions.get(owner.parentSessionId);
+			if (parent) {
+				void this._turnDiffs.get(parent)?.completeThread(threadId).catch(error => {
+					this._logService.warn('[Codex] Failed to capture child edits on disconnect', error);
+				});
+			}
 		}
 		// Notify every known session with a single ChatError + complete
 		// pair so the UI surfaces "agent disconnected" cleanly.
@@ -4196,6 +4690,8 @@ export class CodexAgent extends Disposable implements IAgent {
 				session.unsubscribeBeforeResume = false;
 			}
 			// Unpark any pending approvals so awaiters unwind.
+			session.turnPermissions = undefined;
+			session.pendingTurnPermissions = undefined;
 			session.pendingCommandApprovals.denyAll('decline');
 			// Reject in-flight client tool calls so their handlers unwind.
 			session.pendingClientToolCalls.rejectAll(new CancellationError());
@@ -4204,6 +4700,9 @@ export class CodexAgent extends Disposable implements IAgent {
 			this._drainPendingSteering(session);
 			const turnId = session.currentTurnId;
 			const appTurnId = session.currentAppTurnId;
+			if (appTurnId) {
+				this._stageTurnDiff(session, appTurnId);
+			}
 			session.currentTurnId = undefined;
 			session.currentAppTurnId = undefined;
 			session.agentMergeTurn = false;
@@ -4291,12 +4790,14 @@ export class CodexAgent extends Disposable implements IAgent {
 		return this._setWorkingDirectory(chat, context, workingDirectory, false);
 	}
 
-	async setChatWorkingDirectory(chat: URI, context: IAgentChatContext, workingDirectory: URI): Promise<void> {
-		return this._setWorkingDirectory(chat, context, workingDirectory, true);
+	async setChatWorkingDirectory(chat: URI, context: IAgentChatContext, workingDirectory: URI, options?: IAgentChatWorkingDirectoryOptions): Promise<void> {
+		return this._setWorkingDirectory(chat, context, workingDirectory, true, options?.additionalDirectories);
 	}
 
-	private async _setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI, chatOnly: boolean): Promise<void> {
-		const session = this._resolveWorkingDirectoryChangeSession(chat, context, chatOnly);
+	private async _setWorkingDirectory(chat: URI, context: URI | IAgentChatContext, workingDirectory: URI, chatOnly: boolean, additionalDirectories?: readonly URI[]): Promise<void> {
+		// A chat that keeps its other folders moves only its primary one, so it may have several
+		const keepsOtherFolders = chatOnly && !!additionalDirectories?.length;
+		const session = this._resolveWorkingDirectoryChangeSession(chat, context, chatOnly, keepsOtherFolders);
 		if (this._workingDirectoryMutations.has(session)) {
 			throw new Error(`Cannot change the working directory for chat '${chat.toString()}' while another working-directory change is active`);
 		}
@@ -4320,7 +4821,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					throw new Error(`Cannot change the working directory because '${workingDirectory.fsPath}' is not an existing directory`);
 				}
 				const { threadId, connection } = await this._ensureThreadConnection(session);
-				if (change.updated.isSettled || this._resolveWorkingDirectoryChangeSession(chat, context, chatOnly) !== session || threadId !== change.threadId) {
+				if (change.updated.isSettled || this._resolveWorkingDirectoryChangeSession(chat, context, chatOnly, keepsOtherFolders) !== session || threadId !== change.threadId) {
 					throw new CancellationError();
 				}
 				change.requested = true;
@@ -4341,7 +4842,7 @@ export class CodexAgent extends Disposable implements IAgent {
 
 			appliedDirectory = updatedDirectory;
 			session.workingDirectory = appliedDirectory;
-			session.workingDirectories = [appliedDirectory];
+			session.workingDirectories = [appliedDirectory, ...additionalDirectories ?? []];
 			await this._abandonManagedWorkingDirectory(session);
 			session.materializedMcpSig = undefined;
 			session.materializedCustomizationsSig = undefined;
@@ -4379,7 +4880,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private _resolveWorkingDirectoryChangeSession(chat: URI, context: URI | IAgentChatContext, chatOnly = false): ICodexSession {
+	private _resolveWorkingDirectoryChangeSession(chat: URI, context: URI | IAgentChatContext, chatOnly = false, keepsOtherFolders = false): ICodexSession {
 		const runtime = this._resolveConversationSession(chat, resolveAgentChatContext(context, chat));
 		const session = runtime ? this._sessions.get(AgentSession.id(runtime)) : undefined;
 		if (!session || session.disposed || !session.threadId || !session.workingDirectory || !session.firstTurnSent
@@ -4389,7 +4890,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (session.currentTurnId || session.currentAppTurnId || session.materializePromise || session.resumePromise) {
 			throw new Error(`Cannot change the working directory while Codex chat '${chat.toString()}' is active`);
 		}
-		if (this._workingDirectories(session).length !== 1 || (!chatOnly && this._sharesOwnerWithOtherChats(session.owner.get(), chat))) {
+		if ((this._workingDirectories(session).length !== 1 && !keepsOtherFolders) || (!chatOnly && this._sharesOwnerWithOtherChats(session.owner.get(), chat))) {
 			throw new Error(`Cannot change the working directory for a multi-root or shared Codex configuration '${session.owner.get().toString()}'`);
 		}
 		return session;
@@ -4628,6 +5129,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			return this._chatLifecycleSequencer.queue(chat.toString(), () => this._createChat(chat, resolved, options));
 		},
 		disposeChat: (chat: URI, context: URI | IAgentChatContext): Promise<void> => this._chatLifecycleSequencer.queue(chat.toString(), () => this._disposeChat(chat, context)),
+		canReleaseChat: async (chat: URI, context: URI | IAgentChatContext): Promise<boolean> => this._canReleaseChat(chat, context),
 		releaseChat: (chat: URI, context: URI | IAgentChatContext): Promise<void> => this._chatLifecycleSequencer.queue(chat.toString(), () => this._releaseChat(chat, context)),
 		sendMessage: (chat: URI, prompt: string, workingDirectoriesOrDirectory: readonly URI[] | URI | undefined, attachments?: readonly MessageAttachment[], turnId?: string, _senderClientId?: string, clientTypeOrContext?: AgentHostClientType | URI | IAgentChatContext, context?: URI | IAgentChatContext): Promise<void> => {
 			const workingDirectories = Array.isArray(workingDirectoriesOrDirectory) ? workingDirectoriesOrDirectory : workingDirectoriesOrDirectory ? [workingDirectoriesOrDirectory] : undefined;
@@ -4965,7 +5467,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * Register a backing whose codex thread is deferred (see
 	 * {@link ICodexSession.threadId} for why). `thread/start` happens on
 	 * prewarm, the first `sendMessage`, or `getChatMetadata` for restore — by
-	 * which point a managed temp folder can be created lazily if the client
+	 * which point a managed scratch directory can be created lazily if the client
 	 * gave no working directory, instead of rejecting the creation.
 	 */
 	private _deferChatBacking(sessionId: string, options: IAgentCreateChatOptions | undefined, target: ICodexTargetChat): ICodexSession {
@@ -5044,7 +5546,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * top-level codex thread of its own (session id == thread id), so the
 	 * thread has to exist before the creation can name it as the chat's exact
 	 * backing. It runs in the host-resolved working directory, or in a managed
-	 * temp folder when the session has none, and inherits nothing from the
+	 * scratch directory when the session has none, and inherits nothing from the
 	 * parent session beyond the resolved options and its live active clients.
 	 */
 	private async _startChatBacking(context: IAgentChatContext, options: IAgentCreateChatOptions | undefined, target: ICodexTargetChat): Promise<ICodexSession> {
@@ -5068,14 +5570,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			// config, never read back from the owning session's own state.
 			const resolvedConfig = options?.config ?? {};
 			const validatedConfig = codexSessionConfigSchema.validateOrDefault(resolvedConfig, codexSessionConfigDefaults);
-			const permissionDefaults = {
-				approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
-				sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
-			};
-			const { approvalPolicy, sandboxMode, approvalsReviewer } = resolveCodexPermissions(
-				migrateCodexPermissionValues(resolvedConfig, permissionDefaults),
-				permissionDefaults,
-			);
+			const { approvalPolicy, sandboxMode, approvalsReviewer } = this._resolvePermissions(resolvedConfig);
 			const permissions = this._permissionProfile(validatedConfig, sandboxMode);
 			const runtimeWorkspaceRoots = this._permissionRuntimeWorkspaceRoots([workingDirectory.fsPath], validatedConfig, sandboxMode);
 
@@ -5083,20 +5578,20 @@ export class CodexAgent extends Disposable implements IAgent {
 			// compute the thread/start params while the new chat's own client state
 			// is empty; they read root config + server tools, not session config.
 			const scratch = this._createResumedSessionEntry(owningSessionId, '', workingDirectory, model, target);
-			const mcpServers = this._buildSessionMcpServers(scratch);
 			const dynamicTools = this._buildDynamicTools(scratch);
 			const threadConfig: Record<string, JsonValue> = {
 				web_search: narrowWebSearchMode(validatedConfig[CodexSessionConfigKey.WebSearchMode]) ?? codexSessionConfigDefaults[CodexSessionConfigKey.WebSearchMode],
 				...this._modelContextConfigOverrides(model),
 				[CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY]: true,
 			};
-			if (Object.keys(mcpServers).length > 0) {
-				threadConfig.mcp_servers = mcpServers as JsonValue;
-			}
 
 			const conn = await this._ensureConnection();
 			const resolvedModel = parseCodexModelSelection(model);
 			const sessionHookTrust = await this._buildSessionHookTrustState(conn.client, workingDirectory.fsPath);
+			const mcpServers = this._buildSessionMcpServers(scratch);
+			if (Object.keys(mcpServers).length > 0) {
+				threadConfig.mcp_servers = mcpServers as JsonValue;
+			}
 			const startResult = await this._threadCreations.run([workingDirectory.fsPath, ...(runtimeWorkspaceRoots ?? [])], () => {
 				this._assertCurrentConnection(conn);
 				this._applySessionHookTrustState(threadConfig, sessionHookTrust, workingDirectory.fsPath);
@@ -5105,6 +5600,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					...(runtimeWorkspaceRoots ? { runtimeWorkspaceRoots } : {}),
 					model: resolvedModel.modelId,
 					modelProvider: resolvedModel.modelProvider,
+					...codexServiceTierOverride(resolvedModel.modelProvider),
 					approvalPolicy,
 					permissions,
 					approvalsReviewer,
@@ -5448,15 +5944,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		// Default preset. Fork callers typically pass an empty `config`; any
 		// explicit override there still wins.
 		const sourceConfigValues = this._configValues(target.owner.get(), target.resource);
-		const forkDefaults = {
-			approvalPolicy: codexSessionConfigDefaults[CodexSessionConfigKey.ApprovalPolicy],
-			sandboxMode: codexSessionConfigDefaults[CodexSessionConfigKey.SandboxMode],
-		};
 		const forkConfigValues = { ...sourceConfigValues, ...options?.config };
-		const { approvalPolicy, sandboxMode, approvalsReviewer } = resolveCodexPermissions(
-			migrateCodexPermissionValues(forkConfigValues, forkDefaults),
-			forkDefaults,
-		);
+		const { approvalPolicy, sandboxMode, approvalsReviewer } = this._resolvePermissions(forkConfigValues);
 		const permissions = this._permissionProfile(codexSessionConfigSchema.validateOrDefault(forkConfigValues, codexSessionConfigDefaults), sandboxMode);
 		const forkManagedWorkingDirectory = sourceManagedWorkingDirectory
 			? await this._createManagedWorkingDirectory(`fork-${generateUuid()}`)
@@ -5489,6 +5978,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				[CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY]: true,
 				'features.image_generation': this._imageGenerationEnabledForModelProvider(resolvedModel?.modelProvider ?? sourceRead.thread.modelProvider),
 			};
+			const forkModelProvider = resolvedModel?.modelProvider ?? sourceRead.thread.modelProvider;
 			const forkHookTrust = await this._buildSessionHookTrustState(forkConnection.client, forkCwd);
 			const connection = forkConnection;
 			// Without a cwd of its own, the fork runs in its source thread's.
@@ -5505,6 +5995,7 @@ export class CodexAgent extends Disposable implements IAgent {
 						runtimeWorkspaceRoots,
 					} : {}),
 					...(resolvedModel ? { model: resolvedModel.modelId, modelProvider: resolvedModel.modelProvider } : {}),
+					...codexServiceTierOverride(forkModelProvider),
 					config: forkConfig,
 					approvalPolicy,
 					permissions,
@@ -5626,22 +6117,20 @@ export class CodexAgent extends Disposable implements IAgent {
 		return this._otelService.getSessionTraceContext(session.sessionId, session.sessionUri.toString());
 	}
 
-	private async _createManagedWorkingDirectory(ownerId: string): Promise<URI> {
-		const directory = URI.file(join(os.tmpdir(), 'vscode-agent-codex', ownerId));
-		await fs.promises.mkdir(directory.fsPath, { recursive: true });
-		return directory;
+	private _createManagedWorkingDirectory(ownerId: string): Promise<URI> {
+		return ensureWorkspacelessScratchDir(this._environmentService.userHome, ownerId);
 	}
 
 	private async _removeManagedWorkingDirectory(directory: URI): Promise<void> {
 		try {
 			await fs.promises.rm(directory.fsPath, { recursive: true, force: true });
 		} catch (err) {
-			this._logService.info(`[Codex] failed to remove managed temp folder ${directory.fsPath}: ${err instanceof Error ? err.message : String(err)}`);
+			this._logService.info(`[Codex] failed to remove managed scratch directory ${directory.fsPath}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
 	/**
-	 * Abandon this session's own managed temp folder ahead of adopting a
+	 * Abandon this session's own managed scratch directory ahead of adopting a
 	 * different (host- or user-supplied) working directory. Clears the
 	 * in-memory field, removes the folder from disk via its known explicit
 	 * path, and persists the clear so a later reclaim — this process or a
@@ -5669,9 +6158,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			return;
 		}
 		if (!session.workingDirectory) {
-			// No working directory was supplied (e.g. an editor window with no
-			// workspace folder open). Codex requires one, so create a managed
-			// per-session temp folder and remember it for cleanup on dispose.
+			// Keep owned scratch across restarts when no workspace was supplied.
 			const managedWorkingDirectory = await this._createManagedWorkingDirectory(session.sessionId);
 			if (session.disposed || !session.chatChannel) {
 				await this._removeManagedWorkingDirectory(managedWorkingDirectory);
@@ -5679,11 +6166,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			}
 			session.workingDirectory = managedWorkingDirectory;
 			session.managedWorkingDirectory = managedWorkingDirectory;
-			this._logService.info(`[Codex] no working directory supplied for session=${session.sessionUri.toString()}; using managed temp folder ${session.workingDirectory.fsPath}`);
-		}
-		await this._refreshSessionMcpDiscovery(session);
-		if (session.disposed || !session.chatChannel) {
-			return;
+			this._logService.info(`[Codex] no working directory supplied for session=${session.sessionUri.toString()}; using managed scratch directory ${session.workingDirectory.fsPath}`);
 		}
 		const config = this._readSessionConfig(configResource, session.chatChannel);
 		const model = await this._resolveModel(session);
@@ -5693,12 +6176,6 @@ export class CodexAgent extends Disposable implements IAgent {
 		const resolvedPermissions = this._resolveSessionPermissions(configResource, session.chatChannel);
 		const { approvalPolicy, sandboxMode, approvalsReviewer } = resolvedPermissions;
 		const permissions = this._permissionProfile(config, sandboxMode);
-		// Attach the session's MCP servers per-thread (verified: codex starts
-		// them for this thread only): the workbench's root `mcpServers` config
-		// merged with this session's enabled client-plugin servers. Passing them
-		// per-thread means a new session always reflects the current root config.
-		// Mid-session MCP enablement changes apply only when Codex starts or resumes a thread.
-		const mcpServers = this._buildSessionMcpServers(session);
 		const customizationLaunch = await this._buildCustomizationLaunch(session);
 		if (session.disposed || !session.chatChannel) {
 			return;
@@ -5711,11 +6188,6 @@ export class CodexAgent extends Disposable implements IAgent {
 			[CODEX_DEFAULT_MODE_REQUEST_USER_INPUT_CONFIG_KEY]: true,
 			'features.image_generation': this._imageGenerationEnabledForModelProvider(resolvedModel.modelProvider),
 		};
-		const mcpServerNames = Object.keys(mcpServers);
-		if (mcpServerNames.length > 0) {
-			threadConfig.mcp_servers = mcpServers as JsonValue;
-			this._logService.info(`[Codex] thread/start for session=${session.sessionUri.toString()} with ${mcpServerNames.length} MCP server(s): ${mcpServerNames.join(', ')}`);
-		}
 		const multiRootActive = this._isMultiRootActive(session);
 		const runtimeWorkspaceRoots = this._permissionRuntimeWorkspaceRoots(this._runtimeWorkspaceRoots(session), config, sandboxMode);
 		const selectedCapabilityRoots = [
@@ -5725,19 +6197,27 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (session.disposed || !session.chatChannel) {
 			return;
 		}
-		// Resolve the process only after every filesystem/configuration await so a
-		// connection that died during preparation is never used for thread/start.
 		const conn = await this._ensureConnection();
 		const pendingHookTrustState = session.pendingHookTrustState;
 		const sessionHookTrust = pendingHookTrustState && this._isCurrentSessionHookTrustState(pendingHookTrustState, session.workingDirectory.fsPath)
 			? pendingHookTrustState
 			: await this._buildSessionHookTrustState(conn.client, session.workingDirectory.fsPath);
+		await this._refreshSessionMcpDiscovery(session);
 		if (session.disposed || !session.chatChannel) {
 			return;
 		}
 		const cwd = session.workingDirectory.fsPath;
+		const mcpServers = this._buildSessionMcpServers(session);
+		const mcpServerNames = Object.keys(mcpServers);
+		if (mcpServerNames.length > 0) {
+			threadConfig.mcp_servers = mcpServers as JsonValue;
+			this._logService.info(`[Codex] thread/start for session=${session.sessionUri.toString()} with ${mcpServerNames.length} MCP server(s): ${mcpServerNames.join(', ')}`);
+		}
 		const startResult = await this._threadCreations.run([cwd, ...(runtimeWorkspaceRoots ?? [])], () => {
 			this._assertCurrentConnection(conn);
+			if (!session.prewarmClaimed && !this._areWorkingDirectoriesTrusted(session)) {
+				throw new CancellationError();
+			}
 			this._applySessionHookTrustState(threadConfig, sessionHookTrust, cwd);
 			return conn.client.request<'thread/start', ThreadStartResponse>('thread/start', {
 				cwd,
@@ -5745,6 +6225,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				...(selectedCapabilityRoots.length ? { selectedCapabilityRoots } : {}),
 				model: resolvedModel.modelId,
 				modelProvider: resolvedModel.modelProvider,
+				...codexServiceTierOverride(resolvedModel.modelProvider),
 				approvalPolicy,
 				permissions: customizationLaunch.skillPermissionProfile ?? permissions,
 				approvalsReviewer,
@@ -5868,6 +6349,9 @@ export class CodexAgent extends Disposable implements IAgent {
 			// thread and fires the (host-level progress-reported) download then.
 			if (!(await this._isSdkResolvableWithoutDownload())) {
 				this._logService.info(`[Codex] SDK not downloaded yet; skipping prewarm for session=${session.sessionUri.toString()} until a message triggers the download`);
+				return;
+			}
+			if (!this._areWorkingDirectoriesTrusted(session)) {
 				return;
 			}
 			await this._materializeIfNeeded(session, session.owner.get(), false);
@@ -6190,16 +6674,28 @@ export class CodexAgent extends Disposable implements IAgent {
 			cleanupPaths = resolvedInput.cleanupPaths;
 			const model = await this._resolveModel(session);
 			const resolvedModel = parseCodexModelSelection(model);
-			const currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
+			let currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
 			conn = (await this._ensureThreadConnection(session, conn)).connection;
+			let turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
+			// A turn that keeps the thread's skill permission profile must not keep
+			// permissions that changed while the launch was prepared, such as a
+			// managed restriction. Relaunch the thread with the current permissions.
+			for (let attempt = 0; currentCustomizationLaunch.skillPermissionProfile && currentCustomizationLaunch.skillPermissionProfile !== turnOptions.permissions; attempt++) {
+				if (attempt === 2) {
+					throw new Error(`Codex permissions changed while preparing the turn for session ${session.sessionId}`);
+				}
+				currentCustomizationLaunch = await this._ensureCurrentLaunchBeforeTurn(session, configResource, conn);
+				conn = (await this._ensureThreadConnection(session, conn)).connection;
+				turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
+			}
 			const threadId = session.threadId!;
-			const turnOptions = this._turnStartOptions(session, resolvedModel.modelId, currentCustomizationLaunch.developerInstructions, configResource);
 			const modelProvider = session.materializedModelProvider;
 			operationContext?.reportCodexModelProvider?.(toCodexModelProvider(modelProvider));
 			const providerSwitch = session.pendingModelProviderSwitch;
 			const hostInstructions = resolveAgentHostInstructions(operationContext);
 			session.lastPromptText = prompt;
 			session.currentTurnId = effectiveTurnId;
+			session.pendingTurnPermissions = turnOptions;
 			session.modifiedTime = Date.now();
 			this._startTurnStopWatch(session);
 			turnRequestStarted = true;
@@ -6236,6 +6732,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			if (turnRequestStarted) {
 				session.currentTurnId = undefined;
 				session.currentAppTurnId = undefined;
+				session.pendingTurnPermissions = undefined;
 			}
 			if (err instanceof CancellationError) {
 				this._fire(sessionUri, { type: ActionType.ChatTurnCancelled, turnId: effectiveTurnId, duration: this._clearTurnStopWatch(session) });
@@ -6314,8 +6811,8 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 	}
 
-	sendSteeringMessage(chat: URI, message: PendingMessage): boolean {
-		return this.setPendingMessages(chat, message, []);
+	sendSteeringMessage(chat: URI, message: PendingMessage): boolean | Promise<boolean> {
+		return this._sendSteering(chat, message, true);
 	}
 
 	setPendingMessages(chat: URI, steeringMessage: PendingMessage | undefined, _queuedMessages: readonly PendingMessage[]): boolean {
@@ -6325,6 +6822,17 @@ export class CodexAgent extends Disposable implements IAgent {
 		if (!steeringMessage) {
 			return true;
 		}
+		// The legacy slot has no host queue to hand a rejected message back to, so a rejection clears its pending row.
+		const handoff = this._sendSteering(chat, steeringMessage, false);
+		return handoff !== false;
+	}
+
+	/**
+	 * Steers the running app-server turn. Returns false to defer the message until that turn is ready.
+	 * With `handBack`, the promise resolves false without consuming the message when codex rejects it,
+	 * commonly because the turn it targeted ended first; the host then runs it as the next turn.
+	 */
+	private _sendSteering(chat: URI, steeringMessage: PendingMessage, handBack: boolean): boolean | Promise<boolean> {
 		// Steering is always addressed by a concrete chat channel URI, which
 		// resolves through the binding recorded when that chat was provisioned
 		// or restored — never through URI shape.
@@ -6346,7 +6854,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		const conn = this._connection;
 		const text = steeringMessage.message.text;
 		const hasContent = text.length > 0 || (steeringMessage.message.attachments?.length ?? 0) > 0;
-		if (!appTurnId || conn.kind !== 'ready' || session.threadId === undefined) {
+		if (!appTurnId || appTurnId === session.steeringRejectedAppTurnId || conn.kind !== 'ready' || session.threadId === undefined) {
 			return false;
 		}
 		if (!hasContent) {
@@ -6357,31 +6865,47 @@ export class CodexAgent extends Disposable implements IAgent {
 		const threadId = session.threadId;
 		// Buffer so the codex `userMessage` echo can promote this into a
 		// visible turn (see {@link _handleSteeredUserMessage}).
-		session.pendingSteeringFlips.set(steeringMessage.id, {
+		const steering: ICodexPendingSteering = {
 			pendingMessage: steeringMessage,
 			// Match the text actually sent, including attachment context. Keep the
 			// original message for presentation and resolve attachments only once.
 			inputText: extractUserInputText(input),
-		});
-		void conn.client.request<'turn/steer'>('turn/steer', {
+		};
+		session.pendingSteeringFlips.set(steeringMessage.id, steering);
+		return conn.client.request<'turn/steer'>('turn/steer', {
 			threadId,
 			clientUserMessageId: steeringMessage.id,
 			input: input.slice(),
 			expectedTurnId: appTurnId,
-		}).catch(err => {
-			// Steer rejected (commonly an `expectedTurnId` mismatch because the
-			// turn just completed). Drop the buffered entry and clear the
-			// pending bubble so it doesn't stick.
-			if (session.pendingSteeringFlips.delete(steeringMessage.id)) {
+		}).then(() => {
+			steering.accepted = true;
+			// The turn's completion arrived first and left this message to the answer; it will not be echoed now.
+			if (session.currentAppTurnId !== appTurnId && session.pendingSteeringFlips.delete(steeringMessage.id)) {
 				this._fireSteeringConsumed(session, steeringMessage.id);
+			}
+			return true;
+		}, err => {
+			const removed = session.pendingSteeringFlips.delete(steeringMessage.id);
+			if (err instanceof JsonRpcResponseError) {
+				// Codex rejected the steer, commonly with an `expectedTurnId`
+				// mismatch because the turn just completed.
+				session.steeringRejectedAppTurnId = appTurnId;
+				if (handBack && removed) {
+					this._logService.info(`[Codex:${sessionId}] turn/steer rejected; handing the message back to run next: ${err.message}`);
+					return false;
+				}
 			}
 			if (err instanceof JsonRpcError) {
 				this._logService.info(`[Codex:${sessionId}] turn/steer skipped: ${err.message}`);
-				return;
+			} else {
+				this._logService.warn(`[Codex:${sessionId}] turn/steer failed: ${err instanceof Error ? err.message : String(err)}`);
 			}
-			this._logService.warn(`[Codex:${sessionId}] turn/steer failed: ${err instanceof Error ? err.message : String(err)}`);
+			// Clear the pending bubble so it doesn't stick.
+			if (removed) {
+				this._fireSteeringConsumed(session, steeringMessage.id);
+			}
+			return true;
 		});
-		return true;
 	}
 
 	private async _abort(chat: URI, context: URI | IAgentChatContext): Promise<void> {
@@ -6454,6 +6978,31 @@ export class CodexAgent extends Disposable implements IAgent {
 		await this._disposeRuntimeSession(runtimeSession, true);
 	}
 
+	/** A release waits for turn edits still being captured, which disposing the runtime's tracker would drop. */
+	private _canReleaseChat(chat: URI, context: URI | IAgentChatContext): boolean {
+		const runtimeSession = this._resolveConversationSession(chat, context);
+		const session = runtimeSession && this._sessions.get(AgentSession.id(runtimeSession));
+		return !session || !this._holdsTurnEdits(session);
+	}
+
+	/**
+	 * Whether disposing the runtime's tracker would drop edits it can still store. A release is only attempted while
+	 * no client is subscribed, so a child waiting for a client's answer cannot progress. Once nothing else is captured
+	 * or stored, the release stores what that child captured instead of waiting for it. A running store would hold back
+	 * that capture past the teardown.
+	 */
+	private _holdsTurnEdits(session: ICodexSession): boolean {
+		const tracker = this._turnDiffs.get(session);
+		const waiting = this._childThreadsWaitingForClient(session);
+		return !!tracker && (waiting.size ? tracker.isCapturing(waiting) || tracker.isStoring() : tracker.hasPendingTurns());
+	}
+
+	/** Threads of this runtime's children that wait for a client to answer an approval, a question or a client tool call. */
+	private _childThreadsWaitingForClient(session: ICodexSession): ReadonlySet<string> {
+		return new Set([...this._subagentsByThreadId].filter(([, subagent]) => subagent.parentSessionId === session.sessionId
+			&& [subagent.session.pendingCommandApprovals, subagent.session.pendingUserInputs, subagent.session.pendingClientToolCalls].some(requests => !requests.entries().next().done)).map(([threadId]) => threadId));
+	}
+
 	private async _releaseChat(chat: URI, context: URI | IAgentChatContext): Promise<void> {
 		this._chatHistoryWatches.deleteAndDispose(chat.toString());
 		const operationContext = resolveAgentChatContext(context, chat);
@@ -6495,9 +7044,20 @@ export class CodexAgent extends Disposable implements IAgent {
 			// releasing them would lose their in-memory state. Leave them in
 			// place. Likewise a defensive active-turn guard: the orchestrator
 			// already skips eviction while a turn is active, but one could have
-			// started between that check and this call.
-			if (session.threadId === undefined || session.currentTurnId !== undefined) {
+			// started between that check and this call. Turn edits still being
+			// captured, e.g. for a child that outlived its turn, would be dropped
+			// with the tracker, so `canReleaseChat` defers the release until
+			// they are stored.
+			if (session.threadId === undefined || session.currentTurnId !== undefined || this._holdsTurnEdits(session)) {
 				return;
+			}
+			// Children waiting for a client stop being tracked with the runtime, so store what they captured first, as on a lost connection.
+			for (const threadId of this._childThreadsWaitingForClient(session)) {
+				void this._turnDiffs.get(session)?.completeThread(threadId).catch(error => {
+					if (!isCancellationError(error)) {
+						this._logService.warn(`[Codex:${threadId}] Failed to capture edits of a child waiting for a client`, error);
+					}
+				});
 			}
 		}
 		if (session.threadId !== undefined) {
@@ -6528,16 +7088,14 @@ export class CodexAgent extends Disposable implements IAgent {
 	 */
 	private async _teardownSessionInMemory(session: ICodexSession, sessionId: string, deleteManagedWorkingDirectory: boolean): Promise<void> {
 		session.disposed = true;
+		this._turnDiffs.get(session)?.dispose();
 		this._workingDirectoryMutations.get(session)?.updated.cancel();
 		this._claimPrewarm(session);
 		this._sessions.delete(sessionId);
 		this._releaseMcpPublisher(session);
 		session.mcpController?.dispose();
-		this._sessionMcpDiscoveries.get(sessionId)?.dispose();
-		this._sessionMcpDiscoveries.delete(sessionId);
-		// Remove the managed temp folder created for a session that had no
-		// client-supplied working directory. Best-effort; the OS temp dir is
-		// reclaimed anyway, but clean up proactively so it doesn't accumulate.
+		this._sessionMcpDiscoveries.deleteAndDispose(sessionId);
+		// Preserve scratch for resumable chats; age-based cleanup would delete their working data.
 		if (deleteManagedWorkingDirectory && session.managedWorkingDirectory) {
 			await this._removeManagedWorkingDirectory(session.managedWorkingDirectory);
 		}
@@ -6567,13 +7125,21 @@ export class CodexAgent extends Disposable implements IAgent {
 		session.pendingUserInputs.rejectAll(new CancellationError());
 		// Clear any buffered steering so its pending bubble doesn't leak.
 		this._drainPendingSteering(session);
+		// Its own and its children's spawns will not complete now.
+		this._settleSpawns((_, spawner) => spawner.sessionId === sessionId);
 		// Tear down any live subagent child threads spawned by this session so
 		// their parked approvals unwind and their tracking doesn't leak. The
 		// orchestrator closes the child conversations as part of session teardown.
 		for (const [childThreadId, subagent] of this._subagentsByThreadId) {
 			if (subagent.parentSessionId === sessionId) {
+				this._turnDiffs.get(subagent.session)?.dispose();
 				subagent.session.pendingCommandApprovals.denyAll('decline');
 				this._subagentsByThreadId.delete(childThreadId);
+			}
+		}
+		for (const [childThreadId, owner] of this._childTurnDiffOwners) {
+			if (owner.parentSessionId === sessionId) {
+				this._childTurnDiffOwners.delete(childThreadId);
 			}
 		}
 		const conn = this._connection;
@@ -6668,53 +7234,58 @@ export class CodexAgent extends Disposable implements IAgent {
 			}
 			firstTurnToRemove = index + 1;
 		}
-		if (firstTurnToRemove >= turns.length) {
-			return;
+		if (firstTurnToRemove < turns.length) {
+			if (read.thread.historyMode === 'legacy') {
+				throw new Error(localize('codex.legacyThreadTruncation', "This version of Codex cannot remove messages from legacy chats."));
+			}
+			try {
+				const conn = targetSession
+					? (await this._ensureThreadConnection(targetSession)).connection
+					: await this._ensureConnection();
+				await conn.client.request<'thread/revert'>('thread/revert', {
+					threadId: read.thread.id,
+					beforeTurnId: turns[firstTurnToRemove].id,
+				});
+			} catch (err) {
+				this._logService.warn(`[Codex:${read.thread.id}] thread/revert failed: ${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
 		}
-		if (read.thread.historyMode === 'legacy') {
-			throw new Error(localize('codex.legacyThreadTruncation', "This version of Codex cannot remove messages from legacy chats."));
-		}
-		try {
-			const conn = targetSession
-				? (await this._ensureThreadConnection(targetSession)).connection
-				: await this._ensureConnection();
-			await conn.client.request<'thread/revert'>('thread/revert', {
-				threadId: read.thread.id,
-				beforeTurnId: turns[firstTurnToRemove].id,
-			});
-		} catch (err) {
-			this._logService.warn(`[Codex:${read.thread.id}] thread/revert failed: ${err instanceof Error ? err.message : String(err)}`);
-			return;
+		// Only after the thread lost these turns, so a rejected truncation keeps their pending edits. Rows stored before now are deleted below.
+		if (targetSession) {
+			this._discardTruncatedTurnDiffs(targetSession, new Set(turns.slice(firstTurnToRemove).map(turn => turn.id)), turnId);
 		}
 		const storage = context ? resolveAgentChatContext(context, chat).resource : targetSession?.chatStorage;
 		if (storage) {
-			await this._deleteRetainedCommandOutputs(storage, turns.slice(firstTurnToRemove));
+			const database = this._sessionDataService.openDatabase(storage);
+			try {
+				const afterHostTurnId = turnId !== undefined && targetSession?.codexTurnIdByHostTurnId.has(turnId) ? turnId : undefined;
+				await database.object.deleteProviderTurns(turns.slice(firstTurnToRemove).map(turn => turn.id), afterHostTurnId);
+			} finally {
+				database.dispose();
+			}
 		}
 	}
 
 	/**
-	 * Removes output retained for the commands of turns removed from the
-	 * thread. Codex keeps the chat's database turns, so their retained output
-	 * would otherwise stay until the chat is deleted.
+	 * Keeps snapshots still being captured, e.g. by a child that outlives its turn, from bringing back the host
+	 * turns a truncation removes: those of removed native turns and later steering segments of the kept one.
 	 */
-	private async _deleteRetainedCommandOutputs(storage: URI, turns: Thread['turns']): Promise<void> {
-		const toolCallIds = turns.flatMap(turn => (turn.items ?? []).flatMap(item => item.type === 'commandExecution' ? [item.id] : []));
-		if (toolCallIds.length === 0) {
+	private _discardTruncatedTurnDiffs(session: ICodexSession, removedNativeTurnIds: ReadonlySet<string>, keptHostTurnId: string | undefined): void {
+		const tracker = this._turnDiffs.get(session);
+		if (!tracker) {
 			return;
 		}
-		try {
-			const database = await this._sessionDataService.tryOpenDatabase(storage);
-			if (!database) {
-				return;
+		const keptNativeTurnId = keptHostTurnId === undefined ? undefined : session.codexTurnIdByHostTurnId.get(keptHostTurnId);
+		const removed: string[] = [];
+		let afterKept = false;
+		for (const [hostTurnId, nativeTurnId] of session.codexTurnIdByHostTurnId) {
+			if (removedNativeTurnIds.has(nativeTurnId) || (afterKept && nativeTurnId === keptNativeTurnId)) {
+				removed.push(hostTurnId);
 			}
-			try {
-				await Promise.all(toolCallIds.map(toolCallId => database.object.deleteTerminalOutput(toolCallId)));
-			} finally {
-				database.dispose();
-			}
-		} catch (error) {
-			this._logService.warn(`[Codex] Failed to remove retained command output in ${storage.toString()}`, error);
+			afterKept ||= hostTurnId === keptHostTurnId;
 		}
+		tracker.discard(removed);
 	}
 
 	async onArchivedChanged(sessionUri: URI, isArchived: boolean): Promise<void> {
@@ -6745,7 +7316,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		return overlay.threadId ?? AgentSession.id(sessionUri);
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): void {
+	respondToPermissionRequest(requestId: string, approved: boolean, context?: IAgentPermissionResponseContext): void {
 		// `requestId` is the host-side toolCallId; iterate sessions (including
 		// live subagent child sessions, whose command approvals live on their
 		// own registry) and resolve the first match. Mirrors Claude/Copilot.
@@ -6759,6 +7330,9 @@ export class CodexAgent extends Disposable implements IAgent {
 					// Remember the decline so the tool's `item/completed` (which
 					// codex reports as a generic failure) maps to `userCancelled`.
 					session.mapState.declinedToolCalls.add(requestId);
+					if (isUserPermissionDecision(context)) {
+						session.mapState.userDeclinedToolCalls.add(requestId);
+					}
 				}
 				return;
 			}
@@ -6820,8 +7394,9 @@ export class CodexAgent extends Disposable implements IAgent {
 				return;
 			}
 			try {
+				const storedSizes = await database.object.getTerminalOutputSizes(commands.map(({ toolCall }) => toolCall.toolCallId));
 				for (const { toolCall, output, exitCode } of commands) {
-					if (await database.object.getTerminalOutputSize(toolCall.toolCallId) !== undefined) {
+					if (storedSizes.has(toolCall.toolCallId)) {
 						let previewOutput = output;
 						if (!shouldRetainCodexCommandOutput(output)) {
 							const storedOutput = await database.object.readTerminalOutput(toolCall.toolCallId);
@@ -6982,9 +7557,6 @@ export class CodexAgent extends Disposable implements IAgent {
 					await this._readSession(session.sessionUri, false);
 					this._assertCurrentConnection(conn);
 				}
-				await this._refreshSessionMcpDiscovery(session);
-				this._assertCurrentConnection(conn);
-				const mcpServers = this._buildSessionMcpServers(session);
 				const customizationLaunch = await this._buildCustomizationLaunch(session);
 				const launchOwner = this._launchOwner(session);
 				const config = this._readSessionConfig(launchOwner, session.chatChannel);
@@ -7007,9 +7579,11 @@ export class CodexAgent extends Disposable implements IAgent {
 					if (!this._isCurrentSessionHookTrustState(sessionHookTrust, session.workingDirectory?.fsPath)) {
 						sessionHookTrust = await this._buildSessionHookTrustState(conn.client, session.workingDirectory?.fsPath);
 					}
+					await this._refreshSessionMcpDiscovery(session);
+					const mcpServers = this._buildSessionMcpServers(session);
 					const resumeConfig = { ...baseResumeConfig };
 					const cwd = session.workingDirectory?.fsPath;
-					return this._threadCreations.run([cwd, ...(runtimeWorkspaceRoots ?? [])], () => {
+					const result = await this._threadCreations.run([cwd, ...(runtimeWorkspaceRoots ?? [])], () => {
 						if (session.disposed) {
 							throw new CancellationError();
 						}
@@ -7033,6 +7607,7 @@ export class CodexAgent extends Disposable implements IAgent {
 							this._traceContext(session),
 						);
 					});
+					return { runtimeWorkspaceRoots: result.runtimeWorkspaceRoots, mcpSignature: mcpServersSignature(mcpServers) };
 				};
 				if (session.disposed) {
 					throw new CancellationError();
@@ -7077,7 +7652,7 @@ export class CodexAgent extends Disposable implements IAgent {
 					session.workingDirectories = resumeResult.runtimeWorkspaceRoots.map(path => URI.file(path));
 					session.workingDirectory = session.workingDirectories[0];
 				}
-				session.materializedMcpSig = mcpServersSignature(mcpServers);
+				session.materializedMcpSig = resumeResult.mcpSignature;
 				session.materializedCustomizationsSig = customizationLaunch.signature;
 				session.materializedHookTrustSig = hookTrustSignature(sessionHookTrust);
 				if (session.firstTurnSent && session.materializedModelProvider !== undefined && session.materializedModelProvider !== resolvedModel.modelProvider
@@ -7846,7 +8421,7 @@ export class CodexAgent extends Disposable implements IAgent {
 			[...customizations],
 			status => {
 				if (!options?.quiet && options?.isCurrent?.() !== false) {
-					this._fire(session.owner.get(), { type: ActionType.SessionCustomizationUpdated, customization: status });
+					this._fire(session.owner.get(), { type: ActionType.SessionCustomizationUpdated, customization: { ...status, clientId } });
 				}
 			},
 		);
@@ -7854,7 +8429,10 @@ export class CodexAgent extends Disposable implements IAgent {
 			return;
 		}
 		const inputs = new Map(customizations.map(customization => [customization.uri, customization]));
-		const plugins = await Promise.all(synced.map(item => this._parseClientPlugin(session, item, inputs.get(item.customization.uri))));
+		const plugins = await Promise.all(synced.map(item => this._parseClientPlugin(session, {
+			...item,
+			customization: { ...item.customization, clientId },
+		}, inputs.get(item.customization.uri))));
 		if (session.disposed || options?.isCurrent?.() === false) {
 			return;
 		}
@@ -7928,7 +8506,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		try {
 			const parsed = await parsePlugin(synced.pluginDir, this._fileService, session.workingDirectory, this._environmentService.userHome, synced.pluginDir);
-			const candidate = { ...synced.customization, children: parsedPluginChildren(parsed) };
+			const candidate = { ...synced.customization, children: parsedPluginChildren(parsed, synced) };
 			const clientPlugins = input ? new Map([[input.uri, input]]) : undefined;
 			const resolution = resolveCustomizationEnablement(this._customizationEnablementService, session.owner.get(), [candidate], input?.childEnablement ? new Map([[input.uri, input.childEnablement]]) : undefined, clientPlugins);
 			const resolved = resolution.customizations[0];
@@ -8145,19 +8723,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	private _isWorkspaceTrusted(resource: URI, trust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey)): boolean {
-		if (!trust) {
-			return false;
-		}
-		if (!trust.enabled) {
-			return true;
-		}
-		return trust.trustedUris.some(uri => {
-			try {
-				return extUriBiasedIgnorePathCase.isEqualOrParent(resource, URI.parse(uri));
-			} catch {
-				return false;
-			}
-		});
+		return isAgentHostWorkspaceTrusted(resource, trust);
 	}
 
 	/** Adds current hook grants to the per-thread config, rejecting a changed authorization context. */
@@ -8252,6 +8818,8 @@ export class CodexAgent extends Disposable implements IAgent {
 					server: serverName,
 					tool,
 					arguments: (params ? params['arguments'] : undefined) as JsonValue,
+					// eslint-disable-next-line local/code-no-untyped-meta-access -- Forward opaque MCP request metadata without interpreting it.
+					_meta: params?.['_meta'] as JsonValue | undefined,
 				});
 			}
 			case 'resources/read': {
@@ -8423,7 +8991,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				pluginMcpServerSources: () => codexPluginMcpServerSources(session.clientCustomizations.plugins()),
 				resolveEnablement: (server, owningPluginUri) => {
 					const resolution = this._customizationEnablementService.resolve(session.owner.get().toString(), targetForMcpServer(server, owningPluginUri, false));
-					return resolution.kind === 'resolved' ? resolution.enablement : undefined;
+					return publishedCustomizationEnablement(resolution, undefined);
 				},
 			});
 			if (this._preferredMcpPublisher(session.owner.get()) === session) {
@@ -8563,7 +9131,11 @@ export class CodexAgent extends Disposable implements IAgent {
 				// insufficient scopes). Drop it so the user is re-prompted
 				// instead of getting stuck on a terminal error with no way to
 				// re-authenticate.
-				if (this._mcpAuthTokens.delete(normalized)) {
+				const session = this._sessionForMcpThread(threadId);
+				const targetedTokens = session ? this._mcpAuthTokensBySession.get(this._launchOwner(session)) : undefined;
+				if (targetedTokens?.has(name)) {
+					targetedTokens.set(name, { url: normalized, token: '' });
+				} else if (this._mcpAuthTokens.delete(normalized)) {
 					this._logService.info(`[Codex] MCP server '${name}' rejected the stored token; clearing it to allow re-authentication`);
 				}
 				void this._surfaceMcpAuthRequired(client, threadId, name, url, error);
@@ -8693,6 +9265,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	private _clearRuntimeState(): void {
 		for (const s of this._sessions.values()) {
 			s.disposed = true;
+			this._turnDiffs.get(s)?.dispose();
 			this._workingDirectoryMutations.get(s)?.updated.cancel();
 			if (s.prewarmTimer) {
 				clearTimeout(s.prewarmTimer);
@@ -8705,6 +9278,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		}
 		for (const subagent of this._subagentsByThreadId.values()) {
 			subagent.session.disposed = true;
+			this._turnDiffs.get(subagent.session)?.dispose();
 			if (subagent.session.prewarmTimer) {
 				clearTimeout(subagent.session.prewarmTimer);
 				subagent.session.prewarmTimer = undefined;
@@ -8713,10 +9287,6 @@ export class CodexAgent extends Disposable implements IAgent {
 			subagent.session.pendingClientToolCalls.rejectAll(new CancellationError());
 			subagent.session.pendingUserInputs.rejectAll(new CancellationError());
 		}
-		for (const entry of this._sessionMcpDiscoveries.values()) {
-			entry.dispose();
-		}
-
 		this._desktopThreadIds.clear();
 		this._sessions.clear();
 		this._activeClientHandles.clear();
@@ -8726,12 +9296,14 @@ export class CodexAgent extends Disposable implements IAgent {
 		this._configScopeChats.clear();
 		this._configScopeByChat.clear();
 		this._subagentsByThreadId.clear();
-		this._sessionMcpDiscoveries.clear();
+		this._childTurnDiffOwners.clear();
+		this._sessionMcpDiscoveries.clearAndDisposeAll();
 		this._pendingMcpStartupStatuses.clear();
 		this._mcpInventory.clear();
 		this._mcpPublisherSessionIdByConfiguration.clear();
 		this._publishedMcpTopLevelIdsByConfiguration.clear();
 		this._mcpAuthTokens.clear();
+		this._mcpAuthTokensBySession.clear();
 		this._mcpAuthServerUrlsByResource.clear();
 	}
 
@@ -8798,7 +9370,7 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	getAutonomousSessionConfig(_config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
-		return getCodexAutonomousSessionConfig(this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true);
+		return getCodexAutonomousSessionConfig(this._isAutoApprovePolicyRestricted());
 	}
 
 	async chatConfigCompletions(params: IAgentChatConfigCompletionsParams): Promise<SessionConfigCompletionsResult> {
@@ -8846,7 +9418,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		this._emitChatProgress(session, { kind: 'action', resource: sessionUri, action });
 	}
 
-	/** Keeps mapping synchronous while publishing each chat's signals in order after pending output writes. */
+	/** Keeps mapping synchronous while publishing each chat's signals in order after pending snapshot and output writes. */
 	private _emitChatProgress(session: ICodexSession | undefined, signal: AgentSignal): void {
 		const completion = signal.kind === 'action' && !signal.parentToolCallId && signal.action.type === ActionType.ChatToolCallComplete ? signal.action : undefined;
 		const outputs = session && this._pendingCommandOutputs.get(session);

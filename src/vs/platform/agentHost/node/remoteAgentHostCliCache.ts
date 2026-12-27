@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { posix } from '../../../base/common/path.js';
-import { getRemoteCLIArchiveName, getRemoteCLIBin, getRemoteCLIInstallRoot, shellEscape } from './sshRemoteAgentHostHelpers.js';
+import { buildDownloadCommand, getRemoteCLIArchiveName, getRemoteCLIBin, getRemoteCLIInstallRoot, shellEscape } from './sshRemoteAgentHostHelpers.js';
 
 /** Downloads immutable CLI entries under a process lock, then installs an independent private copy. */
 export function buildInstallRemoteCliFromCacheCommand(cacheDir: string, serverDataFolderName: string, quality: string, commit: string, url: string): string {
@@ -38,7 +38,7 @@ export function buildInstallRemoteCliFromCacheCommand(cacheDir: string, serverDa
 		'rm -rf -- "$staging"',
 		'if [ ! -e "$entry" ]; then',
 		'  mkdir -p "$staging/content"',
-		`  curl -fsSL ${shellEscape(url)} -o "$staging/archive.tar.gz"`,
+		`  ${buildDownloadCommand(url, '"$staging/archive.tar.gz"')}`,
 		'  tar xzf "$staging/archive.tar.gz" -C "$staging/content"',
 		'  test ! -L "$staging/content/$archive" && test -f "$staging/content/$archive"',
 		'  chmod +x "$staging/content/$archive"',

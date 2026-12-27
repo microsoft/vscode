@@ -24,6 +24,7 @@ import { BugIndicatingError } from '../../../common/errors.js';
 import { AriaRole } from '../aria/aria.js';
 import { ScrollableElementChangeOptions } from '../scrollbar/scrollableElementOptions.js';
 import { clamp } from '../../../common/numbers.js';
+import { isLinux } from '../../../common/platform.js';
 import { applyDragImage } from '../dnd/dnd.js';
 
 interface IItem<T> {
@@ -281,6 +282,8 @@ export interface IListView<T> extends ISpliceable<T>, IDisposable {
 	delegateVerticalScrollbarPointerDown(browserEvent: PointerEvent): void;
 	updateWidth(index: number): void;
 	updateElementHeight(index: number, size: number | undefined, anchorIndex: number | null): void;
+	withScrollAnchorAtBottom(fn: () => void): void;
+	getUserSelectionText(): string;
 	rerender(): void;
 	layout(height?: number, width?: number): void;
 }
@@ -323,6 +326,7 @@ export class ListView<T> implements IListView<T> {
 	private setRowLineHeight: boolean;
 	private setRowHeight: boolean;
 	private supportDynamicHeights: boolean;
+	private scrollAnchorAtBottom = false;
 	private paddingBottom: number;
 	private accessibilityProvider: ListViewAccessibilityProvider<T>;
 	private scrollWidth: number | undefined;
@@ -338,6 +342,8 @@ export class ListView<T> implements IListView<T> {
 	private readonly currentSelectionDisposable = this.disposables.add(new MutableDisposable<IDisposable>());
 	private readonly currentSelectionMovementDisposable = this.disposables.add(new MutableDisposable<IDisposable>());
 	private currentSelectionBounds: IRange | undefined;
+	private isFullSelectionRendered = false;
+	private readonly fullSelectionRenderTimeout = this.disposables.add(new MutableDisposable<IDisposable>());
 	private activeElement: HTMLElement | undefined;
 
 	private readonly _onDidChangeContentHeight = this.disposables.add(new Emitter<number>());
@@ -377,6 +383,7 @@ export class ListView<T> implements IListView<T> {
 			this.scrollableElement.setScrollDimensions({ width: this.renderWidth, scrollWidth: this.renderWidth });
 			this.rowsContainer.style.width = '';
 			this.domNode.style.removeProperty('--list-scroll-right-offset');
+			this.domNode.style.removeProperty('--list-scroll-left-offset');
 		}
 	}
 
@@ -470,6 +477,7 @@ export class ListView<T> implements IListView<T> {
 				throw new Error('DND and user selection cannot be used simultaneously');
 			}
 			this.disposables.add(addDisposableListener(this.domNode, 'mousedown', e => this.onPotentialSelectionStart(e)));
+			this.disposables.add(addDisposableListener(this.domNode, 'copy', () => this.onCopy()));
 		}
 
 		this.setRowLineHeight = options.setRowLineHeight ?? DefaultOptions.setRowLineHeight;
@@ -605,7 +613,15 @@ export class ListView<T> implements IListView<T> {
 		this.rangeMap.splice(index, 1, [{ size: size }]);
 		this.items[index].size = size;
 
-		this.render(lastRenderRange, Math.max(0, this.lastRenderTop + heightDiff), this.lastRenderHeight, undefined, undefined, true);
+		if (this.scrollAnchorAtBottom) {
+			this.eventuallyUpdateScrollDimensions();
+			this.flushScrollHeight();
+		}
+
+		const renderTop = this.scrollAnchorAtBottom
+			? this.getBottomScrollTop(this.lastRenderHeight)
+			: Math.max(0, this.lastRenderTop + heightDiff);
+		this.render(lastRenderRange, renderTop, this.lastRenderHeight, undefined, undefined, true);
 		this.setScrollTop(this.lastRenderTop);
 
 		this.eventuallyUpdateScrollDimensions();
@@ -637,6 +653,8 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	private _splice(start: number, deleteCount: number, elements: readonly T[] = []): T[] {
+		this.spliceSelectionBounds(start, deleteCount, elements.length);
+
 		const previousRenderRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
 		const deleteRange = { start, end: start + deleteCount };
 		const removeRange = Range.intersect(previousRenderRange, deleteRange);
@@ -690,9 +708,10 @@ export class ListView<T> implements IListView<T> {
 		}));
 
 		let deleted: IItem<T>[];
+		const replacesAll = start === 0 && deleteCount >= this.items.length;
 
 		// TODO@joao: improve this optimization to catch even more cases
-		if (start === 0 && deleteCount >= this.items.length) {
+		if (replacesAll) {
 			this.rangeMap = this.createRangeMap(this.rangeMap.paddingTop);
 			this.rangeMap.splice(0, 0, inserted);
 			deleted = this.items;
@@ -703,15 +722,25 @@ export class ListView<T> implements IListView<T> {
 		}
 
 		const delta = elements.length - deleteCount;
-		const renderRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
+		// Content that replaces every row while anchored at the bottom has no rows to keep in place: render it at its
+		// bottom position directly, instead of rendering rows at the stale position only to discard them when re-anchoring.
+		const renderTop = this.supportDynamicHeights && this.scrollAnchorAtBottom && replacesAll ? this.getBottomScrollTop(this.lastRenderHeight) : this.lastRenderTop;
+		const renderTopChanged = renderTop !== this.lastRenderTop;
+		const renderRange = this.getRenderRange(renderTop, this.lastRenderHeight);
 		const renderedRestRange = shift(previousRenderedRestRange, delta);
 		const updateRange = Range.intersect(renderRange, renderedRestRange);
+
+		if (renderTopChanged) {
+			this.rowsContainer.style.top = `-${renderTop}px`;
+			this.lastRenderTop = renderTop;
+		}
 
 		for (let i = updateRange.start; i < updateRange.end; i++) {
 			if (this.items[i].row) {
 				this.updateItemInDOM(this.items[i], i);
 			}
 		}
+		this.updateSelectionEdgesInDOM();
 
 		const removeRanges = Range.relativeComplement(renderedRestRange, renderRange);
 
@@ -729,6 +758,10 @@ export class ListView<T> implements IListView<T> {
 		insert: for (const range of insertRanges) {
 			for (let i = range.end - 1; i >= range.start; i--) {
 				const item = this.items[i];
+				// A retained selection edge can enter the render range with its row already in place.
+				if (this.selectionEdges.includes(i)) {
+					continue;
+				}
 				const rows = rowsToDispose.get(item.templateId);
 				const row = rows?.pop();
 				this.insertItemInDOM(i, row);
@@ -754,7 +787,7 @@ export class ListView<T> implements IListView<T> {
 		this.eventuallyUpdateScrollDimensions();
 
 		if (this.supportDynamicHeights) {
-			this._rerender(this.scrollTop, this.renderHeight);
+			this._rerender(renderTopChanged ? renderTop : this.scrollTop, this.renderHeight);
 		}
 
 		return deleted.map(i => i.element);
@@ -825,6 +858,22 @@ export class ListView<T> implements IListView<T> {
 		}
 
 		this._rerender(this.lastRenderTop, this.lastRenderHeight);
+	}
+
+	/** Keeps the viewport at the bottom while row heights are updated or measured. */
+	withScrollAnchorAtBottom(fn: () => void): void {
+		const previous = this.scrollAnchorAtBottom;
+		this.scrollAnchorAtBottom = true;
+		try {
+			fn();
+		} finally {
+			this.scrollAnchorAtBottom = previous;
+		}
+	}
+
+	/** The scroll position that aligns the bottom of the content, including bottom padding, with the bottom of the viewport. */
+	private getBottomScrollTop(renderHeight: number): number {
+		return Math.max(0, this.contentHeight + this.paddingBottom + (this.horizontalScrolling ? 10 : 0) - renderHeight);
 	}
 
 	get length(): number {
@@ -936,12 +985,18 @@ export class ListView<T> implements IListView<T> {
 			for (let i = rangesToUpdate.start; i < rangesToUpdate.end; i++) {
 				this.updateItemInDOM(this.items[i], i);
 			}
+			this.updateSelectionEdgesInDOM();
 		}
 
 		const insertedItems: IItem<T>[] = [];
 		const insertRows = () => {
 			for (const range of rangesToInsert) {
 				for (let i = range.end - 1; i >= range.start; i--) {
+					// Dynamic height changes can move an already-rendered row outside previousRenderRange.
+					if (this.items[i].row) {
+						this.updateItemInDOM(this.items[i], i);
+						continue;
+					}
 					this.insertItemInDOM(i);
 					insertedItems.push(this.items[i]);
 				}
@@ -982,6 +1037,7 @@ export class ListView<T> implements IListView<T> {
 			this.rowsContainer.style.width = `${Math.max(scrollWidth, this.renderWidth)}px`;
 			const rightOffset = Math.max(0, scrollWidth - (renderLeft ?? 0) - this.renderWidth);
 			this.domNode.style.setProperty('--list-scroll-right-offset', `${Math.max(rightOffset - 12, 0)}px`);
+			this.domNode.style.setProperty('--list-scroll-left-offset', `${renderLeft ?? 0}px`);
 		}
 
 		this.lastRenderTop = renderTop;
@@ -1016,10 +1072,12 @@ export class ListView<T> implements IListView<T> {
 			const update = (value: CheckBoxAccessibleState) => item.row!.domNode.setAttribute('aria-checked', toAriaState(value));
 			update(checked.value);
 			item.checkedDisposable = checked.onDidChange(() => update(checked.value));
+		} else {
+			item.row.domNode.removeAttribute('aria-checked');
 		}
 
 		if (item.stale || !item.row.domNode.parentElement) {
-			const referenceNode = this.items.at(index + 1)?.row?.domNode ?? null;
+			const referenceNode = this.getNextRenderedNode(index);
 			if (item.row.domNode.parentElement !== this.rowsContainer || item.row.domNode.nextElementSibling !== referenceNode) {
 				this.rowsContainer.insertBefore(item.row.domNode, referenceNode);
 			}
@@ -1051,6 +1109,19 @@ export class ListView<T> implements IListView<T> {
 			item.dragStartDisposable = addDisposableListener(item.row.domNode, 'dragstart', event => this.onDragStart(item.element, uri, event));
 		}
 
+	}
+
+	/**
+	 * Looks past unrendered rows to a retained selection edge, because the native selection follows DOM order.
+	 */
+	private getNextRenderedNode(index: number): HTMLElement | null {
+		const nextRow = this.items.at(index + 1)?.row;
+		if (nextRow) {
+			return nextRow.domNode;
+		}
+
+		const nextEdge = this.selectionEdges.find(edge => edge > index);
+		return nextEdge === undefined ? null : this.items[nextEdge].row?.domNode ?? null;
 	}
 
 	private measureItemWidths(items: readonly IItem<T>[]): void {
@@ -1106,6 +1177,11 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	private removeItemFromDOM(index: number, onScroll?: boolean): void {
+		// The native selection is anchored to these rows and would be lost with them.
+		if (this.selectionEdges.includes(index)) {
+			return;
+		}
+
 		const item = this.items[index];
 		item.dragStartDisposable.dispose();
 		item.checkedDisposable.dispose();
@@ -1132,13 +1208,16 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	setScrollTop(scrollTop: number, reuseAnimation?: boolean): void {
+		this.flushScrollHeight();
+		this.scrollableElement.setScrollPosition({ scrollTop, reuseAnimation });
+	}
+
+	private flushScrollHeight(): void {
 		if (this.scrollableElementUpdateDisposable) {
 			this.scrollableElementUpdateDisposable.dispose();
 			this.scrollableElementUpdateDisposable = null;
 			this.scrollableElement.setScrollDimensions({ scrollHeight: this.scrollHeight });
 		}
-
-		this.scrollableElement.setScrollPosition({ scrollTop, reuseAnimation });
 	}
 
 	getScrollLeft(): number {
@@ -1214,11 +1293,14 @@ export class ListView<T> implements IListView<T> {
 
 	private onScroll(e: ScrollEvent): void {
 		try {
+			// An anchored list with dynamic heights re-anchors to its bottom right after rendering (see `_rerender`), and applying a
+			// deferred scroll height reports the stale scroll position: render the bottom directly instead of rows it would discard.
+			const renderTop = this.supportDynamicHeights && this.scrollAnchorAtBottom ? this.getBottomScrollTop(e.height) : e.scrollTop;
 			const previousRenderRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
-			this.render(previousRenderRange, e.scrollTop, e.height, e.scrollLeft, e.scrollWidth, undefined, true);
+			this.render(previousRenderRange, renderTop, e.height, e.scrollLeft, e.scrollWidth, undefined, true);
 
 			if (this.supportDynamicHeights) {
-				this._rerender(e.scrollTop, e.height, e.inSmoothScrolling);
+				this._rerender(renderTop, e.height, e.inSmoothScrolling);
 			}
 		} catch (err) {
 			console.error('Got bad scroll event:', e);
@@ -1263,6 +1345,12 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	private onPotentialSelectionStart(e: MouseEvent) {
+		if (e.button !== 0) {
+			// Non-primary buttons (e.g. right-click for a context menu) don't change the selection,
+			// so keep rendering the selected rows so actions like Copy can still read them (#268456)
+			return;
+		}
+
 		const doc = getDocument(this.domNode);
 		this.currentSelectionMovementDisposable.clear();
 
@@ -1285,9 +1373,7 @@ export class ListView<T> implements IListView<T> {
 		// assumption that a user is using the mouse, and base our events on that.
 		selectionStore.add(toDisposable(() => {
 			this.currentSelectionMovementDisposable.clear();
-			const previousRenderRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
-			this.currentSelectionBounds = undefined;
-			this.render(previousRenderRange, this.lastRenderTop, this.lastRenderHeight, undefined, undefined);
+			this.setSelectionBounds(undefined);
 		}));
 		selectionStore.add(addDisposableListener(doc, 'selectionchange', () => {
 			const selection = doc.getSelection();
@@ -1305,9 +1391,117 @@ export class ListView<T> implements IListView<T> {
 				if (end < start) {
 					[start, end] = [end, start];
 				}
-				this.currentSelectionBounds = { start, end };
+				this.setSelectionBounds({ start, end });
 			}
 		}));
+	}
+
+	private get selectionEdges(): number[] {
+		return this.currentSelectionBounds ? [this.currentSelectionBounds.start, this.currentSelectionBounds.end] : [];
+	}
+
+	/**
+	 * Keeps only the edge rows of a selection rendered offscreen, so scrolling away from it stays virtualized.
+	 */
+	private setSelectionBounds(bounds: IRange | undefined): void {
+		this.setFullSelectionRendered(false);
+
+		const previousEdges = this.selectionEdges;
+		this.currentSelectionBounds = bounds;
+
+		const visibleRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
+		for (const index of previousEdges) {
+			const isVisible = index >= visibleRange.start && index < visibleRange.end;
+			if (!isVisible && this.items[index].row) {
+				this.removeItemFromDOM(index);
+			}
+		}
+	}
+
+	/**
+	 * Keeps the selection on the same rows when the list changes around it.
+	 */
+	private spliceSelectionBounds(start: number, deleteCount: number, insertCount: number): void {
+		if (!this.currentSelectionBounds) {
+			return;
+		}
+
+		this.setFullSelectionRendered(false);
+
+		const deleteEnd = start + deleteCount;
+		if (this.selectionEdges.some(edge => edge >= start && edge < deleteEnd)) {
+			this.currentSelectionDisposable.clear();
+			return;
+		}
+
+		const moveIndex = (index: number) => index >= deleteEnd ? index + insertCount - deleteCount : index;
+		this.currentSelectionBounds = {
+			start: moveIndex(this.currentSelectionBounds.start),
+			end: moveIndex(this.currentSelectionBounds.end)
+		};
+	}
+
+	/**
+	 * Edge rows sit outside the render range, so its updates would otherwise leave them at stale positions.
+	 */
+	private updateSelectionEdgesInDOM(): void {
+		for (const index of this.selectionEdges) {
+			const item = this.items[index];
+			if (item.row) {
+				this.updateItemInDOM(item, index);
+			}
+		}
+	}
+
+	/**
+	 * Toggles only the rows inside the selection, so an unselected gap to the viewport stays virtualized.
+	 */
+	private setFullSelectionRendered(rendered: boolean): void {
+		if (!this.currentSelectionBounds || rendered === this.isFullSelectionRendered) {
+			return;
+		}
+
+		this.isFullSelectionRendered = rendered;
+
+		const { start, end } = this.currentSelectionBounds;
+		const visibleRange = this.getRenderRange(this.lastRenderTop, this.lastRenderHeight);
+		// Walk backwards because each row is inserted before the one after it.
+		for (let index = end - 1; index > start; index--) {
+			const isVisible = index >= visibleRange.start && index < visibleRange.end;
+			if (isVisible) {
+				continue;
+			}
+
+			if (!rendered) {
+				this.removeItemFromDOM(index);
+			} else if (!this.items[index].row) {
+				this.insertItemInDOM(index);
+			}
+		}
+	}
+
+	/**
+	 * The browser copies from the DOM right after this event, so every selected row must exist until then.
+	 */
+	private onCopy(): void {
+		this.renderSelectionForClipboard();
+	}
+
+	private renderSelectionForClipboard(): void {
+		this.fullSelectionRenderTimeout.value = disposableTimeout(() => this.setFullSelectionRendered(false));
+		this.setFullSelectionRendered(true);
+	}
+
+	/**
+	 * Reads the selection with every row rendered, since `Selection.toString()` misses rows that are not in the DOM.
+	 */
+	getUserSelectionText(): string {
+		try {
+			this.setFullSelectionRendered(true);
+			return getDocument(this.domNode).getSelection()?.toString() ?? '';
+		} finally {
+			this.setFullSelectionRendered(false);
+		}
 	}
 
 	private createSelectionMovementStore(doc: Document): IDisposable {
@@ -1323,7 +1517,11 @@ export class ListView<T> implements IListView<T> {
 			this.currentSelectionMovementDisposable.clear();
 			this.teardownDragAndDropScrollTopAnimation();
 
-			if (doc.getSelection()?.isCollapsed !== false) {
+			if (doc.getSelection()?.isCollapsed === false) {
+				if (isLinux) {
+					this.renderSelectionForClipboard();
+				}
+			} else {
 				this.currentSelectionDisposable.clear();
 			}
 		}));
@@ -1590,14 +1788,7 @@ export class ListView<T> implements IListView<T> {
 	}
 
 	protected getRenderRange(renderTop: number, renderHeight: number): IRange {
-		const range = this.getVisibleRange(renderTop, renderHeight);
-		if (this.currentSelectionBounds) {
-			const max = this.rangeMap.count;
-			range.start = Math.min(range.start, this.currentSelectionBounds.start, max);
-			range.end = Math.min(Math.max(range.end, this.currentSelectionBounds.end + 1), max);
-		}
-
-		return range;
+		return this.getVisibleRange(renderTop, renderHeight);
 	}
 
 	/**
@@ -1607,6 +1798,7 @@ export class ListView<T> implements IListView<T> {
 	protected _rerender(renderTop: number, renderHeight: number, inSmoothScrolling?: boolean): void {
 		let previousRenderRange = this.getRenderRange(renderTop, renderHeight);
 		const retainedMeasurements = new Map<number, IDynamicHeightMeasurement<T>>();
+		const anchorAtBottom = this.scrollAnchorAtBottom;
 
 		// Let's remember the second element's position, this helps in scrolling up
 		// and preserving a linear upwards scroll movement
@@ -1667,6 +1859,12 @@ export class ListView<T> implements IListView<T> {
 					didChange = didChange || diff !== 0;
 				}
 
+				if (anchorAtBottom) {
+					const bottom = this.getBottomScrollTop(renderHeight);
+					didChange ||= bottom !== renderTop;
+					renderTop = bottom;
+				}
+
 				if (!didChange) {
 					if (heightDiff !== 0) {
 						this.eventuallyUpdateScrollDimensions();
@@ -1709,8 +1907,17 @@ export class ListView<T> implements IListView<T> {
 							this.updateItemInDOM(this.items[i], i);
 						}
 					}
+					this.updateSelectionEdgesInDOM();
 
-					if (typeof anchorElementIndex === 'number') {
+					if (anchorAtBottom) {
+						// Position the rows rendered above at the bottom. Setting the scroll position emits no scroll event to do so when
+						// it already is the bottom, e.g. when a replacement measures to the previous content height.
+						if (renderTop !== this.lastRenderTop) {
+							this.rowsContainer.style.top = `-${renderTop}px`;
+							this.lastRenderTop = renderTop;
+						}
+						this.setScrollTop(renderTop, inSmoothScrolling);
+					} else if (typeof anchorElementIndex === 'number') {
 						// To compute a destination scroll top, we need to take into account the current smooth scrolling
 						// animation, and then reuse it with a new target (to avoid prolonging the scroll)
 						// See https://github.com/microsoft/vscode/issues/104144
@@ -1741,7 +1948,7 @@ export class ListView<T> implements IListView<T> {
 			return delegateHeightDiff;
 		}
 
-		if (!this.shouldProbeDynamicHeight(item)) {
+		if (!this.shouldProbeDynamicHeight(item) || !this.canMeasureRows()) {
 			return 0;
 		}
 
@@ -1773,9 +1980,9 @@ export class ListView<T> implements IListView<T> {
 			throw new BugIndicatingError('Missing renderer for templateId: ' + item.templateId);
 		}
 
-		renderer.renderElement(item.element, index, row.templateData);
+		renderer.renderElement(item.element, index, row.templateData, { height: item.size });
 		item.size = row.domNode.offsetHeight;
-		renderer.disposeElement?.(item.element, index, row.templateData);
+		renderer.disposeElement?.(item.element, index, row.templateData, { height: item.size });
 
 		item.lastDynamicHeightWidth = this.renderWidth;
 		this.publishDynamicHeight(item);
@@ -1788,8 +1995,10 @@ export class ListView<T> implements IListView<T> {
 	private probeDynamicHeights(range: IRange, retainedMeasurements: Map<number, IDynamicHeightMeasurement<T>>): number[] {
 		const diffs = new Array<number>(range.end - range.start).fill(0);
 		const measurements: IDynamicHeightMeasurement<T>[] = [];
+		let canMeasureRows: boolean | undefined;
 
-		for (let index = range.start; index < range.end; index++) {
+		// Re-check `this.items.length` each iteration so a reentrant splice that shrinks the model mid-loop cannot read out of bounds.
+		for (let index = range.start; index < range.end && index < this.items.length; index++) {
 			const item = this.items[index];
 			const delegateHeightDiff = this.probeDynamicHeightFromDelegate(item);
 			if (delegateHeightDiff !== undefined) {
@@ -1797,7 +2006,7 @@ export class ListView<T> implements IListView<T> {
 				continue;
 			}
 
-			if (!this.shouldProbeDynamicHeight(item) || retainedMeasurements.has(index)) {
+			if (!this.shouldProbeDynamicHeight(item) || retainedMeasurements.has(index) || !(canMeasureRows ??= this.canMeasureRows())) {
 				continue;
 			}
 
@@ -1872,6 +2081,10 @@ export class ListView<T> implements IListView<T> {
 		item.lastDynamicHeightWidth = this.renderWidth;
 		this.publishDynamicHeight(item);
 		return newSize - size;
+	}
+
+	private canMeasureRows(): boolean {
+		return this.domNode.isConnected && this.domNode.getClientRects().length > 0;
 	}
 
 	private shouldProbeDynamicHeight(item: IItem<T>): boolean {

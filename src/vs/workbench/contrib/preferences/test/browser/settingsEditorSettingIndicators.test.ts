@@ -35,10 +35,35 @@ suite('SettingsTreeIndicatorsLabel', () => {
 		const specific = descriptions.at(-1);
 		element.policyValueDescription = undefined;
 		label.updateScopeOverrides(element, clicks, filters);
-		assert.deepStrictEqual({ specific, fallback: descriptions.at(-1), indicator: container.textContent?.includes('Managed by organization') }, {
+		assert.deepStrictEqual({ specific, fallback: descriptions.at(-1), indicator: container.textContent?.includes('Managed by your organization') }, {
 			specific: 'Organization default explanation',
 			fallback: 'This setting is managed by your organization and its actual value cannot be changed.',
 			indicator: true,
+		});
+	});
+
+	test('shows an organization default the user can override without the managed-policy briefcase', () => {
+		const descriptions: string[] = [];
+		const hoverService = upcastPartial<IHoverService>({
+			setupDelayedHover: (_target, options) => {
+				const content = (typeof options === 'function' ? options() : options)?.content;
+				if (typeof content === 'string') {
+					descriptions.push(content);
+				}
+				return Disposable.None;
+			},
+		});
+		const container = document.createElement('div');
+		const label = store.add(new SettingsTreeIndicatorsLabel(container, undefined!, hoverService, undefined!, undefined!, undefined!));
+		const element = upcastPartial<SettingsTreeSettingElement>({ managedDefaultDescription: 'Organization default explanation' });
+		const indicator = () => container.querySelector<HTMLElement>('.setting-item-managed-default');
+		label.updateManagedDefaultIndicator(element);
+		const shown = { text: indicator()?.textContent, icon: !!indicator()?.querySelector('.codicon'), hover: descriptions.at(-1) };
+		element.managedDefaultDescription = undefined;
+		label.updateManagedDefaultIndicator(element);
+		assert.deepStrictEqual({ shown, hidden: indicator() === null }, {
+			shown: { text: 'Organization default', icon: false, hover: 'Organization default explanation' },
+			hidden: true,
 		});
 	});
 

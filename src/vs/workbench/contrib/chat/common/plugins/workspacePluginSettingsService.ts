@@ -9,10 +9,13 @@ import { Disposable, DisposableStore } from '../../../../../base/common/lifecycl
 import { autorun, derived, IObservable, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { ChatAIDisabledSettingId } from '../constants.js';
 import { CLAUDE_CONFIG_FOLDER } from '../promptSyntax/config/promptFileLocations.js';
 import { IMarketplaceReference, parseMarketplaceObjectEntry } from './marketplaceReference.js';
 
@@ -212,27 +215,29 @@ export class WorkspacePluginSettingsService extends Disposable implements IWorks
 		@IFileService fileService: IFileService,
 		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
 		@ILogService logService: ILogService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
 
-		const claudeReader = this._register(new WorkspaceSettingsReader(
-			CLAUDE_CONFIG_FOLDER, '[ClaudePluginSettings]',
-			fileService, workspaceContextService, logService,
-		));
-
-		const copilotReader = this._register(new WorkspaceSettingsReader(
-			COPILOT_CONFIG_FOLDER, '[CopilotPluginSettings]',
-			fileService, workspaceContextService, logService,
-		));
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, configurationService);
+		const readers = derived(this, reader => {
+			if (aiFeaturesDisabled.read(reader)) {
+				return [];
+			}
+			return [
+				reader.store.add(new WorkspaceSettingsReader(CLAUDE_CONFIG_FOLDER, '[ClaudePluginSettings]', fileService, workspaceContextService, logService)),
+				reader.store.add(new WorkspaceSettingsReader(COPILOT_CONFIG_FOLDER, '[CopilotPluginSettings]', fileService, workspaceContextService, logService)),
+			];
+		}).recomputeInitiallyAndOnChange(this._store);
 
 		// Merge marketplaces from all readers, deduplicating by canonical ID.
 		this.extraMarketplaces = derived(reader => {
-			const claude = claudeReader.data.read(reader).marketplaces;
-			const copilot = copilotReader.data.read(reader).marketplaces;
 			const byCanonicalId = new Map<string, IWorkspaceMarketplaceEntry>();
-			for (const entry of [...claude, ...copilot]) {
-				if (!byCanonicalId.has(entry.reference.canonicalId)) {
-					byCanonicalId.set(entry.reference.canonicalId, entry);
+			for (const source of readers.read(reader)) {
+				for (const entry of source.data.read(reader).marketplaces) {
+					if (!byCanonicalId.has(entry.reference.canonicalId)) {
+						byCanonicalId.set(entry.reference.canonicalId, entry);
+					}
 				}
 			}
 			return [...byCanonicalId.values()];
@@ -241,15 +246,12 @@ export class WorkspacePluginSettingsService extends Disposable implements IWorks
 		// Merge enabledPlugins from all readers. Claude entries take
 		// precedence for keys that exist in both (first-writer wins).
 		this.enabledPlugins = derived(reader => {
-			const claude = claudeReader.data.read(reader).enabledPlugins;
-			const copilot = copilotReader.data.read(reader).enabledPlugins;
 			const merged = new Map<string, boolean>();
-			for (const [key, value] of claude) {
-				merged.set(key, value);
-			}
-			for (const [key, value] of copilot) {
-				if (!merged.has(key)) {
-					merged.set(key, value);
+			for (const source of readers.read(reader)) {
+				for (const [key, value] of source.data.read(reader).enabledPlugins) {
+					if (!merged.has(key)) {
+						merged.set(key, value);
+					}
 				}
 			}
 			return merged;

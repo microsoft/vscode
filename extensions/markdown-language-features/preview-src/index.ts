@@ -13,9 +13,19 @@ import morphdom from 'morphdom';
 import type { MarkdownPreviewChangeIndicator, MarkdownPreviewInnerChange, MarkdownPreviewLineChanges, ToWebviewMessage } from '../types/previewMessaging';
 import { isOfScheme, Schemes } from '../src/util/schemes';
 import { DiffScrollSyncManager } from './diffScrollSync';
+import { areNodesEqual } from '../src/util/previewNodeEquality';
+import { updateSourceLineAttributes } from '../src/util/sourceLineMap';
 
 let scrollDisabledCount = 0;
 let scrollDisabledTimer: number | undefined;
+
+/**
+ * How long the page has to stay unchanged before updated content counts as settled.
+ */
+const contentSettleDelay = 200;
+let isContentSettling = false;
+let contentSettleTimer: number | undefined;
+const contentSettleObserver = new MutationObserver(() => restartContentSettleTimer());
 
 const marker = new ActiveLineMarker();
 const settings = new SettingsManager();
@@ -66,6 +76,35 @@ window.cspAlerter.setPoster(messaging);
 window.styleLoadingMonitor.setPoster(messaging);
 
 
+/**
+ * Stops reporting the scroll position to the editor until updated content has settled.
+ *
+ * Updating the content changes the layout of the page, and preview scripts keep changing it while they render the new
+ * content, for example diagrams. The browser moves the scroll position to follow these changes. That is not the user
+ * scrolling the preview, so it must not scroll the editor.
+ */
+function waitForContentToSettle(): void {
+	isContentSettling = true;
+	contentSettleObserver.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+	restartContentSettleTimer();
+}
+
+function restartContentSettleTimer(): void {
+	clearTimeout(contentSettleTimer);
+	contentSettleTimer = window.setTimeout(stopWaitingForContentToSettle, contentSettleDelay);
+}
+
+function stopWaitingForContentToSettle(): void {
+	isContentSettling = false;
+	clearTimeout(contentSettleTimer);
+	contentSettleObserver.disconnect();
+}
+
+// Scrolls that follow input in the preview are the user's, even if the content never settles.
+for (const type of ['wheel', 'pointerdown', 'keydown']) {
+	window.addEventListener(type, stopWaitingForContentToSettle, { capture: true, passive: true });
+}
+
 function doAfterImagesLoaded(cb: () => void) {
 	const imgElements = document.getElementsByTagName('img');
 	if (imgElements.length > 0) {
@@ -92,6 +131,7 @@ onceDocumentLoaded(() => {
 		getRawData('data-initial-md-content'),
 		'text/html'
 	);
+	setAutoDirection(markDownHtml);
 
 	const newElements = [...markDownHtml.body.children];
 	document.body.append(...newElements);
@@ -337,6 +377,7 @@ window.addEventListener('message', async event => {
 			return;
 
 		case 'updateContent': {
+			waitForContentToSettle();
 			lineChanges = data.lineChanges;
 			if (data.diffScrollSync) {
 				diffScrollSyncManager?.update(data.diffScrollSync);
@@ -353,8 +394,11 @@ window.addEventListener('message', async event => {
 				}
 			}
 
+			// Diff decorations are not source content and should not affect DOM reconciliation.
+			clearLineChanges();
 			if (data.source !== documentResource) {
 				documentResource = data.source;
+				setAutoDirection(newContent);
 				const newBody = newContent.querySelector('.markdown-body')!;
 				root.replaceWith(newBody);
 				domEval(newBody);
@@ -374,20 +418,7 @@ window.addEventListener('message', async event => {
 					onBeforeElUpdated: (fromEl: Element, toEl: Element) => {
 						if (areNodesEqual(fromEl, toEl)) {
 							// areEqual doesn't look at `data-line` so copy those over manually
-							const fromLines = fromEl.querySelectorAll('[data-line]');
-							const toLines = toEl.querySelectorAll('[data-line]');
-							if (fromLines.length !== toLines.length) {
-								console.log('unexpected line number change');
-							}
-
-							for (let i = 0; i < fromLines.length; ++i) {
-								const fromChild = fromLines[i];
-								const toChild = toLines[i];
-								if (toChild) {
-									fromChild.setAttribute('data-line', toChild.getAttribute('data-line')!);
-								}
-							}
-
+							updateSourceLineAttributes(fromEl, toEl);
 							return false;
 						}
 
@@ -419,7 +450,7 @@ window.addEventListener('message', async event => {
 	}
 }, false);
 
-function applyLineChanges(lineChanges: MarkdownPreviewLineChanges | undefined): void {
+function clearLineChanges(): void {
 	for (const element of document.querySelectorAll('.code-line-diff-added, .code-line-diff-deleted, .code-line-diff-modified')) {
 		element.classList.remove('code-line-diff', 'code-line-diff-added', 'code-line-diff-deleted', 'code-line-diff-modified');
 	}
@@ -433,7 +464,10 @@ function applyLineChanges(lineChanges: MarkdownPreviewLineChanges | undefined): 
 	for (const element of document.querySelectorAll('.diff-modification-gutter')) {
 		element.remove();
 	}
+}
 
+function applyLineChanges(lineChanges: MarkdownPreviewLineChanges | undefined): void {
+	clearLineChanges();
 	markChangedLines(lineChanges?.added, 'code-line-diff-added');
 	markChangedLines(lineChanges?.deleted, 'code-line-diff-deleted');
 
@@ -446,12 +480,14 @@ function markChangedLines(lines: readonly number[] | undefined, className: strin
 		return;
 	}
 
+	let lastMarkedElement: HTMLElement | undefined;
 	for (const line of lines) {
 		const { previous, next } = getElementsForSourceLine(line, documentVersion);
 		const lineElement = previous.line >= 0 ? previous : next;
 		const element = lineElement?.codeElement || lineElement?.element;
-		if (element) {
+		if (element && element !== lastMarkedElement) {
 			element.classList.add('code-line-diff', className);
+			lastMarkedElement = element;
 		}
 	}
 }
@@ -770,7 +806,7 @@ document.addEventListener('click', event => {
 window.addEventListener('scroll', throttle(() => {
 	updateScrollProgress();
 
-	if (scrollDisabledCount > 0) {
+	if (scrollDisabledCount > 0 || isContentSettling) {
 		return;
 	}
 
@@ -788,52 +824,29 @@ function updateScrollProgress() {
 	vscode.setState(state);
 }
 
-
 /**
- * Compares two nodes for morphdom to see if they are equal.
+ * Lets the root of parsed preview content take its direction from the content, for right-to-left documents.
+ * Only use it for content whose root becomes the root of the page: in-place updates move the children of the
+ * parsed root into the page's root, which keeps its `dir`.
  *
- * This skips some attributes that should not cause equality to fail.
+ * The rendered html leaves `dir="auto"` off the root because Chromium re-resolves an auto direction whenever a
+ * node is added to or removed from it. That makes parsing a large document quadratic, and so is moving the nodes
+ * of an in-place update out of the parsed root. Set it on the parsed content, not in the page: setting a `dir` in
+ * the page makes Chromium re-resolve directions for every later change to the page, such as adding the code block
+ * copy buttons.
  */
-function areNodesEqual(a: Element, b: Element): boolean {
-	const skippedAttrs = [
-		'open', // for details
-	];
-
-	if (a.isEqualNode(b)) {
-		return true;
-	}
-
-	if (a.tagName !== b.tagName || a.textContent !== b.textContent) {
-		return false;
-	}
-
-	const aAttrs = [...a.attributes].filter(attr => !skippedAttrs.includes(attr.name));
-	const bAttrs = [...b.attributes].filter(attr => !skippedAttrs.includes(attr.name));
-	if (aAttrs.length !== bAttrs.length) {
-		return false;
-	}
-
-	for (let i = 0; i < aAttrs.length; ++i) {
-		const aAttr = aAttrs[i];
-		const bAttr = bAttrs[i];
-		if (aAttr.name !== bAttr.name) {
-			return false;
-		}
-		if (aAttr.value !== bAttr.value && aAttr.name !== 'data-line') {
-			return false;
-		}
-	}
-
-	const aChildren = Array.from(a.children);
-	const bChildren = Array.from(b.children);
-
-	return aChildren.length === bChildren.length && aChildren.every((x, i) => areNodesEqual(x, bChildren[i]));
+function setAutoDirection(content: Document): void {
+	content.querySelector('.markdown-body')?.setAttribute('dir', 'auto');
 }
 
 
+/**
+ * Re-creates the scripts in rendered content so that they run if the preview's CSP allows them.
+ * Never copy a `nonce` from content: content must not be able to opt into the preview's own nonce.
+ */
 function domEval(el: Element): void {
 	const preservedScriptAttributes: (keyof HTMLScriptElement)[] = [
-		'type', 'src', 'nonce', 'noModule', 'async',
+		'type', 'src', 'noModule', 'async',
 	];
 
 	const scriptNodes = el.tagName === 'SCRIPT' ? [el] : Array.from(el.getElementsByTagName('script'));

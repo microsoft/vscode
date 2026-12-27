@@ -7,9 +7,9 @@ import { Event } from '../../../../base/common/event.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IFilesConfiguration, ISortOrderConfiguration, SortOrder, LexicographicOptions, SESSIONS_FILES_VIEW_ID, VIEW_ID } from '../common/files.js';
-import { ExplorerItem, ExplorerModel } from '../common/explorerModel.js';
+import { ExplorerItem, ExplorerModel, LargeFolderExplorerItem, NewExplorerItem } from '../common/explorerModel.js';
 import { URI } from '../../../../base/common/uri.js';
-import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions } from '../../../../platform/files/common/files.js';
+import { FileOperationEvent, FileOperation, IFileService, FileChangesEvent, FileChangeType, IResolveFileOptions, FileSystemProviderCapabilities } from '../../../../platform/files/common/files.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../platform/configuration/common/configuration.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -20,7 +20,7 @@ import { IBulkEditService, ResourceFileEdit } from '../../../../editor/browser/s
 import { UndoRedoSource } from '../../../../platform/undoRedo/common/undoRedo.js';
 import { IExplorerView, IExplorerService } from './files.js';
 import { IProgressService, ProgressLocation, IProgressCompositeOptions, IProgressOptions } from '../../../../platform/progress/common/progress.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Promises, RunOnceScheduler } from '../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -51,6 +51,7 @@ export class ExplorerService implements IExplorerService {
 
 	private readonly disposables = new DisposableStore();
 	private editable: { stat: ExplorerItem; data: IEditableData } | undefined;
+	private isReplacingEditable = false;
 	private shouldRefreshAfterEditing = false;
 	private config: IFilesConfiguration['explorer'];
 	private cutItems: ExplorerItem[] | undefined;
@@ -253,39 +254,62 @@ export class ExplorerService implements IExplorerService {
 			}
 		});
 
-		return [...items];
+		// Placeholders resolve to their parent folder and must never become the target of a file command.
+		return [...items].filter(item => !(item instanceof NewExplorerItem || item instanceof LargeFolderExplorerItem));
 	}
 
-	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window }): Promise<void> {
-		const cancellationTokenSource = new CancellationTokenSource();
+	async applyBulkEdit(edit: ResourceFileEdit[], options: { undoLabel: string; progressLabel: string; confirmBeforeUndo?: boolean; progressLocation?: ProgressLocation.Explorer | ProgressLocation.Window; token?: CancellationToken }): Promise<void> {
+		const cancellationTokenSource = new CancellationTokenSource(options.token);
 		const location = options.progressLocation ?? ProgressLocation.Window;
+		const cancellable = !options.token && this.canCancelBulkEdit(edit);
 		let progressOptions;
 		if (location === ProgressLocation.Window) {
 			progressOptions = {
 				location: location,
 				title: options.progressLabel,
-				cancellable: edit.length > 1,
+				cancellable,
 			} satisfies IProgressOptions;
 		} else {
 			progressOptions = {
 				location: location,
 				title: options.progressLabel,
-				cancellable: edit.length > 1,
+				cancellable,
 				delay: 500,
 			} satisfies IProgressCompositeOptions;
 		}
-		const promise = this.progressService.withProgress(progressOptions, async progress => {
-			await this.bulkEditService.apply(edit, {
-				undoRedoSource: UNDO_REDO_SOURCE,
-				label: options.undoLabel,
-				code: 'undoredo.explorerOperation',
-				progress,
-				token: cancellationTokenSource.token,
-				confirmBeforeUndo: options.confirmBeforeUndo
-			});
-		}, () => cancellationTokenSource.cancel());
-		await this.progressService.withProgress({ location: ProgressLocation.Explorer, delay: 500 }, () => promise);
-		cancellationTokenSource.dispose();
+		try {
+			const promise = this.progressService.withProgress(progressOptions, async progress => {
+				await this.bulkEditService.apply(edit, {
+					undoRedoSource: UNDO_REDO_SOURCE,
+					label: options.undoLabel,
+					code: 'undoredo.explorerOperation',
+					progress,
+					token: cancellationTokenSource.token,
+					confirmBeforeUndo: options.confirmBeforeUndo
+				});
+			}, () => cancellationTokenSource.cancel());
+			await this.progressService.withProgress({ location: ProgressLocation.Explorer, delay: 500 }, () => promise);
+		} finally {
+			cancellationTokenSource.dispose();
+		}
+	}
+
+	/**
+	 * Cancelling can stop file edits between moves or copies, and while the contents
+	 * of a file are copied. Copies that a file system provider performs natively
+	 * and renames within a provider cannot be stopped once started.
+	 */
+	private canCancelBulkEdit(edits: ResourceFileEdit[]): boolean {
+		let transfers = 0;
+		let canStopTransfer = false;
+		for (const { oldResource, newResource, options } of edits) {
+			if (oldResource && newResource) {
+				transfers++;
+				canStopTransfer ||= oldResource.scheme !== newResource.scheme || (!!options?.copy && !this.fileService.hasCapability(oldResource, FileSystemProviderCapabilities.FileFolderCopy));
+			}
+		}
+
+		return transfers > 1 || canStopTransfer;
 	}
 
 	hasViewFocus(): boolean {
@@ -310,8 +334,23 @@ export class ExplorerService implements IExplorerService {
 		}
 
 		if (!data) {
+			if (this.editable && this.editable.stat !== stat) {
+				return; // a newer edit session has replaced the one of this item
+			}
 			this.editable = undefined;
 		} else {
+			const previous = this.editable;
+			if (previous && previous.stat !== stat) {
+				// Cancel the replaced edit session so that it can clean up, for example remove the
+				// placeholder item of a new file which would otherwise resolve to its parent folder.
+				// Keep a deferred refresh until this session finishes: it would discard its item.
+				this.isReplacingEditable = true;
+				try {
+					await previous.data.onFinish(previous.stat.name, false);
+				} finally {
+					this.isReplacingEditable = false;
+				}
+			}
 			this.editable = { stat, data };
 			this.onFileChangesScheduler.cancel();
 		}
@@ -319,11 +358,17 @@ export class ExplorerService implements IExplorerService {
 		try {
 			await this.view.setEditable(stat, isEditing);
 		} catch {
+			// The view could not show the input box, for example because the parent of the item is no longer in the tree.
+			// Cancel the edit session, otherwise the explorer keeps ignoring opened files and file changes until a reload.
+			const editableData = isEditing ? this.getEditableData(stat) : undefined;
+			if (editableData) {
+				await editableData.onFinish(stat.name, false);
+			}
 			return;
 		}
 
 
-		if (!this.editable) {
+		if (!this.editable && !this.isReplacingEditable) {
 			if (this.shouldRefreshAfterEditing) {
 				this.shouldRefreshAfterEditing = false;
 				await this.refresh(false);
@@ -375,22 +420,31 @@ export class ExplorerService implements IExplorerService {
 			return Promise.resolve(undefined);
 		}
 
-		// Stat needs to be resolved first and then revealed
-		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified };
 		const root = this.findClosestRoot(resource);
 		if (!root) {
 			return undefined;
 		}
 
+		// Don't reapply the limit to already expanded ancestors on the way to the target.
+		let parent = root;
+		for (const name of this.uriIdentityService.extUri.relativePath(root.resource, resource)?.split('/') ?? []) {
+			const child = parent.getChild(name);
+			if (!child?.isDirectory) {
+				break;
+			}
+			parent = child;
+		}
+
+		const options: IResolveFileOptions = { resolveTo: [resource], resolveMetadata: this.config.sortOrder === SortOrder.Modified, maxChildren: ExplorerItem.MAX_CHILDREN };
 		try {
-			const stat = await this.fileService.resolve(root.resource, options);
+			const stat = await this.fileService.resolve(parent.resource, options);
 
 			// Convert to model
-			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, undefined, options.resolveTo);
+			const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, parent.parent, options.resolveTo);
 			// Update Input with disk Stat
-			ExplorerItem.mergeLocalWithDisk(modelStat, root);
-			const item = root.find(resource);
-			await this.view.refresh(true, root);
+			ExplorerItem.mergeLocalWithDisk(modelStat, parent);
+			const item = parent.find(resource);
+			await this.view.refresh(true, parent);
 
 			// Once item is resolved, check again if folder should be expanded
 			if (item && !this.shouldAutoRevealItem(item, ignoreRevealExcludes)) {
@@ -398,8 +452,8 @@ export class ExplorerService implements IExplorerService {
 			}
 			await this.view.selectResource(item ? item.resource : undefined, reveal);
 		} catch (error) {
-			root.error = error;
-			await this.view.refresh(false, root);
+			parent.error = error;
+			await this.view.refresh(false, parent);
 		}
 	}
 
@@ -516,12 +570,16 @@ export class ExplorerService implements IExplorerService {
 				await Promise.all(parents.map(async p => {
 					// We have to check if the parent is resolved #29177
 					const resolveMetadata = this.config.sortOrder === `modified`;
-					if (!p.isDirectoryResolved) {
-						const stat = await this.fileService.resolve(p.resource, { resolveMetadata });
+					if (!p.isDirectoryResolved && !p.childrenLimitExceeded) {
+						const stat = await this.fileService.resolve(p.resource, { resolveMetadata, maxChildren: ExplorerItem.MAX_CHILDREN });
 						if (stat) {
 							const modelStat = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, stat, p.parent);
 							ExplorerItem.mergeLocalWithDisk(modelStat, p);
 						}
+					}
+
+					if (p.childrenLimitExceeded) {
+						return;
 					}
 
 					const childElement = ExplorerItem.create(this.fileService, this.configurationService, this.filesConfigurationService, addedElement, p.parent);
@@ -694,19 +752,26 @@ function isEqualOrAncestorItem(item: ExplorerItem, candidate: ExplorerItem): boo
 
 function doesFileEventAffect(item: ExplorerItem, view: IExplorerView, events: FileChangesEvent[], types: FileChangeType[]): boolean {
 	for (const [_name, child] of item.children) {
-		if (view.isItemVisible(child)) {
-			if (events.some(e => e.contains(child.resource, ...types))) {
-				return true;
-			}
-			if (child.isDirectory && child.isDirectoryResolved) {
-				if (doesFileEventAffect(child, view, events, types)) {
-					return true;
-				}
-			}
+		// Look up the events before checking visibility, which runs the expensive explorer filter for every child
+		const isAffected = events.some(e => e.contains(child.resource, ...types));
+		if (!isAffected && !(child.isDirectory && child.isDirectoryResolved && events.some(e => e.affects(withoutQueryAndFragment(child.resource), ...types)))) {
+			continue;
+		}
+
+		if (view.isItemVisible(child) && (isAffected || doesFileEventAffect(child, view, events, types))) {
+			return true;
 		}
 	}
 
 	return false;
+}
+
+/**
+ * File change events key a query and fragment after the path segments, so a folder only
+ * matches the changes beneath it without them.
+ */
+function withoutQueryAndFragment(resource: URI): URI {
+	return resource.query || resource.fragment ? resource.with({ query: '', fragment: '' }) : resource;
 }
 
 function getRevealExcludes(configuration: IFilesConfiguration): IExpression {

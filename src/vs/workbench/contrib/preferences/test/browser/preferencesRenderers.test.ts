@@ -35,7 +35,7 @@ suite('Settings JSON policy descriptions', () => {
 					[key]: {
 						type: 'string',
 						default: '',
-						policyValueDescription: customDescription ? getDefaultModelPolicyDescription : undefined,
+						policyValueDescription: customDescription ? policyValue => getDefaultModelPolicyDescription(policyValue) : undefined,
 						policy: {
 							name: 'TestPolicyDescription',
 							category: PolicyCategory.InteractiveSession,
@@ -75,7 +75,7 @@ suite('Settings JSON policy descriptions', () => {
 			renderer.render();
 			assert.deepStrictEqual({ managed, removed: markers.read({ resource: textModel.uri, owner: 'UnsupportedSettingsRenderer' }), saved: textModel.getValue() }, {
 				managed: [{
-					message: customDescription ? getDefaultModelPolicyDescription('opus', 'gemini') : 'This setting cannot be applied because it is configured in the system policy.',
+					message: customDescription ? getDefaultModelPolicyDescription('opus') : 'This setting cannot be applied because it is configured in the system policy.',
 					severity: MarkerSeverity.Hint,
 					tags: [MarkerTag.Unnecessary],
 				}],

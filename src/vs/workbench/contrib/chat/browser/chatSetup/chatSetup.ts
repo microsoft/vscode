@@ -6,6 +6,7 @@
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CopilotServiceKind } from '../../../../../base/common/defaultAccount.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
@@ -62,11 +63,19 @@ export enum ChatSetupStrategy {
 
 export type ChatSetupResultValue = boolean /* success */ | undefined /* canceled */;
 
+/** A Copilot service a Microsoft account can use, under the name the agent host publishes. */
+export interface IChatSetupCopilotService {
+	readonly service: CopilotServiceKind;
+	readonly label: string;
+}
+
 export interface IChatSetupResult {
 	readonly success: ChatSetupResultValue;
 	readonly dialogSkipped: boolean;
 	readonly error?: Error;
 	readonly errorAlreadyHandled?: boolean;
+	/** The Copilot services to choose from, the default first, when setup ended for the caller to ask. */
+	readonly copilotServices?: readonly IChatSetupCopilotService[];
 }
 
 export class ChatSetupError extends Error {
@@ -114,6 +123,10 @@ export interface IChatSetupRunOptions {
 	readonly renderDialogFooter?: (container: HTMLElement) => IDisposable | undefined;
 	readonly onDidDismissDialog?: () => void;
 	readonly onSignInStarted?: (cancel: () => void) => void;
+	/** Ends setup at the Copilot service question and returns the offered services, for a caller that asks itself. */
+	readonly returnCopilotServices?: boolean;
+	/** The Copilot service to set up for a Microsoft account offered more than one, without asking. */
+	readonly copilotService?: CopilotServiceKind;
 }
 
 export interface IChatSetupCommandOptions extends IChatSetupRunOptions {

@@ -6,7 +6,9 @@
 import assert from 'assert';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { dispose } from '../../../../../base/common/lifecycle.js';
+import { extUriIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI as uri } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
@@ -17,6 +19,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { createBreakpointDecorations } from '../../browser/breakpointEditorContribution.js';
 import { getBreakpointMessageAndIcon, getExpandedBodySize } from '../../browser/breakpointsView.js';
 import { DataBreakpointSetType, IBreakpointData, IBreakpointUpdateData, IDebugService, State } from '../../common/debug.js';
@@ -24,6 +27,7 @@ import { Breakpoint, DebugModel } from '../../common/debugModel.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel, mockUriIdentityService } from './mockDebugModel.js';
 import { MockDebugService, MockDebugStorage } from '../common/mockDebug.js';
+import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { MockLabelService } from '../../../../services/label/test/common/mockLabelService.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
 
@@ -79,6 +83,21 @@ suite('Debug - Breakpoints', () => {
 		model.removeBreakpoints(model.getBreakpoints());
 		assert.strictEqual(eventCount, 1);
 		assert.strictEqual(model.getBreakpoints().length, 0);
+	});
+
+	test('breakpoints removed by deduplication are reported as removed', () => {
+		const modelUri = uri.file('/myfolder/myfile.js');
+		const [existing] = addBreakpointsAndCheckEvents(model, modelUri, [{ lineNumber: 20, enabled: true }]);
+		const duplicateId = 'duplicate';
+		const tracked = new Set([existing.getId(), duplicateId]);
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			e?.added?.forEach(bp => tracked.add(bp.getId()));
+			e?.removed?.forEach(bp => tracked.delete(bp.getId()));
+		}));
+
+		model.addBreakpoints(modelUri, [{ id: duplicateId, lineNumber: 20, enabled: true }]);
+
+		assert.deepStrictEqual([...tracked], [existing.getId()]);
 	});
 
 	test('toggling', () => {
@@ -158,6 +177,161 @@ suite('Debug - Breakpoints', () => {
 		assert.strictEqual(model.getBreakpoints().length, 2);
 		model.removeBreakpoints(model.getBreakpoints());
 		assert.strictEqual(model.getBreakpoints().length, 0);
+	});
+
+	test('move breakpoints', () => {
+		model.addBreakpoints(uri.file('/myfolder/a.js'), [{ lineNumber: 5, condition: 'i < 5', enabled: false }]);
+		model.addBreakpoints(uri.file('/myfolder/sub/b.js'), [{ lineNumber: 7 }]);
+		model.addBreakpoints(uri.file('/other/b.js'), [{ lineNumber: 1 }]);
+		const id = model.getBreakpoints({ uri: uri.file('/myfolder/a.js') })[0].getId();
+		const nestedId = model.getBreakpoints({ uri: uri.file('/myfolder/sub/b.js') })[0].getId();
+		const getBreakpointState = () => model.getBreakpoints().map(bp => ({
+			path: bp.originalUri.path,
+			lineNumber: bp.lineNumber,
+			condition: bp.condition,
+			enabled: bp.enabled,
+			sameId: bp.getId() === id || bp.getId() === nestedId
+		})).sort((a, b) => a.path.localeCompare(b.path));
+
+		model.moveBreakpoints(uri.file('/myfolder'), uri.file('/NewFolder'));
+
+		assert.deepStrictEqual(getBreakpointState(), [
+			{ path: '/NewFolder/a.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
+			{ path: '/NewFolder/sub/b.js', lineNumber: 7, condition: undefined, enabled: true, sameId: true },
+			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
+		]);
+
+		model.moveBreakpoints(uri.file('/NewFolder/a.js'), uri.file('/NewFolder/renamed.js'));
+		model.moveBreakpoints(uri.file('/NewFolder/sub'), uri.file('/FinalFolder/sub'));
+
+		model.addBreakpoints(uri.file('/FinalFolder/d.js'), [{ lineNumber: 3 }]);
+		assert.strictEqual(model.getBreakpoints({ lineNumber: 3 })[0].originalUri.path, '/FinalFolder/d.js');
+		assert.deepStrictEqual(getBreakpointState(), [
+			{ path: '/FinalFolder/d.js', lineNumber: 3, condition: undefined, enabled: true, sameId: false },
+			{ path: '/FinalFolder/sub/b.js', lineNumber: 7, condition: undefined, enabled: true, sameId: true },
+			{ path: '/NewFolder/renamed.js', lineNumber: 5, condition: 'i < 5', enabled: false, sameId: true },
+			{ path: '/other/b.js', lineNumber: 1, condition: undefined, enabled: true, sameId: false },
+		]);
+	});
+
+	test('case-only moves preserve canonical breakpoints and match equivalent URIs', () => {
+		const canonicalUris = new Map<string, uri>();
+		const uriIdentityService = upcastPartial<IUriIdentityService>({
+			extUri: extUriIgnorePathCase,
+			asCanonicalUri: resource => {
+				const key = extUriIgnorePathCase.getComparisonKey(resource, true);
+				const canonicalUri = canonicalUris.get(key);
+				if (canonicalUri) {
+					return canonicalUri.with({ fragment: resource.fragment });
+				}
+				canonicalUris.set(key, resource);
+				return resource;
+			}
+		});
+		const storageService = disposables.add(new TestStorageService());
+		const debugStorage = disposables.add(new MockDebugStorage(storageService));
+		const caseInsensitiveModel = disposables.add(new DebugModel(
+			debugStorage,
+			upcastPartial<ITextFileService>({ isDirty: () => false }),
+			uriIdentityService,
+			new NullLogService()
+		));
+		const source = uri.file('/TimeSeriesData/app.js');
+		const renamed = uri.file('/TimeseriesData/app.js');
+		const breakpoint = caseInsensitiveModel.addBreakpoints(source, [{ lineNumber: 1 }])[0];
+
+		caseInsensitiveModel.moveBreakpoints(uri.file('/TimeSeriesData'), uri.file('/TimeseriesData'));
+		caseInsensitiveModel.setBreakpointSessionData('session', {}, new Map([[breakpoint.getId(), {
+			verified: true,
+			source: { name: 'app.js', path: renamed.fsPath },
+			line: 1
+		}]]));
+		caseInsensitiveModel.addBreakpoints(renamed, [{ lineNumber: 3 }]);
+
+		assert.deepStrictEqual(caseInsensitiveModel.getBreakpoints({ uri: renamed }).map(bp => ({
+			originalPath: bp.originalUri.path,
+			sourcePath: bp.uri.path,
+			lineNumber: bp.lineNumber,
+		})), [
+			{ originalPath: '/TimeSeriesData/app.js', sourcePath: '/TimeSeriesData/app.js', lineNumber: 1 },
+			{ originalPath: '/TimeSeriesData/app.js', sourcePath: '/TimeSeriesData/app.js', lineNumber: 3 },
+		]);
+		assert.strictEqual(caseInsensitiveModel.getBreakpoints({ originalUri: renamed }).length, 2);
+
+		caseInsensitiveModel.moveBreakpoints(uri.file('/TimeseriesData'), uri.file('/Archive'));
+		assert.deepStrictEqual(caseInsensitiveModel.getBreakpoints().map(bp => bp.originalUri.path).sort(), [
+			'/Archive/app.js',
+			'/Archive/app.js',
+		]);
+	});
+
+	test('moving a file does not remap breakpoints added to the old path', () => {
+		const source = uri.file('/source/file.js');
+		const target = uri.file('/target/file.js');
+		const movedBreakpoint = model.addBreakpoints(source, [{ lineNumber: 1 }])[0];
+
+		model.moveBreakpoints(source, target);
+		model.addBreakpoints(source, [{ lineNumber: 2 }]);
+
+		assert.deepStrictEqual(model.getBreakpoints().map(bp => ({ path: bp.originalUri.path, sameId: bp.getId() === movedBreakpoint.getId() })), [
+			{ path: '/target/file.js', sameId: true },
+			{ path: '/source/file.js', sameId: false },
+		]);
+	});
+
+	test('moving breakpoints preserves trigger activation and reports changes', () => {
+		const source = uri.file('/source/file.js');
+		const target = uri.file('/target/file.js');
+		const breakpoint = model.addBreakpoints(source, [{ lineNumber: 1, triggeredBy: 'trigger' }])[0];
+		breakpoint.setSessionDidTrigger('session');
+		let changeEventCount = 0;
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			changeEventCount++;
+			assert.deepStrictEqual({
+				added: e?.added,
+				removed: e?.removed,
+				changed: e?.changed?.map(bp => bp.getId()),
+				sessionOnly: e?.sessionOnly,
+			}, {
+				added: undefined,
+				removed: undefined,
+				changed: [breakpoint.getId()],
+				sessionOnly: false,
+			});
+		}));
+
+		model.moveBreakpoints(source, target);
+
+		assert.strictEqual(changeEventCount, 1);
+		assert.strictEqual(breakpoint.originalUri.path, target.path);
+		assert.strictEqual(breakpoint.getSessionDidTrigger('session'), true);
+	});
+
+	test('moving breakpoints reports duplicates removed at the destination', () => {
+		const source = uri.file('/zsource/file.js');
+		const target = uri.file('/atarget/file.js');
+		const existingBreakpoint = model.addBreakpoints(target, [{ lineNumber: 1 }])[0];
+		const movedBreakpoint = model.addBreakpoints(source, [{ lineNumber: 1 }])[0];
+		let changedIds: string[] | undefined;
+		let removedIds: string[] | undefined;
+		disposables.add(model.onDidChangeBreakpoints(e => {
+			changedIds = e?.changed?.map(bp => bp.getId());
+			removedIds = e?.removed?.map(bp => bp.getId());
+		}));
+
+		model.moveBreakpoints(source, target);
+
+		assert.deepStrictEqual({
+			modelIds: model.getBreakpoints().map(bp => bp.getId()),
+			changedIds,
+			removedIds,
+			added: undefined,
+		}, {
+			modelIds: [movedBreakpoint.getId()],
+			changedIds: [movedBreakpoint.getId()],
+			removedIds: [existingBreakpoint.getId()],
+			added: undefined,
+		});
 	});
 
 	test('function breakpoints', () => {

@@ -12,6 +12,16 @@ export interface WebviewRemoteInfo {
 	readonly authority: string | undefined;
 }
 
+/** Reports webview activity without generating pointer input. */
+export const webviewMouseActivityEvent = 'vscode-webview-mouse-activity';
+
+export interface WebviewMouseActivity {
+	readonly screenX: number;
+	readonly screenY: number;
+	/** The mouse buttons held during the movement, as in `MouseEvent.buttons`. */
+	readonly buttons?: number;
+}
+
 /**
  * Root from which resources in webviews are loaded.
  *

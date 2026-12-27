@@ -382,7 +382,6 @@ suite('Terminal history', () => {
 				remoteConnection = { remoteAuthority: 'some-remote' };
 				fileScheme = Schemas.vscodeRemote;
 				filePath = '/home/user/.zsh_history';
-				originalEnvValues = { HOME: env['HOME'], APPDATA: env['APPDATA'] };
 			});
 			teardown(() => {
 				if (originalEnvValues['HOME'] === undefined) {
@@ -650,6 +649,19 @@ suite('Terminal history', () => {
 				}
 			});
 
+			test('escaped backslashes', () => {
+				deepStrictEqual([
+					'ls my\\\\ dir',
+					'echo C:\\\\\\\\Users',
+					'printf \'%s\\\\n\' a b',
+					'echo a \\\\\\nb',
+				].map(sanitizeFishHistoryCmd), [
+					'ls my\\ dir',
+					'echo C:\\\\Users',
+					'printf \'%s\\n\' a b',
+					'echo a \\\nb',
+				]);
+			});
 		});
 	});
 });
