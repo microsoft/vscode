@@ -245,9 +245,17 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 	return false;
 }
 
-/** Whether any Git command in the invocation can make Git run a program the command line chooses. */
+/**
+ * Whether any Git command in the invocation can make Git run a program the
+ * command line chooses. A command is only reported as `env` when `env` runs
+ * nothing or the parser cannot tell what it runs, as in `env -S 'git a'`, so one
+ * with arguments counts as well.
+ */
 export function someGitCommandCanRunASuppliedProgram(commandDetails: readonly ITerminalSandboxCommand[]): boolean {
-	return commandDetails.some(command => command.keyword.toLowerCase() === 'git' && gitInvocationCanRunASuppliedProgram(command));
+	return commandDetails.some(command => {
+		const keyword = command.keyword.toLowerCase();
+		return keyword === 'env' ? command.args.length > 0 : keyword === 'git' && gitInvocationCanRunASuppliedProgram(command);
+	});
 }
 
 const terminalSandboxRuntimeConfigurationCommandRules: readonly ITerminalSandboxCommandRule<TerminalSandboxRuntimeConfigurationOperation>[] = [

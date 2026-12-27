@@ -331,6 +331,28 @@ suite('TreeSitterCommandParser', () => {
 			[{ keyword: 'git', args: ['-c', 'alias.audit=!id', 'audit', 'ab', 'a\\\nb'] }]
 		));
 
+		test('keeps empty arguments', () => t(
+			TreeSitterCommandParserLanguage.Bash,
+			`git -C '' --work-tree "" --config-env=alias.audit=X audit ''`,
+			[{ keyword: 'git', args: ['-C', '', '--work-tree', '', '--config-env=alias.audit=X', 'audit', ''] }]
+		));
+
+		test('includes the words after a redirection', async () => {
+			for (const [commandLine, args] of [
+				['git >log -c alias.audit=!id audit', ['-c', 'alias.audit=!id', 'audit']],
+				['git rebase 2>&1 >log --exec id', ['rebase', '--exec', 'id']],
+				['git <in >log status 2>/dev/null', ['status']],
+				['git <<EOF >log status -s\nbody\nEOF', ['status', '-s']],
+				['true && git >log status', ['status']],
+				['true | git >log status', ['status']],
+				['git >log status | true', ['status']],
+				['(git >log status) >out', ['status']],
+			] as readonly (readonly [string, string[]])[]) {
+				const commands = await parser.extractCommands(TreeSitterCommandParserLanguage.Bash, commandLine);
+				deepStrictEqual(commands.filter(command => command.keyword !== 'true'), [{ keyword: 'git', args }], commandLine);
+			}
+		});
+
 		test('does not look for the command behind the split string option of env', async () => {
 			for (const option of ['-SGIT_SSH_COMMAND=id', '-iSGIT_SSH_COMMAND=id', '--split-string=GIT_SSH_COMMAND=id']) {
 				await t(

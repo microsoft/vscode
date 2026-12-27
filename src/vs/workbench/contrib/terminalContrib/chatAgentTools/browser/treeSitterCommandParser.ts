@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Parser, Query, QueryCapture, Tree } from '@vscode/tree-sitter-wasm';
+import type { Node, Parser, Query, QueryCapture, Tree } from '@vscode/tree-sitter-wasm';
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { BugIndicatingError, ErrorNoTelemetry } from '../../../../../base/common/errors.js';
 import { Lazy } from '../../../../../base/common/lazy.js';
@@ -121,8 +121,11 @@ export class TreeSitterCommandParser extends Disposable {
 	 * ]`.
 	 */
 	async extractCommands(languageId: TreeSitterCommandParserLanguage, commandLine: string): Promise<ITerminalSandboxCommand[]> {
+		const commandTexts = languageId === TreeSitterCommandParserLanguage.Bash
+			? (await this._queryTree(languageId, commandLine, '(command) @command')).map(e => this._getBashCommandText(e.node))
+			: await this.extractSubCommands(languageId, commandLine);
 		const commands: ITerminalSandboxCommand[] = [];
-		for (const commandText of await this.extractSubCommands(languageId, commandLine)) {
+		for (const commandText of commandTexts) {
 			const command = this._parseCommand(commandText);
 			if (command) {
 				commands.push(command);
@@ -215,6 +218,36 @@ export class TreeSitterCommandParser extends Disposable {
 	}
 
 	/**
+	 * Returns the text of a command and the words after its redirections. The
+	 * grammar makes those part of the redirection: in `git >log status` the
+	 * command is `git`, and `status` is a second destination.
+	 */
+	private _getBashCommandText(command: Node): string {
+		// A redirection after a list or a pipeline belongs to its last command.
+		let body = command;
+		while (body.parent && ['list', 'pipeline', 'negated_command'].includes(body.parent.type) && body.parent.lastNamedChild?.id === body.id) {
+			body = body.parent;
+		}
+		if (body.parent?.type !== 'redirected_statement') {
+			return command.text;
+		}
+		return [command.text, ...this._getWordsAfterRedirects(body.parent)].join(' ');
+	}
+
+	private _getWordsAfterRedirects(node: Node): string[] {
+		const words: string[] = [];
+		for (const redirect of node.childrenForFieldName('redirect')) {
+			if (redirect?.type === 'heredoc_redirect') {
+				words.push(...redirect.childrenForFieldName('argument').map(e => e?.text ?? ''), ...this._getWordsAfterRedirects(redirect));
+			} else if (redirect) {
+				// `>&-` closes the descriptor and has no destination.
+				words.push(...redirect.childrenForFieldName('destination').slice(redirect.text.includes('&-') ? 0 : 1).map(e => e?.text ?? ''));
+			}
+		}
+		return words;
+	}
+
+	/**
 	 * Parses a single tree-sitter command node into command details, ignoring
 	 * leading environment variable assignments such as `NODE_ENV=test npm run build`.
 	 */
@@ -284,12 +317,13 @@ export class TreeSitterCommandParser extends Disposable {
 	/**
 	 * Splits enough shell syntax for sandbox allow-listing: whitespace separates
 	 * tokens, quotes are removed, and backslash escapes preserve the escaped char
-	 * unless it is a line break.
+	 * unless it is a line break. A pair of quotes with nothing in it is a token.
 	 */
 	private _splitCommandTokens(commandText: string): string[] {
 		const tokens: string[] = [];
 		let current = '';
 		let quote: '\'' | '"' | undefined;
+		let hasQuotes = false;
 		let escaping = false;
 
 		for (const char of commandText.trim()) {
@@ -318,13 +352,15 @@ export class TreeSitterCommandParser extends Disposable {
 
 			if (char === '\'' || char === '"') {
 				quote = char;
+				hasQuotes = true;
 				continue;
 			}
 
 			if (/\s/.test(char)) {
-				if (current) {
+				if (current || hasQuotes) {
 					tokens.push(current);
 					current = '';
+					hasQuotes = false;
 				}
 				continue;
 			}
@@ -336,7 +372,7 @@ export class TreeSitterCommandParser extends Disposable {
 			current += '\\';
 		}
 
-		if (current) {
+		if (current || hasQuotes) {
 			tokens.push(current);
 		}
 

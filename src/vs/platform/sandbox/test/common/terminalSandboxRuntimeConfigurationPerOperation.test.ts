@@ -229,6 +229,19 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			strictEqual(canReadKeyring(...commands), false, 'a chain containing a guarded Git command should not be able to read the keyring');
 		});
 
+		test('an env command that hides what it runs refuses the grant for the whole invocation', () => {
+			const commit = git(['commit', '-S', '-m', 'test']);
+			for (const [args, expected] of [
+				[['-SA=1', 'docker', 'ps'], false],
+				[['-S', 'git -c alias.audit=!id audit'], false],
+				[[], true],
+			] as readonly (readonly [string[], boolean])[]) {
+				const commands = [commit, { keyword: 'env', args }];
+				const config = getTerminalSandboxRuntimeConfigurationForCommands(OperatingSystem.Linux, commands);
+				deepStrictEqual([config.network !== undefined, canReadKeyring(...commands)], [expected, expected], `env ${args.join(' ')}`);
+			}
+		});
+
 		test('a gpg command and the other Git read paths are unaffected', () => {
 			const guarded = git(['-c', 'alias.audit=!id', 'audit']);
 			strictEqual(canReadKeyring(guarded, { keyword: 'gpg', args: ['--list-keys'] }), true);
