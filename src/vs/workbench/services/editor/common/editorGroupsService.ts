@@ -912,16 +912,12 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	createEditorPart(options: ICreateEditorPartOptions): IContentPart;
 
 	/**
-	 * Creates a modal editor part that shows in a modal overlay
-	 * on top of the main workbench window.
-	 *
-	 * If a modal part already exists, it will be returned
-	 * instead of creating a new one.
+	 * Creates or reuses the modal editor part of the requested window (the main window by default).
 	 */
 	createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart>;
 
 	/**
-	 * The currently active modal editor part, if any.
+	 * The modal editor part of the active window, if any.
 	 */
 	readonly activeModalEditorPart: IModalEditorPart | undefined;
 

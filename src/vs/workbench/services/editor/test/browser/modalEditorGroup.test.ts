@@ -4,10 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { addDisposableListener, EventType, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, isHTMLElement, registerWindow } from '../../../../../base/browser/dom.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
-import { mainWindow } from '../../../../../base/browser/window.js';
+import { ensureCodeWindow, mainWindow } from '../../../../../base/browser/window.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { IAuxiliaryWindow, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
 import { workbenchInstantiationService, registerTestEditor, TestFileEditorInput, createEditorParts, TestLayoutService } from '../../../../test/browser/workbenchTestServices.js';
 import { GroupsOrder, IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../common/editorGroupsService.js';
 import { EditorExtensions, EditorInputCapabilities, IEditorFactoryRegistry, IEditorOpenContext } from '../../../../common/editor.js';
@@ -1636,6 +1639,57 @@ suite('Modal Editor Group', () => {
 	});
 
 	suite('RequiresModal capability', () => {
+
+		test('a modal opens in the requested window and closes with it without disturbing the main modal', async () => {
+			const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
+			disposables.add(toDisposable(() => iframe.remove()));
+			const targetWindow = iframe.contentWindow!;
+			ensureCodeWindow(targetWindow, 4242);
+			const registration = disposables.add(registerWindow(targetWindow));
+			const auxiliaryWindow = upcastPartial<IAuxiliaryWindow>({
+				window: targetWindow,
+				container: targetWindow.document.body,
+				onDidLayout: Event.None,
+				onBeforeUnload: Event.None
+			});
+			const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
+			instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
+			instantiationService.stub(IAuxiliaryWindowService, { getWindow: id => id === auxiliaryWindow.window.vscodeWindowId ? auxiliaryWindow : undefined });
+			const parts = await createEditorParts(instantiationService, disposables);
+			instantiationService.stub(IEditorGroupsService, parts);
+
+			const main = await parts.createModalEditorPart();
+			const input = createTestFileEditorInput(URI.file('/preview'), TEST_EDITOR_INPUT_ID);
+			input.capabilities = EditorInputCapabilities.RequiresModal;
+			const modal = { windowId: targetWindow.vscodeWindowId };
+			const [group] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: input, options: { modal } }, undefined));
+			await group.openEditor(input);
+			const auxiliary = await parts.createModalEditorPart(modal);
+			assert.deepStrictEqual({
+				hosted: auxiliaryWindow.container.contains(auxiliary.modalElement as HTMLElement),
+				windowId: group.windowId,
+				reused: auxiliary.activeGroup === group
+			}, { hosted: true, windowId: 4242, reused: true });
+
+			registration.dispose();
+			assert.deepStrictEqual({
+				closed: input.isDisposed(),
+				removed: !parts.getGroup(group.id),
+				mainStillOpen: parts.activeModalEditorPart === main,
+				visible: EditorPartModalVisibleContext.getValue(instantiationService.get(IContextKeyService))
+			}, { closed: true, removed: true, mainStillOpen: true, visible: true });
+			await main.close();
+		});
+
+		test('a request for a closed window does not fall back to a main window modal', async () => {
+			const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);
+			instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
+			instantiationService.stub(IAuxiliaryWindowService, { getWindow: () => undefined });
+			const parts = await createEditorParts(instantiationService, disposables);
+
+			await assert.rejects(parts.createModalEditorPart({ windowId: 4242 }), isCancellationError);
+			assert.strictEqual(parts.activeModalEditorPart, undefined);
+		});
 
 		test('findGroup respects useModal: off for editor with RequiresModal', async () => {
 			const instantiationService = workbenchInstantiationService({ contextKeyService: instantiationService => instantiationService.createInstance(MockScopableContextKeyService) }, disposables);

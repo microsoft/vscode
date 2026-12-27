@@ -586,7 +586,7 @@ suite('ChatImageCarouselService helpers', () => {
 							{ id: clickedUri.toString(), name: 'image.png', mimeType: 'image/png', data: VSBuffer.wrap(data).buffer, caption: undefined },
 							{ id: restoredUri.toString(), name: 'restored.png', mimeType: 'image/png', uri: restoredUri, caption: undefined },
 						],
-					}], 1, clickedUri)]],
+					}], 1, clickedUri), mainWindow.vscodeWindowId]],
 					previousChatReads: 0,
 					fileReads: 0,
 				});
@@ -781,7 +781,7 @@ suite('ChatImageCarouselService helpers', () => {
 				commands: executeCommand.args,
 			}, {
 				requestedChats: [[sessionResource]],
-				commands: [['workbench.action.chat.openImageInCarousel', buildCollectionArgs(sections, 1, sessionResource)]],
+				commands: [['workbench.action.chat.openImageInCarousel', buildCollectionArgs(sections, 1, sessionResource), mainWindow.vscodeWindowId]],
 			});
 		});
 
@@ -800,7 +800,7 @@ suite('ChatImageCarouselService helpers', () => {
 
 			assert.deepStrictEqual(executeCommand.args, [['workbench.action.chat.openImageInCarousel', buildCollectionArgs([
 				{ title: 'Artifact Images', images: [{ id: uri.toString(), name: 'artifact.png', mimeType: 'image/png', uri }] },
-			], 0, sessionResource)]]);
+			], 0, sessionResource), mainWindow.vscodeWindowId]]);
 		});
 
 		test('keeps an explicit image collection isolated from chat history and composer attachments', async () => {
@@ -822,7 +822,7 @@ suite('ChatImageCarouselService helpers', () => {
 			});
 			assert.deepStrictEqual(executeCommand.args, [['workbench.action.chat.openImageInCarousel', buildCollectionArgs([
 				{ title: 'Artifact Images', images: [{ id: uri.toString(), name: 'artifact.png', mimeType: 'image/png', uri }] },
-			], 0, sessionResource)]]);
+			], 0, sessionResource), mainWindow.vscodeWindowId]]);
 		});
 
 		test('opens a response Markdown image among the conversation images', async () => {

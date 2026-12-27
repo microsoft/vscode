@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveWindow } from '../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../base/browser/markdownRenderer.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { stripIcons } from '../../../../base/common/iconLabels.js';
@@ -326,6 +327,8 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 	) { }
 
 	async openCarouselAtResource(resource: URI, data?: Uint8Array, options?: IChatImageCarouselOptions): Promise<void> {
+		// Collecting images can take long enough for another window to gain focus.
+		const windowId = getActiveWindow().vscodeWindowId;
 		const widget = options?.includeChatImages === false ? undefined : options?.sessionResource ? this.chatWidgetService.getWidgetBySessionResource(options.sessionResource) : options?.currentInput ? undefined : this.chatWidgetService.lastFocusedWidget;
 		const items = widget?.viewModel?.getItems().filter(
 			(item): item is IChatRequestViewModel | IChatResponseViewModel => isRequestVM(item) || isResponseVM(item)
@@ -355,23 +358,10 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 		const clickedById = options?.imageId === undefined ? -1 : sections.flatMap(section => section.images).findIndex(image => image.id === options.imageId);
 		const clickedGlobalIndex = clickedById >= 0 ? clickedById : findClickedImageIndex(sections, resource, data, preferredSectionIndex);
 
-		if (clickedGlobalIndex === -1 || sections.length === 0) {
-			await this.openSingleImage(resource, data);
-			return;
-		}
-
-		const args = buildCollectionArgs(sections, clickedGlobalIndex, options?.sessionResource ?? widget?.viewModel?.sessionResource ?? resource);
-		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args);
-	}
-
-	private async openSingleImage(resource: URI, data?: Uint8Array): Promise<void> {
-		if (!data) {
-			const content = await this.fileService.readFile(resource);
-			data = content.value.buffer;
-		}
-
-		const args = buildSingleImageArgs(resource, data);
-		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args);
+		const args = clickedGlobalIndex === -1 || sections.length === 0
+			? buildSingleImageArgs(resource, data ?? await readFile(resource))
+			: buildCollectionArgs(sections, clickedGlobalIndex, options?.sessionResource ?? widget?.viewModel?.sessionResource ?? resource);
+		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args, windowId);
 	}
 
 	/** Lets the user mark up the images of the input, which belong to the given attachments. */

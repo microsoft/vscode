@@ -75,7 +75,7 @@ class OpenImageInCarouselAction extends Action2 {
 		});
 	}
 
-	async run(accessor: ServicesAccessor, args?: unknown): Promise<void> {
+	async run(accessor: ServicesAccessor, args?: unknown, windowId?: number): Promise<void> {
 		const editorService = accessor.get(IEditorService);
 		const collectionArgs = toImageCarouselCollectionArgs(args);
 		if (!collectionArgs) {
@@ -83,7 +83,7 @@ class OpenImageInCarouselAction extends Action2 {
 		}
 
 		const input = new ImageCarouselEditorInput(collectionArgs.collection, collectionArgs.startIndex);
-		await editorService.openEditor(input, { pinned: true });
+		await editorService.openEditor(input, { pinned: true, modal: { windowId } });
 	}
 }
 
