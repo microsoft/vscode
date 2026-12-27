@@ -117,7 +117,7 @@ interface IWave {
 	readonly phase: number;
 }
 
-function readMicrophoneLevel(analyser: AnalyserNode | undefined, waveform: Uint8Array<ArrayBuffer> | undefined): number {
+export function readMicrophoneLevel(analyser: AnalyserNode | undefined, waveform: Uint8Array<ArrayBuffer> | undefined): number {
 	if (!analyser || !waveform) {
 		return 0;
 	}
