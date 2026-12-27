@@ -281,7 +281,7 @@ suite('Chat window', () => {
 		const groupActivation = disposables.add(new Emitter<IEditorGroup>());
 		const window = disposables.add(new ChatWindow(1, content, firstChat, state, main.part, chat.part, {
 			focusWindow: () => events.push('focus window'),
-			closeWindow: () => events.push('close window'),
+			closeWindow: options => events.push(options?.partsClosed ? 'close window' : 'request close'),
 			isUnloading: () => !!options?.unloading?.value,
 			setClosing: closing => closingStates.push(closing),
 			mainWindowGroup: () => 99,
@@ -638,13 +638,19 @@ suite('Chat window', () => {
 		});
 	});
 
-	test('the end of its chat closes the window, and closing it again does nothing', () => {
-		const { window, onDidEnd, events } = createWindow();
+	test('ending the last chat keeps its parts and registration until the window actually unloads', () => {
+		const { window, onDidEnd, events, chat, chatInput } = createWindow();
 
 		onDidEnd.fire();
+		assert.deepStrictEqual({ events, goingAway: window.isGoingAway, open: chat.group.contains(chatInput) }, {
+			events: ['request close'], goingAway: false, open: true,
+		});
+
+		window.willUnload();
+		window.didClose();
 		window.close();
 
-		assert.deepStrictEqual(events, ['close main', 'close chat', 'will close', 'close window', 'closed']);
+		assert.deepStrictEqual(events, ['request close', 'will close', 'closed']);
 	});
 
 	test('the window stays open, its chat too, when its main part cannot close, such as for an editor that cannot move to the main window', () => {

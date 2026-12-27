@@ -217,6 +217,7 @@ export class ScreenshotToolService extends Disposable implements IScreenshotTool
 	}
 
 	async edit(screenshot: IScreenshotToolEditable, surface: ScreenshotToolSurface, name?: string): Promise<IScreenshotToolEdit | undefined> {
+		const sourceWindow = getActiveWindow();
 		const outcome = new DeferredPromise<IScreenshotToolEdit | undefined>();
 		const { data, mimeType } = getScreenshotToolImageData(screenshot.original);
 		const input = new ImageCarouselEditorInput({
@@ -239,14 +240,21 @@ export class ScreenshotToolService extends Disposable implements IScreenshotTool
 		}, 0, true);
 		const closed = Event.toPromise(input.onWillDispose);
 		try {
-			if (!await this.editorService.openEditor(input, { pinned: true })) {
+			const pane = await this.editorService.openEditor(input, { pinned: true });
+			if (!pane) {
 				input.dispose();
 				return undefined;
 			}
+			const previewWindowId = pane.group.windowId;
 			// The markup ends when the editor closes, unless the editor closed before it began.
 			void closed.then(() => outcome.complete(undefined));
 			const edit = await outcome.p;
 			await closed;
+			// With modals disabled, the preview can open in another window. Only return focus if it still owns it.
+			const activeWindow = getActiveWindow();
+			if (activeWindow !== sourceWindow && activeWindow.vscodeWindowId === previewWindowId && activeWindow.document.hasFocus() && !sourceWindow.closed) {
+				await this.hostService.focus(sourceWindow);
+			}
 			return edit;
 		} catch (error) {
 			this.logService.error('[ScreenshotTool] Editing a screenshot failed:', error);

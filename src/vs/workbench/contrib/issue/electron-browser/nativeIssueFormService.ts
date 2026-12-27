@@ -42,6 +42,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { IRectangle } from '../../../../platform/window/common/window.js';
+import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { IScreenshotToolService } from '../../screenshotTool/browser/screenshotTool.js';
 
 /** How long a reporter window gets to take focus before a dialog about its report opens in whichever window has focus. */
@@ -303,10 +304,14 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 	private registerReporterWindowKeys(window: ReporterWindow): void {
 		const targetWindow = window.auxiliaryWindow.window;
 		window.add(addDisposableListener(targetWindow.document, EventType.KEY_DOWN, (event: KeyboardEvent) => {
-			// Keep keybindings local to the standalone form.
-			event.stopPropagation();
 			const key = new StandardKeyboardEvent(event);
 			const resolved = this.keybindingService.softDispatch(key, key.target ?? targetWindow.document.body);
+			if (resolved.kind === ResultKind.KbFound && resolved.commandId === AccessibilityCommandId.OpenAccessibilityHelp && this.editorGroupService.getModalEditorPart(targetWindow.vscodeWindowId)) {
+				return;
+			}
+
+			// Keep other keybindings local to the standalone form.
+			event.stopPropagation();
 			if (resolved.kind === ResultKind.KbFound) {
 				if (this.zoomReporterWindow(window, resolved.commandId)) {
 					event.preventDefault();

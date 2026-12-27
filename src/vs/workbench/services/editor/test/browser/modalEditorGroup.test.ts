@@ -1691,6 +1691,23 @@ suite('Modal Editor Group', () => {
 			});
 		});
 
+		test('a shared singleton keeps its modal pane, but a separate matching input opens in the requesting window', async () => {
+			const { instantiationService, parts, windowId } = await createAuxiliaryWindow(false);
+			const input = createTestFileEditorInput(URI.file('/shared'), TEST_EDITOR_INPUT_ID);
+			input.capabilities = EditorInputCapabilities.RequiresModal | EditorInputCapabilities.Singleton;
+			const auxiliary = await parts.createModalEditorPart({ windowId });
+			await auxiliary.activeGroup.openEditor(input, { pinned: true });
+
+			const [shared] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: input }, undefined));
+			const other = createTestFileEditorInput(input.resource, TEST_EDITOR_INPUT_ID);
+			other.capabilities = input.capabilities;
+			const [independent] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: other }, undefined));
+
+			assert.deepStrictEqual({ shared: shared.id, independent: independent.windowId }, { shared: auxiliary.activeGroup.id, independent: mainWindow.vscodeWindowId });
+			await auxiliary.close();
+			await parts.activeModalEditorPart?.close();
+		});
+
 		test('a modal opens in the requested window and closes with it without disturbing the main modal', async () => {
 			const { instantiationService, parts, registration, container, windowId } = await createAuxiliaryWindow(false);
 			const input = createTestFileEditorInput(URI.file('/preview'), TEST_EDITOR_INPUT_ID);

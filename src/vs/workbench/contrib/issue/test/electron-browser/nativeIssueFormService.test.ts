@@ -48,7 +48,7 @@ import { TestExperimentTriggerTelemetryService } from '../../../../../platform/t
 import { IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { AuxiliaryWindowMode, BeforeAuxiliaryWindowUnloadEvent, IAuxiliaryWindow, IAuxiliaryWindowOpenOptions, IAuxiliaryWindowService } from '../../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
-import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, PreferredGroup } from '../../../../services/editor/common/editorService.js';
 import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -58,6 +58,7 @@ import { TestLayoutService, workbenchInstantiationService } from '../../../../te
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { IssueReporterEditorInput } from '../../browser/issueReporterEditorInput.js';
 import { IRecordingService } from '../../browser/recordingService.js';
+import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { IScreenshotToolService, ScreenshotToolResult } from '../../../screenshotTool/browser/screenshotTool.js';
 import { createTestScreenshotToolService } from '../../../screenshotTool/test/browser/screenshotToolTestUtils.js';
 import { IIssueFormService, IssueReporterData, IssueSource } from '../../common/issue.js';
@@ -909,6 +910,24 @@ suite('NativeIssueFormService reporter windows', () => {
 		assert.deepStrictEqual({ dispatched, received: received.slice(0, keys.length), prevented, closePrevented: close.defaultPrevented, retained: !inputs()[0].isDisposed(), opens: opens.length }, {
 			dispatched: [], received: keys, prevented: keys.map(() => false), closePrevented: true, retained: true, opens: 0,
 		});
+	});
+
+	test('lets Accessibility Help reach the workbench only while the reporter hosts a modal', async () => {
+		const { service, windows, inputs, keybindings, instantiation } = createService();
+		await service.openReporter(data());
+		const reporter = windows[0];
+		const modal = new class extends mock<IModalEditorPart>() { }();
+		let modalWindowId = mainWindow.vscodeWindowId;
+		instantiation.stub(IEditorGroupsService, 'getModalEditorPart', (id: number) => id === modalWindowId ? modal : undefined);
+		keybindings.bindings = [{ command: AccessibilityCommandId.OpenAccessibilityHelp, key: KeyMod.Alt | KeyCode.F1 }];
+		const dispatched: string[] = [];
+		store.add(addDisposableListener(reporter.document.defaultView!, 'keydown', event => dispatched.push(event.key)));
+		const press = (key: string, keyCode: number) => inputs()[0].descriptionInput.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, altKey: true, bubbles: true }));
+		press('F1', 112);
+		modalWindowId = reporter.window.vscodeWindowId;
+		press('F1', 112);
+		press('F2', 113);
+		assert.deepStrictEqual(dispatched, ['F1']);
 	});
 
 	test('does not isolate source-window or ordinary auxiliary-editor key events', async () => {

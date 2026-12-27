@@ -123,6 +123,13 @@ function doFindGroup(input: EditorInputWithOptions | IUntypedEditorInput, prefer
 
 	// Group: Force modal if the editor requires it
 	if (requiresModalEditorPart(editor, configurationService.getValue<UseModalEditorMode>(USE_MODAL_EDITOR_SETTING))) {
+		// A shared singleton has one pane and save handler. Distinct inputs that merely match can still open in separate windows.
+		if (isEditorInput(editor) && editor.hasCapability(EditorInputCapabilities.Singleton)) {
+			const existing = editorGroupService.groups.find(group => group.contains(editor, { strictEquals: true }));
+			if (existing) {
+				return existing;
+			}
+		}
 		group = editorGroupService.createModalEditorPart(options?.modal)
 			.then(part => part.activeGroup);
 	}
