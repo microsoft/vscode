@@ -24,6 +24,9 @@ suite('MCP protected-resource binding', () => {
 			['https://example.com', 'https://example.com'],
 			// Deeper path under the advertised resource.
 			['https://example.com/a', 'https://example.com/a/b/c'],
+			// A query on the server alone, or the same one on both.
+			['https://example.com/mcp', 'https://example.com/mcp?tenant=a'],
+			['https://example.com/mcp?tenant=a', 'https://example.com/mcp?tenant=a'],
 			// Origin comparison normalises host case and the default port.
 			['https://EXAMPLE.com', 'https://example.com/mcp'],
 			['https://example.com:443', 'https://example.com/mcp'],
@@ -54,6 +57,8 @@ suite('MCP protected-resource binding', () => {
 			['https://example.com/mcp', 'https://example.com/other'],
 			// The server is above the advertised resource, not under it.
 			['https://example.com/a/b', 'https://example.com/a'],
+			// Two servers on one path, told apart by the query.
+			['https://example.com/mcp?tenant=b', 'https://example.com/mcp?tenant=a'],
 			// Values that are not URLs at all.
 			['not-a-url', 'https://example.com/mcp'],
 			['https://example.com', 'not-a-url'],

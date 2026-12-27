@@ -417,8 +417,8 @@ type SubagentTurnOutcome =
 	| { readonly kind: 'cancelled'; readonly durationMs: number | undefined };
 
 /**
- * Whether a protected-resource identifier actually identifies the MCP server
- * that advertised it, per RFC 9728 section 3.3.
+ * Whether a protected-resource identifier names the MCP server that advertised
+ * it, or a parent of that server's URL.
  *
  * A pending authentication request is matched to an arriving token by its
  * `resource` value, so `resource` is what decides where that token goes. The
@@ -428,10 +428,15 @@ type SubagentTurnOutcome =
  * identifier safe to route on.
  *
  * The resource must share the server's origin and name it or a prefix of it.
- * Requiring the two to be equal would be wrong here: a server at
- * `https://example.com/mcp` legitimately advertises `https://example.com` as
- * its resource. The prefix is compared by path segment, so `https://example.com/mcp`
- * does not cover `https://example.com/mcpx`.
+ * This is looser than RFC 9728 section 3.3, which asks for the exact URL the
+ * metadata was requested for. That URL is not known here, and requiring the
+ * server's own would be wrong: a server at `https://example.com/mcp`
+ * legitimately advertises `https://example.com` as its resource. Servers that
+ * share an origin can therefore still claim that origin.
+ *
+ * The prefix is compared by path segment, so `https://example.com/mcp` does not
+ * cover `https://example.com/mcpx`. A query has to match, since it can tell apart
+ * servers that share a path.
  */
 export function isProtectedResourceBoundToServer(resource: string, serverUrl: string): boolean {
 	let resourceUrl: URL;
@@ -444,6 +449,9 @@ export function isProtectedResourceBoundToServer(resource: string, serverUrl: st
 	}
 
 	if (resourceUrl.origin !== serverUrlParsed.origin || resourceUrl.origin === 'null') {
+		return false;
+	}
+	if (resourceUrl.search && resourceUrl.search !== serverUrlParsed.search) {
 		return false;
 	}
 
