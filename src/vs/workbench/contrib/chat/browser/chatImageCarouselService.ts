@@ -10,6 +10,7 @@ import { stripIcons } from '../../../../base/common/iconLabels.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { localize } from '../../../../nls.js';
@@ -156,10 +157,15 @@ export async function collectCarouselSections(
 	if (currentInput) {
 		const inputImages = deduplicateConsecutiveImages(extractImagesFromChatVariables(currentInput.attachments));
 		if (inputImages.length > 0) {
-			let title = currentInput.text.trim();
+			const labels = new Map<string, string>();
 			for (const attachment of currentInput.attachments) {
-				title = title.replaceAll(getAttachmentMention(attachment.name), () => getAttachmentLabel(attachment));
+				const mention = getAttachmentMention(attachment.name);
+				if (!labels.has(mention)) {
+					labels.set(mention, getAttachmentLabel(attachment));
+				}
 			}
+			const pattern = [...labels.keys()].sort((a, b) => b.length - a.length).map(escapeRegExpCharacters).join('|');
+			const title = currentInput.text.trim().replace(new RegExp(pattern, 'g'), mention => labels.get(mention)!);
 			sections.push({
 				title: title || localize('chatImageCarousel.currentInput', "Current Input"),
 				images: inputImages.map(image => toCarouselImage(image, true))

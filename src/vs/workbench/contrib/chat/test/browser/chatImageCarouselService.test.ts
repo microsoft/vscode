@@ -332,6 +332,17 @@ suite('ChatImageCarouselService helpers', () => {
 			assert.deepStrictEqual(titles, ['Pasted Image', 'Compare Pasted Image with #attachment:other']);
 		});
 
+		test('matches the longest attachment mention in draft preview titles regardless of attachment order', async () => {
+			const task: IChatRequestVariableEntry = { kind: 'generic', id: 'task', name: 'build', fullName: 'Build task', value: 'build' };
+			const image = makeImageVariableEntry({ name: 'build (log).png', value: new Uint8Array([1]) });
+			const text = 'Compare #attachment:build with #attachment:build (log).png';
+			const titles = await Promise.all([[task, image], [image, task]].map(async attachments => {
+				const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
+				return sections[0].title;
+			}));
+			assert.deepStrictEqual(titles, ['Compare Build task with build (log).png', 'Compare Build task with build (log).png']);
+		});
+
 		test('collects all current input image attachments', async () => {
 			const attachments = [
 				makeImageVariableEntry({ id: 'img-1', name: 'first.png', value: new Uint8Array([1]) }),
