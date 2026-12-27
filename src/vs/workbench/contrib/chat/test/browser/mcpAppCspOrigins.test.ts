@@ -61,6 +61,18 @@ suite('MCP App CSP origins', () => {
 		);
 	});
 
+	test('drops an entry that would add further sources or directives', () => {
+		assert.deepStrictEqual(
+			toNetworkOrigins([
+				'https://example.com vscode-file:',
+				'example.com\tvscode-file:',
+				'https://example.com; worker-src vscode-file:',
+				'https://example.com',
+			]),
+			['https://example.com']
+		);
+	});
+
 	test('drops empty and whitespace-only entries', () => {
 		assert.deepStrictEqual(toNetworkOrigins(['', '   ', 'https://example.com']), ['https://example.com']);
 	});

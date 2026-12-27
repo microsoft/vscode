@@ -71,7 +71,8 @@ const mcpAppCspSourceSchemes = new Set(['http', 'https', 'ws', 'wss', 'data', 'b
 export function toNetworkOrigins(domains: readonly string[] | undefined): string[] | undefined {
 	return domains?.filter(domain => {
 		const source = domain.trim();
-		if (!source) {
+		// Whitespace and `;` would let one entry add further sources or directives to the policy.
+		if (!source || /[\s;]/.test(source)) {
 			return false;
 		}
 
