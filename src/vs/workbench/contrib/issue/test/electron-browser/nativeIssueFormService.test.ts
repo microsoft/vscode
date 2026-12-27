@@ -912,7 +912,7 @@ suite('NativeIssueFormService reporter windows', () => {
 		});
 	});
 
-	test('lets Accessibility Help reach the workbench only while the reporter hosts a modal', async () => {
+	test('allows opening and navigating Accessibility Help without forwarding reporter form keys', async () => {
 		const { service, windows, inputs, keybindings, instantiation } = createService();
 		await service.openReporter(data());
 		const reporter = windows[0];
@@ -922,12 +922,22 @@ suite('NativeIssueFormService reporter windows', () => {
 		keybindings.bindings = [{ command: AccessibilityCommandId.OpenAccessibilityHelp, key: KeyMod.Alt | KeyCode.F1 }];
 		const dispatched: string[] = [];
 		store.add(addDisposableListener(reporter.document.defaultView!, 'keydown', event => dispatched.push(event.key)));
-		const press = (key: string, keyCode: number) => inputs()[0].descriptionInput.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, altKey: true, bubbles: true }));
-		press('F1', 112);
+		store.add(addDisposableListener(reporter.document.defaultView!, 'keyup', event => dispatched.push(`up ${event.key}`)));
+		const form = inputs()[0].descriptionInput;
+		const press = (target: HTMLElement, key: string, keyCode: number, altKey = false) => {
+			for (const type of ['keydown', 'keyup']) {
+				target.dispatchEvent(new KeyboardEvent(type, { key, keyCode, altKey, bubbles: true }));
+			}
+		};
+		press(form, 'F1', 112, true);
 		modalWindowId = reporter.window.vscodeWindowId;
-		press('F1', 112);
-		press('F2', 113);
-		assert.deepStrictEqual(dispatched, ['F1']);
+		press(form, 'F1', 112, true);
+		const help = reporter.container.appendChild($('div.accessible-view')).appendChild($('textarea'));
+		press(help, 'ArrowDown', 40);
+		press(help, 'F6', 117, true);
+		press(form, 'ArrowDown', 40);
+		press(form, 'F6', 117, true);
+		assert.deepStrictEqual(dispatched, ['F1', 'ArrowDown', 'up ArrowDown', 'F6', 'up F6']);
 	});
 
 	test('does not isolate source-window or ordinary auxiliary-editor key events', async () => {

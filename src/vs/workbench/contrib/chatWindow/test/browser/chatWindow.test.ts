@@ -23,7 +23,7 @@ import { EditorCloseContext, EditorExtensions, GroupIdentifier, GroupModelChange
 import { IGroupModelChangeEvent } from '../../../../common/editor/editorGroupModel.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { MenuId } from '../../../../../platform/actions/common/actions.js';
-import { IContentPart, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IContentPart, IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { createEditorParts, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IChatWindow, IChatWindowChat, IChatWindowContent, IChatWindowOpenOptions, IChatWindowProvider } from '../../browser/chatWindow.js';
 import { showChatInsteadOfEmptyMainPart } from '../../browser/chatWindowParts.js';
@@ -688,6 +688,7 @@ suite('Chat window', () => {
 			get parts() { return parts as unknown as IEditorPart[]; },
 			get mainPart() { return mainPart as unknown as IEditorPart; },
 			get groups() { return parts.flatMap(part => part.groups); },
+			getModalEditorPart: () => undefined,
 			// A group split off to the right of `reference`, in its part, as opening beside a chat does
 			addGroup: (reference: IEditorGroup | GroupIdentifier) => {
 				const referenceGroup = reference as TestGroup;
@@ -762,6 +763,28 @@ suite('Chat window', () => {
 		await service.openNewChat(a.window, { beside: true, preserveFocus: true });
 
 		assert.deepStrictEqual(opened, ['2 beside preserving focus']);
+	});
+
+	test('moving to the main window waits for the source modal and keeps the chat open on cancel', async () => {
+		const { service, events, windows: [source], instantiationService } = createService(['a'], () => undefined);
+		let discard = false;
+		const modal = upcastPartial<IModalEditorPart>({
+			close: async () => {
+				events.push('close modal');
+				return discard;
+			},
+		});
+		instantiationService.stub(IEditorGroupsService, 'getModalEditorPart', (id: number) => id === source.window.windowId ? modal : undefined);
+		disposables.add(source.window.onDidClose(() => events.push('closed')));
+
+		await service.moveToMainWindow(source.window);
+		assert.deepStrictEqual({ events, open: source.chat.group.contains(source.input), goingAway: source.window.isGoingAway }, {
+			events: ['close modal'], open: true, goingAway: false,
+		});
+
+		discard = true;
+		await service.moveToMainWindow(source.window);
+		assert.deepStrictEqual(events, ['close modal', 'close modal', 'close a main', 'close a chat', 'close window a', 'closed', 'to main window /a']);
 	});
 
 	test('moving the chats of a window to the main window that its provider vetoes, such as for a chat that cannot leave it yet, says why and leaves the window and its chats as they are; without a veto they move', async () => {

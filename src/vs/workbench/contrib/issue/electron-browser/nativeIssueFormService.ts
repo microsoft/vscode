@@ -17,7 +17,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import product from '../../../../platform/product/common/product.js';
 import { DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
-import { addDisposableListener, EventType, getActiveWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getActiveWindow, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -303,7 +303,11 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 
 	private registerReporterWindowKeys(window: ReporterWindow): void {
 		const targetWindow = window.auxiliaryWindow.window;
+		const isInAccessibleView = (event: KeyboardEvent) => isHTMLElement(event.target) && !!event.target.closest('.accessible-view');
 		window.add(addDisposableListener(targetWindow.document, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (isInAccessibleView(event)) {
+				return;
+			}
 			const key = new StandardKeyboardEvent(event);
 			const resolved = this.keybindingService.softDispatch(key, key.target ?? targetWindow.document.body);
 			if (resolved.kind === ResultKind.KbFound && resolved.commandId === AccessibilityCommandId.OpenAccessibilityHelp && this.editorGroupService.getModalEditorPart(targetWindow.vscodeWindowId)) {
@@ -339,7 +343,11 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 				window.auxiliaryWindow.window.close();
 			}
 		}));
-		window.add(addDisposableListener(targetWindow.document, EventType.KEY_UP, event => event.stopPropagation()));
+		window.add(addDisposableListener(targetWindow.document, EventType.KEY_UP, event => {
+			if (!isInAccessibleView(event)) {
+				event.stopPropagation();
+			}
+		}));
 	}
 
 	private zoomReporterWindow(window: ReporterWindow, commandId: string | null): boolean {

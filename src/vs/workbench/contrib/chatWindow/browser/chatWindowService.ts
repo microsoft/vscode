@@ -1426,6 +1426,11 @@ export class ChatWindowService extends Disposable implements IChatWindowService 
 			this._dialogService.error(veto);
 			return;
 		}
+		// Native close confirmation would come too late, after the chat parts are gone.
+		const modal = this._editorGroupsService.getModalEditorPart(chatWindow.windowId);
+		if (modal && (!await modal.close() || chatWindow.isGoingAway)) {
+			return;
+		}
 		// Serialized, as closing the chat window disposes them, and opened again in the main window
 		const serialized = serializeChatWindowEditorsBesideChat(chatWindow, this._grids.get(chatWindow)?.createdParts ?? []);
 		if (!chatWindow.close()) {
