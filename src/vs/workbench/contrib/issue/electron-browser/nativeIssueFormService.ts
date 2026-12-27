@@ -66,7 +66,7 @@ export function getReporterWindowBounds(sourceWindow: Pick<CodeWindow, 'screenX'
 
 class ReporterWindow extends DisposableStore {
 	readonly ready = new DeferredPromise<void>();
-	closeOperation: Promise<boolean> | undefined;
+	closeOperation: Promise<void> | undefined;
 	confirmOperation: Promise<boolean> | undefined;
 	controller: IssueReporterController | undefined;
 	closeApproved = false;
@@ -248,13 +248,7 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 					return;
 				}
 				if (input.closeHandler.showConfirm()) {
-					// The reporter asks whether to discard the report, so the window must not explain the veto in another dialog.
-					event.vetoSilently();
-					void this.closeReporterWindow(window).catch(error => {
-						this.logService.error('[IssueReporter] Close failed:', error);
-						void this.dialogService.error(localize('issueReporterCloseFailed', "The issue reporter could not be closed. Please try again."))
-							.catch(error => this.logService.error('[IssueReporter] Close error dialog failed:', error));
-					});
+					event.handleClose(() => this.closeReporterWindow(window));
 				}
 			});
 			if (window.isDisposed) {
@@ -364,37 +358,33 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 		return false;
 	}
 
-	private closeReporterWindow(window: ReporterWindow): Promise<boolean> {
+	private async closeReporterWindow(window: ReporterWindow): Promise<void> {
 		if (window.closeOperation) {
-			return window.closeOperation;
+			return;
 		}
-		const operation = this.doCloseReporterWindow(window);
-		window.closeOperation = operation;
-		const clear = () => {
-			if (window.closeOperation === operation) {
-				window.closeOperation = undefined;
-			}
-		};
-		void operation.then(clear, clear);
-		return operation;
+		window.closeOperation = this.doCloseReporterWindow(window);
+		try {
+			await window.closeOperation;
+		} catch (error) {
+			window.closeApproved = false;
+			this.logService.error('[IssueReporter] Close failed:', error);
+			void this.dialogService.error(localize('issueReporterCloseFailed', "The issue reporter could not be closed. Please try again."))
+				.catch(error => this.logService.error('[IssueReporter] Close error dialog failed:', error));
+		} finally {
+			window.closeOperation = undefined;
+		}
 	}
 
-	private async doCloseReporterWindow(window: ReporterWindow): Promise<boolean> {
+	private async doCloseReporterWindow(window: ReporterWindow): Promise<void> {
 		if (!await this.confirmReporterWindow(window) || window.isDisposed) {
-			return false;
+			return;
 		}
 		window.input.cancelPendingSubmissions();
 		if (this.shuttingDown) {
-			return false;
+			return;
 		}
 		window.closeApproved = true;
-		try {
-			await this.nativeHostService.closeWindow({ targetWindowId: window.auxiliaryWindow.window.vscodeWindowId });
-		} catch (error) {
-			window.closeApproved = false;
-			throw error;
-		}
-		return true;
+		await this.nativeHostService.closeWindow({ targetWindowId: window.auxiliaryWindow.window.vscodeWindowId });
 	}
 
 	private confirmReporterWindow(window: ReporterWindow): Promise<boolean> {

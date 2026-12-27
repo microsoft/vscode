@@ -381,12 +381,9 @@ export class ModalEditorPart {
 		disposables.add(Event.once(editorPart.onWillClose)(() => disposables.dispose()));
 		if (auxiliaryWindow) {
 			// Let the editor confirm unsaved changes (e.g. image markup) before the window goes away.
-			disposables.add(auxiliaryWindow.onBeforeUnload(async event => {
+			disposables.add(auxiliaryWindow.onBeforeUnload(event => {
 				if (editorPart.groups.some(group => group.editors.some(editor => editor.closeHandler?.showConfirm() ?? (editor.isDirty() && !editor.isSaving())))) {
-					event.vetoSilently();
-					if (await editorPart.close()) {
-						targetWindow.close();
-					}
+					event.confirm(() => editorPart.close());
 				}
 			}));
 			disposables.add(onDidUnregisterWindow(window => {

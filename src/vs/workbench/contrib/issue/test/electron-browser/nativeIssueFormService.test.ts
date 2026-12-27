@@ -147,9 +147,11 @@ class TestAuxiliaryWindow extends Disposable implements IAuxiliaryWindow {
 					this.vetoReasons.push(reason);
 				}
 			},
-			vetoSilently: () => {
+			confirm: () => assert.fail('Unexpected hosted component in the test reporter'),
+			handleClose: close => {
 				vetoed = true;
 				this.silentVetoes++;
+				close();
 			}
 		});
 		if (vetoed) {
