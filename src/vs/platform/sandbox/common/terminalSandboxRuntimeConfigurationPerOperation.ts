@@ -40,14 +40,26 @@ const gitConfigOverridesThatCannotRunAProgram = new Set([
 	'safe.directory',
 ]);
 
-/**
- * Git options that name a program outright. These belong to the subcommand
- * rather than to Git, so they appear after it.
- */
-const gitOptionsThatNameAProgram = new Set([
+/** Git options that name a program outright, or the folder that Git runs its programs from. */
+const gitOptionsThatNameAProgram = [
 	'--exec',
-	'--upload-pack',
+	'--exec-path',
+	'--extcmd',
+	'--open-files-in-pager',
 	'--receive-pack',
+	'--upload-pack',
+];
+
+/**
+ * The short spellings of those options, by subcommand because other subcommands
+ * use the same letters. Short options can be combined and can hold their value,
+ * as in `-ix<command>`.
+ */
+const gitShortOptionsThatNameAProgram = new Map([
+	['clone', /^-[a-zA-Z0-9]*u/],
+	['difftool', /^-[a-zA-Z0-9]*x/],
+	['grep', /^-[a-zA-Z0-9]*O/],
+	['rebase', /^-[a-z]*x/], // `-S` can hold a key id with an `x` in it
 ]);
 
 /** Git subcommands whose purpose is to run a command the caller supplies. */
@@ -82,8 +94,11 @@ const environmentVariablesThatCanRunAProgram = new Set([
 	'GIT_CONFIG_GLOBAL',
 	'GIT_CONFIG_SYSTEM',
 	'GIT_CONFIG_COUNT',
+	'GIT_CONFIG_PARAMETERS',
 	'GIT_DIR',
+	'GIT_COMMON_DIR',
 	'GIT_WORK_TREE',
+	'GIT_EXEC_PATH',
 	'GIT_SSH',
 	'GIT_SSH_COMMAND',
 	'GIT_ASKPASS',
@@ -120,8 +135,8 @@ const environmentVariablePrefixesThatCanRunAProgram = [
  * Git to execute -- `git -c alias.audit='!cat ~/.gnupg/...' audit` reads as an
  * ordinary Git command to the rule and as an arbitrary shell command to Git.
  *
- * None of these forms is a signing operation, so refusing the grant for them
- * costs nothing a signing flow needs.
+ * Ordinary signing needs none of these forms. A signing command that uses one
+ * anyway, such as `GIT_EDITOR=true git commit -S`, loses the grant as well.
  */
 function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): boolean {
 	for (const assignment of command.environmentAssignments ?? []) {
@@ -139,10 +154,15 @@ function gitInvocationCanRunASuppliedProgram(command: ITerminalSandboxCommand): 
 		return true;
 	}
 
-	// These belong to the subcommand, so the whole argument list is scanned.
+	// Most of these belong to the subcommand, so the whole argument list is scanned.
+	const shortOption = subcommand === undefined ? undefined : gitShortOptionsThatNameAProgram.get(subcommand);
 	for (const arg of command.args) {
+		// Git accepts any unambiguous prefix of a long option.
 		const option = arg.includes('=') ? arg.substring(0, arg.indexOf('=')) : arg;
-		if (gitOptionsThatNameAProgram.has(option)) {
+		if (option.length > 2 && gitOptionsThatNameAProgram.some(name => name.startsWith(option))) {
+			return true;
+		}
+		if (shortOption?.test(arg)) {
 			return true;
 		}
 	}

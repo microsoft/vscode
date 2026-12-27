@@ -341,9 +341,8 @@ suite('TreeSitterCommandParser', () => {
 		));
 
 		test('applies the Git runtime policy for common command formats', async () => {
-			// `HOME` does not change what Git executes, so these keep the grant. The
-			// assignments are reported either way, since a rule that grants extra
-			// capabilities has to be able to see them.
+			// All of these keep the grant. The assignments are reported either way,
+			// since a rule that grants extra capabilities has to be able to see them.
 			for (const [commandLine, environmentAssignments] of [
 				['git status', []],
 				['/usr/bin/git status', []],

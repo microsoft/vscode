@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { deepStrictEqual, ok, strictEqual } from 'assert';
+import { deepStrictEqual, strictEqual } from 'assert';
 import { OperatingSystem } from '../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { getTerminalSandboxRuntimeConfigurationForCommands } from '../../common/terminalSandboxRuntimeConfigurationPerOperation.js';
@@ -44,10 +44,12 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			['commit', '--gpg-sign', '-m', 'test'],
 			['tag', '-s', 'v1.0.0', '-m', 'release'],
 			['rebase', 'main'],
+			['rebase', '-S0x1234ABCD', 'main'],
 			['merge', '--no-ff', 'topic'],
-			['cherry-pick', '-x', 'abc123'],
+			['cherry-pick', '-x', '-S', 'abc123'],
 			['revert', 'abc123'],
 			['push'],
+			['push', '-u', 'origin', 'main'],
 			['status'],
 			['log', '--oneline'],
 			['-C', 'repo', 'commit', '-S', '-m', 'test'],
@@ -66,7 +68,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 		}
 
 		test('an unrelated environment prefix does not disturb it', () => {
-			deepStrictEqual(grantFor(git(['status'], ['HOME=/tmp'])), GNUPG_GRANT);
+			deepStrictEqual(grantFor(git(['status'], ['LANG=C'])), GNUPG_GRANT);
 			deepStrictEqual(grantFor(git(['commit', '-S'], ['GIT_TERMINAL_PROMPT=0'])), GNUPG_GRANT);
 		});
 
@@ -104,6 +106,17 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 			// Options that hand Git a program.
 			['rebase', '--exec', 'id', 'main'],
 			['rebase', '--exec=id', 'main'],
+			['rebase', '--exe', 'id', 'main'],
+			['rebase', '-x', 'id', 'main'],
+			['rebase', '-ix', 'id', 'main'],
+			['difftool', '--extcmd=id'],
+			['difftool', '-x', 'id'],
+			['grep', '--open-files-in-pager=id', 'text'],
+			['grep', '-Oid', 'text'],
+			['grep', '-FOid', 'text'],
+			['clone', '-u', 'id', 'repo'],
+			['clone', '-4uid', 'repo'],
+			['--exec-path=/tmp/evil', 'status'],
 			['fetch', '--upload-pack', 'id'],
 			['push', '--receive-pack=id'],
 			// Subcommands whose purpose is to run what the caller supplies.
@@ -128,7 +141,10 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				['GIT_CONFIG_VALUE_0=!id'],
 				['GIT_CONFIG_GLOBAL=/tmp/evil'],
 				['GIT_CONFIG_SYSTEM=/tmp/evil'],
+				['GIT_CONFIG_PARAMETERS=\'alias.audit\'=\'!id\''],
 				['GIT_DIR=/tmp/evil/.git'],
+				['GIT_COMMON_DIR=/tmp/evil/.git'],
+				['GIT_EXEC_PATH=/tmp/evil'],
 				['GIT_SSH_COMMAND=id'],
 				['GIT_EDITOR=id'],
 				['GIT_SEQUENCE_EDITOR=id'],
@@ -140,7 +156,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				['PATH=/tmp/evil'],
 				['LD_PRELOAD=/tmp/evil.so'],
 				['DYLD_INSERT_LIBRARIES=/tmp/evil.dylib'],
-				// Lower case, as a shell would still export it upper case.
+				// The case of the name is ignored.
 				['git_config_count=1'],
 			];
 			for (const environmentAssignments of redirecting) {
@@ -160,7 +176,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 
 			// The grant is applied to the sandboxed process tree, so it is enough for
 			// one command in the chain to be able to spawn an arbitrary child.
-			ok(!('network' in config), 'a chain containing a guarded Git command should not receive the grant');
+			strictEqual(config.network, undefined, 'a chain containing a guarded Git command should not receive the grant');
 		});
 	});
 
@@ -179,7 +195,7 @@ suite('TerminalSandboxRuntimeConfigurationPerOperation', () => {
 				{ keyword: 'docker', args: ['ps'] },
 			]);
 
-			ok(!('network' in config), 'Docker in the chain should suppress the Unix socket grant');
+			strictEqual(config.network, undefined, 'Docker in the chain should suppress the Unix socket grant');
 		});
 
 		test('the Node runtime values are unaffected', () => {
