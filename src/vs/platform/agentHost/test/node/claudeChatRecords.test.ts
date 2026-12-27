@@ -9,13 +9,13 @@ import { DisposableTracker, IDisposable, setDisposableTracker, toDisposable } fr
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ClaudeChatRecords } from '../../node/claude/claudeChatRecords.js';
-import { IAgentChatOwnerRef } from '../../common/agent.js';
+import { fixedChatOwnerRef } from '../../common/agent.js';
 
 suite('ClaudeChatRecords', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	const scope = { owner: {} as IAgentChatOwnerRef, resource: URI.parse('test:/resource') };
+	const scope = { owner: fixedChatOwnerRef(URI.parse('test:/owner')), resource: URI.parse('test:/resource') };
 
 	suite('record lifetime', () => {
 
@@ -92,53 +92,58 @@ suite('ClaudeChatRecords', () => {
 		});
 	});
 
-	test('facts are kept per chat, and forgetting one chat leaves the others', () => {
-		const records = disposables.add(new ClaudeChatRecords<IDisposable>());
-		const disposed: string[] = [];
-		records.setBacking('a', { sdkSessionId: 'sdk-a' });
-		records.setScope('b', scope);
-		records.setClient('a', 'client', toDisposable(() => disposed.push('a')));
-		records.setClient('b', 'client', toDisposable(() => disposed.push('b')));
+	suite('per-chat facts', () => {
 
-		records.forget('a');
-
-		assert.deepStrictEqual({
-			backings: [records.getBacking('a'), records.getBacking('b')],
-			scopeB: records.getScope('b'),
-			clients: [[...records.clients('a')].length, [...records.clients('b')].length],
-			disposed,
-		}, {
-			backings: [undefined, undefined],
-			scopeB: scope,
-			clients: [0, 1],
-			disposed: ['a'],
+		let records: ClaudeChatRecords<IDisposable>;
+		setup(() => {
+			records = disposables.add(new ClaudeChatRecords<IDisposable>());
 		});
-	});
 
-	test('forgetting a chat leaves its waiting sends cancellable', () => {
-		const records = disposables.add(new ClaudeChatRecords<IDisposable>());
-		const waiting = disposables.add(new CancellationTokenSource());
-		records.setBacking('chat', { sdkSessionId: 'sdk' });
-		records.addWaitingSend('chat', waiting);
+		test('facts are kept per chat, and forgetting one chat leaves the others', () => {
+			const disposed: string[] = [];
+			records.setBacking('a', { sdkSessionId: 'sdk-a' });
+			records.setScope('b', scope);
+			records.setClient('a', 'client', toDisposable(() => disposed.push('a')));
+			records.setClient('b', 'client', toDisposable(() => disposed.push('b')));
 
-		records.forget('chat');
-		records.cancelWaitingSends('chat');
+			records.forget('a');
 
-		assert.deepStrictEqual({ backing: records.getBacking('chat'), cancelled: waiting.token.isCancellationRequested }, { backing: undefined, cancelled: true });
-	});
+			assert.deepStrictEqual({
+				backings: [records.getBacking('a'), records.getBacking('b')],
+				scopeB: records.getScope('b'),
+				clients: [[...records.clients('a')].length, [...records.clients('b')].length],
+				disposed,
+			}, {
+				backings: [undefined, undefined],
+				scopeB: scope,
+				clients: [0, 1],
+				disposed: ['a'],
+			});
+		});
 
-	test('forgetAll forgets every chat even when a client throws while disposing', () => {
-		const records = disposables.add(new ClaudeChatRecords<IDisposable>());
-		const disposed: string[] = [];
-		records.setBacking('a', { sdkSessionId: 'sdk-a' });
-		records.setClient('a', 'client', toDisposable(() => { throw new Error('a failed'); }));
-		records.setBacking('b', { sdkSessionId: 'sdk-b' });
-		records.setClient('b', 'client', toDisposable(() => disposed.push('b')));
+		test('forgetting a chat leaves its waiting sends cancellable', () => {
+			const waiting = disposables.add(new CancellationTokenSource());
+			records.setBacking('chat', { sdkSessionId: 'sdk' });
+			records.addWaitingSend('chat', waiting);
 
-		assert.throws(() => records.forgetAll(), /a failed/);
-		assert.deepStrictEqual({
-			backings: [records.getBacking('a'), records.getBacking('b')],
-			disposed,
-		}, { backings: [undefined, undefined], disposed: ['b'] });
+			records.forget('chat');
+			records.cancelWaitingSends('chat');
+
+			assert.deepStrictEqual({ backing: records.getBacking('chat'), cancelled: waiting.token.isCancellationRequested }, { backing: undefined, cancelled: true });
+		});
+
+		test('forgetAll forgets every chat even when a client throws while disposing', () => {
+			const disposed: string[] = [];
+			records.setBacking('a', { sdkSessionId: 'sdk-a' });
+			records.setClient('a', 'client', toDisposable(() => { throw new Error('a failed'); }));
+			records.setBacking('b', { sdkSessionId: 'sdk-b' });
+			records.setClient('b', 'client', toDisposable(() => disposed.push('b')));
+
+			assert.throws(() => records.forgetAll(), /a failed/);
+			assert.deepStrictEqual({
+				backings: [records.getBacking('a'), records.getBacking('b')],
+				disposed,
+			}, { backings: [undefined, undefined], disposed: ['b'] });
+		});
 	});
 });

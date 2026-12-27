@@ -2316,6 +2316,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			// re-contributed-to out of drained in-memory state afterwards.
 			// Durable data is untouched — Agent Host re-materializes each
 			// chat's backing on the next restore.
+			// TODO: chat work already queued is not stopped at shutdown, so it can still write chat state and register a runtime after the agent is disposed.
 			this._chats.forgetAll();
 		})();
 	}

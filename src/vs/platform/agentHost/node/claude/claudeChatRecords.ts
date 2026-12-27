@@ -39,8 +39,8 @@ export interface IChatScopeBinding {
 
 /** What Claude knows about one chat. A record that knows nothing is removed. */
 class ClaudeChatRecord<TClient extends IDisposable> implements IDisposable {
-	backing: IClaudeChatBacking | undefined;
-	scope: IChatScopeBinding | undefined;
+	backing?: IClaudeChatBacking;
+	scope?: IChatScopeBinding;
 	readonly clients = new DisposableMap<string, TClient>();
 	/** An index for abort only: each send's queue callback disposes its own token. */
 	readonly waiting = new Set<CancellationTokenSource>();
@@ -72,6 +72,9 @@ class ClaudeChatRecord<TClient extends IDisposable> implements IDisposable {
 export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposable {
 	private readonly _records = new DisposableMap<string, ClaudeChatRecord<TClient>>();
 
+	//#region Backing
+
+	/** The backing recorded for `chat`, if any. Never creates a record. */
 	getBacking(chat: string): IClaudeChatBacking | undefined {
 		return this._records.get(chat)?.backing;
 	}
@@ -81,14 +84,25 @@ export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposab
 		this._record(chat).backing = backing;
 	}
 
+	//#endregion
+
+	//#region Scope binding
+
+	/** The scope binding recorded for `chat`, if any. Never creates a record. */
 	getScope(chat: string): IChatScopeBinding | undefined {
 		return this._records.get(chat)?.scope;
 	}
 
+	/** Records `chat`'s scope binding, replacing any previous one. */
 	setScope(chat: string, scope: IChatScopeBinding): void {
 		this._record(chat).scope = scope;
 	}
 
+	//#endregion
+
+	//#region Active clients
+
+	/** The handle `clientId` holds for `chat`, if any. Never creates a record. */
 	getClient(chat: string, clientId: string): TClient | undefined {
 		return this._records.get(chat)?.clients.get(clientId);
 	}
@@ -109,24 +123,36 @@ export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposab
 		return true;
 	}
 
+	/** Every handle held for `chat`, empty when it has none. Never creates a record. */
 	clients(chat: string): Iterable<TClient> {
 		return this._records.get(chat)?.clients.values() ?? [];
 	}
 
+	//#endregion
+
+	//#region Waiting sends
+
+	/** Records a send queued for `chat`, so an abort of `chat` can cancel it. The caller still owns `waiting`. */
 	addWaitingSend(chat: string, waiting: CancellationTokenSource): void {
 		this._record(chat).waiting.add(waiting);
 	}
 
+	/** Removes a send that has dequeued, dropping `chat`'s record when that was its last fact. Does not dispose `waiting`. */
 	deleteWaitingSend(chat: string, waiting: CancellationTokenSource): void {
 		this._records.get(chat)?.waiting.delete(waiting);
 		this._pruneIfEmpty(chat);
 	}
 
+	/** Cancels every send still queued for `chat`, including after `chat` was forgotten. Never creates a record. */
 	cancelWaitingSends(chat: string): void {
 		for (const waiting of this._records.get(chat)?.waiting ?? []) {
 			waiting.cancel();
 		}
 	}
+
+	//#endregion
+
+	//#region Forgetting
 
 	/**
 	 * Forgets `chat`'s backing and scope binding and disposes its clients. Sends still waiting for its queue stay
@@ -139,6 +165,7 @@ export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposab
 			this._records.deleteAndLeak(chat)?.dispose();
 			return;
 		}
+		// Sends still waiting keep the record, so an abort of this chat can cancel them until they dequeue.
 		record.backing = undefined;
 		record.scope = undefined;
 		record.clients.clearAndDisposeAll();
@@ -149,9 +176,14 @@ export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposab
 		dispose([...this._records.keys()].map(chat => toDisposable(() => this.forget(chat))));
 	}
 
+	/** Disposes every record and the clients they hold. A write after this warns and leaks the record it creates. */
 	dispose(): void {
 		this._records.dispose();
 	}
+
+	//#endregion
+
+	//#region Records
 
 	private _record(chat: string): ClaudeChatRecord<TClient> {
 		let record = this._records.get(chat);
@@ -167,4 +199,6 @@ export class ClaudeChatRecords<TClient extends IDisposable> implements IDisposab
 			this._records.deleteAndLeak(chat)?.dispose();
 		}
 	}
+
+	//#endregion
 }
