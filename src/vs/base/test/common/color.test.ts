@@ -289,6 +289,12 @@ suite('Color', () => {
 					assert.deepStrictEqual(Color.Format.CSS.parse('transparent')!.rgba, new RGBA(0, 0, 0, 0));
 				});
 
+				test('CSS color keywords are ASCII case-insensitive', () => {
+					assert.deepStrictEqual(Color.Format.CSS.parse('AliceBlue')?.rgba, new RGBA(240, 248, 255, 1));
+					assert.strictEqual(Color.Format.CSS.parse('TRANSPARENT'), Color.transparent);
+					assert.strictEqual(Color.Format.CSS.parse('blacK'), null);
+				});
+
 				test('named keyword', () => {
 					assert.deepStrictEqual(Color.Format.CSS.parse('aliceblue')!.rgba, new RGBA(240, 248, 255, 1));
 					assert.deepStrictEqual(Color.Format.CSS.parse('antiquewhite')!.rgba, new RGBA(250, 235, 215, 1));

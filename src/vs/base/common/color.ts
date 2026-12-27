@@ -668,9 +668,6 @@ export namespace Color {
 			 * @see https://drafts.csswg.org/css-color/#typedef-color
 			 */
 			export function parse(css: string): Color | null {
-				if (css === 'transparent') {
-					return Color.transparent;
-				}
 				if (css.startsWith('#')) {
 					return parseHex(css);
 				}
@@ -701,7 +698,11 @@ export namespace Color {
 
 			function parseNamedKeyword(css: string): Color | null {
 				// https://drafts.csswg.org/css-color/#named-colors
-				switch (css) {
+				if (!/^[a-zA-Z]+$/.test(css)) {
+					return null;
+				}
+				switch (css.toLowerCase()) {
+					case 'transparent': return Color.transparent;
 					case 'aliceblue': return new Color(new RGBA(240, 248, 255, 1));
 					case 'antiquewhite': return new Color(new RGBA(250, 235, 215, 1));
 					case 'aqua': return new Color(new RGBA(0, 255, 255, 1));
