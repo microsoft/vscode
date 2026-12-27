@@ -12,7 +12,7 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ChatSpeechToTextService, ChatSpeechToTextState, createDictationCleanupSystemPrompt, isDictationEntitled, resolveDictationBackend, selectAuthoritativeDictationTranscript, selectFinalDictationTranscript, stripDictationFillers } from '../../browser/speechToText/chatSpeechToTextService.js';
+import { ChatSpeechToTextService, ChatSpeechToTextState, createDictationCleanupSystemPrompt, IChatSpeechToTextStopOptions, isDictationEntitled, resolveDictationBackend, selectAuthoritativeDictationTranscript, selectFinalDictationTranscript, stripDictationFillers } from '../../browser/speechToText/chatSpeechToTextService.js';
 import { resolveDictationLanguage } from '../../browser/speechToText/dictationLanguage.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { AuthenticationProviderInformation, AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
@@ -110,7 +110,9 @@ type StopTestService = {
 	_notificationService: { error: (message: string) => void };
 	_logSessionTelemetry: (outcome: string) => void;
 	_teardown: () => void;
-	_stopAndTranscribe: (generation: number) => Promise<string | undefined>;
+	_stopAndTranscribe: (generation: number, options?: IChatSpeechToTextStopOptions) => Promise<string | undefined>;
+	_cleanupCts: { value: unknown };
+	_cleanupWithLanguageModel: () => Promise<string | undefined>;
 };
 
 type LocalStartupTestService = {
@@ -476,6 +478,15 @@ suite('ChatSpeechToTextService', () => {
 			errorCode: '',
 			outcomes: ['completed'],
 		});
+
+		// Cleanup replaces it, unless the user edits it meanwhile.
+		let edited = false;
+		service._configurationService = { getValue: () => true };
+		service._logService = new NullLogService();
+		service._cleanupCts = { value: undefined };
+		service._cleanupWithLanguageModel = async () => { edited = true; return 'Cleaned.'; };
+		const results = [await service._stopAndTranscribe(0, { isTranscriptEdited: () => edited }), await service._stopAndTranscribe(0)];
+		assert.deepStrictEqual(results, ['partial transcript', 'Cleaned.']);
 	});
 
 	test('handles an initial on-device model error', async () => {
