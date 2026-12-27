@@ -96,7 +96,7 @@ suite('Experiment: closing a real terminal', () => {
 				return kill.call(process, pid, signal);
 			};
 			try {
-				const closed = once(connection, 'close').then(() => Date.now() - start);
+				const closed = new Promise<number>(resolve => connection.once('close', () => resolve(Date.now() - start)));
 				pty.kill();
 				const ended = await Promise.race([closed, timeout(20_000)]);
 				// The late kill by process ID happens after 5 seconds
