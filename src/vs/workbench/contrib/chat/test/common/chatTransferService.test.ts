@@ -83,6 +83,19 @@ suite('ChatTransferService', () => {
 		assert.deepStrictEqual(trustCalls, []);
 	});
 
+	test('recording a transfer does not adopt entries of a USER target list', async () => {
+		const { service, storage, trustCalls } = createService();
+		storage.store(TRANSFERRED_WORKSPACES_KEY, JSON.stringify([WORKSPACE.toString()]), StorageScope.PROFILE, StorageTarget.USER);
+
+		// This stores the list again, now at MACHINE target.
+		const other = URI.file('/some-other-workspace');
+		service.addWorkspaceToTransferred(other);
+
+		assert.deepStrictEqual(storage.getObject(TRANSFERRED_WORKSPACES_KEY, StorageScope.PROFILE, []), [other.toString()]);
+		await service.checkAndSetTransferredWorkspaceTrust();
+		assert.deepStrictEqual(trustCalls, []);
+	});
+
 	test('an unrelated workspace is not trusted', async () => {
 		const { service, trustCalls } = createService();
 		service.addWorkspaceToTransferred(URI.file('/some-other-workspace'));

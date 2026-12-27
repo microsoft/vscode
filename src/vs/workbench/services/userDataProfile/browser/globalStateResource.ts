@@ -8,7 +8,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { IStorageEntry, IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { IStorageEntry, IStorageService, StorageScope, StorageTarget, TARGET_KEY } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IUserDataProfile, ProfileResourceType } from '../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IUserDataProfileStorageService } from '../../../../platform/userDataProfile/common/userDataProfileStorageService.js';
@@ -28,9 +28,13 @@ interface IGlobalState {
  * Applying profile content writes at `StorageTarget.USER`, which means an
  * unfiltered key arrives holding a value for something the product reads as
  * machine-local state.
+ *
+ * `TARGET_KEY` holds the targets themselves, so taking it would let the content
+ * declare its own keys to be `StorageTarget.MACHINE`.
  */
 function getNonProfileStorageKeys(storageService: IStorageService): string[] {
 	return [
+		TARGET_KEY,
 		// Do not include application scope user target keys because they also include default profile user target keys
 		...storageService.keys(StorageScope.APPLICATION, StorageTarget.MACHINE),
 		...storageService.keys(StorageScope.PROFILE, StorageTarget.MACHINE),
