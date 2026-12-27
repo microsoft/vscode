@@ -281,7 +281,8 @@ suite('Sash grippers', () => {
 	test('idle styling hides only the dots and preserves hover and drag feedback', () => {
 		const { container } = createController();
 		container.style.setProperty('--vscode-sash-hoverBorder', '#123456');
-		const sashes = [append(container, $('.monaco-sash.vertical')), append(container, $('.monaco-sash.horizontal'))];
+		const grid = append(container, $('.monaco-grid-view'));
+		const sashes = [append(grid, $('.monaco-sash.vertical')), append(grid, $('.monaco-sash.horizontal'))];
 		const targetWindow = getWindow(container);
 		const snapshot = () => sashes.map(sash => ({
 			opacity: targetWindow.getComputedStyle(sash, '::after').opacity,
@@ -328,7 +329,7 @@ suite('Sash grippers', () => {
 	test('fades in both directions and respects reduced motion on the workbench root', () => {
 		const { container } = createController(false);
 		container.classList.add('monaco-enable-motion');
-		const sash = append(container, $('.monaco-sash.vertical'));
+		const sash = append(append(container, $('.monaco-grid-view')), $('.monaco-sash.vertical'));
 		const targetWindow = getWindow(container);
 		const opacity = () => Number(targetWindow.getComputedStyle(sash, '::after').opacity);
 		assert.strictEqual(opacity(), 1);
