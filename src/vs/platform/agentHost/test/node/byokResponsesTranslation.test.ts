@@ -386,7 +386,7 @@ suite('byokResponsesTranslation', () => {
 			if (value && typeof value === 'object') {
 				const result: Record<string, unknown> = {};
 				for (const [key, nested] of Object.entries(value)) {
-					if (key !== 'id' && key !== 'item_id' && key !== 'sequence_number') {
+					if (key !== 'id' && key !== 'item_id' && key !== 'sequence_number' && key !== 'created_at') {
 						result[key] = strip(nested);
 					}
 				}

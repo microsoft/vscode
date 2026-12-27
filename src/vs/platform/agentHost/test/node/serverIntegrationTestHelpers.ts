@@ -177,6 +177,11 @@ export class TestProtocolClient {
 				this._ws.on('message', (data: Buffer | string) => {
 					const text = typeof data === 'string' ? data : data.toString('utf-8');
 					const msg = JSON.parse(text) as ProtocolMessage;
+					// The host pings clients that are silent for a while, so whether a test sees a ping depends only on its duration.
+					if (isJsonRpcRequest(msg) && msg.method === 'ping') {
+						this._ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: null }));
+						return;
+					}
 					this._ahpSnapshot.record('s2c', msg);
 					this._handleMessage(msg);
 				});
