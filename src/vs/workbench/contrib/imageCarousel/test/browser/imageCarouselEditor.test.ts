@@ -20,15 +20,18 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { ISharedWebContentExtractorService, NullSharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IWebWorkerService } from '../../../../../platform/webWorker/browser/webWorkerService.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IWebviewService } from '../../../webview/browser/webview.js';
 import { ImageCarouselEditor, ImageCarouselMarkingUpContext } from '../../browser/imageCarouselEditor.js';
 import { ImageCarouselEditorInput } from '../../browser/imageCarouselEditorInput.js';
 import { ICarouselImage, IImageCarouselMarkUp, IImageCarouselMarkUpResult } from '../../browser/imageCarouselTypes.js';
+import '../../browser/imageCarousel.contribution.js';
 
 interface ImageCarouselEditorTestAccessor {
 	_flatImages: { readonly image: ICarouselImage }[];
@@ -167,7 +170,7 @@ suite('ImageCarouselEditor', () => {
 
 	suite('markup', () => {
 
-		function createEditor() {
+		function createEditor(windowId = mainWindow.vscodeWindowId) {
 			const instantiationService = workbenchInstantiationService(undefined, store);
 			instantiationService.stub(IWebviewService, {});
 			instantiationService.stub(IWebWorkerService, {});
@@ -175,7 +178,7 @@ suite('ImageCarouselEditor', () => {
 			instantiationService.stub(ISharedWebContentExtractorService, new NullSharedWebContentExtractorService());
 			const closed: EditorInput[] = [];
 			const group = new class extends mock<IEditorGroup>() {
-				override windowId = mainWindow.vscodeWindowId;
+				override windowId = windowId;
 				override async closeEditor(editor?: EditorInput): Promise<boolean> {
 					closed.push(editor!);
 					return true;
@@ -188,8 +191,28 @@ suite('ImageCarouselEditor', () => {
 			editor.create(parent);
 			editor.layout(new Dimension(600, 400));
 			const contextKeyService = instantiationService.get(IContextKeyService);
-			return { editor, parent, closed, isMarkingUp: () => contextKeyService.getContextKeyValue(ImageCarouselMarkingUpContext.key) };
+			return { instantiationService, editor, parent, closed, isMarkingUp: () => contextKeyService.getContextKeyValue(ImageCarouselMarkingUpContext.key) };
 		}
+
+		test('Escape cancels only the active window’s markup', async () => {
+			const main = createEditor();
+			const auxiliary = createEditor(mainWindow.vscodeWindowId + 1);
+			const cancelled: number[] = [];
+			for (const { editor } of [main, auxiliary]) {
+				const { markUp } = createMarkUp(VSBuffer.fromString('marked'));
+				const image: ICarouselImage = {
+					id: 'image', name: 'image.png', mimeType: 'image/png', data: VSBuffer.fromString('image'),
+					markUp: container => ({ ...markUp(container), cancel: async () => { cancelled.push(editor.group.windowId); return true; } }),
+				};
+				const input = store.add(new ImageCarouselEditorInput({ id: 'collection', title: 'Images', sections: [{ title: '', images: [image] }] }, 0));
+				await editor.setInput(input, undefined, {}, CancellationToken.None);
+				editor.markUpCurrentImage();
+			}
+			auxiliary.instantiationService.stub(IEditorService, 'visibleEditorPanes', [main.editor, auxiliary.editor]);
+			auxiliary.instantiationService.stub(IEditorService, 'activeEditorPane', auxiliary.editor);
+			await auxiliary.instantiationService.invokeFunction(CommandsRegistry.getCommand('imageCarousel.cancelMarkUp')!.handler);
+			assert.deepStrictEqual(cancelled, [auxiliary.editor.group.windowId]);
+		});
 
 		/** A markup that applies `marked` when it is finished. */
 		function createMarkUp(marked: VSBuffer) {

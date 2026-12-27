@@ -857,17 +857,21 @@ export interface IEditorGroupContextKeyProvider<T extends ContextKeyValue> {
 	readonly onDidChange?: Event<void>;
 }
 
-/**
- * The main service to interact with editor groups across all opened editor parts.
- */
+export function isModalEditorPart(part: IEditorPart): part is IModalEditorPart {
+	return 'modalElement' in part;
+}
+
 /**
  * The main part of a window: the first part created in it, or the main
  * part when the window has none.
  */
 export function getWindowMainPart(editorGroupsService: Pick<IEditorGroupsService, 'parts' | 'mainPart'>, windowId: number): IEditorPart {
-	return editorGroupsService.parts.find(part => part.windowId === windowId) ?? editorGroupsService.mainPart;
+	return editorGroupsService.parts.find(part => part.windowId === windowId && !isModalEditorPart(part)) ?? editorGroupsService.mainPart;
 }
 
+/**
+ * The main service to interact with editor groups across all opened editor parts.
+ */
 export interface IEditorGroupsService extends IEditorGroupsContainer {
 
 	readonly _serviceBrand: undefined;
@@ -912,7 +916,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
 	createEditorPart(options: ICreateEditorPartOptions): IContentPart;
 
 	/**
-	 * Creates or reuses the modal editor part of the requested window (the main window by default).
+	 * Creates or reuses the modal editor part of the requested window (the active window by default).
 	 */
 	createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart>;
 

@@ -110,10 +110,9 @@ class CancelImageMarkUpAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): void {
-		for (const editorPane of accessor.get(IEditorService).visibleEditorPanes) {
-			if (editorPane instanceof ImageCarouselEditor && editorPane.isMarkingUp) {
-				editorPane.cancelMarkUp();
-			}
+		const editorPane = accessor.get(IEditorService).activeEditorPane;
+		if (editorPane instanceof ImageCarouselEditor) {
+			editorPane.cancelMarkUp();
 		}
 	}
 }

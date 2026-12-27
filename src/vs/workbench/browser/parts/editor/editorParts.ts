@@ -260,7 +260,7 @@ export class EditorParts extends MultiWindowParts<EditorPart, IEditorPartsMement
 	private modalEditorSidebarHidden: boolean | undefined;
 
 	async createModalEditorPart(options?: IModalEditorPartOptions): Promise<IModalEditorPart> {
-		const windowId = options?.windowId ?? mainWindow.vscodeWindowId;
+		const windowId = options?.windowId ?? getActiveWindow().vscodeWindowId;
 		const existing = this.modalEditorParts.get(windowId);
 		if (existing) {
 			existing.updateOptions(options);

@@ -77,10 +77,9 @@ function handleGroupResult(group: IEditorGroup, editor: EditorInputWithOptions |
 async function handleModalEditorPart(group: IEditorGroup, editor: EditorInputWithOptions | IUntypedEditorInput, modalEditorPart: IModalEditorPart, editorGroupService: IEditorGroupsService, preferredGroup: PreferredGroup | undefined): Promise<[IEditorGroup, EditorActivation | undefined]> {
 	const options = editor.options;
 
-	// If the resolved group is part of the modal, redirect
-	// to the main window active group instead
+	// Leave the modal without leaving its window.
 	if (modalEditorPart.groups.some(modalGroup => modalGroup.id === group.id)) {
-		group = editorGroupService.mainPart.activeGroup;
+		group = getWindowMainPart(editorGroupService, modalEditorPart.windowId).activeGroup;
 	}
 
 	// Try to close the modal editor part unless preserveFocus is set

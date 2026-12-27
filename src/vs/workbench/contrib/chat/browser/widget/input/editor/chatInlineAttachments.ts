@@ -1714,7 +1714,8 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 				this._editor.focus();
 			}
 		}));
-		store.add(dom.addDisposableListener(widget.element, dom.EventType.CLICK, () => this._editor.focus()));
+		// Restore the cursor before the widget's click handler can move focus into an editor or modal.
+		store.add(dom.addDisposableListener(widget.element, dom.EventType.CLICK, () => this._editor.focus(), true));
 		store.add(widget.onDidDelete(() => this._onRemove()));
 
 		this._updateActions();

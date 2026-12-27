@@ -5,7 +5,7 @@
 
 import { $, addDisposableListener, EventType, getActiveWindow, getWindow, isHTMLElement, onDidUnregisterWindow, onWillUnregisterWindow } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
-import { CodeWindow, mainWindow } from '../../../../base/browser/window.js';
+import { CodeWindow } from '../../../../base/browser/window.js';
 import { DeferredPromise, isThenable, timeout } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
@@ -217,9 +217,6 @@ export class ScreenshotToolService extends Disposable implements IScreenshotTool
 	}
 
 	async edit(screenshot: IScreenshotToolEditable, surface: ScreenshotToolSurface, name?: string): Promise<IScreenshotToolEdit | undefined> {
-		// The Images Preview opens as a modal editor in the main window, which comes to the front, and focus goes back to a reporter in its own window afterwards.
-		const previousWindow = getActiveWindow();
-		const previousFocus = previousWindow.document.activeElement;
 		const outcome = new DeferredPromise<IScreenshotToolEdit | undefined>();
 		const { data, mimeType } = getScreenshotToolImageData(screenshot.original);
 		const input = new ImageCarouselEditorInput({
@@ -242,9 +239,6 @@ export class ScreenshotToolService extends Disposable implements IScreenshotTool
 		}, 0, true);
 		const closed = Event.toPromise(input.onWillDispose);
 		try {
-			if (previousWindow !== mainWindow) {
-				await this.hostService.focus(mainWindow);
-			}
 			if (!await this.editorService.openEditor(input, { pinned: true })) {
 				input.dispose();
 				return undefined;
@@ -258,13 +252,6 @@ export class ScreenshotToolService extends Disposable implements IScreenshotTool
 			this.logService.error('[ScreenshotTool] Editing a screenshot failed:', error);
 			input.dispose();
 			return undefined;
-		} finally {
-			if (previousWindow !== mainWindow && !previousWindow.closed) {
-				await this.hostService.focus(previousWindow);
-				if (isHTMLElement(previousFocus) && previousFocus.isConnected) {
-					previousFocus.focus();
-				}
-			}
 		}
 	}
 

@@ -371,7 +371,7 @@ export interface IEditorOptions {
 
 export interface IModalEditorPartOptions {
 
-	/** The window that hosts the modal. Defaults to the main window. */
+	/** The window that hosts the modal. Defaults to the active window. */
 	readonly windowId?: number;
 
 	/**

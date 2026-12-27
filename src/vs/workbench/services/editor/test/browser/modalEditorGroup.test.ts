@@ -4,15 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { addDisposableListener, EventType, isHTMLElement, registerWindow } from '../../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
-import { ensureCodeWindow, mainWindow } from '../../../../../base/browser/window.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { registerTestIframe, whenTestIframeLaidOut } from '../../../../../base/test/browser/testWindow.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IAuxiliaryWindow, IAuxiliaryWindowService } from '../../../auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { IStatusbarService } from '../../../statusbar/browser/statusbar.js';
 import { workbenchInstantiationService, registerTestEditor, TestFileEditorInput, createEditorParts, TestLayoutService } from '../../../../test/browser/workbenchTestServices.js';
-import { GroupsOrder, IEditorGroup, IEditorGroupsService, IModalEditorPart } from '../../common/editorGroupsService.js';
+import { GroupsOrder, IEditorGroup, IEditorGroupsService, IModalEditorPart, isModalEditorPart } from '../../common/editorGroupsService.js';
 import { EditorExtensions, EditorInputCapabilities, IEditorFactoryRegistry, IEditorOpenContext } from '../../../../common/editor.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
@@ -1640,15 +1642,18 @@ suite('Modal Editor Group', () => {
 
 	suite('RequiresModal capability', () => {
 
-		test('a modal opens in the requested window and closes with it without disturbing the main modal', async () => {
+		async function createAuxiliaryWindow(focused: boolean) {
 			const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
 			disposables.add(toDisposable(() => iframe.remove()));
-			const targetWindow = iframe.contentWindow!;
-			ensureCodeWindow(targetWindow, 4242);
-			const registration = disposables.add(registerWindow(targetWindow));
+			iframe.width = '900';
+			iframe.height = '700';
+			await whenTestIframeLaidOut(iframe);
+			const container = iframe.contentDocument!.body;
+			container.ownerDocument.hasFocus = () => focused;
+			const registration = disposables.add(registerTestIframe(iframe));
 			const auxiliaryWindow = upcastPartial<IAuxiliaryWindow>({
-				window: targetWindow,
-				container: targetWindow.document.body,
+				window: getWindow(container),
+				container,
 				onDidLayout: Event.None,
 				onBeforeUnload: Event.None
 			});
@@ -1657,20 +1662,26 @@ suite('Modal Editor Group', () => {
 			instantiationService.stub(IAuxiliaryWindowService, { getWindow: id => id === auxiliaryWindow.window.vscodeWindowId ? auxiliaryWindow : undefined });
 			const parts = await createEditorParts(instantiationService, disposables);
 			instantiationService.stub(IEditorGroupsService, parts);
+			return { instantiationService, parts, registration, container, windowId: auxiliaryWindow.window.vscodeWindowId };
+		}
 
-			const main = await parts.createModalEditorPart();
+		test('a modal opens in the requested window and closes with it without disturbing the main modal', async () => {
+			const { instantiationService, parts, registration, container, windowId } = await createAuxiliaryWindow(false);
 			const input = createTestFileEditorInput(URI.file('/preview'), TEST_EDITOR_INPUT_ID);
 			input.capabilities = EditorInputCapabilities.RequiresModal;
-			const modal = { windowId: targetWindow.vscodeWindowId };
+			const modal = { windowId };
 			const [group] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: input, options: { modal } }, undefined));
 			await group.openEditor(input);
 			const auxiliary = await parts.createModalEditorPart(modal);
 			assert.deepStrictEqual({
-				hosted: auxiliaryWindow.container.contains(auxiliary.modalElement as HTMLElement),
+				hosted: container.contains(auxiliary.modalElement as HTMLElement),
 				windowId: group.windowId,
-				reused: auxiliary.activeGroup === group
-			}, { hosted: true, windowId: 4242, reused: true });
+				reused: auxiliary.activeGroup === group,
+				active: !!parts.activeModalEditorPart,
+				open: parts.parts.some(isModalEditorPart),
+			}, { hosted: true, windowId, reused: true, active: false, open: true });
 
+			const main = await parts.createModalEditorPart();
 			registration.dispose();
 			assert.deepStrictEqual({
 				closed: input.isDisposed(),
@@ -1679,6 +1690,25 @@ suite('Modal Editor Group', () => {
 				visible: EditorPartModalVisibleContext.getValue(instantiationService.get(IContextKeyService))
 			}, { closed: true, removed: true, mainStillOpen: true, visible: true });
 			await main.close();
+		});
+
+		test('a maximized modal clears the active auxiliary window’s title bar and ordinary editors stay in that window', async () => {
+			const { instantiationService, parts, container, windowId } = await createAuxiliaryWindow(true);
+			const titleBar = container.appendChild(mainWindow.document.createElement('div'));
+			titleBar.style.height = '35px';
+			instantiationService.stub(IWorkbenchLayoutService, 'getContainer', (window: Window, part: Parts) =>
+				window === container.ownerDocument.defaultView && part === Parts.TITLEBAR_PART ? titleBar : undefined);
+			instantiationService.stub(IStatusbarService, new class extends mock<IStatusbarService>() { override createScoped() { return this; } }());
+			instantiationService.stub(IEditorService, disposables.add(instantiationService.createInstance(EditorService, undefined)));
+			const owner = parts.createEditorPart({ container: container.appendChild(mainWindow.document.createElement('div')) });
+			disposables.add(toDisposable(() => owner.forceClose()));
+			const modal = await parts.createModalEditorPart({ maximized: true });
+			const top = (modal.modalElement as HTMLElement).querySelector<HTMLElement>('.modal-editor-resizable')!.style.top;
+			const input = createTestFileEditorInput(URI.file('/ordinary'), TEST_EDITOR_INPUT_ID);
+			const [group] = await instantiationService.invokeFunction(accessor => findGroup(accessor, { editor: input }, modal.activeGroup));
+
+			assert.deepStrictEqual({ windowId: modal.windowId, top, redirected: group === owner.activeGroup, closed: !parts.activeModalEditorPart },
+				{ windowId, top: '35px', redirected: true, closed: true });
 		});
 
 		test('a request for a closed window does not fall back to a main window modal', async () => {

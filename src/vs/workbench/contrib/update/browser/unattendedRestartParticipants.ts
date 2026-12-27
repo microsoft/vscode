@@ -14,7 +14,7 @@ import { isTemporaryWorkspace, IWorkspaceContextService } from '../../../../plat
 import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
 import { EditorExtensions, IEditorFactoryRegistry, IEditorSerializer } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
-import { IEditorGroupsService, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroupsService, IEditorPart, isModalEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService, UnattendedRestartCheckResult } from '../../../services/lifecycle/common/unattendedRestart.js';
@@ -74,7 +74,7 @@ export class WorkbenchUnattendedRestartParticipants extends Disposable implement
 	}
 
 	private getEditorsBlocker(): UnattendedRestartCheckResult {
-		if (this.editorGroupsService.activeModalEditorPart) {
+		if (this.editorGroupsService.parts.some(isModalEditorPart)) {
 			return 'workbench.modalEditorOpen'; // the modal editor part is not persisted
 		}
 

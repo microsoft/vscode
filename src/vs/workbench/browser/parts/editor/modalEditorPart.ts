@@ -199,10 +199,16 @@ export class ModalEditorPart {
 		const disposables = new DisposableStore();
 		const targetWindow = auxiliaryWindow?.window ?? mainWindow;
 		const container = auxiliaryWindow?.container ?? this.layoutService.mainContainer;
-		const getContainerBounds = () => ({
-			containerDimension: auxiliaryWindow ? getClientArea(container) : this.layoutService.mainContainerDimension,
-			titleBarOffset: auxiliaryWindow ? 0 : this.layoutService.mainContainerOffset.top
-		});
+		const getContainerBounds = () => {
+			if (!auxiliaryWindow) {
+				return { containerDimension: this.layoutService.mainContainerDimension, titleBarOffset: this.layoutService.mainContainerOffset.top };
+			}
+			const titleBar = this.layoutService.getContainer(targetWindow, Parts.TITLEBAR_PART);
+			return {
+				containerDimension: getClientArea(container),
+				titleBarOffset: titleBar?.ownerDocument === targetWindow.document ? titleBar.offsetHeight : 0
+			};
+		};
 
 		// Modal container
 		const modalElement = $('.monaco-modal-editor-block');

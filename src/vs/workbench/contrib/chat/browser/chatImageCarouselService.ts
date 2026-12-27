@@ -18,6 +18,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IImageCarouselMarkUp } from '../../imageCarousel/browser/imageCarouselTypes.js';
 import { OPEN_IMAGE_CAROUSEL_COMMAND_ID } from '../../imageCarousel/browser/imageCarouselCommand.js';
+import { getAttachmentLabel, getAttachmentMention } from '../common/attachments/chatInlineAttachments.js';
 import type { IChatRequestVariableEntry } from '../common/attachments/chatVariableEntries.js';
 import { extractImagesFromChatRequest, extractImagesFromChatResponse, extractImagesFromChatVariables, getChatImageResourceComparisonKey, IChatExtractedImage } from '../common/chatImageExtraction.js';
 import { IChatSessionsService } from '../common/chatSessionsService.js';
@@ -155,8 +156,12 @@ export async function collectCarouselSections(
 	if (currentInput) {
 		const inputImages = deduplicateConsecutiveImages(extractImagesFromChatVariables(currentInput.attachments));
 		if (inputImages.length > 0) {
+			let title = currentInput.text.trim();
+			for (const attachment of currentInput.attachments) {
+				title = title.replaceAll(getAttachmentMention(attachment.name), () => getAttachmentLabel(attachment));
+			}
 			sections.push({
-				title: currentInput.text.trim() || localize('chatImageCarousel.currentInput', "Current Input"),
+				title: title || localize('chatImageCarousel.currentInput', "Current Input"),
 				images: inputImages.map(image => toCarouselImage(image, true))
 			});
 		}
