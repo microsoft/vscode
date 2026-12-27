@@ -544,6 +544,10 @@ pre.frontmatter {
 /* Task list */
 .contains-task-list {
 	padding-left: 1.5em;
+}
+
+/* Only task items lose their marker, so regular items in a mixed list keep theirs. */
+.task-list-item {
 	list-style-type: none;
 }
 

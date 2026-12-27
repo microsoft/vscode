@@ -8,7 +8,7 @@ import type MarkdownIt from 'markdown-it';
 /**
  * Extends a `markdown-it` instance with support for GFM-style task list rendering.
  *
- * Items whose content begins with `[ ] ` (unchecked) or `[x] ` / `[X] ` (checked)
+ * Items whose content begins with `[ ]` (unchecked) or `[x]` / `[X]` (checked) and whitespace
  * inside a bullet or ordered list are rendered as disabled `<input type="checkbox">`
  * elements, matching GitHub-flavoured Markdown preview behaviour.
  *
@@ -51,12 +51,16 @@ export function extendMarkdownIt(md: MarkdownIt): MarkdownIt {
 				continue;
 			}
 
-			// Strip the `[ ] ` / `[x] ` prefix (4 characters) from the first text
-			// child that the inline rule already parsed.
+			// Strip the marker and the whitespace character after it (4 characters) from
+			// the first text child that the inline rule already parsed.
 			if (token.children && token.children.length > 0) {
 				const firstChild = token.children[0];
 				if (firstChild.type === 'text') {
 					firstChild.content = firstChild.content.slice(4);
+				}
+				// When that whitespace is a line break, it is its own child token.
+				if (token.content[3] === '\n' && token.children[1]?.type === 'softbreak') {
+					token.children.splice(1, 1);
 				}
 			}
 
@@ -70,11 +74,12 @@ export function extendMarkdownIt(md: MarkdownIt): MarkdownIt {
 			token.children ??= [];
 			token.children.unshift(checkbox);
 
-			// Keep token.content in sync (used for cache keying, not rendering).
+			// Keep token.content in sync with the children so that rules running after
+			// this one do not see the marker again.
 			token.content = token.content.slice(4);
 
 			// Mark the enclosing list item.
-			tokens[listItemIndex].attrSet('class', 'task-list-item');
+			addClass(tokens[listItemIndex], 'task-list-item');
 
 			// Walk backward by level to find and mark the nearest parent list.
 			const listItemLevel = tokens[listItemIndex].level;
@@ -84,7 +89,7 @@ export function extendMarkdownIt(md: MarkdownIt): MarkdownIt {
 					t.level < listItemLevel &&
 					(t.type === 'bullet_list_open' || t.type === 'ordered_list_open')
 				) {
-					t.attrSet('class', 'contains-task-list');
+					addClass(t, 'contains-task-list');
 					break;
 				}
 			}
@@ -95,10 +100,16 @@ export function extendMarkdownIt(md: MarkdownIt): MarkdownIt {
 }
 
 function isTaskListMarker(content: string): boolean {
-	// GFM task list markers: `[ ] `, `[x] `, `[X] `  (bracket, char, bracket, space)
-	return (
-		content.startsWith('[ ] ') ||
-		content.startsWith('[x] ') ||
-		content.startsWith('[X] ')
-	);
+	// GFM task list markers: `[ ]`, `[x]` or `[X]`, followed by a GFM whitespace character
+	return /^\[[ xX]\][ \t\n\v\f\r]/.test(content);
+}
+
+/**
+ * Adds a class to a token, keeping the classes that other rules have already set.
+ */
+function addClass(token: MarkdownIt.Token, className: string): void {
+	// `attrJoin` does not check for duplicates, and a list is visited once per task item.
+	if (!token.attrGet('class')?.split(/\s+/).includes(className)) {
+		token.attrJoin('class', className);
+	}
 }

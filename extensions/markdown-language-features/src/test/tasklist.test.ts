@@ -13,6 +13,16 @@ suite('markdown.tasklist', () => {
 		return (await createNewMarkdownEngine().render(markdown)).html;
 	}
 
+	/** Returns the class names of every `tagName` element in the html, in document order. */
+	function getClasses(html: string, tagName: string): string[][] {
+		return Array.from(html.matchAll(new RegExp(`<${tagName}(?=[\\s>])[^>]*>`, 'g')), ([tag]) =>
+			/\sclass="([^"]*)"/.exec(tag)?.[1].split(/\s+/) ?? []);
+	}
+
+	function countWithClass(html: string, tagName: string, className: string): number {
+		return getClasses(html, tagName).filter(classes => classes.includes(className)).length;
+	}
+
 	suite('checkbox rendering', () => {
 
 		test('Renders unchecked task list item as a disabled checkbox', async () => {
@@ -39,24 +49,65 @@ suite('markdown.tasklist', () => {
 			);
 		});
 
+		test('Accepts a tab after the task marker', async () => {
+			const html = await renderHtml('- [x]\tdone item');
+			assert.ok(
+				html.includes('<input class="task-list-item-checkbox" type="checkbox" disabled checked>done item'),
+				`Expected checked checkbox for marker followed by a tab. Got:\n${html}`
+			);
+		});
+
+		test('Accepts a line break after the task marker', async () => {
+			const html = await renderHtml('- [x]\n  done item');
+			assert.ok(
+				html.includes('<input class="task-list-item-checkbox" type="checkbox" disabled checked>done item'),
+				`Expected checked checkbox for marker followed by a line break. Got:\n${html}`
+			);
+		});
+
+		test('Requires whitespace after the task marker', async () => {
+			for (const input of ['- [x]done item', '- [x]']) {
+				const html = await renderHtml(input);
+				assert.ok(
+					!html.includes('task-list-item-checkbox'),
+					`Expected no checkbox for ${JSON.stringify(input)}. Got:\n${html}`
+				);
+			}
+		});
+
 	});
 
 	suite('class attributes', () => {
 
 		test('Adds contains-task-list class to the parent list', async () => {
 			const html = await renderHtml('- [ ] item');
-			assert.ok(
-				html.includes('contains-task-list'),
-				`Expected contains-task-list class on parent list. Got:\n${html}`
-			);
+			assert.strictEqual(countWithClass(html, 'ul', 'contains-task-list'), 1,
+				`Expected contains-task-list class on parent list. Got:\n${html}`);
 		});
 
 		test('Adds task-list-item class to the list item', async () => {
 			const html = await renderHtml('- [ ] item');
-			assert.ok(
-				html.includes('task-list-item'),
-				`Expected task-list-item class on list item. Got:\n${html}`
-			);
+			assert.strictEqual(countWithClass(html, 'li', 'task-list-item'), 1,
+				`Expected task-list-item class on list item. Got:\n${html}`);
+		});
+
+		test('Keeps classes set by other markdown-it rules and does not repeat its own', async () => {
+			const engine = createNewMarkdownEngine();
+			const md = await engine.getEngine(undefined);
+			md.core.ruler.before('vscode-task-lists', 'test-existing-classes', state => {
+				for (const token of state.tokens) {
+					if (token.type === 'bullet_list_open' || token.type === 'list_item_open') {
+						token.attrSet('class', 'existing');
+					}
+				}
+			});
+
+			const { html } = await engine.render('- [ ] a\n- [x] b');
+			assert.deepStrictEqual(getClasses(html, 'ul'), [['existing', 'contains-task-list', 'code-line']]);
+			assert.deepStrictEqual(getClasses(html, 'li'), [
+				['existing', 'task-list-item', 'code-line'],
+				['existing', 'task-list-item', 'code-line'],
+			]);
 		});
 
 	});
@@ -72,10 +123,10 @@ suite('markdown.tasklist', () => {
 
 			const html = await renderHtml(input);
 
-			assert.ok(html.includes('contains-task-list'),
-				`Expected contains-task-list class. Got:\n${html}`);
-			assert.ok(html.includes('task-list-item'),
-				`Expected task-list-item class. Got:\n${html}`);
+			assert.strictEqual(countWithClass(html, 'ul', 'contains-task-list'), 1,
+				`Expected contains-task-list class on the list. Got:\n${html}`);
+			assert.strictEqual(countWithClass(html, 'li', 'task-list-item'), 3,
+				`Expected task-list-item class on every list item. Got:\n${html}`);
 			assert.ok(html.includes('type="checkbox" disabled checked'),
 				`Expected one checked checkbox for [x] item. Got:\n${html}`);
 			// Two unchecked checkboxes — verify at least one unchecked is present.
@@ -122,9 +173,9 @@ suite('markdown.tasklist', () => {
 			const checkboxCount = (html.match(/task-list-item-checkbox/g) ?? []).length;
 			assert.strictEqual(checkboxCount, 2,
 				`Expected 2 checkboxes (one per nesting level). Got:\n${html}`);
-			// Inner list must not steal the outer list's contains-task-list class
-			assert.ok(html.includes('contains-task-list'),
-				`Expected contains-task-list class. Got:\n${html}`);
+			// Both the outer and the inner list must be marked
+			assert.strictEqual(countWithClass(html, 'ul', 'contains-task-list'), 2,
+				`Expected contains-task-list class on both lists. Got:\n${html}`);
 		});
 
 		test('Ordered task list produces checkboxes', async () => {
@@ -149,6 +200,9 @@ suite('markdown.tasklist', () => {
 			const checkboxCount = (html.match(/task-list-item-checkbox/g) ?? []).length;
 			assert.strictEqual(checkboxCount, 2,
 				`Expected exactly 2 checkboxes. Got:\n${html}`);
+			// The regular item must not be marked, since that would hide its bullet
+			assert.deepStrictEqual(getClasses(html, 'li').map(classes => classes.includes('task-list-item')), [true, false, true],
+				`Expected task-list-item class on the task items only. Got:\n${html}`);
 		});
 
 		test('Escaped brackets \\[x\\] must not produce a checkbox', async () => {
