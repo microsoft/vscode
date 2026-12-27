@@ -7,7 +7,7 @@ import { Button } from '../../../../base/browser/ui/button/button.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { BugIndicatingError } from '../../../../base/common/errors.js';
 import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun, derived, globalTransaction, IObservable, observableValue } from '../../../../base/common/observable.js';
+import { autorun, derived, globalTransaction, IObservable, ISettableObservable, observableValue } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
@@ -17,16 +17,28 @@ import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { IDiffEditorOptions } from '../../../common/config/editorOptions.js';
+import { EditorOption, IDiffEditorOptions } from '../../../common/config/editorOptions.js';
+import { IPosition, Position } from '../../../common/core/position.js';
+import { IRange, Range } from '../../../common/core/range.js';
 import { OffsetRange } from '../../../common/core/ranges/offsetRange.js';
+import { ScrollType } from '../../../common/editorCommon.js';
 import { observableCodeEditor } from '../../observableCodeEditor.js';
 import { DiffEditorWidget } from '../diffEditor/diffEditorWidget.js';
 import { DocumentDiffItemViewModel } from './multiDiffEditorViewModel.js';
+import { IMultiDiffEditorVariantConfiguration } from './multiDiffEditorOptions.js';
 import { ActionRunnerWithContext } from './utils.js';
 import { IVirtualizedItemBindingContext, VirtualizedItemBinding, VirtualizedItemTemplate } from './virtualizedItemManager.js';
 import { IWorkbenchUIElementFactory, MultiDiffEditorItemLabelKind } from './workbenchUIElementFactory.js';
 
 export const binaryFilePlaceholderContentHeight = 100;
+
+/** Shares one split view ratio between the diff editors of a multi diff editor. */
+export interface ISplitViewRatioSync {
+	/** Whether every diff editor uses {@link ratio}. */
+	readonly enabled: IObservable<boolean>;
+	/** The split view ratio the user chose last in any of the diff editors. */
+	readonly ratio: ISettableObservable<number | undefined>;
+}
 
 export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiffItemViewModel, DiffEditorItemBinding> {
 	private readonly _viewModel;
@@ -69,7 +81,9 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 		private readonly _container: HTMLElement,
 		private readonly _overflowWidgetsDomNode: HTMLElement,
 		private readonly _workbenchUIElementFactory: IWorkbenchUIElementFactory,
+		private readonly _variantConfiguration: IMultiDiffEditorVariantConfiguration,
 		private readonly _optionsOverride: IObservable<IDiffEditorOptions> | undefined,
+		private readonly _splitViewRatioSync: ISplitViewRatioSync,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IContextKeyService _parentContextKeyService: IContextKeyService,
 	) {
@@ -77,7 +91,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 		this._viewModel = observableValue<DocumentDiffItemViewModel | undefined>(this, undefined);
 		this._collapsed = derived(this, reader => this._viewModel.read(reader)?.collapsed.read(reader));
 		this._editorContentHeight = observableValue<number>(this, 500);
-		this._itemHorizontalInsets = this._workbenchUIElementFactory.diffEditorItemHorizontalInsets ?? { left: 9, right: 9 };
+		this._itemHorizontalInsets = this._variantConfiguration.horizontalInsets;
 		this.size = derived(this, reader => {
 			if (this._collapsed.read(reader)) {
 				return this._headerHeight;
@@ -127,6 +141,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 			overflowWidgetsDomNode: this._overflowWidgetsDomNode,
 			fixedOverflowWidgets: true
 		}, {
+			variant: this._variantConfiguration.diffEditorVariant,
 			runWithOriginalEditorScrollAnchor: (anchorLineNumber, update) => this._runWithEditorScrollAnchor(
 				() => this._outerEditorHeight + this._getOriginalEditorLineTop(anchorLineNumber),
 				update
@@ -160,14 +175,18 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 		} else {
 			this._openBinaryDiffButton = undefined;
 		}
+		const primaryAccessory = h('div.multi-diff-resource-label-accessory').root;
 		this._resourceLabel = this._workbenchUIElementFactory.createResourceLabel
-			? this._register(this._workbenchUIElementFactory.createResourceLabel(this._elements.primaryPath, MultiDiffEditorItemLabelKind.Primary))
+			? this._register(this._workbenchUIElementFactory.createResourceLabel(this._elements.primaryPath, MultiDiffEditorItemLabelKind.Primary, primaryAccessory))
 			: undefined;
+		this._elements.primaryPath.appendChild(primaryAccessory);
+		const secondaryAccessory = h('div.multi-diff-resource-label-accessory').root;
 		this._resourceLabel2 = this._workbenchUIElementFactory.createResourceLabel
-			? this._register(this._workbenchUIElementFactory.createResourceLabel(this._elements.secondaryPath, MultiDiffEditorItemLabelKind.Secondary))
+			? this._register(this._workbenchUIElementFactory.createResourceLabel(this._elements.secondaryPath, MultiDiffEditorItemLabelKind.Secondary, secondaryAccessory))
 			: undefined;
+		this._elements.secondaryPath.appendChild(secondaryAccessory);
 		this._dataStore = this._register(new DisposableStore());
-		this._headerHeight = this._workbenchUIElementFactory.diffEditorItemHeaderHeight ?? 40;
+		this._headerHeight = this._variantConfiguration.headerHeight;
 
 		const btn = this._register(new Button(this._elements.collapseButton, {}));
 		const activateItem = () => this._viewModel.get()?.setActive(undefined);
@@ -195,7 +214,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 			}));
 		}
 
-		if (this._workbenchUIElementFactory.headerClickToCollapse) {
+		if (this._variantConfiguration.headerClickToCollapse) {
 			// Make the header clickable to toggle collapse/expand
 			this._elements.header.tabIndex = 0;
 			this._elements.header.setAttribute('role', 'button');
@@ -243,7 +262,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 			this._elements.binaryFilePlaceholder.style.display = !collapsed && isBinary ? 'grid' : 'none';
 			this._elements.binaryFilePlaceholder.tabIndex = canOpenDiff ? -1 : 0;
 			this._elements.binaryFilePlaceholderActions.style.display = canOpenDiff ? '' : 'none';
-			if (this._workbenchUIElementFactory.headerClickToCollapse) {
+			if (this._variantConfiguration.headerClickToCollapse) {
 				this._elements.header.setAttribute('aria-expanded', String(!collapsed));
 			}
 		}));
@@ -256,6 +275,19 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 		this._register(this.editor.getOriginalEditor().onDidLayoutChange(e => {
 			const width = this.editor.getOriginalEditor().getLayoutInfo().contentWidth;
 			this._originalWidth.set(width, undefined);
+		}));
+
+		this._register(this.editor.onDidResizeSplitView(() => {
+			if (this._viewModel.get()) {
+				this._splitViewRatioSync.ratio.set(this.editor.getSplitViewRatio(), undefined);
+			}
+		}));
+
+		this._register(autorun(reader => {
+			if (!this._viewModel.read(reader) || !this._splitViewRatioSync.enabled.read(reader)) {
+				return;
+			}
+			this.editor.setSplitViewRatio(this._splitViewRatioSync.ratio.read(reader));
 		}));
 
 		this._register(this.editor.onDidContentSizeChange(e => {
@@ -279,7 +311,7 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 		}));
 
 		this._container.appendChild(this._elements.root);
-		this._outerEditorHeight = this._headerHeight + (this._workbenchUIElementFactory.diffEditorItemContentBottomPadding ?? 0);
+		this._outerEditorHeight = this._headerHeight + this._variantConfiguration.contentBottomPadding;
 
 		this._contextKeyService = this._register(_parentContextKeyService.createScoped(this._elements.actions));
 		const ctxAllUnchangedRegionsShown = EditorContextKeys.multiDiffEditorItemAllUnchangedRegionsShown.bindTo(this._contextKeyService);
@@ -308,6 +340,81 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 
 	public getExpandedContentHeight(): number {
 		return this._observedEditorContentHeight + this._outerEditorHeight;
+	}
+
+	/**
+	 * Returns the offset of the start of a range from the top of the item, that is of the row that shows it when its line
+	 * wraps. A range that is not empty starts after text that the editor shows in front of its start, like the deleted
+	 * text of a true inline diff, as when the editor reveals it. A pending height update is applied first, so that the
+	 * list already includes lines that were just shown, for example by selecting a line in a hidden unchanged region.
+	 */
+	public getRangeOffset(side: 'original' | 'modified', range: IRange): number {
+		this._flushVerticalState();
+		const editor = side === 'original' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+		const viewModel = editor._getViewModel();
+		const model = editor.getModel();
+		if (!viewModel || !model) {
+			return this._headerHeight + editor.getTopForPosition(range.startLineNumber, range.startColumn);
+		}
+		const viewRange = viewModel.coordinatesConverter.convertModelRangeToViewRange(model.validateRange(range));
+		return this._headerHeight + viewModel.viewLayout.getVerticalOffsetForLineNumber(viewRange.startLineNumber);
+	}
+
+	/**
+	 * Returns the offset of a position of deleted text from the top of the item, that is of the row that shows it in the
+	 * view zones of an inline diff. The hidden original editor aligns its lines with the view zones, but does not wrap them.
+	 */
+	public getDeletedTextOffset(position: IPosition): number {
+		this._flushVerticalState();
+		const originalEditor = this.editor.getOriginalEditor();
+		const modifiedEditor = this.editor.getModifiedEditor();
+		const originalModel = originalEditor.getModel()!;
+		// The view zones wrap deleted lines like the modified editor wraps its lines.
+		const lineBreaksComputer = modifiedEditor._getViewModel()?.createLineBreaksComputer({
+			getLineContent: lineNumber => originalModel.getLineContent(lineNumber),
+			getLineInjectedText: () => null,
+		});
+		lineBreaksComputer?.addRequest(position.lineNumber, null);
+		const row = lineBreaksComputer?.finalize()[0]?.translateToOutputPosition(position.column - 1).outputLineIndex ?? 0;
+		return this._headerHeight + originalEditor.getTopForLineNumber(position.lineNumber) + row * modifiedEditor.getOption(EditorOption.lineHeight);
+	}
+
+	/**
+	 * Returns the offset from the top of the item of a character of text that the modified editor shows in front of a
+	 * position, like the deleted text of a true inline diff, that is of the row that shows it when its line wraps.
+	 *
+	 * @param offset The offset of the character in the text that the editor shows in front of the position.
+	 */
+	public getInjectedTextOffset(position: IPosition, offset: number): number {
+		this._flushVerticalState();
+		const viewModel = this.editor.getModifiedEditor()._getViewModel();
+		if (!viewModel) {
+			return this.getRangeOffset('modified', Range.fromPositions(position));
+		}
+		// A position maps to the view position in front of the text that the editor shows in front of it.
+		let viewPosition = viewModel.coordinatesConverter.convertModelPositionToViewPosition(Position.lift(position));
+		let remaining = offset;
+		while (remaining >= viewModel.getLineMaxColumn(viewPosition.lineNumber) - viewPosition.column && viewPosition.lineNumber < viewModel.getLineCount()) {
+			remaining -= viewModel.getLineMaxColumn(viewPosition.lineNumber) - viewPosition.column;
+			viewPosition = new Position(viewPosition.lineNumber + 1, viewModel.getLineMinColumn(viewPosition.lineNumber + 1));
+		}
+		return this._headerHeight + viewModel.viewLayout.getVerticalOffsetForLineNumber(viewPosition.lineNumber);
+	}
+
+	/**
+	 * Reveals a range horizontally in the editor of a side, and returns the editor's horizontal scroll position if that
+	 * changed. The editor keeps its vertical scroll position, which the list owns.
+	 */
+	public revealRangeHorizontally(side: 'original' | 'modified', range: IRange): number | undefined {
+		const editor = side === 'original' ? this.editor.getOriginalEditor() : this.editor.getModifiedEditor();
+		const scrollTop = editor.getScrollTop();
+		const scrollLeft = editor.getScrollLeft();
+		editor.revealRange(range, ScrollType.Immediate);
+		editor.setScrollTop(scrollTop, ScrollType.Immediate);
+		// The editor computes the horizontal scroll position that reveals a range when it renders the range.
+		editor.render();
+		const newScrollLeft = editor.getScrollLeft();
+		return newScrollLeft !== scrollLeft ? newScrollLeft : undefined;
 	}
 
 	private readonly _dataStore;
@@ -361,10 +468,13 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 	private setItem(item: DocumentDiffItemViewModel | undefined, initialSize = 0): void {
 		this._verticalStateUpdate.clear();
 		const optionsOverride = this._optionsOverride;
+		const variantOptions = this._variantConfiguration.diffEditorOptions;
 		function updateOptions(options: IDiffEditorOptions): IDiffEditorOptions {
 			return {
+				...variantOptions,
 				...options,
 				...optionsOverride?.get(),
+				hideOriginalLineNumbers: optionsOverride?.get()?.hideOriginalLineNumbers ?? options.hideOriginalLineNumbers ?? variantOptions?.hideOriginalLineNumbers ?? false,
 				scrollBeyondLastLine: false,
 				hideUnchangedRegions: {
 					enabled: true,
@@ -430,6 +540,8 @@ export class DiffEditorItemTemplate extends VirtualizedItemTemplate<DocumentDiff
 				this._dataStore.clear();
 				this._viewModel.set(item, tx);
 				this.editor.updateOptions(updateOptions(value.options ?? {}));
+				// The template is recycled across items, so restore the split this item had.
+				this.editor.setSplitViewRatio(item.lastTemplateData.get().splitViewRatio, tx);
 				this.editor.setDiffModel(item.diffEditorViewModelRef, tx);
 			});
 		} finally {

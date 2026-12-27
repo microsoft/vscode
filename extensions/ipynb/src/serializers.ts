@@ -5,14 +5,15 @@
 
 import type * as nbformat from '@jupyterlab/nbformat';
 import type { NotebookCell, NotebookCellData, NotebookCellOutput, NotebookData, NotebookDocument } from 'vscode';
-import { CellOutputMetadata, hasKey, type CellMetadata } from './common';
+import { CellOutputMetadata, hasKey, InvalidErrorOutput, type CellMetadata } from './common';
 import { textMimeTypes, NotebookCellKindMarkup, CellOutputMimeTypes, defaultNotebookFormat } from './constants';
 
 const textDecoder = new TextDecoder();
 
-export function createJupyterCellFromNotebookCell(
+function createJupyterCellFromNotebookCell(
 	vscCell: NotebookCellData,
 	preferredLanguage: string | undefined,
+	cellIndex: number,
 ): nbformat.IRawCell | nbformat.IMarkdownCell | nbformat.ICodeCell {
 	let cell: nbformat.IRawCell | nbformat.IMarkdownCell | nbformat.ICodeCell;
 	if (vscCell.kind === NotebookCellKindMarkup) {
@@ -20,7 +21,7 @@ export function createJupyterCellFromNotebookCell(
 	} else if (vscCell.languageId === 'raw') {
 		cell = createRawCellFromNotebookCell(vscCell);
 	} else {
-		cell = createCodeCellFromNotebookCell(vscCell, preferredLanguage);
+		cell = createCodeCellFromNotebookCell(vscCell, preferredLanguage, cellIndex);
 	}
 	return cell;
 }
@@ -84,7 +85,7 @@ export function removeVSCodeCellLanguageId(metadata: CellMetadata) {
 	}
 }
 
-function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguage: string | undefined): nbformat.ICodeCell {
+function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguage: string | undefined, cellIndex: number): nbformat.ICodeCell {
 	const cellMetadata: CellMetadata = JSON.parse(JSON.stringify(getCellMetadata({ cell })));
 	cellMetadata.metadata = cellMetadata.metadata || {}; // This cannot be empty.
 	if (cell.languageId !== preferredLanguage) {
@@ -104,7 +105,7 @@ function createCodeCellFromNotebookCell(cell: NotebookCellData, preferredLanguag
 		// In such cases we do not want to re-set the metadata with the value from execution summary (remember, user reverted that).
 		execution_count: cellMetadata.execution_count ?? null,
 		source: splitCellSourceIntoMultilineString(cell.value),
-		outputs: (cell.outputs || []).map(translateCellDisplayOutput),
+		outputs: (cell.outputs || []).map(output => translateCellDisplayOutput(output, cellIndex)),
 		metadata: cellMetadata.metadata
 	};
 	if (cellMetadata?.id) {
@@ -158,7 +159,7 @@ function splitMultilineString(source: nbformat.MultilineString): string[] {
 	return [];
 }
 
-function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
+function translateCellDisplayOutput(output: NotebookCellOutput, cellIndex: number): JupyterOutput {
 	const customMetadata = output.metadata as CellOutputMetadata | undefined;
 	let result: JupyterOutput;
 	// Possible some other extension added some output (do best effort to translate & save in ipynb).
@@ -166,7 +167,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 	const outputType = customMetadata?.outputType as nbformat.OutputType;
 	switch (outputType) {
 		case 'error': {
-			result = translateCellErrorOutput(output);
+			result = translateCellErrorOutput(output, cellIndex);
 			break;
 		}
 		case 'stream': {
@@ -216,7 +217,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 			);
 
 			if (isError) {
-				return translateCellErrorOutput(output);
+				return translateCellErrorOutput(output, cellIndex);
 			}
 
 			// In the case of .NET & other kernels, we need to ensure we save ipynb correctly.
@@ -263,7 +264,7 @@ function translateCellDisplayOutput(output: NotebookCellOutput): JupyterOutput {
 	return result;
 }
 
-function translateCellErrorOutput(output: NotebookCellOutput): nbformat.IError {
+function translateCellErrorOutput(output: NotebookCellOutput, cellIndex: number): nbformat.IError {
 	// it should have at least one output item
 	const firstItem = output.items[0];
 	// Bug in VS Code.
@@ -276,7 +277,15 @@ function translateCellErrorOutput(output: NotebookCellOutput): nbformat.IError {
 		};
 	}
 	const originalError: undefined | nbformat.IError = output.metadata?.originalError;
-	const value: Error = JSON.parse(textDecoder.decode(firstItem.data));
+	let value: Error;
+	try {
+		value = JSON.parse(textDecoder.decode(firstItem.data));
+	} catch (error) {
+		if (error instanceof SyntaxError) {
+			throw new InvalidErrorOutput(cellIndex);
+		}
+		throw error;
+	}
 	return {
 		output_type: 'error',
 		ename: value.name,
@@ -465,7 +474,7 @@ export function serializeNotebookToString(data: NotebookData): string {
 	const preferredCellLanguage = notebookContent.metadata?.language_info?.name ?? data.cells.find(cell => cell.kind === 2)?.languageId;
 
 	notebookContent.cells = data.cells
-		.map(cell => createJupyterCellFromNotebookCell(cell, preferredCellLanguage))
+		.map((cell, index) => createJupyterCellFromNotebookCell(cell, preferredCellLanguage, index))
 		.map(pruneCell);
 
 	const indentAmount = data.metadata && typeof data.metadata.indentAmount === 'string' ?

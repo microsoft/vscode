@@ -29,6 +29,7 @@ import { StickyRange } from './stickyScrollElement.js';
 import { IMouseEvent, StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { FoldingController } from '../../folding/browser/folding.js';
 import { FoldingModel, toggleCollapseState } from '../../folding/browser/foldingModel.js';
+import { IOutlineModelService } from '../../documentSymbols/browser/outlineModel.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 
@@ -88,11 +89,12 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 		@IInstantiationService private readonly _instaService: IInstantiationService,
 		@ILanguageConfigurationService _languageConfigurationService: ILanguageConfigurationService,
 		@ILanguageFeatureDebounceService _languageFeatureDebounceService: ILanguageFeatureDebounceService,
-		@IContextKeyService private readonly _contextKeyService: IContextKeyService
+		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
+		@IOutlineModelService _outlineModelService: IOutlineModelService,
 	) {
 		super();
 		this._stickyScrollWidget = new StickyScrollWidget(this._editor);
-		this._stickyLineCandidateProvider = new StickyLineCandidateProvider(this._editor, _languageFeaturesService, _languageConfigurationService);
+		this._stickyLineCandidateProvider = new StickyLineCandidateProvider(this._editor, _languageFeaturesService, _languageConfigurationService, _outlineModelService);
 		this._register(this._stickyScrollWidget);
 		this._register(this._stickyLineCandidateProvider);
 
@@ -321,7 +323,9 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 			this._revealPosition(position);
 		}));
 		this._register(dom.addDisposableListener(mainWindow, dom.EventType.MOUSE_MOVE, mouseEvent => {
-			this._mouseTarget = mouseEvent.target;
+			// Only remember targets inside the widget to not retain arbitrary, later detached, DOM (#146841)
+			const target = mouseEvent.target;
+			this._mouseTarget = dom.isHTMLElement(target) && this._stickyScrollWidget.getDomNode().contains(target) ? target : null;
 			this._onMouseMoveOrKeyDown(mouseEvent);
 		}));
 		this._register(dom.addDisposableListener(mainWindow, dom.EventType.KEY_DOWN, mouseEvent => {
@@ -507,7 +511,13 @@ export class StickyScrollController extends Disposable implements IEditorContrib
 			this._readConfiguration();
 		}
 
-		if (event.hasChanged(EditorOption.lineNumbers) || event.hasChanged(EditorOption.folding) || event.hasChanged(EditorOption.showFoldingControls)) {
+		if (
+			event.hasChanged(EditorOption.lineNumbers)
+			|| event.hasChanged(EditorOption.folding)
+			|| event.hasChanged(EditorOption.showFoldingControls)
+			|| event.hasChanged(EditorOption.fontInfo)
+			|| event.hasChanged(EditorOption.effectiveFullwidthCharacterWidth)
+		) {
 			this._renderStickyScroll(0);
 		}
 	}

@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Event } from '../../../../base/common/event.js';
 import { equalsIgnoreCase } from '../../../../base/common/strings.js';
 import { IDebuggerContribution, IDebugSession, IConfig, IConfigPresentation, State } from './debug.js';
 import { URI as uri } from '../../../../base/common/uri.js';
@@ -49,8 +50,13 @@ export function filterExceptionsFromTelemetry<T extends { [key: string]: unknown
 }
 
 
+/**
+ * Whether stopping the session should default to disconnecting rather than
+ * terminating. Sessions in a `stopAll` compound stop the whole compound, so
+ * they default to stop.
+ */
 export function isSessionAttach(session: IDebugSession): boolean {
-	return session.configuration.request === 'attach' && !getExtensionHostDebugSession(session) && (!session.parentSession || isSessionAttach(session.parentSession));
+	return session.configuration.request === 'attach' && !session.compoundRoot && !getExtensionHostDebugSession(session) && (!session.parentSession || isSessionAttach(session.parentSession));
 }
 
 /**
@@ -77,6 +83,31 @@ export function getExtensionHostDebugSession(session: IDebugSession): IDebugSess
 // only a debugger contributions with a label, program, or runtime attribute is considered a "defining" or "main" debugger contribution
 export function isDebuggerMainContribution(dbg: IDebuggerContribution) {
 	return dbg.type && (dbg.label || dbg.program || dbg.runtime);
+}
+
+function isSideEffectFreeHoverExpression(expression: string): boolean {
+	let candidate = expression.trim();
+	while (candidate.startsWith('(') && candidate.endsWith(')')) {
+		let depth = 0;
+		let closesAtEnd = false;
+		for (let i = 0; i < candidate.length; i++) {
+			if (candidate[i] === '(') {
+				depth++;
+			} else if (candidate[i] === ')') {
+				depth--;
+				if (depth === 0) {
+					closesAtEnd = i === candidate.length - 1;
+					break;
+				}
+			}
+		}
+		if (!closesAtEnd) {
+			break;
+		}
+		candidate = candidate.substring(1, candidate.length - 1).trim();
+	}
+
+	return /^[$_\p{ID_Start}][$\p{ID_Continue}]*(?:(?:\?\.|\.)[$\p{ID_Start}][$\p{ID_Continue}]*)*$/u.test(candidate);
 }
 
 /**
@@ -109,6 +140,23 @@ export function getExactExpressionStartAndEnd(lineContent: string, looseStart: n
 		if (spreadMatch) {
 			matchingExpression = spreadMatch[1];
 			startOffset += 3; // Skip the '...' prefix
+		}
+	}
+
+	// Include safe parenthesized member receivers such as `(a).length`.
+	if (matchingExpression && /^\??\./.test(matchingExpression) && lineContent[startOffset - 2] === ')') {
+		let groupStart = startOffset - 2;
+		for (let depth = 0; groupStart >= 0; groupStart--) {
+			depth += lineContent[groupStart] === ')' ? 1 : lineContent[groupStart] === '(' ? -1 : 0;
+			if (depth === 0) {
+				break;
+			}
+		}
+		const group = lineContent.substring(groupStart, startOffset - 1);
+		const precedingCharacter = lineContent.substring(0, groupStart).trimEnd().slice(-1);
+		if (groupStart >= 0 && !/[$\p{ID_Continue}.)\]]/u.test(precedingCharacter) && isSideEffectFreeHoverExpression(group)) {
+			matchingExpression = group + matchingExpression;
+			startOffset = groupStart + 1;
 		}
 	}
 
@@ -442,4 +490,28 @@ export function getEffectiveConfigForPlatform(config: IConfig, os: OperatingSyst
 
 export function getEffectivePresentationForConfig(config: IConfig, os: OperatingSystem = OS): IConfigPresentation | undefined {
 	return getEffectiveConfigForPlatform(config, os).presentation;
+}
+
+/**
+ * Stops the sessions and resolves once they have all ended, including what runs when they end, such as post-debug tasks.
+ * A session that ended already, such as while the user was asked to confirm, is not waited for. Rejects when stopping one fails.
+ */
+export async function stopSessionsAndWaitForEnd(sessions: readonly IDebugSession[], stop: (session: IDebugSession) => Promise<unknown>, onDidEndSession: Event<{ readonly session: IDebugSession; readonly restart: boolean }>, hasEnded: (session: IDebugSession) => boolean): Promise<void> {
+	await Promise.all(sessions.map(async session => {
+		if (hasEnded(session)) {
+			return;
+		}
+		const ended = Event.toPromise(Event.filter(onDidEndSession, e => e.session === session && !e.restart));
+		try {
+			await stop(session);
+		} catch (error) {
+			ended.cancel();
+			throw error;
+		}
+		if (hasEnded(session)) {
+			ended.cancel();
+			return;
+		}
+		await ended;
+	}));
 }

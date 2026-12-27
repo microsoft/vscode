@@ -32,13 +32,14 @@ import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { IKeybindingRule, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
-import { ActiveEditorAvailableEditorIdsContext, ActiveEditorCannotCloseContext, ActiveEditorContext, ActiveEditorGroupEmptyContext, AuxiliaryBarVisibleContext, EditorPartMaximizedEditorGroupContext, EditorPartMultipleEditorGroupsContext, InAutomationContext, IsAuxiliaryWindowFocusedContext, MultipleEditorGroupsContext, SideBarVisibleContext } from '../../../common/contextkeys.js';
+import { ActiveEditorAvailableEditorIdsContext, ActiveEditorCannotCloseContext, ActiveEditorContext, ActiveEditorGroupEmptyContext, AuxiliaryBarVisibleContext, ChordRepeatContext, EditorPartMaximizedEditorGroupContext, EditorPartMultipleEditorGroupsContext, InAutomationContext, IsAuxiliaryWindowFocusedContext, MultipleEditorGroupsContext, SideBarVisibleContext } from '../../../common/contextkeys.js';
 import { getActiveDocument } from '../../../../base/browser/dom.js';
 import { ICommandActionTitle } from '../../../../platform/action/common/action.js';
 import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { resolveCommandsContext } from './editorCommandsContext.js';
 import { IListService } from '../../../../platform/list/browser/listService.js';
 import { prepareMoveCopyEditors } from './editor.js';
+import { getEditorsTransferVeto, getGroupTransferVeto, showEditorTransferVeto, transferToNewWindow } from './editorTransferVeto.js';
 
 class ExecuteCommandAction extends Action2 {
 
@@ -352,7 +353,8 @@ export class FocusLeftGroup extends AbstractFocusGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.LeftArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.LeftArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, { direction: GroupDirection.LEFT });
@@ -368,7 +370,8 @@ export class FocusRightGroup extends AbstractFocusGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.RightArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.RightArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, { direction: GroupDirection.RIGHT });
@@ -384,7 +387,8 @@ export class FocusAboveGroup extends AbstractFocusGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.UpArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.UpArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, { direction: GroupDirection.UP });
@@ -400,7 +404,8 @@ export class FocusBelowGroup extends AbstractFocusGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.DownArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.DownArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, { direction: GroupDirection.DOWN });
@@ -980,7 +985,8 @@ export class MoveGroupLeftAction extends AbstractMoveGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.LeftArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.LeftArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, GroupDirection.LEFT);
@@ -996,7 +1002,8 @@ export class MoveGroupRightAction extends AbstractMoveGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.RightArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.RightArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, GroupDirection.RIGHT);
@@ -1012,7 +1019,8 @@ export class MoveGroupUpAction extends AbstractMoveGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.UpArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.UpArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, GroupDirection.UP);
@@ -1028,7 +1036,8 @@ export class MoveGroupDownAction extends AbstractMoveGroupAction {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.DownArrow)
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.DownArrow),
+				repeat: ChordRepeatContext
 			},
 			category: Categories.View
 		}, GroupDirection.DOWN);
@@ -1141,7 +1150,12 @@ export class ResetGroupSizesAction extends Action2 {
 			id: 'workbench.action.evenEditorWidths',
 			title: localize2('evenEditorGroups', 'Reset Editor Group Sizes'),
 			f1: true,
-			category: Categories.View
+			category: Categories.View,
+			keybinding: {
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.Equal),
+				weight: KeybindingWeight.WorkbenchContrib,
+				when: EditorPartMultipleEditorGroupsContext
+			}
 		});
 	}
 
@@ -2624,22 +2638,31 @@ abstract class BaseMoveCopyEditorToNewWindowAction extends Action2 {
 		const editorService = accessor.get(IEditorService);
 		const listService = accessor.get(IListService);
 
+		const dialogService = accessor.get(IDialogService);
+
 		const resolvedContext = resolveCommandsContext(args, editorService, editorGroupsService, listService);
 		if (!resolvedContext.groupedEditors.length) {
 			return;
 		}
 
-		const auxiliaryEditorPart = await editorGroupsService.createAuxiliaryEditorPart();
-
+		// Only the selected editors are asked whether they can go: others of the group stay where they are
 		const { group, editors } = resolvedContext.groupedEditors[0]; // only single group supported for move/copy for now
-		const editorsWithOptions = prepareMoveCopyEditors(group, editors, resolvedContext.preserveFocus);
-		if (this.move) {
-			group.moveEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
-		} else {
-			group.copyEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
-		}
+		await transferToNewWindow({
+			getVeto: target => getEditorsTransferVeto(editors, group.id, target, { copy: !this.move }),
+			showVeto: veto => showEditorTransferVeto(dialogService, veto),
+			createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
+			isSourceAlive: () => editorGroupsService.getGroup(group.id) === group,
+			transfer: auxiliaryEditorPart => {
+				const editorsWithOptions = prepareMoveCopyEditors(group, editors, resolvedContext.preserveFocus);
+				if (this.move) {
+					group.moveEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
+				} else {
+					group.copyEditors(editorsWithOptions, auxiliaryEditorPart.activeGroup);
+				}
 
-		auxiliaryEditorPart.activeGroup.focus();
+				auxiliaryEditorPart.activeGroup.focus();
+			},
+		});
 	}
 }
 
@@ -2690,15 +2713,22 @@ abstract class BaseMoveCopyEditorGroupToNewWindowAction extends Action2 {
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		const editorGroupService = accessor.get(IEditorGroupsService);
+		const dialogService = accessor.get(IDialogService);
 		const activeGroup = editorGroupService.activeGroup;
 
-		const auxiliaryEditorPart = await editorGroupService.createAuxiliaryEditorPart();
+		await transferToNewWindow({
+			getVeto: target => getGroupTransferVeto(activeGroup, target, { copy: !this.move }),
+			showVeto: veto => showEditorTransferVeto(dialogService, veto),
+			createPart: () => editorGroupService.createAuxiliaryEditorPart(),
+			isSourceAlive: () => editorGroupService.getGroup(activeGroup.id) === activeGroup,
+			transfer: auxiliaryEditorPart => {
+				editorGroupService.mergeGroup(activeGroup, auxiliaryEditorPart.activeGroup, {
+					mode: this.move ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+				});
 
-		editorGroupService.mergeGroup(activeGroup, auxiliaryEditorPart.activeGroup, {
-			mode: this.move ? MergeGroupMode.MOVE_EDITORS : MergeGroupMode.COPY_EDITORS
+				auxiliaryEditorPart.activeGroup.focus();
+			},
 		});
-
-		auxiliaryEditorPart.activeGroup.focus();
 	}
 }
 

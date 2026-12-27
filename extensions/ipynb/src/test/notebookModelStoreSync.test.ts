@@ -284,7 +284,7 @@ suite(`Notebook Model Store Sync`, () => {
 		assert.deepStrictEqual(newMetadata.metadata, { collapsed: true, scrolled: true, vscode: { languageId: 'javascript' } });
 		assert.strictEqual(newMetadata.id, '1234');
 	});
-	test('No changes when language is javascript', async () => {
+	test('Editing an executed cell preserves its count until the execution summary is cleared', async () => {
 		sinon.stub(notebook, 'metadata').get(() => ({
 			nbformat: 4, nbformat_minor: 5,
 			metadata: {
@@ -292,14 +292,13 @@ suite(`Notebook Model Store Sync`, () => {
 			}
 		}));
 		const cell: NotebookCell = {
-			document: {
-				languageId: 'javascript'
-			} as unknown as TextDocument,
-			executionSummary: {},
+			document: await workspace.openTextDocument({ language: 'javascript' }),
+			executionSummary: { executionOrder: 7 },
 			index: 0,
 			kind: NotebookCellKind.Code,
 			metadata: {
 				id: '1234',
+				execution_count: 7,
 				metadata: {
 					collapsed: true, scrolled: true
 				}
@@ -314,7 +313,7 @@ suite(`Notebook Model Store Sync`, () => {
 			cellChanges: [
 				{
 					cell,
-					document: undefined,
+					document: cell.document,
 					metadata: undefined,
 					outputs: undefined,
 					executionSummary: undefined
@@ -323,9 +322,13 @@ suite(`Notebook Model Store Sync`, () => {
 		};
 
 		onDidChangeNotebookDocument.fire(e);
-
-		assert.strictEqual(editsApplied.length, 0);
 		assert.strictEqual(cellMetadataUpdates.length, 0);
+
+		onDidChangeNotebookDocument.fire({
+			...e,
+			cellChanges: [{ ...e.cellChanges[0], document: undefined, executionSummary: {} }]
+		});
+		assert.deepStrictEqual(cellMetadataUpdates.map(edit => edit.newCellMetadata?.execution_count), [null]);
 	});
 	test('Remove language from metadata when cell language matches kernel language', async () => {
 		sinon.stub(notebook, 'metadata').get(() => ({

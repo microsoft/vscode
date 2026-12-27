@@ -12,7 +12,7 @@ import { IContextKeyService } from '../../platform/contextkey/common/contextkey.
 import { ServicesAccessor } from '../../platform/instantiation/common/instantiation.js';
 import { KeybindingsRegistry, KeybindingWeight } from '../../platform/keybinding/common/keybindingsRegistry.js';
 import { Registry } from '../../platform/registry/common/platform.js';
-import { InEditorZenModeContext, IsAuxiliaryWindowFocusedContext } from '../common/contextkeys.js';
+import { InEditorZenModeContext, IsAuxiliaryWindowFocusedContext, IsSessionsWindowContext } from '../common/contextkeys.js';
 import { IWorkbenchLayoutService } from '../services/layout/browser/layoutService.js';
 import { ZenHideEditorTabsAction, ZenShowMultipleEditorTabsAction, ZenShowSingleEditorTabAction } from './actions/layoutActions.js';
 
@@ -40,11 +40,11 @@ import { ZenHideEditorTabsAction, ZenShowMultipleEditorTabsAction, ZenShowSingle
 			'zenMode.showTabs': {
 				'type': 'string',
 				'enum': ['multiple', 'single', 'none'],
-				'description': localize('zenMode.showTabs', "Controls whether turning on Zen Mode should show multiple editor tabs, a single editor tab, or hide the editor title area completely."),
+				'description': localize('zenMode.showTabs', "Controls whether turning on Zen Mode should show multiple editor tabs, a single editor tab, or no editor tabs."),
 				'enumDescriptions': [
 					localize('zenMode.showTabs.multiple', "Each editor is displayed as a tab in the editor title area."),
 					localize('zenMode.showTabs.single', "The active editor is displayed as a single large tab in the editor title area."),
-					localize('zenMode.showTabs.none', "The editor title area is not displayed."),
+					localize('zenMode.showTabs.none', "Editor tabs are not displayed."),
 				],
 				'default': 'multiple'
 			},
@@ -57,6 +57,11 @@ import { ZenHideEditorTabsAction, ZenShowMultipleEditorTabsAction, ZenShowSingle
 				'type': 'boolean',
 				'default': true,
 				'description': localize('zenMode.hideActivityBar', "Controls whether turning on Zen Mode also hides the activity bar either at the left or right of the workbench.")
+			},
+			'zenMode.hideBreadcrumbs': {
+				'type': 'boolean',
+				'default': false,
+				'description': localize('zenMode.hideBreadcrumbs', "Controls whether turning on Zen Mode also hides breadcrumbs in the editor.")
 			},
 			'zenMode.hideLineNumbers': {
 				'type': 'boolean',
@@ -115,7 +120,8 @@ registerAction2(class extends Action2 {
 			menu: [{
 				id: MenuId.MenubarAppearanceMenu,
 				group: '1_toggle_view',
-				order: 2
+				order: 2,
+				when: IsSessionsWindowContext.negate()
 			}]
 		});
 	}

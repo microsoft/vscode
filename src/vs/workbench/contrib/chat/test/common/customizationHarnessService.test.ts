@@ -4,15 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
 import { Emitter } from '../../../../../base/common/event.js';
+import { autorun } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { AGENT_BUILTIN_CUSTOMIZATION_SCHEME } from '../../../../../platform/agentHost/common/agentHostCustomizationUri.js';
+import { toAgentHostUri } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { CustomizationHarnessServiceBase, createVSCodeHarnessDescriptor, ICustomizationItemProvider, IHarnessDescriptor, ICustomizationItem } from '../../common/customizationHarnessService.js';
 import { PromptsType, Target } from '../../common/promptSyntax/promptTypes.js';
 import { ICustomAgent, IPromptsService, PromptsStorage } from '../../common/promptSyntax/service/promptsService.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { SessionType } from '../../common/chatSessionsService.js';
+import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
 import { MockPromptsService } from './promptSyntax/service/mockPromptsService.js';
 
 suite('CustomizationHarnessService', () => {
@@ -147,7 +153,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			const reg = service.registerExternalHarness(externalDescriptor);
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'test-ext');
 
 			reg.dispose();
@@ -170,7 +176,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'test-ext');
 
 			const activeDescriptor = service.getActiveDescriptor();
@@ -195,7 +201,7 @@ suite('CustomizationHarnessService', () => {
 			const activeSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 		});
 
 		test('external harness item provider returns items', async () => {
@@ -222,7 +228,7 @@ suite('CustomizationHarnessService', () => {
 			const testSessionResource = URI.parse('test-ext://session');
 
 			store.add(service.registerExternalHarness(externalDescriptor));
-			service.setActiveSession(activeSessionResource);
+			store.add(service.bindSession(activeSessionResource));
 
 			const items = await service.getActiveDescriptor().itemProvider!.provideChatSessionCustomizations(testSessionResource, CancellationToken.None);
 			assert.strictEqual(items?.length, 1);
@@ -320,7 +326,7 @@ suite('CustomizationHarnessService', () => {
 			const sessionResource = URI.parse('cli://session');
 
 			const reg = service.registerExternalHarness(externalDescriptor);
-			service.setActiveSession(sessionResource);
+			store.add(service.bindSession(sessionResource));
 			assert.strictEqual(service.activeHarness.get(), 'cli');
 
 			reg.dispose();
@@ -330,7 +336,73 @@ suite('CustomizationHarnessService', () => {
 		});
 	});
 
+	suite('activeOperations', () => {
+
+		test('binds the active harness operations to the active session while observed', () => {
+			const events: string[] = [];
+			const harness = (id: string): IHarnessDescriptor => ({
+				id,
+				label: id,
+				icon: ThemeIcon.fromId('extensions'),
+				operations: {
+					id,
+					acquire: sessionResource => {
+						events.push(`acquire ${sessionResource.toString()}`);
+						return { object: upcastPartial<ICustomizationHarnessOperations>({ sessionResource }), dispose: () => events.push(`release ${sessionResource.toString()}`) };
+					},
+				},
+			});
+			const service = createService();
+			store.add(service.registerExternalHarness(harness(testSessionType1)));
+			const observer = store.add(autorun(reader => events.push(`active ${service.activeOperations.read(reader)?.sessionResource.toString() ?? 'none'}`)));
+
+			store.add(service.bindSession(testSessionResource1));
+			const otherRegistration = store.add(service.registerExternalHarness(harness('other')));
+			store.add(service.bindSession(URI.parse('test-session-type1://session3')));
+			store.add(service.bindSession(URI.parse('other://session4')));
+			otherRegistration.dispose();
+			store.add(service.bindSession(testSessionResource1));
+			observer.dispose();
+
+			assert.deepStrictEqual(events, [
+				'active none',
+				'acquire test-session-type1://session1',
+				'active test-session-type1://session1',
+				'release test-session-type1://session1',
+				'acquire test-session-type1://session3',
+				'active test-session-type1://session3',
+				'release test-session-type1://session3',
+				'acquire other://session4',
+				'active other://session4',
+				'release other://session4',
+				'active none',
+				'acquire test-session-type1://session1',
+				'active test-session-type1://session1',
+				'release test-session-type1://session1',
+			]);
+		});
+	});
+
 	suite('getSlashCommands', () => {
+		function createSlashCommandService(uri: URI, promptsService: IPromptsService, argumentHint?: string): CustomizationHarnessServiceBase {
+			const testSessionType = 'test-session-type';
+			const emitter = new Emitter<void>();
+			store.add(emitter);
+			const service = new CustomizationHarnessServiceBase([{
+				id: testSessionType,
+				label: 'Test Extension',
+				icon: ThemeIcon.fromId('extensions'),
+				itemProvider: {
+					onDidChange: emitter.event,
+					provideChatSessionCustomizations: async () => [
+						{ uri, type: PromptsType.skill, source: 'local', name: 'init', argumentHint, enabled: true, extensionId: undefined, pluginUri: undefined, userInvocable: undefined },
+					],
+				},
+			}], testSessionType, promptsService);
+			store.add(service);
+			return service;
+		}
+
 		test('uses the active harness provider for prompt and skill items', async () => {
 
 
@@ -415,6 +487,95 @@ suite('CustomizationHarnessService', () => {
 					{ name: 'review', type: PromptsType.skill, userInvocable: true, sessionTypes: undefined },
 				]);
 			}
+		});
+
+		test('preserves argumentHint when resolving built-in or provider-backed slash commands', async () => {
+			const promptsService = new MockPromptsService();
+			const builtInUri = URI.from({ scheme: AGENT_BUILTIN_CUSTOMIZATION_SCHEME, path: '/skill/init' });
+			const service = createSlashCommandService(toAgentHostUri(builtInUri, 'remote'), promptsService, 'Describe a task');
+
+			const command = await service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None);
+
+			assert.strictEqual(command?.name, 'init');
+			assert.strictEqual(command?.argumentHint, 'Describe a task');
+		});
+
+		test('resolves file-backed argumentHint with header precedence and provider fallback', async () => {
+			const fileUri = URI.file('/workspace/.test/skills/init/SKILL.md');
+
+			// Case 1: header-only hint
+			{
+				const promptsService = new class extends MockPromptsService {
+					override async parseNew(): Promise<any> {
+						return { uri: fileUri, header: { argumentHint: 'Header hint' } };
+					}
+				};
+				const service = createSlashCommandService(fileUri, promptsService, undefined);
+				const command = await service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None);
+				assert.strictEqual(command?.argumentHint, 'Header hint');
+			}
+
+			// Case 2: header precedence over provider hint
+			{
+				const promptsService = new class extends MockPromptsService {
+					override async parseNew(): Promise<any> {
+						return { uri: fileUri, header: { argumentHint: 'Header hint' } };
+					}
+				};
+				const service = createSlashCommandService(fileUri, promptsService, 'Provider hint');
+				const command = await service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None);
+				assert.strictEqual(command?.argumentHint, 'Header hint');
+			}
+
+			// Case 3: provider fallback when header has no hint
+			{
+				const promptsService = new class extends MockPromptsService {
+					override async parseNew(): Promise<any> {
+						return { uri: fileUri, header: {} };
+					}
+				};
+				const service = createSlashCommandService(fileUri, promptsService, 'Provider hint');
+				const command = await service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None);
+				assert.strictEqual(command?.argumentHint, 'Provider hint');
+			}
+		});
+
+		test('resolves a wrapped synthetic built-in without reading prompt content', async () => {
+			let parseCalls = 0;
+			const promptsService = new class extends MockPromptsService {
+				override async parseNew(uri: URI, token: CancellationToken) {
+					parseCalls++;
+					return super.parseNew(uri, token);
+				}
+			};
+			const builtInUri = URI.from({ scheme: AGENT_BUILTIN_CUSTOMIZATION_SCHEME, path: '/skill/init' });
+			const service = createSlashCommandService(toAgentHostUri(builtInUri, 'remote'), promptsService);
+
+			const command = await service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None);
+
+			assert.deepStrictEqual({
+				name: command?.name,
+				parsedPromptFile: command?.parsedPromptFile,
+				parseCalls,
+			}, {
+				name: 'init',
+				parsedPromptFile: undefined,
+				parseCalls: 0,
+			});
+		});
+
+		test('propagates cancellation while resolving file-backed command content', async () => {
+			const promptsService = new class extends MockPromptsService {
+				override async parseNew(): Promise<never> {
+					throw new CancellationError();
+				}
+			};
+			const service = createSlashCommandService(URI.file('/workspace/.test/skills/init/SKILL.md'), promptsService);
+
+			await assert.rejects(
+				service.resolvePromptSlashCommand('init', URI.parse('test-session-type://session'), CancellationToken.None),
+				error => error instanceof CancellationError
+			);
 		});
 	});
 
