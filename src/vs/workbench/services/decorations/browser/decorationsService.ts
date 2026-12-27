@@ -190,6 +190,7 @@ class DecorationStyles {
 		// sort by weight
 		const byWeight = (a: IDecorationData, b: IDecorationData) => (b.weight || 0) - (a.weight || 0);
 		own.sort(byWeight);
+		children.sort(byWeight);
 		const data = [...own, ...children].sort(byWeight);
 
 		const hasIcon = data.some(d => ThemeIcon.isThemeIcon(d.letter));
@@ -216,6 +217,7 @@ class DecorationStyles {
 		let badgeClassName = rule.itemBadgeClassName;
 		const iconClassName = rule.iconBadgeClassName;
 		const tooltips = distinct(own.filter(d => !isFalsyOrWhitespace(d.tooltip)).map(d => d.tooltip));
+		const ariaLabels = [own.find(d => d.ariaLabel)?.ariaLabel, children.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel];
 		const strikethrough = data.some(d => d.strikethrough);
 		const isTextBadge = ownLetters.length > 0;
 
@@ -230,7 +232,7 @@ class DecorationStyles {
 			badgeClassName,
 			iconClassName,
 			strikethrough,
-			ariaLabel: children.length > 0 ? data.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel : data.find(d => d.ariaLabel)?.ariaLabel,
+			ariaLabel: distinct(ariaLabels.filter(label => !!label)).join(', ') || undefined,
 			isTextBadge,
 			badgeText: isTextBadge ? rule.badgeText : undefined,
 			tooltip: tooltips.join(' • '),
