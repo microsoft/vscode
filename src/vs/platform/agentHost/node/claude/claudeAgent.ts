@@ -10,7 +10,6 @@ import * as fs from 'fs/promises';
 import { Limiter, retry, SequencerByKey } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
-import { SetMap } from '../../../../base/common/map.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { IObservable, observableValue } from '../../../../base/common/observable.js';
@@ -53,6 +52,7 @@ import { ClaudeSdkPackage, IClaudeAgentSdkService } from './claudeAgentSdkServic
 import { buildModelEnumerationOptions } from './claudeSdkOptions.js';
 import { isClaudeAccountSetUp, resolveClaudeTransportMode, type ClaudeTransportMode } from './claudeTransportMode.js';
 import { mergeClaudeModelCatalogs, resolveClaudeSessionTransport, SDK_DEFAULT_MODEL_VALUE } from './claudeModelSelection.js';
+import { ClaudeChatRecords, IChatScopeBinding, IClaudeChatBacking } from './claudeChatRecords.js';
 import { mapSessionMessagesToTurns, resolveForkAnchorUuid } from './claudeReplayMapper.js';
 import { getSubagentTranscript } from './claudeSubagentResolver.js';
 import { SubagentRegistry } from './claudeSubagentRegistry.js';
@@ -190,17 +190,6 @@ export function fromSdkModelInfo(m: ModelInfo, provider: AgentProvider): IAgentM
 // provisionalConfig).
 
 /**
- * Provider-owned data that identifies one Claude SDK conversation.
- * It deliberately contains no Agent Host membership or persistence scope.
- */
-interface IClaudeChatBacking {
-	/** The SDK conversation this chat addresses. */
-	readonly sdkSessionId: string;
-	/** Model override recorded at creation or by a later {@link IAgentChats.changeModel}. */
-	readonly model?: ModelSelection;
-}
-
-/**
  * What a new chat inherits from its fork source. Every field is
  * optional because a chat that inherits nothing returns an empty object; the
  * presence of `sdkSessionId` is what selects the inherited bind path.
@@ -208,18 +197,6 @@ interface IClaudeChatBacking {
 interface IClaudeInheritedConversation {
 	readonly sdkSessionId?: string;
 	readonly inheritedTurnId?: string;
-}
-
-/**
- * A chat's exact configuration/persistence-resource pair, recorded so a later
- * fork naming this chat as its source can resolve both without
- * deriving either from URI shape or from the destination's own context.
- */
-interface IChatScopeBinding {
-	/** The session that owns the chat, read at each use. */
-	readonly owner: IAgentChatOwnerRef;
-	/** This exact chat's own persistence resource (`IAgentChatContext.resource`) — the key its overlay is written under. */
-	readonly resource: URI;
 }
 
 /**
@@ -405,29 +382,6 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	private readonly _chatEntriesBySdkId = this._register(new DisposableMap<string, ClaudeChatEntry>());
 
 	/**
-	 * Maps each host-supplied concrete chat URI to its {@link IClaudeChatBacking}.
-	 * This is the single, consolidated `chatUri → backing` mapping and the only
-	 * way a chat resolves: every chat — a session's primary chat, a fork, a
-	 * side chat, a restored legacy chat — has exactly one exact backing here.
-	 * It encodes no membership kind and no persistence scope, so nothing
-	 * about a chat is ever recovered from URI shape or from a
-	 * provider-private classification.
-	 */
-	private readonly _chatBackings = new Map<string, IClaudeChatBacking>();
-
-	/**
-	 * Maps each host-supplied concrete chat URI to the exact
-	 * {@link IChatScopeBinding} — both its configuration scope
-	 * owner (`IAgentChatContext.owner`, read at each use) and its
-	 * own persistence resource (`IAgentChatContext.resource`, the exact key its
-	 * overlay is written under) — recorded whenever that chat is created or
-	 * (re-)materialized. This is the only state a fork/side-chat source's own
-	 * scope is ever resolved from — never the destination chat's scope, never
-	 * a sibling catalog grouped by session.
-	 */
-	private readonly _chatConfigScopes = new Map<string, IChatScopeBinding>();
-
-	/**
 	 * Fires when a concrete chat backing's opaque `providerData` changes after creation
 	 * (e.g. a per-chat model switch) so the orchestrator can re-persist the
 	 * refreshed token. See {@link IAgent.onDidChangeChatData}.
@@ -451,13 +405,13 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	private _claudeCodeChatDiscovery: Promise<void> | undefined;
 
 	/**
-	 * Stable active-client handles, keyed by `${chatKey}\0${clientId}` — one
-	 * handle per exact (chat, client) pair. There is no session- or
-	 * membership-level entry: a client contributing to several chats of the
-	 * same session gets one independent handle per chat, each obtained
-	 * through its own {@link getOrCreateActiveClient} call.
+	 * What Claude knows about each host-supplied chat: its backing, its scope
+	 * binding, the active-client handles addressed to it and the sends waiting
+	 * for its queue. {@link _disposeChat} and {@link shutdown} forget chats
+	 * through it. Registered here, after {@link _chatEntriesBySdkId}, so agent
+	 * disposal drains live SDK entries before it disposes client handles.
 	 */
-	private readonly _activeClientHandles = this._register(new DisposableMap<string, IReference<ClaudeActiveClientHandle>>());
+	private readonly _chats = this._register(new ClaudeChatRecords<IReference<ClaudeActiveClientHandle>>());
 
 	/**
 	 * Fired once per session when {@link _materializeProvisional} promotes a
@@ -486,9 +440,6 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 */
 	private readonly _sessionSequencer = new SequencerByKey<string>();
 
-	/** Sends still waiting in {@link _sessionSequencer}, by chat, so an abort of that chat also cancels the ones that have not started. */
-	private readonly _waitingSends = new SetMap<string, CancellationTokenSource>();
-
 	private readonly _metadataStore: ClaudeSessionMetadataStore;
 	private readonly _terminalOutputs: ClaudeTerminalOutputs;
 
@@ -509,7 +460,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	}
 
 	private _findChatByUri(chat: URI | string): ClaudeAgentSession | undefined {
-		const sdkSessionId = this._chatBackings.get(typeof chat === 'string' ? chat : chat.toString())?.sdkSessionId;
+		const sdkSessionId = this._chats.getBacking(typeof chat === 'string' ? chat : chat.toString())?.sdkSessionId;
 		return sdkSessionId ? this._findAnySession(sdkSessionId) : undefined;
 	}
 
@@ -529,7 +480,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	private _resolveChatContext(chat: URI, context: URI | IAgentChatContext): IResolvedClaudeChatContext {
 		const resolved = resolveAgentChatContext(context, chat);
 		const chatKey = chat.toString();
-		const backing = this._chatBackings.get(chatKey);
+		const backing = this._chats.getBacking(chatKey);
 		const sdkSessionId = backing?.sdkSessionId;
 		return {
 			owner: resolved.owner,
@@ -548,12 +499,12 @@ export class ClaudeAgent extends Disposable implements IAgent {
 
 	/** Records `chat`'s exact scope binding, populated on create and materialize. */
 	private _recordChatScope(chat: URI, owner: IAgentChatOwnerRef, resource: URI): void {
-		this._chatConfigScopes.set(chat.toString(), { owner, resource });
+		this._chats.setScope(chat.toString(), { owner, resource });
 	}
 
 	/** Resolves the scope binding recorded for an exact source chat. */
 	private _sourceChatScope(source: URI): IChatScopeBinding | undefined {
-		return this._chatConfigScopes.get(source.toString());
+		return this._chats.getScope(source.toString());
 	}
 
 	/**
@@ -585,18 +536,18 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	}
 
 	private _registerLiveChat(chat: URI, session: ClaudeAgentSession): void {
-		const current = this._chatBackings.get(chat.toString());
+		const current = this._chats.getBacking(chat.toString());
 		this._deleteLiveChat(chat.toString());
 		this._chatEntriesBySdkId.deleteAndDispose(session.sessionId);
 		this._chatEntriesBySdkId.set(session.sessionId, this._wireEntry(session));
-		this._chatBackings.set(chat.toString(), {
+		this._chats.setBacking(chat.toString(), {
 			sdkSessionId: session.sessionId,
 			...(current?.model ? { model: current.model } : {}),
 		});
 	}
 
 	private _deleteLiveChat(chatKey: string): void {
-		const backing = this._chatBackings.get(chatKey);
+		const backing = this._chats.getBacking(chatKey);
 		if (backing?.sdkSessionId) {
 			this._chatEntriesBySdkId.deleteAndDispose(backing.sdkSessionId);
 		}
@@ -606,7 +557,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * Tear down a chat's live entry only. Every caller that means to also
 	 * forget the chat's backing (a true dispose, not a release/teardown that
 	 * must resume later) does so explicitly — e.g. {@link _disposeChat}.
-	 * Never touching `_chatBackings` here keeps release/cold-resume uniform
+	 * Never touching the chat's backing here keeps release/cold-resume uniform
 	 * for every concrete chat backing, since this operation does not encode
 	 * provider-specific persistence classes.
 	 */
@@ -627,7 +578,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 */
 	private _emitSpawnedChatEvents(signal: AgentSignal): void {
 		const spawn = SubagentChatSignal.toSpawnEvent(signal, chat => {
-			const scope = this._chatConfigScopes.get(chat);
+			const scope = this._chats.getScope(chat);
 			return scope && { owner: scope.owner.get().toString(), format: scope.owner.getSubagentChatUriFormat() };
 		});
 		if (spawn) {
@@ -1160,7 +1111,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	//
 	// `chats` exposes the per-chat operations addressed by a single, concrete
 	// chat channel URI. Every chat's SDK id comes from the host-bound
-	// provider data ({@link _chatBackings}); AH supplies any transient
+	// provider data (the chat's backing in {@link _chats}); AH supplies any transient
 	// operation context required to materialize that SDK conversation.
 
 	/**
@@ -1191,7 +1142,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		abort: (chatUri, context) => {
 			return this._abortSession(chatUri, context);
 		},
-		getModel: chatUri => this._chatBackings.get(chatUri.toString())?.model,
+		getModel: chatUri => this._chats.getBacking(chatUri.toString())?.model,
 		changeModel: (chatUri, model, context) => {
 			return this._changeModel(chatUri, model, context);
 		},
@@ -1388,7 +1339,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// naming this chat as its source resolves that source's scope from.
 		this._recordChatScope(chat, context.owner, context.resource);
 		return this._sessionSequencer.queue(chatKey, async () => {
-			const existing = this._chatBackings.get(chatKey);
+			const existing = this._chats.getBacking(chatKey);
 			const created = existing
 				? this._recreatedChatResult(existing, options)
 				: await this._bindChatConversation(chat, context, model, options);
@@ -1495,7 +1446,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// materialized has no overlay entry yet, so the backing's own model —
 		// the last resort, below the overlay once one exists — is the only
 		// place its intended model survives a cold restart.
-		const backingModel = sourceChat ? this._chatBackings.get(sourceChat.toString())?.model : undefined;
+		const backingModel = sourceChat ? this._chats.getBacking(sourceChat.toString())?.model : undefined;
 		const inheritedModel = model ?? liveSource?.provisionalModel ?? sourceOverlay.model ?? backingModel;
 		const agent = options?.agent ?? liveSource?.provisionalAgent ?? sourceOverlay.agent;
 		const permissionMode = narrowClaudePermissionMode(options?.config?.[ClaudeSessionConfigKey.PermissionMode]) ?? liveSource?.permissionModeFallback ?? sourceOverlay.permissionMode;
@@ -1603,7 +1554,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 
 	/** Record a chat's exact backing, replacing any previous one. */
 	private _recordChatBacking(chat: URI, backing: IClaudeChatBacking): IClaudeChatBacking {
-		this._chatBackings.set(chat.toString(), backing);
+		this._chats.setBacking(chat.toString(), backing);
 		return backing;
 	}
 
@@ -1641,9 +1592,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 					await this._disposeLiveSession(target);
 				}
 			} finally {
-				this._chatBackings.delete(chatKey);
-				this._chatConfigScopes.delete(chatKey);
-				this._pruneActiveClientHandlesForChat(chat);
+				this._chats.forget(chatKey);
 				this._otelService.releaseSessionTraceContext(initialContext.resource.toString());
 			}
 		});
@@ -1662,7 +1611,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			}
 			this._logService.info(`[Claude:${target.sessionId}] Releasing idle chat from memory (durable state preserved)`);
 			await this._disposeLiveSession(target);
-			// NB: `_chatBackings` retains the backing across release so the chat
+			// NB: {@link _chats} retains the backing across release so the chat
 			// resolves uniformly on the next cold resume-on-send.
 		});
 	}
@@ -1700,7 +1649,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 
 	/** Resolves the SDK conversation recorded for an exact source chat. */
 	private _sourceChatSdkId(source: URI): string | undefined {
-		return this._chatBackings.get(source.toString())?.sdkSessionId;
+		return this._chats.getBacking(source.toString())?.sdkSessionId;
 	}
 
 	/**
@@ -1802,7 +1751,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * and its provider-owned overlay.
 	 */
 	private async _createProvisionalChatSession(owner: IAgentChatOwnerRef, chat: URI, resource: URI, fallbackWorkingDirectories?: readonly URI[]): Promise<ClaudeAgentSession> {
-		const info = this._chatBackings.get(chat.toString());
+		const info = this._chats.getBacking(chat.toString());
 		if (!info) {
 			throw new Error(`[Claude] no backing chat for chat ${chat.toString()}`);
 		}
@@ -1857,28 +1806,10 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// every client addressed to this exact chat. This replaces nothing —
 		// it only pushes each handle's already-assigned tools/customizations
 		// into the conversation that just came up.
-		this._forEachActiveClientHandleForChat(chat, handle => handle.refresh());
+		for (const handle of this._chats.clients(chat.toString())) {
+			handle.object.refresh();
+		}
 		return chatSession;
-	}
-
-	/** Visits the active-client handles Agent Host registered for the exact `chat`. */
-	private _forEachActiveClientHandleForChat(chat: URI, visit: (handle: ClaudeActiveClientHandle) => void): void {
-		const prefix = `${chat.toString()}\u0000`;
-		for (const [key, registration] of this._activeClientHandles) {
-			if (key.startsWith(prefix)) {
-				visit(registration.object);
-			}
-		}
-	}
-
-	/** Drops every active-client handle addressed to the exact `chat`, e.g. on dispose. */
-	private _pruneActiveClientHandlesForChat(chat: URI): void {
-		const prefix = `${chat.toString()}\u0000`;
-		for (const key of [...this._activeClientHandles.keys()]) {
-			if (key.startsWith(prefix)) {
-				this._activeClientHandles.deleteAndDispose(key);
-			}
-		}
 	}
 
 	/**
@@ -1887,12 +1818,12 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 * {@link onDidChangeChatData}) so the durable catalog stays in sync.
 	 */
 	private async _updateChatBackingModel(chat: URI, model: ModelSelection): Promise<void> {
-		const existing = this._chatBackings.get(chat.toString());
+		const existing = this._chats.getBacking(chat.toString());
 		if (!existing) {
 			return;
 		}
 		const updated: IClaudeChatBacking = { ...existing, model };
-		this._chatBackings.set(chat.toString(), updated);
+		this._chats.setBacking(chat.toString(), updated);
 		this._onDidChangeChatData.fire({ chat, providerData: encodeProviderData(_toPersistedChat(updated)) });
 	}
 
@@ -1914,7 +1845,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 				return;
 			}
 			const backing = { sdkSessionId };
-			this._chatBackings.set(chat.toString(), backing);
+			this._chats.setBacking(chat.toString(), backing);
 			return { providerData: encodeProviderData(_toPersistedChat(backing)) };
 		}
 		const persisted = decodeProviderData(providerData);
@@ -1922,7 +1853,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			this._logService.warn(`[Claude] materializeChat: dropping corrupt providerData for ${chat.toString()}`);
 			return;
 		}
-		this._chatBackings.set(chat.toString(), {
+		this._chats.setBacking(chat.toString(), {
 			sdkSessionId: persisted.sdkSessionId,
 			...(persisted.model ? { model: persisted.model } : {}),
 		});
@@ -1953,11 +1884,11 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// Only a chat stored in its session's database (the legacy single-chat shape) is backed by that session's
 		// conversation; a peer stored under its own resource has no conversation to recover without its backing.
 		const sessionBackedId = sessionBackedSdkId(resolved, chat);
-		const backing = this._chatBackings.get(chatKey) ?? (sessionBackedId ? { sdkSessionId: sessionBackedId } : undefined);
+		const backing = this._chats.getBacking(chatKey) ?? (sessionBackedId ? { sdkSessionId: sessionBackedId } : undefined);
 		if (!backing) {
 			throw new Error(`[Claude] Cannot recover chat ${chatKey}: it records no backing and does not store in a session`);
 		}
-		this._chatBackings.set(chatKey, backing);
+		this._chats.setBacking(chatKey, backing);
 		this._recordChatScope(chat, resolved.owner, resolved.resource);
 		return { providerData: encodeProviderData(_toPersistedChat(backing)) };
 	}
@@ -1976,9 +1907,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 */
 	getSessionForTesting(session: URI): ClaudeAgentSession | undefined {
 		// The chat stored in `session`'s database (its session-backed chat). Tests address sessions with a single
-		// such chat; should two chats ever share that storage, the first one recorded is the one inspected.
-		const sessionBackedChat = [...this._chatConfigScopes].find(([, scope]) => isEqual(scope.resource, session))?.[0];
-		const sess = (sessionBackedChat ? this._findChatByUri(URI.parse(sessionBackedChat)) : undefined) ?? this._findAnySession(AgentSession.id(session));
+		// such chat; should two chats ever share that storage, the first live one found is the one inspected.
+		const sessionBacked = this._allLiveSessions().find(live => isEqual(this._chats.getScope(live.chatChannelUri.toString())?.resource, session));
+		const sess = sessionBacked ?? this._findAnySession(AgentSession.id(session));
 		return sess?.isPipelineReady ? sess : undefined;
 	}
 
@@ -2026,7 +1957,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 			return [];
 		}
 		const parentChat = spawnedFrom.chat;
-		const parentSessionId = this._chatBackings.get(parentChat.toString())?.sdkSessionId;
+		const parentSessionId = this._chats.getBacking(parentChat.toString())?.sdkSessionId;
 		if (!parentSessionId) {
 			return [];
 		}
@@ -2379,13 +2310,14 @@ export class ClaudeAgent extends Disposable implements IAgent {
 					await this._disposeLiveSession(chat);
 				})
 			));
-			// Shutdown is terminal for this agent instance: drop every chat
-			// backing (and every active-client handle addressed to one) so
-			// nothing can be cold-resumed or re-contributed-to out of drained
-			// in-memory state afterwards. Durable data is untouched — Agent
-			// Host re-materializes each chat's backing on the next restore.
-			this._chatBackings.clear();
-			this._activeClientHandles.clearAndDisposeAll();
+			// Shutdown is terminal for this agent instance: forget every chat
+			// (its backing, scope binding and active-client handles), as
+			// disposing it would, so nothing can be cold-resumed or
+			// re-contributed-to out of drained in-memory state afterwards.
+			// Durable data is untouched — Agent Host re-materializes each
+			// chat's backing on the next restore.
+			// TODO: chat work already queued is not stopped at shutdown, so it can still write chat state and register a runtime after the agent is disposed.
+			this._chats.forgetAll();
 		})();
 	}
 
@@ -2400,10 +2332,10 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		const context = this._resolveChatContext(chat, sendContext);
 		const chatKey = chat.toString();
 		const waiting = new CancellationTokenSource();
-		this._waitingSends.add(chatKey, waiting);
+		this._chats.addWaitingSend(chatKey, waiting);
 
 		return this._sessionSequencer.queue(context.sequencerKey, async () => {
-			this._waitingSends.delete(chatKey, waiting);
+			this._chats.deleteWaitingSend(chatKey, waiting);
 			const cancelled = waiting.token.isCancellationRequested;
 			waiting.dispose();
 			if (cancelled) {
@@ -2477,7 +2409,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 		// `chats.abort` carries no turn id: this relies on the host having at most one live turn per
 		// chat, and cancels every send waiting for the chat, including one of a turn the host has
 		// already superseded.
-		this._waitingSends.forEach(chat.toString(), waiting => waiting.cancel());
+		this._chats.cancelWaitingSends(chat.toString());
 		const sess = this._findChatByUri(chat);
 		if (!sess) {
 			return;
@@ -2569,12 +2501,12 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 */
 	getOrCreateActiveClient(chat: URI, context: URI | IAgentChatContext, client: { readonly clientId: string; readonly displayName?: string }, hostCustomizations?: readonly Customization[]): IActiveClient {
 		const { owner } = resolveAgentChatContext(context, chat);
-		const key = `${chat.toString()}\u0000${client.clientId}`;
-		let handle = this._activeClientHandles.get(key)?.object;
+		const chatKey = chat.toString();
+		let handle = this._chats.getClient(chatKey, client.clientId)?.object;
 		if (!handle) {
 			const subscriptions = new DisposableStore();
 			const newHandle = subscriptions.add(new ClaudeActiveClientHandle(client.clientId, client.displayName, chat));
-			this._activeClientHandles.set(key, { object: newHandle, dispose: () => subscriptions.dispose() });
+			this._chats.setClient(chatKey, client.clientId, { object: newHandle, dispose: () => subscriptions.dispose() });
 			subscriptions.add(newHandle.onDidChangeTools(tools => {
 				this._logService.info(`[Claude:${AgentSession.id(owner.get())}] active client ${client.clientId} tools=[${tools.map(t => t.name).join(', ') || '(none)'}] chat=${chat.toString()}`);
 				this._findChatByUri(chat)?.setClientTools(client.clientId, tools);
@@ -2591,11 +2523,9 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	}
 
 	removeActiveClient(chat: URI, _context: URI | IAgentChatContext, clientId: string): void {
-		const key = `${chat.toString()}\u0000${clientId}`;
-		if (!this._activeClientHandles.has(key)) {
+		if (!this._chats.deleteClient(chat.toString(), clientId)) {
 			return;
 		}
-		this._activeClientHandles.deleteAndDispose(key);
 		const target = this._findChatByUri(chat);
 		if (!target) {
 			return;
@@ -2634,7 +2564,7 @@ export class ClaudeAgent extends Disposable implements IAgent {
 	 */
 	async syncClientCustomizations(chat: URI, context: URI | IAgentChatContext, clientId: string, customizations: ClientPluginCustomization[], options?: { readonly quiet?: boolean }): Promise<ISyncedCustomization[]> {
 		const { owner } = resolveAgentChatContext(context, chat);
-		const handle = this._activeClientHandles.get(`${chat.toString()}\u0000${clientId}`)?.object;
+		const handle = this._chats.getClient(chat.toString(), clientId)?.object;
 		return this._syncClientCustomizations(chat, owner, clientId, customizations, handle?.hostCustomizations, options);
 	}
 
