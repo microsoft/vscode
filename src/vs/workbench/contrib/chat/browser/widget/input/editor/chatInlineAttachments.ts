@@ -41,7 +41,7 @@ import { ILogService } from '../../../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../../../platform/product/common/productService.js';
 import { AccessibilityVerbositySettingId } from '../../../../../accessibility/browser/accessibilityConfiguration.js';
 import { ChatContextKeys } from '../../../../common/actions/chatContextKeys.js';
-import { canOpenAttachment, canShowAttachmentInline, getAttachmentLabel, getAttachmentMention, getAttachmentPromptText, GITHUB_CONTEXT_ATTACHMENT_ID_PREFIX, IInlineAttachmentAnchor, IInlineAttachmentProjection, INLINE_ATTACHMENT_ANCHOR, isInlineAttachmentCandidate, projectInlineAttachments, toRelativeRange } from '../../../../common/attachments/chatInlineAttachments.js';
+import { canOpenAttachment, canShowAttachmentInline, getAttachmentLabel, getAttachmentMention, getAttachmentPromptText, GITHUB_CONTEXT_ATTACHMENT_ID_PREFIX, IInlineAttachmentAnchor, IInlineAttachmentProjection, INLINE_ATTACHMENT_ANCHOR, isInlineAttachmentCandidate, isStandaloneAttachmentMention, projectInlineAttachments, toRelativeRange } from '../../../../common/attachments/chatInlineAttachments.js';
 import { IChatRequestSessionLinkVariableEntry, IChatRequestVariableEntry, isSessionLinkVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
 import { IDynamicVariable, toAttachedContextDynamicVariable } from '../../../../common/attachments/chatVariables.js';
 import { ChatConfiguration } from '../../../../common/constants.js';
@@ -1357,7 +1357,7 @@ export class ChatInlineAttachments extends Disposable {
 				const mention = getAttachmentMention(attachment.name, leader);
 				for (let start = value.indexOf(mention); start !== -1; start = value.indexOf(mention, start + 1)) {
 					const end = start + mention.length;
-					const range = isTokenBoundary(value, start, end) ? toFreeRange(start, end) : undefined;
+					const range = isStandaloneAttachmentMention(value, start, end) ? toFreeRange(start, end) : undefined;
 					if (range) {
 						return { range, text: mention };
 					}
@@ -1714,7 +1714,8 @@ class InlineAttachmentPill extends Disposable implements IContentWidget {
 				this._editor.focus();
 			}
 		}));
-		store.add(dom.addDisposableListener(widget.element, dom.EventType.CLICK, () => this._editor.focus()));
+		// Restore the cursor before the widget's click handler can move focus into an editor or modal.
+		store.add(dom.addDisposableListener(widget.element, dom.EventType.CLICK, () => this._editor.focus(), true));
 		store.add(widget.onDidDelete(() => this._onRemove()));
 
 		this._updateActions();
@@ -1999,12 +2000,6 @@ function getRemovalRange(model: ITextModel, range: Range): Range {
 
 function isWhitespace(character: string): boolean {
 	return !!character && /\s/.test(character);
-}
-
-function isTokenBoundary(value: string, start: number, end: number): boolean {
-	const before = value.charAt(start - 1);
-	const after = value.charAt(end);
-	return (!before || isWhitespace(before) || before === INLINE_ATTACHMENT_ANCHOR) && (!after || isWhitespace(after) || after === INLINE_ATTACHMENT_ANCHOR);
 }
 
 /** The anchor of a pill at an offset of the input, which the prompt replaces with what the pill stands for. */
