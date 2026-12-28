@@ -21,13 +21,14 @@ export class TerminalAccessibleBufferProvider extends Disposable implements IAcc
 
 	private _focusedInstance: ITerminalInstance | undefined;
 
-	// The accessible view disposes providers when it hides but may keep remembering this one, so the
-	// clear request lives as long as the terminal instance instead of as long as the provider
+	// The accessible view disposes providers when it hides but may keep remembering this one, and this
+	// provider is reused when the view is shown again, so these emitters live as long as the terminal
+	// instance instead of as long as the provider
 	private readonly _clearRequestStore = new DisposableStore();
 	private readonly _onDidRequestClearProvider = this._clearRequestStore.add(new Emitter<AccessibleViewProviderId>());
 	readonly onDidRequestClearLastProvider = this._onDidRequestClearProvider.event;
 
-	private readonly _onDidChangeContent = this._register(new Emitter<void>());
+	private readonly _onDidChangeContent = this._clearRequestStore.add(new Emitter<void>());
 	readonly onDidChangeContent = this._onDidChangeContent.event;
 
 	constructor(
