@@ -226,8 +226,8 @@ export class ChatSessionWorkingSet extends Disposable {
 						const diffs = this._diffs.read(undefined);
 						const reviewFiles = session?.additionalReviewFiles?.read(undefined);
 						if (session?.supportsKeepUndo.read(undefined) && reviewFiles
-							&& diffs.every(diff => reviewFiles.some(file => isEqual(file.modifiedURI, diff.modifiedURI))
-								&& session.getEntry(diff.modifiedURI)?.state.read(undefined) === ModifiedFileEntryState.Modified)) {
+							&& diffs.every(diff => reviewFiles.some(file => isEqual(file.modifiedURI, diff.modifiedURI)))
+							&& diffs.some(diff => session.getEntry(diff.modifiedURI)?.state.read(undefined) === ModifiedFileEntryState.Modified)) {
 							return session.show();
 						}
 						if (await this._fileActions.openAll?.()) {

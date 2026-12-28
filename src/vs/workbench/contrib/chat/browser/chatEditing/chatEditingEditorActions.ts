@@ -32,7 +32,7 @@ import { NOTEBOOK_CELL_LIST_FOCUSED, NOTEBOOK_EDITOR_FOCUSED } from '../../../no
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { findChatEditingSessionEntry, IChatEditReviewSession, IChatEditingService, IModifiedFileEntry, IModifiedFileEntryChangeHunk, IModifiedFileEntryEditorIntegration, ModifiedFileEntryState, parseChatMultiDiffUri, CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME } from '../../common/editing/chatEditingService.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
-import { ctxCursorInChangeRange, ctxHasEditorModification, ctxHasRequestInProgress, ctxIsCurrentlyBeingModified, ctxIsGlobalEditingSession, ctxReviewModeEnabled } from './chatEditingEditorContextKeys.js';
+import { canReviewAllEdits, ctxCanReviewAllEdits, ctxCursorInChangeRange, ctxHasEditorModification, ctxHasRequestInProgress, ctxIsCurrentlyBeingModified, ctxIsGlobalEditingSession, ctxReviewModeEnabled } from './chatEditingEditorContextKeys.js';
 import { ChatEditingExplanationWidgetManager } from './chatEditingExplanationWidget.js';
 import { IChatEditingExplanationModelManager, IExplanationDiffInfo } from './chatEditingExplanationModelManager.js';
 import { DiffEditorViewModel } from '../../../../../editor/browser/widget/diffEditor/diffEditorViewModel.js';
@@ -426,7 +426,7 @@ abstract class MultiDiffAcceptDiscardAction extends Action2 {
 			title: accept ? localize('accept4', 'Keep All Edits') : localize('discard4', 'Undo All Edits'),
 			icon: accept ? Codicon.check : Codicon.discard,
 			menu: {
-				when: ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME),
+				when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME), ctxCanReviewAllEdits),
 				id: MenuId.EditorTitle,
 				order: accept ? 0 : 1,
 				group: 'navigation',
@@ -448,13 +448,13 @@ abstract class MultiDiffAcceptDiscardAction extends Action2 {
 		}
 
 		const editor = groupContext.editors[0];
-		if (!(editor instanceof MultiDiffEditorInput) || !editor.resource) {
+		if (!(editor instanceof MultiDiffEditorInput) || editor.resource?.scheme !== CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME) {
 			return;
 		}
 
 		const { chatSessionResource } = parseChatMultiDiffUri(editor.resource);
 		const session = chatEditingService.getEditingSession(chatSessionResource);
-		if (session) {
+		if (session && canReviewAllEdits(session)) {
 			if (this.accept) {
 				await session.accept();
 			} else {

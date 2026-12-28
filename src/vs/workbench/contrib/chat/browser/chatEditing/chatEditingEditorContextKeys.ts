@@ -4,16 +4,18 @@
  *--------------------------------------------------------------------------------------------*/
 import { Event } from '../../../../../base/common/event.js';
 import { DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, IObservable, observableFromEvent } from '../../../../../base/common/observable.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
+import { autorun, constObservable, derived, IObservable, IReader, observableFromEvent } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IContextKey, RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
+import { bindContextKey } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/editor.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IInlineChatSessionService } from '../../../inlineChat/browser/inlineChatSessionService.js';
-import { findChatEditingSessionEntry, IChatEditReviewSession, IChatEditingService, IModifiedFileEntry, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
+import { CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME, findChatEditingSessionEntry, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IModifiedFileEntry, ModifiedFileEntryState, parseChatMultiDiffUri } from '../../common/editing/chatEditingService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
 
 export const ctxIsGlobalEditingSession = new RawContextKey<boolean>('chatEdits.isGlobalEditingSession', undefined, localize('chat.ctxEditSessionIsGlobal', "The current editor is part of the global edit session"));
@@ -23,6 +25,21 @@ export const ctxReviewModeEnabled = new RawContextKey<boolean>('chatEdits.isRevi
 export const ctxHasRequestInProgress = new RawContextKey<boolean>('chatEdits.isRequestInProgress', false, localize('chat.ctxHasRequestInProgress', "The current editor shows a file from an edit session which is still in progress"));
 export const ctxRequestCount = new RawContextKey<number>('chatEdits.requestCount', 0, localize('chatEdits.requestCount', "The number of turns the editing session in this editor has"));
 export const ctxCursorInChangeRange = new RawContextKey<boolean>('chatEdits.cursorInChangeRange', false, localize('chat.ctxCursorInChangeRange', "The cursor is inside a change range made by chat editing."));
+export const ctxCanReviewAllEdits = new RawContextKey<boolean>('chatEdits.canReviewAllEdits', false, localize('chat.ctxCanReviewAllEdits', "All files in the chat diff editor support Keep and Undo."));
+
+/** The editor's bulk actions only operate on live entries, not additional snapshots. */
+export function canReviewAllEdits(session: IChatEditingSession, reader?: IReader): boolean {
+	const files = session.additionalReviewFiles?.read(reader);
+	if (!files) {
+		return true;
+	}
+	const entries = session.entries.read(reader);
+	if (!files.length || files.length !== entries.length) {
+		return false;
+	}
+	const pending = new ResourceSet(files.map(file => file.modifiedURI));
+	return entries.every(entry => pending.has(entry.modifiedURI) && entry.state.read(reader) === ModifiedFileEntryState.Modified && !entry.isCurrentlyBeingModifiedBy.read(reader));
+}
 
 export class ChatEditingEditorContextKeys implements IWorkbenchContribution {
 
@@ -95,6 +112,15 @@ class ContextKeyGroup {
 		this._ctxRequestCount = ctxRequestCount.bindTo(group.scopedContextKeyService);
 
 		const editorObs = observableFromEvent(this, group.onDidModelChange, () => group.activeEditor);
+		this._store.add(bindContextKey(ctxCanReviewAllEdits, group.scopedContextKeyService, reader => {
+			const resource = editorObs.read(reader)?.resource;
+			if (resource?.scheme !== CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME) {
+				return false;
+			}
+			chatEditingService.editingSessionsObs.read(reader);
+			const session = chatEditingService.getEditingSession(parseChatMultiDiffUri(resource).chatSessionResource);
+			return !!session && canReviewAllEdits(session, reader);
+		}));
 		const tupleObs = derived(r => {
 			const editor = editorObs.read(r);
 			const uri = EditorResourceAccessor.getOriginalUri(editor, { supportSideBySide: SideBySideEditor.PRIMARY });

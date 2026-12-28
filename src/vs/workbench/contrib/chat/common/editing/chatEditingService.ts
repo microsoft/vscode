@@ -141,7 +141,7 @@ export function findChatEditingSessionEntry(sessions: readonly IChatEditReviewSe
 
 export interface IChatEditingSession extends IChatEditReviewSession {
 	readonly supportsKeepUndo: IObservable<boolean>;
-	/** Provider-owned review files without editor entries, such as deleted or binary files. */
+	/** Provider-owned review files. Files without live editor entries, such as deletions, are shown as snapshots. */
 	readonly additionalReviewFiles?: IObservable<readonly IEditSessionEntryDiff[]>;
 	/** Waits for provider-owned entries to catch up before opening a review editor. */
 	resolveEntry?(uri: URI): Promise<IModifiedFileEntry | undefined>;

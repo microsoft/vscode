@@ -528,6 +528,9 @@ class ChatEditingMultiDiffSource implements IResolvedMultiDiffSource {
 					diff.isCreated ? undefined : diff.originalURI,
 					diff.isDeleted ? undefined : diff.modifiedSnapshotURI ?? diff.modifiedURI,
 					diff.modifiedURI,
+					undefined,
+					// A recycled row must not retain a live entry's review actions.
+					{ [chatEditingResourceContextKey.key]: undefined },
 				));
 			}
 		}
