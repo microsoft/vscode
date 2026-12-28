@@ -144,7 +144,7 @@ export class TerminalFindWidget extends SimpleFindWidget {
 			// trigger highlight all matches
 			this._findPreviousWithEvent(xterm, inputValue, { incremental: true, regex: this._getRegexValue(), wholeWord: this._getWholeWordValue(), caseSensitive: this._getCaseSensitiveValue() }).then(foundMatch => {
 				this.updateButtons(foundMatch);
-				this._register(Event.once(xterm.onDidChangeSelection)(() => xterm.clearActiveSearchDecoration()));
+				this._registerSelectionChangeListener(xterm);
 			});
 		}
 		this.updateButtons(false);
