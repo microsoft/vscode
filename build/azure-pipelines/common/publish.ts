@@ -16,7 +16,7 @@ import { getCertificatesFromPFX, getKeyFromPFX } from '../../lib/pfx.ts';
 import { CosmosClient } from '@azure/cosmos';
 import { Worker, isMainThread, workerData } from 'node:worker_threads';
 import { ConfidentialClientApplication } from '@azure/msal-node';
-import { BlobClient, BlobServiceClient, BlockBlobClient, ContainerClient, ContainerSASPermissions, generateBlobSASQueryParameters } from '@azure/storage-blob';
+import { BlobSASPermissions, BlobServiceClient, type BlockBlobClient, type ContainerClient, generateBlobSASQueryParameters, type UserDelegationKey } from '@azure/storage-blob';
 import jws from 'jws';
 import { clearInterval, setInterval } from 'node:timers';
 
@@ -279,6 +279,23 @@ function getThumbprint(input: string, algorithm: string): Buffer {
 	return crypto.createHash(algorithm).update(buffer).digest();
 }
 
+interface StagingBlob {
+	readonly client: BlockBlobClient;
+	readonly readUrl: string;
+}
+
+export function createStagingBlob(container: ContainerClient, key: UserDelegationKey): StagingBlob {
+	const client = container.getBlockBlobClient(crypto.randomUUID());
+	const sas = generateBlobSASQueryParameters({
+		containerName: client.containerName,
+		blobName: client.name,
+		permissions: BlobSASPermissions.from({ read: true }),
+		startsOn: key.signedStartsOn,
+		expiresOn: key.signedExpiresOn
+	}, key, client.accountName);
+	return { client, readUrl: `${client.url}?${sas}` };
+}
+
 class ESRPReleaseService {
 
 	static async create(
@@ -286,9 +303,7 @@ class ESRPReleaseService {
 		tenantId: string,
 		clientId: string,
 		authCertificatePfx: string,
-		requestSigningCertificatePfx: string,
-		containerClient: ContainerClient,
-		stagingSasToken: string
+		requestSigningCertificatePfx: string
 	) {
 		const authKey = getKeyFromPFX(authCertificatePfx);
 		const authCertificate = getCertificatesFromPFX(authCertificatePfx)[0];
@@ -311,7 +326,7 @@ class ESRPReleaseService {
 			scopes: ['https://msazurecloud.onmicrosoft.com/api.esrp.microsoft.com/.default']
 		});
 
-		return new ESRPReleaseService(log, clientId, response!.accessToken, requestSigningCertificates, requestSigningKey, containerClient, stagingSasToken);
+		return new ESRPReleaseService(log, clientId, response!.accessToken, requestSigningCertificates, requestSigningKey);
 	}
 
 	private static API_URL = 'https://api.esrp.microsoft.com/api/v3/releaseservices/clients/';
@@ -321,30 +336,23 @@ class ESRPReleaseService {
 	private readonly accessToken: string;
 	private readonly requestSigningCertificates: string[];
 	private readonly requestSigningKey: string;
-	private readonly containerClient: ContainerClient;
-	private readonly stagingSasToken: string;
 
 	private constructor(
 		log: (...args: unknown[]) => void,
 		clientId: string,
 		accessToken: string,
 		requestSigningCertificates: string[],
-		requestSigningKey: string,
-		containerClient: ContainerClient,
-		stagingSasToken: string
+		requestSigningKey: string
 	) {
 		this.log = log;
 		this.clientId = clientId;
 		this.accessToken = accessToken;
 		this.requestSigningCertificates = requestSigningCertificates;
 		this.requestSigningKey = requestSigningKey;
-		this.containerClient = containerClient;
-		this.stagingSasToken = stagingSasToken;
 	}
 
-	async createRelease(version: string, filePath: string, friendlyFileName: string) {
-		const correlationId = crypto.randomUUID();
-		const blobClient = this.containerClient.getBlockBlobClient(correlationId);
+	async createRelease(version: string, filePath: string, friendlyFileName: string, stagingBlob: StagingBlob) {
+		const blobClient = stagingBlob.client;
 
 		this.log(`Uploading ${filePath} to ${blobClient.url}`);
 		await blobClient.uploadFile(filePath);
@@ -352,7 +360,7 @@ class ESRPReleaseService {
 
 		try {
 			this.log(`Submitting release for ${version}: ${filePath}`);
-			const submitReleaseResult = await this.submitRelease(version, filePath, friendlyFileName, correlationId, blobClient);
+			const submitReleaseResult = await this.submitRelease(version, filePath, friendlyFileName, blobClient.name, stagingBlob.readUrl);
 
 			this.log(`Successfully submitted release ${submitReleaseResult.operationId}. Polling for completion...`);
 
@@ -392,11 +400,10 @@ class ESRPReleaseService {
 		filePath: string,
 		friendlyFileName: string,
 		correlationId: string,
-		blobClient: BlobClient
+		blobUrl: string
 	): Promise<ReleaseSubmitResponse> {
 		const size = fs.statSync(filePath).size;
 		const hash = await hashStream('sha256', fs.createReadStream(filePath));
-		const blobUrl = `${blobClient.url}?${this.stagingSasToken}`;
 
 		const message: ReleaseRequestMessage = {
 			customerCorrelationId: correlationId,
@@ -867,25 +874,20 @@ async function processArtifact(
 			const stagingContainerClient = blobServiceClient.getContainerClient('staging');
 			await stagingContainerClient.createIfNotExists();
 
-			const now = new Date().valueOf();
-			const oneHour = 120 * 60 * 1000;
-			const oneHourAgo = new Date(now - oneHour);
-			const oneHourFromNow = new Date(now + oneHour);
-			const userDelegationKey = await blobServiceClient.getUserDelegationKey(oneHourAgo, oneHourFromNow);
-			const sasOptions = { containerName: 'staging', permissions: ContainerSASPermissions.from({ read: true }), startsOn: oneHourAgo, expiresOn: oneHourFromNow };
-			const stagingSasToken = generateBlobSASQueryParameters(sasOptions, userDelegationKey, e('VSCODE_STAGING_BLOB_STORAGE_ACCOUNT_NAME')).toString();
+			const now = Date.now();
+			const twoHours = 120 * 60 * 1000;
+			const userDelegationKey = await blobServiceClient.getUserDelegationKey(new Date(now - twoHours), new Date(now + twoHours));
+			const stagingBlob = createStagingBlob(stagingContainerClient, userDelegationKey);
 
 			const releaseService = await ESRPReleaseService.create(
 				log,
 				e('RELEASE_TENANT_ID'),
 				e('RELEASE_CLIENT_ID'),
 				e('RELEASE_AUTH_CERT'),
-				e('RELEASE_REQUEST_SIGNING_CERT'),
-				stagingContainerClient,
-				stagingSasToken
+				e('RELEASE_REQUEST_SIGNING_CERT')
 			);
 
-			await releaseService.createRelease(version, filePath, friendlyFileName);
+			await releaseService.createRelease(version, filePath, friendlyFileName, stagingBlob);
 		}
 
 		const { product, os, arch, unprocessedType } = match.groups!;

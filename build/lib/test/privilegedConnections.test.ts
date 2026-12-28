@@ -8,7 +8,9 @@ import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { before, test } from 'node:test';
+import { ContainerClient } from '@azure/storage-blob';
 import { load } from 'js-yaml';
+import { createStagingBlob } from '../../azure-pipelines/common/publish.ts';
 
 type YamlObject = { [key: string]: YamlNode };
 type YamlNode = string | number | boolean | null | YamlNode[] | YamlObject;
@@ -148,6 +150,36 @@ test('only the artifact publisher receives staging storage access, not scheduled
 		'product-publish.yml: Release build': '$(COSMOSDB_ACCESS_TOKEN)',
 		'product-release.yml: Release build': '$(COSMOSDB_ACCESS_TOKEN)',
 	});
+});
+
+test('ESRP gets read access only to the blob staged for each release', () => {
+	const container = new ContainerClient('https://example.blob.core.windows.net/staging');
+	const key = {
+		signedObjectId: 'object',
+		signedTenantId: 'tenant',
+		signedStartsOn: new Date('2026-01-01T00:00:00Z'),
+		signedExpiresOn: new Date('2026-01-01T04:00:00Z'),
+		signedService: 'b',
+		signedVersion: '2023-11-03',
+		value: Buffer.alloc(32).toString('base64'),
+	};
+	const { client, readUrl } = createStagingBlob(container, key);
+	const url = new URL(readUrl);
+	const other = new URL(createStagingBlob(container, key).readUrl);
+	assert.deepStrictEqual({
+		blob: url.origin + url.pathname,
+		resource: url.searchParams.get('sr'),
+		permissions: url.searchParams.get('sp'),
+		startsOn: url.searchParams.get('st'),
+		expiresOn: url.searchParams.get('se'),
+	}, {
+		blob: client.url,
+		resource: 'b',
+		permissions: 'r',
+		startsOn: '2026-01-01T00:00:00Z',
+		expiresOn: '2026-01-01T04:00:00Z',
+	});
+	assert.notEqual(url.searchParams.get('sig'), other.searchParams.get('sig'));
 });
 
 test('only builds of main and release/* branches get the privileged service connections', () => {
