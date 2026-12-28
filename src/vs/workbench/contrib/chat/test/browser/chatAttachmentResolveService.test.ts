@@ -7,7 +7,7 @@ import assert from 'assert';
 import { Barrier } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { basename, getComparisonKey } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileService, IFileStatWithMetadata } from '../../../../../platform/files/common/files.js';
@@ -86,7 +86,7 @@ suite('ChatAttachmentResolveService', () => {
 
 		instantiationService.stub(IEditorService, { editors: [] });
 		instantiationService.stub(IWorkbenchEnvironmentService, {});
-		instantiationService.stub(IPathService, { defaultUriScheme: Schemas.file });
+		instantiationService.stub(IPathService, { defaultUriScheme: Schemas.file, fileURI: async path => URI.file(path) });
 		instantiationService.stub(IModelService, { getModel: () => null });
 		instantiationService.stub(ITextFileService, {
 			read: async resource => ({ ...createFileStat(resource), encoding: 'utf8', value: 'start\nold\nend\n' })
@@ -138,6 +138,18 @@ suite('ChatAttachmentResolveService', () => {
 			editor: { label: 'forecast.ts (Working Tree)', description: undefined, original, modified: { resource } },
 			restored: ['forecast.ts (Working Tree)', 'forecast.ts.diff', 'diff', patch],
 		});
+	});
+
+	test('uses the backing files of Git revisions for path checks but reopens the original editor URIs', async () => {
+		const before = URI.file('/workspace/before.ts');
+		const after = URI.file('/workspace/after.ts');
+		const original = { resource: before.with({ scheme: Schemas.git, path: `${before.path}.git`, query: JSON.stringify({ path: before.fsPath, ref: '' }) }) };
+		const modified = { resource: after.with({ scheme: Schemas.git, query: JSON.stringify({ path: after.fsPath, ref: 'HEAD' }) }) };
+		const entry = await service.resolveDiffEditorAttachContext({ original, modified: { ...modified, contents: 'new\n' } });
+		assert.ok(entry?.kind === 'paste');
+		assert.deepStrictEqual([entry.diff?.sourceUris.map(uri => getComparisonKey(uri)), entry.fileName, entry.diff?.editor?.original, entry.diff?.editor?.modified], [
+			[getComparisonKey(before), getComparisonKey(after)], 'before.ts-to-after.ts.diff', original, modified,
+		]);
 	});
 
 	test('an ordinary comparison names both sides and snapshots the direction of changes', async () => {

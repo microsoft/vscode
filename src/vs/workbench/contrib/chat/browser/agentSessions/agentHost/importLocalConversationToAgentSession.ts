@@ -814,6 +814,10 @@ function variableToAttachment(variable: IChatRequestVariableEntry, resourceUris:
 		case 'promptFile':
 			return URI.isUri(value) ? resourceAttachment(value, variable.name, 'document', resourceUris) : undefined;
 		case 'paste':
+			// History import inlines text without the live request's source-path checks.
+			if (variable.diff?.sourceUris.length) {
+				return undefined;
+			}
 			return simpleAttachment(variable.name, variable.code);
 		case 'promptText':
 		case 'string':

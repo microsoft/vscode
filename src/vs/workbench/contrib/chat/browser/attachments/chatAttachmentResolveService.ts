@@ -160,15 +160,13 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		const label = typeof editor.label === 'string' ? editor.label : undefined;
 		const description = typeof editor.description === 'string' ? editor.description : undefined;
 		const name = source?.getName() ?? (label || localize('diffEditorTitle', "{0} ↔ {1}", original.name, modified.name));
-		const from = original.resource && basename(original.resource);
-		const to = modified.resource && basename(modified.resource);
+		const from = original.source && basename(original.source);
+		const to = modified.source && basename(modified.source);
 		const fileName = from && to && from !== to ? `${from}-to-${to}.diff` : `${to || from || 'comparison'}.diff`;
 		const sourceUris = new ResourceSet();
-		for (const { resource } of [original, modified]) {
-			if (resource && resource.scheme !== Schemas.untitled) {
-				sourceUris.add(resource.scheme === Schemas.git
-					? toLocalResource(resource.with({ query: null, fragment: null }), this.environmentService.remoteAuthority, this.pathService.defaultUriScheme)
-					: resource);
+		for (const side of [original, modified]) {
+			if (side.source && side.source.scheme !== Schemas.untitled) {
+				sourceUris.add(side.source);
 			}
 		}
 		return {
@@ -185,6 +183,19 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 				description: source?.hasCapability(EditorInputCapabilities.ForceDescription) ? source.getDescription() : undefined,
 			},
 		};
+	}
+
+	private async getGitDiffSource(resource: URI): Promise<URI> {
+		let source = resource.with({ query: null, fragment: null });
+		const params: { path?: string; ref?: string; submoduleOf?: string } | undefined = resource.query ? JSON.parse(resource.query) : undefined;
+		if (typeof params?.path === 'string' && params.path) {
+			const file = await this.pathService.fileURI(params.path);
+			// Git index links retain the previous query, but quick diff deliberately appends .git to the URI path.
+			if (params.ref || params.submoduleOf || resource.path === `${file.path}.git`) {
+				source = file;
+			}
+		}
+		return toLocalResource(source, this.environmentService.remoteAuthority, this.pathService.defaultUriScheme);
 	}
 
 	private async readDiffSide(side: IDraggedResourceEditorInput, localResource?: URI) {
@@ -209,15 +220,17 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 			return undefined;
 		}
 
-		const name = typeof side.label === 'string' && side.label ? side.label : (resource ? basename(resource) : localize('untitledDiffSide', "Untitled"));
+		const source = resource?.scheme === Schemas.git ? await this.getGitDiffSource(resource) : resource;
+		const name = typeof side.label === 'string' && side.label ? side.label : (source ? basename(source) : localize('untitledDiffSide', "Untitled"));
 		const normalized = contents.replace(/\r\n?/g, '\n');
 		const endsWithNewline = normalized.endsWith('\n');
 		const text = endsWithNewline ? normalized.slice(0, -1) : normalized;
 		return {
 			resource,
+			source,
 			editorSide,
 			name,
-			path: resource ? this.labelService.getUriLabel(resource, { relative: true }) : name,
+			path: source ? this.labelService.getUriLabel(source, { relative: true }) : name,
 			lines: normalized ? text.split('\n') : [],
 			endsWithNewline,
 			// Mark an unterminated last line for comparison only, never in the attached patch.
