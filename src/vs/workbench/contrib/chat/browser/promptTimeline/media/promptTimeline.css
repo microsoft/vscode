@@ -64,7 +64,8 @@
 /* The drag handle that reorders queued and steering messages sits at the row's left edge, where the gutter
  * rail's dots would cover it. Move it into a lane of its own right after the dots, and start the message
  * after that lane so a long one doesn't run under it. System notices never have a drag handle, so they stay
- * put. The second selector outranks the row padding above. */
+ * put. The second selector outranks the row padding above. Code blocks are laid out to the row's width, so keep
+ * the padding in sync with GUTTER_PENDING_REQUEST_EXTRA_PADDING in promptTimelineWidgetContrib.ts. */
 .prompt-timeline-host.prompt-timeline-with-gutter-handle .interactive-item-container .chat-pending-drag-handle {
 	left: calc(var(--prompt-timeline-gutter-handle-left) + var(--prompt-timeline-gutter-handle-width));
 }

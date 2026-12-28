@@ -24,6 +24,11 @@ import { PromptTimelineStickyHeader } from './promptTimelineStickyHeader.js';
 const HARD_WHEEL_DISTANCE = 20;
 /** Rolling window for the wheel-velocity accumulator; a pause longer than this resets it. */
 const WHEEL_WINDOW_MS = 120;
+/**
+ * How much wider than usual the left padding of queued and steering messages is beside the gutter rail, which makes
+ * room for their drag handle. Must match the `.pending-request` padding in promptTimeline.css.
+ */
+const GUTTER_PENDING_REQUEST_EXTRA_PADDING = 12;
 
 /**
  * Whether a widget can host the timeline at all: it needs a full chat transcript pinned under the top
@@ -119,6 +124,7 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		if (railStyle !== 'off' || stickyEnabled) {
 			this._createFeature(railStyle, stickyEnabled);
 		}
+		(this.widget as ChatWidget).setPendingRequestExtraHorizontalPadding(railStyle === 'gutter' ? GUTTER_PENDING_REQUEST_EXTRA_PADDING : 0);
 	}
 
 	/**

@@ -2665,6 +2665,14 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		}
 	}
 
+	/**
+	 * Updates the horizontal padding that queued and steering messages have on top of that of every chat item,
+	 * and re-lays out their embedded editors.
+	 */
+	setPendingRequestExtraHorizontalPadding(pendingRequestExtraHorizontalPadding: number): void {
+		this.listWidget.updateRendererOptions({ pendingRequestExtraHorizontalPadding });
+	}
+
 	private _applyInputVisibility(): void {
 		const inputElement = this.inputPartDisposable.value?.element;
 		if (inputElement) {
