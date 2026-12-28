@@ -611,8 +611,14 @@ export namespace Color {
 				return Color.Format.CSS.formatRGBA(color);
 			}
 
+			function formatAlpha(alpha: number): string {
+				// Keep two decimals unless rounding would change the alpha byte in hex.
+				const short = alpha.toFixed(2);
+				return Math.round(Number(short) * 255) === Math.round(alpha * 255) ? short : alpha.toFixed(3);
+			}
+
 			export function formatRGBA(color: Color): string {
-				return `rgba(${color.rgba.r}, ${color.rgba.g}, ${color.rgba.b}, ${+(color.rgba.a).toFixed(2)})`;
+				return `rgba(${color.rgba.r}, ${color.rgba.g}, ${color.rgba.b}, ${+formatAlpha(color.rgba.a)})`;
 			}
 
 			export function formatHSL(color: Color): string {
@@ -624,7 +630,7 @@ export namespace Color {
 			}
 
 			export function formatHSLA(color: Color): string {
-				return `hsla(${color.hsla.h}, ${Math.round(color.hsla.s * 100)}%, ${Math.round(color.hsla.l * 100)}%, ${color.hsla.a.toFixed(2)})`;
+				return `hsla(${color.hsla.h}, ${Math.round(color.hsla.s * 100)}%, ${Math.round(color.hsla.l * 100)}%, ${formatAlpha(color.hsla.a)})`;
 			}
 
 			function _toTwoDigitHex(n: number): string {
