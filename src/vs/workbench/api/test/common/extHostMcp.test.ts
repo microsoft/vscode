@@ -12,10 +12,14 @@ import { URI } from '../../../../base/common/uri.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { LogLevel, NullLogService } from '../../../../platform/log/common/log.js';
 import { MainThreadMcpShape } from '../../common/extHost.protocol.js';
-import { createAuthMetadata, CommonRequestInit, CommonResponse, IAuthMetadata, McpHTTPHandle } from '../../common/extHostMcp.js';
+import { createAuthMetadata, CommonRequestInit, CommonResponse, ExtHostMcpService, IAuthMetadata, McpHTTPHandle } from '../../common/extHostMcp.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { McpConnectionState, McpServerTransportHTTP, McpServerTransportType } from '../../../contrib/mcp/common/mcpTypes.js';
 import { MCP } from '../../../contrib/mcp/common/modelContextProtocol.js';
+import { IExtHostInitDataService } from '../../common/extHostInitDataService.js';
+import { IExtHostVariableResolverProvider } from '../../common/extHostVariableResolverService.js';
+import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
+import { SingleProxyRPCProtocol } from './testRPCProtocol.js';
 
 // Test constants to avoid magic strings
 const TEST_MCP_URL = 'https://example.com/mcp';
@@ -1261,6 +1265,48 @@ suite('ExtHostMcp', () => {
 			// The behavior depends on implementation - either it updates or ignores non-401
 			// This test documents the actual behavior
 			assert.strictEqual(typeof result, 'boolean');
+		});
+	});
+});
+
+suite('ExtHostMcpService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	teardown(() => sinon.restore());
+
+	test('releases an HTTP server after its connection has failed', async () => {
+		const states: McpConnectionState.Kind[] = [];
+		const failed = new DeferredPromise<void>();
+		const signals: AbortSignal[] = [];
+		sinon.stub(globalThis, 'fetch').callsFake(async (_url, init) => {
+			signals.push(init!.signal!);
+			return new Response('failed', { status: 500 });
+		});
+		const service = store.add(new ExtHostMcpService(
+			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(_id: number, state: McpConnectionState) {
+					states.push(state.state);
+					if (state.state === McpConnectionState.Kind.Error) {
+						failed.complete();
+					}
+				}
+				override $onDidPublishLog() { }
+				override async $checkMcpServerAllowed() { return undefined; }
+			}),
+			new NullLogService(),
+			new class extends mock<IExtHostInitDataService>() { },
+			new class extends mock<IExtHostWorkspace>() { },
+			new class extends mock<IExtHostVariableResolverProvider>() { },
+		));
+
+		service.$startMcp(1, { launch: { type: McpServerTransportType.HTTP, uri: URI.parse(TEST_MCP_URL), headers: [] } });
+		service.$sendMessage(1, '{"jsonrpc":"2.0","id":1,"method":"initialize"}');
+		await failed.p;
+		service.$stopMcp(1);
+
+		assert.deepStrictEqual({ states, aborted: signals.map(signal => signal.aborted) }, {
+			states: [McpConnectionState.Kind.Running, McpConnectionState.Kind.Error],
+			aborted: [true],
 		});
 	});
 });
