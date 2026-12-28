@@ -134,7 +134,7 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		// The host class provides the positioning context and layout variables both surfaces anchor to.
 		const host = this.widget.domNode;
 		host.classList.add('prompt-timeline-host');
-		this._enablement.add(toDisposable(() => host.classList.remove('prompt-timeline-host', 'prompt-timeline-with-rail', 'prompt-timeline-with-gutter')));
+		this._enablement.add(toDisposable(() => host.classList.remove('prompt-timeline-host', 'prompt-timeline-with-rail', 'prompt-timeline-with-gutter', 'prompt-timeline-with-gutter-handle')));
 
 		if (railStyle !== 'off') {
 			this._createRail(model, host, railStyle);
@@ -151,11 +151,15 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		this._enablement.add(observePromptTimelineHostWidth(this.widget as ChatWidget, host, rail));
 		// The ruler reserves room beside the transcript's right scrollbar. The gutter rail lives in the
 		// left gutter, which the Agents window's centered rows already leave room for; elsewhere the host
-		// is marked so the transcript widens that gutter.
+		// is marked so the transcript widens that gutter. The drag handle of queued messages makes room
+		// for the rail in every window.
 		if (railStyle === 'ruler') {
 			host.classList.add('prompt-timeline-with-rail');
-		} else if (!this.environmentService.isSessionsWindow) {
-			host.classList.add('prompt-timeline-with-gutter');
+		} else {
+			host.classList.add('prompt-timeline-with-gutter-handle');
+			if (!this.environmentService.isSessionsWindow) {
+				host.classList.add('prompt-timeline-with-gutter');
+			}
 		}
 		host.appendChild(rail.domNode);
 		this._enablement.add(toDisposable(() => rail.domNode.remove()));
