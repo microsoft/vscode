@@ -132,10 +132,12 @@ export class LinkDetector extends Disposable implements IEditorContribution {
 			this.activeLinksList = null;
 		}
 
-		this.computePromise = createCancelablePromise(token => getLinks(this.providers, model, token));
+		// A slow provider can still be busy with the previous computation
+		this.computePromise?.cancel();
+		const computePromise = this.computePromise = createCancelablePromise(token => getLinks(this.providers, model, token));
 		try {
 			const sw = new StopWatch(false);
-			this.activeLinksList = await this.computePromise;
+			this.activeLinksList = await computePromise;
 			this.debounceInformation.update(model, sw.elapsed());
 			if (model.isDisposed()) {
 				return;
@@ -144,7 +146,9 @@ export class LinkDetector extends Disposable implements IEditorContribution {
 		} catch (err) {
 			onUnexpectedError(err);
 		} finally {
-			this.computePromise = null;
+			if (this.computePromise === computePromise) {
+				this.computePromise = null;
+			}
 		}
 	}
 
