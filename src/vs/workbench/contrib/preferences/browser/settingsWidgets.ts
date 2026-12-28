@@ -267,9 +267,9 @@ export abstract class AbstractListSettingWidget<TDataItem extends object> extend
 		});
 
 
-		const selectBox = new SelectBox(selectBoxOptions, selected, this.contextViewService, styles, {
+		const selectBox = this.listDisposables.add(new SelectBox(selectBoxOptions, selected, this.contextViewService, styles, {
 			useCustomDrawn: !hasNativeContextMenu(this.configurationService) || !(isIOS && BrowserFeatures.pointerEvents)
-		});
+		}));
 		return selectBox;
 	}
 
