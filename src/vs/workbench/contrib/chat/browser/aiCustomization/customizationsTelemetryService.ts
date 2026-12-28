@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, dirname, isEqualOrParent } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -102,7 +102,7 @@ export class CustomizationsTelemetryService implements ICustomizationsTelemetryS
 					const type = toTelemetryType(child.type);
 					if (type && type !== 'mcpServer') {
 						const source = syntheticBundle
-							? this.getSyncedChildSource(customization, child)
+							? this.getSyncedChildSource(sessionResource, customization, child)
 							: AICustomizationSources.plugin;
 						incrementSource(counts[type], source);
 					}
@@ -156,8 +156,11 @@ export class CustomizationsTelemetryService implements ICustomizationsTelemetryS
 		}
 	}
 
-	private getSyncedChildSource(plugin: PluginCustomization, child: ChildCustomization): AICustomizationSource {
-		const pluginUri = URI.parse(plugin.uri);
+	private getSyncedChildSource(sessionResource: URI, plugin: PluginCustomization, child: ChildCustomization): AICustomizationSource {
+		const pluginUri = this.agentHostCustomizationService.getClientPluginUri(sessionResource, plugin);
+		if (!pluginUri) {
+			return AICustomizationSources.plugin;
+		}
 		const childUri = URI.parse(child.uri);
 		const syncedUri = child.type === CustomizationType.Skill
 			? URI.joinPath(pluginUri, 'skills', basename(dirname(childUri)), basename(childUri))
@@ -168,6 +171,8 @@ export class CustomizationsTelemetryService implements ICustomizationsTelemetryS
 
 export class CustomizationsTelemetryContribution extends Disposable implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.customizationsTelemetry';
+
+	private readonly _pendingReports = this._register(new DisposableMap<string, DisposableStore>());
 
 	constructor(
 		@IChatService chatService: IChatService,
@@ -184,9 +189,16 @@ export class CustomizationsTelemetryContribution extends Disposable implements I
 				return;
 			}
 			const requestId = model.lastRequest?.id;
-			this._register(Event.once(Event.filter(model.onDidChange, change =>
+			const key = event.chatSessionResource.toString();
+			const pending = new DisposableStore();
+			this._pendingReports.set(key, pending);
+			pending.add(model.onDidDispose(() => this._pendingReports.deleteAndDispose(key)));
+			pending.add(Event.once(Event.filter(model.onDidChange, change =>
 				change.kind === 'completedRequest' && (!requestId || change.request.id === requestId)
-			))(() => customizationsTelemetryService.reportNewSession(event.chatSessionResource)));
+			))(() => {
+				this._pendingReports.deleteAndDispose(key);
+				customizationsTelemetryService.reportNewSession(event.chatSessionResource);
+			}));
 		}));
 	}
 }

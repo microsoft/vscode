@@ -32,13 +32,13 @@ type PullRequestCommit = {
 }
 
 const collaborators = [
-	"aeschli", "aiday-mar", "alexdima", "alexr00", "amunger", "anthonykim1", "bamurtaugh", "benibenj", "benvillalobos", "bhavyaus",
+	"aeschli", "alexdima", "alexr00", "amunger", "anthonykim1", "bamurtaugh", "benibenj", "benvillalobos", "bhavyaus",
 	"binderjoe", "bryanchen-d", "burkeholland", "chrmarti", "connor4312", "cwebster-99", "dbaeumer", "deepak1556",
-	"devinvalenciano", "digitarald", "dileepyavan", "dineshc-msft", "dmitrivMS", "DonJayamanne", "egamma", "eleanorjboyd", "eli-w-king",
-	"hawkticehurst", "hediet", "isidorn", "jo-oikawa", "joshspicer", "jruales", "justschen", "karthiknadig",
-	"kieferrm", "kkbrooks", "kycutler", "lramos15", "lszomoru", "luabud", "meganrogge", "minsa110", "mjbvz", "mrleemurray", "nguyenchristy",
-	"ntrogh", "olguzzar", "osortega", "pierceboggan", "pwang347", "roblourens", "rzhao271", "sandy081", "sbatten", "TylerLeonhardt",
-	"Tyriar", "ulugbekna", "vijayupadya", "Yoyokrazy"
+	"digitarald", "dileepyavan", "dmitrivMS", "DonJayamanne", "egamma", "eli-w-king",
+	"hawkticehurst", "hediet", "jo-oikawa", "jruales", "justschen", "karthiknadig",
+	"kieferrm", "kycutler", "lramos15", "lszomoru", "meganrogge", "mrleemurray",
+	"ntrogh", "olguzzar", "osortega", "rzhao271", "sandy081", "sbatten", "TylerLeonhardt",
+	"ulugbekna", "vijayupadya", "Yoyokrazy"
 ];
 
 // TODO@lszomoru - Investigate issues with the `/collaborators` endpoint

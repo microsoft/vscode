@@ -40,6 +40,7 @@ suite('Agent Host E2E server lease diagnostics', () => {
 			supportsHostTerminalTool: false,
 			supportsSubagents: false,
 			supportsMultipleChats: false,
+			supportsInitialTitle: false,
 			supportsChatFork: false,
 			supportsChatForkE2E: false,
 		});
@@ -81,7 +82,7 @@ suite('Agent Host E2E server lease diagnostics', () => {
 			if (failure === 'session disposal') {
 				internals._client = {
 					call: async () => { throw error; },
-					close: () => { },
+					close: async () => { },
 				};
 				sessions.push('copilotcli:/session');
 			} else if (failure === 'replay verification') {

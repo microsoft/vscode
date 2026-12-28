@@ -6,7 +6,6 @@
 import { FastDomNode } from '../../../../../base/browser/fastDomNode.js';
 import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
-import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { EditorOption } from '../../../../common/config/editorOptions.js';
 import { FontInfo } from '../../../../common/config/fontInfo.js';
@@ -40,8 +39,7 @@ export class ScreenReaderSupport extends Disposable {
 		private readonly _domNode: FastDomNode<HTMLElement>,
 		private readonly _context: ViewContext,
 		private readonly _viewController: ViewController,
-		@IKeybindingService private readonly _keybindingService: IKeybindingService,
-		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService
+		@IKeybindingService private readonly _keybindingService: IKeybindingService
 	) {
 		super();
 		this._state = this._register(new MutableDisposable<IScreenReaderContent>());
@@ -82,9 +80,9 @@ export class ScreenReaderSupport extends Disposable {
 
 	private _createScreenReaderContent(renderRichContent: boolean): IScreenReaderContent {
 		if (renderRichContent) {
-			return new RichScreenReaderContent(this._domNode, this._context, this._viewController, this._accessibilityService);
+			return new RichScreenReaderContent(this._domNode, this._context, this._viewController);
 		} else {
-			return new SimpleScreenReaderContent(this._domNode, this._context, this._viewController, this._accessibilityService);
+			return new SimpleScreenReaderContent(this._domNode, this._context, this._viewController);
 		}
 	}
 

@@ -6,10 +6,10 @@
 import './media/anythingQuickAccess.css';
 import { IQuickInputButton, IKeyMods, quickPickItemScorerAccessor, QuickPickItemScorerAccessor, IQuickPick, IQuickPickItemWithResource, QuickInputHideReason, IQuickInputService, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
 import { IPickerQuickAccessItem, PickerQuickAccessProvider, TriggerAction, FastAndSlowPicks, Picks, PicksWithActive } from '../../../../platform/quickinput/browser/pickerQuickAccess.js';
-import { prepareQuery, IPreparedQuery, compareItemsByFuzzyScore, scoreItemFuzzy, FuzzyScorerCache } from '../../../../base/common/fuzzyScorer.js';
+import { prepareQuery, IPreparedQuery, createItemsByFuzzyScoreComparator, scoreItemFuzzy, FuzzyScorerCache } from '../../../../base/common/fuzzyScorer.js';
 import { IFileQueryBuilderOptions, QueryBuilder } from '../../../services/search/common/queryBuilder.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { getOutOfWorkspaceEditorResources, extractRangeFromFilter, IAnythingQuickAccessFileSearchDelegate, IAnythingQuickAccessProviderRunOptions, IWorkbenchSearchConfiguration } from '../common/search.js';
+import { getOutOfWorkspaceEditorResources, extractRangeFromFilter, getSearchNoResultsActions, IAnythingQuickAccessFileSearchDelegate, IAnythingQuickAccessProviderRunOptions, IWorkbenchSearchConfiguration } from '../common/search.js';
 import { ISearchService, ISearchComplete } from '../../../services/search/common/search.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { untildify } from '../../../../base/common/labels.js';
@@ -26,6 +26,7 @@ import { IModelService } from '../../../../editor/common/services/model.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { localize } from '../../../../nls.js';
 import { IWorkingCopyService } from '../../../services/workingCopy/common/workingCopyService.js';
+import { IMenuService } from '../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchEditorConfiguration, EditorResourceAccessor, isEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -54,10 +55,17 @@ import { Lazy } from '../../../../base/common/lazy.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
+import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { decodeKeybinding } from '../../../../base/common/keybindings.js';
+import { OS } from '../../../../base/common/platform.js';
 import { ASK_QUICK_QUESTION_ACTION_ID } from '../../chat/browser/actions/chatQuickInputActions.js';
 import { IChatWidgetService, IQuickChatService } from '../../chat/browser/chat.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { ICustomEditorLabelService } from '../../../services/editor/common/customEditorLabelService.js';
+import { IOpenerService, OpenInternalOptions } from '../../../../platform/opener/common/opener.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+import { IExternalUriOpenerService, ILinkHandler } from '../../externalUriOpener/common/externalUriOpenerService.js';
 
 export interface IAnythingQuickPickItem extends IPickerQuickAccessItem, IQuickPickItemWithResource {
 	readonly editor?: EditorInput | IResourceEditorInput;
@@ -112,6 +120,10 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 
 	private readonly pickState: IAnythingPickState;
 
+	private _linkSourceGroup: number | undefined;
+	/** Whether this run offers actions of other features when nothing matches. */
+	private _offersNoResultsActions = false;
+
 	get defaultFilterValue(): DefaultQuickAccessFilterValue | undefined {
 		if (this.configuration.preserveInput) {
 			return DefaultQuickAccessFilterValue.LAST;
@@ -143,12 +155,30 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 		@IQuickChatService private readonly quickChatService: IQuickChatService,
 		@ILogService private readonly logService: ILogService,
 		@ICustomEditorLabelService private readonly customEditorLabelService: ICustomEditorLabelService,
-		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService
+		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+		@IOpenerService private readonly _openerService: IOpenerService,
+		@INotificationService private readonly _notificationService: INotificationService,
+		@IEditorGroupsService private readonly _editorGroupsService: IEditorGroupsService,
+		@IExternalUriOpenerService private readonly _externalUriOpenerService: IExternalUriOpenerService,
+		@IMenuService private readonly menuService: IMenuService,
 	) {
 		super(AnythingQuickAccessProvider.PREFIX, {
 			canAcceptInBackground: true,
 			noResultsPick: AnythingQuickAccessProvider.NO_RESULTS_PICK
 		});
+
+		// When nothing matches, other features may offer what else to do with the query, in Quick Open itself but not in
+		// pickers that handle the accepted item themselves
+		this.options = {
+			...this.options,
+			noResultsPick: filter => {
+				const query = filter.trim();
+				const action = this._offersNoResultsActions && query.length >= 3 ? getSearchNoResultsActions(this.menuService, this.contextKeyService, query)[0] : undefined;
+				return action
+					? { label: localize('anythingNoResultsAction', "{0}: {1}", action.label, query), description: action.tooltip || undefined, accept: () => action.run() }
+					: AnythingQuickAccessProvider.NO_RESULTS_PICK;
+			},
+		};
 
 		this.pickState = this._register(new class extends Disposable {
 
@@ -232,6 +262,8 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 
 		// Update the pick state for this run
 		this.pickState.set(picker, runOptions?.fileSearchDelegate === undefined);
+		this._linkSourceGroup = this._supportsLinks(runOptions) ? this._editorGroupsService.activeGroup.id : undefined;
+		this._offersNoResultsActions = this._supportsLinks(runOptions);
 
 		// Add editor decorations for active editor symbol picks
 		const editorDecorationsDisposable = disposables.add(new MutableDisposable());
@@ -297,6 +329,18 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			);
 		}
 
+		if (this._supportsLinks(runOptions)) {
+			const linkPicks = this._getLinkPicks(originalFilter, token);
+			if (linkPicks) {
+				this.pickState.lastOriginalFilter = undefined;
+				this.pickState.lastFilter = undefined;
+				this.pickState.lastRange = undefined;
+				this.pickState.lastGlobalPicks = undefined;
+				const filter = runOptions?.filter;
+				return filter ? linkPicks.then(picks => picks.filter(pick => pick.type !== 'separator' && filter(pick))) : linkPicks;
+			}
+		}
+
 		// Find a suitable range from the pattern looking for ":", "#" or ","
 		// unless we have the `@` editor symbol character inside the filter
 		const filterWithRange = extractRangeFromFilter(originalFilter, [GotoSymbolQuickAccessProvider.PREFIX]);
@@ -359,6 +403,100 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			disposables,
 			token
 		);
+	}
+
+	private _supportsLinks(runOptions?: IAnythingQuickAccessProviderRunOptions): boolean {
+		return !runOptions?.filesOnly && !runOptions?.fileSearchDelegate && !runOptions?.handleAccept && !this.pickState.isQuickNavigating;
+	}
+
+	private _getLinkPicks(filter: string, token: CancellationToken): Promise<(IAnythingQuickPickItem | IQuickPickSeparator)[]> | undefined {
+		// Require an explicit hierarchical URI, not a drive letter, file query, or Quick Access prefix.
+		if (!/^[a-z][a-z0-9+.-]+:\/\//i.test(filter)) {
+			return undefined;
+		}
+
+		let resource: URI;
+		try {
+			resource = URI.parse(filter, true);
+			if (/\s|\\/.test(filter) || [Schemas.command, Schemas.data, Schemas.internal, 'javascript'].includes(resource.scheme.toLowerCase())) {
+				throw new Error('Unsupported link');
+			}
+			if (resource.scheme.toLowerCase() === Schemas.http || resource.scheme.toLowerCase() === Schemas.https) {
+				new URL(filter);
+				if (!resource.authority) {
+					throw new Error('Missing link authority');
+				}
+			}
+		} catch {
+			return Promise.resolve([{
+				label: localize('invalidQuickOpenLink', "Invalid Link"),
+				description: localize('invalidQuickOpenLinkDescription', "Enter a valid link to open it from Quick Open.")
+			}]);
+		}
+
+		const sourceGroup = this._linkSourceGroup ?? this._editorGroupsService.activeGroup.id;
+		const open = async (openWith: (options: OpenInternalOptions) => Promise<boolean>, keyMods: IKeyMods, inBackground: boolean, forceOpenSideBySide = false): Promise<void> => {
+			try {
+				const openToSide = this._editorGroupsService.supportsSplitting && (keyMods.alt || (this.configuration.openEditorPinned && keyMods.ctrlCmd) || forceOpenSideBySide);
+				if (openToSide) {
+					await this.pickState.editorViewState.restore();
+					if (this._editorGroupsService.getGroup(sourceGroup)) {
+						this._editorGroupsService.activateGroup(sourceGroup);
+					}
+				}
+
+				const handled = await openWith({
+					fromUserGesture: true,
+					openToSide,
+					editorOptions: {
+						preserveFocus: inBackground,
+						pinned: keyMods.ctrlCmd || inBackground || this.configuration.openEditorPinned
+					}
+				});
+				if (!handled) {
+					this._notificationService.warn(localize('quickOpenLinkNotOpened', "The link could not be opened. It may be unsupported or opening it was canceled."));
+				}
+			} catch (error) {
+				this._notificationService.error(error);
+			}
+		};
+
+		const openToSideKeybinding = this.keybindingService.resolveKeybinding(decodeKeybinding(KeyMod.Alt | KeyCode.Enter, OS)!).at(0)?.getLabel();
+		const openToSideButton: IQuickInputButton = {
+			iconClass: ThemeIcon.asClassName(this.configuration.openSideBySideDirection === 'right' ? Codicon.splitHorizontal : Codicon.splitVertical),
+			tooltip: this.configuration.openSideBySideDirection === 'right'
+				? localize({ key: 'openLinkToSide', comment: ['{0} is a keyboard shortcut, such as Alt+Enter'] }, "Open to the Side ({0})", openToSideKeybinding)
+				: localize({ key: 'openLinkToBottom', comment: ['{0} is a keyboard shortcut, such as Alt+Enter'] }, "Open to the Bottom ({0})", openToSideKeybinding)
+		};
+		const createPick = (label: string, description: string | undefined, openWith: (options: OpenInternalOptions) => Promise<boolean>): IAnythingQuickPickItem => ({
+			resource,
+			label: `$(link-external) ${label}`,
+			description,
+			buttons: this._editorGroupsService.supportsSplitting ? [openToSideButton] : undefined,
+			accept: (keyMods, event) => open(openWith, keyMods, event.inBackground),
+			trigger: async (_buttonIndex, keyMods) => {
+				await open(openWith, keyMods, false, true);
+				return TriggerAction.CLOSE_PICKER;
+			}
+		});
+
+		const getPicks = async (): Promise<(IAnythingQuickPickItem | IQuickPickSeparator)[]> => {
+			let handlers: readonly ILinkHandler[] = [];
+			try {
+				handlers = await this._externalUriOpenerService.getLinkHandlers(filter, token);
+			} catch (error) {
+				this.logService.error(error);
+			}
+
+			if (handlers.length === 0) {
+				return [createPick(localize('openQuickOpenLink', "Open Link"), filter, options => this._openerService.open(filter, { ...options, allowContributedOpeners: true }))];
+			}
+			return [
+				{ type: 'separator', label: localize('openQuickOpenLinkWith', "open link") },
+				...handlers.map(handler => createPick(handler.label, handler.isDefault ? localize('openQuickOpenLinkDefault', "Default") : undefined, options => handler.open(options))),
+			];
+		};
+		return getPicks();
 	}
 
 	private doGetPicks(
@@ -478,7 +616,7 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 		// Perform sorting (top results by score)
 		const sortedAnythingPicks = top(
 			[...filePicks, ...symbolPicks],
-			(anyPickA, anyPickB) => compareItemsByFuzzyScore(anyPickA, anyPickB, query, true, quickPickItemScorerAccessor, this.pickState.scorerCache),
+			createItemsByFuzzyScoreComparator(query, true, quickPickItemScorerAccessor, this.pickState.scorerCache),
 			AnythingQuickAccessProvider.MAX_RESULTS
 		);
 
@@ -557,7 +695,7 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 		}
 
 		// Perform sorting
-		return editorHistoryPicks.sort((editorA, editorB) => compareItemsByFuzzyScore(editorA, editorB, query, false, editorHistoryScorerAccessor, this.pickState.scorerCache));
+		return editorHistoryPicks.sort(createItemsByFuzzyScoreComparator(query, false, editorHistoryScorerAccessor, this.pickState.scorerCache));
 	}
 
 	//#endregion
@@ -1027,6 +1165,7 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 	//#region Helpers
 
 	private createAnythingPick(resourceOrEditor: URI | EditorInput | IResourceEditorInput, configuration: { openSideBySideDirection: 'right' | 'down' | undefined }, fileSearchDelegate?: IAnythingQuickAccessFileSearchDelegate, includeOpenToSideButton = true): IAnythingQuickPickItem {
+		const showOpenToSideButton = includeOpenToSideButton && this._editorGroupsService.supportsSplitting;
 		const isEditorHistoryEntry = !URI.isUri(resourceOrEditor);
 
 		let resource: URI | undefined;
@@ -1062,7 +1201,7 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			const openSideBySideDirection = configuration.openSideBySideDirection;
 			const buttons: IQuickInputButton[] = [];
 
-			if (includeOpenToSideButton) {
+			if (showOpenToSideButton) {
 				buttons.push({
 					iconClass: openSideBySideDirection === 'right' ? ThemeIcon.asClassName(Codicon.splitHorizontal) : ThemeIcon.asClassName(Codicon.splitVertical),
 					tooltip: openSideBySideDirection === 'right' ?
@@ -1093,13 +1232,13 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			get iconClasses() { return iconClassesValue.value; },
 			get buttons() { return buttonsValue.value; },
 			trigger: (buttonIndex, keyMods) => {
-				if (includeOpenToSideButton && buttonIndex === 0) {
+				if (showOpenToSideButton && buttonIndex === 0) {
 					this.openAnything(resourceOrEditor, { keyMods, range: this.pickState.lastRange, forceOpenSideBySide: true });
 
 					return TriggerAction.CLOSE_PICKER;
 				}
 
-				const removeFromHistoryButtonIndex = includeOpenToSideButton ? 1 : 0;
+				const removeFromHistoryButtonIndex = showOpenToSideButton ? 1 : 0;
 				if (buttonIndex === removeFromHistoryButtonIndex && !URI.isUri(resourceOrEditor)) {
 					this.historyService.removeFromHistory(resourceOrEditor);
 
@@ -1134,7 +1273,8 @@ export class AnythingQuickAccessProvider extends PickerQuickAccessProvider<IAnyt
 			selection: options.range
 		};
 
-		const targetGroup = options.keyMods?.alt || (this.configuration.openEditorPinned && options.keyMods?.ctrlCmd) || options.forceOpenSideBySide ? SIDE_GROUP : ACTIVE_GROUP;
+		const openToSide = this._editorGroupsService.supportsSplitting && (options.keyMods?.alt || (this.configuration.openEditorPinned && options.keyMods?.ctrlCmd) || options.forceOpenSideBySide);
+		const targetGroup = openToSide ? SIDE_GROUP : ACTIVE_GROUP;
 
 		// Restore any view state if the target is the side group
 		if (targetGroup === SIDE_GROUP) {

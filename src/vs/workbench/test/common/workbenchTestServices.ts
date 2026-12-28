@@ -22,17 +22,17 @@ import { IConfigurationService } from '../../../platform/configuration/common/co
 import { IResourceEditorInput } from '../../../platform/editor/common/editor.js';
 import { FileChangesEvent, FileOperationEvent, FileSystemProviderCapabilities, IBaseFileStat, ICreateFileOptions, IFileContent, IFileService, IFileStat, IFileStatResult, IFileStatWithMetadata, IFileStatWithPartialMetadata, IFileStreamContent, IFileSystemProvider, IFileSystemProviderActivationEvent, IFileSystemProviderCapabilitiesChangeEvent, IFileSystemWatcher, IReadFileOptions, IReadFileStreamOptions, IResolveFileOptions, IResolveMetadataFileOptions, IWatchOptions, IWatchOptionsWithCorrelation, IWriteFileOptions } from '../../../platform/files/common/files.js';
 import { AbstractLoggerService, ILogger, LogLevel, NullLogger } from '../../../platform/log/common/log.js';
-import { IMarker, IMarkerData, IMarkerService, IResourceMarker, MarkerStatistics } from '../../../platform/markers/common/markers.js';
+import { IMarker, IMarkerChangeOptions, IMarkerData, IMarkerService, IResourceMarker, MarkerStatistics } from '../../../platform/markers/common/markers.js';
 import product from '../../../platform/product/common/product.js';
 import { IProgress, IProgressStep } from '../../../platform/progress/common/progress.js';
 import { InMemoryStorageService, WillSaveStateReason } from '../../../platform/storage/common/storage.js';
 import { toUserDataProfile } from '../../../platform/userDataProfile/common/userDataProfile.js';
-import { ISingleFolderWorkspaceIdentifier, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, IWorkspaceIdentifier, WorkbenchState, Workspace } from '../../../platform/workspace/common/workspace.js';
-import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, IWorkspaceTrustUriInfo, ResourceTrustRequestOptions, WorkspaceTrustRequestOptions, WorkspaceTrustUriResponse } from '../../../platform/workspace/common/workspaceTrust.js';
+import { ISingleFolderWorkspaceIdentifier, IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent, IWorkspaceFoldersWillChangeEvent, IWorkspaceIdentifier, WorkbenchState, WorkbenchMode, Workspace, getWorkspaceScope } from '../../../platform/workspace/common/workspace.js';
+import { IWorkspaceTrustAuthorityMapping, IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, IWorkspaceTrustTransitionParticipant, IWorkspaceTrustUriInfo, ResourceTrustRequestOptions, WorkspaceTrustRequestOptions, WorkspaceTrustUriResponse } from '../../../platform/workspace/common/workspaceTrust.js';
 import { TestWorkspace } from '../../../platform/workspace/test/common/testWorkspace.js';
 import { GroupIdentifier, IRevertOptions, ISaveOptions, SaveReason } from '../../common/editor.js';
 import { EditorInput } from '../../common/editor/editorInput.js';
-import { IActivity, IActivityService } from '../../services/activity/common/activity.js';
+import { IActivity, IActivityService, IViewTitleBadge } from '../../services/activity/common/activity.js';
 import { ChatEntitlement, ChatEntitlementContext, IChatEntitlementService } from '../../services/chat/common/chatEntitlementService.js';
 import { Lazy } from '../../../base/common/lazy.js';
 import { NullExtensionService } from '../../services/extensions/common/extensions.js';
@@ -96,6 +96,8 @@ export class TestContextService implements IWorkspaceContextService {
 
 	private readonly _onDidChangeWorkbenchState: Emitter<WorkbenchState>;
 	get onDidChangeWorkbenchState(): Event<WorkbenchState> { return this._onDidChangeWorkbenchState.event; }
+	readonly onDidChangeWorkbenchScope: Event<URI | undefined> = Event.None;
+	readonly onDidChangeWorkbenchMode: Event<WorkbenchMode> = Event.None;
 
 	constructor(workspace = TestWorkspace, options = null) {
 		this.workspace = workspace;
@@ -108,6 +110,14 @@ export class TestContextService implements IWorkspaceContextService {
 
 	getFolders(): IWorkspaceFolder[] {
 		return this.workspace ? this.workspace.folders : [];
+	}
+
+	getWorkbenchScope(): URI | undefined {
+		return getWorkspaceScope(this.workspace);
+	}
+
+	getWorkbenchMode(): WorkbenchMode {
+		return WorkbenchMode.Editor;
 	}
 
 	getWorkbenchState(): WorkbenchState {
@@ -186,6 +196,8 @@ export class TestHistoryService implements IHistoryService {
 	removeFromHistory(_input: EditorInput | IResourceEditorInput): void { }
 	clear(): void { }
 	clearRecentlyOpened(): void { }
+	saveRecentlyOpened(): void { }
+	restoreRecentlyOpened(): void { }
 	getHistory(): readonly (EditorInput | IResourceEditorInput)[] { return []; }
 	async openNextRecentlyUsedEditor(group?: GroupIdentifier): Promise<void> { }
 	async openPreviouslyUsedEditor(group?: GroupIdentifier): Promise<void> { }
@@ -325,6 +337,13 @@ export class TestActivityService implements IActivityService {
 	showViewActivity(viewId: string, badge: IActivity): IDisposable {
 		return this;
 	}
+	readonly onDidChangeViewTitleBadge = Event.None;
+	showViewTitleBadge(viewId: string, badge: IViewTitleBadge): IDisposable {
+		return this;
+	}
+	getViewTitleBadge(viewId: string): IViewTitleBadge | undefined {
+		return undefined;
+	}
 	showAccountsActivity(activity: IActivity): IDisposable {
 		return this;
 	}
@@ -420,6 +439,10 @@ export class TestWorkspaceTrustManagementService extends Disposable implements I
 		return toDisposable(() => this.trustedAuthorities.delete(entry));
 	}
 
+	registerTrustAuthorityMapping(_mapping: IWorkspaceTrustAuthorityMapping): IDisposable {
+		return Disposable.None;
+	}
+
 	async setTrustedUris(folders: URI[]): Promise<void> {
 		this.trustedUris = new ResourceSet(folders);
 	}
@@ -433,6 +456,14 @@ export class TestWorkspaceTrustManagementService extends Disposable implements I
 	}
 
 	canSetWorkspaceTrust(): boolean {
+		throw new Error('Method not implemented.');
+	}
+
+	isWorkspaceTrustSourceResolved(): boolean {
+		return true;
+	}
+
+	async resolveWorkspaceTrust(): Promise<void> {
 		throw new Error('Method not implemented.');
 	}
 
@@ -523,7 +554,8 @@ export class TestMarkerService implements IMarkerService {
 	onMarkerChanged = Event.None;
 
 	getStatistics(): MarkerStatistics { throw new Error('Method not implemented.'); }
-	changeOne(owner: string, resource: URI, markers: IMarkerData[]): void { }
+	isSourceTruncated(resource: URI): boolean { return false; }
+	changeOne(owner: string, resource: URI, markers: IMarkerData[], options?: IMarkerChangeOptions): void { }
 	changeAll(owner: string, data: IResourceMarker[]): void { }
 	remove(owner: string, resources: URI[]): void { }
 	read(filter?: { owner?: string | undefined; resource?: URI | undefined; severities?: number | undefined; take?: number | undefined } | undefined): IMarker[] { return []; }

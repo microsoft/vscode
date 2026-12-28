@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -18,11 +19,10 @@ import { NullRemoteAgentHostService } from '../../../../../platform/agentHost/co
 import type { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { createChatState, createSessionState, CustomizationType, SessionStatus, StateComponents, type ChatState, type ComponentToState, type Customization, type SessionState } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { FileService } from '../../../../../platform/files/common/fileService.js';
-import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
+import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import type { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import type { IPathService } from '../../../../services/path/common/pathService.js';
+import { TestCopilotHomeService } from '../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { IChatDebugModelTurnEvent, IChatDebugEventFileListContent, IChatDebugEventCustomizationSummaryContent, type IChatDebugLogProvider, type IChatDebugService } from '../../common/chatDebugService.js';
 import { AgentHostAgentDebugLogEnabledSettingId } from '../../common/promptSyntax/promptTypes.js';
 import type { IAgentHostCustomizationService } from '../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
@@ -414,8 +414,7 @@ suite('AgentHostChatDebugContribution - live refresh', () => {
 	}
 
 	function setup(sessionSub: IAgentSubscription<SessionState>, chatSubs: ReadonlyMap<string, IAgentSubscription<ChatState>>) {
-		const fileService = disposables.add(new FileService(new NullLogService()));
-		disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+		const fileService = createInMemoryFileService(disposables, Schemas.file);
 		let provider: IChatDebugLogProvider | undefined;
 		const refreshes: string[] = [];
 		const chatDebugService = new class extends mock<IChatDebugService>() {
@@ -441,23 +440,18 @@ suite('AgentHostChatDebugContribution - live refresh', () => {
 				return subscription as IAgentSubscription<ComponentToState[T]> | undefined;
 			}
 		}();
-		const pathService = new class extends mock<IPathService>() {
-			override userHome(): URI;
-			override userHome(): Promise<URI>;
-			override userHome(): URI | Promise<URI> {
-				return URI.file('/home/user');
-			}
-		}();
+		const copilotHomeService = new TestCopilotHomeService(URI.file('/home/user'));
 		const environmentService = new class extends mock<IWorkbenchEnvironmentService>() {
 			override readonly userRoamingDataHome = URI.file('/user');
 		}();
 		const customizationService = new class extends mock<IAgentHostCustomizationService>() {
 			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations(): readonly Customization[] { return []; }
 		}();
-		disposables.add(new AgentHostChatDebugContribution(
+		const contribution = disposables.add(new AgentHostChatDebugContribution(
 			chatDebugService,
 			fileService,
-			pathService,
+			copilotHomeService,
 			new NullRemoteAgentHostService(),
 			agentHostService,
 			new TestConfigurationService({ [AgentHostAgentDebugLogEnabledSettingId]: true }),
@@ -473,8 +467,33 @@ suite('AgentHostChatDebugContribution - live refresh', () => {
 			await timeout(1000);
 			return refreshes.length;
 		};
-		return { open, settled };
+		return { open, settled, contribution, fileService };
 	}
+
+	test('keeps only the unfinished line between reads of a large event log', async () => {
+		const { open, contribution, fileService } = setup(fakeSubscription<SessionState>(undefined).subscription, new Map());
+		const uri = URI.file('/home/user/.copilot/session-state/raw-id/events.jsonl');
+		const line = (id: string, content: string) => JSON.stringify({ type: 'user.message', id, parentId: null, timestamp: '2026-01-01T00:00:00Z', data: { content } }) + '\n';
+		const large = 'x'.repeat(128 * 1024);
+		const log = VSBuffer.fromString(line('a', large) + line('b', '€') + line('c', large));
+
+		// Split the second record in the middle of a UTF-8 character.
+		const split = log.buffer.indexOf(0xE2) + 1;
+		await fileService.writeFile(uri, log.slice(0, split));
+		await open();
+		const cacheKey = '_liveRead';
+		const partial = contribution[cacheKey]!.pendingBytes;
+
+		await fileService.writeFile(uri, log);
+		await open();
+		const { pendingBytes, records } = contribution[cacheKey]!;
+		assert.deepStrictEqual({
+			partialPinsRead: partial.buffer.buffer.byteLength >= split,
+			remainingBytes: pendingBytes.buffer.buffer.byteLength,
+			ids: records.map(record => record.id),
+			content: records[1].data.content,
+		}, { partialPinsRead: false, remainingBytes: 0, ids: ['a', 'b', 'c'], content: '€' });
+	});
 
 	test('binds the default chat once the session state that was still loading advertises it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const sessionSub = fakeSubscription<SessionState>(undefined);

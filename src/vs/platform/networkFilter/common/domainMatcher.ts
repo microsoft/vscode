@@ -185,6 +185,22 @@ function normalizeEmbeddedIpv4(value: string): string | undefined {
 	return `${high >>> 8}.${high & 0xff}.${low >>> 8}.${low & 0xff}`;
 }
 
+function isLoopbackOrUnspecifiedAddress(domain: string): boolean {
+	if (domain === '[::]' || domain === '[::1]') {
+		return true;
+	}
+	const address = domain.startsWith('[') ? normalizeEmbeddedIpv4(domain) : domain;
+	return address !== undefined
+		&& (/^(?:0|127)\.(?:\d{1,3}\.){2}\d{1,3}$/.test(address)
+			&& address.split('.').every(octet => Number(octet) <= 255));
+}
+
+function deniesLocalAddresses(pattern: string): boolean {
+	const normalizedPattern = normalizeDomainPattern(pattern);
+	return normalizedPattern === 'localhost' || normalizedPattern === '*.localhost'
+		|| (normalizedPattern !== undefined && isLoopbackOrUnspecifiedAddress(normalizedPattern));
+}
+
 /**
  * Extracts the domain portion from a pattern string.
  * If the pattern contains `://`, it is parsed as a URI and the authority is returned.
@@ -241,11 +257,23 @@ export function extractDomainFromUri(uri: URI): string | undefined {
 }
 
 /**
+ * Checks deny rules, including alternate loopback and unspecified address forms.
+ */
+export function isDomainDenied(domain: string, deniedPatterns: readonly string[]): boolean {
+	if (deniedPatterns.length === 0) {
+		return false;
+	}
+	const isLocalDestination = domain === 'localhost' || domain.endsWith('.localhost') || isLoopbackOrUnspecifiedAddress(domain);
+	return deniedPatterns.some(pattern => (isLocalDestination && deniesLocalAddresses(pattern))
+		|| matchesDomainPattern(domain, pattern));
+}
+
+/**
  * Determines whether a domain is allowed based on allow and deny lists.
  *
  * Rules:
  * - If both lists are empty, the domain is denied (restrictive default).
- * - Denied patterns take precedence: if the domain matches any denied pattern, it is blocked.
+ * - Denied patterns take precedence. Denying localhost or a loopback/unspecified address blocks other local address forms and reserved localhost subdomains.
  * - If only denied patterns are configured (allowed is empty), any non-denied domain is allowed.
  * - If allowed patterns are configured, the domain must match at least one to be allowed.
  *
@@ -261,7 +289,7 @@ export function isDomainAllowed(domain: string, allowedPatterns: readonly string
 	}
 
 	// Denied patterns take precedence.
-	if (deniedPatterns.some(pattern => matchesDomainPattern(domain, pattern))) {
+	if (isDomainDenied(domain, deniedPatterns)) {
 		return false;
 	}
 

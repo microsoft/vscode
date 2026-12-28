@@ -33,12 +33,16 @@ import { registerAgentHostCoreServices, registerAgentHostHostServices } from './
 import { StrictServiceCollection } from '../../instantiation/common/strictServiceCollection.js';
 import { IAgentSdkDownloader, type IAgentSdkDownloadProgress } from './agentSdkDownloader.js';
 import { IByokLmBridgeRegistry, NullByokLmBridgeRegistry } from './byokLmBridgeRegistry.js';
+import { AgentHostClientCommandsRegistry, IAgentHostClientCommandsRegistry } from './agentHostClientCommandsRegistry.js';
 import { registerPendingEditContentProvider } from './copilot/pendingEditContentStore.js';
 import { SessionDataService } from './sessionDataService.js';
 import { CompatibleAgentHostDatabase } from './compatibleAgentHostDatabase.js';
 import { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
+import type { AgentHostStartupPhase } from '../common/agentHostProcessExit.js';
 import { AgentHostClientConnectionService, IAgentHostClientConnectionService } from './agentHostClientConnectionService.js';
+import { AgentHostSystemWakeService, IAgentHostSystemWakeService } from './agentHostSystemWakeService.js';
+import { AgentHostMacAccessibilityTrustService, IAgentHostMacAccessibilityTrustService } from './agentHostMacAccessibilityTrustService.js';
 import { AgentHostSessionTitleController, IAgentHostSessionTitleController } from './agentHostSessionTitleController.js';
 import { AgentHostLocalTurns, IAgentHostLocalTurns } from './agentHostLocalTurns.js';
 import { IAgentHostGitHubService } from './agentHostGitHubService.js';
@@ -59,8 +63,12 @@ export interface ICreateAgentHostRuntimeOptions {
 	 * unavailable variant but still register the same complete service graph.
 	 */
 	readonly byok: { readonly kind: 'renderer'; readonly bridgeRegistry: IByokLmBridgeRegistry } | { readonly kind: 'unavailable' };
+	/** Windows whose commands extension processes may run; only the utility-process host has one. Omitted means unavailable. */
+	readonly clientCommandsRegistry?: IAgentHostClientCommandsRegistry;
 	/** Only the local utility-process host supports on-device models; omitted means unavailable. */
 	readonly localModel?: { readonly kind: 'localUtilityProcess' } | { readonly kind: 'unavailable' };
+	/** Called as startup reaches each phase, so a crash can be attributed to the phase it interrupted. */
+	readonly onStartupPhase?: (phase: AgentHostStartupPhase) => void;
 }
 
 export interface IAgentHostRuntime extends IDisposable {
@@ -118,6 +126,7 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 		const orchestratorDatabase = infrastructure.add(new CompatibleAgentHostDatabase(
 			joinPath(environmentService.appSettingsHome, 'globalStorage', 'agent-host.db').fsPath,
 		));
+		options.onStartupPhase?.('database');
 		await orchestratorDatabase.initialize();
 		const sessionDataService = new SessionDataService(URI.file(environmentService.userDataPath), fileService, logService, undefined, orchestratorDatabase.identity);
 		const services = new StrictServiceCollection(
@@ -128,6 +137,8 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 			[IProductService, productService],
 		);
 		services.set(IAgentHostClientConnectionService, infrastructure.add(new AgentHostClientConnectionService()));
+		services.set(IAgentHostSystemWakeService, infrastructure.add(new AgentHostSystemWakeService(logService)));
+		services.set(IAgentHostMacAccessibilityTrustService, new AgentHostMacAccessibilityTrustService());
 		const agentServiceOptions: IAgentServiceOptions = {
 			rootConfigResource: joinPath(environmentService.appSettingsHome, 'globalStorage', 'agent-host-config.json'),
 			providerConfigurations: options.providerConfigurations,
@@ -149,6 +160,7 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 		});
 		const { fetchFn } = foundation;
 		startup.mark('configuration', { since: 'bootstrapStart' });
+		options.onStartupPhase?.('telemetry');
 		const telemetryService = await createAgentHostTelemetryService({
 			environmentService,
 			productService,
@@ -161,9 +173,11 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 			requestService: foundation.requestService,
 		});
 		startup.mark('telemetry', { since: 'configuration' });
+		options.onStartupPhase?.('services');
 		services.set(ITelemetryService, telemetryService);
 		const byokBridgeRegistry = options.byok.kind === 'renderer' ? options.byok.bridgeRegistry : new NullByokLmBridgeRegistry();
 		services.set(IByokLmBridgeRegistry, byokBridgeRegistry);
+		services.set(IAgentHostClientCommandsRegistry, options.clientCommandsRegistry ?? new AgentHostClientCommandsRegistry(false));
 		registerAgentHostCoreServices(services, {
 			storageResource: agentServiceOptions.storageResource,
 			rootConfigResource: agentServiceOptions.rootConfigResource,
@@ -190,9 +204,9 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 			readNormalizedChat: (session, chat) => foundation.callbackAdapter.value.readNormalizedChat(session, chat),
 			readSessionValues: (session, keys) => sessionStateStore.readWithoutImport(session, keys),
 			persistSurfacedSessionTitle: (session, title) => foundation.callbackAdapter.value.persistSurfacedSessionTitle(session, title),
-			getGitHubToken: () => {
+			getGitHubToken: (session, chat, source) => {
 				const resource = foundation.gitHubEndpointService.getRepoResource();
-				return foundation.authenticationService.getAuthToken({ resource: resource.resource, scopes: resource.scopes_supported });
+				return foundation.authenticationService.getAuthToken({ resource: resource.resource, scopes: resource.scopes_supported, session: chat ?? session }, source);
 			},
 			getGitHubHost: () => foundation.gitHubEndpointService.getEnterpriseHost() ?? 'github.com',
 			gitHubService,
@@ -220,10 +234,8 @@ export async function createAgentHostRuntime(options: ICreateAgentHostRuntimeOpt
 		));
 		agentService = agentServiceComposition.agentService;
 		services.set(IAgentService, agentService);
-		// Freeze the migrate-legacy gate at host startup, before a setting toggled
-		// without a full restart can be live-propagated into the shared host.
-		agentService.primeMigrateLegacyGate();
 		agentServiceComposition.setContributions(instantiationService.invokeFunction(accessor => activateAgentHostContributions(accessor, instantiationService!)));
+		void agentServiceComposition.artifactRuntime.integrations.initialize().catch(error => logService.error('[ArtifactIntegrations] Failed to restore artifact automations', error));
 
 		const agentSdkDownloader = instantiationService.invokeFunction(accessor => accessor.get(IAgentSdkDownloader));
 		const startupPerformance = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostStartupPerformance));

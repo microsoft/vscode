@@ -6,8 +6,9 @@
 // Re-exports the protocol reducers and adds VS Code-specific helpers.
 // The actual reducer logic lives in the auto-generated protocol layer.
 
-// Re-export reducers from the protocol layer
+// Re-export reducers from the protocol layer and adopted extensions
 export { rootReducer, sessionReducer, chatReducer, changesetReducer, annotationsReducer, automationReducer, automationRunReducer, softAssertNever, isClientDispatchable } from './protocol/reducers.js';
+export { modelResponseReducer } from './protocol/extensions/ext-model-responses/reducer.js';
 
 import { AgentPermissionRequestKind, readAgentPermissionRequestMeta } from '../meta/agentPermissionRequestMeta.js';
 import { readToolCallMeta, type ToolKind } from '../meta/agentToolCallMeta.js';

@@ -10,8 +10,7 @@ import { Emitter } from '../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, ISettableObservable, observableValue } from '../../../base/common/observable.js';
 import Severity from '../../../base/common/severity.js';
-import { URI, UriComponents } from '../../../base/common/uri.js';
-import { generateUuid } from '../../../base/common/uuid.js';
+import { URI } from '../../../base/common/uri.js';
 import * as nls from '../../../nls.js';
 import { ContextKeyExpr, IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -19,9 +18,9 @@ import { IDialogService, IPromptButton } from '../../../platform/dialogs/common/
 import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import { LogLevel } from '../../../platform/log/common/log.js';
 import { IAllowedMcpServersService } from '../../../platform/mcp/common/mcpManagement.js';
+import { McpServerPolicyValues } from '../../../platform/mcp/common/allowedMcpServers.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
 import { ISecretStorageService } from '../../../platform/secrets/common/secrets.js';
-import { IWorkbenchMcpGatewayService } from '../../contrib/mcp/common/mcpGatewayService.js';
 import { IMcpMessageTransport, IMcpRegistry } from '../../contrib/mcp/common/mcpRegistryTypes.js';
 import { extensionPrefixedIdentifier, McpCollectionDefinition, McpCollectionProvenance, McpCollectionSortOrder, McpConnectionState, McpServerDefinition, McpServerLaunch, McpServerTransportType, McpServerTrust, mcpOAuthClientSecretStorageKey, UserInteractionRequiredError } from '../../contrib/mcp/common/mcpTypes.js';
 import { IMcpEnterpriseManagedAuthIdpConfig, mcpEnterpriseManagedAuthIdpSection } from '../../contrib/mcp/common/mcpConfiguration.js';
@@ -45,13 +44,13 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 	private readonly _servers = new Map<number, ExtHostMcpServerLaunch>();
 	private readonly _serverDefinitions = new Map<number, McpServerDefinition>();
 	private readonly _serverRequestUrls = new Map<number, Set<string>>();
+	private readonly _serverPolicyValues = new Map<number, McpServerPolicyValues>();
 	private readonly _serverAuthTracking = new McpServerAuthTracker();
 	private readonly _proxy: Proxied<ExtHostMcpShape>;
 	private readonly _collectionDefinitions = this._register(new DisposableMap<string, {
 		servers: ISettableObservable<readonly McpServerDefinition[]>;
 		dispose(): void;
 	}>());
-	private readonly _gateways = this._register(new DisposableMap<string, DisposableStore>());
 
 	constructor(
 		private readonly _extHostContext: IExtHostContext,
@@ -65,7 +64,6 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		@IExtensionService private readonly _extensionService: IExtensionService,
 		@IContextKeyService private readonly _contextKeyService: IContextKeyService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
-		@IWorkbenchMcpGatewayService private readonly _mcpGatewayService: IWorkbenchMcpGatewayService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@ISecretStorageService private readonly _secretStorageService: ISecretStorageService,
 		@IAllowedMcpServersService private readonly _allowedMcpServersService: IAllowedMcpServersService,
@@ -80,7 +78,7 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 					continue;
 				}
 				for (const url of urls) {
-					const allowed = this._allowedMcpServersService.isServerAllowed({ name: definition.label, url });
+					const allowed = this._allowedMcpServersService.isServerAllowed({ name: definition.label, url, policyValues: this._serverPolicyValues.get(id) });
 					if (allowed !== true) {
 						this.$onDidChangeState(id, { state: McpConnectionState.Kind.Error, message: allowed.value });
 						proxy.$stopMcp(id);
@@ -115,15 +113,19 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 				const ser = await proxy.$expandEnvironmentVariables(McpServerLaunch.toSerialized(launch), serverDefinition.environmentVariableExpansion);
 				return McpServerLaunch.fromSerialized(ser);
 			},
+			resolvePolicyVariables: values => proxy.$resolveMcpPolicyVariables(values),
 			start: (_collection, serverDefiniton, resolveLaunch, options) => {
 				const id = ++this._serverIdCounter;
 				const launch = new ExtHostMcpServerLaunch(
 					_extHostContext.extensionHostKind,
-					() => proxy.$stopMcp(id),
-					msg => proxy.$sendMessage(id, JSON.stringify(msg)),
+					id,
+					proxy,
 				);
 				this._servers.set(id, launch);
 				this._serverDefinitions.set(id, serverDefiniton);
+				if (options?.policyValues) {
+					this._serverPolicyValues.set(id, options.policyValues);
+				}
 				if (resolveLaunch.type === McpServerTransportType.HTTP) {
 					this._serverRequestUrls.set(id, new Set([resolveLaunch.uri.toString(true)]));
 				}
@@ -233,7 +235,13 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 			throw new CancellationError();
 		}
 
-		const allowed = this._allowedMcpServersService.isServerAllowed({ name: definition.label, url });
+		const values = this._allowedMcpServersService.getServerPolicyVariableValues();
+		const policyValues = values.length ? await this._proxy.$resolveMcpPolicyVariables(values) : {};
+		if (!this._serverDefinitions.has(id)) {
+			throw new CancellationError();
+		}
+		this._serverPolicyValues.set(id, policyValues);
+		const allowed = this._allowedMcpServersService.isServerAllowed({ name: definition.label, url, policyValues });
 		if (allowed !== true) {
 			return allowed.value;
 		}
@@ -254,6 +262,7 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 			this._servers.delete(id);
 			this._serverDefinitions.delete(id);
 			this._serverRequestUrls.delete(id);
+			this._serverPolicyValues.delete(id);
 			this._serverAuthTracking.untrack(id);
 		}
 	}
@@ -561,38 +570,6 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		this._telemetryService.publicLog2<IAuthMetadataSource, McpAuthSetupClassification>('mcp/authSetup', data);
 	}
 
-	async $startMcpGateway(chatSessionResource?: UriComponents): Promise<{ servers: { label: string; address: URI }[]; gatewayId: string } | undefined> {
-		const result = await this._mcpGatewayService.createGateway(
-			this._extHostContext.extensionHostKind === ExtensionHostKind.Remote,
-			chatSessionResource ? URI.revive(chatSessionResource) : undefined,
-		);
-		if (!result) {
-			return undefined;
-		}
-
-		if (this._store.isDisposed) {
-			result.dispose();
-			return undefined;
-		}
-
-		const gatewayId = generateUuid();
-		const store = new DisposableStore();
-		store.add(result);
-		store.add(result.onDidChangeServers(servers => {
-			this._proxy.$onDidChangeGatewayServers(gatewayId, servers.map(s => ({ label: s.label, address: s.address })));
-		}));
-		this._gateways.set(gatewayId, store);
-
-		return {
-			servers: result.servers.map(s => ({ label: s.label, address: s.address })),
-			gatewayId,
-		};
-	}
-
-	$disposeMcpGateway(gatewayId: string): void {
-		this._gateways.deleteAndDispose(gatewayId);
-	}
-
 	private async loginPrompt(mcpLabel: string, providerLabel: string, recreatingSession: boolean): Promise<boolean> {
 		const message = recreatingSession
 			? nls.localize('confirmRelogin', "The MCP Server Definition '{0}' wants you to authenticate to {1}.", mcpLabel, providerLabel)
@@ -623,6 +600,7 @@ export class MainThreadMcp extends Disposable implements MainThreadMcpShape {
 		this._servers.clear();
 		this._serverDefinitions.clear();
 		this._serverRequestUrls.clear();
+		this._serverPolicyValues.clear();
 		this._serverAuthTracking.clear();
 		super.dispose();
 	}
@@ -661,14 +639,22 @@ class ExtHostMcpServerLaunch extends Disposable implements IMcpMessageTransport 
 
 	constructor(
 		extHostKind: ExtensionHostKind,
-		public readonly stop: () => void,
-		public readonly send: (message: MCP.JSONRPCMessage) => void,
+		private readonly _serverId: number,
+		private readonly _proxy: Proxied<ExtHostMcpShape>,
 	) {
 		super();
 
 		this._register(disposableTimeout(() => {
 			this.pushLog(LogLevel.Info, `Starting server from ${extensionHostKindToString(extHostKind)} extension host`);
 		}));
+	}
+
+	public stop(): Promise<void> {
+		return this._proxy.$stopMcp(this._serverId);
+	}
+
+	public send(message: MCP.JSONRPCMessage): Promise<void> {
+		return this._proxy.$sendMessage(this._serverId, JSON.stringify(message));
 	}
 
 	public extHostDispose() {

@@ -30,15 +30,15 @@ test('Connected defaults do not surface the theme active-top accent', async ({ p
 		};
 	});
 	expect(colors).toEqual({
-		capTop: 'rgb(42, 43, 44)',
+		capTop: 'rgb(36, 37, 38)',
 		capRadius: '7px',
-		structuralBoundary: '#2a2b2c',
+		structuralBoundary: '#242526',
 		themeActiveTop: '#3994bc',
 		shoulder: {
 			bottom: '0px',
 			height: '7px',
 			radius: '7px',
-			color: 'rgb(42, 43, 44)',
+			color: 'rgb(36, 37, 38)',
 		},
 	});
 });

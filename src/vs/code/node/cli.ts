@@ -5,11 +5,11 @@
 
 import { ChildProcess, spawn, SpawnOptions, StdioOptions } from 'child_process';
 import { chmodSync, existsSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
-import { homedir, tmpdir } from 'os';
-import { startProfiling, ProfilingSession, Target } from '../../base/node/profiling.js';
+import { homedir, release, tmpdir } from 'os';
+import { startProfiling, ProfilingSession, StartOptions } from '../../base/node/profiling.js';
 import { Event } from '../../base/common/event.js';
 import { isAbsolute, resolve, join, dirname } from '../../base/common/path.js';
-import { IProcessEnvironment, isMacintosh, isWindows } from '../../base/common/platform.js';
+import { IProcessEnvironment, isLinux, isMacintosh, isWindows } from '../../base/common/platform.js';
 import { randomPort } from '../../base/common/ports.js';
 import { whenDeleted, writeFileSync } from '../../base/node/pfs.js';
 import { findFreePort } from '../../base/node/ports.js';
@@ -405,7 +405,7 @@ export async function main(argv: string[]): Promise<void> {
 			processCallbacks.push(async _child => {
 
 				class Profiler {
-					static async start(name: string, filenamePrefix: string, opts: { port: number; tries?: number; target?: (targets: Target[]) => Target }) {
+					static async start(name: string, filenamePrefix: string, opts: StartOptions) {
 
 						let session: ProfilingSession;
 						try {
@@ -437,8 +437,16 @@ export async function main(argv: string[]): Promise<void> {
 				}
 
 				try {
-					// load and start profiler
-					const mainProfileRequest = Profiler.start('main', filenamePrefix, { port: portMain });
+					const mainOptions: StartOptions = { port: portMain };
+					if (isLinux) {
+						// Before Linux 6.11, frequent SIGPROF can keep restarting Chromium's tmpfs fallocate (linux ca86a5d2f9fe).
+						const [major, minor] = release().split('.', 2).map(Number);
+						if (major < 6 || (major === 6 && minor < 11)) {
+							mainOptions.samplingInterval = 1000;
+						}
+					}
+
+					const mainProfileRequest = Profiler.start('main', filenamePrefix, mainOptions);
 					const extHostProfileRequest = Profiler.start('extHost', filenamePrefix, { port: portExthost, tries: 300 });
 					const rendererProfileRequest = Profiler.start('renderer', filenamePrefix, {
 						port: portRenderer,

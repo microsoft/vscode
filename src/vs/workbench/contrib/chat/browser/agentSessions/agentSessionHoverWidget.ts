@@ -22,9 +22,9 @@ import { IChatModel } from '../../common/model/chatModel.js';
 import { ChatViewModel } from '../../common/model/chatViewModel.js';
 import { IChatWidgetService } from '../chat.js';
 import { ChatListWidget } from '../widget/chatListWidget.js';
-import { AgentSessionProviders, getAgentSessionProvider, getAgentSessionProviderIcon, getAgentSessionProviderName } from './agentSessions.js';
+import { getAgentSessionProvider, getAgentSessionProviderIcon } from './agentSessions.js';
 import { IAgentSessionsService } from './agentSessionsService.js';
-import { AgentSessionStatus, getAgentChangesSummary, hasValidDiff, IAgentSession } from './agentSessionsModel.js';
+import { AgentSessionStatus, getNonEmptyAgentChangesSummary, IAgentSession } from './agentSessionsModel.js';
 import './media/agentSessionHoverWidget.css';
 
 const HEADER_HEIGHT = 60;
@@ -148,6 +148,8 @@ export class AgentSessionHoverWidget extends Disposable {
 					renderStyle: 'compact',
 					noHeader: true,
 					editable: false,
+					// A read-only preview: the widget that shows the chat docks its questions and approvals, which the preview must not take
+					renderInputRequests: false,
 				},
 				currentChatMode: () => ChatModeKind.Ask,
 			}
@@ -191,10 +193,9 @@ export class AgentSessionHoverWidget extends Disposable {
 
 		// Provider icon + name + Duration or start time
 		const providerType = getAgentSessionProvider(session.providerType);
-		const provider = providerType ?? AgentSessionProviders.Local;
-		const providerIcon = getAgentSessionProviderIcon(provider);
+		const providerIcon = providerType ? getAgentSessionProviderIcon(providerType) : session.icon;
 		dom.append(detailsRow, renderIcon(providerIcon));
-		dom.append(detailsRow, dom.$('span', undefined, getAgentSessionProviderName(provider)));
+		dom.append(detailsRow, dom.$('span', undefined, session.providerLabel));
 		dom.append(detailsRow, dom.$('span.separator', undefined, '•'));
 
 		if (session.timing.lastRequestEnded && session.timing.lastRequestStarted) {
@@ -219,9 +220,9 @@ export class AgentSessionHoverWidget extends Disposable {
 		const observed = this.agentSessionsService.model.observeSession(session.resource);
 		this._register(autorun(reader => {
 			const latest = observed.read(reader) ?? session;
-			const diff = getAgentChangesSummary(latest.changes);
+			const diff = getNonEmptyAgentChangesSummary(latest.changes);
 			dom.clearNode(diffContainer);
-			if (diff && hasValidDiff(latest.changes)) {
+			if (diff) {
 				diffSeparator.style.display = '';
 				diffContainer.style.display = '';
 				if (diff.files > 0) {
@@ -283,9 +284,8 @@ export class AgentSessionHoverWidget extends Disposable {
 
 		// Provider icon + name + Duration or start time
 		const providerType = getAgentSessionProvider(session.providerType);
-		const provider = providerType ?? AgentSessionProviders.Local;
-		const providerIcon = getAgentSessionProviderIcon(provider);
-		const providerName = getAgentSessionProviderName(provider);
+		const providerIcon = providerType ? getAgentSessionProviderIcon(providerType) : session.icon;
+		const providerName = session.providerLabel;
 		let timeLabel: string;
 		if (session.timing.lastRequestEnded && session.timing.lastRequestStarted) {
 			const duration = this.toDuration(session.timing.lastRequestStarted, session.timing.lastRequestEnded, true);
@@ -297,8 +297,8 @@ export class AgentSessionHoverWidget extends Disposable {
 		details.push(`$(${providerIcon.id}) ${providerName} • ${timeLabel}`);
 
 		// Diff information
-		const diff = getAgentChangesSummary(session.changes);
-		if (diff && hasValidDiff(session.changes)) {
+		const diff = getNonEmptyAgentChangesSummary(session.changes);
+		if (diff) {
 			const diffParts: string[] = [];
 			if (diff.files > 0) {
 				diffParts.push(diff.files === 1 ? localize('tooltip.file', "1 file") : localize('tooltip.files', "{0} files", diff.files));
@@ -309,9 +309,7 @@ export class AgentSessionHoverWidget extends Disposable {
 			if (diff.deletions > 0) {
 				diffParts.push(`-${diff.deletions}`);
 			}
-			if (diffParts.length > 0) {
-				details.push(diffParts.join(' '));
-			}
+			details.push(diffParts.join(' '));
 		}
 
 		// Status (only show if not completed)
@@ -342,7 +340,7 @@ export class AgentSessionHoverWidget extends Disposable {
 		let statusLabel: string;
 		switch (status) {
 			case AgentSessionStatus.NeedsInput:
-				statusLabel = localize('agentSessionNeedsInput', "Needs Attention");
+				statusLabel = localize('agentSessionNeedsInput', "Needs input");
 				break;
 			case AgentSessionStatus.InProgress:
 				statusLabel = localize('agentSessionInProgress', "In Progress");

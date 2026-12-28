@@ -4,13 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../base/common/async.js';
+import { mkdir, mkdtemp, realpath, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { DeferredPromise, timeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { join, parse, win32 } from '../../../base/common/path.js';
+import { isWindows } from '../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { IChannel, IChannelClient } from '../../../base/parts/ipc/common/ipc.js';
+import { IChannel, IChannelClient, ProxyChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
+import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledError } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { readGithubEnvironmentOptions, ServerAgentHostManager, type IServerAgentHostManagerOptions } from '../../node/serverAgentHostManager.js';
@@ -22,6 +29,7 @@ class MockChannel implements IChannel {
 	private readonly _listeners = new Map<string, Emitter<unknown>>();
 	private readonly _callResults = new Map<string, unknown>();
 	readonly calls: { command: string; arg: unknown }[] = [];
+	onCall: ((command: string) => void) | undefined;
 
 	getEmitter(event: string): Emitter<unknown> {
 		let emitter = this._listeners.get(event);
@@ -38,6 +46,7 @@ class MockChannel implements IChannel {
 
 	call<T>(command: string, _arg?: unknown): Promise<T> {
 		this.calls.push({ command, arg: _arg });
+		this.onCall?.(command);
 		return Promise.resolve((this._callResults.get(command) ?? undefined) as T);
 	}
 
@@ -63,6 +72,10 @@ class MockAgentHostStarter implements IAgentHostStarter {
 	readonly agentHostChannel = new MockChannel();
 	readonly loggerChannel: MockChannel;
 	readonly connectionTrackerChannel = new MockChannel();
+	/** Replaces {@link connectionTrackerChannel} for tests that need the real proxy channel's event handling. */
+	connectionTrackerOverride: IChannel | undefined;
+	/** Runs while the host is shutting down, before shutdown resolves. */
+	onShutdown: (() => void) | undefined;
 	readonly managementChannel = new MockChannel();
 
 	constructor() {
@@ -88,7 +101,7 @@ class MockAgentHostStarter implements IAgentHostStarter {
 					case AgentHostIpcChannels.Logger:
 						return this.loggerChannel as unknown as T;
 					case AgentHostIpcChannels.ConnectionTracker:
-						return this.connectionTrackerChannel as unknown as T;
+						return (this.connectionTrackerOverride ?? this.connectionTrackerChannel) as unknown as T;
 					case AgentHostIpcChannels.Management:
 						return this.managementChannel as unknown as T;
 					default:
@@ -100,7 +113,10 @@ class MockAgentHostStarter implements IAgentHostStarter {
 			client,
 			store,
 			onDidProcessExit: this._onDidProcessExit.event,
-			shutdown: async () => { this.shutdownCount++; },
+			shutdown: async () => {
+				this.shutdownCount++;
+				this.onShutdown?.();
+			},
 		};
 	}
 
@@ -213,6 +229,14 @@ suite('ServerAgentHostManager', () => {
 		starter.connectionTrackerChannel.getEmitter('onDidChangeConnectionCount').fire(count);
 	}
 
+	function fireGitHubEnvironmentRegistered(registered: boolean): void {
+		starter.connectionTrackerChannel.getEmitter('onDidChangeGitHubEnvironmentRegistered').fire(registered);
+	}
+
+	function fireScheduledWork(hasScheduledWork: boolean): void {
+		starter.connectionTrackerChannel.getEmitter('onDidChangeScheduledWork').fire(hasScheduledWork);
+	}
+
 	test('no lifetime token initially', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
@@ -224,7 +248,7 @@ suite('ServerAgentHostManager', () => {
 		roots: ['/project'], name: 'build-machine', live: true,
 	};
 
-	test('consumes GitHub environment credentials without delegating them to relay clients', () => {
+	test('consumes only trusted GitHub environment bootstrap fields', () => {
 		const env = { VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS: JSON.stringify({ ...githubEnvironment, useLocalCredentials: true }) };
 		assert.deepStrictEqual({ options: readGithubEnvironmentOptions(env), env }, {
 			options: githubEnvironment, env: {},
@@ -235,12 +259,48 @@ suite('ServerAgentHostManager', () => {
 		assert.strictEqual(readGithubEnvironmentOptions({}), undefined);
 	});
 
+	test('keeps GitHub environment filesystem grants separate from projects and the default directory', () => {
+		const options = { ...githubEnvironment, roots: ['C:\\project', 'C:\\', 'Q:\\'], optionalRoots: ['C:\\', 'Q:\\'], projects: ['C:\\project'], defaultDirectory: 'C:\\project' };
+		const env = { VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS: JSON.stringify(options) };
+		assert.deepStrictEqual({ options: readGithubEnvironmentOptions(env), env }, { options, env: {} });
+	});
+
+	(isWindows ? test : test.skip)('normalizes only extended Windows drive roots in GitHub environment bootstrap', () => {
+		const directory = `\\\\?\\Q:\\${'directory\\'.repeat(30)}`;
+		const options = {
+			...githubEnvironment,
+			roots: ['\\\\?\\C:\\', '\\\\?\\Q:\\', directory],
+			optionalRoots: ['\\\\?\\Q:\\'],
+			projects: ['\\\\?\\C:\\', directory],
+			defaultDirectory: '\\\\?\\C:\\',
+		};
+		assert.deepStrictEqual(readGithubEnvironmentOptions({ VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS: JSON.stringify(options) }), {
+			...options,
+			roots: ['C:\\', 'Q:\\', directory],
+			optionalRoots: ['Q:\\'],
+			projects: ['C:\\', directory],
+			defaultDirectory: 'C:\\',
+		});
+	});
+
 	test('rejects malformed GitHub environment bootstrap and still removes the credential', () => {
 		for (const value of [
 			'', 'null', '{}', JSON.stringify({ ...githubEnvironment, baseUrl: 'https://untrusted.example' }),
 			JSON.stringify({ ...githubEnvironment, credential: '' }),
 			JSON.stringify({ ...githubEnvironment, roots: [] }),
 			JSON.stringify({ ...githubEnvironment, roots: [123] }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: null }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: [123] }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: [''] }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: ['/not-granted'] }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: ['/project'], projects: ['/project'] }),
+			JSON.stringify({ ...githubEnvironment, optionalRoots: ['/project'], defaultDirectory: '/project' }),
+			JSON.stringify({ ...githubEnvironment, projects: null }),
+			JSON.stringify({ ...githubEnvironment, projects: [123] }),
+			JSON.stringify({ ...githubEnvironment, projects: [''] }),
+			JSON.stringify({ ...githubEnvironment, defaultDirectory: null }),
+			JSON.stringify({ ...githubEnvironment, defaultDirectory: 123 }),
+			JSON.stringify({ ...githubEnvironment, defaultDirectory: '' }),
 			JSON.stringify({ ...githubEnvironment, accountId: 'not-an-owner' }),
 			JSON.stringify({ ...githubEnvironment, name: '' }),
 			JSON.stringify({ ...githubEnvironment, name: null }),
@@ -269,10 +329,50 @@ suite('ServerAgentHostManager', () => {
 		}, {
 			ready: ['environment-123', 'environment-123'],
 			configurations: [
-				{ command: 'configureMissionControl', arg: [githubEnvironment] },
-				{ command: 'configureMissionControl', arg: [githubEnvironment] },
+				{ command: 'configureMissionControl', arg: [{ ...githubEnvironment, useLocalCredentials: true }] },
+				{ command: 'configureMissionControl', arg: [{ ...githubEnvironment, useLocalCredentials: true }] },
 			],
 		});
+	});
+
+	test('installs the host OAuth credential before registration and reinstalls it after a crash', async () => {
+		const authentication = new DeferredPromise<void>();
+		const authenticationRequested = new DeferredPromise<void>();
+		starter.managementChannel.onCall = command => {
+			if (command === 'setHostExecutionCredentials') {
+				void authenticationRequested.complete();
+			}
+		};
+		starter.managementChannel.setCallResult('setHostExecutionCredentials', authentication.p);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		const manager = createManager({ githubEnvironment });
+		await authenticationRequested.p;
+		assert.deepStrictEqual(starter.managementChannel.calls.map(call => call.command), ['setHostExecutionCredentials']);
+		await authentication.complete();
+		await manager.ensureStarted();
+		starter.fireProcessExit(1);
+		await manager.ensureStarted();
+		const expected = [[
+			{ resource: 'https://api.github.com', scopes: ['read:user', 'user:email'], token: 'test-credential' },
+			{ resource: 'https://api.github.com/repos', scopes: ['repo'], token: 'test-credential' },
+		]];
+		assert.deepStrictEqual(starter.managementChannel.calls.filter(call => call.command === 'setHostExecutionCredentials').map(call => call.arg), [expected, expected]);
+	});
+
+	test('does not register or report ready when the host credential is rejected', async () => {
+		starter.managementChannel.onCall = command => {
+			if (command === 'setHostExecutionCredentials') {
+				throw new Error('Rejected host execution credential');
+			}
+		};
+		const ready: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentReady: id => ready.push(id) });
+		await assert.rejects(manager.ensureStarted(), /Rejected host execution credential/);
+		assert.deepStrictEqual({
+			ready,
+			configured: starter.managementChannel.calls.some(call => call.command === 'configureMissionControl'),
+			disposed: starter.connectionStores.every(store => store.isDisposed),
+		}, { ready: [], configured: false, disposed: true });
 	});
 
 	test('does not report ready when GitHub environment registration fails', async () => {
@@ -283,6 +383,88 @@ suite('ServerAgentHostManager', () => {
 		assert.deepStrictEqual({ ready, disposed: starter.connectionStores.every(store => store.isDisposed) }, {
 			ready: [], disposed: true,
 		});
+	});
+
+	test('rechecks automatic GitHub environment roots after a crash without dropping explicit roots', async () => {
+		const directory = await realpath(await mkdtemp(join(tmpdir(), 'vscode-github-environment-')));
+		const drive = join(directory, 'drive');
+		try {
+			await mkdir(drive);
+			const configuration = { ...githubEnvironment, roots: [directory, drive], projects: [directory], defaultDirectory: directory, useLocalCredentials: true };
+			starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+			const manager = createManager({ githubEnvironment: { ...configuration, optionalRoots: [drive] } });
+			await manager.ensureStarted();
+			await rm(drive, { recursive: true });
+			starter.fireProcessExit(1);
+			await manager.ensureStarted();
+			await mkdir(drive);
+			starter.fireProcessExit(1);
+			await manager.ensureStarted();
+			assert.deepStrictEqual(starter.managementChannel.calls.filter(call => call.command === 'configureMissionControl').map(call => call.arg), [
+				[configuration],
+				[{ ...configuration, roots: [directory] }],
+				[configuration],
+			]);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	(isWindows ? test : test.skip)('keeps canonical Windows drive roots through GitHub environment registration', async () => {
+		const directory = await realpath(tmpdir());
+		const drive = parse(directory).root;
+		const project = win32.toNamespacedPath(directory);
+		const root = win32.toNamespacedPath(drive);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		for (const scope of [
+			{ roots: [project, root], optionalRoots: [root], projects: [project], defaultDirectory: project },
+			{ roots: [root], projects: [root], defaultDirectory: root },
+		]) {
+			const manager = createManager({
+				githubEnvironment: readGithubEnvironmentOptions({
+					VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS: JSON.stringify({ ...githubEnvironment, ...scope }),
+				}),
+			});
+			await manager.ensureStarted();
+		}
+		assert.deepStrictEqual(starter.managementChannel.calls.filter(call => call.command === 'configureMissionControl').map(call => call.arg), [
+			[{ ...githubEnvironment, roots: [project, drive], projects: [project], defaultDirectory: project, useLocalCredentials: true }],
+			[{ ...githubEnvironment, roots: [drive], projects: [drive], defaultDirectory: drive, useLocalCredentials: true }],
+		]);
+	});
+
+	test('preserves a structured GitHub environment configuration failure instead of reporting a missing ID', async () => {
+		const failure = new Error('Socket error', {
+			cause: Object.assign(new Error('Network timed out'), { code: 'ETIMEDOUT' }),
+		});
+		const diagnostic = getConnectionDiagnosticError(failure);
+		starter.managementChannel.setCallResult('configureMissionControl', { error: diagnostic });
+		const ready: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentReady: id => ready.push(id) });
+		let received: ReturnType<typeof getConnectionDiagnosticError> | undefined;
+		try {
+			await manager.ensureStarted();
+			assert.fail('Configuration must fail');
+		} catch (error) {
+			received = getConnectionDiagnosticError(error);
+		}
+		assert.deepStrictEqual({
+			error: received, ready,
+			lookedUpId: starter.managementChannel.calls.some(call => call.command === 'getMissionControlEnvironmentId'),
+			disposed: starter.connectionStores.every(store => store.isDisposed),
+		}, { error: diagnostic, ready: [], lookedUpId: false, disposed: true });
+	});
+
+	test('stops the GitHub environment without retrying when enterprise policy prohibits it', async () => {
+		starter.managementChannel.setCallResult('configureMissionControl', { error: getConnectionDiagnosticError(new MissionControlPolicyDisabledError('Disabled by policy')) });
+		const disabled: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentPolicyDisabled: reason => disabled.push(reason) });
+		await assert.rejects(manager.ensureStarted(), /Disabled by policy/);
+		starter.managementChannel.setCallResult('configureMissionControl', undefined);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		await manager.ensureStarted();
+		starter.connectionTrackerChannel.getEmitter('onDidWithdrawGitHubEnvironmentForPolicy').fire('Withdrawn by policy');
+		assert.deepStrictEqual({ disabled, starts: starter.startCount }, { disabled: ['Disabled by policy', 'Withdrawn by policy'], starts: 2 });
 	});
 
 	test('allows the CLI to gracefully shut down a registered GitHub environment', async () => {
@@ -371,28 +553,141 @@ suite('ServerAgentHostManager', () => {
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 	});
 
-	test('releases token only when both sessions and standalone WebSocket connections are zero', async () => {
+	test('releases token only when sessions, standalone WebSocket connections, client GitHub environment registration and scheduled Automation work are gone', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
-
-		fireActiveSessions(1);
-		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
-
-		fireConnectionCount(1);
-		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
-
-		fireActiveSessions(0);
-		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
-
-		fireConnectionCount(0);
-		assert.strictEqual(lifetimeService.hasActiveConsumers, false);
+		const states: boolean[] = [];
+		for (const fire of [
+			() => fireActiveSessions(1),
+			() => fireConnectionCount(1),
+			() => fireGitHubEnvironmentRegistered(true),
+			() => fireScheduledWork(true),
+			() => fireActiveSessions(0),
+			() => fireConnectionCount(0),
+			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
+		]) {
+			fire();
+			states.push(lifetimeService.hasActiveConsumers);
+		}
+		assert.deepStrictEqual(states, [true, true, true, true, true, true, true, false]);
 	});
 
-	test('process exit resets both signals and clears token', async () => {
+	test('scheduled Automation work alone keeps the server alive and is reported again by a restarted host', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+		fireScheduledWork(true);
+		const states = [lifetimeService.hasActiveConsumers];
+		starter.fireProcessExit(1);
+		states.push(lifetimeService.hasActiveConsumers);
+		await manager.ensureStarted();
+		fireScheduledWork(true);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false, true]);
+	});
+
+	test('scheduled Automation work a host reports before the server subscribes keeps the server alive until it ends', async () => {
+		// The host reports its state as soon as it registers the channel, before the server subscribes.
+		const scheduledWork = ds.add(new Emitter<boolean>());
+		const tracker = {
+			onDidChangeConnectionCount: Event.None,
+			onDidChangeGitHubEnvironmentRegistered: Event.None,
+			onDidChangeScheduledWork: scheduledWork.event,
+			onDidWithdrawGitHubEnvironmentForPolicy: Event.None,
+			waitForConfiguredWebSocketServer: async () => { },
+			setAutomationOnly: async () => false,
+		};
+		const serverChannel = ProxyChannel.fromService(tracker, ds.add(new DisposableStore()));
+		starter.connectionTrackerOverride = {
+			call: <T>(command: string, arg?: unknown) => serverChannel.call(undefined, command, arg) as Promise<T>,
+			listen: <T>(event: string, arg?: unknown) => serverChannel.listen(undefined, event, arg) as Event<T>,
+		};
+		scheduledWork.fire(true);
+
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		// The channel replays earlier reports on a timeout after the first listener.
+		await timeout(0);
+		const states = [lifetimeService.hasActiveConsumers];
+		scheduledWork.fire(false);
+		states.push(lifetimeService.hasActiveConsumers);
+		assert.deepStrictEqual(states, [true, false]);
+	});
+
+	test('a host that reports scheduled Automation work and then fails startup does not keep the server alive', async () => {
+		const ready = new DeferredPromise<void>();
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', ready.p);
+		const manager = createManager({ startMode: 'lazy' });
+		const start = manager.ensureStarted();
+
+		await Promise.resolve();
+		fireScheduledWork(true);
+		starter.connectionTrackerChannel.setCallResult('waitForConfiguredWebSocketServer', Promise.resolve());
+		ready.error(new Error('listener failed'));
+		await start;
+
+		assert.deepStrictEqual({ starts: starter.startCount, held: lifetimeService.hasActiveConsumers }, { starts: 2, held: false });
+	});
+
+	test('a lazy manager does not stay alive for scheduled Automation work its stopped host reported during shutdown', async () => {
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		starter.onShutdown = () => fireScheduledWork(true);
+
+		await lifetimeService.requestShutdown();
+		const states = [lifetimeService.hasActiveConsumers];
+		lifetimeService.abortShutdown();
+		states.push(lifetimeService.hasActiveConsumers);
+
+		assert.deepStrictEqual({ states, starts: starter.startCount }, { states: [true, false], starts: 1 });
+	});
+
+	test('a lazy host advertises when scheduled Automations are its only work and clears that on other activity', async () => {
+		starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
+		const manager = createManager({ startMode: 'lazy' });
+		await manager.ensureStarted();
+		for (const fire of [
+			() => fireScheduledWork(true),
+			() => fireConnectionCount(1),
+			() => fireConnectionCount(0),
+			() => fireActiveSessions(1),
+			() => fireActiveSessions(0),
+			() => fireGitHubEnvironmentRegistered(true),
+			() => fireGitHubEnvironmentRegistered(false),
+			() => fireScheduledWork(false),
+		]) {
+			fire();
+		}
+		const requests = starter.connectionTrackerChannel.calls.filter(call => call.command === 'setAutomationOnly').map(call => (call.arg as boolean[])[0]);
+		assert.deepStrictEqual(requests, [true, false, true, false, true, false, true, false]);
+	});
+
+	for (const replaced of [true, false]) {
+		test(`a lazy host that ${replaced ? 'yields to another server' : 'crashes'} while kept alive only for scheduled Automations is ${replaced ? 'not ' : ''}restarted`, async () => {
+			starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
+			const manager = createManager({ startMode: 'lazy' });
+			await manager.ensureStarted();
+			fireScheduledWork(true);
+			await timeout(0);
+
+			starter.fireProcessExit(replaced ? AgentHostReplacedExitCode : 1);
+			const afterExit = { starts: starter.startCount, held: lifetimeService.hasActiveConsumers, errors: telemetryService.errorEvents.length };
+			await manager.ensureStarted();
+
+			assert.deepStrictEqual({ afterExit, starts: starter.startCount }, {
+				afterExit: { starts: replaced ? 1 : 2, held: false, errors: replaced ? 0 : 1 },
+				starts: 2,
+			});
+		});
+	}
+
+	test('process exit resets all signals and clears token', async () => {
 		const manager = createManager();
 		await waitForStart(manager);
 		fireActiveSessions(2);
 		fireConnectionCount(1);
+		fireGitHubEnvironmentRegistered(true);
+		fireScheduledWork(true);
 		assert.strictEqual(lifetimeService.hasActiveConsumers, true);
 
 		starter.fireProcessExit(1);
@@ -416,6 +711,18 @@ suite('ServerAgentHostManager', () => {
 				isError: true,
 			},
 		}]);
+	});
+
+	test('restarts a host that exits at a client\'s request without reporting a crash or using the restart budget', async () => {
+		const manager = createManager();
+		await waitForStart(manager);
+
+		for (let i = 0; i < 7; i++) {
+			starter.fireProcessExit(AgentHostRestartRequestedExitCode);
+			await waitForStart(manager);
+		}
+
+		assert.deepStrictEqual({ startCount: starter.startCount, errors: telemetryService.errorEvents }, { startCount: 8, errors: [] });
 	});
 
 	test('reports process start failure', async () => {

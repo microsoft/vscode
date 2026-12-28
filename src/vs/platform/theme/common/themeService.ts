@@ -51,8 +51,9 @@ export interface IColorTheme {
 	 * specify the color, the default color is returned unless <code>useDefault</code> is set to false.
 	 * @param color the id of the color
 	 * @param useDefault specifies if the default color should be used. If not set, the default is used.
+	 * @param ignoreOverrides ignores user and transient overrides for this color.
 	 */
-	getColor(color: ColorIdentifier, useDefault?: boolean): Color | undefined;
+	getColor(color: ColorIdentifier, useDefault?: boolean, ignoreOverrides?: boolean): Color | undefined;
 
 	/**
 	 * Returns whether the theme defines a value for the color. If not, that means the
@@ -263,6 +264,7 @@ export interface IPartsSplash {
 		windowBorderRadius: string | undefined;
 		modernUI: boolean;
 		modernUICompact: boolean;
+		panelSpacing?: number;
 		partBounds: {
 			activityBar?: IPartsSplashPartBounds;
 			sideBar: IPartsSplashPartBounds | undefined;
@@ -271,6 +273,25 @@ export interface IPartsSplash {
 			editor: IPartsSplashPartBounds | undefined;
 		} | undefined;
 	} | undefined;
+	/**
+	 * Whether to keep the layout info that was stored before and to ignore
+	 * `layoutInfo`, because the layout of the window that saves the splash
+	 * does not match the layout that the splash draws, as in the Agents window.
+	 */
+	preserveLayoutInfo?: boolean;
+}
+
+/**
+ * Returns the splash to store when `splash` is saved: if it asks to preserve
+ * the layout info, the layout info of the `stored` splash is kept.
+ */
+export function getPartsSplashToStore(splash: IPartsSplash, stored: IPartsSplash | undefined): IPartsSplash {
+	const { preserveLayoutInfo, ...splashToStore } = splash;
+	if (preserveLayoutInfo) {
+		splashToStore.layoutInfo = stored?.layoutInfo;
+	}
+
+	return splashToStore;
 }
 
 export interface IPartsSplashPartBounds {
@@ -278,6 +299,7 @@ export interface IPartsSplashPartBounds {
 	left: number;
 	width: number;
 	height: number;
+	cornerRadius?: number;
 	outerEdges?: {
 		left: boolean;
 		right: boolean;

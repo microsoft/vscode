@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { revive } from '../../../base/common/marshalling.js';
@@ -14,14 +15,65 @@ import { IStorageMainService } from './storageMainService.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { reviveIdentifier, IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
-export class StorageDatabaseChannel extends Disposable implements IServerChannel {
+/**
+ * Sends the change events of one storage to its listeners. Changes are
+ * collected for a short time and sent as one event, to reduce IPC traffic.
+ */
+class StorageChangeEmitter extends Disposable {
 
 	private static readonly STORAGE_CHANGE_DEBOUNCE_TIME = 100;
 
-	private readonly onDidChangeApplicationStorageEmitter = this._register(new Emitter<ISerializableItemsChangeEvent>());
-	private readonly onDidChangeApplicationSharedStorageEmitter = this._register(new Emitter<ISerializableItemsChangeEvent>());
+	private readonly _onDidChangeStorage = this._register(new Emitter<ISerializableItemsChangeEvent>());
+	readonly onDidChangeStorage = this._onDidChangeStorage.event;
 
-	private readonly mapProfileToOnDidChangeProfileStorageEmitter = new Map<string /* profile ID */, Emitter<ISerializableItemsChangeEvent>>();
+	private pendingChanges: IStorageChangeEvent[] = [];
+	private readonly sendScheduler = this._register(new RunOnceScheduler(() => this.sendPendingChanges(), StorageChangeEmitter.STORAGE_CHANGE_DEBOUNCE_TIME));
+
+	constructor(private readonly storage: IStorageMain) {
+		super();
+
+		this._register(storage.onDidChangeStorage(e => {
+			this.pendingChanges.push(e);
+			this.sendScheduler.schedule(); // every change restarts the delay
+		}));
+	}
+
+	/**
+	 * Sends the collected changes immediately.
+	 */
+	flush(): void {
+		this.sendScheduler.flush();
+	}
+
+	private sendPendingChanges(): void {
+		const changed = new Map<Key, Value>();
+		const deleted = new Set<Key>();
+		for (const event of this.pendingChanges) {
+			// Read from `items` and do not call `get`. For the shared application
+			// storage, `get` copies a missing key from the application storage.
+			// That would restore a key that was just deleted.
+			const existing = this.storage.items.get(event.key);
+			if (typeof existing === 'string') {
+				changed.set(event.key, existing);
+			} else {
+				deleted.add(event.key);
+			}
+		}
+		this.pendingChanges = [];
+
+		this._onDidChangeStorage.fire({
+			changed: Array.from(changed.entries()),
+			deleted: Array.from(deleted.values())
+		});
+	}
+}
+
+export class StorageDatabaseChannel extends Disposable implements IServerChannel {
+
+	private readonly applicationStorageChangeEmitter: StorageChangeEmitter;
+	private readonly applicationSharedStorageChangeEmitter: StorageChangeEmitter;
+
+	private readonly mapProfileToStorageChangeEmitter = new Map<string /* profile ID */, StorageChangeEmitter>();
 
 	constructor(
 		private readonly logService: ILogService,
@@ -29,48 +81,34 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 	) {
 		super();
 
-		this.registerStorageChangeListeners(storageMainService.applicationStorage, this.onDidChangeApplicationStorageEmitter);
-		this.registerStorageChangeListeners(storageMainService.applicationSharedStorage, this.onDidChangeApplicationSharedStorageEmitter);
+		this.applicationStorageChangeEmitter = this._register(new StorageChangeEmitter(storageMainService.applicationStorage));
+		this.applicationSharedStorageChangeEmitter = this._register(new StorageChangeEmitter(storageMainService.applicationSharedStorage));
 	}
 
 	//#region Storage Change Events
 
-	private registerStorageChangeListeners(storage: IStorageMain, emitter: Emitter<ISerializableItemsChangeEvent>): void {
+	/**
+	 * @returns the emitter for the change events of a storage. Workspace
+	 * storage has none, because only one window uses it.
+	 */
+	private getStorageChangeEmitter(profile: IUserDataProfile | undefined, workspace: IAnyWorkspaceIdentifier | undefined, applicationShared: boolean | undefined): StorageChangeEmitter | undefined {
+		if (workspace) {
+			return undefined;
+		}
 
-		// Listen for changes in provided storage to send to listeners
-		// that are listening. Use a debouncer to reduce IPC traffic.
+		// Without profile: application or application-shared scope
+		if (!profile) {
+			return applicationShared ? this.applicationSharedStorageChangeEmitter : this.applicationStorageChangeEmitter;
+		}
 
-		this._register(Event.debounce(storage.onDidChangeStorage, (prev: IStorageChangeEvent[] | undefined, cur: IStorageChangeEvent) => {
-			if (!prev) {
-				prev = [cur];
-			} else {
-				prev.push(cur);
-			}
+		// With profile: profile scope for the profile
+		let profileStorageChangeEmitter = this.mapProfileToStorageChangeEmitter.get(profile.id);
+		if (!profileStorageChangeEmitter) {
+			profileStorageChangeEmitter = this._register(new StorageChangeEmitter(this.storageMainService.profileStorage(profile)));
+			this.mapProfileToStorageChangeEmitter.set(profile.id, profileStorageChangeEmitter);
+		}
 
-			return prev;
-		}, StorageDatabaseChannel.STORAGE_CHANGE_DEBOUNCE_TIME)(events => {
-			if (events.length) {
-				emitter.fire(this.serializeStorageChangeEvents(events, storage));
-			}
-		}));
-	}
-
-	private serializeStorageChangeEvents(events: IStorageChangeEvent[], storage: IStorageMain): ISerializableItemsChangeEvent {
-		const changed = new Map<Key, Value>();
-		const deleted = new Set<Key>();
-		events.forEach(event => {
-			const existing = storage.get(event.key);
-			if (typeof existing === 'string') {
-				changed.set(event.key, existing);
-			} else {
-				deleted.add(event.key);
-			}
-		});
-
-		return {
-			changed: Array.from(changed.entries()),
-			deleted: Array.from(deleted.values())
-		};
+		return profileStorageChangeEmitter;
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -79,24 +117,7 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 			case 'onDidChangeStorage': {
 				const profile = arg.profile ? revive<IUserDataProfile>(arg.profile) : undefined;
 
-				// Without profile: application or application-shared scope
-				if (!profile) {
-					if (arg.applicationShared) {
-						return this.onDidChangeApplicationSharedStorageEmitter.event;
-					}
-
-					return this.onDidChangeApplicationStorageEmitter.event;
-				}
-
-				// With profile: profile scope for the profile
-				let profileStorageChangeEmitter = this.mapProfileToOnDidChangeProfileStorageEmitter.get(profile.id);
-				if (!profileStorageChangeEmitter) {
-					profileStorageChangeEmitter = this._register(new Emitter<ISerializableItemsChangeEvent>());
-					this.registerStorageChangeListeners(this.storageMainService.profileStorage(profile), profileStorageChangeEmitter);
-					this.mapProfileToOnDidChangeProfileStorageEmitter.set(profile.id, profileStorageChangeEmitter);
-				}
-
-				return profileStorageChangeEmitter.event;
+				return this.getStorageChangeEmitter(profile, reviveIdentifier(arg.workspace), arg.applicationShared)?.onDidChangeStorage ?? Event.None;
 			}
 		}
 
@@ -143,6 +164,10 @@ export class StorageDatabaseChannel extends Disposable implements IServerChannel
 				}
 
 				items.delete?.forEach(key => storage.delete(key));
+
+				if (items.notifyImmediately) {
+					this.getStorageChangeEmitter(profile, workspace, applicationShared)?.flush();
+				}
 
 				break;
 			}

@@ -13,8 +13,7 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CodexAppServerClient } from '../../../node/codex/codexAppServerClient.js';
 import { codexSavedHistoryArguments, codexSavedHistoryEnvironment, readCodexSavedThread } from '../../../node/codex/codexSavedThreadReader.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
-import type { Turn } from '../../../node/codex/protocol/generated/v2/Turn.js';
+import type { Thread, Turn } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('Codex saved native history requests', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -22,7 +21,7 @@ suite('Codex saved native history requests', () => {
 		id: 'native-thread', ephemeral: false, status: { type: 'notLoaded' },
 		historyMode: 'paginated', path: '/saved/rollout.jsonl', turns: [],
 	});
-	const turn = (id: string): Turn => ({ id, itemsView: 'full', status: 'completed', items: [], error: null, startedAt: null, completedAt: null, durationMs: null });
+	const turn = (id: string): Turn => ({ id, rootTurnId: null, itemsView: 'full', status: 'completed', items: [], error: null, startedAt: null, completedAt: null, durationMs: null });
 
 	function createClient(replies: object[]) {
 		const input = new PassThrough();

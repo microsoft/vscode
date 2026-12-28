@@ -15,10 +15,11 @@ import { LogLevel, createHttpPatch, createProxyAuthorizationLookup, createProxyR
 import { systemCertificatesNodeDefault } from '../../../platform/request/common/request.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
 import { createRequire } from 'node:module';
-import type * as undiciType from 'undici-types';
+import type * as undiciType from 'undici';
 import type * as tlsType from 'tls';
 import { lookupKerberosAuthorization } from '../../../platform/request/node/requestService.js';
 import * as proxyAgent from '@vscode/proxy-agent';
+import { dropUnreachableLoopbackProxies } from '../../../platform/request/node/loopbackProxies.js';
 
 const require = createRequire(import.meta.url);
 const http = require('http');
@@ -46,7 +47,8 @@ export function connectProxyResolver(
 	const isUseHostProxyEnabled = () => !isRemote || configProvider.getConfiguration('http').get<boolean>('useLocalProxyConfiguration', useHostProxyDefault);
 	const timedResolveProxy = createTimedResolveProxy(extHostWorkspace, mainThreadTelemetry);
 	const params: ProxyAgentParams = {
-		resolveProxy: timedResolveProxy,
+		// A remote extension host resolves through the local machine, whose loopback proxies it may not reach.
+		resolveProxy: isRemote ? dropUnreachableLoopbackProxies(timedResolveProxy, extHostLogService) : timedResolveProxy,
 		lookupProxyAuthorization: createProxyAuthorizationLookup({
 			log: extHostLogService,
 			lookupKerberosAuthorization: async proxyURL => {

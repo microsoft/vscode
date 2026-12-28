@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ApiPaginationOptions } from '../client/request.js';
 import { withQuery } from '../client/routing.js';
 import { parse } from '../client/schema.js';
@@ -14,17 +15,18 @@ import { ISearchClient, IssueSearchItem, PullRequestSearchItem, RepositorySearch
 export class SearchClient implements ISearchClient {
 	constructor(private readonly _client: CoreClient) { }
 
-	async repositories(query: string, signal: AbortSignal, options?: SearchRepositoriesOptions): Promise<SearchPage<RepositorySearchItem>> {
+	async repositories(query: string, cancellationToken: CancellationToken, options?: SearchRepositoriesOptions): Promise<SearchPage<RepositorySearchItem>> {
 		const { query: queryOptions, ...requestOptions } = options ?? {};
 		return this._client.requestPages(
 			{
+				domain: 'search',
 				method: 'GET',
 				path: withQuery('/search/repositories', { ...queryOptions, q: query }),
 				authentication: 'optional',
 				expectedStatus: 200,
 				options: requestOptions,
 			},
-			signal,
+			cancellationToken,
 			parseRepositorySearch,
 			pages => ({
 				...pages[pages.length - 1],
@@ -34,21 +36,22 @@ export class SearchClient implements ISearchClient {
 		);
 	}
 
-	async issues(query: string, signal: AbortSignal, options?: SearchIssuesOptions): Promise<SearchPage<IssueSearchItem>> {
-		return this.issuesAndPullRequests(`is:issue ${query}`, signal, options);
+	async issues(query: string, cancellationToken: CancellationToken, options?: SearchIssuesOptions): Promise<SearchPage<IssueSearchItem>> {
+		return this.issuesAndPullRequests(`is:issue ${query}`, cancellationToken, options);
 	}
 
-	async issuesAndPullRequests(query: string, signal: AbortSignal, options?: SearchIssuesOptions): Promise<SearchPage<IssueSearchItem>> {
+	async issuesAndPullRequests(query: string, cancellationToken: CancellationToken, options?: SearchIssuesOptions): Promise<SearchPage<IssueSearchItem>> {
 		const { query: queryOptions, ...requestOptions } = options ?? {};
 		return this._client.requestPages(
 			{
+				domain: 'search',
 				method: 'GET',
 				path: withQuery('/search/issues', { ...queryOptions, q: query }),
 				authentication: 'optional',
 				expectedStatus: 200,
 				options: requestOptions,
 			},
-			signal,
+			cancellationToken,
 			parseIssueSearch,
 			pages => ({
 				...pages[pages.length - 1],
@@ -58,12 +61,13 @@ export class SearchClient implements ISearchClient {
 		);
 	}
 
-	async pullRequests(query: string, signal: AbortSignal, options?: ApiPaginationOptions<CursorOptions>): Promise<Connection<PullRequestSearchItem>> {
+	async pullRequests(query: string, cancellationToken: CancellationToken, options?: ApiPaginationOptions<CursorOptions>): Promise<Connection<PullRequestSearchItem>> {
 		const { query: queryOptions = {}, ...requestOptions } = options ?? {};
 		return this._client.graphqlPages(
+			'search',
 			searchPullRequestsQuery,
 			{ ...cursorVariables(queryOptions), query: `is:pr ${query}` },
-			signal,
+			cancellationToken,
 			data => parsePullRequestSearch(data).search,
 			requestOptions
 		);
@@ -75,7 +79,10 @@ const parseRepositorySearch = parse.object<SearchPage<RepositorySearchItem>>({
 	incomplete_results: parse.boolean,
 	items: parse.arrayOf(parse.object<RepositorySearchItem>({
 		...repositoryIdentitySchema,
+		owner: parse.nullable(parseAccount),
 		default_branch: parse.string,
+		clone_url: parse.nonEmptyString,
+		ssh_url: parse.nonEmptyString,
 		language: parse.nullable(parse.string),
 		stargazers_count: parse.nonNegativeInteger,
 		score: parse.finiteNumber,

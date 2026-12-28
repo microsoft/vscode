@@ -4,23 +4,29 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { Disposable, DisposableMap, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
+import { CancellationError } from '../../../../../base/common/errors.js';
+import { isEqual } from '../../../../../base/common/resources.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { createSandboxNetworkFilter, IAgentNetworkFilterService } from '../../../../../platform/networkFilter/common/networkFilterService.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { ISandboxNetworkRestrictions } from '../../../../../platform/sandbox/common/sandboxSettingsResolutionHelper.js';
+import { IBrowserViewNetwork } from '../../../../../platform/browserView/common/browserView.js';
+import { getAgentHostSessionResource } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IPlaywrightService } from '../../../../../platform/browserView/common/playwrightService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase, type IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IChatContextService } from '../../../chat/browser/contextContrib/chatContextService.js';
 import { IChatService } from '../../../chat/common/chatService/chatService.js';
 import { ILanguageModelToolsService, IToolData, IToolImpl, ToolDataSource, ToolSet } from '../../../chat/common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsConfirmationService } from '../../../chat/common/tools/languageModelToolsConfirmationService.js';
 import { IBrowserViewWorkbenchService } from '../../common/browserView.js';
-import { getBrowserPagesContext } from './browserToolHelpers.js';
+import { getBrowserPagesContext, getChatResource, getSessionId } from './browserToolHelpers.js';
 import { ClickBrowserTool, ClickBrowserToolData } from './clickBrowserTool.js';
 import { DragElementTool, DragElementToolData } from './dragElementTool.js';
-import { HandleDialogBrowserTool, HandleDialogBrowserToolData } from './handleDialogBrowserTool.js';
+import { HandleDialogBrowserTool, HandleDialogBrowserToolConfirmationContribution, HandleDialogBrowserToolData, HandleDialogBrowserToolId } from './handleDialogBrowserTool.js';
 import { HoverElementTool, HoverElementToolData } from './hoverElementTool.js';
 import { ListBrowserPagesTool, ListBrowserPagesToolData } from './listBrowserPagesTool.js';
 import { NavigateBrowserTool, NavigateBrowserToolData } from './navigateBrowserTool.js';
@@ -32,12 +38,27 @@ import { ScreenshotBrowserTool, ScreenshotBrowserToolData } from './screenshotBr
 import { TypeBrowserTool, TypeBrowserToolData } from './typeBrowserTool.js';
 
 
-class BrowserChatAgentToolsContribution extends Disposable implements IWorkbenchContribution {
+/** The network of pages Playwright creates for a chat session, whose proxy is held while the session uses it. */
+interface ISessionNetwork extends IDisposable {
+	readonly network: IBrowserViewNetwork | undefined;
+	/** Settles once the proxy is held and Playwright uses the network. */
+	readonly ready: Promise<void>;
+	/**
+	 * Whether the pages use {@link network}, rather than the local network
+	 * because its host could not proxy browsers. `undefined` until settled.
+	 */
+	readonly usesNetwork: boolean | undefined;
+}
+
+export class BrowserChatAgentToolsContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'browserView.chatAgentTools';
 	private static readonly CONTEXT_ID = 'browserView.trackedPages';
 
 	private readonly _toolsStore = this._register(new DisposableStore());
+	private readonly _sessionNetworks = this._register(new DisposableMap<string, ISessionNetwork>());
+	/** Every session ID the tools ran under, mapped to its agent host session resource. */
+	private readonly _sessionIds = new Map<string, URI>();
 	private readonly _modelListeners = this._register(new DisposableMap<string, DisposableStore>());
 	private readonly _browserToolSet: ToolSet;
 
@@ -50,6 +71,7 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 		@IAgentNetworkFilterService private readonly agentNetworkFilterService: IAgentNetworkFilterService,
 		@IChatService private readonly chatService: IChatService,
 		@IPlaywrightService private readonly playwrightService: IPlaywrightService,
+		@ILanguageModelToolsConfirmationService confirmationService: ILanguageModelToolsConfirmationService,
 	) {
 		super();
 
@@ -63,6 +85,8 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 				deprecated: true
 			},
 		));
+		const uploadPathConfirmation = this._register(this.instantiationService.createInstance(HandleDialogBrowserToolConfirmationContribution));
+		this._register(confirmationService.registerConfirmationContribution(HandleDialogBrowserToolId, uploadPathConfirmation));
 
 		this._updateToolRegistrations();
 
@@ -70,10 +94,21 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 			this._updateToolRegistrations();
 		}));
 
-		// Dispose Playwright sessions when the corresponding chat session ends.
+		// Dispose Playwright sessions when the corresponding chat session ends,
+		// including those of its subagents, which have no chat session of their own.
 		this._register(this.chatService.onDidDisposeSession(e => {
 			for (const resource of e.sessionResources) {
-				void this.playwrightService.disposeSession(resource.toString()).catch(() => { });
+				const sessionIds = new Set([resource.toString()]);
+				for (const [sessionId, sessionResource] of this._sessionIds) {
+					if (isEqual(sessionResource, resource)) {
+						sessionIds.add(sessionId);
+					}
+				}
+				for (const sessionId of sessionIds) {
+					this._sessionIds.delete(sessionId);
+					void this.playwrightService.disposeSession(sessionId).catch(() => { });
+					this._sessionNetworks.deleteAndDispose(sessionId);
+				}
 			}
 		}));
 	}
@@ -149,14 +184,59 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 			prepareToolInvocation: (context, token) => withScopedTool(context.sandboxNetworkRestrictions,
 				tool => tool.prepareToolInvocation?.(context, token)),
 			invoke: async (invocation, countTokens, progress, token) => {
-				const restrictions = invocation.context?.sandboxNetworkRestrictions;
-				if (restrictions && invocation.context) {
-					await this.playwrightService.setSessionNetworkRestrictions(invocation.context.sessionResource.toString(), restrictions);
+				const sessionId = getSessionId(invocation);
+				const chatResource = getChatResource(invocation);
+				if (chatResource) {
+					this._sessionIds.set(sessionId, getAgentHostSessionResource(chatResource));
 				}
+				const restrictions = invocation.context?.sandboxNetworkRestrictions;
+				if (restrictions) {
+					await this.playwrightService.setSessionNetworkRestrictions(sessionId, restrictions);
+				}
+				await this._updateSessionNetwork(sessionId);
 				return withScopedTool(restrictions, tool => tool.invoke(invocation, countTokens, progress, token));
 			},
 		};
 		this._toolsStore.add(this.toolsService.registerTool(data, impl));
+	}
+
+	/** Point the pages Playwright creates for a session at the session's current network. */
+	private _updateSessionNetwork(sessionId: string): Promise<void> {
+		const network = this.browserViewService.resolveNetwork({ type: 'agent', sessionId });
+		const current = this._sessionNetworks.get(sessionId);
+		// The host may have gained or lost the ability to proxy browsers since, for example by reconnecting with another version.
+		const proxySupported = network && this.browserViewService.getNetworkStatus(network).proxySupported;
+		const supportChanged = (current?.usesNetwork === false && proxySupported === true) || (current?.usesNetwork === true && proxySupported === false);
+		if (current ? current.network?.authority === network?.authority && !supportChanged : !network) {
+			return current?.ready ?? Promise.resolve();
+		}
+		// Recorded before waiting for the proxy, so a session that ends meanwhile releases it.
+		const store = new DisposableStore();
+		let usesNetwork: boolean | undefined;
+		const ready = (async () => {
+			let usedNetwork: IBrowserViewNetwork | undefined;
+			if (network) {
+				const hold = await this.browserViewService.acquireNetwork(network);
+				if (store.isDisposed) {
+					hold.dispose();
+					throw new CancellationError();
+				}
+				store.add(hold);
+				// A host that cannot proxy browsers leaves the pages on the local network.
+				usedNetwork = hold.object;
+				usesNetwork = !!usedNetwork;
+			}
+			await this.playwrightService.setSessionNetwork(sessionId, usedNetwork);
+		})();
+		const sessionNetwork: ISessionNetwork = { network, ready, get usesNetwork() { return usesNetwork; }, dispose: () => store.dispose() };
+		this._sessionNetworks.set(sessionId, sessionNetwork);
+		// Let a later call retry a failed update.
+		ready.catch(() => {
+			if (this._sessionNetworks.get(sessionId) === sessionNetwork) {
+				this._sessionNetworks.deleteAndDispose(sessionId);
+			}
+		});
+		return ready;
 	}
 
 	/**

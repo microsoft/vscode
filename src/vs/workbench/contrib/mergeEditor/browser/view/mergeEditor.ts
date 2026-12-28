@@ -753,6 +753,8 @@ class MergeEditorLayoutStore {
 
 export class MergeEditorOpenHandlerContribution extends Disposable {
 
+	static readonly ID = 'workbench.contrib.mergeEditorOpenHandler';
+
 	constructor(
 		@IEditorService private readonly _editorService: IEditorService,
 		@ICodeEditorService codeEditorService: ICodeEditorService,
@@ -761,9 +763,10 @@ export class MergeEditorOpenHandlerContribution extends Disposable {
 		this._store.add(codeEditorService.registerCodeEditorOpenHandler(this.openCodeEditorFromMergeEditor.bind(this)));
 	}
 
-	private async openCodeEditorFromMergeEditor(input: ITextResourceEditorInput, _source: ICodeEditor | null, sideBySide?: boolean | undefined): Promise<ICodeEditor | null> {
+	private async openCodeEditorFromMergeEditor(input: ITextResourceEditorInput, _source: ICodeEditor | null, sideBySide?: boolean | undefined, modal?: boolean | undefined): Promise<ICodeEditor | null> {
 		const activePane = this._editorService.activeEditorPane;
 		if (!sideBySide
+			&& !modal
 			&& input.options
 			&& activePane instanceof MergeEditor
 			&& activePane.getControl()

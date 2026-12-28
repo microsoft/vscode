@@ -23,7 +23,7 @@ import type { CreateTerminalParams } from '../common/state/protocol/commands.js'
 import { TerminalClaim, TerminalContentPart, TerminalInfo, TerminalState, TerminalClaimKind, TerminalLifecycleStatus } from '../common/state/protocol/state.js';
 import { isTerminalAction } from '../common/state/sessionActions.js';
 import { ROOT_STATE_URI } from '../common/state/sessionState.js';
-import { AGENT_HOST_TERMINAL_MAX_CONTENT_LENGTH } from '../common/terminalConstants.js';
+import { AGENT_HOST_TERMINAL_MAX_CONTENT_LENGTH, AGENT_HOST_TERMINAL_TRIMMED_CONTENT_LENGTH } from '../common/terminalConstants.js';
 import { IAgentConfigurationService } from './agentConfigurationService.js';
 import { AgentHostHeadlessTerminal } from './agentHostHeadlessTerminal.js';
 import { isZsh } from './agentHostShellUtils.js';
@@ -150,6 +150,17 @@ async function getNodePty(): Promise<typeof import('node-pty')> {
 		nodePtyModule = await import('node-pty');
 	}
 	return nodePtyModule;
+}
+
+/**
+ * Keeps closed terminals from killing unrelated processes on Windows: node-pty looks up what to kill by the process ID of a
+ * shell that is already gone, which Windows may have reused (microsoft/node-pty#967). Closing the console ends what ran in it.
+ */
+export function preventKillByProcessId(pty: import('node-pty').IPty): void {
+	const { _agent } = pty as import('node-pty').IPty & { readonly _agent?: { _getConsoleProcessList(): Promise<readonly number[]> } };
+	if (_agent) {
+		_agent._getConsoleProcessList = () => Promise.resolve([]);
+	}
 }
 
 /** Per-terminal command detection tracking state. */
@@ -510,7 +521,11 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 
 	protected async _spawnPty(file: string, args: string[], options: import('node-pty').IPtyForkOptions | import('node-pty').IWindowsPtyForkOptions): Promise<import('node-pty').IPty> {
 		const nodePty = await getNodePty();
-		return nodePty.spawn(file, args, options);
+		const pty = nodePty.spawn(file, args, options);
+		if (platform.isWindows) {
+			preventKillByProcessId(pty);
+		}
+		return pty;
 	}
 
 	/** Send input data to a terminal's PTY process (from client-dispatched actions). */
@@ -831,7 +846,7 @@ export class AgentHostTerminalManager extends Disposable implements IAgentHostTe
 	/** Trim content parts to stay within the rolling buffer limit. */
 	private _trimContent(managed: { content: TerminalContentPart[]; contentSize: number }): void {
 		const maxSize = AGENT_HOST_TERMINAL_MAX_CONTENT_LENGTH;
-		const targetSize = 80_000;
+		const targetSize = AGENT_HOST_TERMINAL_TRIMMED_CONTENT_LENGTH;
 		if (managed.contentSize <= maxSize) {
 			return;
 		}

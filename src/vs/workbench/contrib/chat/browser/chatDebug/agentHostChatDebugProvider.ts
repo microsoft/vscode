@@ -23,7 +23,7 @@ import type { IAgentSubscription } from '../../../../../platform/agentHost/commo
 import { CustomizationType, StateComponents, type ChatState, type ChildCustomization, type Customization, type SessionState, type UsageInfo } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
-import { IPathService } from '../../../../services/path/common/pathService.js';
+import { ICopilotHomeService } from '../../../../services/environment/common/copilotHomeService.js';
 import { ChatDebugHookResult, ChatDebugLogLevel, IChatDebugCustomizationLogEntry, IChatDebugEvent, IChatDebugFileEntry, IChatDebugLogProvider, IChatDebugMessageSection, IChatDebugModelTurnEvent, IChatDebugResolvedEventContent, IChatDebugService } from '../../common/chatDebugService.js';
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { AgentHostAgentDebugLogEnabledSettingId, AgentHostAgentDebugLogMaxEventsSettingId } from '../../common/promptSyntax/promptTypes.js';
@@ -110,7 +110,7 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 	constructor(
 		@IChatDebugService private readonly _chatDebugService: IChatDebugService,
 		@IFileService private readonly _fileService: IFileService,
-		@IPathService private readonly _pathService: IPathService,
+		@ICopilotHomeService private readonly _copilotHomeService: ICopilotHomeService,
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
 		@IAgentHostService private readonly _agentHostService: IAgentHostService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -224,10 +224,9 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 	}
 
 	private _resolveEventsUri(sessionResource: URI): URI | undefined {
-		const userHome = this._pathService.userHome({ preferLocal: true });
 		const result = resolveEventsUri(
 			sessionResource,
-			userHome,
+			this._copilotHomeService.home,
 			authority => this._remoteAgentHostService.connections.find(c => agentHostAuthority(c.address) === authority),
 		);
 		return result.kind === 'ok' ? result.resource : undefined;
@@ -541,13 +540,7 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 					return undefined;
 				}
 				const combined = cache.pendingBytes.byteLength ? VSBuffer.concat([cache.pendingBytes, content.value]) : content.value;
-				const lastNewline = lastIndexOfNewline(combined);
-				if (lastNewline >= 0) {
-					appendJsonlRecords(combined.slice(0, lastNewline + 1).toString(), cache.records);
-					cache.pendingBytes = combined.slice(lastNewline + 1);
-				} else {
-					cache.pendingBytes = combined;
-				}
+				cache.pendingBytes = appendCompleteJsonlRecords(combined, cache.records);
 				cache.consumedBytes = size;
 				this._capRecordsInMemory(cache.records);
 				return cache.records;
@@ -568,24 +561,20 @@ export class AgentHostChatDebugContribution extends Disposable implements IWorkb
 		if (token.isCancellationRequested) {
 			return undefined;
 		}
-		const lastNewline = lastIndexOfNewline(buffer);
 		const records: IAgentHostEventRecord[] = [];
-		if (lastNewline >= 0) {
-			appendJsonlRecords(buffer.slice(0, lastNewline + 1).toString(), records);
-		}
+		const pendingBytes = appendCompleteJsonlRecords(buffer, records);
 		this._capRecordsInMemory(records);
 		this._liveRead = {
 			key,
 			consumedBytes: buffer.byteLength,
-			pendingBytes: lastNewline >= 0 ? buffer.slice(lastNewline + 1) : buffer,
+			pendingBytes,
 			records,
 		};
 		return records;
 	}
 
 	private async _discoverLocalSessions(token: CancellationToken): Promise<{ uri: URI; title?: string }[]> {
-		const userHome = this._pathService.userHome({ preferLocal: true });
-		const sessionStateDir = buildLocalSessionStateUri(userHome);
+		const sessionStateDir = buildLocalSessionStateUri(this._copilotHomeService.home);
 
 		let stat;
 		try {
@@ -1596,15 +1585,17 @@ function appendJsonlRecords(text: string, records: IAgentHostEventRecord[]): voi
 	}
 }
 
-/** Byte index of the last `\n` in `buffer`, or -1 if none (safe UTF-8 split point). */
-function lastIndexOfNewline(buffer: VSBuffer): number {
-	const bytes = buffer.buffer;
-	for (let i = bytes.length - 1; i >= 0; i--) {
-		if (bytes[i] === 0x0A /* \n */) {
-			return i;
-		}
+/** Appends complete lines and returns the unfinished UTF-8 bytes for the next read. */
+function appendCompleteJsonlRecords(buffer: VSBuffer, records: IAgentHostEventRecord[]): VSBuffer {
+	const lastNewline = buffer.buffer.lastIndexOf(0x0A /* \n */);
+	if (lastNewline === -1) {
+		return buffer;
 	}
-	return -1;
+
+	const end = lastNewline + 1;
+	appendJsonlRecords(buffer.slice(0, end).toString(), records);
+	// Even an empty VSBuffer.slice would keep the entire log read alive in the cache.
+	return end === buffer.byteLength ? VSBuffer.alloc(0) : buffer.slice(end).clone();
 }
 
 /**

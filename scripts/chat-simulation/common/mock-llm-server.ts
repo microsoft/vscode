@@ -56,14 +56,23 @@ function _indentVerbose(text: string): string {
 interface StreamChunk {
 	content: string;
 	delayMs: number;
+	/** Optional test-controlled barrier before this chunk is sent. */
+	waitFor?: Promise<void>;
 }
 
 type ScenarioToolCallArguments = Record<string, any> | ((request: readonly any[]) => Record<string, any>);
 
-interface ScenarioToolCall {
+type ScenarioToolCall = {
 	toolNamePattern: RegExp;
+	namespace?: string;
+	kind?: 'function';
 	arguments: ScenarioToolCallArguments;
-}
+} | {
+	toolNamePattern: RegExp;
+	namespace?: string;
+	kind: 'custom';
+	input: string;
+};
 
 /**
  * A single turn in a multi-turn scenario.
@@ -729,6 +738,19 @@ function handleRequest(req: import('http').IncomingMessage, res: import('http').
 		return;
 	}
 
+	// -- Model catalog with Auto's tiers, which the Copilot runtime reads with `DYNAMIC_AUTO_TIERS` --
+	// A single non-Fusion tier keeps Auto presented as Auto.
+	if (path === '/meta' && req.method === 'GET') {
+		json(200, {
+			models: { data: ALL_MODELS },
+			auto: {
+				default_tier: 'balance',
+				tiers: [{ id: 'balance', display_name: 'Balance', description: 'A balance of speed and capability', type: 'auto', status: { enabled: true } }],
+			},
+		});
+		return;
+	}
+
 	// -- Model by ID (DomainService.capiModelsURL/{id}) --------------
 	if (path.startsWith('/models/') && req.method === 'GET') {
 		const modelId = path.split('/models/')[1]?.split('/')[0];
@@ -852,6 +874,8 @@ function handleRequest(req: import('http').IncomingMessage, res: import('http').
 	}
 
 	// -- Catch-all GET → empty success --------------------------------
+	// Captured so tests can assert that a request of their own, such as a sandboxed command's, reached the server.
+	serverEvents.emit('capturedRequest', { path, method: req.method ?? 'GET', body: '' });
 	json(200, {});
 }
 
@@ -913,10 +937,18 @@ function resolveCurrentTurn(turns: ScenarioTurn[], messages: any[]): { turn: Mod
 	return { turn: modelTurns[idx], turnIndex: idx };
 }
 
+/** The last message, ignoring the reminder of deferred tools that the Copilot runtime appends to a turn. */
+function findLastMessage(messages: any[]): any {
+	return messages.findLast(message => {
+		const content = typeof message.content === 'string' ? message.content : message.content?.map?.((part: any) => part.text ?? '').join('');
+		return message.role !== 'user' || !content?.startsWith('<system_reminder>');
+	});
+}
+
 function findLastToolResult(items: any[]): any {
 	for (let i = items.length - 1; i >= 0; i--) {
 		const item = items[i];
-		if (item?.role === 'tool' || item?.type === 'function_call_output') {
+		if (item?.role === 'tool' || item?.type === 'function_call_output' || item?.type === 'custom_tool_call_output') {
 			return item;
 		}
 		if (Array.isArray(item?.content)) {
@@ -1015,7 +1047,7 @@ async function handleChatCompletions(body: string, res: import('http').ServerRes
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1067,6 +1099,7 @@ async function streamContent(res: import('http').ServerResponse, chunks: StreamC
 	res.write(`data: ${JSON.stringify(makeInitialChunk())}\n\n`);
 
 	for (const chunk of chunks) {
+		await chunk.waitFor;
 		if (chunk.delayMs > 0) { await sleep(chunk.delayMs); }
 		res.write(`data: ${JSON.stringify(makeChunk(chunk.content, 0, false))}\n\n`);
 	}
@@ -1166,7 +1199,7 @@ async function handleResponsesApi(body: string, res: import('http').ServerRespon
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastItem = input[input.length - 1];
+			const lastItem = findLastMessage(input);
 			const payload = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			await streamResponsesContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1215,13 +1248,17 @@ async function sendResponsesNonStreaming(
 					toolName = call.toolNamePattern.source.replace(/[\\.|?*+^${}()\[\]]/g, '');
 				}
 				const callId = `call_${scenarioId}_${i}_${Date.now()}`;
-				const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call.arguments, input));
+				if (call.kind === 'custom') {
+					return { id: `ctc_${callId}`, type: 'custom_tool_call', status: 'completed', call_id: callId, name: toolName, namespace: call.namespace, input: call.input };
+				}
+				const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call, input));
 				return {
 					id: `fc_${callId}`,
 					type: 'function_call',
 					status: 'completed',
 					call_id: callId,
 					name: toolName,
+					namespace: call.namespace,
 					arguments: argsJson,
 				};
 			});
@@ -1229,7 +1266,7 @@ async function sendResponsesNonStreaming(
 		} else {
 			let text: string;
 			if (turn.kind === 'echo-last-message') {
-				const lastItem = input[input.length - 1];
+				const lastItem = findLastMessage(input);
 				text = '```json\n' + JSON.stringify(lastItem ?? null, null, 2) + '\n```';
 			} else if (turn.kind === 'echo-last-tool-result') {
 				text = '```json\n' + JSON.stringify(findLastToolResult(input) ?? null, null, 2) + '\n```';
@@ -1288,8 +1325,8 @@ async function sendResponsesNonStreaming(
 /**
  * Count completed assistant turns in a Responses API `input` array, after the
  * last user message carrying a `[scenario:X]` tag. Consecutive assistant
- * output items (`role === 'assistant'` messages or `type === 'function_call'`
- * items) are grouped into a single turn so multi-tool-call turns count once.
+ * output items (assistant messages, function calls, or custom tool calls)
+ * are grouped into a single turn so multi-tool-call turns count once.
  */
 function countCompletedResponsesApiModelTurns(input: any[]): number {
 	let scenarioIdx = -1;
@@ -1312,7 +1349,7 @@ function countCompletedResponsesApiModelTurns(input: any[]): number {
 	const startIdx = scenarioIdx >= 0 ? scenarioIdx + 1 : 0;
 	for (let i = startIdx; i < input.length; i++) {
 		const item = input[i];
-		const isAssistantOutput = item.role === 'assistant' || item.type === 'function_call';
+		const isAssistantOutput = item.role === 'assistant' || item.type === 'function_call' || item.type === 'custom_tool_call';
 		if (isAssistantOutput) {
 			if (!inAssistantBlock) {
 				turns++;
@@ -1337,7 +1374,7 @@ function resolveCurrentResponsesApiTurn(turns: ScenarioTurn[], input: any[]): { 
 
 /**
  * Stream tool calls as Responses API SSE events. Emits one
- * `function_call` output item per requested tool call.
+ * function or custom-tool output item per requested tool call.
  */
 async function streamResponsesApiToolCalls(
 	res: import('http').ServerResponse,
@@ -1386,15 +1423,19 @@ async function streamResponsesApiToolCalls(
 
 		const callId = `call_${scenarioId}_${i}_${Date.now()}`;
 		const itemId = `fc_${callId}`;
-		const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call.arguments, request));
+		const custom = call.kind === 'custom';
+		const argumentField = custom ? 'input' : 'arguments';
+		const eventName = custom ? 'custom_tool_call_input' : 'function_call_arguments';
+		const argsJson = custom ? call.input : JSON.stringify(resolveScenarioToolCallArguments(call, request));
 
 		const item = {
 			id: itemId,
-			type: 'function_call',
+			type: custom ? 'custom_tool_call' : 'function_call',
 			status: 'in_progress',
 			call_id: callId,
 			name: toolName,
-			arguments: '',
+			namespace: call.namespace,
+			[argumentField]: '',
 		};
 
 		res.write(`event: response.output_item.added\ndata: ${JSON.stringify({
@@ -1404,23 +1445,23 @@ async function streamResponsesApiToolCalls(
 			item,
 		})}\n\n`);
 
-		res.write(`event: response.function_call_arguments.delta\ndata: ${JSON.stringify({
-			type: 'response.function_call_arguments.delta',
+		res.write(`event: response.${eventName}.delta\ndata: ${JSON.stringify({
+			type: `response.${eventName}.delta`,
 			sequence_number: nextSeq(),
 			item_id: itemId,
 			output_index: i,
 			delta: argsJson,
 		})}\n\n`);
 
-		res.write(`event: response.function_call_arguments.done\ndata: ${JSON.stringify({
-			type: 'response.function_call_arguments.done',
+		res.write(`event: response.${eventName}.done\ndata: ${JSON.stringify({
+			type: `response.${eventName}.done`,
 			sequence_number: nextSeq(),
 			item_id: itemId,
 			output_index: i,
-			arguments: argsJson,
+			[argumentField]: argsJson,
 		})}\n\n`);
 
-		const doneItem = { ...item, status: 'completed', arguments: argsJson };
+		const doneItem = { ...item, status: 'completed', [argumentField]: argsJson };
 		finalOutput.push(doneItem);
 
 		res.write(`event: response.output_item.done\ndata: ${JSON.stringify({
@@ -1504,6 +1545,7 @@ async function streamResponsesContent(res: import('http').ServerResponse, chunks
 	// 4. Stream text deltas
 	let fullText = '';
 	for (const chunk of chunks) {
+		await chunk.waitFor;
 		if (chunk.delayMs > 0) { await sleep(chunk.delayMs); }
 		fullText += chunk.content;
 		res.write(`data: ${JSON.stringify({
@@ -1631,6 +1673,7 @@ async function streamAnthropicContent(res: import('http').ServerResponse, chunks
 
 	let totalOutputTokens = 0;
 	for (const chunk of chunks) {
+		await chunk.waitFor;
 		if (chunk.delayMs > 0) { await sleep(chunk.delayMs); }
 		writeAnthropicEvent(res, 'content_block_delta', {
 			index: 0,
@@ -1754,7 +1797,7 @@ async function handleMessagesApi(body: string, res: import('http').ServerRespons
 		}
 
 		if (turn.kind === 'echo-last-message') {
-			const lastMsg = messages[messages.length - 1];
+			const lastMsg = findLastMessage(messages);
 			const payload = '```json\n' + JSON.stringify(lastMsg ?? null, null, 2) + '\n```';
 			await streamAnthropicContent(res, [{ content: payload, delayMs: 0 }], isScenarioRequest);
 			return;
@@ -1822,7 +1865,7 @@ async function streamAnthropicToolCalls(
 			content_block: { type: 'tool_use', id: callId, name: toolName, input: {} },
 		});
 
-		const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call.arguments, request));
+		const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call, request));
 		const fragmentSize = Math.max(20, Math.ceil(argsJson.length / 4));
 		for (let pos = 0; pos < argsJson.length; pos += fragmentSize) {
 			const fragment = argsJson.slice(pos, pos + fragmentSize);
@@ -1863,6 +1906,7 @@ async function streamThinkingThenContent(
 
 	// Stream thinking text
 	for (const chunk of thinkingChunks) {
+		await chunk.waitFor;
 		if (chunk.delayMs > 0) { await sleep(chunk.delayMs); }
 		res.write(`data: ${JSON.stringify(makeThinkingChunk(chunk.content))}\n\n`);
 	}
@@ -1874,6 +1918,7 @@ async function streamThinkingThenContent(
 
 	// Stream content
 	for (const chunk of contentChunks) {
+		await chunk.waitFor;
 		if (chunk.delayMs > 0) { await sleep(chunk.delayMs); }
 		res.write(`data: ${JSON.stringify(makeChunk(chunk.content, 0, false))}\n\n`);
 	}
@@ -1914,7 +1959,7 @@ async function streamToolCalls(
 		res.write(`data: ${JSON.stringify(makeToolCallStartChunk(i, callId, toolName))}\n\n`);
 		await sleep(10);
 
-		const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call.arguments, request));
+		const argsJson = JSON.stringify(resolveScenarioToolCallArguments(call, request));
 		const fragmentSize = Math.max(20, Math.ceil(argsJson.length / 4));
 		for (let pos = 0; pos < argsJson.length; pos += fragmentSize) {
 			const fragment = argsJson.slice(pos, pos + fragmentSize);
@@ -1928,14 +1973,19 @@ async function streamToolCalls(
 	res.end();
 }
 
-function resolveScenarioToolCallArguments(argumentsOrResolver: ScenarioToolCallArguments, request: readonly any[]): Record<string, any> {
-	return typeof argumentsOrResolver === 'function' ? argumentsOrResolver(request) : argumentsOrResolver;
+function resolveScenarioToolCallArguments(call: ScenarioToolCall, request: readonly any[]): Record<string, any> {
+	if (call.kind === 'custom') {
+		throw new Error('Custom tool calls require the Responses API');
+	}
+	return typeof call.arguments === 'function' ? call.arguments(request) : call.arguments;
 }
 
 interface MockLlmServerHandle {
 	port: number;
 	url: string;
 	close(): Promise<void>;
+	/** Close every open connection, so that clients have to connect again, through their proxy if they use one. */
+	closeConnections(): void;
 	/** Return total request count. */
 	requestCount(): number;
 	/** Wait until at least `n` requests have been received. */
@@ -1950,6 +2000,8 @@ interface MockLlmServerHandle {
 	 * `body` is the JSON-parsed request payload (or the raw string when parsing
 	 * fails). Used by tests to assert what the client forwarded to the server
 	 * (e.g. `reasoning.effort` or the context-management `compact_threshold`).
+	 * Requests to paths the server does not serve are included with an empty
+	 * `body`, so tests can assert that a request of their own reached it.
 	 *
 	 * Returns an empty array unless the server was started with
 	 * {@link StartServerOptions.captureRequests} set — request capture is off by
@@ -1988,6 +2040,12 @@ interface StartServerOptions {
 	 * call `getRequests()` enable it.
 	 */
 	captureRequests?: boolean;
+	/**
+	 * Serves additional endpoints before the built-in handlers, e.g. a test-owned
+	 * catalog the runtime fetches from the same API origin. Return `true` when the
+	 * request was handled.
+	 */
+	routes?: (req: import('http').IncomingMessage, res: import('http').ServerResponse, path: string) => boolean;
 }
 
 /**
@@ -2037,6 +2095,9 @@ function _startServer(port = 0, options?: StartServerOptions): Promise<MockLlmSe
 			}
 			reqCount++;
 			requestWaiters = requestWaiters.filter(fn => !fn());
+			if (options?.routes?.(req, res, new URL(req.url || '/', 'http://localhost').pathname)) {
+				return;
+			}
 			handleRequest(req, res, options?.tls ? 'https' : 'http');
 		};
 		const server = options?.tls ? https.createServer(options.tls, listener) : http.createServer(listener);
@@ -2058,6 +2119,7 @@ function _startServer(port = 0, options?: StartServerOptions): Promise<MockLlmSe
 					}
 					server.close(err => err ? reject(err) : resolve(undefined));
 				}),
+				closeConnections: () => server.closeAllConnections(),
 				requestCount: () => reqCount,
 				waitForRequests: (n: number, timeoutMs: number) => new Promise<void>((resolve, reject) => {
 					if (reqCount >= n) { resolve(); return; }
