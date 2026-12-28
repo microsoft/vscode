@@ -45,4 +45,43 @@ suite('getSemanticTokens', () => {
 		disposables.dispose();
 	});
 
+	suite('several providers', () => {
+
+		async function run(results: readonly (string | Error)[]): Promise<{ returned: string | undefined; released: (string | undefined)[] }> {
+			const disposables = new DisposableStore();
+			const registry = new LanguageFeatureRegistry<DocumentSemanticTokensProvider>();
+			const released: (string | undefined)[] = [];
+			// the last registered provider comes first
+			for (const result of [...results].reverse()) {
+				disposables.add(registry.register('testLang', {
+					getLegend: () => ({ tokenTypes: ['test'], tokenModifiers: [] }),
+					provideDocumentSemanticTokens: () => {
+						if (typeof result !== 'string') {
+							throw result;
+						}
+						return { resultId: result, data: new Uint32Array(5) };
+					},
+					releaseDocumentSemanticTokens: resultId => { released.push(resultId); }
+				}));
+			}
+			const textModel = disposables.add(createTextModel('example', 'testLang'));
+			let returned: string | undefined;
+			try {
+				returned = (await getDocumentSemanticTokens(registry, textModel, null, null, CancellationToken.None))?.tokens?.resultId;
+			} catch (error) {
+				returned = error.message;
+			}
+			disposables.dispose();
+			return { returned, released };
+		}
+
+		test('releases the tokens which are not returned', async () => {
+			assert.deepStrictEqual(await run(['a', 'b', 'c']), { returned: 'a', released: ['b', 'c'] });
+		});
+
+		test('releases all tokens when the first provider fails', async () => {
+			assert.deepStrictEqual(await run([new Error('failed'), 'b']), { returned: 'failed', released: ['b'] });
+		});
+	});
+
 });
