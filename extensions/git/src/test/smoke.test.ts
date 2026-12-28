@@ -256,6 +256,18 @@ suite('git smoke test', function () {
 			assert.deepStrictEqual(result, { text: 'start\nnew\nkeep\none\nend\n', saved: true, index });
 		});
 
+		test('Select All reverts appended lines including the final newline', async () => {
+			const index = 'a';
+			const result = await revert('append.txt', index, 'a\nb\n', [new Selection(0, 0, 2, 0)]);
+			assert.deepStrictEqual(result, { text: index, saved: true, index });
+		});
+
+		test('Select All covers a replacement ending with a new final newline', async () => {
+			const index = 'keep\nold';
+			const result = await revert('replace.txt', index, 'keep\nnew\n', [new Selection(0, 0, 2, 0)]);
+			assert.deepStrictEqual(result, { text: index, saved: true, index });
+		});
+
 		test('restores a deletion at the end of the file without reverting an earlier edit', async () => {
 			const index = 'old\nkeep\nlast';
 			const result = await revert('deleted.txt', index, 'new\nkeep', [new Selection(1, 4, 1, 4)]);

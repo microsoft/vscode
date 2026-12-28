@@ -57,7 +57,7 @@ export function applyLineChanges(original: TextDocument, modified: TextDocument,
 	return result.join('');
 }
 
-export function toLineRanges(selections: readonly Range[], textDocument: TextDocument): Range[] {
+export function toLineRanges(selections: readonly Selection[], textDocument: TextDocument): Range[] {
 	const lineRanges = selections.map(s => {
 		const startLine = textDocument.lineAt(s.start.line);
 		const endLine = textDocument.lineAt(s.end.line);
@@ -66,8 +66,41 @@ export function toLineRanges(selections: readonly Range[], textDocument: TextDoc
 
 	lineRanges.sort((a, b) => a.start.line - b.start.line);
 
+	const result = lineRanges.reduce((result, l) => {
+		if (result.length === 0) {
+			result.push(l);
+			return result;
+		}
+
+		const [last, ...rest] = result;
+		const intersection = l.intersection(last);
+
+		if (intersection) {
+			return [intersection, ...rest];
+		}
+
+		if (l.start.line === last.end.line + 1) {
+			const merge = new Range(last.start, l.end);
+			return [merge, ...rest];
+		}
+
+		return [l, ...result];
+	}, [] as Range[]);
+
+	result.reverse();
+
+	return result;
+}
+
+function getRevertLineRanges(document: TextDocument, selections: readonly Selection[]): Range[] {
+	const documentEnd = document.lineAt(document.lineCount - 1).range.end;
 	const result: Range[] = [];
-	for (const range of lineRanges) {
+	for (const selection of selections) {
+		// Column zero excludes the next line, except when selecting the final newline.
+		const endLine = !selection.isSingleLine && selection.end.character === 0 && !selection.end.isEqual(documentEnd)
+			? selection.end.line - 1
+			: selection.end.line;
+		const range = new Range(document.lineAt(selection.start.line).range.start, document.lineAt(endLine).range.end);
 		const last = result.at(-1);
 		if (last && range.start.line <= last.end.line + 1) {
 			result[result.length - 1] = last.union(range);
@@ -81,36 +114,38 @@ export function toLineRanges(selections: readonly Range[], textDocument: TextDoc
 
 /** Returns undefined if a partial replacement cannot be mapped back to individual original lines. */
 export function getChangesToRevert(document: TextDocument, changes: readonly LineChange[], selections: readonly Selection[]): LineChange[] | undefined {
-	const ranges = toLineRanges(selections.map(selection =>
-		!selection.isSingleLine && selection.end.character === 0
-			? selection.with({ end: document.lineAt(selection.end.line - 1).range.end })
-			: selection
-	), document);
-
+	const sortedSelections = [...selections].sort((a, b) => a.start.compareTo(b.start));
+	const ranges = getRevertLineRanges(document, sortedSelections);
 	const result: LineChange[] = [];
+	let selectionIndex = 0;
+	let rangeIndex = 0;
+
+	// Diff changes are in document order. A selection can span multiple changes.
 	for (const change of changes) {
 		const modifiedRange = getModifiedRange(document, change);
 		if (change.modifiedEndLineNumber === 0) {
-			// A deletion sits between lines. Only revert it if the selection touches that boundary.
-			if (selections.some(selection => selection.intersection(modifiedRange))) {
+			// Only an actual selection, not its expansion to whole lines, can touch a deletion.
+			while (sortedSelections[selectionIndex]?.end.isBefore(modifiedRange.start)) {
+				selectionIndex++;
+			}
+			if (sortedSelections[selectionIndex]?.intersection(modifiedRange)) {
 				result.push(change);
 			}
 			continue;
 		}
 
-		for (const range of ranges) {
-			if (range.start.isAfter(modifiedRange.end)) {
+		while (ranges[rangeIndex]?.end.isBefore(modifiedRange.start)) {
+			rangeIndex++;
+		}
+		for (let i = rangeIndex; i < ranges.length; i++) {
+			const intersection = ranges[i].intersection(modifiedRange);
+			if (!intersection) {
 				break;
 			}
-			const selected = intersectDiffWithRange(document, change, range);
-			if (!selected) {
-				continue;
-			}
-
-			if (change.originalEndLineNumber !== 0 && !hasSameLineCount(change) && !range.contains(modifiedRange)) {
+			if (change.originalEndLineNumber !== 0 && !hasSameLineCount(change) && !intersection.isEqual(modifiedRange)) {
 				return undefined;
 			}
-			result.push(selected);
+			result.push(sliceLineChange(change, intersection));
 		}
 	}
 	return result;
@@ -142,6 +177,10 @@ export function intersectDiffWithRange(textDocument: TextDocument, diff: LineCha
 		return null;
 	}
 
+	return sliceLineChange(diff, intersection);
+}
+
+function sliceLineChange(diff: LineChange, intersection: Range): LineChange {
 	if (diff.modifiedEndLineNumber === 0) {
 		return diff;
 	} else {
