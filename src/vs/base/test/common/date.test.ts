@@ -58,6 +58,23 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 350 * 24 * 60 * 60 * 1000), '1 yr');
 			strictEqual(fromNow(Date.now() - 340 * 24 * 60 * 60 * 1000), '11 mos');
 		});
+		test('exact rollover cutoffs round into the next unit', () => {
+			// each unit owns the durations that round into it, so the exact rounding
+			// cutoffs must not keep the previous unit's label: one second below the
+			// cutoff stays with the old unit, at the cutoff the value rounds into the
+			// next one (59m30s -> 1 hr, 23h30m -> 1 day, 6d12h -> 1 wk, 30d -> 1 mo,
+			// 11.5 months -> 1 yr)
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 29 * 1000), '59 mins');
+			strictEqual(fromNow(Date.now() - 59 * 60 * 1000 - 30 * 1000), '1 hr');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 29 * 60 * 1000 - 59 * 1000), '23 hrs');
+			strictEqual(fromNow(Date.now() - 23 * 60 * 60 * 1000 - 30 * 60 * 1000), '1 day');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 11 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '6 days');
+			strictEqual(fromNow(Date.now() - 6 * 24 * 60 * 60 * 1000 - 12 * 60 * 60 * 1000), '1 wk');
+			strictEqual(fromNow(Date.now() - 29 * 24 * 60 * 60 * 1000 - 23 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '4 wks');
+			strictEqual(fromNow(Date.now() - 30 * 24 * 60 * 60 * 1000), '1 mo');
+			strictEqual(fromNow(Date.now() - 344 * 24 * 60 * 60 * 1000 - 23 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '11 mos');
+			strictEqual(fromNow(Date.now() - 345 * 24 * 60 * 60 * 1000), '1 yr');
+		});
 	});
 
 	suite('fromNowByDay', () => {
