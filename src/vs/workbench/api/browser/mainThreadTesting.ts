@@ -80,6 +80,9 @@ export class MainThreadTesting extends Disposable implements MainThreadTestingSh
 						this.proxy.$disposeRun(r.id);
 					}
 				});
+			} else if (evt.evicted instanceof LiveTestResult && evt.evicted.completedAt !== undefined) {
+				// a run that is still in progress is needed in the extension host to cancel it
+				this.proxy.$disposeRun(evt.evicted.id);
 			}
 		}));
 	}
