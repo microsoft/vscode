@@ -157,6 +157,7 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 	private _webglWindow: Window | undefined;
 	private _serializeAddon?: SerializeAddonType;
 	private _imageAddon?: ImageAddonType;
+	private readonly _imageAddedListener = this._register(new MutableDisposable());
 	private readonly _ligaturesAddon: MutableDisposable<LigaturesAddonType> = this._register(new MutableDisposable());
 	private _ligaturesAddonConfig?: ILigatureOptions;
 
@@ -1061,15 +1062,16 @@ export class XtermTerminal extends Disposable implements IXtermTerminal, IDetach
 					comment: 'Tracks when the xterm.js image addon is loaded, including dynamic enablement';
 				};
 				this._telemetryService.publicLog2<{}, TerminalImageAddonActivatedClassification>('terminal/imageAddonActivated');
-				this._register(this._imageAddon.onImageAdded(() => {
+				this._imageAddedListener.value = this._imageAddon.onImageAdded(() => {
 					type TerminalImageAddedClassification = {
 						owner: 'anthonykim1';
 						comment: 'Tracks when an image is added to the terminal via the image addon';
 					};
 					this._telemetryService.publicLog2<{}, TerminalImageAddedClassification>('terminal/imageAdded');
-				}));
+				});
 			}
 		} else {
+			this._imageAddedListener.clear();
 			try {
 				this._imageAddon?.dispose();
 			} catch {
