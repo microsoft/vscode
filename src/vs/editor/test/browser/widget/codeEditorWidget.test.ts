@@ -483,6 +483,32 @@ suite('CodeEditorWidget', () => {
 		assert.deepStrictEqual(targets, [{ type: MouseTargetType.CONTENT_EMPTY, position: new Position(1, 1) }]);
 	});
 
+	test('the scroll shadow lets the pointer reach a partially visible line', () => {
+		const container = document.createElement('div');
+		container.style.position = 'fixed';
+		container.style.top = '0';
+		container.style.left = '0';
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+
+		const instantiationService = createCodeEditorServices(disposables);
+		const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, {
+			lineHeight: 20,
+			minimap: { enabled: false },
+			scrollbar: { useShadows: true }
+		}, { contributions: [] }));
+		editor.setModel(disposables.add(createTextModel(Array.from({ length: 20 }, () => 'const firstVisibleLine = true;').join('\n'))));
+		editor.layout({ width: 400, height: 120 });
+		editor.setScrollTop(27);
+		editor.render(true);
+
+		const shadow = container.querySelector('.scroll-decoration');
+		assert.ok(shadow);
+		const bounds = shadow.getBoundingClientRect();
+		const target = document.elementFromPoint(bounds.left + editor.getLayoutInfo().contentLeft + 40, bounds.top + 3);
+		assert.ok(target?.closest('.view-line'), 'The line text should receive pointer input through the scroll shadow');
+	});
+
 	test('issue #271597: an overflowing content widget as wide as the window keeps clear of both window edges', () => {
 		const container = document.createElement('div');
 		container.style.position = 'fixed';
