@@ -316,6 +316,10 @@ export class TypeHierarchyTreePeekWidget extends peekView.PeekViewWidget {
 		}
 
 		const value = await this._textModelService.createModelReference(previewUri);
+		if (this._previewDisposable.isDisposed) {
+			value.dispose();
+			return;
+		}
 		this._editor.setModel(value.object.textEditorModel);
 
 		// set decorations for type ranges
