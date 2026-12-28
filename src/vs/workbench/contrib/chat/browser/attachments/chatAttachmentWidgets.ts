@@ -10,7 +10,7 @@ import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { decodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
-import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
+import { IAction, Separator } from '../../../../../base/common/actions.js';
 import { HoverStyle, IDelayedHoverOptions, type IHoverLifecycleOptions, type IHoverOptions, type IManagedHover } from '../../../../../base/browser/ui/hover/hover.js';
 import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { createInstantHoverDelegate, getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -1055,22 +1055,18 @@ export class PasteAttachmentWidget extends AbstractChatAttachmentWidget {
 				});
 			};
 			updateLabel();
-			const openPatch = () => this.instantiationService.invokeFunction(openPastedTextArtifact, attachment);
 			if (editor) {
 				this._register(editorService.onDidEditorsChange(({ event }) => {
 					if ((event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE || event.kind === GroupModelChangeKind.EDITOR_PIN) && event.editor?.matches(editor)) {
 						updateLabel();
 					}
 				}));
-				this._register(this.instantiationService.invokeFunction(hookUpResourceContextMenu, this.element, undefined, MenuId.ChatInputResourceAttachmentContext, () => [
-					toAction({ id: 'workbench.action.chat.openAttachedPatch', label: localize('chat.openAttachedPatch', "Open Attached Patch"), run: openPatch }),
-				]));
 			}
 			this.element.style.cursor = 'pointer';
 			this._register(registerOpenEditorListeners(this.element, async ({ editorOptions, openToSide }) => {
 				// Don't create new untitled buffers for a content-only drop or a discarded comparison.
 				if (!editor || !canReopenDiffEditor(editor, modelService)) {
-					await openPatch();
+					await this.instantiationService.invokeFunction(openPastedTextArtifact, attachment);
 					return;
 				}
 				await editorService.openEditor({ ...editor, options: editorOptions }, openToSide ? SIDE_GROUP : undefined);

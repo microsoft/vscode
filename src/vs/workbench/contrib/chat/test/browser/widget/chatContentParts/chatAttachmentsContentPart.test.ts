@@ -108,9 +108,7 @@ suite('ChatAttachmentsContentPart', () => {
 		});
 	});
 
-	test('Open Attached Patch opens the captured text independently of the live comparison', async () => {
-		const menus: Parameters<IContextMenuService['showContextMenu']>[0][] = [];
-		instantiationService.stub(IContextMenuService, { showContextMenu: delegate => { menus.push(delegate); } });
+	test('clicking a restored comparison without an editor target opens the captured patch', async () => {
 		const snapshot = URI.parse('chat-response-resource:/a.ts.diff');
 		const captures: [string, string | undefined][] = [];
 		instantiationService.stub(IChatResponseResourceFileSystemProvider, {
@@ -127,12 +125,12 @@ suite('ChatAttachmentsContentPart', () => {
 			modified: { resource: URI.file('/a.ts'), contents: 'new\n' },
 		});
 		assert.ok(attachment?.kind === 'paste');
+		const restored = restorePasteVariableEntryFromAttachment({ label: attachment.name, modelRepresentation: attachment.code, _meta: attachment._meta });
+		assert.ok(restored);
 		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
-		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
+		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, restored, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
 		const open = sinon.spy(instantiationService.get(IEditorService), 'openEditor');
-		widget.element.dispatchEvent(new mainWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-		await timeout(0);
-		await menus[0].getActions!().find(action => action.id === 'workbench.action.chat.openAttachedPatch')!.run();
+		widget.element.click();
 		assert.deepStrictEqual({ captures, opened: open.firstCall.args[0] }, {
 			captures: [[attachment.code, 'a.ts.diff']],
 			opened: { resource: snapshot, options: { pinned: true } },
