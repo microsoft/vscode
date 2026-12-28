@@ -6,7 +6,9 @@
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { hashAsync } from '../../../../../base/common/hash.js';
-import { basename, getComparisonKey } from '../../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { basename, getComparisonKey, toLocalResource } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { TextEdit } from '../../../../../editor/common/core/edits/textEdit.js';
@@ -29,7 +31,9 @@ import { MarkerSeverity } from '../../../../../platform/markers/common/markers.j
 import { EditorInputCapabilities, IDiffEditorInput, IResourceDiffEditorInput, isDiffEditorInput, isUntitledResourceEditorInput, Verbosity } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
 import { IExtensionService, isProposedApiEnabled } from '../../../../services/extensions/common/extensions.js';
+import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ITextFileService } from '../../../../services/textfile/common/textfiles.js';
 import { UntitledTextEditorInput } from '../../../../services/untitled/common/untitledTextEditorInput.js';
 import { createNotebookOutputVariableEntry, NOTEBOOK_CELL_OUTPUT_MIME_TYPE_LIST_FOR_CHAT_CONST } from '../../../notebook/browser/contrib/chat/notebookChatUtils.js';
@@ -38,7 +42,7 @@ import { getNotebookEditorFromEditorPane } from '../../../notebook/browser/noteb
 import { SCMHistoryItemTransferData } from '../../../scm/browser/scmHistoryChatContext.js';
 import { CHAT_ATTACHABLE_IMAGE_MIME_TYPES, getAttachableImageExtension } from '../../common/model/chatModel.js';
 import { ChatPasteAttachmentMetadata, IBrowserViewVariableEntry, IChatRequestVariableEntry, OmittedState, IDiagnosticVariableEntry, IDiagnosticVariableEntryFilterData, ISymbolVariableEntry, ISCMHistoryItemVariableEntry, MAX_IMAGE_ATTACHMENT_LIMIT, toPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
-import { formatDiffHunks, MAX_DIFF_FILE_SIZE_BYTES } from '../../common/chatDiff.js';
+import { createDiffEditorSide, formatDiffHunks, MAX_DIFF_FILE_SIZE_BYTES } from '../../common/chatDiff.js';
 import { imageToHash } from '../widget/input/editor/chatPasteProviders.js';
 import { resizeImage } from '../chatImageUtils.js';
 import { BrowserViewUri } from '../../../../../platform/browserView/common/browserViewUri.js';
@@ -82,6 +86,8 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@IEditorWorkerService private readonly editorWorkerService: IEditorWorkerService,
 		@ILabelService private readonly labelService: ILabelService,
+		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@IPathService private readonly pathService: IPathService,
 	) { }
 
 	// --- EDITORS ---
@@ -138,11 +144,7 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		if (!original.lines.length || !modified.lines.length) {
 			changes = [new LineRangeMapping(LineRange.ofLength(1, original.lines.length), LineRange.ofLength(1, modified.lines.length))];
 		} else {
-			const { edit, isCoarse } = await this.editorWorkerService.computeStringEditFromDiffWithMetadata(original.text, modified.text, { maxComputationTimeMs: 1000 }, 'advanced');
-			if (isCoarse) {
-				return undefined;
-			}
-
+			const edit = await this.editorWorkerService.computeStringEditFromDiff(original.text, modified.text, { maxComputationTimeMs: 1000 }, 'advanced');
 			const originalText = new StringText(original.text);
 			const ranges = RangeMapping.fromEdit(TextEdit.fromStringEdit(edit, originalText));
 			changes = lineRangeMappingFromRangeMappings(ranges, originalText, new StringText(modified.text));
@@ -161,6 +163,14 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		const from = original.resource && basename(original.resource);
 		const to = modified.resource && basename(modified.resource);
 		const fileName = from && to && from !== to ? `${from}-to-${to}.diff` : `${to || from || 'comparison'}.diff`;
+		const sourceUris = new ResourceSet();
+		for (const { resource } of [original, modified]) {
+			if (resource && resource.scheme !== Schemas.untitled) {
+				sourceUris.add(resource.scheme === Schemas.git
+					? toLocalResource(resource.with({ query: null, fragment: null }), this.environmentService.remoteAuthority, this.pathService.defaultUriScheme)
+					: resource);
+			}
+		}
 		return {
 			...toPasteVariableEntry(name, patch, {
 				id: `chat-diff-${await hashAsync(`${original.resource}\n${modified.resource}\n${patch}`)}`,
@@ -169,7 +179,8 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 				_meta: { [ChatPasteAttachmentMetadata.TextArtifact]: true, [ChatPasteAttachmentMetadata.FileSnapshot]: true },
 			}),
 			diff: {
-				editor: { original: { resource: original.resource }, modified: { resource: modified.resource }, label, description },
+				sourceUris: [...sourceUris],
+				editor: { original: original.editorSide, modified: modified.editorSide, label, description },
 				title: source?.getTitle(Verbosity.LONG) ?? name,
 				description: source?.hasCapability(EditorInputCapabilities.ForceDescription) ? source.getDescription() : undefined,
 			},
@@ -181,7 +192,9 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 			return undefined;
 		}
 
-		const resource = localResource ?? side.resource;
+		// An untitled URI in a transfer from another window can name an unrelated local buffer.
+		const resource = localResource ?? (side.resource?.scheme === Schemas.untitled ? undefined : side.resource);
+		const editorSide = createDiffEditorSide(resource, localResource?.scheme === Schemas.untitled ? this.modelService.getModel(localResource)?.id : undefined);
 		let contents = side.contents;
 		if (resource && contents === undefined) {
 			const model = this.modelService.getModel(resource);
@@ -202,6 +215,7 @@ export class ChatAttachmentResolveService implements IChatAttachmentResolveServi
 		const text = endsWithNewline ? normalized.slice(0, -1) : normalized;
 		return {
 			resource,
+			editorSide,
 			name,
 			path: resource ? this.labelService.getUriLabel(resource, { relative: true }) : name,
 			lines: normalized ? text.split('\n') : [],

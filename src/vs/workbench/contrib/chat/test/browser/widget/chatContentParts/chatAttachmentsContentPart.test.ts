@@ -52,6 +52,8 @@ import { IContextMenuService } from '../../../../../../../platform/contextview/b
 import { IOpenerService, OpenOptions } from '../../../../../../../platform/opener/common/opener.js';
 import { IWebWorkerService } from '../../../../../../../platform/webWorker/browser/webWorkerService.js';
 import { ChatAttachmentsContentPart } from '../../../../browser/widget/chatContentParts/chatAttachmentsContentPart.js';
+import { reviveChatDraft, serializeChatDraft } from '../../../../common/attachments/chatDraft.js';
+import { IChatResponseResourceFileSystemProvider } from '../../../../common/widget/chatResponseResourceFileSystemProvider.js';
 import { AgentHostCompletionReferenceKind, IChatRequestVariableEntry, OmittedState, restorePasteVariableEntryFromAttachment, toAgentHostCompletionVariableEntry, toPasteVariableEntry } from '../../../../common/attachments/chatVariableEntries.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../../common/languageModels.js';
 import '../../../../browser/widget/media/chat.css';
@@ -86,7 +88,7 @@ suite('ChatAttachmentsContentPart', () => {
 		instantiationService.stub(IEditorGroupsService, { groups: [upcastPartial<IEditorGroup>(group)] });
 		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, {
 			...toPasteVariableEntry('a.txt ↔ b.ts', 'patch', { language: 'diff' }),
-			diff: { editor, title: '/a.txt ↔ /b.ts' },
+			diff: { editor, sourceUris: [original.resource, modified.resource], title: '/a.txt ↔ /b.ts' },
 		}, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
 		const preview = widget.label.element.classList.contains('italic');
 		group.previewEditor = null;
@@ -103,6 +105,37 @@ suite('ChatAttachmentsContentPart', () => {
 			italic: [true, false],
 			fileIcon: true,
 			opened: { original, modified, options: { preserveFocus: true, pinned: false } },
+		});
+	});
+
+	test('Open Attached Patch opens the captured text independently of the live comparison', async () => {
+		const menus: Parameters<IContextMenuService['showContextMenu']>[0][] = [];
+		instantiationService.stub(IContextMenuService, { showContextMenu: delegate => { menus.push(delegate); } });
+		const snapshot = URI.parse('chat-response-resource:/a.ts.diff');
+		const captures: [string, string | undefined][] = [];
+		instantiationService.stub(IChatResponseResourceFileSystemProvider, {
+			associate: (data, options) => {
+				assert.ok(data instanceof Uint8Array);
+				captures.push([new TextDecoder().decode(data), options?.name]);
+				return { resource: snapshot, dispose() { } };
+			},
+		});
+		instantiationService.stub(IBrowserViewWorkbenchService, {});
+		const resolver = instantiationService.createInstance(ChatAttachmentResolveService);
+		const attachment = await resolver.resolveDiffEditorAttachContext({
+			original: { resource: URI.parse('git:/a.ts'), contents: '' },
+			modified: { resource: URI.file('/a.ts'), contents: 'new\n' },
+		});
+		assert.ok(attachment?.kind === 'paste');
+		const labels = disposables.add(instantiationService.createInstance(ResourceLabels, DEFAULT_LABELS_CONTAINER));
+		const widget = disposables.add(instantiationService.createInstance(PasteAttachmentWidget, attachment, undefined, { shouldFocusClearButton: false, supportsDeletion: true }, dom.$('div'), labels));
+		const open = sinon.spy(instantiationService.get(IEditorService), 'openEditor');
+		widget.element.dispatchEvent(new mainWindow.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+		await timeout(0);
+		await menus[0].getActions!().find(action => action.id === 'workbench.action.chat.openAttachedPatch')!.run();
+		assert.deepStrictEqual({ captures, opened: open.firstCall.args[0] }, {
+			captures: [[attachment.code, 'a.ts.diff']],
+			opened: { resource: snapshot, options: { pinned: true } },
 		});
 	});
 
@@ -123,12 +156,13 @@ suite('ChatAttachmentsContentPart', () => {
 		assert.deepStrictEqual(Array.from(part.domNode!.querySelectorAll('.chat-attached-context-attachment'), pill => pill.textContent), [name, name]);
 	});
 
-	test('repeatedly opening a dropped dirty untitled comparison reuses its original buffer', async () => {
+	test('a dropped untitled comparison reuses only the original buffer and falls back to its patch after disposal or handoff', async () => {
 		instantiationService.stub(IBrowserViewWorkbenchService, {});
 		const resolver = instantiationService.createInstance(ChatAttachmentResolveService);
 		const original = disposables.add(new TestEditorInput(URI.file('/a.txt'), 'text'));
 		const modified = disposables.add(new TestEditorInput(URI.parse('untitled:Untitled-1'), 'text'));
-		disposables.add(instantiationService.get(IModelService).createModel('unsaved', null, modified.resource));
+		const models = instantiationService.get(IModelService);
+		const model = disposables.add(models.createModel('unsaved', null, modified.resource));
 		const source = disposables.add(instantiationService.createInstance(DiffEditorInput, 'a.txt ↔ Untitled-1', undefined, original, modified, undefined));
 		const attachment = await resolver.resolveDiffEditorAttachContext({
 			original: { resource: original.resource, contents: '' },
@@ -142,8 +176,24 @@ suite('ChatAttachmentsContentPart', () => {
 		widget.element.click();
 		widget.element.click();
 
+		const [transferred] = reviveChatDraft(serializeChatDraft({ inputText: '', attachments: [attachment] })).attachments;
+		assert.ok(transferred.kind === 'paste');
+		const snapshot = URI.parse('chat-response-resource:/comparison.diff');
+		instantiationService.stub(IChatResponseResourceFileSystemProvider, { associate: () => ({ resource: snapshot, dispose() { } }) });
+		model.dispose();
+		disposables.add(models.createModel('unrelated', null, modified.resource));
+		widget.element.click();
+
 		const expected = { original: { resource: original.resource }, modified: { resource: modified.resource }, label: undefined, description: undefined, options: { preserveFocus: true, pinned: false } };
-		assert.deepStrictEqual({ name: attachment.name, inputs: open.getCalls().map(call => call.args[0]) }, { name: source.getName(), inputs: [expected, expected] });
+		assert.deepStrictEqual({
+			name: attachment.name,
+			inputs: open.getCalls().map(call => call.args[0]),
+			handoff: [transferred.diff?.editor, transferred.diff?.sourceUris.map(uri => uri.toString()), transferred.code],
+		}, {
+			name: source.getName(),
+			inputs: [expected, expected, { resource: snapshot, options: { pinned: true } }],
+			handoff: [undefined, [original.resource.toString()], attachment.code],
+		});
 	});
 
 	suite('Browser attachments', () => {

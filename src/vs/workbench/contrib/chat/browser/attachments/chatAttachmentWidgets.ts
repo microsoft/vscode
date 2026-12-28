@@ -10,7 +10,7 @@ import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { decodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
-import { IAction, Separator } from '../../../../../base/common/actions.js';
+import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
 import { HoverStyle, IDelayedHoverOptions, type IHoverLifecycleOptions, type IHoverOptions, type IManagedHover } from '../../../../../base/browser/ui/hover/hover.js';
 import { IHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegate.js';
 import { createInstantHoverDelegate, getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -93,6 +93,7 @@ import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isAuto
 import { ILanguageModelToolsService, isToolSet } from '../../common/tools/languageModelToolsService.js';
 import { getCleanPromptName } from '../../common/promptSyntax/config/promptFileLocations.js';
 import { IChatResponseResourceFileSystemProvider } from '../../common/widget/chatResponseResourceFileSystemProvider.js';
+import { canReopenDiffEditor } from '../../common/chatDiff.js';
 import { IChatContextService } from '../contextContrib/chatContextService.js';
 import { IChatImageCarouselService } from '../chatImageCarouselService.js';
 import { createChatImageCopyActions } from '../chatImageActions.js';
@@ -999,7 +1000,7 @@ function createImageElements(resource: URI | undefined, name: string, fullName: 
 export async function openPastedTextArtifact(accessor: ServicesAccessor, attachment: IChatRequestPasteVariableEntry): Promise<void> {
 	const editorService = accessor.get(IEditorService);
 	const owned = accessor.get(IChatResponseResourceFileSystemProvider)
-		.associate(VSBuffer.fromString(attachment.code).buffer, { id: attachment.id, name: attachment.name });
+		.associate(VSBuffer.fromString(attachment.code).buffer, { id: attachment.id, name: isDiffSnapshot(attachment) ? attachment.fileName : attachment.name });
 
 	try {
 		await editorService.openEditor({ resource: owned.resource, options: { pinned: true } });
@@ -1041,7 +1042,7 @@ export class PasteAttachmentWidget extends AbstractChatAttachmentWidget {
 			const editor = attachment.diff?.editor;
 			this.element.ariaLabel = this.appendDeletionHint(localize('chat.diffAttachment', "Attached comparison, {0}", attachment.name));
 			const updateLabel = () => {
-				const isPreview = !!editor && editorGroupsService.groups.some(group => group.previewEditor?.matches(editor));
+				const isPreview = !!editor && canReopenDiffEditor(editor, modelService) && editorGroupsService.groups.some(group => group.previewEditor?.matches(editor));
 				this.label.setResource({
 					name: attachment.name,
 					description: attachment.diff?.description,
@@ -1054,18 +1055,22 @@ export class PasteAttachmentWidget extends AbstractChatAttachmentWidget {
 				});
 			};
 			updateLabel();
+			const openPatch = () => this.instantiationService.invokeFunction(openPastedTextArtifact, attachment);
 			if (editor) {
 				this._register(editorService.onDidEditorsChange(({ event }) => {
 					if ((event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE || event.kind === GroupModelChangeKind.EDITOR_PIN) && event.editor?.matches(editor)) {
 						updateLabel();
 					}
 				}));
+				this._register(this.instantiationService.invokeFunction(hookUpResourceContextMenu, this.element, undefined, MenuId.ChatInputResourceAttachmentContext, () => [
+					toAction({ id: 'workbench.action.chat.openAttachedPatch', label: localize('chat.openAttachedPatch', "Open Attached Patch"), run: openPatch }),
+				]));
 			}
 			this.element.style.cursor = 'pointer';
 			this._register(registerOpenEditorListeners(this.element, async ({ editorOptions, openToSide }) => {
 				// Don't create new untitled buffers for a content-only drop or a discarded comparison.
-				if (!editor || [editor.original, editor.modified].some(({ resource }) => !resource || (resource.scheme === Schemas.untitled && !modelService.getModel(resource)))) {
-					await this.instantiationService.invokeFunction(openPastedTextArtifact, attachment);
+				if (!editor || !canReopenDiffEditor(editor, modelService)) {
+					await openPatch();
 					return;
 				}
 				await editorService.openEditor({ ...editor, options: editorOptions }, openToSide ? SIDE_GROUP : undefined);

@@ -96,6 +96,7 @@ suite('ChatInlineAttachments', () => {
 		readonly instantiationService: TestInstantiationService;
 		readonly attachmentResolvers: (GitHubResourceDetailsResolver | undefined)[];
 		setSessionResource(resource: URI): void;
+		acceptInput(): void;
 		/** Adds a reference to the input, as accepting a completion does. */
 		addReference(reference: IDynamicVariable): void;
 		/** Whether the pill right before the cursor is active, which Enter opens. */
@@ -172,6 +173,7 @@ suite('ChatInlineAttachments', () => {
 		}
 		const attachments = disposables.add(instantiationService.createInstance(ChatAttachmentModel));
 		const onDidChangeParsedInput = disposables.add(new Emitter<void>());
+		const onDidAcceptInput = disposables.add(new Emitter<void>());
 		const onDidChangeReferences = disposables.add(new Emitter<void>());
 		const references: IDynamicVariable[] = [];
 		const dynamicVariableModel = upcastPartial<ChatDynamicVariableModel>({
@@ -188,6 +190,7 @@ suite('ChatInlineAttachments', () => {
 			override readonly inputEditor = editor;
 			override readonly parsedInput: IParsedChatRequest = { text: '', parts: [] };
 			override readonly onDidChangeParsedInput = onDidChangeParsedInput.event;
+			override readonly onDidAcceptInput = onDidAcceptInput.event;
 			override getContrib<T extends IChatWidgetContrib>(id: string): T | undefined {
 				return id === ChatDynamicVariableModel.ID ? dynamicVariableModel as IChatWidgetContrib as T : undefined;
 			}
@@ -229,6 +232,7 @@ suite('ChatInlineAttachments', () => {
 			instantiationService,
 			attachmentResolvers,
 			setSessionResource: resource => { widget.viewModel = createViewModel(resource); },
+			acceptInput: () => onDidAcceptInput.fire(),
 			addReference: reference => dynamicVariableModel.addReference(reference),
 			isActive: () => !!editor.invokeWithinContext(accessor => accessor.get(IContextKeyService).getContextKeyValue<boolean>(ChatContextKeys.inputInlineAttachmentActive.key)),
 			state: () => ({
@@ -592,16 +596,22 @@ suite('ChatInlineAttachments', () => {
 		]);
 	});
 
-	test('a diff resolved after switching chats is not added to the new chat', async () => {
-		const input = createInput('', true, true);
-		const result = new DeferredPromise<IChatRequestVariableEntry>();
-		const resolve = sinon.stub(input.instantiationService.get(IChatAttachmentResolveService), 'resolveDiffEditorAttachContext').returns(result.p);
-		await dropEditors(input, [{ original: { resource: URI.file('/a.ts') }, modified: { resource: URI.file('/b.ts') } }]);
-		input.setSessionResource(URI.parse('chat-session:test-2'));
-		await result.complete(toPasteVariableEntry('a.ts ↔ b.ts', 'patch'));
-		await settle();
-		assert.deepStrictEqual({ resolved: resolve.calledOnce, attachments: input.state().attachments }, { resolved: true, attachments: [] });
-	});
+	for (const action of ['switching chats', 'submitting the input']) {
+		test(`a diff resolved after ${action} is not added to the next draft`, async () => {
+			const input = createInput('', true, true);
+			const result = new DeferredPromise<IChatRequestVariableEntry>();
+			const resolve = sinon.stub(input.instantiationService.get(IChatAttachmentResolveService), 'resolveDiffEditorAttachContext').returns(result.p);
+			await dropEditors(input, [{ original: { resource: URI.file('/a.ts') }, modified: { resource: URI.file('/b.ts') } }]);
+			if (action === 'switching chats') {
+				input.setSessionResource(URI.parse('chat-session:test-2'));
+			} else {
+				input.acceptInput();
+			}
+			await result.complete(toPasteVariableEntry('a.ts ↔ b.ts', 'patch'));
+			await settle();
+			assert.deepStrictEqual({ resolved: resolve.calledOnce, attachments: input.state().attachments }, { resolved: true, attachments: [] });
+		});
+	}
 
 	test('a drop target without a chat widget still accepts a comparison', async () => {
 		const input = createInput('', false, true);
@@ -619,6 +629,7 @@ suite('ChatInlineAttachments', () => {
 		await dropEditors(input, [
 			{ original: { resource: URI.file('/bad.png') }, modified: { resource: modified } },
 			{ original: { resource: original }, modified: { resource: null } },
+			{ original: { resource: URI.parse('untitled:Untitled-1') }, modified: { resource: null } },
 			{ resource: regular },
 		]);
 

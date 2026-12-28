@@ -93,7 +93,14 @@ export async function captureScheduledChatRequest(
 				displayKind: 'image',
 			});
 		} else if (entry.kind === 'paste') {
-			attachments.push({ ...common, type: MessageAttachmentKind.Simple, modelRepresentation: entry.code });
+			const sources = entry.diff?.sourceUris.filter(uri => uri.scheme === Schemas.file);
+			const sourceMeta = sources?.length ? toAttachmentSourceUriMeta(sources[0], sources[1]) : undefined;
+			attachments.push({
+				...common,
+				...(sourceMeta ? { _meta: { ...entry._meta, ...sourceMeta } } : {}),
+				type: MessageAttachmentKind.Simple,
+				modelRepresentation: entry.code,
+			});
 		} else if ((entry.kind === 'promptText' || entry.kind === 'string' || entry.kind === 'workspace') && typeof entry.value === 'string') {
 			attachments.push({ ...common, type: MessageAttachmentKind.Simple, modelRepresentation: entry.value });
 		} else {

@@ -99,6 +99,19 @@ suite('Chat draft handoff serialization', () => {
 		});
 	});
 
+	test('remaps both comparison paths without reopening the old connection’s editors', () => {
+		const original = URI.parse('vscode-agent-host://old/left.txt');
+		const modified = URI.parse('vscode-agent-host://old/right.txt');
+		const editor = { original: { resource: original }, modified: { resource: modified } };
+		const diff = { title: 'comparison', sourceUris: [original, modified], editor };
+		const draft = { inputText: '', attachments: [{ ...toPasteVariableEntry('comparison', 'patch'), diff }] };
+		const [entry] = remapChatDraftResources(draft, uri => uri.with({ authority: 'new' })).attachments;
+		assert.ok(entry.kind === 'paste');
+		assert.deepStrictEqual([entry.diff?.sourceUris.map(uri => uri.toString()), entry.diff?.editor, entry.code], [
+			['vscode-agent-host://new/left.txt', 'vscode-agent-host://new/right.txt'], undefined, 'patch',
+		]);
+	});
+
 	test('remaps the source of an image attachment kept as bytes, along with its id and the mentions of it, and keeps its bytes', () => {
 		const wsl = URI.from({ scheme: 'vscode-agent-host', authority: 'wsl', path: '/file/-/project/shot.png' });
 		const range = new Range(1, 1, 1, 10);

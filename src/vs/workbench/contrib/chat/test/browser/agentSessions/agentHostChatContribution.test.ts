@@ -19352,6 +19352,28 @@ suite('AgentHostChatContribution', () => {
 		}
 
 		for (const kind of agentHostConnectionKinds) {
+			test(`sends both backing paths of a comparison in host space (${kind.name})`, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				agentHostService.resourceUris = kind.resourceUris;
+				const original = URI.file('/workspace/a.ts');
+				const modified = URI.file('/workspace/b.ts');
+				const diff = toPasteVariableEntry('a.ts ↔ b.ts', 'patch', { language: 'diff', fileName: 'a.ts-to-b.ts.diff' });
+				const { turnPromise, session, turnId, fire } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, {
+					message: 'review',
+					variables: {
+						variables: [{
+							...diff,
+							diff: { title: diff.name, sourceUris: [kind.toClient(original), kind.toClient(modified)] },
+						}],
+					},
+				});
+				fire({ type: 'chat/turnComplete', endedAt: '2025-01-01T00:00:00.000Z', session, turnId } as ChatAction);
+				await turnPromise;
+
+				const turn = agentHostService.turnActions[0].action as ITurnStartedAction;
+				assert.deepStrictEqual(turn.message.attachments?.[0]._meta, { ...diff._meta, ...toAttachmentSourceUriMeta(original, modified) });
+			});
+
 			test(`stamps host sourceUri metadata on attached host image files and dirty saved files without tagging pasted, client-only, or untitled content (${kind.name}) (#353150)`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const { sessionHandler, agentHostService, chatAgentService, modelService, workingCopyService } = createContribution(disposables, { provider: 'copilotcli' });
 				agentHostService.resourceUris = kind.resourceUris;

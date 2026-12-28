@@ -314,15 +314,21 @@ export class ChatDragAndDrop extends Themable {
 	}
 
 	private async drop(e: DragEvent): Promise<void> {
-		const session = this.widgetRef()?.viewModel?.model.sessionResource.toString();
+		const widget = this.widgetRef();
+		const session = widget?.viewModel?.model.sessionResource.toString();
 		// Resolving the dropped attachments takes time, so the drop point is mapped while the input is as it was dropped on.
 		const dropPosition = this.attachmentTarget.getDropPosition?.(e.clientX, e.clientY);
-		const contexts = await this.resolveAttachmentsFromDragEvent(e);
-		if (contexts.length === 0 || this._store.isDisposed || session !== this.widgetRef()?.viewModel?.model.sessionResource.toString()) {
-			return;
+		let submitted = false;
+		const listener = widget?.onDidAcceptInput(() => submitted = true);
+		try {
+			const contexts = await this.resolveAttachmentsFromDragEvent(e);
+			if (contexts.length === 0 || submitted || this._store.isDisposed || session !== this.widgetRef()?.viewModel?.model.sessionResource.toString()) {
+				return;
+			}
+			this.attachmentTarget.addAttachments(contexts, dropPosition);
+		} finally {
+			listener?.dispose();
 		}
-
-		this.attachmentTarget.addAttachments(contexts, dropPosition);
 	}
 
 	private updateDropFeedback(e: DragEvent, target: HTMLElement, dropType: ChatDragAndDropType | undefined): void {
@@ -471,7 +477,9 @@ export class ChatDragAndDrop extends Themable {
 				const { original, modified } = editor;
 				const isGitDiff = original?.resource?.scheme === Schemas.git || modified?.resource?.scheme === Schemas.git;
 				const sides: IDraggedResourceEditorInput[] = isGitDiff ? [modified] : [original, modified];
-				return Promise.all(sides.filter(side => URI.isUri(side?.resource) || (side?.resource === undefined && typeof side?.contents === 'string')).map(side => resolveEditor(side)));
+				return Promise.all(sides.filter(side => URI.isUri(side?.resource)
+					? side.resource.scheme !== Schemas.untitled || localEditors?.length === editorDragData.length
+					: side?.resource === undefined && typeof side?.contents === 'string').map(side => resolveEditor(side)));
 			}));
 			return coalesce(attachments.flat());
 		}

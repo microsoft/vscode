@@ -38,15 +38,28 @@ export function readFileSnapshotName(attachment: MessageAttachment): string | un
  * `deniedPaths`) applies to the backing file path just like ordinary file attachments (#353150).
  */
 export const AttachmentSourceUriMetadataKey = 'vscode.agentHost.attachmentSourceUri';
+const AttachmentSecondarySourceUriMetadataKey = 'vscode.agentHost.attachmentSecondarySourceUri';
 
-export function toAttachmentSourceUriMeta(sourceUri: URI): Record<string, string> {
+/** Keep the single-source format for older hosts, including for Git revisions of the same file. */
+export function toAttachmentSourceUriMeta(sourceUri: URI, secondarySourceUri?: URI): Record<string, string> {
 	return {
 		[AttachmentSourceUriMetadataKey]: sourceUri.toString(),
+		...(secondarySourceUri && { [AttachmentSecondarySourceUriMetadataKey]: secondarySourceUri.toString() }),
 	};
 }
 
-export function readAttachmentSourceUri(attachment: { readonly _meta?: Record<string, unknown> }): URI | undefined {
-	const value = attachment._meta?.[AttachmentSourceUriMetadataKey];
+export function readAttachmentSourceUris(attachment: { readonly _meta?: Record<string, unknown> }): URI[] {
+	const sources: URI[] = [];
+	for (const key of [AttachmentSourceUriMetadataKey, AttachmentSecondarySourceUriMetadataKey]) {
+		const uri = parseAttachmentSourceUri(attachment._meta?.[key]);
+		if (uri) {
+			sources.push(uri);
+		}
+	}
+	return sources;
+}
+
+function parseAttachmentSourceUri(value: unknown): URI | undefined {
 	if (!isString(value) || value.length === 0) {
 		return undefined;
 	}

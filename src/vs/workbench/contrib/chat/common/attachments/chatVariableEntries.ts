@@ -295,9 +295,10 @@ export interface IChatRequestPasteVariableEntry extends IBaseChatRequestVariable
 	readonly code: string;
 	readonly language: string;
 	readonly pastedLines: string;
-	/** Local editor target for a dropped comparison. Only the patch is sent to the agent. */
+	/** Client-side comparison target and backing files for host path checks. */
 	readonly diff?: {
-		readonly editor: Pick<IResourceDiffEditorInput, 'original' | 'modified' | 'label' | 'description'>;
+		readonly sourceUris: readonly URI[];
+		readonly editor?: Pick<IResourceDiffEditorInput, 'original' | 'modified' | 'label' | 'description'>;
 		readonly title: string;
 		readonly description?: string;
 	};
@@ -1131,6 +1132,12 @@ export namespace IChatRequestVariableEntry {
 	}
 
 	export function toExport(v: IChatRequestVariableEntry): IChatRequestVariableEntry {
+		if (v.kind === 'paste' && v.diff?.editor) {
+			const { original, modified } = v.diff.editor;
+			if (original.resource?.scheme === Schemas.untitled || modified.resource?.scheme === Schemas.untitled) {
+				return { ...v, diff: { ...v.diff, editor: undefined } };
+			}
+		}
 		if (v.value instanceof Uint8Array) {
 			// 'dup' here is needed otherwise TS complains about the narrowed `value` in a spread operation
 			const dup: Mutable<IChatRequestVariableEntry> = { ...v };

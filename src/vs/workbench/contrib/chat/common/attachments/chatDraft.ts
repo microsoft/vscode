@@ -139,6 +139,17 @@ function remapContentReferences(references: readonly IChatContentReference[] | u
 function remapKindResources(attachment: IChatRequestVariableEntry, mapResource: (resource: URI) => URI | undefined) {
 	switch (attachment.kind) {
 		case 'paste': {
+			if (attachment.diff) {
+				let first: { from: URI; to: URI } | undefined;
+				const sourceUris = attachment.diff.sourceUris.map(from => {
+					const to = mapResource(from);
+					if (to) {
+						first ??= { from, to };
+					}
+					return to ?? from;
+				});
+				return first && { ...first, changes: { diff: { ...attachment.diff, sourceUris, editor: undefined } } };
+			}
 			const copiedFrom = attachment.copiedFrom;
 			const to = copiedFrom && mapResource(copiedFrom.uri);
 			return copiedFrom && to && { from: copiedFrom.uri, to, changes: { copiedFrom: { ...copiedFrom, uri: to }, fileName: attachment.fileName === copiedFrom.uri.toString() ? to.toString() : attachment.fileName } };
