@@ -33,6 +33,12 @@ suite('markdown.engine', () => {
 			const html = (await engine.render('# Foo\n# Foo\n# Foo 1\n# Foo')).html;
 			assert.deepStrictEqual([...html.matchAll(/ id="([^"]*)"/g)].map(match => match[1]), ['foo', 'foo-1', 'foo-1-1', 'foo-2']);
 		});
+
+		test('Skips a numbered id that an earlier heading already has', async () => {
+			const engine = createNewMarkdownEngine();
+			const html = (await engine.render('# Foo\n# Foo-1\n# Foo')).html;
+			assert.deepStrictEqual([...html.matchAll(/ id="([^"]*)"/g)].map(match => match[1]), ['foo', 'foo-1', 'foo-2']);
+		});
 	});
 
 	suite('image-caching', () => {
