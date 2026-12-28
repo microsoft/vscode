@@ -150,7 +150,7 @@ import {
 } from '../../../common/attachments/chatVariableEntries.js';
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
-import { ChatErrorLevel, ChatRequestQueueKind, ConfirmedReason, ElicitationState, IChatProgress, IChatQuestionAnswers, IChatService, IChatToolInvocation, IRemotePendingRequest, ToolConfirmKind, type IChatAutoModeResolutionPart, type IChatMcpAuthenticationRequired, type IChatMcpAuthenticationRequiredServer, type IChatMcpStartingServer, type IChatMultiSelectAnswer, type IChatPlanReviewResult, type IChatResponseErrorDetails, type IChatSingleSelectAnswer, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
+import { ChatErrorLevel, ChatRequestQueueKind, ConfirmedReason, ElicitationState, getPendingAgentHostRequests, IChatProgress, IChatQuestionAnswers, IChatService, IChatToolInvocation, IRemotePendingRequest, ToolConfirmKind, trackAgentHostRequest, type IChatAutoModeResolutionPart, type IChatMcpAuthenticationRequired, type IChatMcpAuthenticationRequiredServer, type IChatMcpStartingServer, type IChatMultiSelectAnswer, type IChatPlanReviewResult, type IChatResponseErrorDetails, type IChatSingleSelectAnswer, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatToolInvocationSerialized } from '../../../common/chatService/chatService.js';
 import { getRegisteredLanguageModels, isInConversationModelChoice } from '../../../common/modelSelection.js';
 import { readAgentRuntimeModelConfiguration } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { readAgentModelConfigurationReport, type IAgentModelConfigurationReport } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
@@ -1483,8 +1483,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private static readonly DRAFT_SYNC_DEBOUNCE_MS = 500;
 	private static readonly ACTIVE_CLIENT_RECONCILIATION_DEBOUNCE_MS = 5;
-	/** A model can outlive its connection handler. An empty target list identifies a local request with no host turn. */
-	private static readonly _pendingReplacements = new WeakMap<IChatModel, Map<string, readonly string[]>>();
 	/**
 	 * How long a chat stays loaded after a turn completes while the host still
 	 * has messages queued for it. The host starts the next queued message
@@ -2429,7 +2427,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const preparingStatus = new MutableDisposable();
 		let failureStage: AgentHostInvocationFailureStage = 'resolveSession';
 		try {
-			this._trackHistoryReplacement(request);
+			const model = this._chatService.getSession(request.sessionResource);
+			if (model && !request.acceptedConfirmationData?.some(isResumeTurnConfirmationData) && !getPendingAgentHostRequests(model).has(request.requestId)) {
+				trackAgentHostRequest(model, request.requestId, request.replacedRequestIds);
+			}
 			this._logService.info(`[AgentHost] _invokeAgent called for resource: ${request.sessionResource.toString()}`);
 			const invocationChat = this._getChatURIOrDefault(request.sessionResource, this._resolveSessionUri(request.sessionResource));
 			if (!this._isSubagentChat(this._resolveSessionUri(request.sessionResource).toString(), invocationChat)) {
@@ -4104,43 +4105,16 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	// ---- Turn handling (state-driven) ---------------------------------------
 
-	private _trackHistoryReplacement(request: IChatAgentRequest): void {
-		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
-			return;
-		}
-		const model = this._chatService.getSession(request.sessionResource);
-		if (!model) {
-			return;
-		}
-		let pending = AgentHostSessionHandler._pendingReplacements.get(model);
-		if (!pending) {
-			pending = new Map();
-			AgentHostSessionHandler._pendingReplacements.set(model, pending);
-		}
-		const targets = request.replacedRequestIds?.flatMap(id => pending.get(id) ?? id) ?? [];
-		if (pending.size && request.replacedRequestIds?.length) {
-			// A disabled checkpoint can still be part of a subsequent attempt if preparation fails.
-			const controller = model.editingSession;
-			const disabled = controller instanceof AgentHostSnapshotController ? new Set(controller.requestDisablement.get().map(item => item.requestId)) : undefined;
-			for (const id of request.replacedRequestIds) {
-				if (!disabled?.has(id)) {
-					pending.delete(id);
-				}
-			}
-		}
-		pending.set(request.requestId, targets);
-	}
-
 	private async _commitHistoryReplacement(
 		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
 	): Promise<void> {
-		const pending = AgentHostSessionHandler._pendingReplacements.get(model);
-		const replaced = new Set(pending?.get(request.requestId) ?? request.replacedRequestIds);
+		const pending = getPendingAgentHostRequests(model);
+		const replaced = new Set(pending.get(request.requestId) ?? request.replacedRequestIds);
 		// Checkpoints can be redone between attempts, so read their current state separately on every retry.
 		const controller = model.editingSession;
 		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
 		for (const { requestId } of disabled ?? []) {
-			const targets = pending?.get(requestId);
+			const targets = pending.get(requestId);
 			if (targets) {
 				for (const target of targets) {
 					replaced.add(target);
@@ -4214,7 +4188,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				throw new Error(localize('agentHost.truncationRejected', "Chat history could not be restored: {0}", acknowledgement.rejectionReason));
 			}
 			// The rewind is committed even if the replacement is cancelled before its turn starts.
-			pending?.set(request.requestId, []);
+			pending.set(request.requestId, []);
 		} finally {
 			store.dispose();
 		}
@@ -4306,7 +4280,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				throw new Error(localize('agentHost.disconnectedBeforeReplacement', "The agent host disconnected before your message was sent. Reconnect and try again."));
 			}
 		}
-		const pending = chatModel && AgentHostSessionHandler._pendingReplacements.get(chatModel);
+		const pending = chatModel && getPendingAgentHostRequests(chatModel);
 		pending?.delete(turnId);
 		if (pending?.size && controller instanceof AgentHostSnapshotController) {
 			for (const item of controller.requestDisablement.get()) {
