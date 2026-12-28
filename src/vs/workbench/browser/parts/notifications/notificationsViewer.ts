@@ -354,6 +354,7 @@ export class NotificationTemplateRenderer extends Disposable {
 	private static readonly SEVERITIES = [Severity.Info, Severity.Warning, Severity.Error];
 
 	private readonly inputDisposables = this._register(new DisposableStore());
+	private readonly messageDisposables = this._register(new DisposableStore());
 
 	constructor(
 		private template: INotificationTemplateData,
@@ -459,13 +460,14 @@ export class NotificationTemplateRenderer extends Disposable {
 	}
 
 	private renderMessage(notification: INotificationViewItem, customHover: IManagedHover): boolean {
+		this.messageDisposables.clear();
 		clearNode(this.template.message);
 		this.template.message.appendChild(NotificationMessageRenderer.render(notification.message, {
 			callback: link => {
 				logNotificationInteraction(this.telemetryService, notification, 'link', this.telemetrySurface);
 				return this.openerService.open(URI.parse(link), { allowCommands: true });
 			},
-			toDispose: this.inputDisposables
+			toDispose: this.messageDisposables
 		}));
 
 		const messageOverflows = notification.canCollapse && !notification.expanded && this.template.message.scrollWidth > this.template.message.clientWidth;
