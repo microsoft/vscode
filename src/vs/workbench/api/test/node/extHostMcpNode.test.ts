@@ -4,8 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
+import { DeferredPromise } from '../../../../base/common/async.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { escapeCmdArg } from '../../node/extHostMcpNode.js';
+import { NullLogService } from '../../../../platform/log/common/log.js';
+import { McpConnectionState, McpServerTransportType } from '../../../contrib/mcp/common/mcpTypes.js';
+import { McpStdioStateHandler } from '../../../contrib/mcp/node/mcpStdioStateHandler.js';
+import { MainThreadMcpShape } from '../../common/extHost.protocol.js';
+import { IExtHostInitDataService } from '../../common/extHostInitDataService.js';
+import { IExtHostVariableResolverProvider } from '../../common/extHostVariableResolverService.js';
+import { IExtHostWorkspace } from '../../common/extHostWorkspace.js';
+import { escapeCmdArg, NodeExtHostMpcService } from '../../node/extHostMcpNode.js';
+import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 suite('extHostMcpNode - escapeCmdArg', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -70,5 +81,45 @@ suite('extHostMcpNode - escapeCmdArg', () => {
 			const quoteCount = (out.match(/"/g) || []).length;
 			assert.strictEqual(quoteCount % 2, 0, `quote count must be even for ${JSON.stringify(input)} -> ${out}`);
 		}
+	});
+});
+
+suite('NodeExtHostMpcService', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	teardown(() => sinon.restore());
+
+	test('releases a stdio server whose process could not be spawned', async () => {
+		const failed = new DeferredPromise<McpConnectionState>();
+		const dispose = sinon.spy(McpStdioStateHandler.prototype, 'dispose');
+		const service = store.add(new NodeExtHostMpcService(
+			SingleProxyRPCProtocol(new class extends mock<MainThreadMcpShape>() {
+				override $onDidChangeState(_id: number, state: McpConnectionState) {
+					if (state.state === McpConnectionState.Kind.Error) {
+						failed.complete(state);
+					}
+				}
+				override $onDidPublishLog() { }
+			}),
+			new NullLogService(),
+			new class extends mock<IExtHostInitDataService>() { },
+			new class extends mock<IExtHostWorkspace>() { },
+			new class extends mock<IExtHostVariableResolverProvider>() { },
+		));
+
+		service.$startMcp(1, {
+			launch: {
+				type: McpServerTransportType.Stdio,
+				command: '/this/command/does/not/exist',
+				args: [],
+				env: {},
+				envFile: undefined,
+				cwd: undefined,
+				sandbox: undefined,
+			}
+		});
+		const state = await failed.p;
+
+		assert.deepStrictEqual({ code: state.state === McpConnectionState.Kind.Error && state.code, disposed: dispose.callCount }, { code: 'ENOENT', disposed: 1 });
 	});
 });
