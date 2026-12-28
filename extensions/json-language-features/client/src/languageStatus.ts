@@ -147,6 +147,7 @@ function showSchemaList(input: ShowSchemasInput) {
 	const quickPick = window.createQuickPick<ShowSchemasItem>();
 	quickPick.placeholder = items.length ? l10n.t('Select the schema to use for {0}', input.uri) : undefined;
 	quickPick.items = items;
+	quickPick.onDidHide(() => quickPick.dispose());
 	quickPick.show();
 	quickPick.onDidAccept(() => {
 		const uri = quickPick.selectedItems[0].uri;
