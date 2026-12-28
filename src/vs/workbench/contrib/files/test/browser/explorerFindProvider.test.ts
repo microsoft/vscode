@@ -256,4 +256,35 @@ suite('Find Provider - ExplorerView', () => {
 
 		disposables.dispose();
 	});
+
+	test('does not keep the highlighted folders of a previous search', async () => {
+		const dataSource = new DataSource();
+		const filter = instantiationService.createInstance(TestFilesFilter) as unknown as FilesFilter;
+		const tree = disposables.add(instantiationService.createInstance(WorkbenchCompressibleAsyncDataTree<ExplorerItem | ExplorerItem[], ExplorerItem, FuzzyScore>, 'test', document.createElement('div'), new VirtualDelegate(), new CompressionDelegate(dataSource), [new Renderer()], dataSource, {
+			identityProvider: new IdentityProvider(),
+			keyboardNavigationLabelProvider: new KeyboardNavigationLabelProvider(),
+			accessibilityProvider: new AccessibilityProvider(),
+		}));
+		tree.layout(200);
+		await tree.setInput(root);
+		const findProvider = instantiationService.createInstance(ExplorerFindProvider, filter, () => tree);
+		const folder = find(root, 'a')!;
+		const rerendered: string[] = [];
+		tree.rerender = element => rerendered.push((element as ExplorerItem).name);
+		const search = (pattern: string) => findProvider.find(pattern, { matchType: TreeFindMatchType.Contiguous, findMode: TreeFindMode.Highlight }, CancellationToken.None);
+
+		findProvider.startSession();
+		await search('bb');
+		const matches = findProvider.highlightTree.get(folder);
+		rerendered.length = 0;
+		await findProvider.endSession();
+		const rerenderedFirst = [...rerendered];
+
+		findProvider.startSession();
+		await search('other');
+		rerendered.length = 0;
+		await findProvider.endSession();
+
+		assert.deepStrictEqual({ matches, rerenderedFirst, rerendered }, { matches: 1, rerenderedFirst: ['a'], rerendered: [] });
+	});
 });

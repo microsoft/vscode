@@ -272,6 +272,7 @@ class ExplorerFindHighlightTree implements IExplorerFindHighlightTree {
 
 	clear(): void {
 		this._tree.clear();
+		this._highlightedItems.clear();
 	}
 
 }
@@ -566,12 +567,13 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 
 	private clearHighlights(): void {
 		const tree = this.treeProvider();
-		for (const item of this.findHighlightTree.highlightedItems) {
+		const highlightedItems = this.findHighlightTree.highlightedItems;
+		this.findHighlightTree.clear();
+		for (const item of highlightedItems) {
 			if (tree.hasNode(item)) {
 				tree.rerender(item);
 			}
 		}
-		this.findHighlightTree.clear();
 	}
 
 	// Search
