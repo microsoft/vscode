@@ -331,6 +331,10 @@ export class GitBlameController {
 			}
 		} else {
 			this._enablementDisposables = dispose(this._enablementDisposables);
+			for (const disposables of this._repositoryDisposables.values()) {
+				dispose(disposables);
+			}
+			this._repositoryDisposables.clear();
 		}
 
 		this._updateTextEditorBlameInformation(window.activeTextEditor);
