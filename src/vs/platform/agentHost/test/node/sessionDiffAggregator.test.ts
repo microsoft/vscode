@@ -137,6 +137,30 @@ suite('computeSessionDiffs', () => {
 		assert.strictEqual(deleted.after, undefined, 'delete has no after');
 	});
 
+	test('keeps an empty file deletion in full, incremental and working set diffs until it is restored', async () => {
+		const db = new TestSessionDatabase();
+		const diffService = createTestDiffService();
+		const filePath = '/empty.txt';
+		const sources = [{ sessionUri: TEST_SESSION_URI, db }];
+		db.addEdit({
+			turnId: 't1', toolCallId: 'delete', filePath, kind: FileEditKind.Delete,
+			addedLines: 0, removedLines: 0, beforeContent: encodeString(''), afterContent: undefined,
+		});
+		const sides = (diffs: readonly ISessionFileDiff[]) => diffs.map(diff => [diff.before?.uri, diff.after?.uri]);
+		const full = await computeSessionDiffs(TEST_SESSION_URI, db, diffService);
+		const incremental = await computeSessionDiffs(TEST_SESSION_URI, db, diffService, { changedTurnId: 't1', previousDiffs: [] });
+		const pending = await computeWorkingSetDiffs(sources, diffService);
+		db.addEdit({
+			turnId: 't2', toolCallId: 'restore', filePath, kind: FileEditKind.Create,
+			addedLines: 0, removedLines: 0, beforeContent: undefined, afterContent: encodeString(''),
+		});
+		const deleted = [[URI.file(filePath).toString(), undefined]];
+		assert.deepStrictEqual({
+			full: sides(full), incremental: sides(incremental), pending: sides(pending),
+			restored: sides(await computeWorkingSetDiffs(sources, diffService)),
+		}, { full: deleted, incremental: deleted, pending: deleted, restored: [] });
+	});
+
 	test('counts no removed lines for a created file and no added lines for a deleted one', async () => {
 		const db = new TestSessionDatabase();
 		db.addEdit({

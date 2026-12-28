@@ -172,7 +172,7 @@ function decodeText(bytes: Uint8Array | undefined): string | undefined {
 
 /**
  * Compares recorded contents, where empty content matches a missing file: the
- * edit tracker records a file deleted by a tool as an edit to empty content.
+ * edit tracker used to record a file deleted by a tool as an edit to empty content.
  */
 export function fileEditContentMatches(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
 	if (a === undefined || b === undefined) {

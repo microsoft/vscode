@@ -1046,7 +1046,7 @@ suite('AgentHostDiscardChangesOperationHandler - last turn', () => {
 			const harness = setup(disposables);
 			const chat = buildDefaultChatUri(harness.session.toString());
 			addTurn(harness.stateManager, chat, 'turn-1');
-			// The edit tracker records a file deleted by a tool as an edit to empty content.
+			// Older trackers recorded deletions as edits to empty content.
 			harness.trackedDb.addEdit({
 				turnId: 'turn-1', toolCallId: 'tc1', filePath: target.fsPath, kind: FileEditKind.Edit,
 				addedLines: undefined, removedLines: undefined,
