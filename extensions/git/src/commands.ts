@@ -3973,7 +3973,7 @@ export class CommandCenter {
 			quickpick.onDidAccept(() => resolve(quickpick.activeItems[0] as RemoteItem | FetchAllRemotesItem));
 			quickpick.onDidHide(() => resolve(undefined));
 		});
-		quickpick.hide();
+		quickpick.dispose();
 
 		if (!remoteItem) {
 			return;
@@ -5091,7 +5091,7 @@ export class CommandCenter {
 				quickpick.onDidAccept(() => resolve(quickpick.activeItems[0]));
 				quickpick.onDidHide(() => resolve(undefined));
 			});
-		quickpick.hide();
+		quickpick.dispose();
 
 		if (!repositoryItem) {
 			return;
