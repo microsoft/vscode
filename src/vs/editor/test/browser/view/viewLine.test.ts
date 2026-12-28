@@ -137,4 +137,45 @@ suite('ViewLine', () => {
 			decorationEdges: [{ className: 'viewLineTest-after', left: 0, right: 30 }]
 		});
 	});
+
+	test('line measurements tolerate a missing rendered span', () => {
+		const container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		try {
+			testViewModel(['sample line'], { disableMonospaceOptimizations: true }, (viewModel, _model, configuration) => {
+				const lineHeight = configuration.options.get(EditorOption.lineHeight);
+				const viewportData = new ViewportData([], {
+					bigNumbersDelta: 0,
+					startLineNumber: 1,
+					endLineNumber: 1,
+					relativeVerticalOffset: [0],
+					centeredLineNumber: 1,
+					completelyVisibleStartLineNumber: 1,
+					completelyVisibleEndLineNumber: 1,
+					lineHeight
+				}, [], viewModel);
+				const viewLine = new ViewLine(undefined, new ViewLineOptions(configuration, ColorScheme.LIGHT));
+				const sb = new StringBuilder(1000);
+				viewLine.renderLine(1, 0, lineHeight, viewportData, sb);
+				container.innerHTML = sb.build();
+				const lineNode = container.firstElementChild as HTMLElement;
+				const renderedSpan = lineNode.firstElementChild!;
+				viewLine.setDomNode(lineNode);
+				const context = new DomReadingContext(container, container);
+
+				// Simulate page translation removing or replacing the rendered span.
+				for (const contents of ['', 'Translated text']) {
+					lineNode.textContent = contents;
+					assert.strictEqual(viewLine.getVisibleRangesForRange(1, 1, 3, context), null);
+					assert.strictEqual(viewLine.getWidth(context), 0);
+				}
+
+				lineNode.replaceChildren(renderedSpan);
+				assert.ok(viewLine.getWidth(context) > 0);
+				assert.ok(viewLine.getVisibleRangesForRange(1, 1, 3, context)?.ranges.length);
+			});
+		} finally {
+			container.remove();
+		}
+	});
 });
