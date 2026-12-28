@@ -635,9 +635,14 @@ class RenderedViewLine implements IRenderedViewLine {
 	}
 
 	private _actualReadPixelOffset(domNode: FastDomNode<HTMLElement>, lineNumber: number, column: number, context: DomReadingContext): number {
+		const target = getReadingTarget(domNode);
+		if (!target) {
+			return -1;
+		}
+
 		if (this._characterMapping.length === 0) {
 			// This line has no content
-			const r = RangeUtil.readHorizontalRanges(getReadingTarget(domNode), 0, 0, 0, 0, context);
+			const r = RangeUtil.readHorizontalRanges(target, 0, 0, 0, 0, context);
 			if (!r || r.length === 0) {
 				return -1;
 			}
@@ -652,7 +657,6 @@ class RenderedViewLine implements IRenderedViewLine {
 		const domPosition = this._characterMapping.getDomPosition(column);
 
 		if (this.input.useTwoCellFullwidthCharacters) {
-			const target = getReadingTarget(domNode);
 			// The first branch needs the left edge of the character to the right
 			if (strings.isFullWidthCharacter(this.input.lineContent.charCodeAt(column - 1))) {
 				const r = RangeUtil.readHorizontalRangeForElement(target, domPosition.partIndex, context);
@@ -670,7 +674,7 @@ class RenderedViewLine implements IRenderedViewLine {
 			}
 		}
 
-		const r = RangeUtil.readHorizontalRanges(getReadingTarget(domNode), domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
+		const r = RangeUtil.readHorizontalRanges(target, domPosition.partIndex, domPosition.charIndex, domPosition.partIndex, domPosition.charIndex, context);
 		if (!r || r.length === 0) {
 			return -1;
 		}
