@@ -12,8 +12,9 @@ import { Event } from '../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -24,9 +25,10 @@ import { TestEditorGroupView, workbenchInstantiationService } from '../../../../
 import { INotebookEditorService } from '../../../notebook/browser/services/notebookEditorService.js';
 import { IReplaceService } from '../../../search/browser/replace.js';
 import { INotebookSearchService } from '../../../search/common/notebookSearch.js';
+import { SearchConfiguration } from '../../browser/constants.js';
 import { SearchEditor } from '../../browser/searchEditor.js';
 import { getOrMakeSearchEditorInput } from '../../browser/searchEditorInput.js';
-import { SearchEditorModel, searchEditorModelFactory } from '../../browser/searchEditorModel.js';
+import { SearchConfigurationModel, SearchEditorModel, searchEditorModelFactory } from '../../browser/searchEditorModel.js';
 import '../../browser/media/searchEditor.css';
 
 suite('SearchEditorModel', () => {
@@ -117,5 +119,29 @@ suite('SearchEditorModel', () => {
 		model.dispose();
 
 		assert.strictEqual(searchEditorModelFactory.models.get(resource), replacementModelReference);
+	});
+
+	test('releases the previous config listener when the models are resolved again', async () => {
+		const services = workbenchInstantiationService({ configurationService: () => new TestConfigurationService({ search: { searchEditor: {} } }) }, disposables);
+		const disposeCounts: number[] = [];
+		const configurationModel = upcastPartial<SearchConfigurationModel>({
+			config: upcastPartial<SearchConfiguration>({ query: 'test' }),
+			onConfigDidUpdate: () => {
+				const index = disposeCounts.push(0) - 1;
+				return { dispose: () => disposeCounts[index]++ };
+			},
+		});
+		const resultsModel = services.get(IModelService).createModel('', null, resource);
+		searchEditorModelFactory.models.set(resource, { resolve: () => Promise.resolve({ resultsModel, configurationModel }) });
+		const input = services.invokeFunction(getOrMakeSearchEditorInput, { from: 'model', modelUri: resource });
+		await input.resolveModels();
+		await input.resolveModels();
+		await input.resolveModels();
+		const beforeDispose = [...disposeCounts];
+
+		// Listeners that the input still holds are disposed with it, previous ones must not be disposed again
+		input.dispose();
+
+		assert.deepStrictEqual([beforeDispose, disposeCounts], [[1, 1, 0], [1, 1, 1]]);
 	});
 });
