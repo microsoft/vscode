@@ -6,12 +6,13 @@
 import assert from 'assert';
 import { AsyncIterableProducer, DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../../editor/common/languages/modesRegistry.js';
+import { IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IMenu, IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { ExtensionIdentifier } from '../../../../../platform/extensions/common/extensions.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -35,6 +36,7 @@ suite('NotebookExecutionStateService', () => {
 	let kernelService: INotebookKernelService;
 	let disposables: DisposableStore;
 	let testNotebookModel: NotebookTextModel | undefined;
+	let onWillRemoveNotebookDocument: Emitter<NotebookTextModel>;
 
 	teardown(() => {
 		disposables.dispose();
@@ -47,10 +49,11 @@ suite('NotebookExecutionStateService', () => {
 		disposables = new DisposableStore();
 
 		instantiationService = setupInstantiationService(disposables);
+		onWillRemoveNotebookDocument = disposables.add(new Emitter<NotebookTextModel>());
 
 		instantiationService.stub(INotebookService, new class extends mock<INotebookService>() {
 			override onDidAddNotebookDocument = Event.None;
-			override onWillRemoveNotebookDocument = Event.None;
+			override onWillRemoveNotebookDocument = onWillRemoveNotebookDocument.event;
 			override getNotebookTextModels() { return []; }
 			override getNotebookTextModel(uri: URI): NotebookTextModel | undefined {
 				return testNotebookModel;
@@ -65,6 +68,9 @@ suite('NotebookExecutionStateService', () => {
 					override dispose() { }
 				};
 			}
+		});
+		instantiationService.stub(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() {
+			override async playSignal() { }
 		});
 		instantiationService.stub(INotebookLoggingService, new class extends mock<INotebookLoggingService>() {
 			override debug(category: string, output: string): void {
@@ -353,6 +359,30 @@ suite('NotebookExecutionStateService', () => {
 			const exe2 = executionStateService.getExecution(viewModel.uri);
 			assert.strictEqual(cellExe2, undefined);
 			assert.strictEqual(exe2, undefined);
+		});
+	});
+
+	test('forgets the last failed cell when the notebook is removed', async function () {
+		return withTestNotebook([], async (viewModel, _document, disposables) => {
+			testNotebookModel = viewModel.notebookDocument;
+
+			const kernel = new TestNotebookKernel();
+			disposables.add(kernelService.registerKernel(kernel));
+			kernelService.selectKernelForNotebook(kernel, viewModel.notebookDocument);
+
+			const executionStateService: INotebookExecutionStateService = instantiationService.get(INotebookExecutionStateService);
+			const failStates: boolean[] = [];
+			disposables.add(executionStateService.onDidChangeLastRunFailState(e => failStates.push(e.visible)));
+			const cell = disposables.add(insertCellAtIndex(viewModel, 0, 'var c = 3', 'javascript', CellKind.Code, {}, [], true, true));
+			executionStateService.createCellExecution(viewModel.uri, cell.handle).complete({ lastRunSuccess: false });
+			assert.strictEqual(executionStateService.getLastFailedCellForNotebook(viewModel.uri), cell.handle);
+
+			onWillRemoveNotebookDocument.fire(viewModel.notebookDocument);
+			assert.strictEqual(executionStateService.getLastFailedCellForNotebook(viewModel.uri), undefined);
+
+			// The removed notebook is no longer observed
+			viewModel.notebookDocument.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [] }], true, undefined, () => undefined, undefined, false);
+			assert.deepStrictEqual(failStates, [true, false]);
 		});
 	});
 });
