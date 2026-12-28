@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IProcessEnvironment, isLinux } from './platform.js';
+import { IProcessEnvironment } from './platform.js';
 
 /**
  * Options to be passed to the external program or shell.
@@ -93,9 +93,28 @@ export interface ProcessItem {
 	pid: number;
 	ppid: number;
 	load: number;
+	/** Memory usage in bytes. */
 	mem: number;
 
 	children?: ProcessItem[];
+}
+
+/**
+ * Restores environment variables overwritten by the Snap desktop launcher.
+ */
+export function restoreSnapExportedVariables(env: IProcessEnvironment): void {
+	const suffix = '_VSCODE_SNAP_ORIG';
+	for (const key of Object.keys(env)) {
+		if (key.endsWith(suffix)) {
+			const originalKey = key.slice(0, -suffix.length);
+			if (env[key]) {
+				env[originalKey] = env[key];
+			} else {
+				delete env[originalKey];
+			}
+			delete env[key];
+		}
+	}
 }
 
 /**
@@ -114,7 +133,7 @@ export function sanitizeProcessEnvironment(env: IProcessEnvironment, ...preserve
 	];
 	const envKeys = Object.keys(env);
 	envKeys
-		.filter(key => !set[key])
+		.filter(key => !set[key] && !key.endsWith('_VSCODE_SNAP_ORIG'))
 		.forEach(envKey => {
 			for (let i = 0; i < keysToRemove.length; i++) {
 				if (envKey.search(keysToRemove[i]) !== -1) {
@@ -123,6 +142,8 @@ export function sanitizeProcessEnvironment(env: IProcessEnvironment, ...preserve
 				}
 			}
 		});
+
+	restoreSnapExportedVariables(env);
 }
 
 /**
@@ -136,18 +157,16 @@ export function removeDangerousEnvVariables(env: IProcessEnvironment | undefined
 		return;
 	}
 
-	// Unset `DEBUG`, as an invalid value might lead to process crashes
-	// See https://github.com/microsoft/vscode/issues/130072
-	delete env['DEBUG'];
-
-	// Unset `NODE_OPTIONS`, as it can be used to inject arbitrary flags
-	// (e.g. `--require`, `--inspect`) into forked Node processes, which
-	// has caused crashes and unexpected behavior.
-	delete env['NODE_OPTIONS'];
-
-	if (isLinux) {
-		// Unset `LD_PRELOAD`, as it might lead to process crashes
-		// See https://github.com/microsoft/vscode/issues/134177
-		delete env['LD_PRELOAD'];
+	const dangerousEnvVariables = new Set([
+		'DEBUG',
+		'NODE_OPTIONS',
+		'VSCODE_NODE_OPTIONS',
+		'LD_PRELOAD',
+		'DYLD_INSERT_LIBRARIES'
+	]);
+	for (const key of Object.keys(env)) {
+		if (dangerousEnvVariables.has(key.toUpperCase())) {
+			delete env[key];
+		}
 	}
 }

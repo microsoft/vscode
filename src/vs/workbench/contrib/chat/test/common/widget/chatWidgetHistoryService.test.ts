@@ -8,6 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IStorageService, StorageScope } from '../../../../../../platform/storage/common/storage.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { toPasteVariableEntry } from '../../../common/attachments/chatVariableEntries.js';
 import { IChatModelInputState } from '../../../common/model/chatModel.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../common/constants.js';
 import { ChatHistoryNavigator, ChatInputHistoryMaxEntries, ChatWidgetHistoryService, IChatWidgetHistoryService } from '../../../common/widget/chatWidgetHistoryService.js';
@@ -70,6 +71,39 @@ suite('ChatWidgetHistoryService', () => {
 		assert.strictEqual(terminalHistory.length, 1);
 		assert.strictEqual(chatHistory[0].inputText, 'chat query');
 		assert.strictEqual(terminalHistory[0].inputText, 'terminal query');
+	});
+
+	test('should maintain separate history per history key', () => {
+		const historyService = createHistoryService();
+		historyService.append(ChatAgentLocation.Chat, createInputState('global query'));
+		historyService.append(ChatAgentLocation.Chat, createInputState('session 1 query'), 'session-1');
+		historyService.append(ChatAgentLocation.Chat, createInputState('session 2 query'), 'session-2');
+
+		assert.deepStrictEqual({
+			global: historyService.getHistory(ChatAgentLocation.Chat).map(entry => entry.inputText),
+			session1: historyService.getHistory(ChatAgentLocation.Chat, 'session-1').map(entry => entry.inputText),
+			session2: historyService.getHistory(ChatAgentLocation.Chat, 'session-2').map(entry => entry.inputText),
+		}, {
+			global: ['global query'],
+			session1: ['session 1 query'],
+			session2: ['session 2 query'],
+		});
+	});
+
+	test('should move history between history keys', () => {
+		const historyService = createHistoryService();
+		historyService.append(ChatAgentLocation.Chat, createInputState('committed query'), 'committed-session');
+		historyService.append(ChatAgentLocation.Chat, createInputState('untitled query'), 'untitled-session');
+
+		historyService.moveHistory(ChatAgentLocation.Chat, 'untitled-session', 'committed-session');
+
+		assert.deepStrictEqual({
+			untitled: historyService.getHistory(ChatAgentLocation.Chat, 'untitled-session').map(entry => entry.inputText),
+			committed: historyService.getHistory(ChatAgentLocation.Chat, 'committed-session').map(entry => entry.inputText),
+		}, {
+			untitled: [],
+			committed: ['committed query', 'untitled query'],
+		});
 	});
 
 	test('should limit history to max entries', () => {
@@ -139,7 +173,7 @@ suite('ChatHistoryNavigator', () => {
 		Memento.clear(StorageScope.WORKSPACE);
 	});
 
-	function createNavigator(): ChatHistoryNavigator {
+	function createHistoryInstantiationService(): TestInstantiationService {
 		// Create fresh instances for each test to avoid state leakage
 		const instantiationService = testDisposables.add(new TestInstantiationService());
 		const storageService = testDisposables.add(new TestStorageService());
@@ -147,7 +181,10 @@ suite('ChatHistoryNavigator', () => {
 
 		const historyService = testDisposables.add(instantiationService.createInstance(ChatWidgetHistoryService));
 		instantiationService.stub(IChatWidgetHistoryService, historyService);
+		return instantiationService;
+	}
 
+	function createNavigator(instantiationService = createHistoryInstantiationService()): ChatHistoryNavigator {
 		return testDisposables.add(instantiationService.createInstance(ChatHistoryNavigator, ChatAgentLocation.Chat));
 	}
 
@@ -409,5 +446,144 @@ suite('ChatHistoryNavigator', () => {
 		// nav2 should stay at 'query 1'
 		assert.strictEqual(nav2.current()?.inputText, 'query 1');
 		assert.strictEqual(nav2.values.length, 4);
+	});
+
+	test('should keep concurrent navigators separated by history key', () => {
+		const instantiationService = testDisposables.add(new TestInstantiationService());
+		const storageService = testDisposables.add(new TestStorageService());
+		instantiationService.stub(IStorageService, storageService);
+
+		const historyService = testDisposables.add(instantiationService.createInstance(ChatWidgetHistoryService));
+		instantiationService.stub(IChatWidgetHistoryService, historyService);
+
+		const nav1 = testDisposables.add(instantiationService.createInstance(ChatHistoryNavigator, ChatAgentLocation.Chat));
+		const nav2 = testDisposables.add(instantiationService.createInstance(ChatHistoryNavigator, ChatAgentLocation.Chat));
+		nav1.setHistoryKey('session-1');
+		nav2.setHistoryKey('session-2');
+
+		nav1.append(createInputState('session 1 query 1'));
+		nav1.append(createInputState('session 1 query 2'));
+		nav2.append(createInputState('session 2 query'));
+
+		nav1.previous();
+		nav2.append(createInputState('session 2 query 2'));
+
+		assert.deepStrictEqual({
+			nav1Current: nav1.current()?.inputText,
+			nav1Values: nav1.values.map(entry => entry.inputText),
+			nav2Values: nav2.values.map(entry => entry.inputText),
+		}, {
+			nav1Current: 'session 1 query 2',
+			nav1Values: ['session 1 query 1', 'session 1 query 2'],
+			nav2Values: ['session 2 query', 'session 2 query 2'],
+		});
+	});
+
+	test('recalls starting prompts across drafts and deduplicates each history independently', () => {
+		const nav = createNavigator();
+		nav.setHistoryKey('new', 'draft-1');
+		nav.append(createInputState('first'));
+		nav.setHistoryKey('draft-1');
+		nav.append(createInputState('follow-up'));
+
+		nav.setHistoryKey('new', 'draft-2');
+		const recalled = nav.previous()?.inputText;
+		nav.append(createInputState('first'));
+		nav.setHistoryKey('new', 'draft-3');
+		nav.append(createInputState('third'));
+
+		const history = (key: string) => {
+			nav.setHistoryKey(key);
+			return nav.values.map(entry => entry.inputText);
+		};
+		assert.deepStrictEqual({
+			recalled,
+			starts: history('new'),
+			first: history('draft-1'),
+			second: history('draft-2'),
+			third: history('draft-3'),
+		}, {
+			recalled: 'first',
+			starts: ['first', 'third'],
+			first: ['first', 'follow-up'],
+			second: ['first'],
+			third: ['third'],
+		});
+	});
+
+	test('switching drafts resets navigation without carrying over unsent edits or attachments', () => {
+		const nav = createNavigator();
+		nav.setHistoryKey('new', 'draft-1');
+		nav.append(createInputState('sent'));
+		nav.overlay({ ...createInputState('unsent'), attachments: [toPasteVariableEntry('Context', 'draft only')] });
+		nav.previous();
+		nav.overlay(createInputState('edited'));
+
+		nav.setHistoryKey('new', 'draft-2');
+		assert.deepStrictEqual({
+			atEnd: nav.isAtEnd(),
+			previous: nav.previous()?.inputText,
+			next: nav.next(),
+		}, { atEnd: true, previous: 'sent', next: undefined });
+	});
+
+	test('only accepted submissions enter the shared history, even if the draft was replaced while sending', () => {
+		const instantiationService = createHistoryInstantiationService();
+		const draft = createNavigator(instantiationService);
+		const next = createNavigator(instantiationService);
+		const history = instantiationService.get(IChatWidgetHistoryService);
+		draft.setHistoryKey('new', 'draft-1');
+		next.setHistoryKey('new', 'draft-2');
+		draft.prepareAppend({ ...createInputState('declined'), attachments: [toPasteVariableEntry('Context', 'draft only')] });
+		const record = draft.prepareAppend(createInputState('accepted'));
+		const pending = next.previous();
+		history.moveHistory(ChatAgentLocation.Chat, 'draft-1', 'created');
+		draft.setHistoryKey('unrelated');
+		record();
+
+		assert.deepStrictEqual({
+			pending,
+			starts: next.values.map(entry => entry.inputText),
+			session: history.getHistory(ChatAgentLocation.Chat, 'created').at(-1)?.inputText,
+			unrelated: draft.values,
+		}, { pending: undefined, starts: ['accepted'], session: 'accepted', unrelated: [] });
+	});
+
+	for (const size of [1, ChatInputHistoryMaxEntries]) {
+		test(`a concurrent submission stays ahead of the unsent draft when browsing ${size} entries`, () => {
+			const instantiationService = createHistoryInstantiationService();
+			const browsing = createNavigator(instantiationService);
+			const sending = createNavigator(instantiationService);
+			browsing.setHistoryKey('new', 'draft-1');
+			sending.setHistoryKey('new', 'draft-2');
+			for (let i = 0; i < size; i++) {
+				sending.append(createInputState(`entry ${i}`));
+			}
+
+			browsing.overlay(createInputState('unsent'));
+			browsing.previous();
+			browsing.overlay(createInputState('edited'));
+			sending.append(createInputState('latest'));
+
+			assert.deepStrictEqual({
+				current: browsing.current()?.inputText,
+				next: browsing.next()?.inputText,
+				draft: browsing.next()?.inputText,
+				atEnd: browsing.isAtEnd(),
+			}, { current: 'edited', next: 'latest', draft: 'unsent', atEnd: true });
+		});
+	}
+
+	test('moving the draft history to a committed session leaves the starting prompt available to new drafts', () => {
+		const instantiationService = createHistoryInstantiationService();
+		const draft = createNavigator(instantiationService);
+		const session = createNavigator(instantiationService);
+		session.setHistoryKey('committed-session');
+		draft.setHistoryKey('new', 'untitled-session');
+		draft.append(createInputState('untitled query'));
+		instantiationService.get(IChatWidgetHistoryService).moveHistory(ChatAgentLocation.Chat, 'untitled-session', 'committed-session');
+		draft.setHistoryKey('new', 'next-draft');
+
+		assert.deepStrictEqual([session.previous()?.inputText, draft.previous()?.inputText], ['untitled query', 'untitled query']);
 	});
 });

@@ -25,6 +25,9 @@ export interface ICommonEncryptionService {
 	isEncryptionAvailable(): Promise<boolean>;
 }
 
+/** IPC preserves the error name, but not the prototype. */
+export const KEYRING_DECRYPTION_ERROR = 'KeyringDecryptionError';
+
 // The values provided to the `password-store` command line switch.
 // Notice that they are not the same as the values returned by
 // `getSelectedStorageBackend` in the `safeStorage` API.

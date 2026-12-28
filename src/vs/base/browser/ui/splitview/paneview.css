@@ -6,6 +6,8 @@
 .monaco-pane-view {
 	width: 100%;
 	height: 100%;
+	/* KEEP IN SYNC WITH: paneview.ts DEFAULT_PANE_HEADER_SIZE */
+	--pane-header-size: 22px;
 }
 
 .monaco-pane-view .pane {
@@ -21,7 +23,9 @@
 }
 
 .monaco-pane-view .pane > .pane-header {
-	height: 22px;
+	position: relative;
+	height: var(--pane-header-size);
+	line-height: var(--pane-header-size);
 	font-size: 11px;
 	font-weight: bold;
 	overflow: hidden;
@@ -29,6 +33,15 @@
 	cursor: pointer;
 	align-items: center;
 	box-sizing: border-box;
+}
+
+/* Paint the separator without shifting the center of the header's flex items. */
+.monaco-pane-view .pane.vertical > .pane-header::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	border-top: var(--pane-header-border);
+	pointer-events: none;
 }
 
 .monaco-pane-view .pane > .pane-header.not-collapsible {
@@ -42,11 +55,15 @@
 .monaco-pane-view .pane.horizontal:not(.expanded) > .pane-header {
 	flex-direction: column;
 	height: 100%;
-	width: 22px;
+	width: var(--pane-header-size);
 }
 
 .monaco-pane-view .pane > .pane-header > .codicon:first-of-type {
 	margin: 0 2px;
+}
+
+.monaco-pane-view .pane > .pane-header.expanded > .codicon:first-of-type {
+	transform: translateY(1px);
 }
 
 .monaco-pane-view .pane.horizontal:not(.expanded) > .pane-header > .codicon:first-of-type {

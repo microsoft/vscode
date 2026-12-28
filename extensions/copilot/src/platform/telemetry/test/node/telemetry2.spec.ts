@@ -15,20 +15,20 @@ import { ITelemetryUserConfig, TelemetryUserConfigImpl, createTrackingIdGetter }
 import { TelemetryData } from '../../common/telemetryData';
 
 suite('Telemetry unit tests', function () {
-	test('Can create telemetry user config with values', async function () {
+	test('Telemetry user config does not opt in without a token', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
 
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, 'trackingId', true);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, 'trackingId');
 
 		assert.strictEqual(config.trackingId, 'trackingId');
-		assert.ok(config.optedIn);
+		assert.strictEqual(config.optedIn, false);
 	});
 
 	test('Telemetry user config has undefined tracking id', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined, undefined);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined);
 
 		assert.strictEqual(config.trackingId, undefined);
 	});
@@ -36,7 +36,7 @@ suite('Telemetry unit tests', function () {
 	test('Telemetry user config uses trackingId', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, 'trackingId', undefined);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, 'trackingId');
 
 		assert.strictEqual(config.trackingId, 'trackingId');
 	});
@@ -44,9 +44,10 @@ suite('Telemetry unit tests', function () {
 	test('Telemetry user config updates on token change', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined, undefined);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined);
 		const copilotToken = new CopilotToken(createTestExtendedTokenInfo({
-			token: 'tid=0123456789abcdef0123456789abcdef;rt=1;ssc=0;dom=org1.com;ol=org1,org2',
+			token: 'tid=0123456789abcdef0123456789abcdef;ssc=0;dom=org1.com;ol=org1,org2',
+			restricted_telemetry: true,
 			organization_list: ['org1', 'org2'],
 			username: 'fake',
 			copilot_plan: 'unknown',
@@ -62,9 +63,10 @@ suite('Telemetry unit tests', function () {
 	test('Telemetry user config updates on token change and opts out', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined, undefined);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined);
 		const copilotToken = new CopilotToken(createTestExtendedTokenInfo({
-			token: 'tid=0123456789abcdef0123456789abcdef;rt=0;ssc=0;dom=org1.com;ol=org1,org2',
+			token: 'tid=0123456789abcdef0123456789abcdef;rt=1;ssc=0;dom=org1.com;ol=org1,org2',
+			restricted_telemetry: false,
 			username: 'fake',
 			copilot_plan: 'unknown'
 		}));
@@ -77,9 +79,10 @@ suite('Telemetry unit tests', function () {
 	test('Telemetry user config updates enterprise_list on token change', async function () {
 		const accessor = createPlatformServices().createTestingAccessor();
 		const instantiationService = accessor.get(IInstantiationService);
-		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined, undefined);
+		const config = instantiationService.createInstance(TelemetryUserConfigImpl, undefined);
 		const copilotToken = new CopilotToken(createTestExtendedTokenInfo({
 			token: 'tid=0123456789abcdef0123456789abcdef;rt=1;ssc=0;dom=org1.com;ol=org1,org2',
+			restricted_telemetry: true,
 			organization_list: ['org1', 'org2'],
 			enterprise_list: [12345, 67890],
 			username: 'fake',

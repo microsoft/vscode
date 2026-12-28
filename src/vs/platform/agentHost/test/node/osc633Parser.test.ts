@@ -130,6 +130,22 @@ suite('Osc633Parser', () => {
 		});
 	});
 
+	test('Property (P) Cwd with nonce', () => {
+		const result = parser.parse(osc633('P;Cwd=/home/user;my-nonce') + osc633('P;Cwd=/home/a\\x3bb;my-nonce'));
+		assert.deepStrictEqual(result, {
+			cleanedData: '',
+			events: [{
+				type: Osc633EventType.Property,
+				key: 'Cwd',
+				value: '/home/user',
+			}, {
+				type: Osc633EventType.Property,
+				key: 'Cwd',
+				value: '/home/a;b',
+			}],
+		});
+	});
+
 	test('Property (P) without value is ignored', () => {
 		const result = parser.parse(osc633('P;NoEquals'));
 		assert.deepStrictEqual(result, {
@@ -294,5 +310,35 @@ suite('Osc633Parser', () => {
 				nonce: 'my-nonce',
 			}],
 		});
+	});
+
+	// -- Ordered segments -------------------------------------------------
+
+	test('parseSegments preserves the order of output before a CommandFinished marker', () => {
+		// Output that precedes the D marker in the same chunk must be emitted as
+		// a data segment BEFORE the CommandFinished event, so consumers can
+		// attribute it to the command before handling the finished event.
+		const segments = parser.parseSegments(`${osc633('C')}hi\r\n${osc633('D;0')}`);
+		assert.deepStrictEqual(segments, [
+			{ kind: 'event', event: { type: Osc633EventType.CommandExecuted } },
+			{ kind: 'data', data: 'hi\r\n' },
+			{ kind: 'event', event: { type: Osc633EventType.CommandFinished, exitCode: 0 } },
+		]);
+	});
+
+	test('parseSegments interleaves data and events across a full command chunk', () => {
+		const segments = parser.parseSegments(
+			`prompt${osc633('A')}$ ${osc633('E;ls;nonce1')}${osc633('C')}file1\nfile2\n${osc633('D;0')}done`
+		);
+		assert.deepStrictEqual(segments, [
+			{ kind: 'data', data: 'prompt' },
+			{ kind: 'event', event: { type: Osc633EventType.PromptStart } },
+			{ kind: 'data', data: '$ ' },
+			{ kind: 'event', event: { type: Osc633EventType.CommandLine, commandLine: 'ls', nonce: 'nonce1' } },
+			{ kind: 'event', event: { type: Osc633EventType.CommandExecuted } },
+			{ kind: 'data', data: 'file1\nfile2\n' },
+			{ kind: 'event', event: { type: Osc633EventType.CommandFinished, exitCode: 0 } },
+			{ kind: 'data', data: 'done' },
+		]);
 	});
 });

@@ -6,8 +6,90 @@
 import assert from 'assert';
 
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
+import { InMemoryStorageService, IStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { isURLDomainTrusted } from '../../../../../platform/url/common/trustedDomains.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { configureOpenerTrustedDomainsHandler, TRUSTED_DOMAINS_STORAGE_KEY } from '../../browser/trustedDomains.js';
+
+suite('Configure Trusted Domains', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	async function pickAdditionalTrustOption(authority: string) {
+		const domain = `https://${authority}`;
+		const resource = URI.parse(domain);
+		const storage: IStorageService = store.add(new InMemoryStorageService());
+		let label: string | undefined;
+		const quickInput = new class extends mock<IQuickInputService>() {
+			override async pick<T extends IQuickPickItem>(items: QuickPickInput<T>[]): Promise<T | undefined> {
+				const option = items.find((item): item is T => item.type !== 'separator' && 'toTrust' in item && item.toTrust !== domain && item.toTrust !== '*');
+				label = option?.label;
+				return option;
+			}
+		}();
+
+		await configureOpenerTrustedDomainsHandler([], domain, resource, quickInput, storage, new (mock<IEditorService>())(), NullTelemetryService);
+		const stored = storage.getObject<string[]>(TRUSTED_DOMAINS_STORAGE_KEY, StorageScope.APPLICATION, []);
+		if (label) {
+			assert.ok(isURLDomainTrusted(resource, stored), `The selected rule must trust ${authority}`);
+			return { label, stored };
+		}
+		return undefined;
+	}
+
+	test('offers and stores only the registrable domain and its subdomains', async () => {
+		if (typeof Origin === 'undefined') {
+			assert.strictEqual(await pickAdditionalTrustOption('www.bbc.co.uk'), undefined);
+			return;
+		}
+
+		for (const [host, domain] of [
+			['www.bbc.co.uk', 'bbc.co.uk'],
+			['bbc.co.uk', 'bbc.co.uk'],
+			['x.alice.github.io', 'alice.github.io'],
+			['a.b.example.com', 'example.com'],
+			['a.city.kawasaki.jp', 'city.kawasaki.jp'],
+			['www.example.com.au:8443', 'example.com.au:8443'],
+			['alice.github.io:443', 'alice.github.io:443'],
+			['www.bbc.co.uk:', 'bbc.co.uk:'],
+			['www.bbc.co.uk\\news:8443', 'bbc.co.uk'],
+			['www.example.com:\t8443', 'example.com:8443'],
+		]) {
+			assert.deepStrictEqual(await pickAdditionalTrustOption(host), {
+				label: `Trust ${domain} and all its subdomains`,
+				stored: [`*.${domain}`],
+			}, host);
+		}
+	});
+
+	test('omits subdomain trust for public suffixes, non-domain hosts and unsafe authorities', async () => {
+		for (const host of ['co.uk', 'github.io', 'foo.kawasaki.jp', 'intranet', '192.0.2.1', '[2001:db8::1]', 'user@example.com', 'example.com:invalid']) {
+			assert.strictEqual(await pickAdditionalTrustOption(host), undefined, host);
+		}
+	});
+
+	test('omits additional trust options when the normalized authority retains spaces or C0 controls', async () => {
+		for (const authority of ['www.bbc.co.uk ', 'www.bbc.co.uk:8443 ', 'www.bbc.co.uk\x00', 'www.bbc.co.uk:8443\x1f']) {
+			assert.strictEqual(await pickAdditionalTrustOption(authority), undefined, JSON.stringify(authority));
+		}
+	});
+
+	test('preserves the all-ports option for IPv4 addresses', async () => {
+		for (const [authority, address] of [
+			['192.0.2.1:8080', '192.0.2.1'],
+			['192.0.2.001:8080', '192.0.2.001'],
+			['192.0.2.1:8080\\page', '192.0.2.1'],
+		]) {
+			assert.deepStrictEqual(await pickAdditionalTrustOption(authority), {
+				label: `Trust ${address} on all ports`,
+				stored: [`${address}:*`],
+			});
+		}
+	});
+});
 
 function linkAllowedByRules(link: string, rules: string[]) {
 	assert.ok(isURLDomainTrusted(URI.parse(link), rules), `Link\n${link}\n should be allowed by rules\n${JSON.stringify(rules)}`);

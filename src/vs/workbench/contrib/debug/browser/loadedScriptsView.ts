@@ -16,7 +16,7 @@ import { normalizeDriveLetter, tildify } from '../../../../base/common/labels.js
 import { dispose, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isAbsolute, normalize, posix } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
-import { ltrim } from '../../../../base/common/strings.js';
+import { relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import * as nls from '../../../../nls.js';
 import { MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -326,23 +326,30 @@ class SessionTreeItem extends BaseTreeItem {
 			return;
 		}
 
-		if (this._labelService && URI_SCHEMA_PATTERN.test(path)) {
-			path = this._labelService.getUriLabel(URI.parse(path));
-		}
-
 		const match = SessionTreeItem.URL_REGEXP.exec(path);
 		if (match && match.length === 3) {
 			url = match[1];
-			path = decodeURI(match[2]);
+			try {
+				path = decodeURI(match[2]);
+			} catch {
+				path = match[2];
+			}
 		} else {
+			if (URI_SCHEMA_PATTERN.test(path)) {
+				path = this._labelService.getUriLabel(URI.parse(path));
+			}
 			if (isAbsolute(path)) {
 				const resource = URI.file(path);
 
 				// return early if we can resolve a relative path label from the root folder
 				folder = this.rootProvider ? this.rootProvider.getWorkspaceFolder(resource) : null;
 				if (folder) {
-					// strip off the root folder path
-					path = normalize(ltrim(resource.path.substring(folder.uri.path.length), posix.sep));
+					const folderPath = folder.uri.path;
+					const resourceFolderPath = resource.path.substring(0, folderPath.length);
+					const folderUri = folderPath.toLowerCase() === resourceFolderPath.toLowerCase()
+						? folder.uri.with({ path: resourceFolderPath })
+						: folder.uri;
+					path = relativePath(folderUri, resource) ?? path;
 					const hasMultipleRoots = this.rootProvider.getWorkspace().folders.length > 1;
 					if (hasMultipleRoots) {
 						path = posix.sep + path;
@@ -722,6 +729,12 @@ class LoadedScriptsRenderer implements ICompressibleTreeRenderer<BaseTreeItem, F
 				options.fileKind = FileKind.FILE;
 			} else {
 				options.fileKind = FileKind.FOLDER;
+			}
+			if (src?.origin) {
+				options.title = `${options.title}\n${src.origin}`;
+			}
+			if (src?.presentationHint === 'deemphasize') {
+				options.extraClasses = ['disabled'];
 			}
 		}
 		options.matches = createMatches(filterData);

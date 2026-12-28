@@ -10,9 +10,9 @@ import { IResourceLabel, ResourceLabels } from '../../../../browser/labels.js';
 import { HighlightedLabel, IHighlight } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
 import { IIdentityProvider, IListVirtualDelegate, IKeyboardNavigationLabelProvider } from '../../../../../base/browser/ui/list/list.js';
 import { Range } from '../../../../../editor/common/core/range.js';
-import * as dom from '../../../../../base/browser/dom.js';
+import { Checkbox, TriStateCheckbox } from '../../../../../base/browser/ui/toggle/toggle.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
-import { IDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { TextModel } from '../../../../../editor/common/model/textModel.js';
 import { BulkFileOperations, BulkFileOperation, BulkFileOperationType, BulkTextEdit, BulkCategory } from './bulkEditPreview.js';
 import { FileKind } from '../../../../../platform/files/common/files.js';
@@ -31,6 +31,7 @@ import { SnippetParser } from '../../../../../editor/contrib/snippet/browser/sni
 import { AriaRole } from '../../../../../base/browser/ui/aria/aria.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import * as css from '../../../../../base/browser/cssValue.js';
+import { defaultCheckboxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 
 // --- VIEW MODEL
 
@@ -47,21 +48,31 @@ export class CategoryElement implements ICheckable {
 	) { }
 
 	isChecked(): boolean {
-		const model = this.parent;
-		let checked = true;
+		return this.getCheckState() === true;
+	}
+
+	/** Undefined when every file in the category depends on an unchecked file operation. */
+	getCheckState(): boolean | 'mixed' | undefined {
+		let checked: boolean | undefined;
 		for (const file of this.category.fileOperations) {
+			if (file.isDisabled()) {
+				continue;
+			}
 			for (const edit of file.originalEdits.values()) {
-				checked = checked && model.checked.isChecked(edit);
+				const value = this.parent.checked.isChecked(edit);
+				if (checked !== undefined && checked !== value) {
+					return 'mixed';
+				}
+				checked = value;
 			}
 		}
 		return checked;
 	}
 
 	setChecked(value: boolean): void {
-		const model = this.parent;
 		for (const file of this.category.fileOperations) {
-			for (const edit of file.originalEdits.values()) {
-				model.checked.updateChecked(edit, value);
+			if (!file.isDisabled()) {
+				file.setChecked(value);
 			}
 		}
 	}
@@ -75,78 +86,20 @@ export class FileElement implements ICheckable {
 	) { }
 
 	isChecked(): boolean {
-		const model = this.parent instanceof CategoryElement ? this.parent.parent : this.parent;
-
-		let checked = true;
-
-		// only text edit children -> reflect children state
 		if (this.edit.type === BulkFileOperationType.TextEdit) {
-			checked = !this.edit.textEdits.every(edit => !model.checked.isChecked(edit.textEdit));
+			return !this.isDisabled() && this.edit.textEdits.some(edit => this.edit.parent.checked.isChecked(edit.textEdit));
 		}
-
-		// multiple file edits -> reflect single state
-		for (const edit of this.edit.originalEdits.values()) {
-			if (edit instanceof ResourceFileEdit) {
-				checked = checked && model.checked.isChecked(edit);
-			}
-		}
-
-		// multiple categories and text change -> read all elements
-		if (this.parent instanceof CategoryElement && this.edit.type === BulkFileOperationType.TextEdit) {
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							if (edit instanceof ResourceFileEdit) {
-								checked = checked && model.checked.isChecked(edit);
-							}
-						}
-					}
-				}
-			}
-		}
-
-		return checked;
+		return this.edit.areFileEditsChecked();
 	}
 
 	setChecked(value: boolean): void {
-		const model = this.parent instanceof CategoryElement ? this.parent.parent : this.parent;
-		for (const edit of this.edit.originalEdits.values()) {
-			model.checked.updateChecked(edit, value);
-		}
-
-		// multiple categories and file change -> update all elements
-		if (this.parent instanceof CategoryElement && this.edit.type !== BulkFileOperationType.TextEdit) {
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							model.checked.updateChecked(edit, value);
-						}
-					}
-				}
-			}
-		}
+		// Unlike a category, a file operation toggles the whole file across categories.
+		const file = this.edit.type === BulkFileOperationType.TextEdit ? this.edit : this.edit.parent.getFileOperation(this.edit.uri);
+		file.setChecked(value);
 	}
 
 	isDisabled(): boolean {
-		if (this.parent instanceof CategoryElement && this.edit.type === BulkFileOperationType.TextEdit) {
-			const model = this.parent.parent;
-			let checked = true;
-			for (const category of model.categories) {
-				for (const file of category.fileOperations) {
-					if (file.uri.toString() === this.edit.uri.toString()) {
-						for (const edit of file.originalEdits.values()) {
-							if (edit instanceof ResourceFileEdit) {
-								checked = checked && model.checked.isChecked(edit);
-							}
-						}
-					}
-				}
-			}
-			return !checked;
-		}
-		return false;
+		return this.edit.isDisabled();
 	}
 }
 
@@ -312,7 +265,16 @@ export class BulkEditAccessibilityProvider implements IListAccessibilityProvider
 		return 'checkbox';
 	}
 
+	isChecked(element: BulkEditElement): boolean | 'mixed' {
+		return element instanceof CategoryElement ? element.getCheckState() ?? false : element.isChecked();
+	}
+
 	getAriaLabel(element: BulkEditElement): string | null {
+		if (element instanceof CategoryElement) {
+			const { label } = element.category.metadata;
+			return element.getCheckState() === undefined ? localize('aria.disabledCategory', "{0}, unavailable", label) : label;
+		}
+
 		if (element instanceof FileElement) {
 			if (element.edit.textEdits.length > 0) {
 				if (element.edit.type & BulkFileOperationType.Rename && element.edit.newUri) {
@@ -395,16 +357,23 @@ export class BulkEditIdentityProvider implements IIdentityProvider<BulkEditEleme
 
 // --- RENDERER
 
-class CategoryElementTemplate {
+class CategoryElementTemplate extends Disposable {
 
+	readonly checkbox = this._register(new TriStateCheckbox('', false, defaultCheckboxStyles));
+	element?: CategoryElement;
 	readonly icon: HTMLDivElement;
 	readonly label: IconLabel;
 
 	constructor(container: HTMLElement) {
+		super();
 		container.classList.add('category');
+		this.checkbox.domNode.classList.add('edit-checkbox');
+		this.checkbox.domNode.setAttribute('aria-hidden', 'true');
+		container.appendChild(this.checkbox.domNode);
+		this._register(this.checkbox.onChange(() => this.element?.setChecked(this.checkbox.checked === true)));
 		this.icon = document.createElement('div');
 		container.appendChild(this.icon);
-		this.label = new IconLabel(container);
+		this.label = this._register(new IconLabel(container));
 	}
 }
 
@@ -426,7 +395,18 @@ export class CategoryElementRenderer implements ITreeRenderer<CategoryElement, F
 		template.icon.style.setProperty('--background-light', null);
 		template.icon.style.color = '';
 
-		const { metadata } = node.element.category;
+		const { element } = node;
+		const { metadata } = element.category;
+		const state = element.getCheckState();
+		template.element = element;
+		template.checkbox.checked = state ?? false;
+		if (state === undefined) {
+			template.checkbox.disable();
+		} else {
+			template.checkbox.enable();
+		}
+		template.checkbox.domNode.removeAttribute('tabindex');
+
 		if (ThemeIcon.isThemeIcon(metadata.iconPath)) {
 			// css
 			const className = ThemeIcon.asClassName(metadata.iconPath);
@@ -452,8 +432,12 @@ export class CategoryElementRenderer implements ITreeRenderer<CategoryElement, F
 		});
 	}
 
+	disposeElement(_node: ITreeNode<CategoryElement, FuzzyScore>, _index: number, template: CategoryElementTemplate): void {
+		template.element = undefined;
+	}
+
 	disposeTemplate(template: CategoryElementTemplate): void {
-		template.label.dispose();
+		template.dispose();
 	}
 }
 
@@ -462,7 +446,7 @@ class FileElementTemplate {
 	private readonly _disposables = new DisposableStore();
 	private readonly _localDisposables = new DisposableStore();
 
-	private readonly _checkbox: HTMLInputElement;
+	private readonly _checkbox: Checkbox;
 	private readonly _label: IResourceLabel;
 	private readonly _details: HTMLSpanElement;
 
@@ -472,11 +456,10 @@ class FileElementTemplate {
 		@ILabelService private readonly _labelService: ILabelService,
 	) {
 
-		this._checkbox = document.createElement('input');
-		this._checkbox.className = 'edit-checkbox';
-		this._checkbox.type = 'checkbox';
-		this._checkbox.setAttribute('role', 'checkbox');
-		container.appendChild(this._checkbox);
+		this._checkbox = this._disposables.add(new Checkbox('', false, defaultCheckboxStyles));
+		this._checkbox.domNode.classList.add('edit-checkbox');
+		this._checkbox.domNode.tabIndex = -1;
+		container.appendChild(this._checkbox.domNode);
 
 		this._label = resourceLabels.create(container, { supportHighlights: true });
 
@@ -495,8 +478,14 @@ class FileElementTemplate {
 		this._localDisposables.clear();
 
 		this._checkbox.checked = element.isChecked();
-		this._checkbox.disabled = element.isDisabled();
-		this._localDisposables.add(dom.addDisposableListener(this._checkbox, 'change', () => {
+		if (element.isDisabled()) {
+			this._checkbox.disable();
+		} else {
+			this._checkbox.enable();
+		}
+		// enable()/disable() reset the tabIndex; keep the checkbox out of the tree's tab order
+		this._checkbox.domNode.tabIndex = -1;
+		this._localDisposables.add(this._checkbox.onChange(() => {
 			element.setChecked(this._checkbox.checked);
 		}));
 
@@ -561,18 +550,17 @@ class TextEditElementTemplate {
 	private readonly _disposables = new DisposableStore();
 	private readonly _localDisposables = new DisposableStore();
 
-	private readonly _checkbox: HTMLInputElement;
+	private readonly _checkbox: Checkbox;
 	private readonly _icon: HTMLDivElement;
 	private readonly _label: HighlightedLabel;
 
 	constructor(container: HTMLElement, @IThemeService private readonly _themeService: IThemeService) {
 		container.classList.add('textedit');
 
-		this._checkbox = document.createElement('input');
-		this._checkbox.className = 'edit-checkbox';
-		this._checkbox.type = 'checkbox';
-		this._checkbox.setAttribute('role', 'checkbox');
-		container.appendChild(this._checkbox);
+		this._checkbox = this._disposables.add(new Checkbox('', false, defaultCheckboxStyles));
+		this._checkbox.domNode.classList.add('edit-checkbox');
+		this._checkbox.domNode.tabIndex = -1;
+		container.appendChild(this._checkbox.domNode);
 
 		this._icon = document.createElement('div');
 		container.appendChild(this._icon);
@@ -588,17 +576,17 @@ class TextEditElementTemplate {
 	set(element: TextEditElement) {
 		this._localDisposables.clear();
 
-		this._localDisposables.add(dom.addDisposableListener(this._checkbox, 'change', e => {
+		this._localDisposables.add(this._checkbox.onChange(() => {
 			element.setChecked(this._checkbox.checked);
-			e.preventDefault();
 		}));
-		if (element.parent.isChecked()) {
-			this._checkbox.checked = element.isChecked();
-			this._checkbox.disabled = element.isDisabled();
+		this._checkbox.checked = element.isChecked();
+		if (element.isDisabled()) {
+			this._checkbox.disable();
 		} else {
-			this._checkbox.checked = element.isChecked();
-			this._checkbox.disabled = element.isDisabled();
+			this._checkbox.enable();
 		}
+		// enable()/disable() reset the tabIndex; keep the checkbox out of the tree's tab order
+		this._checkbox.domNode.tabIndex = -1;
 
 		let value = '';
 		value += element.prefix;

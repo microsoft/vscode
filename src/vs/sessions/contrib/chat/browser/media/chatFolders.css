@@ -1,0 +1,28 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The chat's folders lay out like the input's attachments, without being taken for them. */
+.chat-folders-container {
+	display: flex;
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size40);
+	margin-top: var(--vscode-spacing-size60);
+	cursor: default;
+}
+
+.sessions-shared-chat-input .chat-input-container > .chat-folders-container {
+	margin-top: 0;
+	padding-top: var(--vscode-spacing-size40);
+}
+
+.monaco-workbench.monaco-enable-motion:not(.session-comparison-grid-active) .session-view .interactive-session .chat-folders-container {
+	transition: opacity 0.15s ease;
+}
+
+.monaco-workbench:not(.session-comparison-grid-active) .session-view:not(.is-active) .interactive-session .chat-folders-container {
+	opacity: 0;
+	pointer-events: none;
+}
