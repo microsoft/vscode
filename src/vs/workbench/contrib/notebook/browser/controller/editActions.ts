@@ -713,7 +713,9 @@ registerAction2(class CommentSelectedCellsAction extends NotebookMultiCellAction
 			CommandExecutor.executeCommands(textModel, cellEditorSelections, [cellCommentCommand]);
 
 			const newTrackedSelections = initialTrackedRangesIDs.map(i => {
-				return textModel._getTrackedRange(i);
+				const range = textModel._getTrackedRange(i);
+				textModel._setTrackedRange(i, null, TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges);
+				return range;
 			}).filter(r => !!r).map((range,) => {
 				return new Selection(range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn);
 			});
