@@ -3,21 +3,27 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { Terminal } from '@xterm/xterm';
+import type { IBuffer, IBufferNamespace, IDecoration, IMarker, Terminal } from '@xterm/xterm';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ShellIntegrationAddon } from '../../../../../../platform/terminal/common/xterm/shellIntegrationAddon.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { getActiveDocument } from '../../../../../../base/browser/dom.js';
-import { Emitter } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { strictEqual } from 'assert';
+import { deepStrictEqual, strictEqual } from 'assert';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
-import { IChatAgent } from '../../../../chat/common/participants/chatAgents.js';
+import { IChatAgent, IChatAgentService } from '../../../../chat/common/participants/chatAgents.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ChatAgentLocation, ChatModeKind } from '../../../../chat/common/constants.js';
-import { InitialHintAddon } from '../../browser/terminal.initialHint.contribution.js';
+import { InitialHintAddon, TerminalInitialHintContribution } from '../../browser/terminal.initialHint.contribution.js';
 import { TestXtermLogger } from '../../../../../../platform/terminal/test/common/terminalTestHelpers.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { ITerminalContributionContext } from '../../../../terminal/browser/terminalExtensions.js';
+import { IXtermTerminal } from '../../../../terminal/browser/terminal.js';
+import { TerminalInstance } from '../../../../terminal/browser/terminalInstance.js';
 
 suite('Terminal Initial Hint Addon', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -97,6 +103,53 @@ suite('Terminal Initial Hint Addon', () => {
 			strictEqual(eventCount, 1);
 			onDidChangeAgentsEmitter.fire(agent);
 			strictEqual(eventCount, 1);
+		});
+	});
+});
+
+suite('Terminal Initial Hint Contribution', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('replaces the marker and the listeners when the cursor moves', () => {
+		let markers = 0;
+		let keyListeners = 0;
+		const onKey = store.add(new Emitter<{ key: string; domEvent: KeyboardEvent }>({ onDidAddListener: () => keyListeners++, onWillRemoveListener: () => keyListeners-- }));
+		const onCursorMove = store.add(new Emitter<void>());
+		const onDidStartInput = store.add(new Emitter<void>());
+		const raw = upcastPartial<Terminal>({
+			buffer: upcastPartial<IBufferNamespace>({ active: upcastPartial<IBuffer>({ cursorX: 1 }) }),
+			onKey: onKey.event,
+			onCursorMove: onCursorMove.event,
+			registerMarker: () => {
+				markers++;
+				return upcastPartial<IMarker>({ dispose: () => markers-- });
+			},
+			registerDecoration: () => upcastPartial<IDecoration>({ onRender: Event.None, dispose: () => { } }),
+			loadAddon: addon => addon.activate(raw),
+		});
+		const commandDetection = { commands: [], promptInputModel: { value: '', onDidStartInput: onDidStartInput.event, onDidChangeInput: Event.None } };
+		const instance: TerminalInstance = Object.create(TerminalInstance.prototype, {
+			shellLaunchConfig: { value: {} },
+			capabilities: { value: { get: (id: TerminalCapability) => id === TerminalCapability.CommandDetection ? commandDetection : undefined } },
+		});
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => new TestConfigurationService({ terminal: { integrated: { initialHint: true } } }),
+		}, store);
+		instantiationService.stub(IChatAgentService, upcastPartial<IChatAgentService>({ onDidChangeAgents: Event.None }));
+		const contribution = store.add(instantiationService.createInstance(TerminalInitialHintContribution, upcastPartial<ITerminalContributionContext>({ instance })));
+
+		contribution.xtermOpen(upcastPartial<IXtermTerminal & { raw: Terminal }>({ raw, isFocused: false }));
+		onDidStartInput.fire();
+		const shown = { markers, keyListeners };
+		onCursorMove.fire();
+		onCursorMove.fire();
+		const moved = { markers, keyListeners };
+		contribution.dispose();
+
+		deepStrictEqual({ shown, moved, disposed: { markers, keyListeners } }, {
+			shown: { markers: 1, keyListeners: 1 },
+			moved: { markers: 1, keyListeners: 1 },
+			disposed: { markers: 0, keyListeners: 0 },
 		});
 	});
 });
