@@ -114,6 +114,26 @@ test('GitHub workflows keep the job token out of build-only and script-free inst
 	assert.deepStrictEqual([...violations], []);
 });
 
+test('only macOS runtime sanity tests can receive the Dev Tunnel credentials', () => {
+	const uses: YamlNode[] = [];
+	visit(files.get('common/sanity-tests.yml')!, (node, conditions) => {
+		if (node.task === 'AzureKeyVault@2') {
+			uses.push({ conditions, condition: node.condition, secrets: (node.inputs as YamlObject).SecretsFilter });
+		}
+		if (node.GITHUB_ACCOUNT || node.GITHUB_PASSWORD) {
+			uses.push({ conditions, account: node.GITHUB_ACCOUNT, password: node.GITHUB_PASSWORD });
+		}
+	});
+	const conditions = [
+		'${{ if eq(parameters.os, \'macOS\') }}',
+		'${{ if not(contains(parameters.args, \'--no-detection\')) }}',
+	];
+	assert.deepStrictEqual(uses, [
+		{ conditions, condition: 'and(succeeded(), eq(variables.SANITY_NODE_ARCH, \'x64\'))', secrets: 'sanity-tests-account,sanity-tests-password' },
+		{ conditions, account: '$(sanity-tests-account)', password: '$(sanity-tests-password)' },
+	]);
+});
+
 test('the CLI and Copilot shim download their sysroot with the GitHub token but run Cargo without it', () => {
 	const downloads: YamlNode[] = [];
 	for (const [file, document] of files) {
