@@ -46,7 +46,7 @@ export class SectionHeaderDetector extends Disposable implements IEditorContribu
 		}));
 
 		this._register(editor.onDidChangeModelLanguage((e) => {
-			this.currentOccurrences = {};
+			this.updateDecorations([]);
 			this.options = this.createOptions(editor.getOption(EditorOption.minimap));
 			this.stop();
 			this.computeSectionHeaders.schedule(0);
@@ -55,7 +55,7 @@ export class SectionHeaderDetector extends Disposable implements IEditorContribu
 		this._register(languageConfigurationService.onDidChange((e) => {
 			const editorLanguageId = this.editor.getModel()?.getLanguageId();
 			if (editorLanguageId && e.affects(editorLanguageId)) {
-				this.currentOccurrences = {};
+				this.updateDecorations([]);
 				this.options = this.createOptions(editor.getOption(EditorOption.minimap));
 				this.stop();
 				this.computeSectionHeaders.schedule(0);
