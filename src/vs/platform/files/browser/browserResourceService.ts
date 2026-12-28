@@ -52,6 +52,8 @@ export class BrowserResourceService extends Disposable implements IBrowserResour
 		const registration = FileAccess.registerBrowserUriProvider(scheme, {
 			uriToBrowserUri: this.resourceUriProvider ? resource => this.createResourceUri(resource) : undefined,
 			resolve: resource => this.resolve(resource)!,
+			// An object URL that is still in use, or being made, is shared without another read
+			resolvingReads: resource => !this.resourceUriProvider && !this.objectUrls.has(resource),
 		});
 		this.schemes.add(scheme);
 		this.registrations.set(scheme, toDisposable(() => {

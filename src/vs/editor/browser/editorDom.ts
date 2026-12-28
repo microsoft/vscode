@@ -274,8 +274,8 @@ export class GlobalEditorPointerMoveMonitor extends Disposable {
 		);
 	}
 
-	public stopMonitoring(): void {
-		this._globalPointerMoveMonitor.stopMonitoring(true);
+	public stopMonitoring(event?: PointerEvent): void {
+		this._globalPointerMoveMonitor.stopMonitoring(true, event);
 	}
 }
 

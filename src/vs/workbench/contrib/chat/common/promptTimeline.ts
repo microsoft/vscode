@@ -6,7 +6,7 @@
 /** Id of the per-widget contribution that owns the prompt timeline surfaces. */
 export const PROMPT_TIMELINE_CONTRIB_ID = 'chat.promptTimeline';
 
-/** Setting that controls how the prompt timeline is displayed next to the chat transcript. Agents window only. */
+/** Setting that controls how the prompt timeline is displayed next to the chat transcript. */
 export const PROMPT_TIMELINE_DISPLAY_SETTING = 'sessions.chatTimeline.display';
 
 /** Setting that controls whether sticky scroll pins the current prompt while scrolling. */
@@ -16,7 +16,7 @@ export const PROMPT_TIMELINE_STICKY_SCROLL_SETTING = 'chat.stickyScroll.enabled'
  * The display styles the {@link PROMPT_TIMELINE_DISPLAY_SETTING} can select:
  * - `off` — no rail.
  * - `ruler` — an overview-ruler beside the transcript scrollbar that fans into prompt pills.
- * - `gutter` — a minimal three-dot handle in the transcript's left gutter that opens a prompt list on hover.
+ * - `gutter` — a minimal dot handle in the transcript's left gutter that opens a prompt list once the pointer rests on it.
  */
 export type PromptTimelineRailStyle = 'off' | 'ruler' | 'gutter';
 

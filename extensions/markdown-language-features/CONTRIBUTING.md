@@ -81,6 +81,8 @@ Build outputs are written to `out/` (desktop), `dist/` (web), and `notebook-out/
 
 4. **Rebuild and run VS Code**
 
+   The package embeds its incremental WebAssembly parser. The rich editor webview needs `'wasm-unsafe-eval'` in `script-src`, not JavaScript `'unsafe-eval'` or a separate `.wasm` download. Register each `EditorModel` for disposal with its owner to release the parser document.
+
    Source-built VS Code does not load `@vscode/markdown-editor` dynamically from `node_modules`. `esbuild.markdownEditor.mts` bundles it into `markdown-editor-out`, so keep both the package `pnpm dev` watcher and VS Code's **Ext - Build** task running. For a one-time build, run `pnpm run build-markdown-editor` in `extensions/markdown-language-features` after the package build completes.
 
    Launch VS Code with the **Run VS Code** task. After the Markdown editor bundle is rebuilt, reload the development window or close and reopen the Markdown custom editor.
@@ -116,11 +118,33 @@ background and glow, and defaults to enabled. Resource-specific changes are sent
 to the renderer without reloading the document or changing source-marker visibility.
 The webview reserves symmetric scrollbar gutters so the document remains centered.
 
+### Gutter insert actions
+
+`markdown.editor.insertActions.enabled` enables the rich editor's blank-line
+gutter **+** menu and **Ctrl+.** / **Cmd+.** / **Alt+Insert** shortcut. It defaults
+to enabled and supports resource-specific configuration. Changes update open
+editors without reloading the webview or changing document content; disabling it
+also closes an open menu and removes the extra gutter space.
+
+### Zooming the Markdown editor
+
+`markdown.editor.zoom` sets the default zoom percentage for the rich Markdown editor (25%–400%, default 100%). **Markdown Editor: Zoom In**, **Zoom Out**, and **Reset Zoom** adjust the zoom shared across all open Markdown editors in 10-percentage-point steps without changing window zoom or the Markdown file; **Reset Zoom** returns to the configured `markdown.editor.zoom` value. Zoom rendering and scroll anchoring live in `@vscode/markdown-editor`'s `EditorView.zoomPercent`.
+
+Run `node --test ./scripts/markdownEditorZoom.browser.test.mts` from this extension directory to check extension overlays (diagnostic hovers, comments, and completions) under zoomed `EditorView` in Chromium.
+
 ### Whitespace indicators
 
 `markdown.editor.renderWhitespace` controls the space and tab indicators shown
 where Markdown syntax is revealed, and defaults to disabled. Like active block
 highlighting, changes are sent to the renderer without reloading the document.
+
+### Typography
+
+The rich editor reuses `markdown.preview.fontFamily`, `markdown.preview.fontSize`,
+and `markdown.preview.lineHeight`, applying them as `--markdown-font-family`,
+`--markdown-font-size`, and `--markdown-line-height` on the webview document root.
+Changes apply live without reloading the editor, and invalid or empty values fall
+back to the theme defaults.
 
 ### Mermaid
 
@@ -197,7 +221,7 @@ npm run compile
 
 
 # And finally in vscode, link in the server (this adds a `link:` override to
-# pnpm-workspace.yaml; undo it with `pnpm unlink vscode-markdown-languageserver`)
+# the root pnpm-workspace.yaml; undo it with `pnpm unlink vscode-markdown-languageserver`)
 cd extensions/markdown-language-features
 pnpm link <path to your vscode-markdown-languageserver checkout>
 ```

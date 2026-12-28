@@ -6,6 +6,7 @@
 import Severity from '../../../../../base/common/severity.js';
 import { localize } from '../../../../../nls.js';
 import { Action2 } from '../../../../../platform/actions/common/actions.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IAuthenticationAccessService } from '../../../../services/authentication/browser/authenticationAccessService.js';
@@ -25,6 +26,7 @@ export class SignOutOfAccountAction extends Action2 {
 		const authenticationService = accessor.get(IAuthenticationService);
 		const authenticationUsageService = accessor.get(IAuthenticationUsageService);
 		const authenticationAccessService = accessor.get(IAuthenticationAccessService);
+		const defaultAccountService = accessor.get(IDefaultAccountService);
 		const dialogService = accessor.get(IDialogService);
 
 		if (!providerId || !accountLabel) {
@@ -45,6 +47,11 @@ export class SignOutOfAccountAction extends Action2 {
 		});
 
 		if (confirmed) {
+			const defaultAccount = defaultAccountService.currentDefaultAccount;
+			if (defaultAccount?.authenticationProvider.id === providerId && defaultAccount.accountName === accountLabel) {
+				await defaultAccountService.signOut();
+				return;
+			}
 			const removeSessionPromises = sessions.map(session => authenticationService.removeSession(providerId, session.id));
 			await Promise.all(removeSessionPromises);
 			authenticationUsageService.removeAccountUsage(providerId, accountLabel);

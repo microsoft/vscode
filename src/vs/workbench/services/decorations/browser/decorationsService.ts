@@ -47,6 +47,7 @@ class DecorationRule {
 	readonly itemBadgeClassName: string;
 	readonly iconBadgeClassName: string;
 	readonly bubbleBadgeClassName: string;
+	badgeText: string | undefined;
 
 	private _refCounter: number = 0;
 
@@ -82,6 +83,7 @@ class DecorationRule {
 		if (ThemeIcon.isThemeIcon(letter)) {
 			this._createIconCSSRule(letter, getColor(color), element);
 		} else if (letter) {
+			this.badgeText = letter;
 			createCSSRule(`.${this.itemBadgeClassName}::after`, `content: "${letter}"; color: ${getColor(color)};`, element);
 		}
 	}
@@ -108,7 +110,8 @@ class DecorationRule {
 			this._createIconCSSRule(icon, color, element);
 		} else {
 			if (letters.length) {
-				createCSSRule(`.${this.itemBadgeClassName}::after`, `content: "${letters.join(', ')}"; color: ${color};`, element);
+				this.badgeText = letters.join(', ');
+				createCSSRule(`.${this.itemBadgeClassName}::after`, `content: "${this.badgeText}"; color: ${color};`, element);
 			}
 
 			// bubble badge
@@ -207,7 +210,9 @@ class DecorationStyles {
 			badgeClassName,
 			iconClassName,
 			strikethrough,
+			ariaLabel: onlyChildren ? data.find(d => d.bubbleAriaLabel)?.bubbleAriaLabel : data.find(d => d.ariaLabel)?.ariaLabel,
 			isTextBadge,
+			badgeText: isTextBadge ? rule.badgeText : undefined,
 			tooltip,
 			dispose: () => {
 				if (rule?.release()) {
@@ -278,11 +283,6 @@ export class DecorationsService implements IDecorationsService {
 	registerDecorationsProvider(provider: IDecorationsProvider): IDisposable {
 		const rm = this._provider.unshift(provider);
 
-		this._onDidChangeDecorations.fire({
-			// everything might have changed
-			affectsResource() { return true; }
-		});
-
 		// remove everything what came from this provider
 		const removeAll = () => {
 			const uris: URI[] = [];
@@ -296,7 +296,7 @@ export class DecorationsService implements IDecorationsService {
 			}
 		};
 
-		const listener = provider.onDidChange(uris => {
+		const listener = Event.runAndSubscribe(provider.onDidChange, uris => {
 			if (!uris) {
 				// flush event -> drop all data, can affect everything
 				removeAll();
@@ -308,6 +308,11 @@ export class DecorationsService implements IDecorationsService {
 					this._fetchData(map, uri, provider);
 				}
 			}
+		}, provider.initialResources ?? []);
+
+		this._onDidChangeDecorations.fire({
+			// everything might have changed
+			affectsResource() { return true; }
 		});
 
 		return toDisposable(() => {

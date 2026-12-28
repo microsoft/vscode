@@ -387,6 +387,7 @@ export class SingleEditorTabsControl extends EditorTabsControl {
 	}
 
 	layout(dimensions: IEditorTitleControlDimensions): Dimension {
+		this.layoutEditorActionsToolbar(dimensions.container.width);
 		this.breadcrumbsControl?.layout(undefined);
 
 		return new Dimension(dimensions.container.width, this.getHeight());

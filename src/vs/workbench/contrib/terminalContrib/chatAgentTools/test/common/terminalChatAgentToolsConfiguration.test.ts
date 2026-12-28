@@ -80,6 +80,7 @@ suite('Terminal chat agent tools configuration', () => {
 			[AgentSandboxSettingId.AgentSandboxLspServers, 50],
 			[AgentSandboxSettingId.AgentSandboxAuthenticateGit, 51],
 			[AgentSandboxSettingId.AgentSandboxAuthenticateGh, 52],
+			[AgentSandboxSettingId.AgentSandboxCredentialEnvVars, 53],
 			[AgentSandboxSettingId.AgentSandboxAllowDevToolAccess, 60],
 			[AgentSandboxSettingId.AgentSandboxUserConfiguredPaths, 65],
 			[AgentSandboxSettingId.AgentSandboxLinuxFileSystem, 70],
@@ -310,7 +311,7 @@ suite('Terminal chat agent tools configuration', () => {
 		[AgentSandboxSettingId.AgentSandboxAuthenticateGit, true],
 		[AgentSandboxSettingId.AgentSandboxAuthenticateGh, true],
 		[AgentSandboxSettingId.AgentSandboxAllowDevToolAccess, true],
-		[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false],
+		[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, true],
 	] as const) {
 		test(`defaults ${key} to ${defaultValue} while preserving explicit choices`, async () => {
 			const logService = new NullLogService();

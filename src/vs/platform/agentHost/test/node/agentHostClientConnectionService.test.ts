@@ -8,7 +8,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import type { IAgentHostMcpAuthenticationRequest } from '../../common/agentHostExtensionProtocol.js';
 import { AuthenticateTargetKind } from '../../common/state/sessionProtocol.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
-import { AgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
+import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
+import { AgentHostClientConnectionService, type IAgentHostConnectedClient } from '../../node/agentHostClientConnectionService.js';
 
 suite('AgentHostClientConnectionService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -35,6 +36,30 @@ suite('AgentHostClientConnectionService', () => {
 				});
 			}
 		}
+	});
+
+	test('counts a remote device once when a client reports its machine on only some of its transports', () => {
+		const service = store.add(new AgentHostClientConnectionService());
+		const source = (clients: IAgentHostConnectedClient[]) => service.registerSource({
+			hasSeenClient: () => true,
+			isClientConnected: () => true,
+			isLocalClient: () => false,
+			usesLegacyChatUris: () => false,
+			getConnectedClientTransportCounts: () => new Map(),
+			getConnectedClients: () => clients,
+			requestWorkspaceTrust: async () => false,
+			requestMcpAuthentication: async () => false,
+		});
+		store.add(source([
+			{ clientId: 'editor', connectionKind: AgentHostClientConnectionKind.DevTunnel, machineId: 'laptop' },
+			{ clientId: 'agents', connectionKind: AgentHostClientConnectionKind.MissionControl, machineId: 'laptop' },
+		]));
+		store.add(source([
+			{ clientId: 'editor', connectionKind: AgentHostClientConnectionKind.DevTunnel },
+			{ clientId: 'remote-window', connectionKind: AgentHostClientConnectionKind.SSH },
+			{ clientId: 'phone', connectionKind: AgentHostClientConnectionKind.MissionControl },
+		]));
+		assert.strictEqual(service.getRemoteDeviceCount(), 2);
 	});
 
 	test('requests MCP authentication from sources in order until successful', async () => {

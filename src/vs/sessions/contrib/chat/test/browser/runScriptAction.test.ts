@@ -12,7 +12,7 @@ import { isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '../../../../.
 // avoid chat.contribution.js and sessionsTerminalContribution.js which
 // bootstrap heavy workbench contributions and leak disposables from
 // KeybindingsRegistry in this lightweight test context.
-import { RunScriptContribution, RunScriptDropdownMenuId } from '../../browser/runScriptAction.js';
+import { getPrimaryTask, RunScriptContribution, RunScriptDropdownMenuId } from '../../browser/runScriptAction.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -26,10 +26,10 @@ import { IQuickInputService } from '../../../../../platform/quickinput/common/qu
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { IFocusedSessionHostService } from '../../../../services/sessions/browser/sessionHost.js';
-import { focusedSessionHostServiceOf } from '../../../../services/sessions/test/browser/sessionHostTestUtils.js';
-import { IChat, ISession } from '../../../../services/sessions/common/session.js';
-import { IActiveSession, ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
+import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { focusedSessionHostServiceOf, ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { IChat, ISession } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsTasksService, ISessionTaskWithTarget } from '../../browser/sessionsTasksService.js';
 
 const titleBarCenterRightMenu = MenuId.for('SessionsTitleBarCenterRight');
@@ -37,6 +37,43 @@ const titleBarCenterRightMenu = MenuId.for('SessionsTitleBarCenterRight');
 suite('RunScriptContribution', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('Run and F5 prefer regular tasks but still run a sole setup task', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'install', runOptions: { runOn: 'worktreeCreated' } }, target: 'workspace' },
+			{ task: { label: 'dev' }, target: 'workspace' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks.slice(0, 1), undefined, undefined)?.task.label,
+			getPrimaryTask(tasks, undefined, undefined)?.task.label,
+			getPrimaryTask(tasks, 'install', { label: 'install', target: 'workspace' })?.task.label,
+		], ['install', 'dev', 'dev']);
+	});
+
+	test('the latest regular choice wins across pins, with a fallback for missing tasks', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'dev' }, target: 'workspace' },
+			{ task: { label: 'test' }, target: 'user' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks, 'test', { label: 'dev', target: 'workspace' })?.task.label,
+			getPrimaryTask(tasks, 'test', { label: 'test', target: 'user' })?.task.label,
+			getPrimaryTask(tasks, undefined, { label: 'test', target: 'user' })?.task.label,
+			getPrimaryTask(tasks, 'test', { label: 'removed', target: 'workspace' })?.task.label,
+			getPrimaryTask(tasks, 'removed', undefined)?.task.label,
+		], ['dev', 'test', 'test', 'test', 'dev']);
+	});
+
+	test('a recent task retains its target while a label-only pin uses the first match', () => {
+		const tasks: ISessionTaskWithTarget[] = [
+			{ task: { label: 'dev', command: 'npm start' }, target: 'workspace' },
+			{ task: { label: 'dev', command: 'npm run preview' }, target: 'user' },
+		];
+		assert.deepStrictEqual([
+			getPrimaryTask(tasks, 'dev', undefined)?.task.command,
+			getPrimaryTask(tasks, 'dev', { label: 'dev', target: 'user' })?.task.command,
+		], ['npm start', 'npm run preview']);
+	});
 
 	test('contributes run dropdown to TitleBarCenterRight before Open in VS Code', () => {
 		const items = MenuRegistry.getMenuItems(titleBarCenterRightMenu);
@@ -49,17 +86,18 @@ suite('RunScriptContribution', () => {
 
 	test('the dropdown\'s configure actions are registered once, statically: switching between sessions with different tasks leaves every menu alone', async () => {
 		const store = new DisposableStore();
-		const makeSession = (workingDirectory: URI | undefined) => ({ activeChat: constObservable({ workspace: constObservable({ folders: [{ root: URI.file('/r'), workingDirectory }] }) }) }) as unknown as IActiveSession;
+		const makeSession = (workingDirectory: URI | undefined) => ({ activeChat: constObservable({ workspace: constObservable({ folders: [{ root: URI.file('/r'), workingDirectory }] }) }) }) as unknown as ITestSessionWithChat;
 		const withTasks = makeSession(URI.file('/r'));
 		const withoutTasks = makeSession(undefined);
-		const active = observableValue<IActiveSession | undefined>('active', withTasks);
-		const tasksOf = (session: IActiveSession) => session === withTasks ? [{ task: { label: 'build', type: 'shell' }, target: 'workspace' }] as unknown as readonly ISessionTaskWithTarget[] : [];
+		const active = observableValue<ITestSessionWithChat | undefined>('active', withTasks);
+		const tasksOf = (session: ITestSessionWithChat) => session === withTasks ? [{ task: { label: 'build', type: 'shell' }, target: 'workspace' }] as unknown as readonly ISessionTaskWithTarget[] : [];
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() { });
 		instantiationService.stub(IFocusedSessionHostService, focusedSessionHostServiceOf(active));
 		instantiationService.stub(ISessionsTasksService, new class extends mock<ISessionsTasksService>() {
 			override getSessionTasks(chat: ISession | IChat) { return constObservable(tasksOf(chat === withTasks.activeChat.get() ? withTasks : withoutTasks)); }
 			override getPinnedTaskLabel() { return constObservable(undefined); }
+			override getLastRunTask() { return constObservable(undefined); }
 			override getBrowserUrl() { return constObservable(undefined); }
 			override getPinnedBrowser() { return constObservable(false); }
 		});

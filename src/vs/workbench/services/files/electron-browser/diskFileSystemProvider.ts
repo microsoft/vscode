@@ -73,8 +73,8 @@ export class DiskFileSystemProvider extends AbstractDiskFileSystemProvider imple
 		return this.provider.realpath(resource, options);
 	}
 
-	readdir(resource: URI): Promise<[string, FileType][]> {
-		return this.provider.readdir(resource);
+	readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]> {
+		return this.provider.readdir(resource, maxChildren);
 	}
 
 	//#endregion

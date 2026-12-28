@@ -25,6 +25,10 @@ const blank: number = Buffer.from(' ', 'utf8')[0];
 const backslashR: number = Buffer.from('\r', 'utf8')[0];
 const backslashN: number = Buffer.from('\n', 'utf8')[0];
 const gracefulExitTimeout = 5000;
+/** The most of TS Server's stderr kept to explain why it exited. A V8 out of memory report with its native stack trace takes about 7 KB. */
+const maxStderrLength = 64 * 1024;
+/** A native stack frame V8 prints after a fatal error, for example ` 12: 0x10f5d7ef8 node::OOMErrorHandler(...) [...]`, with a 16-digit address and no `0x` on Windows. */
+const nativeStackFrame = /^[ \t]*\d+: (?:0x[\da-f]+|[\da-f]{16}) .*(?:\r?\n|$)/gim;
 const tsServerExitRequest: Proto.Request = {
 	seq: 0,
 	type: 'request',
@@ -141,6 +145,31 @@ class Reader<T> extends Disposable {
 	}
 }
 
+/**
+ * Keeps the end of TS Server's stderr. TS Server logs elsewhere, so its stderr only has content when the process
+ * reports a fatal error, for example `FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory`
+ * before it aborts.
+ */
+export class StderrTail {
+	private text = '';
+
+	constructor(stderr: Readable | null) {
+		stderr?.setEncoding('utf8');
+		stderr?.on('data', (chunk: string) => {
+			this.text += chunk;
+			// Trim only once in a while, so that a chatty plugin doesn't copy the kept text on every write
+			if (this.text.length > 2 * maxStderrLength) {
+				this.text = this.text.slice(-maxStderrLength);
+			}
+		});
+	}
+
+	read(): string {
+		// Leave out the about a hundred native stack frames of a fatal error: the message before them tells what happened
+		return this.text.slice(-maxStderrLength).replace(nativeStackFrame, '');
+	}
+}
+
 function generatePatchedEnv(env: any, modulePath: string, hasExecPath: boolean): any {
 	const newEnv = Object.assign({}, env);
 
@@ -215,12 +244,14 @@ function getTssDebugBrk(): string | undefined {
 class IpcChildServerProcess extends Disposable implements TsServerProcess {
 	private _killTimeout: NodeJS.Timeout | undefined;
 	private _isShuttingDown = false;
+	private readonly _stderr: StderrTail;
 
 	constructor(
 		private readonly _process: child_process.ChildProcess,
 		private readonly _useGracefulShutdown: boolean,
 	) {
 		super();
+		this._stderr = new StderrTail(this._process.stderr);
 		this._process.once('exit', () => this.clearKillTimeout());
 	}
 
@@ -232,8 +263,8 @@ class IpcChildServerProcess extends Disposable implements TsServerProcess {
 		this._process.on('message', handler);
 	}
 
-	onExit(handler: (code: number | null, signal: string | null) => void): void {
-		this._process.on('exit', handler);
+	onExit(handler: (code: number | null, signal: string | null, stderr?: string) => void): void {
+		this._process.on('exit', (code, signal) => handler(code, signal, this._stderr.read()));
 	}
 
 	onError(handler: (err: Error) => void): void {
@@ -272,6 +303,7 @@ class IpcChildServerProcess extends Disposable implements TsServerProcess {
 
 class StdioChildServerProcess extends Disposable implements TsServerProcess {
 	private readonly _reader: Reader<Proto.Response>;
+	private readonly _stderr: StderrTail;
 	private _killTimeout: NodeJS.Timeout | undefined;
 	private _isShuttingDown = false;
 
@@ -281,6 +313,7 @@ class StdioChildServerProcess extends Disposable implements TsServerProcess {
 	) {
 		super();
 		this._reader = this._register(new Reader<Proto.Response>(this._process.stdout!));
+		this._stderr = new StderrTail(this._process.stderr);
 		this._process.once('exit', () => this.clearKillTimeout());
 	}
 
@@ -292,8 +325,8 @@ class StdioChildServerProcess extends Disposable implements TsServerProcess {
 		this._reader.onData(handler);
 	}
 
-	onExit(handler: (code: number | null, signal: string | null) => void): void {
-		this._process.on('exit', handler);
+	onExit(handler: (code: number | null, signal: string | null, stderr?: string) => void): void {
+		this._process.on('exit', (code, signal) => handler(code, signal, this._stderr.read()));
 	}
 
 	onError(handler: (err: Error) => void): void {

@@ -6,12 +6,12 @@
 import * as nls from '../../../../nls.js';
 
 // Import the effects we need
-import { registerColor, transparent } from '../colorUtils.js';
+import { oneOf, registerColor, transparent } from '../colorUtils.js';
 
 // Import the colors we need
 import { contrastBorder, activeContrastBorder, foreground } from './baseColors.js';
 import { selectForeground, selectBackground } from './inputColors.js';
-import { listActiveSelectionBackground, listActiveSelectionForeground } from './listColors.js';
+import { listHoverBackground, listHoverForeground } from './listColors.js';
 
 
 export const menuBorder = registerColor('menu.border',
@@ -27,11 +27,11 @@ export const menuBackground = registerColor('menu.background',
 	nls.localize('menuBackground', "Background color of menu items."));
 
 export const menuSelectionForeground = registerColor('menu.selectionForeground',
-	listActiveSelectionForeground,
+	oneOf(listHoverForeground, menuForeground),
 	nls.localize('menuSelectionForeground', "Foreground color of the selected menu item in menus."));
 
 export const menuSelectionBackground = registerColor('menu.selectionBackground',
-	listActiveSelectionBackground,
+	listHoverBackground,
 	nls.localize('menuSelectionBackground', "Background color of the selected menu item in menus."));
 
 export const menuSelectionBorder = registerColor('menu.selectionBorder',

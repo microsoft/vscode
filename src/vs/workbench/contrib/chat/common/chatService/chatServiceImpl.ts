@@ -24,6 +24,7 @@ import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { OffsetRange } from '../../../../../editor/common/core/ranges/offsetRange.js';
+import { PositionOffsetTransformer } from '../../../../../editor/common/core/text/positionToOffset.js';
 import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
@@ -49,17 +50,17 @@ import { ChatModel, ChatRequestModel, ChatRequestRemovalReason, IChatModel, ICha
 import { ChatModelStore, IStartSessionProps } from '../model/chatModelStore.js';
 import { chatAgentLeader, ChatRequestAgentPart, ChatRequestAgentSubcommandPart, ChatRequestSlashCommandPart, ChatRequestTextPart, chatSubcommandLeader, getPromptText, IParsedChatRequest } from '../requestParser/chatParserTypes.js';
 import { ChatRequestParser } from '../requestParser/chatRequestParser.js';
-import { ChatMcpServersStarting, ChatPendingRequestChangeClassification, ChatPendingRequestChangeEvent, ChatPendingRequestChangeEventName, ChatRequestQueueKind, ChatSendResult, ChatSendResultQueued, ChatSendResultSent, ChatStopCancellationNoopClassification, ChatStopCancellationNoopEvent, ChatStopCancellationNoopEventName, IChatCompleteResponse, IChatDetail, IChatFollowup, IChatModelReference, IChatProgress, IChatQuestionAnswers, IChatRequestAcceptedEvent, IChatRequestSubmittedEvent, IChatSendRequestOptions, IChatSendRequestResponseState, IChatService, IChatSessionStartOptions, IChatUserActionEvent, IRemotePendingRequest, ResponseModelState } from './chatService.js';
+import { ChatMcpServersStarting, ChatPendingRequestChangeClassification, ChatPendingRequestChangeEvent, ChatPendingRequestChangeEventName, ChatRequestQueueKind, ChatSendResult, ChatSendResultQueued, ChatSendResultSent, ChatStopCancellationNoopClassification, ChatStopCancellationNoopEvent, ChatStopCancellationNoopEventName, IChatCompleteResponse, IChatDetail, IChatFollowup, IChatInFlightRequest, IChatModelReference, IChatProgress, IChatQuestionAnswers, IChatRequestAcceptedEvent, IChatRequestSubmittedEvent, IChatSendRequestOptions, IChatSendRequestResponseState, IChatService, IChatSessionStartOptions, IChatUserActionEvent, IRemotePendingRequest, ResponseModelState } from './chatService.js';
 import { ChatRequestTelemetry, ChatServiceTelemetry, getChatSessionTelemetryIds } from './chatServiceTelemetry.js';
 import { IRemoteChatHistoryScheduler, IRemoteChatSessionRestoreOptions, IRemoteChatSessionRestoreResult, RemoteChatSessionRestorer } from './remoteChatSessionRestorer.js';
 import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { isCopilotAgentHostProvider } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
-import { IChatSession, IChatSessionsService, IChatSessionServerRequest, isAgentHostTarget, isTerminalCommandPrompt, localChatSessionType } from '../chatSessionsService.js';
+import { IChatSession, IChatSessionDraftState, IChatSessionsService, IChatSessionServerRequest, isAgentHostTarget, isTerminalCommandPrompt, localChatSessionType } from '../chatSessionsService.js';
 import { ChatSessionStore, IChatSessionEntryMetadata } from '../model/chatSessionStore.js';
 import { IChatSlashCommandService } from '../participants/chatSlashCommands.js';
 import { IChatTransferService } from '../model/chatTransferService.js';
 import { chatSessionResourceToId, getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../model/chatUri.js';
-import { ChatRequestVariableSet, IChatRequestVariableEntry, isExplicitFileOrImageVariableEntry, isPromptTextVariableEntry } from '../attachments/chatVariableEntries.js';
+import { ChatRequestVariableSet, IChatRequestVariableEntry, isAgentHostCompletionVariableEntry, isExplicitFileOrImageVariableEntry, isPromptTextVariableEntry } from '../attachments/chatVariableEntries.js';
 import { IDynamicVariable } from '../attachments/chatVariables.js';
 import { ChatAgentLocation, SessionTypeSelectionReason, ChatConfiguration, ChatModeKind, CONTINUE_AGENT_HOST_CHAT_IN_COPILOT_ACTION_ID, getCopilotHarnessIntroductionMode, isLocalChatSessionSubjectToManagedPolicy, managedPolicyRequiresAgentHostMessage } from '../constants.js';
 import { ChatMessageRole, IChatMessage, ILanguageModelsService } from '../languageModels.js';
@@ -87,6 +88,7 @@ interface IRemoteSessionLoad {
 /** Input state of a restored remote session that is applied and logged once its model is published. */
 interface IRemoteSessionInputRestore {
 	readonly modelId: string | undefined;
+	readonly modelConfiguration: IStringDictionary<unknown> | undefined;
 	readonly agentUri: URI | undefined;
 	readonly historySelectedModel: string | undefined;
 	readonly storedInputState: ISerializableChatModelInputState | undefined;
@@ -151,8 +153,28 @@ class CancellableRequest implements IDisposable {
 	}
 }
 
-const EMPTY_REFERENCES: ReadonlyArray<IDynamicVariable> = Object.freeze([]);
 const EMPTY_TOOL_ENABLEMENT_MAP: ToolAndToolSetEnablementMap = ToolAndToolSetEnablementMap.fromEntries([]);
+
+function getAgentHostCompletionReferences(text: string, variables: readonly IChatRequestVariableEntry[] = []): readonly IDynamicVariable[] {
+	const positions = new PositionOffsetTransformer(text);
+	return variables.flatMap(variable => {
+		const range = variable.range;
+		if (!isAgentHostCompletionVariableEntry(variable) || !range || !Number.isInteger(range.start) || !Number.isInteger(range.endExclusive) || range.start < 0 || range.start >= range.endExclusive || range.endExclusive > text.length) {
+			return [];
+		}
+		const editorRange = positions.getRange(new OffsetRange(range.start, range.endExclusive));
+		if (editorRange.startLineNumber !== editorRange.endLineNumber) {
+			return [];
+		}
+		return [{
+			id: variable.id,
+			range: editorRange,
+			data: variable.value,
+			fullName: variable.fullName ?? variable.name,
+			_meta: variable._meta,
+		}];
+	});
+}
 
 /**
  * Preserve the picker state from `stateToApply`, only recovering a custom agent mode from
@@ -202,6 +224,11 @@ export function backfillTransferredModel(
 	return { ...transferredState, selectedModel: historyModel };
 }
 
+/** A restored model the input reclaims once its metadata publishes, with the configuration to restore it with. */
+function restoredIntendedModel(modelId: string, configuration: IStringDictionary<unknown> | undefined): IIntendedModelSelection {
+	return { modelId, reason: ModelSelectionReason.SessionRestore, ...(configuration ? { configuration } : {}) };
+}
+
 /**
  * Carry a draft's intended model onto the session it materialized into when that session has a
  * different type. Session types that own a model pool key their identifiers by the type, so a
@@ -239,6 +266,8 @@ export class ChatService extends Disposable implements IChatService {
 	 */
 	private readonly _inFlightUntitledMaterializations = new ResourceMap<Promise<URI | undefined>>();
 	private readonly _remoteSessionLoads = new ResourceMap<IRemoteSessionLoad>();
+	/** A later provider reference for the same URI must not replay the committed draft. */
+	private readonly _sessionCommitStates = new WeakMap<IChatSession, IChatSessionDraftState>();
 	/**
 	 * Loads that every consumer cancelled and that are still unwinding. A new load
 	 * for the resource waits for them, as they dispose the provided session they
@@ -366,10 +395,9 @@ export class ChatService extends Disposable implements IChatService {
 						logChangesToStateModel(model.inputModel, `disposing session ${model.sessionResource} (${localSessionId}) with title, storing to storage`, undefined, undefined, this.logService);
 						await this._chatSessionStore.storeSessions([model]);
 					}
-				} else if (!localSessionId && this.shouldStoreExternalSession(model) && (model.getRequests().length > 0 || hasDraftInput(model))) {
-					logChangesToStateModel(model.inputModel, `disposing external session ${model.sessionResource} with requests or draft input, storing metadata to storage`, undefined, undefined, this.logService);
-					// External sessions: persist metadata when there are requests, OR when the
-					// user has typed/attached unsent input we need to restore on next open.
+				} else if (!localSessionId && this.shouldStoreExternalSession(model) && (model.getRequests().length > 0 || hasDraftInput(model) || this._chatSessionStore.getMetadataForSessionSync(model.sessionResource)?.inputState)) {
+					logChangesToStateModel(model.inputModel, `disposing external session ${model.sessionResource} with requests, draft input or persisted input state, storing metadata to storage`, undefined, undefined, this.logService);
+					// Persist cleared drafts too, so background sends cannot restore stale input on reload.
 					await this._chatSessionStore.storeSessionsMetadataOnly([model]);
 				}
 			}
@@ -409,14 +437,18 @@ export class ChatService extends Disposable implements IChatService {
 		return [...this._sessionModels.values()].map(v => v.editingSession).filter(isDefined);
 	}
 
-	getPendingRequestSessionTypes(): readonly string[] {
-		const sessionTypes = new Set(Array.from(this._inFlightUntitledMaterializations.keys(), getChatSessionType));
+	getInFlightRequests(): readonly IChatInFlightRequest[] {
+		const requests: IChatInFlightRequest[] = Array.from(this._inFlightUntitledMaterializations.keys(), resource => ({ sessionType: getChatSessionType(resource), requestId: undefined }));
 		for (const model of this._sessionModels.values()) {
 			if (model.requestInProgress.get()) {
-				sessionTypes.add(getChatSessionType(model.sessionResource));
+				requests.push({ sessionType: getChatSessionType(model.sessionResource), requestId: model.lastRequest?.id });
 			}
 		}
-		return Array.from(sessionTypes);
+		return requests;
+	}
+
+	getPendingRequestSessionTypes(): readonly string[] {
+		return Array.from(new Set(this.getInFlightRequests().map(request => request.sessionType)));
 	}
 
 	isEnabled(location: ChatAgentLocation): boolean {
@@ -983,7 +1015,8 @@ export class ChatService extends Disposable implements IChatService {
 		}
 
 		const chatSessionType = getChatSessionType(sessionResource);
-		const { model, inputRestore } = this.createRemoteSessionModel(sessionResource, providedSession, location, sessionTypeSelectionReason);
+		const transferredState = this.getSessionRestoreState(providedSession);
+		const { model, inputRestore } = this.createRemoteSessionModel(sessionResource, providedSession, transferredState, location, sessionTypeSelectionReason);
 		const parsePrompt = this.createRemoteHistoryPromptParser(chatSessionType, location);
 		const restorer = this.instantiationService.createInstance(RemoteChatSessionRestorer, {
 			model,
@@ -1003,9 +1036,10 @@ export class ChatService extends Disposable implements IChatService {
 
 		try {
 			loadTrace?.associate(model);
-			this.finishRemoteSessionInputState(model, providedSession, inputRestore);
+			this.finishRemoteSessionInputState(model, transferredState?.inputState, inputRestore);
 			this.trace('loadRemoteSession', `history applied to model for ${sessionResource.toString()}: ${model.getRequests().length} request(s)`);
 			this.trackRemoteSession(model, providedSession, restorer, restored, parsePrompt);
+			this._sessionCommitStates.delete(providedSession);
 			if (loadTrace) {
 				const modelReadyAt = loadWatch.elapsed();
 				loadTrace.record('modelReady', { loadRemoteSessionMs: modelReadyAt, modelBuildMs: modelReadyAt - modelStartedAt, historyReplayYieldCount: restorer.yieldCount });
@@ -1022,37 +1056,65 @@ export class ChatService extends Disposable implements IChatService {
 		}
 	}
 
+	setSessionCommitState(session: IChatSession, draft: IChatSessionDraftState): void {
+		this._sessionCommitStates.set(session, draft);
+	}
+
+	private getSessionRestoreState(session: IChatSession): IChatSession['transferredState'] {
+		const providerState = session.transferredState;
+		const draft = this._sessionCommitStates.get(session);
+		if (!draft) {
+			return providerState;
+		}
+
+		const providerModel = providerState?.inputState?.selectedModel;
+		const providerModelId = providerState?.selectedModelId ?? providerModel?.identifier;
+		const inputState = draft.inputState ?? providerState?.inputState;
+		const selectedModel = inputState?.selectedModel ?? providerModel;
+		const selectedModelId = selectedModel?.identifier ?? providerModelId;
+		const selectedModelConfiguration = selectedModel?.modelConfiguration ?? (selectedModelId === providerModelId ? providerState?.selectedModelConfiguration ?? providerModel?.modelConfiguration : undefined);
+		return {
+			editingSession: draft.editingSession ?? providerState?.editingSession,
+			inputState: inputState && selectedModel ? { ...inputState, selectedModel: { ...selectedModel, modelConfiguration: selectedModelConfiguration } } : inputState,
+			selectedModelId,
+			selectedModelConfiguration,
+		};
+	}
+
 	/**
 	 * Creates the unpublished model a remote session's history is restored into,
 	 * with the input state restored from the session and its persisted draft.
 	 */
-	private createRemoteSessionModel(sessionResource: URI, providedSession: IChatSession, location: ChatAgentLocation, sessionTypeSelectionReason: SessionTypeSelectionReason | undefined): { model: ChatModel; inputRestore: IRemoteSessionInputRestore } {
+	private createRemoteSessionModel(sessionResource: URI, providedSession: IChatSession, transferredState: IChatSession['transferredState'], location: ChatAgentLocation, sessionTypeSelectionReason: SessionTypeSelectionReason | undefined): { model: ChatModel; inputRestore: IRemoteSessionInputRestore } {
 		// The model the session continues with: its transferred draft's selection when it has one,
 		// else the last model its request history used. A draft model wins even when its metadata is
 		// not loaded yet, so a cold restore waits for it rather than settling on an earlier turn's.
-		const modelId = providedSession.transferredState?.selectedModelId
+		const modelId = transferredState?.selectedModelId
 			?? findLast(providedSession.history.filter(m => m.type === 'request'), req => req.modelId)?.modelId;
 		const agentUri = findLast(providedSession.history.filter(m => m.type === 'request'), req => req.modeInstructions?.uri)?.modeInstructions?.uri;
 		const storedMetadata = this._chatSessionStore.getMetadataForSessionSync(sessionResource);
 		const storedPermissionLevel = storedMetadata?.permissionLevel;
 		const storedInputState = storedMetadata?.inputState;
+		// The session request history only tells us which model id was last used, not the
+		// user's per-model configuration (e.g. thinking effort, context window). Take that
+		// configuration from the transferred draft, which carries the session's current one, else
+		// from the persisted draft when it refers to the same model, so reopening the session
+		// restores the full model config and not just the bare model id. Older drafts stored the
+		// configuration as a sibling of `selectedModel` (legacy top-level field) rather than nested
+		// within it, so fall back to that for backwards compatibility.
+		const transferredModelConfiguration = transferredState?.selectedModelId === modelId
+			? transferredState?.selectedModelConfiguration
+			: undefined;
+		const storedModelConfiguration = storedInputState?.selectedModel?.modelConfiguration
+			?? (storedInputState as { modelConfiguration?: IStringDictionary<unknown> } | undefined)?.modelConfiguration;
+		const modelConfiguration = transferredModelConfiguration
+			?? (storedInputState?.selectedModel?.identifier === modelId ? storedModelConfiguration : undefined);
 		let initialData: ISerializedChatDataReference | undefined = undefined;
 		let historySelectedModel: string | undefined = undefined;
 		let historyDerivedModel: ISerializableChatModelInputState['selectedModel'] = undefined;
 		if ((modelId || agentUri)) {
 			const mode: ISerializableChatModelInputState['mode'] = agentUri ? { kind: ChatModeKind.Agent, id: agentUri.toString() } : { kind: ChatModeKind.Agent, id: ChatMode.Agent.id };
 			const modelMetadata = modelId ? this.languageModelsService.lookupLanguageModel(modelId) : undefined;
-			// The session request history only tells us which model id was last used, not the
-			// user's per-model configuration (e.g. thinking effort, context window). Preserve that
-			// configuration from the persisted draft when it refers to the same model, so reopening
-			// the session restores the full model config and not just the bare model id. Older drafts
-			// stored the configuration as a sibling of `selectedModel` (legacy top-level field) rather
-			// than nested within it, so fall back to that for backwards compatibility.
-			const storedModelConfiguration = storedInputState?.selectedModel?.modelConfiguration
-				?? (storedInputState as { modelConfiguration?: IStringDictionary<unknown> } | undefined)?.modelConfiguration;
-			const modelConfiguration = storedInputState?.selectedModel?.identifier === modelId
-				? storedModelConfiguration
-				: undefined;
 			// When the live model list has not loaded yet (cold restore) `lookupLanguageModel`
 			// returns undefined. Don't discard the known model: fall back to the session's saved
 			// draft model, which carries the full serialized metadata (including
@@ -1111,7 +1173,7 @@ export class ChatService extends Disposable implements IChatService {
 		// (mode, via {@link backfillRestoredPickerState}) and from the history-derived model
 		// (via {@link backfillTransferredModel}). The persisted draft already contains
 		// `historyDerivedModel`, so only a transferred draft needs this backfill.
-		const transferredInputState = providedSession.transferredState?.inputState;
+		const transferredInputState = transferredState?.inputState;
 		const stateToApply = transferredInputState
 			? backfillTransferredModel(transferredInputState, historyDerivedModel)
 			: restoredDraft;
@@ -1121,7 +1183,7 @@ export class ChatService extends Disposable implements IChatService {
 			location,
 			sessionResource,
 			canUseTools: false,
-			transferEditingSession: providedSession.transferredState?.editingSession,
+			transferEditingSession: transferredState?.editingSession,
 			inputState,
 			isReadOnly: providedSession.isReadOnly,
 			isInputBlocked: providedSession.isInputBlocked,
@@ -1135,7 +1197,7 @@ export class ChatService extends Disposable implements IChatService {
 		// The id is known but no metadata was found for it. Record it anyway so the input reclaims
 		// the model once it publishes, rather than settling on the default.
 		if (modelId && !historySelectedModel) {
-			model.inputModel.setIntendedModel({ modelId, reason: ModelSelectionReason.SessionRestore });
+			model.inputModel.setIntendedModel(restoredIntendedModel(modelId, modelConfiguration));
 		}
 
 		// Restore permission level from metadata even when initialData was not constructed
@@ -1150,7 +1212,7 @@ export class ChatService extends Disposable implements IChatService {
 
 		return {
 			model,
-			inputRestore: { modelId, agentUri, historySelectedModel, storedInputState, hasInitialData: !!initialData },
+			inputRestore: { modelId, modelConfiguration, agentUri, historySelectedModel, storedInputState, hasInitialData: !!initialData },
 		};
 	}
 
@@ -1158,11 +1220,11 @@ export class ChatService extends Disposable implements IChatService {
 	 * Applies the history-derived model again after the restored model is
 	 * published, and logs where the input state came from.
 	 */
-	private finishRemoteSessionInputState(model: ChatModel, providedSession: IChatSession, { modelId, agentUri, historySelectedModel, storedInputState, hasInitialData }: IRemoteSessionInputRestore): void {
+	private finishRemoteSessionInputState(model: ChatModel, transferredInputState: ISerializableChatModelInputState | undefined, { modelId, modelConfiguration, agentUri, historySelectedModel, storedInputState, hasInitialData }: IRemoteSessionInputRestore): void {
 		if (modelId && !historySelectedModel) {
-			model.inputModel.setIntendedModel({ modelId, reason: ModelSelectionReason.SessionRestore });
+			model.inputModel.setIntendedModel(restoredIntendedModel(modelId, modelConfiguration));
 		}
-		logChangesToStateModel(model.inputModel, `loadRemoteSession inputState source: session=${model.sessionResource.toString()}, chatSessionType=${getChatSessionType(model.sessionResource)}, historyModelId=${modelId}, agentUri=${agentUri?.toString()}, historySelectedModel=${historySelectedModel}, transferredSelectedModel=${providedSession.transferredState?.inputState?.selectedModel?.identifier}, storedSelectedModel=${storedInputState?.selectedModel?.identifier}, finalSelectedModel=${model.inputModel.state.get()?.selectedModel?.identifier}, hasTransferredInputState=${!!providedSession.transferredState?.inputState}, hasStoredInputState=${!!storedInputState}, hasInitialData=${hasInitialData}`, model.inputModel.state.get(), undefined, this.logService);
+		logChangesToStateModel(model.inputModel, `loadRemoteSession inputState source: session=${model.sessionResource.toString()}, chatSessionType=${getChatSessionType(model.sessionResource)}, historyModelId=${modelId}, agentUri=${agentUri?.toString()}, historySelectedModel=${historySelectedModel}, transferredSelectedModel=${transferredInputState?.selectedModel?.identifier}, storedSelectedModel=${storedInputState?.selectedModel?.identifier}, finalSelectedModel=${model.inputModel.state.get()?.selectedModel?.identifier}, hasTransferredInputState=${!!transferredInputState}, hasStoredInputState=${!!storedInputState}, hasInitialData=${hasInitialData}`, model.inputModel.state.get(), undefined, this.logService);
 	}
 
 	/**
@@ -1171,12 +1233,12 @@ export class ChatService extends Disposable implements IChatService {
 	 */
 	private createRemoteHistoryPromptParser(chatSessionType: string, location: ChatAgentLocation): RemoteHistoryPromptParser {
 		const requestParser = isAgentHostTarget(chatSessionType) ? this.instantiationService.createInstance(ChatRequestParser) : undefined;
-		return (text, agent) => {
+		return (text, agent, variableData) => {
 			if (requestParser) {
 				try {
 					const attachmentCapabilities = this.getAttachmentCapabilitiesForParser(chatSessionType, agent);
 					const parsed = requestParser.parseChatRequestWithReferences(
-						EMPTY_REFERENCES,
+						getAgentHostCompletionReferences(text, variableData?.variables),
 						EMPTY_TOOL_ENABLEMENT_MAP,
 						text,
 						location,
@@ -1230,6 +1292,10 @@ export class ChatService extends Disposable implements IChatService {
 				this._remoteSessionRestorers.delete(model.sessionResource);
 			}
 		}));
+		// A disposed session can no longer stream into the model or take its input, so the
+		// model must not keep itself alive for it. Once its other holders release it, the
+		// next open loads the session from its current provider.
+		disposables.add(providedSession.onWillDispose(() => model.disableBackgroundKeepAlive()));
 
 		// Set up progress streaming and cancellation for contributed sessions.
 		// This handles both the initial in-flight response (from session load)
@@ -1257,9 +1323,19 @@ export class ChatService extends Disposable implements IChatService {
 				});
 			};
 
+			// The model can be released while its streamed turn still runs (its session was
+			// disposed), so drop the tracker this model added. Disposing it does not cancel the turn.
+			let syntheticRequest: CancellableRequest | undefined;
+			disposables.add(toDisposable(() => {
+				if (syntheticRequest && this._pendingRequests.get(model.sessionResource) === syntheticRequest) {
+					this._pendingRequests.deleteAndDispose(model.sessionResource);
+				}
+			}));
+
 			const trackNewCancellableRequest = () => {
 				const cancellableRequest = this.instantiationService.createInstance(CancellableRequest, new CancellationTokenSource(), undefined, undefined, undefined);
 				this._syntheticPendingRequests.add(cancellableRequest);
+				syntheticRequest = cancellableRequest;
 				this._pendingRequests.set(model.sessionResource, cancellableRequest);
 				this.telemetryService.publicLog2<ChatPendingRequestChangeEvent, ChatPendingRequestChangeClassification>(ChatPendingRequestChangeEventName, { action: 'add', source: 'remoteSession', ...getChatSessionTelemetryIds(model.sessionResource, this.agentHostConnectionsService) });
 				cancellationListener.value = createCancellationListener(cancellableRequest.cancellationTokenSource.token);
@@ -1352,7 +1428,7 @@ export class ChatService extends Disposable implements IChatService {
 
 					// Create a new request in the model
 					const agent = this.chatAgentService.getAgent(getChatSessionType(model.sessionResource));
-					const parsedRequest = parsePrompt(prompt, agent);
+					const parsedRequest = parsePrompt(prompt, agent, variableData);
 					streamingRequest = model.addRequest(parsedRequest,
 						variableData ?? { variables: [] },
 						0, // attempt
@@ -1465,6 +1541,11 @@ export class ChatService extends Disposable implements IChatService {
 			throw new Error(`Unknown session: ${request.session.sessionResource}`);
 		}
 		if (model.isReadOnly.get() || model.isInputBlocked.get()) {
+			return;
+		}
+
+		const decision = this.chatSessionService.confirmLegacySandboxMigration(model.sessionResource);
+		if (decision && (!await decision || model.isReadOnly.get() || model.isInputBlocked.get())) {
 			return;
 		}
 
@@ -1606,6 +1687,11 @@ export class ChatService extends Disposable implements IChatService {
 			};
 		}
 
+		const decision = this.chatSessionService.confirmLegacySandboxMigration(sessionResource);
+		if (decision && !await decision) {
+			return { kind: 'rejected', reason: localize('legacySandbox.cancelled', "Sandboxing choice canceled. No message was sent."), newSessionResource };
+		}
+
 		const savedMode = model.inputModel.state.get()?.mode;
 		const modeUri = options?.modeInfo?.modeInstructions?.uri
 			?? (!options?.modeInfo && savedMode?.id && savedMode.id !== savedMode.kind ? URI.parse(savedMode.id) : undefined);
@@ -1656,7 +1742,7 @@ export class ChatService extends Disposable implements IChatService {
 		const notifyAccepted = () => {
 			if (isSubmission && !options?.isSystemInitiated && !options?.hideFromTranscript) {
 				this._modelsWithAcceptedRequests.add(model);
-				this._onDidAcceptRequest.fire({ chatSessionResource: sessionResource, isNewSession });
+				this._onDidAcceptRequest.fire({ chatSessionResource: sessionResource, isNewSession, modeInfo: options?.modeInfo, agentHostMessageOrigin: options?.agentHostMessageOrigin, text: request, queue: options?.queue, fromInput: options?.fromInput });
 				const provider = this.chatSessionService.getChatSessionContribution(getChatSessionType(sessionResource))?.agentHostProviderId;
 				if (isCopilotAgentHostProvider(provider)) {
 					// Copilot harness submissions bypass the extension's legacy usage signal, including queued sends in either window.
@@ -1854,6 +1940,10 @@ export class ChatService extends Disposable implements IChatService {
 		const attachmentCapabilities = parserContext?.attachmentCapabilities ?? this.getAttachmentCapabilitiesForParser(getChatSessionType(sessionResource), contextAgent);
 		if (attachmentCapabilities) {
 			parserContext = { ...parserContext, attachmentCapabilities };
+		}
+		const fallbackReferences = getAgentHostCompletionReferences(request, [...options?.attachedContext ?? [], ...options?.resolvedVariables ?? []]);
+		if (fallbackReferences.length) {
+			parserContext = { ...parserContext, fallbackReferences };
 		}
 
 		const parsedRequest = this.instantiationService.createInstance(ChatRequestParser).parseChatRequest(sessionResource, request, location, parserContext);
@@ -2354,9 +2444,6 @@ export class ChatService extends Disposable implements IChatService {
 				this.processNextPendingRequest(model);
 			}
 		});
-		if (options?.userSelectedModelId && !options.isSystemInitiated) {
-			this.languageModelsService.addToRecentlyUsedList(options.userSelectedModelId);
-		}
 		this._onDidSubmitRequest.fire({ chatSessionResource: model.sessionResource, message: parsedRequest, attachedContext: options?.attachedContext });
 		return {
 			responseCreatedPromise: responseCreated.p,
@@ -2875,7 +2962,9 @@ export class ChatService extends Disposable implements IChatService {
 				&& equals(local.sendOptions.agentHostMessageOrigin, agentHostMessageOrigin) && equals(local.sendOptions.metadata, metadata)) {
 				return local.kind === remote.kind ? local : { ...local, kind: remote.kind };
 			}
-			const parsedRequest = this.parseChatRequest(sessionResource, remote.message, model.initialLocation, undefined);
+			const parsedRequest = this.parseChatRequest(sessionResource, remote.message, model.initialLocation, {
+				parserContext: { references: getAgentHostCompletionReferences(remote.message, variableData.variables) },
+			});
 			const requestModel = new ChatRequestModel({
 				session: model,
 				message: parsedRequest,

@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -14,7 +14,7 @@ import { InMemoryStorageService } from '../../../../../platform/storage/common/s
 import { extractArtifactsFromResponse } from '../../common/chatArtifactExtraction.js';
 import { getGeneratedImageResources } from '../../common/chatImageExtraction.js';
 import { IChatService, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../common/chatService/chatService.js';
-import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse } from '../../common/model/chatModel.js';
+import { IChatModel, IChatRequestModel, IChatResponseModel, IResponse, Response } from '../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatArtifactsService } from '../../common/tools/chatArtifactsService.js';
 import { IToolResultInputOutputDetails, ToolDataSource } from '../../common/tools/languageModelToolsService.js';
@@ -83,6 +83,39 @@ suite('Chat generated image artifacts', () => {
 			],
 		});
 		assert.deepStrictEqual(getGeneratedImageResources(response, sessionResource), []);
+	});
+
+	test('skips unrelated history during streaming and keeps late image results in transcript order', async () => {
+		let historyReads = 0;
+		const history = {
+			...imageTool({ toolId: 'shell', toolSpecificData: undefined }),
+			get kind(): 'toolInvocationSerialized' { historyReads++; return 'toolInvocationSerialized'; },
+		};
+		const response = store.add(new Response([history, imageTool({ toolCallId: 'restored' })]));
+		const tool = new ChatToolInvocation(undefined, { id: 'custom', displayName: 'Custom', modelDescription: 'Custom', source: ToolDataSource.Internal }, 'live', undefined, {});
+		response.updateContent(tool);
+		const changed = observableSignalFromEvent('response', response.onDidChangeValue);
+		let calls: string[] = [];
+		store.add(autorun(reader => {
+			changed.read(reader);
+			calls = getGeneratedImageResources(response, sessionResource, reader).map(image => image.toolCallId);
+		}));
+		historyReads = 0;
+		for (let i = 0; i < 100; i++) {
+			tool.notifyToolSpecificDataChanged();
+		}
+		const readsDuringStreaming = historyReads;
+		response.updateContent(imageTool({ toolCallId: 'later' }));
+		await tool.didExecuteTool({ content: [], toolSpecificData: { kind: 'generatedImage' }, toolResultDetails: details });
+		const completed = calls;
+		response.clear();
+		response.updateContent(history);
+
+		assert.deepStrictEqual({ readsDuringStreaming, completed, cleared: calls }, {
+			readsDuringStreaming: 0,
+			completed: ['restored', 'restored', 'live', 'live', 'later', 'later'],
+			cleared: [],
+		});
 	});
 
 	for (const confirmResults of [false, true]) {

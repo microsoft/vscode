@@ -86,16 +86,16 @@ export class DiskFileSystemProviderClient extends Disposable implements
 		return this.channel.call('realpath', [resource, options]);
 	}
 
-	readdir(resource: URI): Promise<[string, FileType][]> {
-		return this.channel.call('readdir', [resource]);
+	readdir(resource: URI, maxChildren?: number): Promise<[string, FileType][]> {
+		return this.channel.call('readdir', [resource, maxChildren]);
 	}
 
 	//#endregion
 
 	//#region File Reading/Writing
 
-	async readFile(resource: URI, opts?: IFileAtomicReadOptions): Promise<Uint8Array> {
-		const { buffer } = await this.channel.call('readFile', [resource, opts]) as VSBuffer;
+	async readFile(resource: URI, opts?: IFileAtomicReadOptions, token?: CancellationToken): Promise<Uint8Array> {
+		const { buffer } = await this.channel.call('readFile', [resource, opts], token) as VSBuffer;
 
 		return buffer;
 	}

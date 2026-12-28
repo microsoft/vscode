@@ -5,6 +5,7 @@
 
 import type * as http from 'http';
 import type * as https from 'https';
+import { pipeline, type Readable } from 'stream';
 import { parse as parseUrl } from 'url';
 import { Promises, timeout } from '../../../base/common/async.js';
 import { streamToBufferReadableStream } from '../../../base/common/buffer.js';
@@ -49,6 +50,7 @@ export interface IRawRequestFunction {
 export interface NodeRequestOptions extends IRequestOptions {
 	agent?: Agent;
 	strictSSL?: boolean;
+	ca?: string[];
 	isChromiumNetwork?: boolean;
 	getRawRequest?(options: IRequestOptions): IRawRequestFunction;
 }
@@ -65,6 +67,7 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 	private strictSSL: boolean | undefined;
 	private authorization?: string;
 	private shellEnvErrorLogged?: boolean;
+	private certificatesErrorLogged?: boolean;
 
 	constructor(
 		private readonly machine: 'local' | 'remote',
@@ -104,12 +107,15 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 			...process.env,
 			...shellEnv
 		};
-		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL });
+		const ca = options.isChromiumNetwork ? undefined : await this.getTrustedCertificates(options.url);
+		const agent = options.agent ? options.agent : await getProxyAgent(options.url || '', env, { proxyUrl, strictSSL, ca });
 
 		options.agent = agent;
 		options.strictSSL = strictSSL;
+		options.ca ??= ca;
 
-		if (this.authorization) {
+		// Chromium fails requests that set Proxy-* headers with net::ERR_INVALID_ARGUMENT and authenticates with the proxy itself.
+		if (this.authorization && !options.isChromiumNetwork) {
 			options.headers = {
 				...(options.headers || {}),
 				'Proxy-Authorization': this.authorization
@@ -144,6 +150,27 @@ export class RequestService extends AbstractRequestService implements IRequestSe
 			loadSystemCertificatesFromNode: () => this.getConfigValue<boolean>('http.systemCertificatesNode', systemCertificatesNodeDefault),
 			log: this.logService,
 		});
+	}
+
+	/**
+	 * The CA certificates to trust for an HTTPS request made with Node.js networking: the system certificates when
+	 * `http.systemCertificates` is enabled, together with Node.js' default certificates (including those from
+	 * `NODE_EXTRA_CA_CERTS`), which an explicit `ca` would otherwise replace.
+	 */
+	private async getTrustedCertificates(url: string | undefined): Promise<string[] | undefined> {
+		if (!url || parseUrl(url).protocol !== 'https:' || !this.getConfigValue<boolean>('http.systemCertificates', true)) {
+			return undefined;
+		}
+		try {
+			const [{ getCACertificates }, systemCertificates] = await Promise.all([import('tls'), this.loadCertificates()]);
+			return systemCertificates.length ? [...getCACertificates('default'), ...systemCertificates] : undefined;
+		} catch (error) {
+			if (!this.certificatesErrorLogged) {
+				this.certificatesErrorLogged = true;
+				this.logService.error(`loading system certificates failed`, getErrorMessage(error));
+			}
+			return undefined;
+		}
 	}
 
 	private getConfigValue<T>(key: string, fallback?: T): T | undefined {
@@ -264,6 +291,10 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			opts.auth = options.user + ':' + options.password;
 		}
 
+		if (options.ca) {
+			opts.ca = options.ca;
+		}
+
 		if (options.disableCache) {
 			opts.cache = 'no-store';
 		}
@@ -297,23 +328,28 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 			return false;
 		};
 
+		let body: Readable | undefined;
 		const req = rawRequest(opts, (res: http.IncomingMessage) => {
+			let stream: Readable = res;
 			if (!options.isChromiumNetwork && followRedirect(res.statusCode, res.headers['location'])) {
 				res.resume();
 			} else {
-				let stream: streams.ReadableStreamEvents<Uint8Array> = res;
-
 				// Responses from Electron net module should be treated as response
 				// from browser, which will apply gzip filter and decompress the response
 				// using zlib before passing the result to us. Following step can be bypassed
 				// in this case and proceed further.
 				// Refs https://source.chromium.org/chromium/chromium/src/+/main:net/url_request/url_request_http_job.cc;l=1266-1318
 				if (!options.isChromiumNetwork && res.headers['content-encoding'] === 'gzip') {
-					stream = res.pipe(createGunzip());
+					// Unlike pipe(), pipeline() fails the decompressed stream when the response is cut short. Errors reach readers through that stream.
+					stream = pipeline(res, createGunzip(), () => { });
 				}
 
+				body = stream;
 				resolve({ res, stream: streamToBufferReadableStream(stream) } satisfies IRequestContext);
 			}
+			// Cancellation aborts the request until its body has been read, not just until the headers arrive.
+			stream.on('end', () => cancellationListener.dispose());
+			stream.on('close', () => cancellationListener.dispose());
 		});
 
 		req.on('error', reject);
@@ -364,12 +400,13 @@ async function nodeRequestAttempt(options: NodeRequestOptions, token: Cancellati
 
 		const cancellationListener = token.onCancellationRequested(() => {
 			cancellationListener.dispose();
+			// Fail the body before aborting: Electron ends an aborted response without an error, which would leave its readers waiting.
+			body?.destroy(new CancellationError());
 			req.abort();
 
 			reject(new CancellationError());
 		});
 
-		req.on('response', () => cancellationListener.dispose());
 		req.on('error', () => cancellationListener.dispose());
 		req.on('abort', () => cancellationListener.dispose());
 	});

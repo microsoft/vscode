@@ -50,4 +50,46 @@ suite('UnicodeTextModelHighlighter', () => {
 			}
 		);
 	});
+
+	test('matches whole code points when highlighting non-basic ASCII (#269591)', () => {
+		assert.deepStrictEqual(
+			t(['𝑈', '𝑈a', '𝑈𝜃', '‘°', '𝑈😀😀', '\uD835a\uDC48'].join('\n'), {
+				allowedCodePoints: [0x1D448, 0x1D703, 0x2018, 0x00B0],
+				allowedLocales: [],
+				ambiguousCharacters: true,
+				invisibleCharacters: true,
+				includeComments: true,
+				includeStrings: true,
+				nonBasicASCII: true
+			}),
+			{
+				ambiguousCharacterCount: 0,
+				hasMore: false,
+				invisibleCharacterCount: 0,
+				nonBasicAsciiCharacterCount: 4,
+				ranges: ['[5,3 -> 5,5]', '[5,5 -> 5,7]', '[6,1 -> 6,2]', '[6,3 -> 6,4]']
+			}
+		);
+	});
+
+	test('matches supplementary ambiguous characters once in the candidate scan', () => {
+		assert.deepStrictEqual(
+			t('a𝑈𝐀b', {
+				allowedCodePoints: [0x1D448],
+				allowedLocales: [],
+				ambiguousCharacters: true,
+				invisibleCharacters: false,
+				includeComments: true,
+				includeStrings: true,
+				nonBasicASCII: false
+			}),
+			{
+				ambiguousCharacterCount: 1,
+				hasMore: false,
+				invisibleCharacterCount: 0,
+				nonBasicAsciiCharacterCount: 0,
+				ranges: ['[1,4 -> 1,6]']
+			}
+		);
+	});
 });

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -12,9 +13,9 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../platform/workspace/common/workspace.js';
-import { Task } from '../../../../../workbench/contrib/tasks/common/tasks.js';
-import { ITaskService } from '../../../../../workbench/contrib/tasks/common/taskService.js';
-import { IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { InMemoryTask, Task, USER_TASKS_GROUP_KEY } from '../../../../../workbench/contrib/tasks/common/tasks.js';
+import { ITaskRunOptions, ITaskService } from '../../../../../workbench/contrib/tasks/common/taskService.js';
+import { IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ITaskEntry } from '../../browser/sessionsTasksService.js';
 import { WorkbenchSessionTaskRunner } from '../../browser/workbenchSessionTaskRunner.js';
 
@@ -68,8 +69,9 @@ suite('WorkbenchSessionTaskRunner', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let runner: WorkbenchSessionTaskRunner;
+	let taskService: ITaskService;
 	let ranTasks: { label: string }[];
-	let terminatedTasks: { label: string }[];
+	let terminatedTasks: Task[];
 	let tasksByLabel: Map<string, Task>;
 	let workspaceFoldersByUri: Map<string, IWorkspaceFolder>;
 
@@ -84,19 +86,20 @@ suite('WorkbenchSessionTaskRunner', () => {
 
 		const instantiationService = store.add(new TestInstantiationService());
 
-		instantiationService.stub(ITaskService, new class extends mock<ITaskService>() {
-			override async getTask(_workspaceFolder: any, alias: string | any) {
+		taskService = instantiationService.stub(ITaskService, new class extends mock<ITaskService>() {
+			override async getTask(...[folder, alias]: Parameters<ITaskService['getTask']>) {
 				const label = typeof alias === 'string' ? alias : '';
-				return tasksByLabel.get(label);
+				return tasksByLabel.get(folder === USER_TASKS_GROUP_KEY ? `user:${label}` : label);
 			}
-			override async run(task: Task | undefined) {
+			override async run(task: Task | undefined, options?: ITaskRunOptions) {
 				if (task) {
 					ranTasks.push({ label: task._label });
+					options?.onDidSelectInstance?.(task);
 				}
 				return undefined;
 			}
 			override async terminate(task: Task) {
-				terminatedTasks.push({ label: task._label });
+				terminatedTasks.push(task);
 				return { success: true, task };
 			}
 		});
@@ -110,9 +113,11 @@ suite('WorkbenchSessionTaskRunner', () => {
 		runner = instantiationService.createInstance(WorkbenchSessionTaskRunner);
 	});
 
-	function registerMockTask(label: string, folder: URI): void {
-		tasksByLabel.set(label, { _label: label } as unknown as Task);
+	function registerMockTask(label: string, folder: URI): InMemoryTask {
+		const task = new InMemoryTask(label, { kind: 'inMemory', label }, label, 'inMemory', {}, {});
+		tasksByLabel.set(label, task);
 		workspaceFoldersByUri.set(folder.toString(), { uri: folder, name: 'folder', index: 0, toResource: () => folder } as IWorkspaceFolder);
+		return task;
 	}
 
 	test('canRun: false for sessions without a workspace', () => {
@@ -144,8 +149,16 @@ suite('WorkbenchSessionTaskRunner', () => {
 		assert.deepStrictEqual(ranTasks, [{ label: 'build' }]);
 	});
 
-	test('returned handle terminates the task via ITaskService', async () => {
+	test('a user task is resolved in user storage even with a matching workspace label', async () => {
 		registerMockTask('build', worktreeUri);
+		registerMockTask('user:build', worktreeUri);
+		const session = makeSession({ worktree: worktreeUri, repository: repoUri });
+		(await runner.runTask(makeTask('build'), session, undefined, 'user'))?.dispose();
+		assert.deepStrictEqual(ranTasks, [{ label: 'user:build' }]);
+	});
+
+	test('returned handle terminates the task via ITaskService', async () => {
+		const task = registerMockTask('build', worktreeUri);
 		const session = makeSession({ worktree: worktreeUri, repository: repoUri });
 
 		const handle = await runner.runTask(makeTask('build'), session);
@@ -153,7 +166,32 @@ suite('WorkbenchSessionTaskRunner', () => {
 
 		handle?.dispose();
 
-		assert.deepStrictEqual(terminatedTasks, [{ label: 'build' }]);
+		assert.deepStrictEqual(terminatedTasks, [task]);
+	});
+
+	test('runTask returns a stop handle for the selected instance while execution is pending', async () => {
+		const instance = registerMockTask('watch', repoUri).clone();
+		const completion = new DeferredPromise<undefined>();
+		taskService.run = (_task, options) => {
+			options?.onDidSelectInstance?.(instance);
+			return completion.p;
+		};
+
+		try {
+			const handle = await runner.runTask(makeTask('watch'), makeSession({ repository: repoUri }));
+			handle?.dispose();
+			assert.strictEqual(terminatedTasks[0], instance);
+		} finally {
+			await completion.complete(undefined);
+		}
+	});
+
+	test('runTask reports a skipped launch when the workbench selects no instance', async () => {
+		registerMockTask('watch', repoUri);
+		taskService.run = async () => undefined;
+
+		const handle = await runner.runTask(makeTask('watch'), makeSession({ repository: repoUri }));
+		assert.strictEqual(handle, undefined);
 	});
 
 	test('runTask is a no-op when task is not registered', async () => {

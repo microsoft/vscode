@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { joinPath } from '../../../../base/common/resources.js';
+import { isEqual, joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { coalesce } from '../../../../base/common/arrays.js';
 import { equals, deepClone } from '../../../../base/common/objects.js';
@@ -24,9 +24,24 @@ import { WORKING_COPY_BACKUP_TEMP_FILE_SUFFIX } from '../../../../platform/backu
 
 export class WorkingCopyBackupsModel {
 
+	private static readonly preloaded = new WeakMap<IFileService, { root: URI; model: Promise<WorkingCopyBackupsModel> }>();
+
 	private readonly cache = new ResourceMap<{ versionId?: number; meta?: IWorkingCopyBackupMeta }>();
 
+	static preload(backupRoot: URI, fileService: IFileService): void {
+		this.preloaded.set(fileService, { root: backupRoot, model: this.create(backupRoot, fileService) });
+	}
+
 	static async create(backupRoot: URI, fileService: IFileService): Promise<WorkingCopyBackupsModel> {
+		// Only the initial scan can be reused. Workspace transitions must scan the new location.
+		const preloaded = this.preloaded.get(fileService);
+		if (preloaded) {
+			this.preloaded.delete(fileService);
+			if (isEqual(preloaded.root, backupRoot)) {
+				return preloaded.model;
+			}
+		}
+
 		const model = new WorkingCopyBackupsModel(backupRoot, fileService);
 
 		await model.resolve();
@@ -575,7 +590,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 
 	declare readonly _serviceBrand: undefined;
 
-	private backups = new ResourceMap<{ typeId: string; content: VSBuffer; meta?: IWorkingCopyBackupMeta }>();
+	private backups = new ResourceMap<{ resource: URI; typeId: string; content: VSBuffer; meta?: IWorkingCopyBackupMeta }>();
 
 	hasBackupSync(identifier: IWorkingCopyIdentifier, versionId?: number): boolean {
 		const backupResource = this.toBackupResource(identifier);
@@ -586,6 +601,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	async backup(identifier: IWorkingCopyIdentifier, content?: VSBufferReadable | VSBufferReadableStream, versionId?: number, meta?: IWorkingCopyBackupMeta, token?: CancellationToken): Promise<void> {
 		const backupResource = this.toBackupResource(identifier);
 		this.backups.set(backupResource, {
+			resource: identifier.resource,
 			typeId: identifier.typeId,
 			content: content instanceof VSBuffer ? content : content ? isReadableStream(content) ? await streamToBuffer(content) : readableToBuffer(content) : VSBuffer.fromString(''),
 			meta
@@ -603,7 +619,7 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	}
 
 	async getBackups(): Promise<IWorkingCopyIdentifier[]> {
-		return Array.from(this.backups.entries()).map(([resource, backup]) => ({ typeId: backup.typeId, resource }));
+		return Array.from(this.backups.values()).map(backup => ({ typeId: backup.typeId, resource: backup.resource }));
 	}
 
 	async discardBackup(identifier: IWorkingCopyIdentifier): Promise<void> {
@@ -629,7 +645,8 @@ export class InMemoryWorkingCopyBackupService extends Disposable implements IWor
 	}
 
 	toBackupResource(identifier: IWorkingCopyIdentifier): URI {
-		return URI.from({ scheme: Schemas.inMemory, path: hashIdentifier(identifier) });
+		// Prevent single-letter URI schemes from being normalised as drive letters.
+		return URI.from({ scheme: Schemas.inMemory, path: `/backup/${identifier.resource.toString()}`, query: JSON.stringify(identifier.typeId) });
 	}
 
 	async joinBackups(): Promise<void> {

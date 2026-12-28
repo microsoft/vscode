@@ -173,15 +173,25 @@
           "description": "%config.markdown-mermaid.resizable.description%"
         },
         "markdown-mermaid.maxHeight": {
+          "order": 7,
           "type": "string",
           "default": "",
           "markdownDescription": "%config.markdown-mermaid.maxHeight.markdownDescription%"
+        },
+        "markdown-mermaid.interactiveEditing.enabled": {
+          "order": 8,
+          "type": "boolean",
+          "default": false,
+          "tags": [
+            "experimental"
+          ],
+          "description": "%config.markdown-mermaid.interactiveEditing.enabled.description%"
         }
       }
     },
     "markdown.previewScripts": [
       {
-        "path": "./markdown-preview-out/index.js",
+        "path": "./webview-out/markdown-preview.js",
         "type": "module"
       }
     ],
@@ -205,7 +215,7 @@
         "requiresMessaging": "optional",
         "entrypoint": {
           "extends": "vscode.markdown-it-renderer",
-          "path": "./notebook-out/index.js"
+          "path": "./webview-out/notebook.js"
         }
       }
     ],
@@ -267,15 +277,17 @@
     "@types/node": "24.x",
     "@types/vscode-notebook-renderer": "^1.72.0",
     "@vscode/codicons": "^0.0.36",
-    "playwright": "^1.61.1"
+    "@vscode/hubrpc": "0.0.2-54",
+    "playwright": "^1.61.1",
+    "type-fest": "^5.7.0",
+    "zod": "4.4.3"
   },
   "dependencies": {
     "@iconify-json/logos": "^1.2.0",
     "@iconify-json/mdi": "^1.2.0",
-    "@mermaid-js/layout-elk": "^0.2.0",
-    "@mermaid-js/layout-tidy-tree": "^0.2.0",
-    "@mermaid-js/mermaid-zenuml": "^0.2.0",
+    "@mermaid-js/layout-tidy-tree": "^1.0.1",
+    "@mermaid-js/mermaid-zenuml": "^1.0.1",
     "@vscode/web-editors": "^0.0.2-104",
-    "mermaid": "^11.16.1"
+    "mermaid": "^12.2.0"
   }
 }

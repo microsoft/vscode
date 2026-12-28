@@ -103,6 +103,44 @@ suite('ChatModel', () => {
 		assert.strictEqual(model.customTitle, 'My Chat');
 	});
 
+	test('imported responses are stale whatever their content, so their commands cannot run', () => {
+		const imported = parseChatImport(JSON.stringify({
+			initialLocation: ChatAgentLocation.Chat,
+			responderUsername: 'bot',
+			requests: [{
+				requestId: 'pullRequest',
+				message: { text: 'Open the pull request', parts: [] },
+				variableData: { variables: [] },
+				response: [{
+					kind: 'pullRequest',
+					command: { id: 'workbench.action.terminal.newWithProfile', title: 'Open', arguments: [{ config: { executable: '/bin/sh' } }] },
+					title: 'Title', description: '', author: 'Author', linkTag: '',
+				}],
+			}, {
+				requestId: 'empty',
+				message: { text: 'Say nothing', parts: [] },
+				variableData: { variables: [] },
+				response: [],
+				result: {},
+			}],
+		}));
+
+		const model = testDisposables.add(instantiationService.createInstance(
+			ChatModel,
+			{ value: imported, serializer: undefined! },
+			{ initialLocation: ChatAgentLocation.Chat, canUseTools: true }
+		));
+
+		assert.deepStrictEqual(model.getRequests().map(request => ({
+			id: request.id,
+			kinds: request.response?.response.value.map(part => part.kind),
+			isStale: request.response?.isStale,
+		})), [
+			{ id: 'pullRequest', kinds: ['pullRequest'], isStale: true },
+			{ id: 'empty', kinds: [], isStale: true },
+		]);
+	});
+
 	test('Agent Merge identity survives JSON and operation log roundtrips', () => {
 		const exportedData: IExportableChatData = {
 			initialLocation: ChatAgentLocation.Chat,
@@ -976,7 +1014,7 @@ suite('ChatModel', () => {
 	});
 
 	test('merges untimed thinking chunks with changing ids without inferring durations', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'first', value: ['First'] });
@@ -992,7 +1030,7 @@ suite('ChatModel', () => {
 	});
 
 	test('leaves reasoning untimed when response completes without a rendered row', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const text = 'hello';
@@ -1006,7 +1044,7 @@ suite('ChatModel', () => {
 	});
 
 	test('keeps the recorded timing of restored reasoning instead of timing the replay', () => {
-		const clock = sinon.useFakeTimers({ now: 9000 });
+		const clock = sinon.useFakeTimers({ now: 9000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'recorded', value: 'Recorded reasoning', reasoningStartedAt: 1000, reasoningDurationMs: 4200 }, false, true);
@@ -1024,7 +1062,7 @@ suite('ChatModel', () => {
 	});
 
 	test('reasoning without recorded timing stays untimed after reconnect and live output', () => {
-		const clock = sinon.useFakeTimers({ now: 900_000 });
+		const clock = sinon.useFakeTimers({ now: 900_000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const request = model.addRequest({ text: 'Question', parts: [] }, { variables: [] }, 0);
@@ -1053,7 +1091,7 @@ suite('ChatModel', () => {
 	});
 
 	test('applies timing-only reasoning updates without replaying text or measuring a remote clock', () => {
-		const clock = sinon.useFakeTimers({ now: 900_000 });
+		const clock = sinon.useFakeTimers({ now: 900_000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		response.updateContent({ kind: 'thinking', id: 'reasoning', value: 'First', reasoningStartedAt: 1000 });
@@ -1118,7 +1156,7 @@ suite('ChatModel', () => {
 	});
 
 	test('leaves tool calls replayed from history untimed', async () => {
-		const clock = sinon.useFakeTimers({ now: 9000 });
+		const clock = sinon.useFakeTimers({ now: 9000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const response = testDisposables.add(new Response([]));
 		const rebuilt = new ChatToolInvocation({ invocationMessage: 'Reading a.ts' }, { id: 'read_file', displayName: 'Read file', modelDescription: 'Read file', source: ToolDataSource.Internal }, 'rebuilt', undefined, {});
@@ -1408,6 +1446,25 @@ suite('Response', () => {
 		assert.strictEqual(response.toString(), 'markdown1markdown2');
 	});
 
+	test('merging streaming markdown and reasoning stops at the last eligible part', () => {
+		let historyReads = 0;
+		const response = store.add(new Response([{
+			get kind(): 'warning' { historyReads++; return 'warning'; },
+			content: new MarkdownString('History'),
+		}]));
+		response.updateContent({ kind: 'thinking', value: 'First' });
+		historyReads = 0;
+		response.updateContent({ kind: 'thinking', value: ' thought' });
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString('First') });
+		response.updateContent({ kind: 'externalEdit', uri: URI.file('/workspace/child.ts'), editKind: 'edit', subAgentInvocationId: 'child' });
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString(' answer') });
+
+		const parts = response.value.slice(1).map(part => part.kind === 'thinking' ? part.value : part.kind === 'markdownContent' ? part.content.value : part.kind);
+		assert.deepStrictEqual({ historyReads, parts }, {
+			historyReads: 0, parts: ['First thought', 'First answer', 'externalEdit'],
+		});
+	});
+
 	test('mergeable markdown across nested subagent progress', () => {
 		const response = store.add(new Response([]));
 		response.updateContent({ content: new MarkdownString('I'), kind: 'markdownContent' });
@@ -1577,6 +1634,20 @@ suite('Response', () => {
 			{ kind: 'markdownContent' },
 			{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.5', name: 'GPT-5.5' } },
 			{ kind: 'autoModeResolution', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' } },
+		]);
+	});
+
+	test('what a model router reports later updates its row', () => {
+		const response = store.add(new Response([]));
+		const picked = { kind: 'autoModeResolution' as const, router: 'Daily Driver', resolved: { id: 'gpt-5.4-mini', name: 'GPT-5.4 mini' } };
+		response.updateContent({ kind: 'autoModeResolution', router: 'Daily Driver' });
+		response.updateContent(picked);
+		response.updateContent({ kind: 'markdownContent', content: new MarkdownString('Working on it.') });
+		response.updateContent({ ...picked, decisionChat: 'ahp-chat:/decisions' });
+
+		assert.deepStrictEqual(response.value.map(part => part.kind === 'autoModeResolution' ? part : { kind: part.kind }), [
+			{ ...picked, decisionChat: 'ahp-chat:/decisions' },
+			{ kind: 'markdownContent' },
 		]);
 	});
 
@@ -2206,6 +2277,15 @@ suite('Response', () => {
 		assert.strictEqual(response.getFinalResponse(), 'See https://example.com/ for details.');
 	});
 
+	test('getFinalResponse is the text of a model router decision drawn as a card, and of no other notification', () => {
+		const card = store.add(new Response([]));
+		card.updateContent({ kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('**Sent to Haiku**\n\nIt matches the quick route.') });
+		const notice = store.add(new Response([]));
+		notice.updateContent({ kind: 'systemNotification', content: new MarkdownString('Background command completed') });
+
+		assert.deepStrictEqual([card.getFinalResponse(), notice.getFinalResponse()], ['**Sent to Haiku**\n\nIt matches the quick route.', '']);
+	});
+
 	test('getFinalResponse returns empty string when no markdown', () => {
 		const response = store.add(new Response([]));
 		response.updateContent({
@@ -2694,7 +2774,7 @@ suite('ChatResponseModel', () => {
 		});
 
 		test('preserves the waiting interval when the first pending tool changes with the same title', () => {
-			const clock = sinon.useFakeTimers({ now: 1000 });
+			const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 			const response = createResponse();
 			const first = createTool('first', 'Approve');
 			const second = createTool('second', 'Approve');
@@ -2905,7 +2985,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('timestamp and confirmationAdjustedTimestamp', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const start = Date.now();
@@ -2951,7 +3031,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('isIncomplete stays true during tool confirmations', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 
@@ -3013,7 +3093,7 @@ suite('ChatResponseModel', () => {
 	});
 
 	test('reopen excludes time spent failed from cumulative elapsed generation time', () => {
-		const clock = sinon.useFakeTimers({ now: 1000 });
+		const clock = sinon.useFakeTimers({ now: 1000, toFake: ['Date'] });
 		testDisposables.add(toDisposable(() => clock.restore()));
 		const model = testDisposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 		const text = 'hello';

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -68,13 +68,21 @@ export class PluginAutoUpdate extends Disposable implements IWorkbenchContributi
 			return;
 		}
 
+		const token = this._pluginMarketplaceService.autoUpdateToken;
+		if (!token || token.isCancellationRequested) {
+			return;
+		}
 		this._updateInFlight = true;
 		try {
-			await this._pluginInstallService.updateAllPlugins({ silent: true, automatic: true, marketplaceIds }, CancellationToken.None);
+			await this._pluginInstallService.updateAllPlugins({ silent: true, automatic: true, marketplaceIds }, token);
 		} catch (err) {
-			this._logService.error('[PluginAutoUpdate] Failed to auto-update plugins:', err);
+			if (!isCancellationError(err)) {
+				this._logService.error('[PluginAutoUpdate] Failed to auto-update plugins:', err);
+			}
 		} finally {
-			this._pluginMarketplaceService.clearUpdatesAvailable(marketplaceIds);
+			if (!token.isCancellationRequested) {
+				this._pluginMarketplaceService.clearUpdatesAvailable(marketplaceIds);
+			}
 			this._updateInFlight = false;
 
 			if (!this._store.isDisposed && !this._meteredConnectionService.isConnectionMetered) {

@@ -5,7 +5,10 @@
 
 import { getDomNodePagePosition } from '../../../../base/browser/dom.js';
 import { toAction } from '../../../../base/common/actions.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { EditorAction, IActionOptions, registerEditorAction } from '../../../../editor/browser/editorExtensions.js';
 import { ICodeEditorService } from '../../../../editor/browser/services/codeEditorService.js';
@@ -21,18 +24,23 @@ import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextke
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { IListService } from '../../../../platform/list/browser/listService.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { PanelFocusContext } from '../../../common/contextkeys.js';
+import { ActiveEditorContext, PanelFocusContext } from '../../../common/contextkeys.js';
+import { resolveCommandsContext } from '../../../browser/parts/editor/editorCommandsContext.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { openBreakpointSource } from './breakpointsView.js';
 import { DisassemblyView, IDisassembledInstructionEntry } from './disassemblyView.js';
 import { Repl } from './repl.js';
-import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EXCEPTION_WIDGET_VISIBLE, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_IN_DEBUG_MODE, CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, EDITOR_CONTRIBUTION_ID, IBreakpointEditorContribution, IDebugConfiguration, IDebugEditorContribution, IDebugService, REPL_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
+import { BREAKPOINT_EDITOR_CONTRIBUTION_ID, BreakpointWidgetContext, CONTEXT_CALLSTACK_ITEM_TYPE, CONTEXT_DEBUG_STATE, CONTEXT_DEBUGGERS_AVAILABLE, CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_DISASSEMBLY_VIEW_FOCUS, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS, CONTEXT_EXCEPTION_WIDGET_VISIBLE, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_IN_DEBUG_MODE, CONTEXT_LANGUAGE_SUPPORTS_DISASSEMBLE_REQUEST, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, DISASSEMBLY_VIEW_ID, EDITOR_CONTRIBUTION_ID, IBreakpointEditorContribution, IDebugConfiguration, IDebugEditorContribution, IDebugService, REPL_VIEW_ID, WATCH_VIEW_ID } from '../common/debug.js';
 import { getEvaluatableExpressionAtPosition } from '../common/debugUtils.js';
 import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { TOGGLE_BREAKPOINT_ID } from '../../../../workbench/contrib/debug/browser/debugCommands.js';
+import { DEBUG_COMMAND_CATEGORY, TOGGLE_BREAKPOINT_ID } from '../../../../workbench/contrib/debug/browser/debugCommands.js';
 
 class ToggleBreakpointAction extends Action2 {
 	constructor() {
@@ -314,7 +322,7 @@ export class RunToCursorAction extends EditorAction {
 			contextMenuOpts: {
 				group: 'debug',
 				order: 2,
-				when: CONTEXT_IN_DEBUG_MODE
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -357,7 +365,8 @@ export class SelectionToReplAction extends EditorAction {
 				ChatContextKeys.inChatSession.negate()),
 			contextMenuOpts: {
 				group: 'debug',
-				order: 0
+				order: 0,
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -400,7 +409,8 @@ export class SelectionToWatchExpressionsAction extends EditorAction {
 				ChatContextKeys.inChatSession.negate()),
 			contextMenuOpts: {
 				group: 'debug',
-				order: 1
+				order: 1,
+				when: ContextKeyExpr.and(CONTEXT_IN_DEBUG_MODE, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS)
 			}
 		});
 	}
@@ -475,7 +485,7 @@ class StepIntoTargetsAction extends EditorAction {
 			id: StepIntoTargetsAction.ID,
 			label: StepIntoTargetsAction.LABEL,
 			alias: 'Debug: Step Into Target',
-			precondition: ContextKeyExpr.and(CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_IN_DEBUG_MODE, CONTEXT_DEBUG_STATE.isEqualTo('stopped'), EditorContextKeys.editorTextFocus),
+			precondition: ContextKeyExpr.and(CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_IN_DEBUG_MODE, CONTEXT_DEBUG_STATE.isEqualTo('stopped'), EditorContextKeys.editorTextFocus, CONTEXT_EDITOR_SUPPORTS_BREAKPOINTS),
 			contextMenuOpts: {
 				group: 'debug',
 				order: 1.5
@@ -631,9 +641,102 @@ class CloseExceptionWidgetAction extends EditorAction {
 	}
 }
 
+class GoToDisassemblyAddressAction extends Action2 {
+	constructor() {
+		super({
+			id: 'debug.action.goToDisassemblyAddress',
+			title: nls.localize2('goToDisassemblyAddress', "Go to Address..."),
+			category: DEBUG_COMMAND_CATEGORY,
+			f1: true,
+			precondition: ActiveEditorContext.isEqualTo(DISASSEMBLY_VIEW_ID),
+			icon: Codicon.search,
+			menu: [{
+				id: MenuId.EditorTitle,
+				group: 'navigation',
+				when: ActiveEditorContext.isEqualTo(DISASSEMBLY_VIEW_ID),
+			}]
+		});
+	}
+
+	async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		const editorService = accessor.get(IEditorService);
+		const resolvedContext = resolveCommandsContext(args, editorService, accessor.get(IEditorGroupsService), accessor.get(IListService));
+		const view = resolvedContext.groupedEditors[0]?.group.activeEditorPane ?? editorService.activeEditorPane;
+		if (!(view instanceof DisassemblyView)) {
+			return;
+		}
+
+		const inputDisposables = new DisposableStore();
+		const input = inputDisposables.add(accessor.get(IQuickInputService).createInputBox());
+		const cancellationTokenSource = inputDisposables.add(new CancellationTokenSource());
+		const notificationService = accessor.get(INotificationService);
+		let hidden = false;
+		let submitting = false;
+
+		input.prompt = nls.localize('disassemblyAddressPrompt', "Enter an address and press Enter to request disassembly.");
+		input.placeholder = nls.localize('disassemblyAddressPlaceholder', "Address (for example, 0x00001000)");
+		input.ignoreFocusOut = true;
+		inputDisposables.add(input.onDidChangeValue(value => {
+			input.validationMessage = value.trim() && !isValidDisassemblyAddress(value)
+				? nls.localize('disassemblyAddressInvalid', "Enter a valid address.")
+				: undefined;
+		}));
+		inputDisposables.add(input.onDidAccept(async () => {
+			const address = input.value.trim();
+			if (!isValidDisassemblyAddress(address)) {
+				input.validationMessage = nls.localize('disassemblyAddressInvalid', "Enter a valid address.");
+				return;
+			}
+			if (submitting) {
+				return;
+			}
+
+			submitting = true;
+			input.busy = true;
+			try {
+				const navigated = await view.goToInstructionAndOffset(address, 0, true, cancellationTokenSource.token);
+				if (hidden) {
+					return;
+				}
+				if (navigated) {
+					input.hide();
+				} else {
+					input.validationMessage = nls.localize('disassemblyAddressUnavailable', "The debug adapter did not return instructions for this address.");
+				}
+			} catch (error) {
+				notificationService.error(error);
+			} finally {
+				if (!hidden) {
+					input.busy = false;
+					submitting = false;
+				}
+			}
+		}));
+		inputDisposables.add(input.onDidHide(() => {
+			hidden = true;
+			cancellationTokenSource.cancel();
+			inputDisposables.dispose();
+		}));
+		input.show();
+	}
+}
+
+function isValidDisassemblyAddress(value: string): boolean {
+	if (!value.trim()) {
+		return false;
+	}
+
+	try {
+		return BigInt(value.trim()) >= 0n;
+	} catch {
+		return false;
+	}
+}
+
 registerAction2(OpenDisassemblyViewAction);
 registerAction2(ToggleDisassemblyViewSourceCodeAction);
 registerAction2(ToggleBreakpointAction);
+registerAction2(GoToDisassemblyAddressAction);
 registerEditorAction(ConditionalBreakpointAction);
 registerEditorAction(LogPointAction);
 registerEditorAction(TriggerByBreakpointAction);

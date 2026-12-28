@@ -14,6 +14,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { type GitHubEnvironmentsHostPolicyState } from '../../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ICloudSandboxAgentHostService, ICloudSandboxApiService, ICloudSandboxConnectOptions, ICloudSandboxEnvironment, IMissionControlEnvironment } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IRemoteAgentHostService, IRemoteAgentHostConnectionInfo, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -50,8 +51,8 @@ suite('Mission Control inventory', () => {
 
 	function fixture(storage = store.add(new InMemoryStorageService()), initialAccount: string | undefined = firstAccount, built = true, extensionDevelopment = false) {
 		const instantiation = store.add(new TestInstantiationService());
-		const availability = observableValue('availability', true);
-		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
+		const hostPolicy = observableValue<GitHubEnvironmentsHostPolicyState | undefined>('hostPolicy', undefined);
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy });
 		const accountChanged = store.add(new Emitter<string | undefined>());
 		const authenticationChanged = store.add(new Emitter<{ providerId: string; label: string; event: AuthenticationSessionsChangeEvent }>());
 		const sentimentChanged = store.add(new Emitter<void>());
@@ -129,7 +130,7 @@ suite('Mission Control inventory', () => {
 		}());
 		const service = store.add(instantiation.createInstance(MissionControlEnvironmentService));
 		return {
-			service, storage, calls, configuration, authenticationChanged, events, availability, deletions,
+			service, storage, calls, configuration, authenticationChanged, events, deletions, hostPolicy,
 			get discoveryToken() { return discoveryToken; },
 			setList: (result: Promise<readonly IMissionControlEnvironment[]>) => { list = result; listed = new DeferredPromise<void>(); return listed.p; },
 			setEnvironment: (result: Promise<ICloudSandboxEnvironment>) => { environment = result; },
@@ -191,6 +192,20 @@ suite('Mission Control inventory', () => {
 		void second.setList(Promise.resolve([host('remote')]));
 		await second.service.refresh(CancellationToken.None);
 		assert.deepStrictEqual({ remembered, forgotten: second.service.ownEnvironmentId.get() }, { remembered: 'own', forgotten: undefined });
+	});
+
+	test('preserves service heartbeat observations across discovery and inventory restoration without connecting', async () => {
+		const storage = store.add(new InMemoryStorageService());
+		const first = fixture(storage);
+		const reported = { ...host('remote'), lastHeartbeatAt: 123000, reportedSessionCount: 0 };
+		void first.setList(Promise.resolve([reported]));
+		await first.service.refresh(CancellationToken.None);
+		const observed = first.service.hosts.get();
+		const second = fixture(storage);
+		await second.service.initialize();
+		assert.deepStrictEqual({ observed, restored: second.service.hosts.get(), connections: [...first.calls.connects, ...second.calls.connects] }, {
+			observed: [{ ...reported, displayName: undefined }], restored: [{ ...reported, displayName: undefined }], connections: [],
+		});
 	});
 
 	test('identifies this computer once sharing turns on and remembers it for later windows', async () => {
@@ -300,7 +315,7 @@ suite('Mission Control inventory', () => {
 		assert.deepStrictEqual({ hosts: context.service.hosts.get(), connects: context.calls.connects }, { hosts: [], connects: [] });
 	});
 
-	for (const gate of ['setting', 'experiment', 'disposal'] as const) {
+	for (const gate of ['setting', 'host policy', 'disposal'] as const) {
 		test(`${gate} disablement cancels discovery without waiting for the server`, async () => {
 			const context = fixture();
 			const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
@@ -308,10 +323,10 @@ suite('Mission Control inventory', () => {
 			const refresh = context.service.refresh(CancellationToken.None);
 			const rejected = assert.rejects(refresh, CancellationError);
 			await listed;
-			if (gate === 'experiment') {
-				context.availability.set(false, undefined);
-			} else if (gate === 'disposal') {
+			if (gate === 'disposal') {
 				context.service.dispose();
+			} else if (gate === 'host policy') {
+				context.hostPolicy.set('requireSSOUnsatisfied', undefined);
 			} else {
 				await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
 				context.configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
@@ -365,6 +380,110 @@ suite('Mission Control inventory', () => {
 			storedFields: ['id', 'kind', 'name', 'status'],
 		});
 	});
+
+	for (const status of ['online', 'offline']) {
+		test(`cached online availability is not discovered until a fresh ${status} response`, async () => {
+			const first = fixture();
+			await first.service.refresh(CancellationToken.None);
+			first.service.dispose();
+			const reopened = fixture(first.storage);
+			await reopened.service.initialize();
+			const snapshot = () => ({
+				status: reopened.service.hosts.get()[0]?.status,
+				online: [...reopened.service.discoveredOnlineHostIds.get()],
+			});
+			const cached = snapshot();
+			const response = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+			const listed = reopened.setList(response.p);
+			const refresh = reopened.service.refresh(CancellationToken.None);
+			await listed;
+			const pending = snapshot();
+			await response.complete([host('remote', 'Machine', status)]);
+			await refresh;
+			assert.deepStrictEqual({ cached, pending, refreshed: snapshot() }, {
+				cached: { status: 'online', online: [] },
+				pending: { status: 'online', online: [] },
+				refreshed: { status, online: status === 'online' ? ['remote'] : [] },
+			});
+		});
+	}
+
+	test('failed startup discovery retains cached UI and manual admission without confirming cached availability', async () => {
+		const first = fixture();
+		await first.service.refresh(CancellationToken.None);
+		first.service.dispose();
+		const reopened = fixture(first.storage);
+		await reopened.service.initialize();
+		reopened.setList(Promise.reject(new Error('Inventory unavailable')));
+		await assert.rejects(reopened.service.refresh(CancellationToken.None), /Inventory unavailable/);
+		await reopened.service.connect('remote', CancellationToken.None);
+		assert.deepStrictEqual({
+			hosts: reopened.service.hosts.get(),
+			online: [...reopened.service.discoveredOnlineHostIds.get()],
+			lookups: reopened.calls.lookups,
+			connects: reopened.calls.connects.length,
+		}, { hosts: [{ ...host('remote'), displayName: undefined }], online: [], lookups: ['remote'], connects: 1 });
+	});
+
+	test('storage updates cannot turn a freshly offline host into a discovered online host', async () => {
+		const context = fixture();
+		context.setList(Promise.resolve([host('remote', 'Machine', 'offline')]));
+		await context.service.refresh(CancellationToken.None);
+		context.storage.store(`missionControl.userLocalHosts.v1.${encodeURIComponent(firstAccount)}.remote.metadata`,
+			JSON.stringify(host('remote')), StorageScope.PROFILE, StorageTarget.MACHINE);
+		assert.deepStrictEqual({
+			status: context.service.hosts.get()[0].status,
+			online: [...context.service.discoveredOnlineHostIds.get()],
+		}, { status: 'online', online: [] });
+	});
+
+	for (const change of ['account', 'disable'] as const) {
+		test(`${change} invalidates discovered availability and rejects an old in-flight response`, async () => {
+			const first = fixture();
+			await first.service.refresh(CancellationToken.None);
+			first.service.dispose();
+			const context = fixture(first.storage);
+			await context.service.refresh(CancellationToken.None);
+			const before = [...context.service.discoveredOnlineHostIds.get()];
+			const oldResponse = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+			const oldListed = context.setList(oldResponse.p);
+			const oldRefresh = context.service.refresh(CancellationToken.None);
+			const rejected = assert.rejects(oldRefresh, CancellationError);
+			await oldListed;
+			const newResponse = new DeferredPromise<readonly IMissionControlEnvironment[]>();
+			const newListed = context.setList(newResponse.p);
+			if (change === 'account') {
+				context.changeAccount(secondAccount);
+			} else {
+				for (const enabled of [false, true]) {
+					await context.configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, enabled);
+					context.configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+						override affectsConfiguration(section: string) { return section === GitHubEnvironmentsEnabledSettingId; }
+					}());
+				}
+			}
+			await newListed;
+			const pending = {
+				hosts: context.service.hosts.get().map(host => host.id),
+				online: [...context.service.discoveredOnlineHostIds.get()],
+			};
+			await oldResponse.complete([host('remote')]);
+			await rejected;
+			const afterOldResponse = [...context.service.discoveredOnlineHostIds.get()];
+			const refresh = context.service.refresh(CancellationToken.None);
+			await newResponse.complete([host('remote', 'Current', 'offline')]);
+			await refresh;
+			assert.deepStrictEqual({
+				before, pending, afterOldResponse,
+				online: [...context.service.discoveredOnlineHostIds.get()],
+				status: context.service.hosts.get()[0].status,
+			}, {
+				before: ['remote'],
+				pending: { hosts: change === 'account' ? [] : ['remote'], online: [] },
+				afterOldResponse: [], online: [], status: 'offline',
+			});
+		});
+	}
 
 	test('previously hidden hosts are restored and connectable without losing local names', async () => {
 		const { service, storage, calls } = fixture();

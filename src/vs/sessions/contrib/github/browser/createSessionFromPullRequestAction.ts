@@ -9,24 +9,27 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { observableFromEvent, waitForState } from '../../../../base/common/observable.js';
+import { equalsIgnoreCase } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { parsePullRequestUrl } from '../../../../platform/github/common/githubUrls.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
-import { ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID } from '../../../browser/workbench.js';
-import { Menus } from '../../../browser/menus.js';
-import { ISessionSection, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionTypeContext } from '../../sessions/browser/views/sessionsList.js';
-import { IGitHubService } from './githubService.js';
-import { IGitHubPullRequestSummary } from '../common/types.js';
-import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, createPullRequestUrl, getExistingPullRequests, IPullRequestQuickPickItem, isPullRequestAvailable, mergePullRequestSummaries, pullRequestMatchesQuery, resolvePullRequestSessionRepository } from './pullRequestPicker.js';
+import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
+import { ISessionSection, SessionSectionHasGitHubRepositoryContext, SessionSectionHasNonCloudRepositoryContext, SessionSectionTypeContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { IGitHubService, isGitHubReferenceSupported } from '../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { IGitHubPullRequestSummary } from '../../../../workbench/contrib/sessions/common/github/types.js';
+import { createPullRequestUrl, mergePullRequestSummaries, pullRequestMatchesQuery } from '../../../../workbench/contrib/sessions/common/github/utils.js';
+import { createPullRequestBootstrapPrompt, createPullRequestContextAttachment, createPullRequestQuickPickItems, getExistingPullRequests, IPullRequestQuickPickItem, IPullRequestSessionRepository, isPullRequestAvailable, resolvePullRequestSessionRepository } from './pullRequestPicker.js';
 import { createAndOpenPullRequestSession } from './pullRequestSessionCreation.js';
 
 export const NEW_SESSION_FROM_PULL_REQUEST_COMMAND_ID = 'workbench.agentSessions.newSessionFromPullRequest';
@@ -111,13 +114,17 @@ registerAction2(class NewSessionFromPullRequestAction extends Action2 {
 		let hasNextPage = true;
 		let pagePromise: Promise<void> | undefined;
 		let searchGeneration = 0;
-		let waitingForReview: readonly IGitHubPullRequestSummary[] = [];
-		let assignedToViewer: readonly IGitHubPullRequestSummary[] = [];
 		let waitingForReviewNumbers = new Set<number>();
 		let assignedToViewerNumbers = new Set<number>();
 
-		const updateItems = () => {
-			picker.items = createPullRequestQuickPickItems(pullRequests, existingPullRequests);
+		// The first page can arrive before the review and assignment groups are displayed.
+		let displayedPullRequests: readonly IGitHubPullRequestSummary[] = [];
+		let pickerQuery: string | number | undefined = '';
+		picker.filterValue = value => typeof pickerQuery === 'string' ? value : '';
+		const updateItems = (items: readonly IGitHubPullRequestSummary[]) => {
+			displayedPullRequests = items;
+			const matches = typeof pickerQuery === 'string' ? items : items.filter(pullRequest => pullRequest.number === pickerQuery);
+			picker.items = createPullRequestQuickPickItems(matches, existingPullRequests);
 		};
 		const applyViewerGroups = (pullRequest: IGitHubPullRequestSummary): IGitHubPullRequestSummary => ({
 			...pullRequest,
@@ -135,7 +142,7 @@ registerAction2(class NewSessionFromPullRequestAction extends Action2 {
 					cursor = page.cursor;
 					hasNextPage = page.hasNextPage && page.cursor !== undefined;
 					if (render) {
-						updateItems();
+						updateItems(pullRequests);
 					}
 				}).finally(() => {
 					pagePromise = undefined;
@@ -149,9 +156,8 @@ registerAction2(class NewSessionFromPullRequestAction extends Action2 {
 			return pagePromise;
 		};
 		const appendGroup = (group: readonly IGitHubPullRequestSummary[]): void => {
-			const items = createPullRequestQuickPickItems(group, existingPullRequests);
-			if (items.length > 0) {
-				picker.items = [...picker.items, ...items];
+			if (group.some(pullRequest => isPullRequestAvailable(pullRequest, existingPullRequests))) {
+				updateItems([...displayedPullRequests, ...group]);
 			}
 		};
 		const loadGroup = async (request: Promise<readonly IGitHubPullRequestSummary[]>, groupLabel: string): Promise<readonly IGitHubPullRequestSummary[]> => {
@@ -172,32 +178,43 @@ registerAction2(class NewSessionFromPullRequestAction extends Action2 {
 				gitHubService.getPullRequestsAssignedToViewer(repository.owner, repository.repo),
 				localize('pullRequests.assignedToMe', "Assigned to Me"),
 			);
-			waitingForReview = await waitingForReviewPromise;
+			const waitingForReview = await waitingForReviewPromise;
 			waitingForReviewNumbers = new Set(waitingForReview.map(pullRequest => pullRequest.number));
 			pullRequests = mergePullRequestSummaries(pullRequests, waitingForReview.map(applyViewerGroups));
 			appendGroup(waitingForReview);
 
-			assignedToViewer = (await assignedToViewerPromise).filter(pullRequest => !waitingForReviewNumbers.has(pullRequest.number));
+			const assignedToViewer = (await assignedToViewerPromise).filter(pullRequest => !waitingForReviewNumbers.has(pullRequest.number));
 			assignedToViewerNumbers = new Set(assignedToViewer.map(pullRequest => pullRequest.number));
 			pullRequests = mergePullRequestSummaries(pullRequests, assignedToViewer.map(applyViewerGroups));
 			appendGroup(assignedToViewer);
 
 			await firstPage;
 			pullRequests = pullRequests.map(applyViewerGroups);
-			updateItems();
+			updateItems(pullRequests);
 			picker.busy = false;
 		};
 		const initialGroupsPromise = loadInitialGroups();
-		const loadUntilMatch = async (query: string, generation: number): Promise<void> => {
+		const loadUntilMatch = async (query: string | number, generation: number): Promise<void> => {
 			await initialGroupsPromise;
-			while (generation === searchGeneration && query && hasNextPage && !pullRequests.some(pullRequest => isPullRequestAvailable(pullRequest, existingPullRequests) && pullRequestMatchesQuery(pullRequest, query))) {
+			const matches = (pullRequest: IGitHubPullRequestSummary) => typeof query === 'number'
+				? pullRequest.number === query
+				: isPullRequestAvailable(pullRequest, existingPullRequests) && pullRequestMatchesQuery(pullRequest, query);
+			while (generation === searchGeneration && hasNextPage && !pullRequests.some(matches)) {
 				await loadNextPage();
 			}
 		};
 
 		store.add(picker.onDidChangeValue(value => {
 			const generation = ++searchGeneration;
-			void loadUntilMatch(value, generation).catch(error => {
+			const previous = pickerQuery;
+			pickerQuery = getPullRequestPickerQuery(value, repository, gitHubService.enterpriseHost);
+			if (typeof previous !== 'string' || typeof pickerQuery !== 'string') {
+				updateItems(displayedPullRequests);
+			}
+			if (!pickerQuery) {
+				return;
+			}
+			void loadUntilMatch(pickerQuery, generation).catch(error => {
 				notificationService.error(localize('createSessionFromPullRequest.loadError', "Failed to load pull requests: {0}", toErrorMessage(error)));
 			});
 		}));
@@ -260,6 +277,18 @@ registerAction2(class NewSessionFromPullRequestAction extends Action2 {
 		});
 	}
 });
+
+/** Returns search text, an exact PR number, or undefined for a URL outside this repository. */
+function getPullRequestPickerQuery(value: string, repository: IPullRequestSessionRepository, enterpriseHost: string | undefined): string | number | undefined {
+	const url = value.trim();
+	const target = /^https?:\/\/[^/]/i.test(url) ? parsePullRequestUrl(url) : undefined;
+	if (!target) {
+		return value;
+	}
+	return isGitHubReferenceSupported(URI.parse(url), enterpriseHost)
+		&& equalsIgnoreCase(target.owner, repository.owner) && equalsIgnoreCase(target.repo, repository.repo)
+		? target.number : undefined;
+}
 
 async function waitForWorktreeSessionType(sessionsManagementService: ISessionsManagementService, folderUri: URI, token: CancellationToken): Promise<void> {
 	const isAvailable = () => sessionsManagementService.getSessionTypesForFolder(folderUri)

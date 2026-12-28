@@ -13,7 +13,7 @@ import { ITextModel } from '../../../../../editor/common/model.js';
 import { DetailedLineRangeMapping, LineRangeMapping } from '../../../../../editor/common/diff/rangeMapping.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
-import { ChatMessageRole, ILanguageModelsService } from '../../common/languageModels.js';
+import { ChatMessageRole } from '../../common/languageModels.js';
 import { IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import * as nls from '../../../../../nls.js';
 
@@ -131,7 +131,6 @@ export class ChatEditingExplanationModelManager extends Disposable implements IC
 	readonly state: IObservable<ResourceMap<IExplanationState>> = this._state;
 
 	constructor(
-		@ILanguageModelsService private readonly _languageModelsService: ILanguageModelsService,
 		@IChatUtilityModelService private readonly _chatUtilityModelService: IChatUtilityModelService,
 	) {
 		super();
@@ -239,8 +238,8 @@ export class ChatEditingExplanationModelManager extends Disposable implements IC
 
 		try {
 			// Select a model for understanding all changes together
-			const models = await this._languageModelsService.selectLanguageModels({ vendor: 'copilot', id: 'copilot-utility-small' });
-			if (!models.length) {
+			const model = await this._chatUtilityModelService.selectSmallModel();
+			if (!model) {
 				for (const fileData of fileChanges) {
 					this._updateUriStatePartial(fileData.uri, {
 						progress: 'error',
@@ -285,7 +284,7 @@ Example response format:
 
 			const responseText = await this._chatUtilityModelService.sendRequest({
 				purpose: 'editExplanation',
-				model: models[0],
+				model,
 				messages: [{ role: ChatMessageRole.User, content: [{ type: 'text', value: prompt }] }],
 			}, cancellationToken);
 			if (responseText === undefined || cancellationToken.isCancellationRequested) {

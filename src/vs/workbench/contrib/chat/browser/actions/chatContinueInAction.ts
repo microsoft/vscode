@@ -6,59 +6,47 @@
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../../base/common/errors.js';
-import { h } from '../../../../../base/browser/dom.js';
-import { Disposable, IDisposable, markAsSingleton } from '../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
-import { Schemas } from '../../../../../base/common/network.js';
 import { isAbsolute } from '../../../../../base/common/path.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
-import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { isITextModel } from '../../../../../editor/common/model.js';
 import { localize, localize2 } from '../../../../../nls.js';
-import { ActionWidgetDropdownActionViewItem } from '../../../../../platform/actions/browser/actionWidgetDropdownActionViewItem.js';
-import { IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
-import { Action2, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
-import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
-import { IActionWidgetDropdownAction, IActionWidgetDropdownActionProvider } from '../../../../../platform/actionWidget/browser/actionWidgetDropdown.js';
+import { Action2 } from '../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../platform/agentHost/common/agent.js';
 import { AgentHostClientConnectionKind } from '../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
-import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-import { IWorkbenchContribution } from '../../../../common/contributions.js';
-import { IsSessionsWindowContext, ResourceContextKey } from '../../../../common/contextkeys.js';
+import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IChatAgentService } from '../../common/participants/chatAgents.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
-import { chatEditingWidgetFileStateContextKey, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { ChatModel, type IChatModel } from '../../common/model/chatModel.js';
 import { ChatRequestParser } from '../../common/requestParser/chatRequestParser.js';
 import { getDynamicVariablesForWidget, getSelectedToolAndToolSetsForWidget } from '../attachments/chatVariables.js';
 import { ChatSendResult, IChatService } from '../../common/chatService/chatService.js';
-import { ResolvedChatSessionsExtensionPoint, IChatSessionsService, SessionType } from '../../common/chatSessionsService.js';
+import { ResolvedChatSessionsExtensionPoint, IChatSessionsService, localChatSessionType, SessionType } from '../../common/chatSessionsService.js';
 import { ChatAgentLocation, ChatModeKind, CONTINUE_CHAT_IN_COPILOT_ACTION_ID } from '../../common/constants.js';
-import { isChatViewTitleActionContext } from '../../common/actions/chatActions.js';
-import { PROMPT_LANGUAGE_ID } from '../../common/promptSyntax/promptTypes.js';
-import { AgentSessionProviders, AgentSessionTarget, CHAT_DELEGATE_TO_AGENT_HOST_SESSION_COMMAND_ID, getAgentSessionProvider, getAgentSessionProviderIcon, getAgentSessionProviderName, IAgentHostDelegationRequest, isAgentHostTarget } from '../agentSessions/agentSessions.js';
-import { ISCMService } from '../../../scm/common/scm.js';
+import { isChatViewTitleActionContext, type IChatViewTitleActionContext } from '../../common/actions/chatActions.js';
+import { getLocalChatMigrationTarget, LocalChatMigrationTelemetry, type LocalChatMigrationFailureReason } from '../agentSessions/agentHost/localChatMigrationTelemetry.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IManagedSettingsService, requiresCopilotAgentHost } from '../../../../../platform/policy/common/copilotManagedSettings.js';
+import { AgentSessionProviders, CHAT_DELEGATE_TO_AGENT_HOST_SESSION_COMMAND_ID, getAgentSessionProvider, getAgentSessionProviderName, IAgentHostDelegationRequest, isAgentHostTarget } from '../agentSessions/agentSessions.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
 import { IChatWidget, IChatWidgetService, isIChatViewViewContext } from '../chat.js';
-import { ctxHasEditorModification } from '../chatEditing/chatEditingEditorContextKeys.js';
-import { CHAT_SETUP_ACTION_ID } from './chatActions.js';
-import { IChatRequestPasteVariableEntry, PromptFileVariableKind, toPasteVariableEntry, toPromptFileVariableEntry } from '../../common/attachments/chatVariableEntries.js';
+import { IChatRequestPasteVariableEntry, toPasteVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { getChatSessionType } from '../../common/model/chatUri.js';
-import { ChatSessionPosition, getResourceForNewChatSession, openChatSession } from '../chatSessions/chatSessions.contribution.js';
-import { createImportedConversationStats, importedTurnsFromChatModel, resolveImportedCopilotModel, type IImportedConversationStats } from '../agentSessions/agentHost/importLocalConversationToAgentSession.js';
+import { ChatSessionPosition, getResourceForNewChatSession, openChatSession, openChatSessionAndSend } from '../chatSessions/chatSessions.contribution.js';
+import { createImportedConversationStats, importedConversationPrimaryFolder, importedTurnsFromChatModel, resolveImportedCopilotModel, type IImportedConversationStats } from '../agentSessions/agentHost/importLocalConversationToAgentSession.js';
+import { IHistoryService } from '../../../../services/history/common/history.js';
 import { IAgentHostImportConversationStore } from '../agentSessions/agentHost/agentHostImportConversationStore.js';
 import { IAgentHostUntitledProvisionalSessionService } from '../agentSessions/agentHost/agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostNewSessionFolderService } from '../agentSessions/agentHost/agentHostNewSessionFolderService.js';
@@ -121,55 +109,6 @@ async function resolveGitRemoteNwo(repoPath: string, fileService: IFileService):
 		// File not found or not readable
 	}
 	return undefined;
-}
-
-export const enum ActionLocation {
-	ChatWidget = 'chatWidget',
-	Editor = 'editor'
-}
-
-export class ContinueChatInSessionAction extends Action2 {
-
-	static readonly ID = 'workbench.action.chat.continueChatInSession';
-
-	constructor() {
-		super({
-			id: ContinueChatInSessionAction.ID,
-			title: localize2('continueChatInSession', "Continue Chat in..."),
-			tooltip: localize('continueChatInSession', "Continue Chat in..."),
-			precondition: ContextKeyExpr.and(
-				ChatContextKeys.enabled,
-				ChatContextKeys.requestInProgress.negate(),
-				ChatContextKeys.remoteJobCreating.negate(),
-				ChatContextKeys.hasCanDelegateProviders,
-			),
-			menu: [{
-				id: MenuId.ChatExecute,
-				group: 'navigation',
-				order: 3.4,
-				when: ContextKeyExpr.and(
-					ChatContextKeys.lockedToCodingAgent.negate(),
-					ChatContextKeys.hasCanDelegateProviders,
-				),
-			},
-			{
-				id: MenuId.EditorContent,
-				group: 'continueIn',
-				when: ContextKeyExpr.and(
-					ContextKeyExpr.equals(ResourceContextKey.Scheme.key, Schemas.untitled),
-					ContextKeyExpr.equals(ResourceContextKey.LangId.key, PROMPT_LANGUAGE_ID),
-					ContextKeyExpr.notEquals(chatEditingWidgetFileStateContextKey.key, ModifiedFileEntryState.Modified),
-					ctxHasEditorModification.negate(),
-					ChatContextKeys.hasCanDelegateProviders,
-				),
-			}
-			]
-		});
-	}
-
-	override async run(): Promise<void> {
-		// Handled by a custom action item
-	}
 }
 
 function continueInCopilotFailedMessage(): string {
@@ -271,10 +210,14 @@ export class ContinueChatInCopilotAction extends Action2 {
 		}
 		const sessionsService = accessor.get(IAgentSessionsService);
 		const telemetryService = accessor.get(ITelemetryService);
+		const managedSettingsService = accessor.get(IManagedSettingsService);
+		const configurationService = accessor.get(IConfigurationService);
 		const chatService = accessor.get(IChatService);
 		const imports = accessor.get(IAgentHostImportConversationStore);
 		const provisional = accessor.get(IAgentHostUntitledProvisionalSessionService);
 		const folders = accessor.get(IAgentHostNewSessionFolderService);
+		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const historyService = accessor.get(IHistoryService);
 		const agentHostService = accessor.get(IAgentHostService);
 		const languageModelsService = accessor.get(ILanguageModelsService);
 		const sourceModel = widget.viewModel.model;
@@ -310,49 +253,78 @@ export class ContinueChatInCopilotAction extends Action2 {
 		};
 		const untitledResource = getResourceForNewChatSession(openOptions);
 		let sessionResource = untitledResource;
+		// A Local chat continues in the workspace folder its agent would have run in next.
+		const primaryFolder = sourceModel.hasRequests && getChatSessionType(context.sessionResource) === localChatSessionType
+			? importedConversationPrimaryFolder(sourceModel, workspaceContextService, historyService.getLastActiveWorkspaceRoot())
+			: undefined;
 		const logOutcome = (outcome: ChatEnterprisePolicyRecoveryEvent['outcome']) => telemetryService.publicLog2<ChatEnterprisePolicyRecoveryEvent, ChatEnterprisePolicyRecoveryClassification>('chat.enterprisePolicyRecovery', {
 			action: transcriptOnly ? 'transcript' : turns.length ? 'migrate' : 'newChat',
 			location: sidebar ? 'panel' : 'editor',
 			outcome,
 		});
 		logOutcome('started');
+		const migration = getChatSessionType(context.sessionResource) === localChatSessionType
+			? new LocalChatMigrationTelemetry(telemetryService, {
+				entryPoint: 'move',
+				trigger: (context as IChatViewTitleActionContext & { readonly trigger?: unknown }).trigger === 'automatic' ? 'automatic' : 'manual',
+				policyRequired: requiresCopilotAgentHost(managedSettingsService, configurationService),
+				kind: transcriptOnly ? 'transcript' : turns.length ? 'migrate' : 'newChat',
+				target: SessionType.AgentHostCopilot,
+				location: sidebar ? 'panel' : 'editor',
+				turns: turns.length,
+			})
+			: undefined;
+		// The step the move is at, reported if it fails there.
+		let step: LocalChatMigrationFailureReason = 'unexpected';
+		const fail = (reason: LocalChatMigrationFailureReason, message = continueInCopilotFailedMessage()): Error => {
+			step = reason;
+			return new Error(message);
+		};
 		const work = (async () => {
 			if (sourceModel.requestInProgress.get()) {
-				throw new Error(continueInCopilotFailedMessage());
+				throw fail('requestInProgress');
 			}
 			let sourceSession = sessionsService.getSession(context.sessionResource);
 			if (turns.length && !sourceSession) {
 				await sessionsService.model.resolve(getChatSessionType(context.sessionResource));
 				sourceSession = sessionsService.getSession(context.sessionResource);
 				if (!sourceSession) {
-					throw new Error(continueInCopilotFailedMessage());
+					throw fail('sourceMissing');
 				}
 			}
 			// A transcript-only continuation keeps the source, and remote windows allow
 			// manually moving archived chats so chats stranded by earlier remote moves can recover.
 			const canContinueArchived = transcriptOnly || agentHostService.clientConnectionKind === AgentHostClientConnectionKind.RemoteExtensionHost;
 			if (!canContinueArchived && sourceSession?.isArchived()) {
-				throw new Error(continueInCopilotFailedMessage());
+				throw fail('sourceArchived');
 			}
+			step = 'targetUnavailable';
 			if (!await sessions.canResolveChatSession(SessionType.AgentHostCopilot)) {
-				throw new Error(continueInCopilotFailedMessage());
+				throw fail('targetUnavailable');
 			}
 			ensureSourceVisible();
+			// Recorded for the new chat itself, so every lookup of its folder agrees, without becoming the window's default.
+			if (primaryFolder) {
+				folders.setFolder(untitledResource, primaryFolder, { updateDefault: false });
+			}
 			if (turns.length) {
 				const selectedModel = widget.input.selectedLanguageModel.get()?.identifier;
 				const model = (selectedModel ? resolveModel(selectedModel) : undefined) ?? turns.at(-1)?.message.model;
 				imports.set(untitledResource, { turns, title: sourceModel.title, ...(model ? { model } : {}) });
 				try {
+					step = 'prepareFailed';
 					if (!await provisional.getOrCreate(untitledResource, COPILOT_CLI_AGENT_PROVIDER_ID, folders.resolveNewSessionPrimary(untitledResource))) {
-						throw new Error(continueInCopilotFailedMessage());
+						throw fail('prepareFailed');
 					}
 					ensureSourceVisible();
+					// The host imports the conversation when the session item is created.
+					step = 'importFailed';
 					const item = await sessions.createNewChatSessionItem(openOptions.type, { prompt: '', untitledResource }, CancellationToken.None);
 					if (item) {
 						sessionResource = item.resource;
 					}
 					if (!item || !provisional.get(sessionResource)) {
-						throw new Error(continueInCopilotFailedMessage());
+						throw fail('sessionNotCreated');
 					}
 				} finally {
 					await provisional.disposeSession(untitledResource);
@@ -362,6 +334,7 @@ export class ContinueChatInCopilotAction extends Action2 {
 				ensureSourceVisible();
 			} catch (error) {
 				if (turns.length) {
+					step = 'unexpected';
 					await sessions.deleteChatSessionItem(sessionResource, CancellationToken.None);
 					provisional.releaseSession(sessionResource);
 				}
@@ -371,17 +344,19 @@ export class ContinueChatInCopilotAction extends Action2 {
 				sessions.registerSessionResourceAlias(untitledResource, sessionResource);
 				sessions.notifySessionMaterialized?.(sessionResource);
 			}
+			step = 'openFailed';
 			const opened = await instantiationService.invokeFunction(innerAccessor => openChatSession(innerAccessor, { ...openOptions, sessionResource }));
 			const destination = opened && chatService.getSession(opened);
 			if (!opened || !destination || !widgets.getWidgetBySessionResource(opened)) {
-				throw new Error(continueInCopilotFailedMessage());
+				throw fail('openFailed');
 			}
 			// Only archive the source once the destination actually holds the moved
 			// history. System-initiated requests are not moved turns: a failed load
 			// renders as one, which would otherwise satisfy a one-turn source.
 			if (destination.getRequests().filter(request => !request.isSystemInitiated).length < turns.length) {
-				throw new Error(continueInCopilotHistoryMissingMessage());
+				throw fail('historyMissing', continueInCopilotHistoryMissingMessage());
 			}
+			step = 'unexpected';
 			destination.inputModel.setState(draft);
 			if (turns.length && sourceSession) {
 				provisional.releaseSession(sessionResource);
@@ -392,154 +367,24 @@ export class ContinueChatInCopilotAction extends Action2 {
 		try {
 			await work;
 			logOutcome('succeeded');
+			migration?.succeeded();
 			// Reported only once the destination holds every moved turn.
 			if (turns.length) {
 				logConversationImport(telemetryService, 'move', importStats);
 			}
 		} catch (error) {
 			logOutcome(isCancellationError(error) ? 'cancelled' : 'failed');
+			if (isCancellationError(error)) {
+				migration?.cancelled();
+			} else {
+				migration?.failed(step);
+			}
+			folders.clear(untitledResource);
 			throw error;
 		} finally {
 			imports.take(untitledResource);
 			imports.take(sessionResource);
 			this.pending.delete(context.sessionResource);
-		}
-	}
-}
-
-export class ChatContinueInSessionActionItem extends ActionWidgetDropdownActionViewItem {
-	constructor(
-		action: MenuItemAction,
-		private readonly location: ActionLocation,
-		@IActionWidgetService actionWidgetService: IActionWidgetService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IKeybindingService keybindingService: IKeybindingService,
-		@IChatSessionsService chatSessionsService: IChatSessionsService,
-		@IInstantiationService instantiationService: IInstantiationService,
-		@IOpenerService openerService: IOpenerService,
-		@ITelemetryService telemetryService: ITelemetryService,
-		@ISCMService scmService: ISCMService,
-		@IWorkspaceContextService workspaceContextService: IWorkspaceContextService,
-	) {
-		super(action, {
-			actionProvider: ChatContinueInSessionActionItem.actionProvider(chatSessionsService, instantiationService, scmService, workspaceContextService, location),
-			actionBarActions: ChatContinueInSessionActionItem.getActionBarActions(openerService),
-			reporter: { id: 'ChatContinueInSession', name: 'ChatContinueInSession', includeOptions: true },
-		}, actionWidgetService, keybindingService, contextKeyService, telemetryService);
-	}
-
-	protected static getActionBarActions(openerService: IOpenerService) {
-		const learnMoreUrl = 'https://aka.ms/vscode-agent-handoff';
-		return [{
-			id: 'workbench.action.chat.continueChatInSession.learnMore',
-			label: localize('chat.learnMore', "Learn More"),
-			tooltip: localize('chat.learnMore', "Learn More"),
-			class: undefined,
-			enabled: true,
-			run: async () => {
-				await openerService.open(URI.parse(learnMoreUrl));
-			}
-		}];
-	}
-
-	private static actionProvider(chatSessionsService: IChatSessionsService, instantiationService: IInstantiationService, scmService: ISCMService, workspaceContextService: IWorkspaceContextService, location: ActionLocation): IActionWidgetDropdownActionProvider {
-		return {
-			getActions: () => {
-				const actions: IActionWidgetDropdownAction[] = [];
-				const contributions = chatSessionsService.getAllChatSessionContributions();
-				const folders = workspaceContextService.getWorkspace().folders;
-				let hasGitRepo = false;
-				if (folders.length > 0) {
-					for (const repo of scmService.repositories) {
-						if (repo.provider.rootUri && workspaceContextService.getWorkspaceFolder(repo.provider.rootUri)) {
-							hasGitRepo = true;
-							break;
-						}
-					}
-				}
-
-				// Continue in Background
-				const backgroundContrib = contributions.find(contrib => contrib.type === AgentSessionProviders.Background);
-				if (backgroundContrib && backgroundContrib.canDelegate) {
-					actions.push(this.toAction(AgentSessionProviders.Background, backgroundContrib, instantiationService, location));
-				}
-
-				// Continue in Cloud (disabled when no git repository)
-				const cloudContrib = contributions.find(contrib => contrib.type === AgentSessionProviders.Cloud);
-				if (cloudContrib && cloudContrib.canDelegate) {
-					actions.push(this.toAction(AgentSessionProviders.Cloud, cloudContrib, instantiationService, location, hasGitRepo));
-				}
-
-				// Continue in any agent host session (local `agent-host-*` or remote
-				// `remote-*`), e.g. Copilot CLI / Codex / Claude agent-host sessions.
-				for (const contrib of contributions) {
-					if (contrib.canDelegate && isAgentHostTarget(contrib.type)) {
-						actions.push(this.toAction(contrib.type, contrib, instantiationService, location));
-					}
-				}
-
-				// Offer actions to enter setup if we have no contributions
-				if (actions.length === 0) {
-					actions.push(this.toSetupAction(AgentSessionProviders.Background, instantiationService));
-					actions.push(this.toSetupAction(AgentSessionProviders.Cloud, instantiationService));
-				}
-
-				return actions;
-			}
-		};
-	}
-
-	private static toAction(provider: AgentSessionTarget, contrib: ResolvedChatSessionsExtensionPoint, instantiationService: IInstantiationService, location: ActionLocation, enabled: boolean = true): IActionWidgetDropdownAction {
-		const providerName = getAgentSessionProviderName(provider);
-		// For dynamically-registered agent host providers, getAgentSessionProviderName
-		// falls back to the raw session type; prefer the contribution's display name.
-		const label = providerName === provider ? (contrib.displayName ?? providerName) : providerName;
-		return {
-			id: contrib.type,
-			enabled,
-			icon: getAgentSessionProviderIcon(provider),
-			class: undefined,
-			description: `@${contrib.name}`,
-			label,
-			tooltip: localize('continueSessionIn', "Continue in {0}", label),
-			category: { label: localize('continueIn', "Continue In"), order: 0, showHeader: true },
-			run: () => instantiationService.invokeFunction(accessor => {
-				if (location === ActionLocation.Editor) {
-					return new CreateRemoteAgentJobFromEditorAction().run(accessor, contrib);
-				}
-				return new CreateRemoteAgentJobAction().run(accessor, contrib);
-			})
-		};
-	}
-
-	private static toSetupAction(provider: AgentSessionProviders, instantiationService: IInstantiationService): IActionWidgetDropdownAction {
-		return {
-			id: provider,
-			enabled: true,
-			icon: getAgentSessionProviderIcon(provider),
-			class: undefined,
-			label: getAgentSessionProviderName(provider),
-			tooltip: localize('continueSessionIn', "Continue in {0}", getAgentSessionProviderName(provider)),
-			category: { label: localize('continueIn', "Continue In"), order: 0, showHeader: true },
-			run: () => instantiationService.invokeFunction(accessor => {
-				const commandService = accessor.get(ICommandService);
-				return commandService.executeCommand(CHAT_SETUP_ACTION_ID);
-			})
-		};
-	}
-
-	protected override renderLabel(element: HTMLElement): IDisposable | null {
-		if (this.location === ActionLocation.Editor) {
-			const view = h('span.action-widget-delegate-label', [
-				h('span', { className: ThemeIcon.asClassName(Codicon.forward) }),
-				h('span', [localize('continueInEllipsis', "Continue in...")])
-			]);
-			element.appendChild(view.root);
-			return null;
-		} else {
-			const icon = this.contextKeyService.contextMatchesRules(ChatContextKeys.remoteJobCreating) ? Codicon.sync : Codicon.forward;
-			element.classList.add(...ThemeIcon.asClassNameArray(icon));
-			return super.renderLabel(element);
 		}
 	}
 }
@@ -709,6 +554,11 @@ export class CreateRemoteAgentJobAction {
 		const agentHostService = accessor.get(IAgentHostService);
 		const languageModelsService = accessor.get(ILanguageModelsService);
 		const telemetryService = accessor.get(ITelemetryService);
+		const managedSettingsService = accessor.get(IManagedSettingsService);
+		const configurationService = accessor.get(IConfigurationService);
+		const workspaceContextService = accessor.get(IWorkspaceContextService);
+		const historyService = accessor.get(IHistoryService);
+		const newSessionFolderService = accessor.get(IAgentHostNewSessionFolderService);
 
 		const remoteJobCreatingKey = ChatContextKeys.remoteJobCreating.bindTo(contextKeyService);
 
@@ -832,18 +682,30 @@ export class CreateRemoteAgentJobAction {
 				// main window we open the session directly. Both paths carry the
 				// transcript as an attachment.
 				if (isAgentHostTarget(continuationTargetType)) {
-					if (isSessionsWindow) {
-						const delegationRequest: IAgentHostDelegationRequest = {
-							type: continuationTargetType,
-							displayName: continuationTarget.displayName,
-							prompt: handoffPrompt,
-							attachedContext: continuationContext,
-						};
-						await commandService.executeCommand(CHAT_DELEGATE_TO_AGENT_HOST_SESSION_COMMAND_ID, delegationRequest);
-					} else {
-						const opened = await instantiationService.invokeFunction(innerAccessor => openChatSession(
-							innerAccessor,
-							{
+					// A Local conversation continued in an agent host is a move of that chat, reported like Move to Copilot.
+					const migration = sourceSessionType === AgentSessionProviders.Local && chatRequests.length
+						? new LocalChatMigrationTelemetry(telemetryService, {
+							entryPoint: 'continueIn',
+							trigger: 'manual',
+							policyRequired: requiresCopilotAgentHost(managedSettingsService, configurationService),
+							kind: importConversationTurns ? 'migrate' : 'transcript',
+							target: getLocalChatMigrationTarget(continuationTargetType),
+							location: isSessionsWindow ? 'agentsWindow' : isSidebar ? 'panel' : 'editor',
+							turns: importConversationTurns?.length ?? 0,
+						})
+						: undefined;
+					try {
+						if (isSessionsWindow) {
+							const delegationRequest: IAgentHostDelegationRequest = {
+								type: continuationTargetType,
+								displayName: continuationTarget.displayName,
+								prompt: handoffPrompt,
+								attachedContext: continuationContext,
+							};
+							await commandService.executeCommand(CHAT_DELEGATE_TO_AGENT_HOST_SESSION_COMMAND_ID, delegationRequest);
+							migration?.succeeded();
+						} else {
+							const newChatOpenOptions = {
 								type: continuationTargetType,
 								displayName: continuationTarget.displayName,
 								position: isSidebar ? ChatSessionPosition.Sidebar : ChatSessionPosition.Editor,
@@ -855,18 +717,49 @@ export class CreateRemoteAgentJobAction {
 								// resource (not a bare flag) so the correct editor is resolved
 								// at replace time even if the active editor changed meanwhile.
 								replaceEditorForResource: isSidebar ? undefined : sessionResource,
-							},
-							{
-								prompt: handoffPrompt,
-								attachedContext: continuationContext,
-								initialSessionOptions: initialSessionOptions.size > 0 ? initialSessionOptions : undefined,
-								importConversation: importConversationTurns ? { turns: importConversationTurns, model: importConversationModel, title: chatModel.title } : undefined,
+							};
+							const newChatResource = getResourceForNewChatSession(newChatOpenOptions);
+							// A Local conversation continues in the workspace folder its agent would have run in next,
+							// recorded for the new chat itself without becoming the window's default.
+							const primaryFolder = sourceSessionType === AgentSessionProviders.Local && chatRequests.length
+								? importedConversationPrimaryFolder(chatModel, workspaceContextService, historyService.getLastActiveWorkspaceRoot())
+								: undefined;
+							if (primaryFolder) {
+								newSessionFolderService.setFolder(newChatResource, primaryFolder, { updateDefault: false });
 							}
-						));
-						// Reported only once the new session holds the imported conversation.
-						if (importConversationTurns && opened && holdsImportedTurns(chatService.getSession(opened), importConversationTurns)) {
-							logConversationImport(telemetryService, 'continueIn', importStats);
+							const openResult = await instantiationService.invokeFunction(innerAccessor => openChatSessionAndSend(
+								innerAccessor,
+								{ ...newChatOpenOptions, sessionResource: newChatResource },
+								{
+									prompt: handoffPrompt,
+									attachedContext: continuationContext,
+									initialSessionOptions: initialSessionOptions.size > 0 ? initialSessionOptions : undefined,
+									importConversation: importConversationTurns ? { turns: importConversationTurns, model: importConversationModel, title: chatModel.title } : undefined,
+								}
+							));
+							if (!openResult) {
+								newSessionFolderService.clear(newChatResource);
+								migration?.failed('openFailed');
+							} else if (openResult.sendOutcome === 'rejected' || openResult.sendOutcome === 'failed') {
+								// The new chat stays open, but neither the transcript nor the draft reached it.
+								migration?.failed('sendFailed');
+							} else if (importConversationTurns && !holdsImportedTurns(chatService.getSession(openResult.resource), importConversationTurns)) {
+								migration?.failed('historyMissing');
+							} else {
+								migration?.succeeded();
+								// Reported only once the new session holds the imported conversation.
+								if (importConversationTurns) {
+									logConversationImport(telemetryService, 'continueIn', importStats);
+								}
+							}
 						}
+					} catch (error) {
+						if (isCancellationError(error)) {
+							migration?.cancelled();
+						} else {
+							migration?.failed('unexpected');
+						}
+						throw error;
 					}
 					return;
 				}
@@ -914,52 +807,5 @@ export class CreateRemoteAgentJobAction {
 		} finally {
 			remoteJobCreatingKey.set(false);
 		}
-	}
-}
-
-class CreateRemoteAgentJobFromEditorAction {
-	constructor() { }
-
-	async run(accessor: ServicesAccessor, continuationTarget: ResolvedChatSessionsExtensionPoint) {
-
-		try {
-			const editorService = accessor.get(IEditorService);
-			const activeEditor = editorService.activeTextEditorControl;
-			const commandService = accessor.get(ICommandService);
-
-			if (!activeEditor) {
-				return;
-			}
-			const model = activeEditor.getModel();
-			if (!model || !isITextModel(model)) {
-				return;
-			}
-			const uri = model.uri;
-			const attachedContext = [toPromptFileVariableEntry(uri, PromptFileVariableKind.PromptFile, undefined, false, [])];
-			const prompt = `Follow instructions in [${basename(uri)}](${uri.toString()}).`;
-			await commandService.executeCommand(`${NEW_CHAT_SESSION_ACTION_ID}.${continuationTarget.type}`, { prompt, attachedContext });
-		} catch (e) {
-			console.error('Error creating remote agent job from editor', e);
-			throw e;
-		}
-	}
-}
-
-export class ContinueChatInSessionActionRendering extends Disposable implements IWorkbenchContribution {
-
-	static readonly ID = 'chat.continueChatInSessionActionRendering';
-
-	constructor(
-		@IActionViewItemService actionViewItemService: IActionViewItemService,
-		@IInstantiationService instantiationService: IInstantiationService,
-	) {
-		super();
-		const disposable = actionViewItemService.register(MenuId.EditorContent, ContinueChatInSessionAction.ID, (action, options, instantiationService2) => {
-			if (!(action instanceof MenuItemAction)) {
-				return undefined;
-			}
-			return instantiationService.createInstance(ChatContinueInSessionActionItem, action, ActionLocation.Editor);
-		});
-		markAsSingleton(disposable);
 	}
 }

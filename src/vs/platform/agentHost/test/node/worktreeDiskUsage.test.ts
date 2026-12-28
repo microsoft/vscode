@@ -395,11 +395,7 @@ suite('HostWorktreeDiskUsage', () => {
 	});
 
 	test('measures asar files and directories as ordinary filesystem entries', async () => {
-		await mkdir(join(root, 'directory.asar'));
-		await writeFile(join(root, 'directory.asar', 'file'), 'data');
-		await writeFile(join(root, 'file.asar'), 'not an asar archive');
-
-		// Run with the host bootstrap's ASAR-unaware fs mapping, which the test renderer does not install.
+		// Create and measure with the host bootstrap's ASAR-unaware fs mapping, which the test renderer does not install.
 		await promisify(execFile)(process.execPath, [
 			'--import', new URL('../../../../../bootstrap-esm.js', import.meta.url).href,
 			'--input-type=module',
@@ -412,6 +408,9 @@ suite('HostWorktreeDiskUsage', () => {
 
 				const root = ${JSON.stringify(root)};
 				try {
+					await fs.mkdir(root + '/directory.asar');
+					await fs.writeFile(root + '/directory.asar/file', 'data');
+					await fs.writeFile(root + '/file.asar', 'not an asar archive');
 					const paths = [root + '/directory.asar/file', root + '/file.asar'];
 					const stats = await Promise.all(paths.map(path => fs.lstat(path, { bigint: true })));
 					assert.deepStrictEqual(await Promise.all([root, root + '/directory.asar'].map(path =>

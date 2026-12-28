@@ -4,16 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { SessionEvent, SessionEventPayload, ToolExecutionCompleteContentResource, ToolExecutionCompleteResult } from '@github/copilot-sdk';
+import type { SessionEvent, SessionEventPayload, ToolExecutionCompleteContentResource, ToolExecutionCompleteResult } from '@microsoft/copilot-sdk';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { readToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
 import { AgentSession, subagentChatTitle } from '../../common/agent.js';
-import { getErrorResponsePart, getTurnError, FileEditKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildSubagentSessionUri, type ResponsePart, type StringOrMarkdown, type ToolCallResponsePart, type ToolResultContent } from '../../common/state/sessionState.js';
+import { getErrorResponsePart, getTurnError, FileEditKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildSubagentSessionUri, type ResponsePart, type StringOrMarkdown, type ToolCallResponsePart, type ToolResultContent } from '../../common/state/sessionState.js';
 import { appendSdkToolResultContent, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents as mapSessionEventsWithRouting, persistSdkToolResultResources, type IMapSessionEventsOptions } from '../../node/copilot/mapSessionEvents.js';
 import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copilot/copilotWorkspace.js';
+import { createStaticContextBlockedError } from '../../node/copilot/copilotSdkChatError.js';
 import { toSessionEvents, type ISessionEvent } from './copilotTestEvents.js';
 import { fusionMainPassTestData as mainPass, fusionTestData as fusion, fusionTestEvent as event } from './copilotFusionTestEvents.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
@@ -77,6 +78,43 @@ suite('mapSessionEvents — history replay', () => {
 			[undefined, undefined, undefined],
 			['copilot-cli-v1', undefined, undefined],
 		]);
+	});
+
+	test('replays whether a native view call named a file or a directory', async () => {
+		const views: Record<string, { readonly viewType?: string; readonly success?: boolean }> = {
+			file: { viewType: 'file' },
+			directory: { viewType: 'directory' },
+			failed: { viewType: 'file', success: false },
+			unreported: {},
+		};
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', data: { interactionId: 'message', content: 'Read files' } },
+			...Object.entries(views).flatMap(([toolCallId, { viewType, success = true }]): ISessionEvent[] => [
+				{ type: 'tool.execution_start', data: { toolCallId, toolName: 'view', arguments: { path: `/workspace/${toolCallId}` } } },
+				{ type: 'tool.execution_complete', data: { toolCallId, success, toolTelemetry: viewType ? { properties: { viewType } } : undefined } },
+			]),
+		];
+		const types = await Promise.all([undefined, new Set<string>()].map(async clientToolNames => {
+			const result = await mapSessionEvents(session, undefined, toSessionEvents(events), { clientToolNames });
+			return result.turns.flatMap(turn => turn.responseParts.flatMap(part =>
+				part.kind === ResponsePartKind.ToolCall ? [readToolCallMeta(part.toolCall)['vscode.viewedResourceType']] : []));
+		}));
+		assert.deepStrictEqual(types, [
+			[undefined, undefined, undefined, undefined],
+			['file', 'directory', undefined, undefined],
+		]);
+	});
+
+	test('replays a call to a tool the session does not offer with its own error code', async () => {
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents([
+			{ type: 'user.message', data: { interactionId: 'message', content: 'Read files' } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'invented', toolName: 'view_range', arguments: {} } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'invented', success: false, error: { message: 'Tool \'view_range\' does not exist.', code: 'failure' }, toolTelemetry: { properties: { failure_reason: 'not_found' } } } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'failed', toolName: 'view', arguments: { path: '/workspace/missing' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'failed', success: false, error: { message: 'Path does not exist', code: 'failure' } } },
+		]));
+		assert.deepStrictEqual(turns.flatMap(turn => turn.responseParts.flatMap(part =>
+			part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? [part.toolCall.error?.code] : [])), ['toolNotFound', 'failure']);
 	});
 
 	test('replays available MCP links through the recorded server channel', async () => {
@@ -355,6 +393,36 @@ suite('mapSessionEvents — history replay', () => {
 			});
 		});
 	}
+
+	test('restores a Fusion answer without a recorded task_complete start, and truncated tool work, in the right chats', async () => {
+		const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };
+		const markdown = (parts: readonly ResponsePart[] | undefined) => (parts ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []);
+		const restore = async (events: SessionEvent[]) => {
+			const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+				event('user.message', { content: 'Fix the parser.' }),
+				event('session.fusion_resolved', fusion.resolved),
+				event('assistant.fusion_phase_completed', fusion.phaseCompleted),
+				...events,
+			]);
+			return {
+				root: markdown(turns[0].responseParts).filter(item => item !== 'fusion:fusion-1:phase-1'),
+				phaseChat: markdown(subagentTurnsByToolCallId.get('fusion:fusion-1:phase-1')?.[0]?.responseParts),
+			};
+		};
+		assert.deepStrictEqual({
+			missingStart: await restore([
+				event('assistant.message', { messageId: 'm1', content: 'Final answer', toolRequests: [{ toolCallId: 'tc-complete', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: committed }),
+				event('tool.execution_complete', { toolCallId: 'tc-complete', success: true, result: { content: 'Done' }, fusion: committed }),
+				event('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' }),
+			]),
+			truncatedWork: await restore([
+				event('assistant.message', { messageId: 'm1', apiCallId: 'work', chunkCount: 2, chunkIndex: 0, content: 'Checking the parser', toolRequests: [{ toolCallId: 'tc-view', name: 'view', arguments: {} }], fusion: committed }),
+			]),
+		}, {
+			missingStart: { root: ['Final answer', '\n\n**Task completed:**\n\nDone.'], phaseChat: ['\n\n**Summary:**\n\nDone.'] },
+			truncatedWork: { root: [], phaseChat: ['Checking the parser', 'tc-view'] },
+		});
+	});
 
 	test('restores the runtime review of a committed Fusion task_complete', async () => {
 		const restore = async (phaseCompleted: SessionEventPayload<'assistant.fusion_phase_completed'>['data'], review: SessionEventPayload<'session.task_complete'>['data']) => {
@@ -730,11 +798,9 @@ suite('mapSessionEvents — history replay', () => {
 				{ type: 'assistant.message', data: { messageId: 'read-request', content: '', toolRequests: [{ toolCallId: 'tc-read', name: 'read_agent', arguments: { agent_id: agentId } }] } },
 			];
 			if (hasExecutionEvents) {
-				events.push(
-					{ type: 'tool.execution_start', data: { toolCallId: 'tc-read', toolName: 'read_agent', arguments: { agent_id: agentId } } },
-					{ type: 'tool.execution_complete', data: { toolCallId: 'tc-read', success: true } },
-				);
+				events.push({ type: 'tool.execution_start', data: { toolCallId: 'tc-read', toolName: 'read_agent', arguments: { agent_id: agentId } } });
 			}
+			events.push({ type: 'tool.execution_complete', data: { toolCallId: 'tc-read', success: true } });
 			events.push({
 				type: 'subagent.started', agentId, data: {
 					toolCallId: 'tc-task', agentName: 'research', agentDisplayName: 'catalog-perf', agentDescription: 'Profile the catalog',
@@ -760,13 +826,11 @@ suite('mapSessionEvents — history replay', () => {
 				{ type: 'user.message', data: { content: 'Review the result.' } },
 				{ type: 'assistant.message', data: { messageId: 'coordination', content: '', toolRequests: ['read_agent', 'write_agent'].map(name => ({ name, toolCallId: name, arguments: { agent_id: agentId } })) } },
 			];
-			if (hasExecutionEvents) {
-				for (const toolName of ['read_agent', 'write_agent']) {
-					events.push(
-						{ type: 'tool.execution_start', data: { toolCallId: toolName, toolName, arguments: { agent_id: agentId } } },
-						{ type: 'tool.execution_complete', data: { toolCallId: toolName, success: true } },
-					);
+			for (const toolName of ['read_agent', 'write_agent']) {
+				if (hasExecutionEvents) {
+					events.push({ type: 'tool.execution_start', data: { toolCallId: toolName, toolName, arguments: { agent_id: agentId } } });
 				}
+				events.push({ type: 'tool.execution_complete', data: { toolCallId: toolName, success: true } });
 			}
 			events.push(
 				{ type: 'subagent.started', agentId, data: { toolCallId: 'task', agentName: 'general-purpose', agentDisplayName: 'take-all', agentDescription: 'General purpose agent' } },
@@ -800,7 +864,68 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	}
 
+	test('restores completion notifications with the mapped child chats', async () => {
+		const chats = new Map([
+			['task-a', 'ahp-chat:/11111111-1111-5111-8111-111111111111'],
+			['task-b', 'ahp-chat:/22222222-2222-5222-8222-222222222222'],
+		]);
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents([
+			{ type: 'user.message', data: { content: 'Review' } },
+			{ type: 'system.notification', data: { content: 'Finished', kind: { type: 'agent_completed', agentId: 'agent-b', agentType: 'review', status: 'failed' } } },
+			{ type: 'subagent.started', agentId: 'agent-a', data: { toolCallId: 'task-a', agentName: 'review', agentDisplayName: 'First', agentDescription: '' } },
+			{ type: 'subagent.completed', agentId: 'agent-b', data: { toolCallId: 'task-b', agentName: 'review', agentDisplayName: 'Second' } },
+			{ type: 'system.notification', data: { content: 'Finished', kind: { type: 'agent_idle', agentId: 'agent-a', agentType: 'review' } } },
+		]), { resolveSubagentChatUri: toolCallId => chats.get(toolCallId)! });
+		assert.deepStrictEqual(turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.SystemNotification ? [part.content] : [])), [
+			'[Second](ahp-chat:/22222222-2222-5222-8222-222222222222) failed',
+			'[First](ahp-chat:/11111111-1111-5111-8111-111111111111) is complete',
+		]);
+	});
+
 	for (const hasExecutionEvents of [true, false]) {
+		test(`restores linked read recipients (${hasExecutionEvents ? 'execution events' : 'tool request fallback'})`, async () => {
+			const parameters = { agent_id: 'renderer-agent', wait: false };
+			const chat = 'ahp-chat:/11111111-1111-5111-8111-111111111111';
+			const { turns } = await mapSessionEvents(session, undefined, toSessionEvents([
+				{ type: 'user.message', data: { content: 'Read the review.' } },
+				{ type: 'assistant.message', data: { messageId: 'read-request', content: '', toolRequests: [{ toolCallId: 'tc-read', name: 'read_agent', arguments: parameters }] } },
+				...(hasExecutionEvents ? [{ type: 'tool.execution_start', data: { toolCallId: 'tc-read', toolName: 'read_agent', arguments: parameters } }] : []),
+				{ type: 'tool.execution_complete', data: { toolCallId: 'tc-read', success: true } },
+				{ type: 'subagent.started', agentId: 'renderer-agent', data: { toolCallId: 'renderer-task', agentName: 'code-review', agentDisplayName: 'Renderer reviewer', agentDescription: '' } },
+			]), { resolveSubagentChatUri: () => chat });
+			assert.deepStrictEqual(turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall
+				&& part.toolCall.toolCallId === 'tc-read' && part.toolCall.status === ToolCallStatus.Completed
+				? [{ invocation: part.toolCall.invocationMessage, completed: part.toolCall.pastTenseMessage, input: part.toolCall.toolInput }]
+				: [])), [{
+					invocation: { markdown: `Read agent [Renderer reviewer](${chat})` },
+					completed: { markdown: `Read agent [Renderer reviewer](${chat})` },
+					input: JSON.stringify(parameters, null, 2),
+				}]);
+		});
+
+		test(`restores linked write recipients (${hasExecutionEvents ? 'execution events' : 'tool request fallback'})`, async () => {
+			const parameters = { agent_ids: ['renderer-agent', 'history-agent'], message: 'Follow up' };
+			const events: ISessionEvent[] = [
+				{ type: 'user.message', data: { content: 'Continue the review.' } },
+				{ type: 'assistant.message', data: { messageId: 'write-request', content: '', toolRequests: [{ toolCallId: 'tc-write', name: 'write_agent', arguments: parameters }] } },
+				...(hasExecutionEvents ? [{ type: 'tool.execution_start', data: { toolCallId: 'tc-write', toolName: 'write_agent', arguments: parameters } }] : []),
+				{ type: 'tool.execution_complete', data: { toolCallId: 'tc-write', success: true } },
+				{ type: 'subagent.started', agentId: 'renderer-agent', data: { toolCallId: 'renderer-task', agentName: 'code-review', agentDisplayName: 'Renderer reviewer', agentDescription: '' } },
+				{ type: 'subagent.completed', agentId: 'history-agent', data: { toolCallId: 'history-task', agentName: 'code-review', agentDisplayName: 'History reviewer' } },
+			];
+			const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+				resolveSubagentChatUri: toolCallId => `ahp-chat:/opaque/${toolCallId}`,
+			});
+			assert.deepStrictEqual(turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall
+				&& part.toolCall.toolCallId === 'tc-write' && part.toolCall.status === ToolCallStatus.Completed
+				? [{ invocation: part.toolCall.invocationMessage, completed: part.toolCall.pastTenseMessage, input: part.toolCall.toolInput }]
+				: [])), [{
+					invocation: { markdown: 'Write to agents [Renderer reviewer](ahp-chat:/opaque/renderer-task), [History reviewer](ahp-chat:/opaque/history-task)' },
+					completed: { markdown: 'Write to agents [Renderer reviewer](ahp-chat:/opaque/renderer-task), [History reviewer](ahp-chat:/opaque/history-task)' },
+					input: JSON.stringify(parameters, null, 2),
+				}]);
+		});
+
 		test(`restores write recipients from background completion notifications (${hasExecutionEvents ? 'execution events' : 'tool request fallback'})`, async () => {
 			const parameters = { agent_ids: ['renderer-agent', 'history-agent'], message: 'Follow up' };
 			const events: ISessionEvent[] = [
@@ -808,11 +933,9 @@ suite('mapSessionEvents — history replay', () => {
 				{ type: 'assistant.message', data: { messageId: 'write-request', content: '', toolRequests: [{ toolCallId: 'tc-write', name: 'write_agent', arguments: parameters }] } },
 			];
 			if (hasExecutionEvents) {
-				events.push(
-					{ type: 'tool.execution_start', data: { toolCallId: 'tc-write', toolName: 'write_agent', arguments: parameters } },
-					{ type: 'tool.execution_complete', data: { toolCallId: 'tc-write', success: true } },
-				);
+				events.push({ type: 'tool.execution_start', data: { toolCallId: 'tc-write', toolName: 'write_agent', arguments: parameters } });
 			}
+			events.push({ type: 'tool.execution_complete', data: { toolCallId: 'tc-write', success: true } });
 			events.push(
 				{ type: 'system.notification', data: { content: 'Agent finished', kind: { type: 'agent_idle', agentId: 'renderer-agent', agentType: 'code-review', displayName: 'Renderer reviewer' } } },
 				{ type: 'system.notification', data: { content: 'Agent finished', kind: { type: 'agent_completed', agentId: 'history-agent', agentType: 'code-review', description: 'Review history', status: 'completed' } } },
@@ -1209,6 +1332,127 @@ suite('mapSessionEvents — history replay', () => {
 		}]);
 	});
 
+	test('restores a request that ended without an answer after a static-context block as that error', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Is this a vscode or runtime issue?' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.error', data: { errorType: 'query', errorCode: 'static_context_blocked', message: 'No response was returned.' } },
+			// Keep Going: the runtime commits the blocked phase's empty result without a `session.error`.
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+			// A request that recovered after a block, for example on another model, is unaffected.
+			{ type: 'user.message', id: 'turn-2', data: { interactionId: 'm2', content: 'Try again' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-3' } },
+			{ type: 'assistant.message', data: { messageId: 'm3', content: 'Answer' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-3' } },
+			// The last request is blocked too and is restored as the block rather than as interrupted.
+			{ type: 'user.message', id: 'turn-3', data: { interactionId: 'm4', content: 'Once more' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-4' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-4' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		const staticContextBlocked = createStaticContextBlockedError().message;
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-1', state: TurnState.Error, errors: ['No response was returned.', staticContextBlocked] },
+			{ id: 'turn-2', state: TurnState.Complete, errors: [] },
+			{ id: 'turn-3', state: TurnState.Error, errors: [staticContextBlocked] },
+		]);
+	});
+
+	test('restores a request that recovered from a static-context block and was then interrupted as interrupted', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: 'Running the build', toolRequests: [{ toolCallId: 'tc-1', name: 'bash' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'bash', arguments: {} } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.errorType] : []),
+		})), [{ state: TurnState.Error, errors: ['executionInterrupted'] }]);
+	});
+
+	test('restores a static-context block as recovered only after root answer text or a task_complete summary', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			// An empty final message is not an answer.
+			{ type: 'user.message', id: 'turn-empty', data: { interactionId: 'm1', content: 'First' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: '' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			// An accepted task_complete summary is an answer.
+			{ type: 'user.message', id: 'turn-task-complete', data: { interactionId: 'm3', content: 'Second' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', data: { messageId: 'm4', content: '', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'tc-done', success: true, result: { content: 'Done.' } } },
+			{ type: 'session.task_complete', data: { summary: 'Done.', success: true, outcome: 'completed' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-empty', state: TurnState.Error, errors: [createStaticContextBlockedError().message] },
+			{ id: 'turn-task-complete', state: TurnState.Complete, errors: [] },
+		]);
+	});
+
+	test('restores a static-context-blocked execution that a retry then answered as one turn keeping the error', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', timestamp: '2026-08-11T00:00:00.050Z', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:00:00.100Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:00:01.000Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:00:02.000Z', data: {} },
+			// Keep Going ten minutes later, on a model that fits.
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:10:00.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', timestamp: '2026-08-11T00:10:03.000Z', data: { messageId: 'm2', content: 'Answer' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:10:03.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:10:03.000Z', data: {} },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			duration: turn.duration,
+			parts: turn.responseParts.map(part => part.kind === ResponsePartKind.Error ? `error: ${part.error.message}` : part.kind === ResponsePartKind.Markdown ? `markdown: ${part.content}` : part.kind),
+		})), [{
+			id: 'turn-1',
+			state: TurnState.Complete,
+			duration: 5000,
+			parts: [`error: ${createStaticContextBlockedError().message}`, 'markdown: Answer'],
+		}]);
+	});
+
 	test('excludes host downtime when an interrupted execution resumes and is interrupted again', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
@@ -1325,6 +1569,59 @@ suite('mapSessionEvents — history replay', () => {
 		}]);
 	});
 
+	for (const withStart of [false, true]) {
+		test(`restores an aborted fetch without completion as skipped (execution start: ${withStart})`, async () => {
+			const arguments_ = { url: 'https://example.net' };
+			const { turns } = await mapSessionEvents(session, undefined, toSessionEvents([
+				{ type: 'user.message', data: { content: 'Fetch the page' } },
+				{ type: 'assistant.message', data: { content: '', toolRequests: [{ toolCallId: 'fetch', name: 'web_fetch', arguments: arguments_ }] } },
+				...(withStart ? [{ type: 'tool.execution_start' as const, data: { toolCallId: 'fetch', toolName: 'web_fetch', arguments: arguments_ } }] : []),
+				{ type: 'abort', data: { reason: 'user_initiated' } },
+				{ type: 'user.message', data: { content: 'Next request' } },
+				{ type: 'assistant.message', data: { content: 'Next answer' } },
+			]));
+
+			assert.deepStrictEqual({
+				states: turns.map(turn => turn.state),
+				tools: turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall ? [part.toolCall] : [])),
+			}, {
+				states: [TurnState.Cancelled, TurnState.Complete],
+				tools: [{
+					status: ToolCallStatus.Cancelled,
+					reason: ToolCallCancellationReason.Skipped,
+					toolCallId: 'fetch',
+					toolName: 'web_fetch',
+					displayName: 'Fetch Web Content',
+					intention: undefined,
+					invocationMessage: { markdown: 'Fetching [https://example.net](https://example.net)' },
+					toolInput: '{\n  "url": "https://example.net"\n}',
+					_meta: undefined,
+				}],
+			});
+		});
+	}
+
+	test('preserves recorded fetch outcomes when the turn is aborted', async () => {
+		const outcomes = await Promise.all([true, false].map(async success => {
+			const { turns } = await mapSessionEvents(session, undefined, toSessionEvents([
+				{ type: 'user.message', data: { content: 'Fetch the page' } },
+				{ type: 'assistant.message', data: { content: '', toolRequests: [{ toolCallId: 'fetch', name: 'web_fetch', arguments: { url: 'https://example.net' } }] } },
+				{ type: 'tool.execution_complete', data: { toolCallId: 'fetch', success, ...(success ? { result: { content: 'Page title' } } : { error: { message: 'Fetch failed' } }) } },
+				{ type: 'abort', data: { reason: 'user_initiated' } },
+			]));
+			return turns.flatMap(turn => turn.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? [{
+				status: part.toolCall.status,
+				success: part.toolCall.success,
+				pastTenseMessage: part.toolCall.pastTenseMessage,
+				content: part.toolCall.content,
+			}] : []));
+		}));
+		assert.deepStrictEqual(outcomes, [
+			[{ status: ToolCallStatus.Completed, success: true, pastTenseMessage: { markdown: 'Fetched [https://example.net](https://example.net)' }, content: [{ type: ToolResultContentType.Text, text: 'Page title' }] }],
+			[{ status: ToolCallStatus.Completed, success: false, pastTenseMessage: '"Fetch Web Content" failed', content: [{ type: ToolResultContentType.Text, text: 'Fetch failed' }] }],
+		]);
+	});
+
 	test('a regular tool still renders as a tool call', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', data: { interactionId: 'm1', content: 'hi' } },
@@ -1396,6 +1693,25 @@ suite('mapSessionEvents — history replay', () => {
 				pastTenseMessage: displayName,
 				meta: { mcpServerName: 'GitHub', mcpToolName: 'issue_read' },
 			});
+		});
+	}
+
+	for (const source of ['toolRequest', 'execution_start'] as const) {
+		test(`restores the MCP server display name from ${source}`, async () => {
+			const serverName = 'github-copilot-connector-9839aae413778b24b512';
+			const toolName = `${serverName}-slack_read_thread`;
+			const mcp = { mcpServerName: serverName, mcpServerDisplayName: 'Slack', mcpToolName: 'slack_read_thread' };
+			const events: ISessionEvent[] = [
+				{ type: 'user.message', data: { interactionId: 'm1', content: 'Read the thread' } },
+				{ type: 'assistant.message', data: { messageId: 'm2', content: '', toolRequests: [{ toolCallId: 'tc-mcp', name: toolName, ...(source === 'toolRequest' ? mcp : {}) }] } },
+				...(source === 'execution_start' ? [{ type: 'tool.execution_start', data: { toolCallId: 'tc-mcp', toolName, ...mcp } } satisfies ISessionEvent] : []),
+				{ type: 'tool.execution_complete', data: { toolCallId: 'tc-mcp', success: true, result: { content: 'Thread' } } },
+			];
+
+			const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+			const part = turns[0].responseParts[0];
+			assert.ok(part.kind === ResponsePartKind.ToolCall);
+			assert.deepStrictEqual(readToolCallMeta(part.toolCall), { mcpServerName: serverName, 'vscode.mcpServerDisplayName': 'Slack', mcpToolName: 'slack_read_thread' });
 		});
 	}
 
@@ -2518,6 +2834,25 @@ suite('mapSessionEvents — history replay', () => {
 		}
 	}
 
+	test('a message the host sent for an automation, an agent or itself starts a turn, unlike a runtime injection', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'automation-event', data: { content: 'Run the nightly task', source: 'automation-ahp-automation:/nightly', clientTurnId: 'turn-1' } },
+			{ type: 'assistant.message', data: { content: 'Done.', toolRequests: [] } },
+			{ type: 'user.message', id: 'injected-event', data: { content: 'Continue', source: 'system' } },
+			{ type: 'user.message', id: 'agent-event', data: { content: 'Review this', source: 'agent-copilot:/coordinator', clientTurnId: 'turn-2' } },
+			{ type: 'user.message', id: 'injected-agent-event', data: { content: 'Injected context', source: 'agent' } },
+			{ type: 'user.message', id: 'system-event', data: { content: 'Continue in the requested workspace.', source: 'system', clientTurnId: 'turn-3' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({ id: turn.id, message: turn.message.text })), [
+			{ id: 'automation-event', message: 'Run the nightly task' },
+			{ id: 'agent-event', message: 'Review this' },
+			{ id: 'system-event', message: 'Continue in the requested workspace.' },
+		]);
+	});
+
 	test('synthetic user messages do not start a new turn', async () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event-1', data: { interactionId: 'interaction-1', content: 'Use the skill' } },
@@ -2550,6 +2885,69 @@ suite('mapSessionEvents — history replay', () => {
 					{ kind: ResponsePartKind.Markdown, content: 'You are welcome.' },
 				],
 			},
+		]);
+	});
+
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'autopilot', agentAuthored: true } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
+	});
+
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its predicted marker, and its note never shows in history; other host automation is not, and keeps all its text', async () => {
+		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+		const ask = (toolCallId: string, answer: string, content: string, predicted?: string): ISessionEvent[] => [
+			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content }, ...(predicted ? { toolTelemetry: { properties: { predicted } } } : {}) } },
+		];
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`, 'true'),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual({
+			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
+			note: JSON.stringify(turns).includes('The user is away'),
+			kept: JSON.stringify(turns).includes('<system_reminder>an example</system_reminder>'),
+		}, {
+			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
+			shown: true,
+			note: false,
+			kept: true,
+		});
+	});
+
+	test('an answer whose record is marked predicted is labeled once: by its record when no tool event of its call was kept, as in a staged Fusion pass, else by its completion', async () => {
+		const record = (toolCallId: string, answer: string): ISessionEvent => ({ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, predicted: true, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } });
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			record('ask-staged', 'greetings.py'),
+			{ type: 'tool.execution_start', data: { toolCallId: 'ask-kept', toolName: 'ask_user', arguments: { question: 'Which helper file?' } } },
+			record('ask-kept', 'salutations.py'),
+			{ type: 'tool.execution_complete', data: { toolCallId: 'ask-kept', success: true, result: { content: 'User selected: salutations.py' }, toolTelemetry: { properties: { predicted: 'true' } } } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind), [
+			'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, 'Answered by your assistant: salutations.py', ResponsePartKind.Markdown,
 		]);
 	});
 
@@ -2644,6 +3042,27 @@ suite('mapSessionEvents — history replay', () => {
 				{ kind: ResponsePartKind.Markdown, content: 'Late completion.' },
 			],
 		}]);
+	});
+
+	test('restores gateway errors across split model selections without carrying attribution across a Copilot resume', async () => {
+		const providerId = 'modelsource~example';
+		const events: ISessionEvent[] = [
+			{ type: 'session.start', data: { providerId, selectedModel: 'org/model' } },
+			{ type: 'user.message', id: 'one', data: { content: 'First' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Rejected' } },
+			{ type: 'session.model_change', data: { providerId, newModel: 'org/other' } },
+			{ type: 'user.message', id: 'two', data: { content: 'Second' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 403, message: 'Denied' } },
+			{ type: 'session.resume', data: { providerId: 'github_copilot', selectedModel: 'gpt-5' } },
+			{ type: 'user.message', id: 'three', data: { content: 'Third' } },
+			{ type: 'session.error', data: { errorType: 'authentication', statusCode: 401, message: 'Copilot' } },
+		];
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+		assert.deepStrictEqual(turns.map(turn => getTurnError(turn)?._meta?.chatError), [
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 401 } },
+			{ fetchError: { type: 'agent_unauthorized', modelSourceStatusCode: 403 } },
+			{ fetchError: { type: 'agent_unauthorized', reason: 'Copilot', requestId: '', capiError: { code: undefined, message: 'Copilot' } } },
+		]);
 	});
 
 	test('restores a request error as terminal turn state', async () => {
@@ -2785,6 +3204,42 @@ suite('mapSessionEvents — subagent routing', () => {
 	function partKinds(parts: readonly ResponsePart[]): Array<{ kind: ResponsePartKind; content?: string }> {
 		return parts.map(p => p.kind === ResponsePartKind.Markdown ? { kind: p.kind, content: p.content } : { kind: p.kind });
 	}
+
+	test('retains interrupted subagent discovery and partial history without a tool completion', async () => {
+		const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, toSessionEvents([
+			{ type: 'user.message', data: { content: 'Inspect the implementation' } },
+			{ type: 'assistant.message', data: { content: '', toolRequests: [{ toolCallId: 'task', name: 'task', arguments: { description: 'Inspect the implementation', agent_type: 'explore' } }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'task', toolName: 'task' } },
+			{ type: 'subagent.started', agentId: 'worker', data: { toolCallId: 'task', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Explores' } },
+			{ type: 'user.message', agentId: 'worker', data: { content: 'Inspect the implementation' } },
+			{ type: 'assistant.message', agentId: 'worker', data: { content: 'Partial findings' } },
+			{ type: 'abort', data: { reason: 'user_initiated' } },
+		]));
+		assert.deepStrictEqual({
+			parentState: turns[0].state,
+			calls: turns.flatMap(turn => turn.responseParts.flatMap(part =>
+				part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? [{
+					status: part.toolCall.status,
+					success: part.toolCall.success,
+					content: part.toolCall.content,
+				}] : [])),
+			child: subagentTurnsByToolCallId.get('task')?.map(turn => ({ message: turn.message.text, parts: partKinds(turn.responseParts) })),
+		}, {
+			parentState: TurnState.Cancelled,
+			calls: [{
+				status: ToolCallStatus.Completed,
+				success: false,
+				content: [{
+					type: ToolResultContentType.Subagent,
+					resource: 'copilot:/test-session/subagent/task',
+					title: 'Explore',
+					agentName: 'explore',
+					description: 'Explores',
+				}],
+			}],
+			child: [{ message: 'Inspect the implementation', parts: [{ kind: ResponsePartKind.Markdown, content: 'Partial findings' }] }],
+		});
+	});
 
 	// The SDK migrated subagent correlation from the deprecated
 	// `data.parentToolCallId` to an envelope-level `agentId`. Newer session

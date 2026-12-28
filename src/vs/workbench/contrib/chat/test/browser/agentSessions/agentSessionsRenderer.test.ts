@@ -24,6 +24,8 @@ import { AgentSessionStatus, IAgentSession } from '../../../browser/agentSession
 import { AgentSessionProviders } from '../../../browser/agentSessions/agentSessions.js';
 import { MarkAgentSessionDoneAction, RestoreAgentSessionAction } from '../../../browser/agentSessions/agentSessionsActions.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { IChatSessionAttentionService } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { ChatSessionAttentionService } from '../../../browser/sessionObserver/chatSessionAttentionService.js';
 import { IMenuService, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../../platform/actions/common/menuService.js';
 import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
@@ -77,11 +79,16 @@ suite('AgentSessionsRenderer', () => {
 		const template = renderer.renderTemplate(contents);
 		store.add({ dispose: () => renderer.disposeTemplate(template) });
 
-		assert.deepStrictEqual([...row.classList], [
-			'monaco-list-row',
-			'agent-session-list-row',
-			'agent-session-item-row',
-		]);
+		const marker = contents.querySelector('.agent-session-attention-indicator');
+		assert.deepStrictEqual({
+			rowClasses: [...row.classList],
+			markerTag: marker?.tagName,
+			markerAriaHidden: marker?.getAttribute('aria-hidden'),
+		}, {
+			rowClasses: ['monaco-list-row', 'agent-session-list-row', 'agent-session-item-row'],
+			markerTag: 'SPAN',
+			markerAriaHidden: 'true',
+		});
 	});
 
 	test('adds section classes when the container is a sticky row', () => {
@@ -108,6 +115,8 @@ suite('AgentSessionsRenderer', () => {
 		store.add(registerAction2(RestoreAgentSessionAction));
 		instantiationService.stub(IChatSessionsService, new class extends mock<IChatSessionsService>() { });
 		instantiationService.stub(IVoicePlaybackService, new class extends mock<IVoicePlaybackService>() { });
+		const attention = store.add(instantiationService.createInstance(ChatSessionAttentionService));
+		instantiationService.stub(IChatSessionAttentionService, attention);
 		const sessionRenderer = store.add(instantiationService.createInstance(
 			AgentSessionRenderer,
 			{ disableHover: true, getHoverPosition: () => HoverPosition.BELOW },
@@ -164,6 +173,11 @@ suite('AgentSessionsRenderer', () => {
 		const changed = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);
 		renderer.renderElement(node, 0, template);
 		await changed;
+		attention.setAttention(chat.resource, { icon: Codicon.sparkle, tooltip: 'Review the steer' });
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), true);
+		assert.strictEqual(template.attentionIndicator.title, 'Review the steer');
+		attention.setAttention(chat.resource, undefined);
+		assert.strictEqual(template.attentionIndicator.classList.contains('visible'), false);
 		const actionLabels = () => [...template.element.querySelectorAll('.agent-session-title-toolbar .action-label')].map(action => action.getAttribute('aria-label'));
 		const completion = actionLabels();
 		const restoreChanged = Event.toPromise(template.titleToolbar.onDidChangeMenuItems, listeners);
@@ -182,6 +196,8 @@ suite('AgentSessionsRenderer', () => {
 			hasChatIcon: !!template.element.querySelector('.agent-session-chat-icon'),
 			hasNeutralChatIcon: !!template.element.querySelector('.codicon-circle-small-filled'),
 			hasDetails: !!template.element.querySelector('.agent-session-details-row'),
+			markerTag: template.element.querySelector('.agent-session-attention-indicator')?.tagName,
+			markerAriaHidden: template.element.querySelector('.agent-session-attention-indicator')?.getAttribute('aria-hidden'),
 			completion,
 			restore,
 			unsupported: actionLabels(),
@@ -192,6 +208,8 @@ suite('AgentSessionsRenderer', () => {
 			hasChatIcon: true,
 			hasNeutralChatIcon: true,
 			hasDetails: false,
+			markerTag: 'SPAN',
+			markerAriaHidden: 'true',
 			completion: ['Mark as Done'],
 			restore: ['Restore'],
 			unsupported: [],

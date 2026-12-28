@@ -11,15 +11,14 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
-import { IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
 import { onboardingScenarioRegistry } from '../../../../workbench/contrib/onboarding/common/onboardingRegistry.js';
 import { IOnboardingScenarioService } from '../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { IWorkbenchAssignmentService } from '../../../../workbench/services/assignment/common/assignmentService.js';
 import { IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
-import { getMainWindowHost, ISessionHostService } from '../../../services/sessions/browser/sessionHost.js';
-import { INewSessionComposerService } from '../../chat/browser/newSessionComposerService.js';
-import { IGitHubService } from '../../github/browser/githubService.js';
+import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { getMainWindowHost, ISessionHostService } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
+import { IGitHubService } from '../../../../workbench/contrib/sessions/browser/github/githubService.js';
 import { NewSessionViewV3PromptRunner } from './newSessionViewV3Prompt.js';
 import { NewSessionViewTourTrigger } from './newSessionViewTourTrigger.js';
 import { createNewSessionViewV3Tour, NEW_SESSION_VIEW_V3_TOUR_ID } from './tours/newSessionViewV3Tour.js';
@@ -37,7 +36,6 @@ class NewSessionViewV3TourContribution extends Disposable implements IWorkbenchC
 		@IChatEntitlementService chatEntitlementService: IChatEntitlementService,
 		@INewSessionComposerService private readonly _newSessionComposerService: INewSessionComposerService,
 		@IWorkbenchAssignmentService assignmentService: IWorkbenchAssignmentService,
-		@IGitService gitService: IGitService,
 		@IFileService fileService: IFileService,
 		@IGitHubService gitHubService: IGitHubService,
 		@ITelemetryService telemetryService: ITelemetryService,
@@ -61,7 +59,6 @@ class NewSessionViewV3TourContribution extends Disposable implements IWorkbenchC
 			configurationService,
 			mainWindowSession,
 			this._newSessionComposerService,
-			gitService,
 			fileService,
 			gitHubService,
 			telemetryService,

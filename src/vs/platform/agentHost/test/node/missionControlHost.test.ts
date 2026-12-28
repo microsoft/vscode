@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { hostname } from 'os';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -29,7 +30,7 @@ import { IAgentHostProviderService } from '../../node/agentHostProviderService.j
 import { IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentHostStateManager, IAgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { MissionControlEnvironment, type IMissionControlEnvironmentHost, type IMissionControlRelayDiagnostic } from '../../node/missionControl/missionControlEnvironment.js';
-import { getMissionControlEnvironmentName, MissionControlHost, type MissionControlOperationClassification, type MissionControlPublishSummaryClassification } from '../../node/missionControl/missionControlHost.js';
+import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, MissionControlHost, type MissionControlOperationClassification, type MissionControlPublishSummaryClassification } from '../../node/missionControl/missionControlHost.js';
 import { MissionControlProtocolServer } from '../../node/missionControl/missionControlProtocolServer.js';
 import { MissionControlProjects } from '../../node/missionControl/missionControlProjects.js';
 import { missionControlSessionConfigAdapter } from '../../node/missionControl/missionControlSessionConfig.js';
@@ -41,7 +42,9 @@ import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol
 import { ProtocolServerHandler, type IProtocolServerConfig } from '../../node/protocolServerHandler.js';
 import { AhpJsonlLogger, AhpJsonlLogRetention } from '../../common/ahpJsonlLogger.js';
 import { IFileService } from '../../../files/common/files.js';
-import { MISSION_CONTROL_AHP_LOG_ID } from '../../common/missionControlEnvironment.js';
+import { MISSION_CONTROL_AHP_LOG_ID, MissionControlUseLocalCredentialsConfigKey } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, GITHUB_ENVIRONMENTS_POLICY_KEY, readGitHubEnvironmentsHostPolicy, tenantSlugFromGheComHost } from '../../common/missionControlRemoteControlPolicy.js';
+import { ICopilotApiService } from '../../node/shared/copilotApiService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
@@ -51,6 +54,9 @@ import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { MissionControlSessionPublisher } from '../../node/missionControl/missionControlSessionPublisher.js';
 import { AgentHostAuthenticationScope } from '../../node/agentHostAuthenticationScope.js';
 import { captureCredentialSource } from '../../common/agentHostCredentials.js';
+import { AgentHostCompletions, CompletionTriggerCharacter, IAgentHostCompletions } from '../../node/agentHostCompletions.js';
+import { CompletionItemKind } from '../../common/state/protocol/commands.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('Mission Control host integration', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -86,13 +92,24 @@ suite('Mission Control host integration', () => {
 		assert.strictEqual(getMissionControlEnvironmentName(product), `${hostname().replace(/\.local$/i, '')} (VS Code Insiders)`);
 	});
 
-	function createHost(instantiation = store.add(new TestInstantiationService()), stateManager?: AgentHostStateManager, providers?: IAgentHostProviderService, agentService?: IAgentService, quality: IProductService['quality'] = 'stable', sessionDataService?: ISessionDataService) {
+	test('keeps a client-supplied name as given', () => {
+		const product = new class extends mock<IProductService>() {
+			override readonly quality = 'insider';
+		}();
+		assert.strictEqual(formatMissionControlEnvironmentName(product, 'build.local'), 'build.local (VS Code Insiders)');
+	});
+
+	function createHost(instantiation = store.add(new TestInstantiationService()), stateManager?: AgentHostStateManager, providers?: IAgentHostProviderService, agentService?: IAgentService, quality: IProductService['quality'] = 'stable', sessionDataService?: ISessionDataService, copilotApiService?: ICopilotApiService) {
 		const counts = { requests: 0, handlers: 0 };
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
 		const rootConfigChanged = store.add(new Emitter<void>());
 		const rootValues: Record<string, unknown> = {};
 		instantiation.stub(IAgentConfigurationService, new class extends mock<IAgentConfigurationService>() {
 			override readonly onDidRootConfigChange = rootConfigChanged.event;
+			override publishRootTransientValues(patch: Readonly<Record<string, unknown>>): void {
+				Object.assign(rootValues, patch);
+				rootConfigChanged.fire();
+			}
 			override getRootValue<D extends SchemaDefinition, K extends keyof D & string>(
 				schema: ISchema<D>, key: K,
 			): SchemaValue<D[K]> | undefined {
@@ -123,11 +140,12 @@ suite('Mission Control host integration', () => {
 			override readonly onDidChange = Event.None;
 			override getApiBaseUri(): string { return 'https://api.github.com'; }
 			override getCopilotResource() { return { resource: 'https://api.github.com', scopes_supported: ['read:user'] }; }
+			override getRepoResource() { return { resource: 'https://api.github.com/repos', scopes_supported: ['repo'] }; }
 		}());
 		instantiation.stub(IAgentService, agentService ?? new class extends mock<IAgentService>() { }());
 		instantiation.stub(IAgentHostStateManager, stateManager ?? new class extends mock<AgentHostStateManager>() { }());
 		instantiation.stub(IAgentHostChatOwnershipService, stateManager ? createTestChatOwnershipService(stateManager) : new class extends mock<IAgentHostChatOwnershipService>() { }());
-		instantiation.stub(IAgentHostGitService, new class extends mock<IAgentHostGitService>() { }());
+		instantiation.stub(IAgentHostGitService, new TestAgentHostGitService());
 		instantiation.stub(ISessionDataService, sessionDataService ?? new class extends mock<ISessionDataService>() { }());
 		instantiation.stub(IAgentHostProviderService, providers ?? new class extends mock<IAgentHostProviderService>() { }());
 		instantiation.stubInstance(MissionControlProjects, new class extends mock<MissionControlProjects>() {
@@ -135,13 +153,20 @@ suite('Mission Control host integration', () => {
 			override dispose(): void { }
 		}());
 		instantiation.stub(ILogService, new NullLogService());
+		const completions = store.add(instantiation.createInstance(AgentHostCompletions));
+		instantiation.stub(IAgentHostCompletions, completions);
 		const credentialValidations: string[] = [];
 		const authentication = store.add(new AgentHostAuthenticationService(new NullLogService(), async (_url, init) => {
 			credentialValidations.push(new Headers(init?.headers).get('Authorization') ?? '');
 			return Response.json({ id: 123, type: 'User' });
+		}, {
+			isEnabled: () => rootValues[MissionControlUseLocalCredentialsConfigKey] === true,
+			getResources: () => [{ resource: 'https://api.github.com', scopes_supported: ['read:user'] }, { resource: 'https://api.github.com/repos', scopes_supported: ['repo'] }],
+			onDidChange: rootConfigChanged.event,
 		}));
 		instantiation.stub(IAgentHostAuthenticationService, authentication);
 		instantiation.stub(IFileService, new class extends mock<IFileService>() { }());
+		instantiation.stub(ICopilotApiService, copilotApiService ?? new class extends mock<ICopilotApiService>() { }());
 		instantiation.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
 			override publicLog2(eventName: string, data?: ITelemetryData): void {
 				events.push({ eventName, data });
@@ -156,7 +181,7 @@ suite('Mission Control host integration', () => {
 				return toDisposable(() => handler.dispose());
 			},
 		}));
-		return { host, counts, events, rootValues, rootConfigChanged, authentication, credentialValidations };
+		return { host, counts, events, rootValues, rootConfigChanged, authentication, credentialValidations, completions };
 	}
 
 	suite('bounded publish telemetry', () => {
@@ -441,12 +466,12 @@ suite('Mission Control host integration', () => {
 		store.add(mirror.attach(event => { events.push(event); }));
 		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
-		return { state, mirror, publisher, events, clock };
+		return { host, state, mirror, publisher, events, clock };
 	}
 
 	test('publishes canonical repository metadata on the first host frame without changing the local project', async () => {
 		const folder = URI.file('/checkout');
-		const git = new class extends mock<IAgentHostGitService>() {
+		const git = new class extends TestAgentHostGitService {
 			override async getRepositoryRoot() { return folder; }
 			override async getFetchRemotes() { return [{ name: 'origin', url: 'git@github.com:microsoft/vscode.git' }]; }
 		}();
@@ -536,6 +561,88 @@ suite('Mission Control host integration', () => {
 			[{ channel: session, action: { type: ActionType.SessionTitleChanged, title: 'Renamed' }, serverSeq: f.state.serverSeq }]);
 	});
 
+	for (const evicted of [false, true]) {
+		test(`archives an archived session's task once Mission Control ingests its publication, not before${evicted ? ', even after the session is evicted' : ''}`, async () => {
+			const f = createMirror();
+			const session = 'ahp-session:/archived';
+			const api = 'cmc_internal/api/agents';
+			// The task stays archived until Mission Control ingests the publication, which reactivates it.
+			const task = { archived: true };
+			const requests: string[] = [];
+			const requestApi = sinon.stub(f.host.environment, 'requestApi').callsFake(async (method, path) => {
+				requests.push(`${method} ${path}`);
+				if (path.startsWith(`${api}/sessions?`)) {
+					return { data: { sessions: [{ id: 's1', task_id: 't1', ahp_resource_uri: session }] } };
+				}
+				if (path.startsWith(`${api}/tasks/batch?`)) {
+					return { data: { tasks: [{ id: 't1', archived_at: task.archived ? '2026-10-07T18:00:00Z' : null, session_count: 1 }] } };
+				}
+				task.archived = true;
+				return { data: {} };
+			});
+			store.add(toDisposable(() => requestApi.restore()));
+			f.state.restoreSession({ resource: session, defaultChat: buildDefaultChatUri(session), provider: 'copilotcli', title: 'Archived', status: SessionStatus.Idle | SessionStatus.IsArchived, createdAt: '2026-10-07T18:00:00Z', modifiedAt: '2026-10-07T18:00:00Z' }, [], creationTimeChatStorageResource);
+			f.state.dispatchServerAction(session, { type: ActionType.SessionTitleChanged, title: 'Renamed' });
+			await f.publisher.registerSession(session);
+			await f.clock.tickAsync(2_100);
+			const beforeIngestion = [...requests];
+			if (evicted) {
+				f.state.removeSession(session);
+			}
+			task.archived = false;
+			f.mirror.ingestAck({ watermarks: { [session]: { ahp: f.mirror.getSessionStatus(session).publishedSeq } } });
+			await f.clock.tickAsync(2_100);
+			assert.deepStrictEqual({ beforeIngestion, requests, archived: task.archived }, {
+				beforeIngestion: [],
+				requests: [`GET ${api}/sessions?environment_id=env&page_size=100`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+				archived: true,
+			});
+		});
+	}
+
+	test('archives a locally archived session\'s task again once Mission Control ingests its archived publication, not on acknowledging earlier frames', async () => {
+		const f = createMirror();
+		const session = 'ahp-session:/archiving';
+		const api = 'cmc_internal/api/agents';
+		const task = { archived: false };
+		const requests: string[] = [];
+		const requestApi = sinon.stub(f.host.environment, 'requestApi').callsFake(async (method, path) => {
+			requests.push(`${method} ${path}`);
+			if (path.startsWith(`${api}/sessions?`)) {
+				return { data: { sessions: [{ id: 's1', task_id: 't1', ahp_resource_uri: session }] } };
+			}
+			if (path.startsWith(`${api}/tasks/batch?`)) {
+				return { data: { tasks: [{ id: 't1', archived_at: task.archived ? '2026-10-07T18:00:00Z' : null, session_count: 1 }] } };
+			}
+			task.archived = true;
+			return { data: {} };
+		});
+		store.add(toDisposable(() => requestApi.restore()));
+		f.state.restoreSession({ resource: session, defaultChat: buildDefaultChatUri(session), provider: 'copilotcli', title: 'Archiving', status: SessionStatus.Idle, createdAt: '2026-10-07T18:00:00Z', modifiedAt: '2026-10-07T18:00:00Z' }, [], creationTimeChatStorageResource);
+		f.state.dispatchServerAction(session, { type: ActionType.SessionTitleChanged, title: 'Renamed' });
+		await f.publisher.registerSession(session);
+		await f.clock.tickAsync(10);
+		const beforeArchive = f.mirror.getSessionStatus(session).publishedSeq;
+		f.state.dispatchServerAction(session, { type: ActionType.SessionIsArchivedChanged, isArchived: true });
+		await f.clock.tickAsync(2_100);
+		const archived = [...requests];
+		// Mission Control acknowledges the frames published before the archive only after the local archive is synced.
+		f.mirror.ingestAck({ watermarks: { [session]: { ahp: beforeArchive } } });
+		await f.clock.tickAsync(2_100);
+		const earlierAcknowledged = [...requests];
+		// Ingesting the archived publication reactivates the task.
+		task.archived = false;
+		f.mirror.ingestAck({ watermarks: { [session]: { ahp: f.mirror.getSessionStatus(session).publishedSeq } } });
+		await f.clock.tickAsync(2_100);
+		const list = `GET ${api}/sessions?environment_id=env&page_size=100`;
+		assert.deepStrictEqual({ archived, earlierAcknowledged, requests, taskArchived: task.archived }, {
+			archived: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			earlierAcknowledged: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			requests: [list, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`, `GET ${api}/tasks/batch?task_ids=t1`, `POST ${api}/tasks/t1/archive`],
+			taskArchived: true,
+		});
+	});
+
 	test('constructs in a built product without starting registration before opt-in', async () => {
 		const { host, counts } = createHost();
 		await host.environment.configure(undefined);
@@ -567,7 +674,7 @@ suite('Mission Control host integration', () => {
 	}
 
 	for (const useLocalCredentials of [false, true]) {
-		test(`uses ${useLocalCredentials ? 'local' : 'client'} Copilot credentials without replacing repository credentials`, async () => {
+		test(`uses ${useLocalCredentials ? 'local' : 'client'} credentials for both Copilot and repositories`, async () => {
 			const instantiation = store.add(new TestInstantiationService());
 			const creations = sinon.spy(instantiation, 'createInstance');
 			store.add(toDisposable(() => creations.restore()));
@@ -577,13 +684,17 @@ suite('Mission Control host integration', () => {
 			const { authentication, credentialValidations } = createHost(instantiation);
 			const resource = 'https://api.github.com';
 			const repository = `${resource}/repos`;
+			const mcp = 'https://mcp.example.test';
 			const provider = new class extends mock<IAgent>() {
-				override getProtectedResources() { return [{ resource }]; }
+				override getProtectedResources() { return [{ resource }, { resource: repository }]; }
 				override async authenticate() { return true; }
 			}();
 			await authentication.authenticate({ resource, token: 'desktop-token', scopes: ['read:user'] }, [provider]);
+			await authentication.authenticate({ resource: repository, token: 'desktop-repository-token', scopes: ['repo'] }, [provider]);
 			const environment = creations.getCalls().find(call => call.args[0] === MissionControlEnvironment)!.args[1] as IMissionControlEnvironmentHost;
-			store.add(environment.attach(new class extends mock<MissionControlProtocolServer>() { }(), [], () => [], () => [], undefined, useLocalCredentials));
+			assert.ok(environment.configureExecutionAuthentication);
+			environment.configureExecutionAuthentication(useLocalCredentials);
+			store.add(environment.attach(new class extends mock<MissionControlProtocolServer>() { }(), [], () => [], () => []));
 			const config = creations.getCalls().find(call => call.args[0] === ProtocolServerHandler)!.args[4] as IProtocolServerConfig;
 			const principal = { apiOrigin: resource, userId: '123' };
 			const resolveCredentials = config.resolveRelayCredentials;
@@ -594,29 +705,36 @@ suite('Mission Control host integration', () => {
 				resolveCredentials ? target => resolveCredentials(principal, target) : undefined,
 			));
 			await scope.authenticate({ resource, token: 'ios-token', scopes: ['mobile-scope'] }, [resource, repository]);
+			const repositoryWithoutClientAuthentication = scope.getCredential({ resource: repository })?.token;
 			await scope.authenticate({ resource: repository, token: 'ios-repository-token' }, [resource, repository]);
+			await scope.authenticate({ resource: mcp, token: 'mcp-token' }, [mcp]);
 			const captured = captureCredentialSource(scope, [{ resource }]);
 			assert.deepStrictEqual({
 				scoped: config.scopedRelayCredentials,
 				delegated: !!config.resolveRelayCredentials,
+				automationsUseHostCredentials: config.relayAutomationsUseHostCredentials,
 				copilot: captured.getCredential({ resource })?.token,
 				repository: scope.getCredential({ resource: repository })?.token,
+				repositoryWithoutClientAuthentication,
 				validations: credentialValidations,
 				desktop: authentication.getAuthToken({ resource, scopes: ['read:user'] }),
+				mcp: scope.getCredential({ resource: mcp })?.token,
 			}, {
 				scoped: true,
 				delegated: useLocalCredentials,
+				automationsUseHostCredentials: useLocalCredentials,
 				copilot: useLocalCredentials ? 'desktop-token' : 'ios-token',
-				repository: 'ios-repository-token',
-				validations: useLocalCredentials ? ['Bearer desktop-token'] : [],
+				repository: useLocalCredentials ? 'desktop-repository-token' : 'ios-repository-token',
+				repositoryWithoutClientAuthentication: useLocalCredentials ? 'desktop-repository-token' : undefined,
+				validations: [],
 				desktop: 'desktop-token',
+				mcp: 'mcp-token',
 			});
 			if (useLocalCredentials) {
 				assert.ok(resolveCredentials);
-				await assert.rejects(resolveCredentials({ ...principal, userId: '456' }, resource), { code: AhpErrorCodes.AuthRequired });
+				const differentRecordedOwner = await resolveCredentials({ ...principal, userId: '456' }, resource);
+				assert.strictEqual(differentRecordedOwner?.getCredential({ resource })?.token, 'desktop-token');
 				await authentication.authenticate({ resource, token: 'rotated-desktop-token', scopes: ['read:user'] }, [provider]);
-				assert.strictEqual(scope.getCredential({ resource }), undefined);
-				await scope.authenticate({ resource, token: 'ios-token' }, [resource]);
 				const rotated = captureCredentialSource(scope, [{ resource }]);
 				assert.strictEqual(rotated.getCredential({ resource })?.token, 'rotated-desktop-token');
 				await authentication.authenticate({ resource, token: '', scopes: ['read:user'] }, [provider]);
@@ -630,14 +748,19 @@ suite('Mission Control host integration', () => {
 		});
 	}
 
-	test('does not advertise or forward host-wide diagnostic logs on Mission Control ingress', () => {
+	test('advertises registered completions, terminal commands and host extensions without forwarding the host diagnostic log stream', () => {
 		const instantiation = store.add(new TestInstantiationService());
 		const creations = sinon.spy(instantiation, 'createInstance');
 		store.add(toDisposable(() => creations.restore()));
 		instantiation.stubInstance(ProtocolServerHandler, new class extends mock<ProtocolServerHandler>() {
 			override dispose(): void { }
 		}());
-		createHost(instantiation);
+		const { completions } = createHost(instantiation);
+		store.add(completions.registerProvider({
+			kinds: new Set([CompletionItemKind.UserMessage]),
+			triggerCharacters: [CompletionTriggerCharacter.Slash, CompletionTriggerCharacter.File],
+			async provideCompletionItems() { return []; },
+		}));
 		const environmentCreation = creations.getCalls().find(call => call.args[0] === MissionControlEnvironment);
 		assert.ok(environmentCreation);
 		const options = environmentCreation.args[1] as IMissionControlEnvironmentHost;
@@ -651,13 +774,15 @@ suite('Mission Control host integration', () => {
 			hostManagement: config.allowExtensionMethods,
 			diagnosticLogs: config.otlpLogEmitter,
 			modelProviders: config.advertisedModelProviders,
+			completionTriggerCharacters: config.completionTriggerCharacters,
+			terminalCommandPrefix: config.terminalCommandPrefix,
 			ahpLogDirectory: config.ahpLogDirectory?.toString(),
 			sessionConfig: config.sessionConfigAdapter === missionControlSessionConfigAdapter,
 			sessionList: config.sessionListAdapter === toMissionControlSessionList,
 			externalVisible: config.sessionSummaryFilter?.({ ...summary, _meta: withSessionExternal(undefined, true) }),
 			adoptedVisible: config.sessionSummaryFilter?.({ ...summary, _meta: withSessionExternal(undefined, false) }),
 			internalVisible: config.sessionSummaryFilter?.(summary),
-		}, { hostManagement: false, diagnosticLogs: undefined, modelProviders: ['copilotcli'], ahpLogDirectory: 'file:///mission-control-test-logs/ahp', sessionConfig: true, sessionList: true, externalVisible: false, adoptedVisible: true, internalVisible: true });
+		}, { hostManagement: true, diagnosticLogs: undefined, modelProviders: ['copilotcli'], completionTriggerCharacters: ['/', '@'], terminalCommandPrefix: '!', ahpLogDirectory: 'file:///mission-control-test-logs/ahp', sessionConfig: true, sessionList: true, externalVisible: false, adoptedVisible: true, internalVisible: true });
 	});
 
 	test('keeps the browsing default and recent project catalogue separate from filesystem grants', () => {
@@ -905,6 +1030,7 @@ suite('Mission Control host integration', () => {
 			override dispose(): void { }
 		}());
 		instantiation.stubInstance(MissionControlSessionMirror, new class extends mock<MissionControlSessionMirror>() {
+			override readonly onDidAcknowledge = Event.None;
 			override registerSession(): void { }
 			override setLifecycle(): void { }
 			override enqueue(): boolean { return true; }
@@ -951,6 +1077,187 @@ suite('Mission Control host integration', () => {
 				plan: { readOnly: true, requiresChannel: true },
 				approval: { readOnly: false, requiresChannel: true },
 			},
+		});
+	});
+
+	test('evaluates remoteControl requireSSO policy against org membership and GHE.com domains', () => {
+		assert.deepStrictEqual({
+			unmanaged: evaluateRemoteControlPolicy(undefined, undefined),
+			enabled: evaluateRemoteControlPolicy({ mode: 'enabled' }, undefined),
+			disabled: evaluateRemoteControlPolicy({ mode: 'disabled' }, { organizations: ['octo'] }),
+			unknownMode: evaluateRemoteControlPolicy({ mode: 'mystery' }, { organizations: ['octo'] }),
+			emptyRequireSSO: evaluateRemoteControlPolicy({ mode: 'requireSSO' }, { organizations: ['octo'] }),
+			orgMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'] },
+				{ organizations: ['other', 'octoorg'] },
+			),
+			orgMissed: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'] },
+				{ organizations: ['other'] },
+			),
+			gheMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['https://OctoCorp.ghe.com/'] },
+				{ enterpriseHost: 'octocorp.ghe.com' },
+			),
+			gheApiMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['octocorp'] },
+				{ enterpriseHost: 'https://api.octocorp.ghe.com' },
+			),
+			gheMissed: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['octocorp.ghe.com'] },
+				{ enterpriseHost: 'other.ghe.com' },
+			),
+			gheDoesNotMatchDotComOrgs: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'], githubEnterpriseCloudDomains: ['octocorp.ghe.com'] },
+				{ enterpriseHost: 'unapproved.ghe.com', organizations: ['OctoOrg'] },
+			),
+			slugs: [
+				tenantSlugFromGheComHost('https://octocorp.ghe.com'),
+				tenantSlugFromGheComHost('api.octocorp.ghe.com'),
+				tenantSlugFromGheComHost('octocorp'),
+				tenantSlugFromGheComHost('github.com'),
+			],
+		}, {
+			unmanaged: 'allowed',
+			enabled: 'allowed',
+			disabled: 'disabled',
+			unknownMode: 'allowed',
+			emptyRequireSSO: 'requireSSOUnsatisfied',
+			orgMatched: 'allowed',
+			orgMissed: 'requireSSOUnsatisfied',
+			gheMatched: 'allowed',
+			gheApiMatched: 'allowed',
+			gheMissed: 'requireSSOUnsatisfied',
+			gheDoesNotMatchDotComOrgs: 'requireSSOUnsatisfied',
+			slugs: ['octocorp', 'octocorp', 'octocorp', undefined],
+		});
+	});
+
+	test('publishes evaluated GitHub Environments remoteControl policy to root transient config', async () => {
+		let remoteControl: Record<string, unknown> | undefined = { mode: 'requireSSO', githubDotComOrganizations: ['approved-org'] };
+		let organizations: readonly string[] = ['other-org'];
+		const instantiation = store.add(new TestInstantiationService());
+		let shouldFail = false;
+		const copilotProvider = new class extends mock<IAgent>() {
+			override getProtectedResources() {
+				return [{ resource: 'https://api.github.com', scopes_supported: ['read:user'] }];
+			}
+			override async authenticate(): Promise<boolean> { return true; }
+			override async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
+				if (shouldFail) {
+					throw new Error('failClosed');
+				}
+				return remoteControl;
+			}
+		}();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProvider(id: string): IAgent | undefined {
+				return id === 'copilotcli' ? copilotProvider : undefined;
+			}
+		}();
+		const copilotApi = new class extends mock<ICopilotApiService>() {
+			override async resolveOrganizationLogins(): Promise<readonly string[] | undefined> {
+				return organizations;
+			}
+		}();
+		const { host, authentication, rootValues } = createHost(instantiation, undefined, providers, undefined, 'stable', undefined, copilotApi);
+
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_test', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const denied = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		organizations = ['approved-org'];
+		await host.refreshAdvertisedPolicy();
+		const allowed = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		remoteControl = { mode: 'disabled' };
+		await host.refreshAdvertisedPolicy();
+		const disabled = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		shouldFail = true;
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_other_account', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const clearedOnFailure = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		assert.deepStrictEqual({ denied, allowed, disabled, clearedOnFailure }, {
+			denied: 'requireSSOUnsatisfied',
+			allowed: 'allowed',
+			disabled: 'disabled',
+			clearedOnFailure: undefined,
+		});
+	});
+
+	test('clears advertised policy without refetch loop on invalidation and supersedes stalled lookups', async () => {
+		const refreshed = store.add(new Emitter<{ readonly githubToken: string; readonly context: undefined }>());
+		let lookupCount = 0;
+		let stallNextLookup = false;
+		const stalledLookup = new DeferredPromise<readonly string[] | undefined>();
+		const instantiation = store.add(new TestInstantiationService());
+		const copilotProvider = new class extends mock<IAgent>() {
+			override getProtectedResources() {
+				return [{ resource: 'https://api.github.com', scopes_supported: ['read:user'] }];
+			}
+			override async authenticate(): Promise<boolean> { return true; }
+			override async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
+				return { mode: 'requireSSO', githubDotComOrganizations: ['approved-org'] };
+			}
+		}();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProvider(id: string): IAgent | undefined {
+				return id === 'copilotcli' ? copilotProvider : undefined;
+			}
+		}();
+		const copilotApi = new class extends mock<ICopilotApiService>() {
+			override readonly onDidRefreshCopilotUser = refreshed.event;
+			override async resolveOrganizationLogins(): Promise<readonly string[] | undefined> {
+				lookupCount++;
+				if (stallNextLookup) {
+					return stalledLookup.p;
+				}
+				return ['approved-org'];
+			}
+		}();
+		const { host, authentication, rootValues } = createHost(instantiation, undefined, providers, undefined, 'stable', undefined, copilotApi);
+
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_a', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const initial = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		const lookupsAfterInitial = lookupCount;
+
+		// Unrelated token invalidation leaves the current advertisement intact.
+		refreshed.fire({ githubToken: 'gho_other', context: undefined });
+		const afterUnrelated = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		// Current token invalidation clears the advertisement without triggering a refetch.
+		refreshed.fire({ githubToken: 'gho_a', context: undefined });
+		const afterInvalidation = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		const lookupsAfterInvalidation = lookupCount;
+
+		// A stalled lookup does not block sign-out from clearing the advertised state immediately.
+		await host.refreshAdvertisedPolicy();
+		stallNextLookup = true;
+		const pending = host.refreshAdvertisedPolicy();
+		await authentication.authenticate({ resource: 'https://api.github.com', token: '', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const afterSignOutWhileStalled = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		await stalledLookup.complete(['approved-org']);
+		await pending;
+		const afterStalledResolves = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		assert.deepStrictEqual({
+			initial,
+			afterUnrelated,
+			afterInvalidation,
+			refetchedOnInvalidation: lookupsAfterInvalidation > lookupsAfterInitial,
+			afterSignOutWhileStalled,
+			afterStalledResolves,
+		}, {
+			initial: 'allowed',
+			afterUnrelated: 'allowed',
+			afterInvalidation: undefined,
+			refetchedOnInvalidation: false,
+			afterSignOutWhileStalled: undefined,
+			afterStalledResolves: undefined,
 		});
 	});
 });

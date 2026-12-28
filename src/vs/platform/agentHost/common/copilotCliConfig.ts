@@ -41,12 +41,22 @@ export const enum CopilotCliConfigKey {
 	RuntimePath = 'runtimePath',
 	/** Copilot runtime policy helper executable. An empty path disables it. */
 	PolicyHelper = 'policyHelper',
+	/** Local fallback for the runtime's policy helper failure mode. Empty removes the environment override. */
+	PolicyHelperFailureMode = 'policyHelperFailureMode',
+	/** Requested M365 account-choice rollout value, not the startup-effective account/service mode. */
+	M365Enabled = 'm365Enabled',
 	/** Enable the rubber duck critic subagent. */
 	RubberDuck = 'rubberDuck',
 	/** Enable the provider-native Claude Advisor tool. Off by default. */
 	ClaudeAdvisor = 'claudeAdvisor',
+	/**
+	 * Let the runtime use its size-gated indexed search (tgrep). On by default; `false` opts out.
+	 * Deliberately not the removed `tgrep` key, which older hosts read as a force-enable.
+	 */
+	IndexedSearch = 'indexedSearch',
 	/** Offer the runtime's `search_code_subagent` tool to Copilot SDK sessions. Off by default. */
 	SearchSubagent = 'searchSubagent',
+	SearchSubagentGrepNudge = 'searchSubagentGrepNudge',
 	/** CAPI model override for the runtime's search subagent. Empty uses the runtime default. */
 	SearchSubagentModel = 'searchSubagentModel',
 	/** Offer the runtime's built-in Explore agent. On by default. */
@@ -61,20 +71,37 @@ export const enum CopilotCliConfigKey {
 	ExecutionSubagentModelDefaultControlled = 'executionSubagentModelDefaultControlled',
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
+	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncPolicy = 'sessionSyncPolicy',
+	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
-	/** Send the system prompt in the runtime's stability-ordered prompt-cache layout. Off by default. */
-	StabilityOrderedPrompt = 'stabilityOrderedPrompt',
+	/** Runtime adaptive Anthropic prompt-cache arm for Copilot SDK sessions; empty uses the runtime default. */
+	AdaptivePromptCacheVariant = 'adaptivePromptCacheVariant',
+	/** Start threshold compaction when a run ends, while the prompt cache is warm. Off by default. */
+	CompactionAtRunEnd = 'compactionAtRunEnd',
+	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
+	ContextManagementVariant = 'contextManagementVariant',
+	/** Runtime Next Action Prediction rollout for Copilot SDK sessions, `on` or `off`; empty uses the runtime default. */
+	NextActionPredictionRollout = 'nextActionPredictionRollout',
+	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
+	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
+	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
+	ProgrammaticToolCalling = 'programmaticToolCalling',
+	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
+	SecurityReviewSecretDetection = 'securityReviewSecretDetection',
+	/** Hand `/review` off to the runtime's built-in Copilot code review agent. Off by default. */
+	CodeReviewAgent = 'codeReviewAgent',
 	/** Ask GPT and Auto sessions for brief user-visible progress updates before and between tool calls. Off by default. */
 	ProgressUpdatesPrompt = 'progressUpdatesPrompt',
 	/** Whether the workbench progress-update prompt value is controlled by its configuration default. */
 	ProgressUpdatesPromptDefaultControlled = 'progressUpdatesPromptDefaultControlled',
-	/** Enable runtime tool search (deferred-tool loading) for Copilot SDK sessions. On by default. */
-	ToolSearchEnabled = 'toolSearchEnabled',
-	/** Minimum tool count before MCP/external tools are deferred behind tool search. 0 = always defer. */
-	ToolSearchDeferThreshold = 'toolSearchDeferThreshold',
 	/** Store Copilot Memory in the repository instead of GitHub's cloud memory service. Off by default. */
 	LocalMemory = 'localMemory',
+	/** Where Copilot SDK sessions place retrieved memories: the system prompt (default) or generated user-role messages. */
+	MemoryMode = 'memoryMode',
+	/** Whether the workbench memory mode value is controlled by its configuration default. */
+	MemoryModeDefaultControlled = 'memoryModeDefaultControlled',
 	/** Character budget for skill descriptions included in the Copilot SDK system message. */
 	SkillCharBudget = 'skillCharBudget',
 	/** Override Auto's "Optimize for" preference. */
@@ -91,6 +118,8 @@ export const enum CopilotCliConfigKey {
 	LocalModelAccountGate = 'localModelAccountGate',
 	/** Whether Copilot adds its `Co-authored-by` trailer to the commits it creates. On by default. */
 	IncludeCoAuthoredBy = 'includeCoAuthoredBy',
+	/** Ask in chat for the answers that `sudo -A`, `ssh`, and `git` prompts in agent shell commands need. Off by default. */
+	ShellAuthentication = 'shellAuthentication',
 }
 
 export const CopilotCliVSCodeAssignmentContextKey = 'copilotCliVSCodeAssignmentContext';
@@ -108,23 +137,39 @@ export const AgentHostCopilotRuntimePathSettingId = 'chat.agentHost.copilot.runt
 
 export const AgentHostCopilotPolicyHelperSettingId = 'chat.agentHost.copilot.policyHelper';
 
+export const AgentHostCopilotPolicyHelperFailureModeSettingId = 'chat.agentHost.copilot.policyHelperFailureMode';
+
+export type CopilotPolicyHelperFailureMode = 'ignore' | 'failClosed';
+
+/** Returns only failure modes supported by the runtime environment contract. */
+export function normalizeCopilotPolicyHelperFailureMode(value: unknown): CopilotPolicyHelperFailureMode | undefined {
+	return value === 'ignore' || value === 'failClosed' ? value : undefined;
+}
+
 /** Policy helper executable for the Copilot runtime, subject to device and server policy precedence. */
 export interface ICopilotPolicyHelperConfig {
 	readonly path: string;
 	readonly args?: readonly string[];
+	readonly timeoutMs?: number;
 }
 
-/** Normalizes policy helper arguments and treats invalid or empty paths as unset. */
+/** Normalizes policy helper registration and treats invalid or empty values as unset. */
 export function normalizeCopilotPolicyHelperConfig(value: unknown): ICopilotPolicyHelperConfig | undefined {
 	if (!copilotCliConfigSchema.validate(CopilotCliConfigKey.PolicyHelper, value) || !value.path.trim()) {
 		return undefined;
 	}
-	return { path: value.path, args: value.args ?? [] };
+	if (value.timeoutMs !== undefined && (!Number.isInteger(value.timeoutMs) || value.timeoutMs < 1 || value.timeoutMs > 30_000)) {
+		return undefined;
+	}
+	return { path: value.path, args: value.args ?? [], ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }) };
 }
 
 export const CopilotClaudeAdvisorEnabledSettingId = 'chat.copilot.claudeAdvisor.enabled';
 
+export const CopilotIndexedSearchEnabledSettingId = 'chat.copilot.indexedSearch.enabled';
+
 export const CopilotSearchSubagentEnabledSettingId = 'chat.copilot.searchSubagent.enabled';
+export const CopilotSearchSubagentGrepNudgeSettingId = 'chat.copilot.searchSubagent.grepNudge.enabled';
 /** Selects the image model offered to Copilot agents, or turns image generation off. */
 export const CopilotImageGenerationModelSettingId = 'chat.copilot.imageGeneration.model';
 /** Legacy boolean setting, migrated to {@link CopilotImageGenerationModelSettingId}. */
@@ -145,13 +190,26 @@ export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex
 
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
 
-export const CopilotStabilityOrderedPromptEnabledSettingId = 'chat.copilot.stabilityOrderedPrompt.enabled';
+export const CopilotAdaptivePromptCacheVariantSettingId = 'chat.copilot.adaptivePromptCache.variant';
+
+/** The runtime's adaptive Anthropic prompt-cache arms, in the order each phase adds to the previous one. */
+export const copilotAdaptivePromptCacheVariants = ['off', 'ttl_select', 'ttl_select_refresh', 'ttl_select_refresh_keepalive'] as const;
+
+export const CopilotCompactionAtRunEndEnabledSettingId = 'chat.copilot.compactionAtRunEnd.enabled';
+
+export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+
+export const CopilotNextActionPredictionRolloutSettingId = 'chat.copilot.nextActionPrediction.rollout';
+
+export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
+
+export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
+
+export const CopilotSecurityReviewSecretDetectionEnabledSettingId = 'chat.copilot.securityReview.secretDetection.enabled';
+
+export const CopilotCodeReviewAgentEnabledSettingId = 'chat.copilot.codeReviewAgent.enabled';
 
 export const AgentHostCopilotProgressUpdatesPromptSettingId = 'chat.agentHost.copilot.progressUpdatesPrompt.enabled';
-
-export const AgentHostToolSearchEnabledSettingId = 'chat.agentHost.copilot.toolSearch.enabled';
-
-export const AgentHostToolSearchDeferThresholdSettingId = 'chat.agentHost.copilot.toolSearch.deferThreshold';
 
 /**
  * Root config key that hosts before Auto's tiers always came from the Copilot service read to launch the runtime
@@ -161,6 +219,11 @@ export const LegacyDynamicAutoTiersConfigKey = 'dynamicAutoTiers';
 
 export const AgentHostCopilotLocalMemoryEnabledSettingId = 'chat.copilot.memory.local.enabled';
 
+export const AgentHostCopilotMemoryModeSettingId = 'chat.copilot.memory.mode';
+
+export const copilotMemoryModeValues = ['system-prompt', 'user-prompt'] as const;
+export type CopilotMemoryMode = typeof copilotMemoryModeValues[number];
+
 export const CopilotSkillCharBudgetSettingId = 'chat.copilot.skillCharBudget';
 
 export const CopilotAutoModeTierOverrideSettingId = 'github.copilot.chat.autoModeTierOverride';
@@ -168,6 +231,8 @@ export const CopilotAutoModeTierOverrideSettingId = 'github.copilot.chat.autoMod
 export const AgentHostCopilotModelCapabilityOverridesSettingId = 'chat.agentHost.copilot.modelCapabilityOverrides';
 
 export const AgentHostCopilotIncludeCoAuthoredBySettingId = 'chat.agentHost.copilot.includeCoAuthoredBy';
+
+export const AgentHostCopilotShellAuthenticationEnabledSettingId = 'chat.agentHost.copilot.shellAuthentication.enabled';
 
 export const copilotSdkLogLevelSettingValues = ['info', 'trace'] as const;
 export type CopilotSdkLogLevelSetting = typeof copilotSdkLogLevelSettingValues[number];
@@ -178,11 +243,6 @@ export const DEFAULT_COPILOT_SKILL_CHAR_BUDGET = 30_000;
 /** Floors valid skill character budgets and returns the default for invalid values. */
 export function normalizeSkillCharBudget(value: number | undefined): number {
 	return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : DEFAULT_COPILOT_SKILL_CHAR_BUDGET;
-}
-
-/** Floors valid tool-search thresholds and returns the default for invalid values. */
-export function normalizeToolSearchDeferThreshold(value: number | undefined): number {
-	return value !== undefined && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 1;
 }
 
 /** Per-model capability override; the agent-host equivalent of the extension's `IModelCapabilityOverride`. */
@@ -294,8 +354,26 @@ export const copilotCliConfigSchema = createSchema({
 				title: localize('agentHost.config.copilotPolicyHelper.args.title', "Arguments"),
 				description: localize('agentHost.config.copilotPolicyHelper.args.description', "Arguments passed to the policy helper executable."),
 			},
+			timeoutMs: {
+				type: 'number',
+				title: localize('agentHost.config.copilotPolicyHelper.timeoutMs.title', "Timeout"),
+				description: localize('agentHost.config.copilotPolicyHelper.timeoutMs.description', "Timeout for one helper run, in whole milliseconds from 1 through 30000. If omitted, the runtime uses 5000 milliseconds."),
+			},
 		},
 		required: ['path'],
+	}),
+	[CopilotCliConfigKey.PolicyHelperFailureMode]: schemaProperty<CopilotPolicyHelperFailureMode | ''>({
+		type: 'string',
+		title: localize('agentHost.config.copilotPolicyHelperFailureMode.title', "Copilot Policy Helper Failure Mode"),
+		description: localize('agentHost.config.copilotPolicyHelperFailureMode.description', "Local fallback for policy helper failures. Device and server policies take precedence. Empty removes the environment override. Requires a runtime that supports COPILOT_CLI_POLICY_HELPER_FAILURE_MODE. Changes restart the runtime after active turns and subagents finish."),
+		enum: ['', 'ignore', 'failClosed'],
+		default: '',
+	}),
+	[CopilotCliConfigKey.M365Enabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.m365Enabled.title', "Microsoft 365 Copilot"),
+		description: localize('agentHost.config.m365Enabled.description', "Requested enablement of Microsoft 365 Copilot access and account choice for Copilot Agent Host sessions. Requires restarting VS Code; changing this value must not switch an active account or service."),
+		default: false,
 	}),
 	[CopilotCliConfigKey.RubberDuck]: schemaProperty<boolean>({
 		type: 'boolean',
@@ -309,10 +387,22 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.claudeAdvisor.description', "When enabled, Copilot SDK sessions using supported Claude models expose the provider-native Advisor tool."),
 		default: false,
 	}),
+	[CopilotCliConfigKey.IndexedSearch]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.indexedSearch.title', "Indexed Search"),
+		description: localize('agentHost.config.indexedSearch.description', "When enabled, Copilot SDK sessions can use the runtime's indexed search (tgrep) for code search in large local Git repositories. When disabled, searches read files directly with ripgrep. Changing this value restarts the Copilot SDK client after active turns finish."),
+		default: true,
+	}),
 	[CopilotCliConfigKey.SearchSubagent]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.searchSubagent.title', "Search Subagent"),
 		description: localize('agentHost.config.searchSubagent.description', "When enabled, Copilot SDK sessions are offered the runtime's search subagent tool for codebase search. Applied when a session launches or resumes."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SearchSubagentGrepNudge]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.searchSubagentGrepNudge.title', "Search Subagent Grep Nudge"),
+		description: localize('agentHost.config.searchSubagentGrepNudge.description', "During the first two user messages, defer at most one grep search per message to suggest the available search subagent. Further grep calls proceed through normal permissions. Does not affect searches inside subagents."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.SearchSubagentModel]: schemaProperty<string>({
@@ -357,16 +447,78 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.localIndexEnabled.description', "Whether Copilot SDK sessions use the local cross-session store for Chronicle indexing and retrieval."),
 		default: true,
 	}),
+	[CopilotCliConfigKey.SessionSyncEnabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
+		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncPolicy]: schemaProperty<'enabled' | 'disabled' | 'unmanaged'>({
+		type: 'string',
+		enum: ['enabled', 'disabled', 'unmanaged'],
+		title: localize('agentHost.config.sessionSyncPolicy.title', "Session Sync Policy"),
+		readOnly: true,
+	}),
+	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
+		type: 'array',
+		items: { type: 'string', title: localize('agentHost.config.sessionSyncExclusions.item', "Repository Pattern") },
+		title: localize('agentHost.config.sessionSyncExclusions.title', "Session Sync Repository Exclusions"),
+		description: localize('agentHost.config.sessionSyncExclusions.description', "Repositories excluded from Copilot session sync."),
+		default: [],
+	}),
 	[CopilotCliConfigKey.Opus48Prompt]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.opus48Prompt.title', "Opus 4.8 Agent Prompt"),
 		description: localize('agentHost.config.opus48Prompt.description', "When enabled, Copilot SDK sessions running a Claude Opus 4.8 model apply Opus 4.8-tuned system-prompt section overrides on top of the default system message."),
 		default: false,
 	}),
-	[CopilotCliConfigKey.StabilityOrderedPrompt]: schemaProperty<boolean>({
+	[CopilotCliConfigKey.AdaptivePromptCacheVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.adaptivePromptCacheVariant.title', "Adaptive Prompt Cache Variant"),
+		description: localize('agentHost.config.adaptivePromptCacheVariant.description', "Selects how Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.CompactionAtRunEnd]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.stabilityOrderedPrompt.title', "Stability-Ordered System Prompt"),
-		description: localize('agentHost.config.stabilityOrderedPrompt.description', "When enabled, Copilot SDK sessions order the system prompt by how often each section changes, so sessions with the same tools and workspace can reuse each other's prompt cache. This moves per-session sections, such as the environment and session folder, to the end of the system prompt."),
+		title: localize('agentHost.config.compactionAtRunEnd.title', "Compaction at Run End"),
+		description: localize('agentHost.config.compactionAtRunEnd.description', "When enabled, Copilot SDK sessions start a due conversation compaction when the agent finishes its reply, while the prompt cache is still warm."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.NextActionPredictionRollout]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.nextActionPredictionRollout.title', "Next Action Prediction Rollout"),
+		description: localize('agentHost.config.nextActionPredictionRollout.description', "Turns the runtime's Next Action Prediction rollout on or off for Copilot SDK sessions. Empty uses the runtime default."),
+		enum: ['', 'on', 'off'],
+		default: '',
+	}),
+	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.contextManagementVariant.title', "Context Management Variant"),
+		description: localize('agentHost.config.contextManagementVariant.description', "Selects an experimental context management variant for Copilot SDK sessions. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.HydraFusionHistoryScoring]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.hydraFusionHistoryScoring.title', "HydraFusion History Scoring"),
+		description: localize('agentHost.config.hydraFusionHistoryScoring.description', "When enabled, Copilot SDK sessions using HydraFusion send the previous user messages with each routing request, so short follow-ups such as \"go ahead\" are scored in the context of the task instead of on their own."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.programmaticToolCalling.title', "Programmatic Tool Calling"),
+		description: localize('agentHost.config.programmaticToolCalling.description', "When enabled, Copilot SDK sessions offer a run_program tool that runs a sandboxed JavaScript program to call other tools and return a reduced result, and the system prompt explains when to use it. Tool calls inside a program keep their normal permissions. Replaces model-hosted programmatic tool calling."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SecurityReviewSecretDetection]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.securityReviewSecretDetection.title', "Security Review Secret Detection"),
+		description: localize('agentHost.config.securityReviewSecretDetection.description', "When enabled, /security-review in Copilot SDK sessions also runs a purpose-built secret detection model alongside the existing analysis to find unstructured credentials, such as passwords without a recognizable token format."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.CodeReviewAgent]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.codeReviewAgent.title', "Copilot Code Review Agent"),
+		description: localize('agentHost.config.codeReviewAgent.description', "When enabled, /review in Copilot SDK sessions hands off to the built-in Copilot code review agent, which reviews local changes with several independent reviewers, the way Copilot code review reviews pull requests."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: schemaProperty<boolean>({
@@ -381,22 +533,27 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.progressUpdatesPromptDefaultControlled.description', "Whether the workbench progress updates prompt setting has no explicit override. Used only to gate setting experiment telemetry."),
 		default: false,
 	}),
-	[CopilotCliConfigKey.ToolSearchEnabled]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.toolSearchEnabled.title', "Agent Host Tool Search"),
-		description: localize('agentHost.config.toolSearchEnabled.description', "When enabled, Copilot SDK sessions defer MCP and non-core VS Code tools behind a tool-search tool so the model discovers them on demand instead of loading every tool definition up front."),
-		default: true,
-	}),
-	[CopilotCliConfigKey.ToolSearchDeferThreshold]: schemaProperty<number>({
-		type: 'number',
-		title: localize('agentHost.config.toolSearchDeferThreshold.title', "Tool Search Defer Threshold"),
-		description: localize('agentHost.config.toolSearchDeferThreshold.description', "Minimum number of tools before MCP and external tools are deferred behind tool search. Set to 0 to always defer external tools. Only effective when tool search is enabled."),
-		default: 1,
-	}),
 	[CopilotCliConfigKey.LocalMemory]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.localMemory.title', "Local Copilot Memory"),
 		description: localize('agentHost.config.localMemory.description', "When enabled, Copilot SDK sessions store memories in the repository's .github/copilot-memories.jsonl file instead of GitHub's cloud memory service. Requires a GitHub-hosted repository; GitHub Copilot Memory settings and policies don't apply."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.MemoryMode]: schemaProperty<CopilotMemoryMode>({
+		type: 'string',
+		title: localize('agentHost.config.memoryMode.title', "Copilot Memory Placement"),
+		description: localize('agentHost.config.memoryMode.description', "Where Copilot SDK sessions place retrieved Copilot Memory: in the system prompt, or in generated user messages."),
+		enum: [...copilotMemoryModeValues],
+		enumLabels: [
+			localize('agentHost.config.memoryMode.systemPrompt', "System Prompt"),
+			localize('agentHost.config.memoryMode.userPrompt', "User Prompt"),
+		],
+		default: 'system-prompt',
+	}),
+	[CopilotCliConfigKey.MemoryModeDefaultControlled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.memoryModeDefaultControlled.title', "Copilot Memory Placement Default Control"),
+		description: localize('agentHost.config.memoryModeDefaultControlled.description', "Whether the workbench Copilot Memory placement setting has no explicit override. Used only to gate setting experiment telemetry."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.SkillCharBudget]: schemaProperty<number>({
@@ -491,6 +648,12 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.includeCoAuthoredBy.title', "Include Co-authored-by Trailer"),
 		description: localize('agentHost.config.includeCoAuthoredBy.description', "When enabled, Copilot SDK sessions add a `Co-authored-by` trailer to the commits they create. Applied when a session starts or resumes."),
 		default: true,
+	}),
+	[CopilotCliConfigKey.ShellAuthentication]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.shellAuthentication.title', "Shell Authentication Prompts"),
+		description: localize('agentHost.config.shellAuthentication.description', "When enabled, Copilot SDK sessions ask in chat for the passwords, passphrases, and confirmations that `sudo -A`, `ssh`, and `git` request, and send the answer only to that program. Applied when a session starts or resumes."),
+		default: false,
 	}),
 });
 

@@ -25,6 +25,7 @@ import { equalsIgnoreCase, format, startsWithIgnoreCase } from '../../../../base
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IRemoteAgentEnvironment } from '../../../../platform/remote/common/remoteAgentEnvironment.js';
 import { isValidBasename } from '../../../../base/common/extpath.js';
+import { win32 } from '../../../../base/common/path.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { createCancelablePromise, CancelablePromise } from '../../../../base/common/async.js';
@@ -34,6 +35,7 @@ import { IEditorService } from '../../editor/common/editorService.js';
 import { normalizeDriveLetter } from '../../../../base/common/labels.js';
 import { SaveReason } from '../../../common/editor.js';
 import { IPathService } from '../../path/common/pathService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { getActiveDocument } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -158,7 +160,8 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IStorageService private readonly storageService: IStorageService
+		@IStorageService private readonly storageService: IStorageService,
+		@IConfigurationService private readonly configurationService: IConfigurationService
 	) {
 		super();
 		this.remoteAuthority = this.environmentService.remoteAuthority;
@@ -307,6 +310,11 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		return undefined;
 	}
 
+	private shouldSelectInitialValue(): boolean {
+		const setting = this.configurationService.getValue<'auto' | 'on' | 'off'>('files.simpleDialog.selectInitialPath');
+		return setting === 'on' || (setting !== 'off' && this.accessibilityService.isScreenReaderOptimized());
+	}
+
 	private async getRemoteAgentEnvironment(): Promise<IRemoteAgentEnvironment | null> {
 		if (this.remoteAgentEnvironment === undefined) {
 			this.remoteAgentEnvironment = await this.remoteAgentService.getEnvironment();
@@ -356,7 +364,9 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		return new Promise<URI[] | URI | undefined>((resolve) => {
 			this.filePickBox = this._register(this.quickInputService.createQuickPick<FileQuickPickItem>());
 			this.busy = true;
-			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany;
+			// In a multi-select quick pick, clicking a selectable folder toggles it instead of navigating into it,
+			// so folder pickers stay single-select until there is a mouse-friendly way to do both.
+			this.filePickBox.canSelectMany = !isSave && !!this.options.canSelectMany && !this.allowFolderSelection;
 			this.filePickBox.matchOnLabel = false;
 			this.filePickBox.sortByLabel = false;
 			this.filePickBox.ignoreFocusOut = true;
@@ -494,7 +504,9 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 			this.filePickBox.show();
 			this.contextKey.set(true);
 			this.updateItems(homedir, true, this.trailing).then(() => {
-				if (this.trailing) {
+				if (!isSave && this.shouldSelectInitialValue()) {
+					this.filePickBox.valueSelection = [0, this.filePickBox.value.length];
+				} else if (this.trailing) {
 					this.filePickBox.valueSelection = [this.filePickBox.value.length - this.trailing.length, this.filePickBox.value.length - ext.length];
 				} else {
 					this.filePickBox.valueSelection = [this.filePickBox.value.length, this.filePickBox.value.length];
@@ -888,8 +900,10 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 		prompt.customLabel = nls.localize('remoteFileDialog.cancel', 'Cancel');
 		prompt.customButtonSecondary = true;
 		prompt.value = this.pathFromUri(uri);
+		prompt.valueSelection = [prompt.value.length, prompt.value.length];
 
 		let isResolving = false;
+		let editedValue: { value: string; selection: Readonly<[number, number]> | undefined } | undefined;
 		return new Promise<boolean>(resolve => {
 			disposableStore.add(prompt.onDidAccept(() => {
 				isResolving = true;
@@ -905,11 +919,17 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 					// the items so they are rendered again when the file picker is shown.
 					const currentItems = this.filePickBox.items;
 					this.filePickBox.items = currentItems;
+					if (editedValue) {
+						// The user started editing the path in the prompt: continue the edit in the file picker.
+						this.filePickBox.value = editedValue.value;
+						this.filePickBox.valueSelection = editedValue.selection;
+					}
 				}
 				this.hidden = false;
 				disposableStore.dispose();
 			}));
-			disposableStore.add(prompt.onDidChangeValue(() => {
+			disposableStore.add(prompt.onDidChangeValue(value => {
+				editedValue = { value, selection: prompt.valueSelection };
 				prompt.hide();
 			}));
 			disposableStore.add(prompt.onDidCustom(() => {
@@ -1087,11 +1107,8 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 	private async resolvePathFormatting(): Promise<void> {
 		if (this.scopedAuthority) {
 			const resource = URI.from({ scheme: this.scheme, authority: this.scopedAuthority, path: '/' });
-			const [operatingSystem, path] = await Promise.all([
-				this.pathService.getOperatingSystem(resource),
-				this.pathService.getPath(resource),
-			]);
-			this.isWindows = operatingSystem === OperatingSystem.Windows;
+			const path = await this.pathService.getPath(resource);
+			this.isWindows = path === win32;
 			this.separator = path?.sep ?? '/';
 			return;
 		}

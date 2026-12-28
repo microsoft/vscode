@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -18,7 +19,7 @@ import { DidChangeUserDataProfileEvent, IUserDataProfileService } from '../../..
 import { INonSessionTaskEntry, SessionsTasksService, ITaskEntry } from '../../browser/sessionsTasksService.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
-import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { ISessionTaskRunner, ISessionTaskRunnerRegistry, SessionTaskRunnerRegistry } from '../../browser/sessionTaskRunner.js';
 
@@ -114,6 +115,7 @@ suite('SessionsTasksService', () => {
 	let onDidFilesChange: Emitter<FileChangesEvent>;
 	let onDidChangeCurrentProfile: Emitter<DidChangeUserDataProfileEvent>;
 	let runnerCanRun: (session: ISession) => boolean;
+	let launch: ISessionTaskRunner['runTask'];
 	let preferencesService: IPreferencesService & { userSettingsResource: URI };
 
 	const userSettingsUri = URI.parse('file:///user/settings.json');
@@ -130,6 +132,7 @@ suite('SessionsTasksService', () => {
 		onDidFilesChange = store.add(new Emitter<FileChangesEvent>());
 		onDidChangeCurrentProfile = store.add(new Emitter<DidChangeUserDataProfileEvent>());
 		runnerCanRun = () => true;
+		launch = async () => Disposable.None;
 
 		const instantiationService = store.add(new TestInstantiationService());
 
@@ -180,7 +183,10 @@ suite('SessionsTasksService', () => {
 			id: 'fake',
 			priority: 0,
 			canRun: session => runnerCanRun(session),
-			runTask: async (task, session, chat) => { ranTasks.push({ label: task.label, session, chat }); },
+			runTask: (task, session, chat, target) => {
+				ranTasks.push({ label: task.label, session, chat });
+				return launch(task, session, chat, target);
+			},
 		};
 		store.add(registry.register(fakeRunner));
 		instantiationService.stub(ISessionTaskRunnerRegistry, registry);
@@ -810,11 +816,42 @@ suite('SessionsTasksService', () => {
 
 	// --- runTask ---
 
+	test('regular runs follow the chat repository and worktree setup does not replace them', async () => {
+		const session = makeSession({ repository: URI.file('/other') });
+		const chat = makeSession({ repository: repoUri, worktree: worktreeUri }).mainChat.get();
+		const lastRun = service.getLastRunTask(repoUri);
+		service.setPinnedTaskLabel(repoUri, 'dev');
+		await service.runTask({ task: makeTask('dev'), target: 'workspace' }, session, chat);
+		await service.runTask({ task: makeTask('test'), target: 'user' }, session, chat);
+		await service.runTask({ task: { label: 'install', runOptions: { runOn: 'worktreeCreated' } }, target: 'workspace' }, session, chat);
+
+		assert.deepStrictEqual([
+			lastRun.get(), service.getPinnedTaskLabel(repoUri).get(), service.getLastRunTask(URI.file('/other')).get(),
+		], [{ label: 'test', target: 'user' }, 'dev', undefined]);
+	});
+
+	test('late completions and skipped launches do not replace the most recent successful choice', async () => {
+		const session = makeSession({ repository: repoUri });
+		const pending = new DeferredPromise<void>();
+		launch = async () => {
+			await pending.p;
+			return Disposable.None;
+		};
+		const slow = service.runTask({ task: makeTask('dev'), target: 'workspace' }, session);
+		launch = async () => Disposable.None;
+		await service.runTask({ task: makeTask('dev'), target: 'user' }, session);
+		await pending.complete();
+		await slow;
+		launch = async () => undefined;
+		await service.runTask({ task: makeTask('missing'), target: 'workspace' }, session);
+		assert.deepStrictEqual(service.getLastRunTask(repoUri).get(), { label: 'dev', target: 'user' });
+	});
+
 	test('runTask delegates to the registry runner', async () => {
 		const session = makeSession({ worktree: worktreeUri, repository: repoUri });
 		const chat = session.mainChat.get();
 
-		await service.runTask(makeTask('build', 'npm run build'), session, chat);
+		await service.runTask({ task: makeTask('build', 'npm run build'), target: 'workspace' }, session, chat);
 
 		assert.strictEqual(ranTasks.length, 1);
 		assert.strictEqual(ranTasks[0].label, 'build');
@@ -826,7 +863,7 @@ suite('SessionsTasksService', () => {
 		runnerCanRun = () => false;
 		const session = makeSession({ worktree: worktreeUri, repository: repoUri });
 
-		await service.runTask(makeTask('build', 'npm run build'), session);
+		await service.runTask({ task: makeTask('build', 'npm run build'), target: 'workspace' }, session);
 
 		assert.strictEqual(ranTasks.length, 0);
 	});

@@ -30,8 +30,8 @@ export async function tokenizeToString(languageService: ILanguageService, text: 
 	return _tokenizeToString(text, languageService.languageIdCodec, tokenizationSupport || fallback);
 }
 
-export function tokenizeLineToHTML(text: string, viewLineTokens: IViewLineTokens, colorMap: string[], startOffset: number, endOffset: number, tabSize: number, useNbsp: boolean): string {
-	let result = `<div>`;
+export function tokenizeLineToHTML(text: string, viewLineTokens: IViewLineTokens, colorMap: string[], startOffset: number, endOffset: number, tabSize: number, useNbsp: boolean, lineTag: 'div' | 'span' = 'div'): string {
+	let result = `<${lineTag}>`;
 	let charIndex = 0;
 	let width = 0;
 
@@ -134,7 +134,7 @@ export function tokenizeLineToHTML(text: string, viewLineTokens: IViewLineTokens
 		}
 	}
 
-	result += `</div>`;
+	result += `</${lineTag}>`;
 	return result;
 }
 

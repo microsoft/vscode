@@ -204,7 +204,7 @@ suite('VoiceCodeTranscriptionClient', () => {
 	});
 
 	test('pings an idle connection and cancels a pending connection without a close notification', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 		const client = createClient();
 		const socket = await connect(client);
 		const closures: number[] = [];

@@ -5,15 +5,21 @@
 
 import assert from 'assert';
 import { $, append } from '../../../../../base/browser/dom.js';
-import { Button } from '../../../../../base/browser/ui/button/button.js';
 import '../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { retry } from '../../../../../base/common/async.js';
+import { retry, timeout } from '../../../../../base/common/async.js';
+import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import Severity from '../../../../../base/common/severity.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
+import { NotificationMessage } from '../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
+import { IOpenerService, OpenInternalOptions } from '../../../../../platform/opener/common/opener.js';
+import { NullOpenerService } from '../../../../../platform/opener/test/common/nullOpenerService.js';
 import { getIconsStyleSheet } from '../../../../../platform/theme/browser/iconsStyleSheet.js';
-import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import '../../../../browser/media/style.css';
+import { ViewNotification } from '../../../../browser/parts/views/viewNotification.js';
 import '../../browser/media/extensionsViewlet.css';
 
 suite('Extensions viewlet notification layout', () => {
@@ -41,20 +47,19 @@ suite('Extensions viewlet notification layout', () => {
 
 		const header = append(append(container, $('.extensions-viewlet')), $('.header'));
 		const notification = append(header, $('.notification-container'));
-		const messageContainer = append(notification, $('.message-container'));
-		append(messageContainer, $('span.codicon.codicon-info'));
-		const messageText = append(messageContainer, $('span.message-text'));
-		append(messageText, $('span.message', undefined, message));
-		const actions = actionLabel || showAction ? append(notification, $('.notification-actions')) : undefined;
-		let action: HTMLElement | undefined;
-		if (actionLabel && actions) {
-			const button = store.add(new Button(actions, { ...defaultButtonStyles, ariaLabel: actionLabel }));
-			button.element.classList.add('message-action-button');
-			button.label = actionLabel;
-			action = button.element;
-		}
-		const show = showAction ? append(actions!, $('span.message-text-action', { tabindex: '0', role: 'button' }, 'Show')) : undefined;
-		const dismiss = append(notification, $('span.dismiss-action.codicon.codicon-close', { tabindex: '0', role: 'button', 'aria-label': 'Dismiss' }));
+		store.add(new ViewNotification(notification, {
+			message,
+			severity: Severity.Info,
+			action: actionLabel ? { label: actionLabel, run: () => { } } : undefined,
+			secondaryAction: showAction ? { label: 'Show', run: () => { } } : undefined,
+			dismiss: { run: () => { } },
+		}, NullOpenerService, new TestNotificationService(), NullHoverService));
+		const messageContainer = notification.querySelector<HTMLElement>('.message-container')!;
+		const messageText = notification.querySelector<HTMLElement>('.message-text')!;
+		const actions = notification.querySelector<HTMLElement>('.notification-actions') ?? undefined;
+		const action = notification.querySelector<HTMLElement>('.message-action-button') ?? undefined;
+		const show = notification.querySelector<HTMLElement>('.message-text-action') ?? undefined;
+		const dismiss = notification.querySelector<HTMLElement>('.dismiss-action')!;
 
 		// Browser unit tests load CSS imports asynchronously.
 		await retry(async () => {
@@ -125,6 +130,25 @@ suite('Extensions viewlet notification layout', () => {
 		});
 	});
 
+	test('action-only notification keeps its action below the message', async () => {
+		const { notification, messageContainer, messageText, actions, show, dismiss } = await createNotification(240, 'Showing extension results containing \'mcp\'. Browse and install MCP servers from the Customizations marketplace.', 'Browse MCP Servers', false);
+		const actionsBounds = actions!.getBoundingClientRect();
+
+		assert.deepStrictEqual({
+			actionBelowMessage: actionsBounds.top - messageContainer.getBoundingClientRect().bottom >= 7.99,
+			actionAlignedWithText: Math.abs(actionsBounds.left - messageText.getBoundingClientRect().left) < 1,
+			notificationFits: notification.scrollWidth <= notification.clientWidth,
+			show,
+			dismissAtTop: dismiss.getBoundingClientRect().top === messageContainer.getBoundingClientRect().top,
+		}, {
+			actionBelowMessage: true,
+			actionAlignedWithText: true,
+			notificationFits: true,
+			show: undefined,
+			dismissAtTop: true,
+		});
+	});
+
 	test('dismiss-only notification has no empty action row', async () => {
 		const { notification, messageContainer, actions, dismiss } = await createNotification(180, 'Extensions are disabled.', undefined, false);
 		const dismissBounds = dismiss.getBoundingClientRect();
@@ -142,6 +166,57 @@ suite('Extensions viewlet notification layout', () => {
 			notificationFits: true,
 			dismissSize: 20,
 		});
+	});
+
+	test('notification actions do not bubble and report failures', async () => {
+		const container = append(mainWindow.document.body, $('div'));
+		store.add(toDisposable(() => container.remove()));
+		const errors: string[] = [];
+		const notificationService = new class extends TestNotificationService {
+			override error(error: NotificationMessage) {
+				errors.push(String(error));
+				return super.error(error);
+			}
+		}();
+		const calls: string[] = [];
+		store.add(new ViewNotification(container, {
+			message: 'A notification',
+			severity: Severity.Warning,
+			action: { label: 'Retry', run: () => { calls.push('action'); throw new Error('action failed'); } },
+			secondaryAction: { label: 'Show', run: () => { calls.push('show'); } },
+			dismiss: { run: async () => { calls.push('dismiss'); throw new Error('dismiss failed'); } },
+		}, NullOpenerService, notificationService, NullHoverService));
+		let bubbled = 0;
+		const parent = container.parentElement!;
+		const listener = () => bubbled++;
+		parent.addEventListener('click', listener);
+		store.add(toDisposable(() => parent.removeEventListener('click', listener)));
+		container.querySelector<HTMLElement>('.message-action-button')!.click();
+		container.querySelector<HTMLElement>('.message-text-action')!.click();
+		container.querySelector<HTMLElement>('.dismiss-action')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+		await timeout(0);
+		assert.deepStrictEqual({ calls, errors, bubbled }, {
+			calls: ['action', 'show', 'dismiss'],
+			errors: ['Error: action failed', 'Error: dismiss failed'],
+			bubbled: 0,
+		});
+	});
+
+	test('notification markdown preserves command link restrictions', () => {
+		const container = append(mainWindow.document.body, $('div'));
+		store.add(toDisposable(() => container.remove()));
+		const opened: Array<{ resource: string; allowCommands: boolean | readonly string[] | undefined }> = [];
+		const opener: IOpenerService = {
+			...NullOpenerService,
+			async open(resource, options) {
+				opened.push({ resource: resource.toString(), allowCommands: (options as OpenInternalOptions | undefined)?.allowCommands });
+				return true;
+			},
+		};
+		const message = new MarkdownString('[Open](command:extensions.test)', { isTrusted: { enabledCommands: ['extensions.test'] } });
+		store.add(new ViewNotification(container, { message, severity: Severity.Info }, opener, new TestNotificationService(), NullHoverService));
+		container.querySelector<HTMLElement>('a')!.click();
+		assert.deepStrictEqual(opened, [{ resource: 'command:extensions.test', allowCommands: ['extensions.test'] }]);
 	});
 });
 
@@ -166,11 +241,12 @@ suite('Extensions viewlet focus styles', () => {
 
 			const header = append(append(container, $('.extensions-viewlet')), $('.header'));
 			const notification = append(header, $('.notification-container'));
-			const actions = append(notification, $('.notification-actions'));
-			const button = store.add(new Button(actions, { ...defaultButtonStyles, ariaLabel: 'Restart Extensions' }));
-			button.element.classList.add('message-action-button');
-			button.label = 'Restart Extensions';
-			const action = button.element;
+			store.add(new ViewNotification(notification, {
+				message: 'Extensions require a restart.',
+				severity: Severity.Info,
+				action: { label: 'Restart Extensions', run: () => { } },
+			}, NullOpenerService, new TestNotificationService(), NullHoverService));
+			const action = notification.querySelector<HTMLElement>('.message-action-button')!;
 			const input = append(container, $('input', { type: 'text' }));
 			input.focus();
 			action.focus();

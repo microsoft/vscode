@@ -7,7 +7,7 @@
 // Uses JSON serialization with URI revival for cross-process communication.
 
 import { Emitter } from '../../../base/common/event.js';
-import { Disposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { connectionTokenQueryName } from '../../../base/common/network.js';
 import { ILogService } from '../../log/common/log.js';
 import { AgentHostTransportKind } from '../common/agentHostTelemetry.js';
@@ -34,6 +34,9 @@ export interface IWebSocketServerOptions {
 	readonly connectionTokenValidate?: (token: unknown) => boolean;
 }
 
+/** Handles a plain HTTP request and returns `true`, or returns `false` to leave it unhandled. */
+export type WebSocketProtocolRequestHandler = (request: httpTypes.IncomingMessage, response: httpTypes.ServerResponse) => boolean;
+
 // ---- Per-connection transport -----------------------------------------------
 
 /**
@@ -49,11 +52,22 @@ export class WebSocketProtocolTransport extends Disposable implements IProtocolT
 	private readonly _onClose = this._register(new Emitter<void>());
 	readonly onClose = this._onClose.event;
 
+	private readonly _onDidReceiveData = this._register(new Emitter<void>());
+	/** Includes partial messages and control frames from the underlying socket. */
+	readonly onDidReceiveData = this._onDidReceiveData.event;
+
+	private _closed = false;
+
 	constructor(
 		private readonly _ws: wsTypes.WebSocket,
 		private readonly _WebSocket: typeof wsTypes.WebSocket,
+		socket: httpTypes.IncomingMessage['socket'],
 	) {
 		super();
+
+		const onData = () => this._onDidReceiveData.fire();
+		socket.on('data', onData);
+		this._register(toDisposable(() => socket.off('data', onData)));
 
 		this._ws.on('message', (data: Buffer | string) => {
 			try {
@@ -66,12 +80,12 @@ export class WebSocketProtocolTransport extends Disposable implements IProtocolT
 		});
 
 		this._ws.on('close', () => {
-			this._onClose.fire();
+			this._fireClose();
 		});
 
 		this._ws.on('error', () => {
 			// Error always precedes close — closing is handled in the close handler.
-			this._onClose.fire();
+			this._fireClose();
 		});
 	}
 
@@ -86,7 +100,17 @@ export class WebSocketProtocolTransport extends Disposable implements IProtocolT
 
 	override dispose(): void {
 		this._ws.close();
+		// The socket's close event arrives after the closing handshake, when the
+		// emitter has already been disposed, so report the close now.
+		this._fireClose();
 		super.dispose();
+	}
+
+	private _fireClose(): void {
+		if (!this._closed) {
+			this._closed = true;
+			this._onClose.fire();
+		}
 	}
 }
 
@@ -102,8 +126,9 @@ export class WebSocketProtocolTransport extends Disposable implements IProtocolT
 export class WebSocketProtocolServer extends Disposable implements IProtocolServer {
 
 	private readonly _wss: wsTypes.WebSocketServer;
-	private readonly _httpServer: httpTypes.Server | undefined;
+	private readonly _httpServer: httpTypes.Server;
 	private readonly _WebSocket: typeof wsTypes.WebSocket;
+	private _requestHandler: WebSocketProtocolRequestHandler | undefined;
 
 	private readonly _onConnection = this._register(new Emitter<IProtocolTransport>());
 	readonly onConnection = this._onConnection.event;
@@ -168,55 +193,40 @@ export class WebSocketProtocolServer extends Disposable implements IProtocolServ
 
 		const verifyClient = opts.connectionTokenValidate
 			? (info: { req: httpTypes.IncomingMessage }, cb: (res: boolean, code?: number, message?: string) => void) => {
-				let tokens: string[];
-				try {
-					tokens = new URL(info.req.url ?? '', 'http://localhost').searchParams.getAll(connectionTokenQueryName);
-				} catch {
-					this._logService.warn('[WebSocketProtocol] Connection rejected: invalid request URL');
-					cb(false, 400, 'Bad Request');
-					return;
-				}
-				const token = tokens.length > 1 ? tokens : tokens[0];
-				if (!opts.connectionTokenValidate!(token)) {
-					this._logService.warn('[WebSocketProtocol] Connection rejected: invalid connection token');
-					cb(false, 403, 'Forbidden');
+				const rejection = this._validateConnectionToken(info.req, opts.connectionTokenValidate!);
+				if (rejection) {
+					cb(false, rejection.code, rejection.message);
 					return;
 				}
 				cb(true);
 			}
 			: undefined;
 
-		if (opts.socketPath) {
-			// For socket paths, create an HTTP server listening on the path
-			// and attach the WebSocket server to it.
-			this._httpServer = http.createServer();
-			this._wss = new ws.WebSocketServer({ server: this._httpServer, verifyClient });
-			const httpServer = this._httpServer;
-			this.whenListening = new Promise<void>((resolve, reject) => {
-				httpServer.once('listening', () => {
+		// Both branches own their HTTP server so plain requests can reach `setRequestHandler`.
+		const httpServer = this._httpServer = http.createServer((request, response) => this._handleRequest(request, response, opts.connectionTokenValidate, http));
+		this._wss = new ws.WebSocketServer({ server: httpServer, verifyClient });
+		this.whenListening = new Promise<void>((resolve, reject) => {
+			httpServer.once('listening', () => {
+				if (opts.socketPath) {
 					this._logService.info(`[WebSocketProtocol] Server listening on socket ${opts.socketPath}`);
-					resolve();
-				});
-				httpServer.once('error', reject);
-			});
-			this._httpServer.listen(opts.socketPath);
-		} else {
-			this._wss = new ws.WebSocketServer({ port: opts.port, host, verifyClient });
-			const wss = this._wss;
-			this.whenListening = new Promise<void>((resolve, reject) => {
-				wss.once('listening', () => {
-					const addr = wss.address();
+				} else {
+					const addr = httpServer.address();
 					const bound = !addr || typeof addr === 'string' ? `${host}:${opts.port}` : `${addr.address}:${addr.port}`;
 					this._logService.info(`[WebSocketProtocol] Server listening on ${bound}`);
-					resolve();
-				});
-				wss.once('error', reject);
+				}
+				resolve();
 			});
+			httpServer.once('error', reject);
+		});
+		if (opts.socketPath) {
+			httpServer.listen(opts.socketPath);
+		} else {
+			httpServer.listen(opts.port, host);
 		}
 
-		this._wss.on('connection', (wsConn) => {
+		this._wss.on('connection', (wsConn, request) => {
 			this._logService.trace('[WebSocketProtocol] New client connection');
-			const transport = new WebSocketProtocolTransport(wsConn, this._WebSocket);
+			const transport = new WebSocketProtocolTransport(wsConn, this._WebSocket, request.socket);
 			this._onConnection.fire(transport);
 		});
 
@@ -225,9 +235,56 @@ export class WebSocketProtocolServer extends Disposable implements IProtocolServ
 		});
 	}
 
+	/**
+	 * Handles plain (non-WebSocket) HTTP requests that carry a valid connection
+	 * token. Requests the handler doesn't take, by returning `false`, are
+	 * answered with 426 Upgrade Required, as without a handler.
+	 */
+	setRequestHandler(handler: WebSocketProtocolRequestHandler): IDisposable {
+		this._requestHandler = handler;
+		return toDisposable(() => {
+			if (this._requestHandler === handler) {
+				this._requestHandler = undefined;
+			}
+		});
+	}
+
+	private _handleRequest(request: httpTypes.IncomingMessage, response: httpTypes.ServerResponse, connectionTokenValidate: ((token: unknown) => boolean) | undefined, http: typeof httpTypes): void {
+		const handler = this._requestHandler;
+		if (handler) {
+			const rejection = connectionTokenValidate && this._validateConnectionToken(request, connectionTokenValidate);
+			if (rejection) {
+				response.writeHead(rejection.code).end();
+				return;
+			}
+			if (handler(request, response)) {
+				return;
+			}
+		}
+		const body = http.STATUS_CODES[426]!;
+		response.writeHead(426, { 'Content-Length': body.length, 'Content-Type': 'text/plain' });
+		response.end(body);
+	}
+
+	private _validateConnectionToken(request: httpTypes.IncomingMessage, connectionTokenValidate: (token: unknown) => boolean): { readonly code: number; readonly message: string } | undefined {
+		let tokens: string[];
+		try {
+			tokens = new URL(request.url ?? '', 'http://localhost').searchParams.getAll(connectionTokenQueryName);
+		} catch {
+			this._logService.warn('[WebSocketProtocol] Connection rejected: invalid request URL');
+			return { code: 400, message: 'Bad Request' };
+		}
+		const token = tokens.length > 1 ? tokens : tokens[0];
+		if (!connectionTokenValidate(token)) {
+			this._logService.warn('[WebSocketProtocol] Connection rejected: invalid connection token');
+			return { code: 403, message: 'Forbidden' };
+		}
+		return undefined;
+	}
+
 	override dispose(): void {
 		this._wss.close();
-		this._httpServer?.close();
+		this._httpServer.close();
 		super.dispose();
 	}
 }

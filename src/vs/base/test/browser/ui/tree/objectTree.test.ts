@@ -4,34 +4,28 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
+import { addDisposableListener } from '../../../../browser/dom.js';
+import { IContextViewProvider } from '../../../../browser/ui/contextview/contextview.js';
 import { IIdentityProvider, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
-import { TreeRenderer } from '../../../../browser/ui/tree/abstractTree.js';
+import { RenderIndentGuides, TreeRenderer } from '../../../../browser/ui/tree/abstractTree.js';
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
 import { CompressibleObjectTree, ICompressibleTreeRenderer, ObjectTree } from '../../../../browser/ui/tree/objectTree.js';
 import { ObjectTreeModel } from '../../../../browser/ui/tree/objectTreeModel.js';
-import { ITreeNode, ITreeRenderer } from '../../../../browser/ui/tree/tree.js';
+import { IObjectTreeElement, ITreeNode, ITreeRenderer, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { timeout } from '../../../../common/async.js';
+import { errorHandler, setUnexpectedErrorHandler } from '../../../../common/errors.js';
 import { Emitter, Event } from '../../../../common/event.js';
 import { SetMap } from '../../../../common/map.js';
 import { runWithFakedTimers } from '../../../common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
+import { describeRenderedRows, clickElement, dispatchKeydown } from './treeTestUtils.js';
 
 function getRowsTextContent(container: HTMLElement): string[] {
 	const rows = [...container.querySelectorAll('.monaco-list-row')];
 	rows.sort((a, b) => parseInt(a.getAttribute('data-index')!) - parseInt(b.getAttribute('data-index')!));
 	return rows.map(row => row.querySelector('.monaco-tl-contents')!.textContent!);
-}
-
-function clickElement(element: HTMLElement, ctrlKey = false): void {
-	element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ctrlKey, button: 0 }));
-	element.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey, button: 0 }));
-}
-
-function dispatchKeydown(element: HTMLElement, key: string, code: string, keyCode: number): void {
-	const keyboardEvent = new KeyboardEvent('keydown', { bubbles: true, key, code });
-	Object.defineProperty(keyboardEvent, 'keyCode', { get: () => keyCode });
-	element.dispatchEvent(keyboardEvent);
 }
 
 suite('ObjectTree', function () {
@@ -181,6 +175,23 @@ suite('ObjectTree', function () {
 			});
 		});
 
+		test('Alt+Left preserves expanded descendants when recursive collapse is enabled', () => {
+			tree.updateOptions({ collapseRecursive: true });
+			tree.setChildren(null, [{ element: 1, children: [{ element: 2, children: [{ element: 3 }] }] }]);
+			tree.setFocus([1]);
+
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37, true);
+			const collapsed = tree.getListRenderCount(null);
+			tree.expand(1);
+			const reopened = tree.getListRenderCount(null);
+			dispatchKeydown(tree.getHTMLElement(), 'ArrowLeft', 'ArrowLeft', 37);
+			tree.expand(1);
+
+			assert.deepStrictEqual({ collapsed, reopened, reopenedWithoutAlt: tree.getListRenderCount(null) }, {
+				collapsed: 1, reopened: 3, reopenedWithoutAlt: 2,
+			});
+		});
+
 		test('should skip filtered elements', () => {
 			filter = el => el % 2 === 0;
 
@@ -263,6 +274,62 @@ suite('ObjectTree', function () {
 		disposeTemplate(): void { }
 	}
 
+	suite('Lifecycle', () => {
+		const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+		test('disposing with a pending active-node update does not reject', async () => {
+			const unhandledRejections: string[] = [];
+			store.add(addDisposableListener(mainWindow, 'unhandledrejection', event => unhandledRejections.push(String(event.reason))));
+			const tree = store.add(new ObjectTree<number>('test', document.createElement('div'), new Delegate(), [new Renderer()]));
+
+			tree.setChildren(null, [{ element: 1 }, { element: 2 }]);
+			tree.setFocus([1]);
+			tree.setSelection([2]);
+			tree.dispose();
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.setTimeout(resolve, 0)));
+
+			assert.deepStrictEqual(unhandledRejections, []);
+		});
+	});
+
+	suite('Find widget', () => {
+		ensureNoDisposablesAreLeakedInTestSuite();
+
+		test('relayouts the not found message when the tree lays out (#275261)', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			let messageLayouts = 0;
+			const contextViewProvider: IContextViewProvider = {
+				showContextView: delegate => delegate.render(document.createElement('div')),
+				hideContextView: () => { },
+				layout: () => messageLayouts++,
+			};
+			// The message only shows while the input has focus, which requires the tree to be in the document.
+			const container = mainWindow.document.body.appendChild(document.createElement('div'));
+			const tree = new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], {
+				contextViewProvider,
+				keyboardNavigationLabelProvider: { getKeyboardNavigationLabel: element => `${element}` },
+			});
+
+			try {
+				tree.layout(200, 200);
+				tree.setChildren(null, [{ element: 1 }, { element: 2 }]);
+				tree.openFind();
+
+				const input = tree.getHTMLElement().querySelector<HTMLInputElement>('.monaco-tree-type-filter-input input')!;
+				input.value = 'zzz';
+				input.dispatchEvent(new InputEvent('input'));
+
+				messageLayouts = 0;
+				tree.layout(200, 400);
+
+				assert.strictEqual(messageLayouts, 1);
+			} finally {
+				tree.dispose();
+				container.remove();
+				await timeout(300);
+			}
+		}));
+	});
+
 	test('applies renderer row class names', function () {
 		const container = document.createElement('div');
 		container.style.width = '200px';
@@ -279,6 +346,77 @@ suite('ObjectTree', function () {
 			assert.strictEqual(container.querySelectorAll('.monaco-list-row.test-tree-row').length, 2);
 		} finally {
 			tree.dispose();
+		}
+	});
+
+	test('remeasures a wrapped sticky parent when the tree width changes', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		const delegate = new class extends Delegate {
+			hasDynamicHeight(element: number) { return element === 1; }
+		};
+		const renderer = new class extends Renderer {
+			override renderElement(node: ITreeNode<number, void>, index: number, template: HTMLElement): void {
+				template.style.whiteSpace = 'normal';
+				template.style.lineHeight = '20px';
+				template.textContent = node.element === 1 ? 'wrapped parent' : `${node.element}`;
+				template.style.fontFamily = 'monospace';
+				template.style.fontSize = '16px';
+			}
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], {
+			enableStickyScroll: true,
+			supportDynamicHeights: true,
+			setRowLineHeight: false,
+		});
+		const resize = (width: number, height = 200) => {
+			container.style.width = `${width}px`;
+			container.style.height = `${height}px`;
+			tree.layout(height, width);
+			return tree.stickyScrollDomNode?.querySelector<HTMLElement>('.monaco-tree-sticky-row')?.style.height;
+		};
+		try {
+			resize(130);
+			tree.setChildren(null, [{ element: 1, children: Array.from({ length: 30 }, (_, i) => ({ element: i + 2 })) }]);
+			tree.scrollTop = 180;
+			const tall = [resize(400), resize(130), resize(400)];
+			// In an 80px tree the 40% limit allows one line, but not two.
+			const short = [resize(400, 80), resize(130, 80), resize(400, 80)];
+			assert.deepStrictEqual({ tall, short }, {
+				tall: ['20px', '40px', '20px'],
+				short: ['20px', undefined, '20px']
+			});
+		} finally {
+			tree.dispose();
+			container.remove();
+		}
+	});
+
+	test('releases off-screen rows after measuring their dynamic height', () => {
+		const container = mainWindow.document.body.appendChild(document.createElement('div'));
+		const delegate = new class extends Delegate {
+			hasDynamicHeight() { return true; }
+		};
+		const rendered: number[] = [];
+		const renderer = new class extends Renderer {
+			renderTwistie(element: number) {
+				rendered.push(element);
+				return false;
+			}
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], { supportDynamicHeights: true });
+		try {
+			tree.layout(20, 200);
+			tree.setChildren(null, [{ element: 1 }, { element: 2 }, { element: 3 }]);
+			rendered.length = 0;
+			tree.updateElementHeight(3, undefined);
+			const measured = rendered.slice();
+			tree.setChildren(null, []);
+			rendered.length = 0;
+			tree.updateOptions({ indent: 20 });
+			assert.deepStrictEqual({ measured, afterClear: rendered }, { measured: [3], afterClear: [] });
+		} finally {
+			tree.dispose();
+			container.remove();
 		}
 	});
 
@@ -603,6 +741,44 @@ suite('ObjectTree', function () {
 		}
 	});
 
+	test('active indent guides stay active while setChildren replaces their parent nodes', async function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '400px';
+
+		const tree = new ObjectTree<number>('test', container, new Delegate(), [new Renderer()], { identityProvider: new IdentityProvider(), renderIndentGuides: RenderIndentGuides.OnHover });
+		const getRowsWithActiveGuide = () => [...container.querySelectorAll('.monaco-list-row')]
+			.filter(row => row.querySelector('.indent-guide.active'))
+			.sort((a, b) => parseInt(a.getAttribute('data-index')!) - parseInt(b.getAttribute('data-index')!))
+			.map(row => Number(row.querySelector('.monaco-tl-contents')!.textContent));
+
+		try {
+			tree.layout(400);
+			tree.setChildren(null, [{ element: 1, children: [{ element: 11 }, { element: 12 }] }, { element: 2, children: [{ element: 21 }] }]);
+			tree.setSelection([11]);
+			await timeout(0);
+			const selected = getRowsWithActiveGuide();
+
+			tree.setChildren(null, [{ element: 101, children: [{ element: 111 }, { element: 112 }] }, { element: 102, children: [{ element: 121 }] }]);
+			const replaced = getRowsWithActiveGuide();
+			await timeout(0);
+			const replacedSettled = getRowsWithActiveGuide();
+
+			tree.setChildren(null, [{ element: 201, children: [{ element: 212 }] }, { element: 202, children: [{ element: 221 }] }]);
+			await timeout(0);
+			const selectionRemovedSettled = getRowsWithActiveGuide();
+
+			assert.deepStrictEqual({ selected, replaced, replacedSettled, selectionRemovedSettled }, {
+				selected: [11, 12],
+				replaced: [111, 112],
+				replacedSettled: [111, 112],
+				selectionRemovedSettled: [],
+			});
+		} finally {
+			tree.dispose();
+		}
+	});
+
 	test('updateOptions preserves wrapped identity provider in view options', function () {
 		const container = document.createElement('div');
 		container.style.width = '200px';
@@ -679,6 +855,281 @@ suite('ObjectTree', function () {
 			tree.dispose();
 		}
 	}));
+
+	test('renders the rows, levels and positions of the tree as it is expanded, collapsed and filtered', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '400px';
+
+		const renderer: ITreeRenderer<string, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => container,
+			renderElement: (node, _index, templateData) => { templateData.textContent = node.element; },
+			disposeTemplate: () => { },
+		};
+		let query = '';
+		const tree = new ObjectTree<string>('test', container, new Delegate(), [renderer], {
+			identityProvider: { getId: element => element },
+			accessibilityProvider: { getAriaLabel: element => element, getWidgetAriaLabel: () => 'test' },
+			// Like the filters of views, a folder shows while one of its descendants matches
+			filter: { filter: element => !query || element.includes(query) ? TreeVisibility.Visible : TreeVisibility.Recurse },
+		});
+		const twistie = (element: string) => container.querySelector<HTMLElement>(`.monaco-list-row[aria-label="${element}"] .monaco-tl-twistie`)!;
+		const press = (key: string, code: string, keyCode: number) => dispatchKeydown(tree.getHTMLElement(), key, code, keyCode);
+
+		try {
+			tree.layout(400);
+			tree.setChildren(null, [
+				{
+					element: 'src', children: [
+						{ element: 'app', collapsed: true, children: [{ element: 'main.ts' }, { element: 'util.ts' }] },
+						{ element: 'test', children: [{ element: 'main.test.ts' }] },
+					]
+				},
+				{ element: 'README.md' },
+				{ element: 'package.json' },
+			]);
+			const initial = describeRenderedRows(container);
+
+			clickElement(twistie('app'));
+			const twistieClicked = describeRenderedRows(container);
+
+			tree.setFocus(['test']);
+			press('ArrowLeft', 'ArrowLeft', 37);
+			const leftArrowCollapsed = describeRenderedRows(container);
+
+			press('ArrowLeft', 'ArrowLeft', 37);
+			press(' ', 'Space', 32);
+			const leftArrowFocusedParentAndSpaceCollapsed = describeRenderedRows(container);
+
+			press('ArrowRight', 'ArrowRight', 39);
+			const rightArrowExpanded = describeRenderedRows(container);
+
+			tree.expandAll();
+			const allExpanded = describeRenderedRows(container);
+
+			query = 'main';
+			tree.refilter();
+			const filtered = describeRenderedRows(container);
+
+			// Like files created while a view is filtered
+			tree.setChildren('test', [{ element: 'main.test.ts' }, { element: 'fixtures', children: [{ element: 'data.json' }] }, { element: 'main.e2e.ts' }]);
+			const childrenAddedWhileFiltered = describeRenderedRows(container);
+
+			tree.collapseAll();
+			const filteredAndAllCollapsed = describeRenderedRows(container);
+
+			query = '';
+			tree.refilter();
+			const unfilteredWhileCollapsed = describeRenderedRows(container);
+
+			tree.expandAll();
+			const unfilteredAndAllExpanded = describeRenderedRows(container);
+
+			tree.setSelection(['main.ts', 'util.ts']);
+			tree.setFocus(['util.ts']);
+			tree.setChildren('app', [{ element: 'main.ts' }, { element: 'index.ts' }]);
+			const selectedChildrenReplaced = describeRenderedRows(container);
+
+			assert.deepStrictEqual({ initial, twistieClicked, leftArrowCollapsed, leftArrowFocusedParentAndSpaceCollapsed, rightArrowExpanded, allExpanded, filtered, childrenAddedWhileFiltered, filteredAndAllCollapsed, unfilteredWhileCollapsed, unfilteredAndAllExpanded, selectedChildrenReplaced }, {
+				initial: [
+					'src 1/3 expanded',
+					'  app 1/2 collapsed',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/1',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				twistieClicked: [
+					'src 1/3 expanded',
+					'  app 1/2 expanded focused',
+					'    main.ts 1/2',
+					'    util.ts 2/2',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/1',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				leftArrowCollapsed: [
+					'src 1/3 expanded',
+					'  app 1/2 expanded',
+					'    main.ts 1/2',
+					'    util.ts 2/2',
+					'  test 2/2 collapsed focused',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				leftArrowFocusedParentAndSpaceCollapsed: [
+					'src 1/3 collapsed focused',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				rightArrowExpanded: [
+					'src 1/3 expanded focused',
+					'  app 1/2 expanded',
+					'    main.ts 1/2',
+					'    util.ts 2/2',
+					'  test 2/2 collapsed',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				allExpanded: [
+					'src 1/3 expanded focused',
+					'  app 1/2 expanded',
+					'    main.ts 1/2',
+					'    util.ts 2/2',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/1',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				filtered: [
+					'src 1/1 expanded focused',
+					'  app 1/2 expanded',
+					'    main.ts 1/1',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/1',
+				],
+				childrenAddedWhileFiltered: [
+					'src 1/1 expanded focused',
+					'  app 1/2 expanded',
+					'    main.ts 1/1',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/2',
+					'    main.e2e.ts 2/2',
+				],
+				filteredAndAllCollapsed: [
+					'src 1/1 collapsed focused',
+				],
+				unfilteredWhileCollapsed: [
+					'src 1/3 collapsed focused',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				unfilteredAndAllExpanded: [
+					'src 1/3 expanded focused',
+					'  app 1/2 expanded',
+					'    main.ts 1/2',
+					'    util.ts 2/2',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/3',
+					'    fixtures 2/3 expanded',
+					'      data.json 1/1',
+					'    main.e2e.ts 3/3',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+				selectedChildrenReplaced: [
+					'src 1/3 expanded',
+					'  app 1/2 expanded',
+					'    main.ts 1/2 selected',
+					'    index.ts 2/2',
+					'  test 2/2 expanded',
+					'    main.test.ts 1/3',
+					'    fixtures 2/3 expanded',
+					'      data.json 1/1',
+					'    main.e2e.ts 3/3',
+					'README.md 2/3',
+					'package.json 3/3',
+				],
+			});
+		} finally {
+			tree.dispose();
+		}
+	});
+
+	test('drops the focus and selection of removed descendants, and keeps those of descendants that move to a new parent', function () {
+		const renderer: ITreeRenderer<string, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => container,
+			renderElement: (node, _index, templateData) => { templateData.textContent = node.element; },
+			disposeTemplate: () => { },
+		};
+		const replaceChildren = (identityProvider: IIdentityProvider<string> | undefined, children: IObjectTreeElement<string>[]) => {
+			const container = document.createElement('div');
+			container.style.width = '200px';
+			container.style.height = '400px';
+			const tree = new ObjectTree<string>('test', container, new Delegate(), [renderer], {
+				identityProvider,
+				accessibilityProvider: { getAriaLabel: element => element, getWidgetAriaLabel: () => 'test' },
+			});
+
+			try {
+				tree.layout(400);
+				tree.setChildren(null, [{ element: 'a', children: [{ element: 'x' }, { element: 'y' }] }, { element: 'b' }]);
+				tree.setSelection(['x', 'y']);
+				tree.setFocus(['y']);
+				tree.setChildren(null, children);
+				return { rows: describeRenderedRows(container), selection: tree.getSelection(), focus: tree.getFocus() };
+			} finally {
+				tree.dispose();
+			}
+		};
+
+		// Like deleting a folder with selected files
+		const removed = replaceChildren(undefined, [{ element: 'b' }]);
+		// Like regrouping selected elements under a new parent, where they keep their identity
+		const moved = replaceChildren({ getId: element => element }, [{ element: 'c', children: [{ element: 'x' }, { element: 'y' }] }, { element: 'b' }]);
+
+		assert.deepStrictEqual({ removed, moved }, {
+			removed: { rows: ['b 1/1'], selection: [], focus: [] },
+			moved: {
+				rows: ['c 1/2 expanded', '  x 1/2 selected', '  y 2/2 focused selected', 'b 2/2'],
+				selection: ['x', 'y'],
+				focus: ['y'],
+			},
+		});
+	});
+
+	test('reads a virtualized user selection', function () {
+		const container = document.body.appendChild(document.createElement('div'));
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight: () => 20,
+			getTemplateId: () => 'default'
+		};
+		const renderer: ITreeRenderer<number, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => {
+				container.style.userSelect = 'text';
+				container.style.setProperty('-webkit-user-select', 'text');
+				return container;
+			},
+			renderElement: (node, _index, templateData) => { templateData.textContent = String(node.element); },
+			disposeTemplate: () => { }
+		};
+		const tree = new ObjectTree<number>('test', container, delegate, [renderer], { userSelection: true });
+		const selection = document.getSelection()!;
+		const row = (index: number) => container.querySelector<HTMLElement>(`.monaco-list-row[data-index="${index}"]`)!;
+		const contents = (index: number) => row(index).querySelector<HTMLElement>('.monaco-tl-contents')!;
+		const text = (index: number) => {
+			let node: Node = contents(index);
+			while (node.firstChild) {
+				node = node.firstChild;
+			}
+			return node;
+		};
+
+		try {
+			tree.layout(60);
+			tree.setChildren(null, Array.from({ length: 1000 }, (_, element) => ({ element })));
+			row(0).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			selection.setBaseAndExtent(text(0), 0, text(0), text(0).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+
+			tree.scrollTop = 900 * 20;
+			selection.extend(text(900), text(900).textContent!.length);
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			document.dispatchEvent(new MouseEvent('mouseup'));
+			tree.scrollTop = 500 * 20;
+
+			assert.strictEqual(tree.getUserSelectionText().replace(/\s/g, ''), Array.from({ length: 901 }, (_, index) => String(index)).join(''));
+		} finally {
+			selection.removeAllRanges();
+			document.dispatchEvent(new globalThis.Event('selectionchange'));
+			tree.dispose();
+			container.remove();
+		}
+	});
 });
 
 suite('CompressibleObjectTree', function () {
@@ -736,6 +1187,69 @@ suite('CompressibleObjectTree', function () {
 		]);
 
 		assert.deepStrictEqual(getRowsTextContent(container), ['0', '10', '11', '12', '1', '2']);
+	});
+
+	test('reads the children of a compressed folder once when preserving selection across a refresh', () => {
+		const tree = ds.add(new CompressibleObjectTree<number>('test', document.createElement('div'), new Delegate(), [new Renderer()], {
+			identityProvider: { getId: String }
+		}));
+		tree.layout(200);
+		const files = Array.from({ length: 100 }, (_, i) => ({ element: i + 2 }));
+		const folders = [{ element: 0, children: [{ element: 1, children: files }] }];
+		tree.setChildren(null, folders);
+		const selected = files.at(-1)!.element;
+		tree.setSelection([selected]);
+
+		const reads = sinon.spy(tree.getNode(1), 'children', ['get']).get;
+		try {
+			tree.setChildren(null, folders);
+			assert.deepStrictEqual({ selection: tree.getSelection(), reads: reads.callCount }, { selection: [selected], reads: 1 });
+		} finally {
+			reads.restore();
+		}
+	});
+
+	test('drops sticky nodes that do not fit in a short tree', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '100px';
+
+		const unexpectedErrors: unknown[] = [];
+		const previousHandler = errorHandler.getUnexpectedErrorHandler();
+		setUnexpectedErrorHandler(e => unexpectedErrors.push(e));
+
+		const tree = ds.add(new CompressibleObjectTree<number>('test', container, new Delegate(), [new Renderer()], {
+			enableStickyScroll: true,
+		}));
+		try {
+			tree.layout(100);
+			tree.setChildren(null, [{
+				element: 0,
+				children: [
+					{ element: 1 },
+					{ element: 2 },
+					{ element: 3 },
+					{ element: 4 },
+					{ element: 5 },
+					{ element: 6 },
+				]
+			}]);
+
+			const stickyText = () => container.querySelector<HTMLElement>('.monaco-tree-sticky-row')?.textContent;
+			tree.scrollTop = 1;
+			const stickyInTallTree = stickyText();
+			// The max sticky widget height (40% of 40px) is now smaller than a single row
+			tree.layout(40);
+			const stickyInShortTree = stickyText();
+
+			assert.deepStrictEqual({ stickyInTallTree, stickyInShortTree, unexpectedErrors }, {
+				stickyInTallTree: '0',
+				stickyInShortTree: undefined,
+				unexpectedErrors: [],
+			});
+		} finally {
+			setUnexpectedErrorHandler(previousHandler);
+		}
 	});
 
 	test('compressed', () => {
@@ -819,5 +1333,94 @@ suite('CompressibleObjectTree', function () {
 
 		tree.updateOptions({ compressionEnabled: true });
 		assert.deepStrictEqual(getRowsTextContent(container), ['1/11/111', '1111', '1112', '1113']);
+	});
+
+	test('renders compressed folders, with their levels and positions, as they are collapsed, expanded and decompressed', function () {
+		const container = document.createElement('div');
+		container.style.width = '200px';
+		container.style.height = '400px';
+
+		const renderer: ICompressibleTreeRenderer<string, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => container,
+			renderElement: (node, _index, templateData) => { templateData.textContent = node.element; },
+			renderCompressedElements: (node, _index, templateData) => { templateData.textContent = node.element.elements.join('/'); },
+			disposeTemplate: () => { },
+		};
+		// Without an identity provider, as identity based diffing gets the positions of later siblings wrong
+		const tree = ds.add(new CompressibleObjectTree<string>('test', container, new Delegate(), [renderer], {
+			accessibilityProvider: { getAriaLabel: element => element, getWidgetAriaLabel: () => 'test' },
+		}));
+		const row = (label: string) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(row => row.querySelector('.monaco-tl-contents')!.textContent === label)!;
+		const press = (key: string, keyCode: number) => dispatchKeydown(tree.getHTMLElement(), key, key, keyCode);
+
+		tree.layout(400);
+		// Like the explorer, which compresses folders, but not files
+		tree.setChildren(null, [
+			{
+				element: 'src', children: [{
+					element: 'vs', children: [
+						{ element: 'base', children: [{ element: 'a.ts', incompressible: true }, { element: 'b.ts', incompressible: true }] },
+						{ element: 'editor', children: [{ element: 'c.ts', incompressible: true }] },
+					]
+				}]
+			},
+			{ element: 'README.md', incompressible: true },
+		]);
+		const initial = describeRenderedRows(container);
+
+		tree.setFocus(['vs']);
+		press('ArrowLeft', 37);
+		const leftArrowCollapsed = describeRenderedRows(container);
+
+		press('ArrowRight', 39);
+		tree.updateOptions({ compressionEnabled: false });
+		const rightArrowExpandedAndDecompressed = describeRenderedRows(container);
+
+		clickElement(row('base').querySelector<HTMLElement>('.monaco-tl-twistie')!);
+		tree.updateOptions({ compressionEnabled: true });
+		const twistieCollapsedAndRecompressed = describeRenderedRows(container);
+
+		tree.setChildren('vs', [{ element: 'base', children: [{ element: 'a.ts', incompressible: true }, { element: 'b.ts', incompressible: true }] }]);
+		const onlyChildCompressed = describeRenderedRows(container);
+
+		assert.deepStrictEqual({ initial, leftArrowCollapsed, rightArrowExpandedAndDecompressed, twistieCollapsedAndRecompressed, onlyChildCompressed }, {
+			initial: [
+				'src/vs 1/2 expanded',
+				'  base 1/2 expanded',
+				'    a.ts 1/2',
+				'    b.ts 2/2',
+				'  editor 2/2 expanded',
+				'    c.ts 1/1',
+				'README.md 2/2',
+			],
+			leftArrowCollapsed: [
+				'src/vs 1/2 collapsed focused',
+				'README.md 2/2',
+			],
+			rightArrowExpandedAndDecompressed: [
+				'src 1/2 expanded',
+				'  vs 1/1 expanded',
+				'    base 1/2 expanded',
+				'      a.ts 1/2',
+				'      b.ts 2/2',
+				'    editor 2/2 expanded',
+				'      c.ts 1/1',
+				'README.md 2/2',
+			],
+			twistieCollapsedAndRecompressed: [
+				'src/vs 1/2 expanded',
+				'  base 1/2 collapsed',
+				'  editor 2/2 expanded',
+				'    c.ts 1/1',
+				'README.md 2/2',
+			],
+			onlyChildCompressed: [
+				'src/vs/base 1/2 expanded',
+				'  a.ts 1/2',
+				'  b.ts 2/2',
+				'README.md 2/2',
+			],
+		});
 	});
 });

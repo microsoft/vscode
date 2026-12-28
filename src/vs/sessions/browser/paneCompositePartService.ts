@@ -9,7 +9,7 @@ import { IInstantiationService } from '../../platform/instantiation/common/insta
 import { IProgressIndicator } from '../../platform/progress/common/progress.js';
 import { IPaneComposite } from '../../workbench/common/panecomposite.js';
 import { ViewContainerLocation } from '../../workbench/common/views.js';
-import { IPaneCompositePartService } from '../../workbench/services/panecomposite/browser/panecomposite.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../workbench/services/panecomposite/browser/panecomposite.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import { PaneCompositeDescriptor } from '../../workbench/browser/panecomposite.js';
 import { IPaneCompositePart } from '../../workbench/browser/parts/paneCompositePart.js';
@@ -24,9 +24,10 @@ import { getClientArea } from '../../base/browser/dom.js';
 import { mainWindow } from '../../base/browser/window.js';
 import { InstantiationType, registerSingleton } from '../../platform/instantiation/common/extensions.js';
 import { IEditorGroupsService } from '../../workbench/services/editor/common/editorGroupsService.js';
-import { AgentWorkbenchLayout, IAgentWorkbenchLayoutService } from './workbench.js';
+import { IAgentWorkbenchLayoutService } from './workbench.js';
+import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopMainEditorPart } from './parts/desktopEditorPart.js';
-import { createMainWindowInstantiationService } from '../services/sessions/browser/sessionHost.js';
+import { createMainWindowInstantiationService } from '../../workbench/services/sessions/browser/sessionHost.js';
 
 export class AgenticPaneCompositePartService extends Disposable implements IPaneCompositePartService {
 
@@ -37,6 +38,9 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 
 	private readonly _onDidPaneCompositeClose = this._register(new Emitter<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>());
 	readonly onDidPaneCompositeClose = this._onDidPaneCompositeClose.event;
+
+	private readonly _onDidChangePinnedViewContainers = this._register(new Emitter<ViewContainerLocation>());
+	readonly onDidChangePinnedViewContainers = this._onDidChangePinnedViewContainers.event;
 
 	private readonly paneCompositeParts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
@@ -71,6 +75,7 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 		this.paneCompositeParts.set(location, part);
 		this._register(part.onDidPaneCompositeOpen(composite => this._onDidPaneCompositeOpen.fire({ composite, viewContainerLocation: location })));
 		this._register(part.onDidPaneCompositeClose(composite => this._onDidPaneCompositeClose.fire({ composite, viewContainerLocation: location })));
+		this._register(part.onDidChangePinnedViewContainers(() => this._onDidChangePinnedViewContainers.fire(location)));
 	}
 
 	getRegistryId(viewContainerLocation: ViewContainerLocation): string {
@@ -107,6 +112,14 @@ export class AgenticPaneCompositePartService extends Disposable implements IPane
 
 	getPaneCompositeIds(viewContainerLocation: ViewContainerLocation): string[] {
 		return this.getPartByLocation(viewContainerLocation).getPaneCompositeIds();
+	}
+
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[] {
+		return this.getPartByLocation(viewContainerLocation).getPinnedViewContainers();
+	}
+
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		this.getPartByLocation(viewContainerLocation).setWindowPinnedViewContainers(pinnedViewContainers);
 	}
 
 	getProgressIndicator(id: string, viewContainerLocation: ViewContainerLocation): IProgressIndicator | undefined {
