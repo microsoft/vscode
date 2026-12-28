@@ -132,4 +132,47 @@ suite('Debug - Hover', () => {
 
 		widget.hide();
 	});
+
+	test('disposes the rendered value when showing another value and when disposed', async () => {
+		const rendered: string[] = [];
+		const disposed: string[] = [];
+		const expressions = ['a', 'b', 'c'].map(name => upcastPartial<IExpression>({ name, hasChildren: false }));
+		const widget = upcastPartial<DebugHoverWidget>({});
+		Object.setPrototypeOf(widget, DebugHoverWidget.prototype);
+		Object.assign(widget, {
+			toDispose: [],
+			debugService: upcastPartial<IDebugService>({ getViewModel: () => upcastPartial<IViewModel>({ focusedSession: upcastPartial<IDebugSession>({}) }) }),
+			editor: { hasModel: () => true, layoutContentWidget: () => { } },
+			debugHoverComputer: {
+				compute: async () => ({ range: new Range(1, 1, 1, 2), rangeChanged: true }),
+				evaluate: async () => expressions.shift()
+			},
+			highlightDecorations: { set: () => { }, clear: () => { } },
+			domNode: document.createElement('div'),
+			complexValueContainer: { hidden: false },
+			valueContainer: { hidden: true },
+			expressionRenderer: {
+				renderValue: (_container: HTMLElement, expression: IExpression) => {
+					rendered.push(expression.name);
+					return toDisposable(() => disposed.push(expression.name));
+				}
+			},
+			scrollbar: { scanDomNode: () => { } }
+		});
+
+		const states: object[] = [];
+		for (let line = 1; line <= 3; line++) {
+			await widget.showAt(new Position(line, 1), false);
+			states.push({ rendered: rendered.slice(), disposed: disposed.slice() });
+		}
+		widget.dispose();
+		states.push({ rendered, disposed });
+
+		assert.deepStrictEqual(states, [
+			{ rendered: ['a'], disposed: [] },
+			{ rendered: ['a', 'b'], disposed: ['a'] },
+			{ rendered: ['a', 'b', 'c'], disposed: ['a', 'b'] },
+			{ rendered: ['a', 'b', 'c'], disposed: ['a', 'b', 'c'] }
+		]);
+	});
 });
