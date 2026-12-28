@@ -81,7 +81,9 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { ISharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { IUpdateService, StateType } from '../../../../../platform/update/common/update.js';
+import { extUri } from '../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
+import { IWorkingCopyFileService } from '../../../../services/workingCopy/common/workingCopyFileService.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
@@ -432,7 +434,13 @@ function renderInlineChatZoneWidget({ container, disposableStore, theme, focus }
 			reg.defineInstance(IActionWidgetService, new class extends mock<IActionWidgetService>() { override show() { } override hide() { } override get isVisible() { return false; } }());
 			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() { }());
 			reg.defineInstance(IUpdateService, new class extends mock<IUpdateService>() { override readonly onStateChange = Event.None; override get state() { return { type: StateType.Uninitialized as const }; } }());
-			reg.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() { }());
+			reg.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; }());
+			// The attachments of the chat input follow the moves of the working copy file service.
+			reg.defineInstance(IWorkingCopyFileService, new class extends mock<IWorkingCopyFileService>() {
+				override readonly onWillRunWorkingCopyFileOperation = Event.None;
+				override readonly onDidRunWorkingCopyFileOperation = Event.None;
+				override readonly onDidFailWorkingCopyFileOperation = Event.None;
+			}());
 		},
 	});
 
