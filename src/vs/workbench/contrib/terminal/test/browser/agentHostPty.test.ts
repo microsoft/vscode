@@ -536,14 +536,14 @@ suite('AgentHostPty', () => {
 			exitCodes,
 			disposeCount: pty.disposeCount,
 			disposedSubscriptions: conn.disposedSubscriptions,
-			disposedTerminals: conn.disposedTerminals,
+			disposedTerminals: conn.disposedTerminals.map(uri => uri.toString()),
 			dispatchedActions: conn.dispatchedActions,
 			commandStateAfterExit,
 		}, {
 			exitCodes: [42],
 			disposeCount: 1,
 			disposedSubscriptions: 1,
-			disposedTerminals: [],
+			disposedTerminals: [terminalUri.toString()],
 			dispatchedActions: [],
 			commandStateAfterExit: undefined,
 		});

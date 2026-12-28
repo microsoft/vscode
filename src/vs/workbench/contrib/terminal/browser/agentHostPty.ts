@@ -303,6 +303,8 @@ export class AgentHostPty extends BasePty implements ITerminalChildProcess {
 				this.handleData(action.data);
 				break;
 			case ActionType.TerminalExited:
+				// The host keeps an exited terminal until it is asked to dispose it.
+				this._requestHostTerminalDisposal();
 				this._exitAndDispose(action.exitCode);
 				break;
 			case ActionType.TerminalCwdChanged:
