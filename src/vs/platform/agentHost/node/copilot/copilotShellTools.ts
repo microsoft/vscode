@@ -178,6 +178,7 @@ export class ShellManager extends Disposable {
 			}
 			const lifecycle = this._terminalManager.getTerminalState(shell.terminalUri)?.lifecycle;
 			if (lifecycle?.status === TerminalLifecycleStatus.Exited) {
+				this._terminalManager.disposeTerminal(shell.terminalUri);
 				this._shells.delete(shell.id);
 				continue;
 			}
