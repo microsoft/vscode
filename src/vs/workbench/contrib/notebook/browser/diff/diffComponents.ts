@@ -1808,8 +1808,8 @@ export class ModifiedElement extends AbstractElementRenderer {
 				const modifiedOutputMetadataSource = JSON.stringify(this.cell.modified.outputs[0].metadata ?? {}, undefined, '\t');
 
 				const mode = this.languageService.createById('json');
-				const originalModel = this.modelService.createModel(originalOutputMetadataSource, mode, undefined, true);
-				const modifiedModel = this.modelService.createModel(modifiedOutputMetadataSource, mode, undefined, true);
+				const originalModel = this._register(this.modelService.createModel(originalOutputMetadataSource, mode, undefined, true));
+				const modifiedModel = this._register(this.modelService.createModel(modifiedOutputMetadataSource, mode, undefined, true));
 
 				this._outputMetadataEditor.setModel({
 					original: originalModel,
