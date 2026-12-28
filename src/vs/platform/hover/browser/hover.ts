@@ -78,27 +78,39 @@ export class WorkbenchHoverDelegate extends Disposable implements IHoverDelegate
 			}));
 		}
 
-		const id = isHTMLElement(options.content)
-			? undefined
-			: typeof options.content === 'string'
-				? options.content.toString()
-				: options.content.value;
+		const derivedId = this.getHoverId(options.content);
+		const explicitId = (options as Partial<IHoverOptions>).id ?? overrideOptions.id;
+		const id = explicitId ?? derivedId;
 
 		return this.hoverService.showInstantHover({
 			...options,
 			...overrideOptions,
 			persistence: {
 				hideOnKeyDown: true,
+				...options.persistence,
 				...overrideOptions.persistence
 			},
 			id,
 			appearance: {
-				...options.appearance,
 				compact: true,
 				skipFadeInAnimation: this.isInstantlyHovering(),
+				...options.appearance,
 				...overrideOptions.appearance
 			}
 		}, focus);
+	}
+
+	private getHoverId(content: IHoverDelegateOptions['content']): string | undefined {
+		if (isHTMLElement(content)) {
+			return undefined;
+		}
+		if (typeof content === 'string') {
+			return content;
+		}
+		if (content && typeof content === 'object' && 'value' in content && typeof content.value === 'string') {
+			return content.value;
+		}
+		return undefined;
 	}
 
 	private isInstantlyHovering(): boolean {
@@ -120,7 +132,7 @@ export class WorkbenchHoverDelegate extends Disposable implements IHoverDelegate
 	}
 }
 
-// TODO@benibenj remove this, only temp fix for contextviews
+ 
 export const nativeHoverDelegate: IHoverDelegate = {
 	showHover: function (): IHoverWidget | undefined {
 		throw new Error('Native hover function not implemented.');
