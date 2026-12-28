@@ -43,6 +43,7 @@ export async function createColorHover(editorModel: ITextModel, colorInfo: IColo
 }
 
 export function updateEditorModel(editor: IActiveCodeEditor, range: Range, model: ColorPickerModel, insertionRanges?: IRange[]): Range {
+	const textModel = editor.getModel();
 	const textEdits: ISingleEditOperation[] = [];
 	const edit = model.presentation.textEdit ?? { range, text: model.presentation.label, forceMoveMarkers: false };
 
@@ -50,7 +51,7 @@ export function updateEditorModel(editor: IActiveCodeEditor, range: Range, model
 		textEdits.push(...model.presentation.additionalTextEdits);
 	}
 	const replaceRange = Range.lift(edit.range);
-	const trackedRange = editor.getModel()._setTrackedRange(null, replaceRange, TrackedRangeStickiness.GrowsOnlyWhenTypingAfter);
+	const trackedRange = textModel._setTrackedRange(null, replaceRange, TrackedRangeStickiness.GrowsOnlyWhenTypingAfter);
 	if (insertionRanges) {
 		textEdits.push(...insertionRanges.map(insertionRange => ({ range: insertionRange, text: edit.text, forceMoveMarkers: false })));
 	} else {
@@ -58,7 +59,9 @@ export function updateEditorModel(editor: IActiveCodeEditor, range: Range, model
 	}
 	editor.executeEdits('colorpicker', textEdits);
 	editor.pushUndoStop();
-	return editor.getModel()._getTrackedRange(trackedRange) ?? replaceRange;
+	const newRange = textModel._getTrackedRange(trackedRange) ?? replaceRange;
+	textModel._setTrackedRange(trackedRange, null, TrackedRangeStickiness.GrowsOnlyWhenTypingAfter);
+	return newRange;
 }
 
 export async function updateColorPresentations(editorModel: ITextModel, colorPickerModel: ColorPickerModel, color: Color, range: Range, colorHover: BaseColor): Promise<void> {
