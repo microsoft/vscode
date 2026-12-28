@@ -35,8 +35,8 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../../../../s
 import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from '../../../../../../../test/common/workbenchTestServices.js';
 import { ITerminalService } from '../../../../../../terminal/browser/terminal.js';
 import { buildLocalModelPickerItems, formatLocalModelContextTokens, getLocalModelDirectModelPresentation, getLocalModelRunningAction, getLocalModelStateLabel, ILocalModelPickerHost, matchesLocalModelRowId, ModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
-import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
-import { ITabbedModelPickerContext, ITabbedModelPickerHideEvent, TabbedModelPicker } from '../../../../../browser/widget/input/modelPicker/modelPickerTabbedWidget.js';
+import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
+import { ILanguageModelPickerChatInput, LanguageModelPicker } from '../../../../../browser/languageModels/languageModelPicker.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../../common/languageModels.js';
@@ -117,7 +117,7 @@ interface IExpectedRow {
  * model, or none), and only its Details button, which a family that isn't
  * downloaded labels Download, with its progress, or Paused.
  */
-function expectedRow(state: string | undefined, icon: 'blank' | 'check', { id = `localModel:${FAMILY_ID}`, label = 'Example Flash 1.0', notes = [], details = 'Details', badge, unavailable }: IExpectedRow = {}) {
+function expectedRow(state: string | undefined, icon: 'blank' | 'check', { id = `tabDetails:${FAMILY_ID}`, label = 'Example Flash 1.0', notes = [], details = 'Details', badge, unavailable }: IExpectedRow = {}) {
 	const ariaDescription = [...unavailable ? [unavailable] : [], ...state ? [state] : [], ...notes].join(', ');
 	return { id, label, state: undefined, ariaDescription: ariaDescription || undefined, icon, ...(badge ? { badge } : {}), ...(unavailable ? { unavailable: true } : {}), toolbar: [details] };
 }
@@ -262,11 +262,11 @@ suite('ModelPickerLocalModelItems', () => {
 			selected,
 		}, {
 			// Download and Set Up read as actions, Download with its icon; progress, Paused and errors stay states.
-			download: { id: 'chat.modelPicker.localModelDetails', label: 'Download', name: 'Download Example Flash 1.0', opensDialog: true, call: 'download' },
-			setUp: { id: 'chat.modelPicker.localModelDetails', label: 'Set Up', name: 'Set Up Example Flash 1.0', opensDialog: true, call: 'call' },
-			downloading: { id: 'chat.modelPicker.localModelDetails', label: '42%', name: 'Example Flash 1.0 Details, Downloading 42%', opensDialog: true },
-			paused: { id: 'chat.modelPicker.localModelDetails', label: 'Paused', name: 'Example Flash 1.0 Details, Paused at 42%', opensDialog: true },
-			failed: { id: 'chat.modelPicker.localModelDetails', label: 'Download interrupted', name: 'Example Flash 1.0 Details, Download interrupted', opensDialog: true },
+			download: { id: 'chat.modelPicker.tabDetails', label: 'Download', name: 'Download Example Flash 1.0', opensDialog: true, call: 'download' },
+			setUp: { id: 'chat.modelPicker.tabDetails', label: 'Set Up', name: 'Set Up Example Flash 1.0', opensDialog: true, call: 'call' },
+			downloading: { id: 'chat.modelPicker.tabDetails', label: '42%', name: 'Example Flash 1.0 Details, Downloading 42%', opensDialog: true },
+			paused: { id: 'chat.modelPicker.tabDetails', label: 'Paused', name: 'Example Flash 1.0 Details, Paused at 42%', opensDialog: true },
+			failed: { id: 'chat.modelPicker.tabDetails', label: 'Download interrupted', name: 'Example Flash 1.0 Details, Download interrupted', opensDialog: true },
 			// The button and the row both open the detail page; neither selects a model.
 			shown: [FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID, FAMILY_ID],
 			selected: [],
@@ -340,7 +340,7 @@ suite('ModelPickerLocalModelItems', () => {
 			rows: [
 				{ ...expectedRow(undefined, 'check', { id: direct.identifier, badge: 'Active', notes: ['No usage limit', 'Update available (2.0 GB)'] }), checked: true },
 				expectedRow('Not loaded', 'blank', { id: other.identifier, label: 'Qwen Coder' }),
-				expectedRow('56.7 GB download', 'blank', { id: 'localModel:offered', label: 'Offered Model', unavailable: 'Not downloaded', details: 'Download' }),
+				expectedRow('56.7 GB download', 'blank', { id: 'tabDetails:offered', label: 'Offered Model', unavailable: 'Not downloaded', details: 'Download' }),
 			],
 			shown: [FAMILY_ID],
 			selected: [direct.identifier, other.identifier],
@@ -719,22 +719,22 @@ suite('ModelPickerLocalModelItems', () => {
 			const active = createAgentHostModel(OTHER_MODEL_ID, 'Qwen Coder', TOGGLE_THINKING);
 			const direct = createAgentHostModel(MODEL_ID, 'Example Flash 1.0');
 			const models = [auto, active, direct];
-			let shown: { readonly context: ITabbedModelPickerContext; readonly detailsModelId: string | undefined } | undefined;
+			let shown: { readonly context: ILanguageModelPickerChatInput; readonly detailsModelId: string | undefined } | undefined;
 			const pickerSelections: (string | undefined)[] = [];
 
 			const instantiationService = store.add(new TestInstantiationService());
 			// The widget only opens the tabbed picker; record the context it is given.
-			const onDidHide = store.add(new Emitter<ITabbedModelPickerHideEvent>());
-			instantiationService.stubInstance(TabbedModelPicker, {
+			const onDidHide = store.add(new Emitter<void>());
+			instantiationService.stubInstance(LanguageModelPicker, {
 				onDidHide: onDidHide.event,
 				get isVisible() { return !!shown; },
-				show: (_anchor: HTMLElement, context: ITabbedModelPickerContext, detailsModelId?: string) => { shown = { context, detailsModelId }; },
+				showChat: (_anchor: HTMLElement, context: ILanguageModelPickerChatInput, detailsModelId?: string) => { shown = { context, detailsModelId }; },
 				hide: () => {
 					shown = undefined;
-					onDidHide.fire({ finishedComparison: false });
+					onDidHide.fire();
 				},
 				setSelectedModel: (modelId: string | undefined) => { pickerSelections.push(modelId); },
-				setLocalModels: () => { },
+				setHostTab: () => { },
 				dispose: () => { },
 			});
 			instantiationService.stub(ICommandService, {});
@@ -742,9 +742,10 @@ suite('ModelPickerLocalModelItems', () => {
 			instantiationService.stub(ITelemetryService, NullTelemetryService);
 			instantiationService.stub(ITerminalService, {});
 			instantiationService.stub(ILogService, new NullLogService());
-			instantiationService.stub(ILanguageModelsService, new class extends NullLanguageModelsService {
+			const languageModelsService = new class extends NullLanguageModelsService {
 				override getLanguageModelIds() { return models.map(model => model.identifier); }
-			}());
+			}();
+			instantiationService.stub(ILanguageModelsService, languageModelsService);
 			instantiationService.stub(IProductService, { version: '1.100.0' });
 			const entitlementService = new TestChatEntitlementService();
 			entitlementService.entitlement = ChatEntitlement.Pro;
@@ -775,22 +776,24 @@ suite('ModelPickerLocalModelItems', () => {
 			store.add(picker.onDidChangeSelection(model => selections.push(model.identifier)));
 			picker.setSelectedModel(active);
 			pickerSelections.length = 0;
-			return { picker, calls, selections, pickerSelections, direct, active, status, get shown() { return shown; } };
+			return { picker, languageModelsService, calls, selections, pickerSelections, direct, active, status, get shown() { return shown; } };
 		}
 
 		test('a non-active direct model is selected at once and starts loading, without a dialog', () => {
 			const result = createPicker();
-			const { picker, calls, selections, pickerSelections, direct } = result;
+			const { picker, languageModelsService, calls, selections, pickerSelections, direct } = result;
 			picker.show(upcastPartial<HTMLElement>({ closest: () => null }));
 			const context = result.shown!.context;
 			// The On This Device tab's rows, given the selection the tabbed picker supplies.
-			const localModels = context.localModels!;
-			const rows = localModels.getItems({
-				models: context.models.filter(model => !!localModels.getDirectModel(model)),
+			const tab = context.hostTab!;
+			const rows = tab.getItems({
+				models: context.models.filter(model => !!tab.getModel(model)),
 				selectedModelId: context.selectedModelId,
-				configurationAccess: context.configurationAccess,
-				select: model => context.onSelect(model),
+				configurationAccess: context.configurationAccess ?? languageModelsService,
+				autoModelFusion: false,
+				select: model => context.onSelect(model, 'user'),
 				showDetails: () => { },
+				onDidChangeConfiguration: () => { },
 			});
 			rows.find(row => row.item?.id === direct.identifier)!.item!.run();
 			assert.deepStrictEqual({

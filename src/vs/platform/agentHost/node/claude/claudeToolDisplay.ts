@@ -125,9 +125,9 @@ const claudeSdkBuiltinTools = {
 	Agent: true, Artifact: true, AskUserQuestion: true, Bash: true, ClaudeDesign: true, CronCreate: true, CronDelete: true, CronList: true,
 	Edit: true, EndConversation: true, EnterPlanMode: true, EnterWorktree: true, ExitPlanMode: true, ExitWorktree: true, Glob: true, Grep: true,
 	ListAgents: true, ListMcpResourcesTool: true, LSP: true, Monitor: true, NotebookEdit: true, OfferChromeSetup: true, PowerShell: true,
-	Projects: true, propose_skills: true, ProposeGoal: true, PushNotification: true, Read: true, ReadMcpResourceDirTool: true,
+	Projects: true, propose_skills: true, PushNotification: true, Read: true, ReadMcpResourceDirTool: true,
 	ReadMcpResourceTool: true, ReadNotifications: true, RemoteTrigger: true, ReportFindings: true, ScheduleWakeup: true, SendFeedback: true,
-	SendMessage: true, SendUserFile: true, SendUserMessage: true, ShareOnboardingGuide: true, ShowOnboardingRolePicker: true, Skill: true,
+	SendMessage: true, SendUserFile: true, SendUserMessage: true, SetGoal: true, ShareOnboardingGuide: true, ShowOnboardingRolePicker: true, Skill: true,
 	SubagentHandback: true, TaskCreate: true, TaskGet: true, TaskList: true, TaskStop: true, TaskUpdate: true, TodoWrite: true, ToolSearch: true,
 	WaitForMcpServers: true, WebFetch: true, WebSearch: true, Workflow: true, Write: true,
 } satisfies Record<typeof BUILTIN_TOOL_NAMES[number], true>;

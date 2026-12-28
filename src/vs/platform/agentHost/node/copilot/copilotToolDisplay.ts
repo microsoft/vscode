@@ -107,6 +107,7 @@ export const enum CopilotToolName {
 	WriteAgent = 'write_agent',
 	McpReload = 'mcp_reload',
 	McpValidate = 'mcp_validate',
+	ToolSearchTool = 'tool_search_tool',
 	ToolSearchToolRegex = 'tool_search_tool_regex',
 	CodeqlChecker = 'codeql_checker',
 }
@@ -781,6 +782,7 @@ export function getToolDisplayName(toolName: string, metadata?: Pick<AssistantMe
 		case CopilotToolName.WriteAgent: return localize('toolName.writeAgent', "Write to Agent");
 		case CopilotToolName.McpReload: return localize('toolName.mcpReload', "Reload MCP Config");
 		case CopilotToolName.McpValidate: return localize('toolName.mcpValidate', "Validate MCP Config");
+		case CopilotToolName.ToolSearchTool:
 		case CopilotToolName.ToolSearchToolRegex: return localize('toolName.toolSearchToolRegex', "Search Tools");
 		default: return metadata?.toolTitle?.trim() || metadata?.mcpToolName?.trim() || toolName;
 	}
@@ -917,6 +919,9 @@ export function getInvocationMessage(toolName: string, displayName: string, para
 			return formatToolMessageWithDescription(localize('toolInvoke.storeMemory', "Saving to Copilot Memory"), parameters?.subject);
 		case CopilotToolName.VoteMemory:
 			return localize('toolInvoke.voteMemory', "Rating an existing memory");
+		case CopilotToolName.ToolSearchTool:
+		case CopilotToolName.ToolSearchToolRegex:
+			return localize('toolInvoke.toolSearch', "Searching tools");
 		case CopilotToolName.WebFetch: {
 			const args = parameters as ICopilotWebFetchToolArgs | undefined;
 			if (args?.url) {
@@ -1106,6 +1111,9 @@ export function getPastTenseMessage(toolName: string, displayName: string, param
 			return formatToolMessageWithDescription(localize('toolComplete.storeMemory', "Saved to Copilot Memory"), parameters?.subject);
 		case CopilotToolName.VoteMemory:
 			return localize('toolComplete.voteMemory', "Rated an existing memory");
+		case CopilotToolName.ToolSearchTool:
+		case CopilotToolName.ToolSearchToolRegex:
+			return localize('toolComplete.toolSearch', "Searched tools");
 		case CopilotToolName.Task:
 			return localize('toolComplete.task', "Delegated task");
 		default:

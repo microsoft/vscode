@@ -421,6 +421,26 @@ suite('Workbench layout chat part', () => {
 	});
 
 	for (const sideBar of [Position.LEFT, Position.RIGHT]) {
+		test(`resizing the editor with a hidden chat part works as without it, side bar ${positionToString(sideBar)}`, () => {
+			const resize = (chat: ILayoutConfiguration['chat']) => {
+				const { layout } = createGridLayout({ sideBar, panel: Position.BOTTOM, alignment: 'center', chat });
+				Object.assign(layout, { editorGroupService: { mainPart: { count: 1 } } });
+				layout.setPartHidden(true, Parts.AUXILIARYBAR_PART);
+				const sizes = () => ({
+					editor: layout.getSize(Parts.EDITOR_PART),
+					sideBar: layout.getSize(Parts.SIDEBAR_PART).width,
+					panel: layout.getSize(Parts.PANEL_PART)
+				});
+
+				layout.resizePart(Parts.EDITOR_PART, 60, 60);
+				const grown = sizes();
+				layout.resizePart(Parts.EDITOR_PART, -60, 0);
+				return { grown, widthRestored: sizes() };
+			};
+
+			assert.deepStrictEqual(resize('noLayout'), resize(undefined));
+		});
+
 		test(`hiding the primary side bar beside the chat part gives its room to the chat part, not the editor, and showing it takes the room from the chat part, side bar ${sideBar === Position.LEFT ? 'left' : 'right'}`, () => {
 			const { layout, grid, views } = createGridLayout({ sideBar, panel: Position.BOTTOM, alignment: 'center', chat: { visible: true, size: 400 } });
 			const width = (id: Parts) => grid.getViewSize(views.get(id)!).width;
@@ -637,6 +657,80 @@ suite('Workbench layout chat part', () => {
 		steps.events = events;
 		assert.deepStrictEqual(steps, { initial: false, claimed: true, oneLeft: true, released: false, events: [true, false] });
 	});
+
+	function createPanelFocusLayout(position = Position.BOTTOM) {
+		const { layout, grid, views } = createGridLayout({ sideBar: Position.LEFT, panel: position, alignment: 'center' });
+		mainWindow.document.body.appendChild(layout.mainContainer);
+		store.add(toDisposable(() => layout.mainContainer.remove()));
+		const editor = views.get(Parts.EDITOR_PART)!;
+		const overlay = append(layout.mainContainer, $('input'));
+		setParentFlowTo(overlay, append(editor.element, $('div#layout-test-webview')));
+		const panel = views.get(Parts.PANEL_PART)!.element;
+		const panelInput = append(panel, $('input#filter'));
+		const sideBarInput = append(views.get(Parts.SIDEBAR_PART)!.element, $('input#sidebar'));
+		return { layout, grid, editor, overlay, panel, panelInput, sideBarInput };
+	}
+
+	test('maximizing the panel moves focus from editor overlays but leaves focus in visible parts alone', () => {
+		const { layout, overlay, panel, panelInput, sideBarInput } = createPanelFocusLayout();
+		const panelButton = append(panel, $('button#action'));
+		Object.assign(layout, {
+			focusPart: (part: Parts) => {
+				if (part === Parts.PANEL_PART) {
+					panelInput.focus();
+				}
+			}
+		});
+
+		const maximize = (input: HTMLElement) => {
+			input.focus();
+			layout.toggleMaximizedPanel();
+			const focused = mainWindow.document.activeElement?.id;
+			layout.toggleMaximizedPanel();
+			return focused;
+		};
+
+		assert.deepStrictEqual([maximize(overlay), maximize(panelButton), maximize(sideBarInput)], ['filter', 'action', 'sidebar']);
+	});
+
+	test('snapping the editor closed moves focus off a retained overlay even if the panel view does not take focus', () => {
+		const { grid, editor, overlay, panel } = createPanelFocusLayout(Position.RIGHT);
+		overlay.focus();
+
+		grid.setViewVisible(editor, false);
+
+		assert.strictEqual(mainWindow.document.activeElement, panel);
+	});
+
+	for (const moveFocus of [false, true]) {
+		test(`a panel opening maximized passes focus to its view only if focus stayed in the panel, moveFocus=${moveFocus}`, async () => {
+			const { layout, overlay, panel, panelInput, sideBarInput } = createPanelFocusLayout();
+			layout.setPartHidden(true, Parts.PANEL_PART);
+			const opened = new DeferredPromise<{ focus(): void }>();
+			Object.assign(layout, {
+				configurationService: { getValue: (key: string) => key === 'workbench.panel.opensMaximized' ? 'always' : undefined },
+				paneCompositeService: {
+					getActivePaneComposite: () => undefined,
+					getLastActivePaneCompositeId: () => 'terminal',
+					openPaneComposite: () => opened.p,
+				},
+				viewDescriptorService: {
+					getViewContainerById: () => ({ id: 'terminal' }),
+					getViewContainerModel: () => ({ activeViewDescriptors: [{}] }),
+				},
+			});
+			overlay.focus();
+
+			layout.setPartHidden(false, Parts.PANEL_PART);
+			const panelFocused = mainWindow.document.activeElement === panel;
+			if (moveFocus) {
+				sideBarInput.focus();
+			}
+			await opened.complete({ focus: () => panelInput.focus() });
+
+			assert.deepStrictEqual([panelFocused, mainWindow.document.activeElement?.id], [true, moveFocus ? 'sidebar' : 'filter']);
+		});
+	}
 
 	test('hides the chat part with the editor for a maximized panel and shows it again with the editor, as showing the chat part does', () => {
 		const { layout } = createGridLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center', chat: { visible: true, size: 400 } });
