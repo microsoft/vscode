@@ -127,9 +127,6 @@ export async function pickRemoteSource(model: Model, options: PickRemoteSourceOp
 export async function pickRemoteSource(model: Model, options: PickRemoteSourceOptions & { branch?: false | undefined }): Promise<string | undefined>;
 export async function pickRemoteSource(model: Model, options: PickRemoteSourceOptions & { branch: true }): Promise<PickRemoteSourceResult | undefined>;
 export async function pickRemoteSource(model: Model, options: PickRemoteSourceOptions = {}): Promise<string | PickRemoteSourceResult | undefined> {
-	const quickpick = window.createQuickPick<(QuickPickItem & { provider?: RemoteSourceProvider; url?: string })>();
-	quickpick.title = options.title;
-
 	if (options.providerName) {
 		const provider = model.getRemoteProviders()
 			.filter(provider => provider.name === options.providerName)[0];
@@ -163,6 +160,8 @@ export async function pickRemoteSource(model: Model, options: PickRemoteSourceOp
 		...recentSources.sort((a, b) => b.timestamp - a.timestamp)
 	];
 
+	const quickpick = window.createQuickPick<(QuickPickItem & { provider?: RemoteSourceProvider; url?: string })>();
+	quickpick.title = options.title;
 	quickpick.placeholder = options.placeholder ?? (remoteProviders.length === 0
 		? l10n.t('Provide repository URL')
 		: l10n.t('Provide repository URL or pick a repository source.'));
@@ -187,6 +186,7 @@ export async function pickRemoteSource(model: Model, options: PickRemoteSourceOp
 	updatePicks();
 
 	const result = await getQuickPickResult(quickpick);
+	quickpick.dispose();
 
 	if (result) {
 		if (result.url) {
