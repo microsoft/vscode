@@ -402,6 +402,24 @@ A user can create a Copilot session without selecting a workspace, which makes t
     --grep "workspaceless session uses and cleans up"
   ```
 
+### Copilot occasionally leaves out an instruction file on Windows
+
+A user keeps instructions for the agent in their repository, for example in `.github/instructions` or `AGENTS.md`, and expects every session to follow them. On Windows, the runtime sometimes cannot open one of these files at the moment it reads them, and continues without it. The session then neither lists the file nor sends its instructions to the model, and nothing tells the user.
+
+- Tests: `customization discovery: discover finds workspace agents instructions skills and hooks`, `customization discovery: nested workspace resolves repository instruction paths`, `customization discovery: agents instructions and skills from multiple roots reach the model`, `customization discovery: discover groups fixed agent instruction files at the workspace root`, and `customization discovery: a session refreshed after an instruction is added sends it to the model`.
+- Scope: Copilot on Windows with a runtime before `1.0.128-2`. The fixed-file test has not failed yet, but reads its files the same way.
+- Expected: every instruction file is listed and reaches the model once.
+- Observed: one file is missing. The runtime log contains `Cannot read contained instruction file` with `os error 32` (sharing violation) for exactly that file. It happens when another process renames a file or folder into a parent folder of the workspace at the same time, such as the temp folder when a recursive delete first moves its target there.
+- Gate: `readsEveryInstruction` in `customizationDiscoverySuite.ts` skips these tests on Windows while the bundled runtime is older than `1.0.128-2`, which no longer locks the parent folders. They run again once a newer runtime is bundled. Remove the gate and this entry in that change.
+- Tracking: [microsoft/vscode#347512](https://github.com/microsoft/vscode/issues/347512).
+- Reproduce on Windows with an affected runtime, after removing the gate. It takes many runs, or something that keeps renaming files into the temp folder:
+
+  ```powershell
+  .\scripts\test-integration.bat --run `
+    src\vs\platform\agentHost\test\node\e2e\providers\copilotAgentHostE2E.integrationTest.ts `
+    --grep "customization discovery"
+  ```
+
 ### Copilot custom-terminal command metadata is incomplete on Windows
 
 A user can run a failing command through Copilot's custom terminal tool and expects the terminal transcript to report that the command completed with its real exit code. On Windows, command detection is enabled but the matching command entry has neither completion state nor an exit code.
