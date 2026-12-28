@@ -2381,18 +2381,29 @@ suite('AgentHostChatContribution', () => {
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'replacement']);
 			});
 
-			test('retrying a refused edit retains its original host boundary without a snapshot', async () => {
-				const context = await openCheckpointSession();
-				context.requests.splice(1, 3, upcastPartial<ChatRequestModel>({ id: 'edit' }));
-				const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
-				const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-2', 'turn-3']), /Chat history could not be restored/);
-				context.echo(await truncating, 'Retry the history operation');
-				await rejected;
+			for (const reconnect of [false, true]) {
+				test(`retrying a refused edit retains its original host boundary without a snapshot (reconnect: ${reconnect})`, async () => {
+					const context = await openCheckpointSession();
+					context.requests.splice(1, 3, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+					const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
+					const rejected = assert.rejects(context.invoke(CancellationToken.None, 'edit', ['turn-2', 'turn-3']), /Chat history could not be restored/);
+					context.echo(await truncating, 'Retry the history operation');
+					await rejected;
 
-				context.requests.splice(1, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
-				await sendAndComplete(context, ['edit']);
-				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'replacement']);
-			});
+					let retry = context;
+					if (reconnect) {
+						const model = context.chatService.getSession(context.sessionResource);
+						assert.ok(model);
+						context.handler.dispose();
+						context.client.dispose();
+						retry = await openCheckpointSession();
+						retry.chatService.setSession(retry.sessionResource, model);
+					}
+					context.requests.splice(1, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+					await sendAndComplete(retry, ['edit']);
+					assert.deepStrictEqual(retry.turnIds(), ['turn-1', 'replacement']);
+				});
+			}
 
 			for (const retryFollowUp of [false, true]) {
 				test(`an unrelated follow-up cannot turn a refused edit into an append on retry (retry follow-up: ${retryFollowUp})`, async () => {
@@ -2459,6 +2470,40 @@ suite('AgentHostChatContribution', () => {
 				context.requests.splice(0, 3);
 				await sendAndComplete(context, ['unsent']);
 				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'turn-3', 'replacement']);
+			});
+
+			test('retrying a request that failed before dispatch appends without loading earlier pages', async () => {
+				const context = await openCheckpointSession(undefined, 'previous-page');
+				const configuration = context.instantiationService.get(IConfigurationService);
+				assert.ok(configuration instanceof TestConfigurationService);
+				await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, false);
+				context.requests.splice(3, 1, upcastPartial<ChatRequestModel>({ id: 'unsent' }));
+				await assert.rejects(context.invoke(CancellationToken.None, 'unsent'), /Agent mode is disabled/);
+
+				await configuration.setUserConfiguration(ChatConfiguration.AgentEnabled, true);
+				context.requests.splice(3, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+				await sendAndComplete(context, ['unsent']);
+				assert.deepStrictEqual({
+					actions: context.dispatched.map(sent => sent.action.type),
+					turns: context.turnIds(),
+				}, {
+					actions: [ActionType.ChatTurnStarted],
+					turns: ['turn-1', 'turn-2', 'turn-3', 'replacement'],
+				});
+			});
+
+			test('a paged edit can replace a host turn and a rejected local checkpoint', async () => {
+				const context = await openCheckpointSession(undefined, 'previous-page');
+				context.requests.splice(3, 1, upcastPartial<ChatRequestModel>({ id: 'rejected' }));
+				const starting = context.peer.nextDispatch(ActionType.ChatTurnStarted);
+				const rejected = assert.rejects(context.invoke(CancellationToken.None, 'rejected'), /Your message could not be sent/);
+				context.echo(await starting, 'Not accepted');
+				await rejected;
+
+				await context.controller.restoreSnapshot('turn-3', undefined);
+				context.requests.splice(2, 2, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+				await sendAndComplete(context, ['rejected', 'turn-3']);
+				assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2', 'replacement']);
 			});
 
 			for (const gap of [false, true]) {

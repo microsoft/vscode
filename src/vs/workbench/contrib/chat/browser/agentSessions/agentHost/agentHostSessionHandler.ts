@@ -1483,6 +1483,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private static readonly DRAFT_SYNC_DEBOUNCE_MS = 500;
 	private static readonly ACTIVE_CLIENT_RECONCILIATION_DEBOUNCE_MS = 5;
+	/** A model can outlive its connection handler. An empty target list identifies a local request with no host turn. */
+	private static readonly _pendingReplacements = new WeakMap<IChatModel, Map<string, readonly string[]>>();
 	/**
 	 * How long a chat stays loaded after a turn completes while the host still
 	 * has messages queued for it. The host starts the next queued message
@@ -1536,8 +1538,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private readonly _activeClientEntries = new ResourceMap<ActiveClientEntry>();
 	/** Historical turns with file edits, pending hydration into the editing session. */
 	private readonly _pendingHistoryTurns = new ResourceMap<readonly Turn[]>();
-	/** Until a replacement succeeds, retrying its local request must still target the original turns. */
-	private readonly _pendingReplacements = new WeakMap<IChatModel, Map<string, readonly string[]>>();
 	/**
 	 * Requests a turn observer is currently rendering, keyed by
 	 * {@link _toolCallKey} for tool calls and {@link _inputRequestKey} for chat
@@ -4105,21 +4105,28 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	// ---- Turn handling (state-driven) ---------------------------------------
 
 	private _trackHistoryReplacement(request: IChatAgentRequest): void {
-		if (!request.replacedRequestIds?.length || request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
+		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
 			return;
 		}
 		const model = this._chatService.getSession(request.sessionResource);
 		if (!model) {
 			return;
 		}
-		let pending = this._pendingReplacements.get(model);
+		let pending = AgentHostSessionHandler._pendingReplacements.get(model);
 		if (!pending) {
 			pending = new Map();
-			this._pendingReplacements.set(model, pending);
+			AgentHostSessionHandler._pendingReplacements.set(model, pending);
 		}
-		const targets = request.replacedRequestIds.flatMap(id => pending.get(id) ?? id);
-		for (const id of request.replacedRequestIds) {
-			pending.delete(id);
+		const targets = request.replacedRequestIds?.flatMap(id => pending.get(id) ?? id) ?? [];
+		if (pending.size && request.replacedRequestIds?.length) {
+			// A disabled checkpoint can still be part of a subsequent attempt if preparation fails.
+			const controller = model.editingSession;
+			const disabled = controller instanceof AgentHostSnapshotController ? new Set(controller.requestDisablement.get().map(item => item.requestId)) : undefined;
+			for (const id of request.replacedRequestIds) {
+				if (!disabled?.has(id)) {
+					pending.delete(id);
+				}
+			}
 		}
 		pending.set(request.requestId, targets);
 	}
@@ -4127,12 +4134,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	private async _commitHistoryReplacement(
 		model: IChatModel, request: IChatAgentRequest, chatURI: string, subscription: IAgentSubscription<ChatState>, cancellationToken: CancellationToken,
 	): Promise<void> {
-		const replaced = new Set(this._pendingReplacements.get(model)?.get(request.requestId) ?? request.replacedRequestIds);
+		const pending = AgentHostSessionHandler._pendingReplacements.get(model);
+		const replaced = new Set(pending?.get(request.requestId) ?? request.replacedRequestIds);
 		// Checkpoints can be redone between attempts, so read their current state separately on every retry.
 		const controller = model.editingSession;
 		const disabled = controller instanceof AgentHostSnapshotController ? controller.requestDisablement.get() : undefined;
-		for (const item of disabled ?? []) {
-			replaced.add(item.requestId);
+		for (const { requestId } of disabled ?? []) {
+			const targets = pending?.get(requestId);
+			if (targets) {
+				for (const target of targets) {
+					replaced.add(target);
+				}
+			} else {
+				replaced.add(requestId);
+			}
+		}
+		if (!replaced.size) {
+			return;
 		}
 
 		const historyUnavailable = () => new Error(localize('agentHost.checkpointHistoryUnavailable', "The checkpoint boundary is not loaded. Load earlier messages before retrying."));
@@ -4283,8 +4301,12 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 		}
-		if (chatModel) {
-			this._pendingReplacements.get(chatModel)?.delete(turnId);
+		const pending = chatModel && AgentHostSessionHandler._pendingReplacements.get(chatModel);
+		pending?.delete(turnId);
+		if (pending?.size && controller instanceof AgentHostSnapshotController) {
+			for (const item of controller.requestDisablement.get()) {
+				pending.delete(item.requestId);
+			}
 		}
 		this._clientDispatchedTurnIds.add(turnId);
 
@@ -4342,6 +4364,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					|| !envelope.rejectionReason) {
 					return;
 				}
+				pending?.set(turnId, []);
 				reject(new Error(localize('agentHost.turnRejected', "Your message could not be sent: {0}", envelope.rejectionReason)));
 				this._clearTurnStopWatch(turnChannel, turnId);
 				finish();
