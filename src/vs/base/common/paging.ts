@@ -138,6 +138,11 @@ export class PagedModel<T> implements IPagedModel<T> {
 			page.waiting = 0;
 			page.promise = this.pager.getPage(pageIndex, cts.token)
 				.then(elements => {
+					if (page.cts !== cts) {
+						// Cancelled, but the pager answered anyway: a newer request may own the page by now
+						throw new CancellationError();
+					}
+
 					page.elements = elements;
 					page.isResolved = true;
 					clearPending();
