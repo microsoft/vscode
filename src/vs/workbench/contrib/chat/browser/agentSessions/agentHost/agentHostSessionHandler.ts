@@ -4213,6 +4213,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			if (acknowledgement.rejectionReason) {
 				throw new Error(localize('agentHost.truncationRejected', "Chat history could not be restored: {0}", acknowledgement.rejectionReason));
 			}
+			// The rewind is committed even if the replacement is cancelled before its turn starts.
+			pending?.set(request.requestId, []);
 		} finally {
 			store.dispose();
 		}
@@ -4299,6 +4301,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			await this._commitHistoryReplacement(chatModel, request, chatURI, chatSubscription, cancellationToken);
 			if (this._isInvocationAbandoned(cancellationToken)) {
 				return;
+			}
+			if (this._config.connection.connectionAvailable?.get() === false) {
+				throw new Error(localize('agentHost.disconnectedBeforeReplacement', "The agent host disconnected before your message was sent. Reconnect and try again."));
 			}
 		}
 		const pending = chatModel && AgentHostSessionHandler._pendingReplacements.get(chatModel);

@@ -2266,8 +2266,7 @@ suite('AgentHostChatContribution', () => {
 				}));
 			}
 
-			async function openCheckpointSession(restoreBefore?: string, turnsNextCursor?: string) {
-				const turns = completedTurns('turn-1', 'turn-2', 'turn-3');
+			async function openCheckpointSession(restoreBefore?: string, turnsNextCursor?: string, turns = completedTurns('turn-1', 'turn-2', 'turn-3')) {
 				const context = await openWireSession({ chat: { turns, turnsNextCursor } });
 				const controller = disposables.add(new AgentHostSnapshotController(context.sessionResource, context.client, 'local', undefined, new NullLogService(), disposables.add(new TestFileService()), new MockWorkingCopyService()));
 				for (const turn of turns) {
@@ -2307,6 +2306,16 @@ suite('AgentHostChatContribution', () => {
 
 			function openRestoredSession(keepFirstTurn: boolean, turnsNextCursor?: string) {
 				return openCheckpointSession(keepFirstTurn ? 'turn-2' : 'turn-1', turnsNextCursor);
+			}
+
+			async function reconnectCheckpointSession(context: Awaited<ReturnType<typeof openCheckpointSession>>, turnsNextCursor?: string, turns?: Turn[]) {
+				const model = context.chatService.getSession(context.sessionResource);
+				assert.ok(model);
+				context.handler.dispose();
+				context.client.dispose();
+				const retry = await openCheckpointSession(undefined, turnsNextCursor, turns);
+				retry.chatService.setSession(retry.sessionResource, model);
+				return retry;
 			}
 
 			async function sendAndComplete(context: Awaited<ReturnType<typeof openCheckpointSession>>, replacedRequestIds?: readonly string[]) {
@@ -2390,15 +2399,7 @@ suite('AgentHostChatContribution', () => {
 					context.echo(await truncating, 'Retry the history operation');
 					await rejected;
 
-					let retry = context;
-					if (reconnect) {
-						const model = context.chatService.getSession(context.sessionResource);
-						assert.ok(model);
-						context.handler.dispose();
-						context.client.dispose();
-						retry = await openCheckpointSession();
-						retry.chatService.setSession(retry.sessionResource, model);
-					}
+					const retry = reconnect ? await reconnectCheckpointSession(context) : context;
 					context.requests.splice(1, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
 					await sendAndComplete(retry, ['edit']);
 					assert.deepStrictEqual(retry.turnIds(), ['turn-1', 'replacement']);
@@ -2675,6 +2676,38 @@ suite('AgentHostChatContribution', () => {
 					context.fire(chatTurnComplete('retry', 1));
 					await result;
 					assert.deepStrictEqual(context.turnIds(), [...(keepFirstTurn ? ['turn-1'] : []), 'retry']);
+				});
+			}
+
+			for (const interruption of ['cancel', 'disconnect'] as const) {
+				test(`retrying after ${interruption} between confirmed truncation and turn start does not rewind again`, async () => {
+					const context = await openCheckpointSession('turn-3', 'previous-page');
+					context.requests.splice(2, 1, upcastPartial<ChatRequestModel>({ id: 'edit' }));
+					const cancellation = disposables.add(new CancellationTokenSource());
+					const truncating = context.peer.nextDispatch(ActionType.ChatTruncated);
+					const editing = context.invoke(cancellation.token, 'edit', ['turn-3']);
+					context.echo(await truncating);
+					assert.deepStrictEqual(context.turnIds(), ['turn-1', 'turn-2']);
+					if (interruption === 'cancel') {
+						cancellation.cancel();
+						await editing;
+					} else {
+						context.client.dispose();
+						await assert.rejects(editing, /disconnect|connection/i);
+					}
+
+					const retry = interruption === 'disconnect'
+						? await reconnectCheckpointSession(context, 'previous-page', completedTurns('turn-1', 'turn-2'))
+						: context;
+					context.requests.splice(2, 1, upcastPartial<ChatRequestModel>({ id: 'replacement' }));
+					await sendAndComplete(retry, ['edit']);
+					assert.deepStrictEqual({
+						actions: [...context.dispatched, ...(retry === context ? [] : retry.dispatched)].map(sent => sent.action.type),
+						turns: retry.turnIds(),
+					}, {
+						actions: [ActionType.ChatTruncated, ActionType.ChatTurnStarted],
+						turns: ['turn-1', 'turn-2', 'replacement'],
+					});
 				});
 			}
 
