@@ -212,6 +212,8 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 	private readonly _pending = new Map<number, IPendingRequest>();
 	private readonly _notificationHandlers = new Map<string, (params: unknown) => void>();
 	private readonly _requestHandlers = new Map<string, (params: unknown) => Promise<ServerRequestHandlerResult<unknown>>>();
+	/** IDs of the server requests that reached their handler. Codex does not reuse them on a connection. */
+	private readonly _handledServerRequests = new Set<RequestId>();
 
 	private _exited = false;
 	private _disposed = false;
@@ -318,6 +320,12 @@ export class CodexAppServerClient extends Disposable implements ICodexAppServerC
 			});
 			return;
 		}
+		// Resuming a thread makes codex repeat the requests that it has not received an answer to yet.
+		if (this._handledServerRequests.has(msg.id)) {
+			this._log('info', `ignoring repeated request: ${msg.method} id=${msg.id}`);
+			return;
+		}
+		this._handledServerRequests.add(msg.id);
 		try {
 			const result = await handler(msg.params);
 			if (result.error) {

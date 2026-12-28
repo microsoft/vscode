@@ -36,7 +36,7 @@ import { TestChatEntitlementService, TestWorkspaceTrustManagementService } from 
 import { ITerminalService } from '../../../../../../terminal/browser/terminal.js';
 import { buildLocalModelPickerItems, formatLocalModelContextTokens, getLocalModelDirectModelPresentation, getLocalModelRunningAction, getLocalModelStateLabel, ILocalModelPickerHost, matchesLocalModelRowId, ModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { IModelConfigPropertySchema, IModelConfigurationAccess } from '../../../../../browser/languageModels/modelPickerModelConfig.js';
-import { ILanguageModelPickerChatInput, ILanguageModelPickerHideEvent, LanguageModelPicker } from '../../../../../browser/languageModels/languageModelPicker.js';
+import { ILanguageModelPickerChatInput, LanguageModelPicker } from '../../../../../browser/languageModels/languageModelPicker.js';
 import { ModelPickerWidget } from '../../../../../browser/widget/input/modelPicker/modelPickerWidget.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../../../common/languageModels.js';
@@ -724,14 +724,14 @@ suite('ModelPickerLocalModelItems', () => {
 
 			const instantiationService = store.add(new TestInstantiationService());
 			// The widget only opens the tabbed picker; record the context it is given.
-			const onDidHide = store.add(new Emitter<ILanguageModelPickerHideEvent>());
+			const onDidHide = store.add(new Emitter<void>());
 			instantiationService.stubInstance(LanguageModelPicker, {
 				onDidHide: onDidHide.event,
 				get isVisible() { return !!shown; },
 				showChat: (_anchor: HTMLElement, context: ILanguageModelPickerChatInput, detailsModelId?: string) => { shown = { context, detailsModelId }; },
 				hide: () => {
 					shown = undefined;
-					onDidHide.fire({ finishedComparison: false });
+					onDidHide.fire();
 				},
 				setSelectedModel: (modelId: string | undefined) => { pickerSelections.push(modelId); },
 				setHostTab: () => { },

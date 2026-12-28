@@ -34,13 +34,14 @@ import { AGENT_HOST_CLIENT_PROXY_CHANNEL } from '../../common/agentHostClientPro
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL } from '../../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from '../../common/agentHostClientByokLmChannel.js';
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
+import { SYNCED_CUSTOMIZATION_SCHEME } from '../../common/agentHostCustomizationUri.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
 import { AgentHostGetMissionControlEnvironmentIdIpcChannel, AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, AgentHostWithdrawMissionControlIpcChannel, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { ActionEnvelope, ActionType, INotification, NotificationType } from '../../common/state/sessionActions.js';
 import type { OtlpExportLogsParams } from '../../common/state/protocol/channels-otlp/notifications.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
-import { MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common/state/sessionState.js';
+import { customizationId, CustomizationType, MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common/state/sessionState.js';
 import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, registerAgentHostClientChannels } from '../../electron-browser/localAgentHostService.js';
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
@@ -283,6 +284,32 @@ suite('LocalAgentHostServiceClient events', () => {
 			],
 			tracked: [created, quickChat],
 		});
+	});
+
+	test('retains active-client bundles before sending local management creates', async () => {
+		const events: string[] = [];
+		const { service } = createService(undefined, undefined, undefined, {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			retainManagementCustomizations: refs => events.push(...refs.map(ref => ref.uri)),
+		});
+		const management = new class extends mock<IAgentHostManagementService>() {
+			override async createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
+				events.push('session');
+				return config.session!;
+			}
+			override async createChatWithExtensions(): Promise<void> {
+				events.push('chat');
+			}
+		}();
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').returns(management);
+		service.startAgentHost();
+		const session = URI.parse('ahp-session:/test');
+		const uri = URI.from({ scheme: SYNCED_CUSTOMIZATION_SCHEME, path: '/test' }).toString();
+		const activeClient = { clientId: service.clientId, tools: [], customizations: [{ type: CustomizationType.Plugin as const, id: customizationId(uri), uri, name: 'Test' }] };
+		const model = { id: 'model' };
+		await service.createSession({ session, provider: 'copilotcli', model, activeClient });
+		await service.createChat(session, URI.parse('ahp-chat:/test'), { model, activeClient });
+		assert.deepStrictEqual(events, [uri, 'session', uri, 'chat']);
 	});
 
 	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {

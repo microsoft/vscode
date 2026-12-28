@@ -65,7 +65,7 @@ class ImmediatelyDoneQuery implements Query {
 	async throw(err: unknown): Promise<IteratorResult<never, void>> { throw err; }
 	async setModel(): Promise<void> { /* not exercised here */ }
 	async applyFlagSettings(_settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { /* not exercised here */ }
-	async setPermissionMode(_mode: PermissionMode): Promise<void> { /* not exercised here */ }
+	async setPermissionMode(_mode: PermissionMode): Promise<undefined> { return undefined; }
 	async setMcpPermissionModeOverride(): Promise<{ warning?: string }> { return {}; }
 	async interrupt(): Promise<SDKControlInterruptResponse | undefined> { return undefined; }
 	streamInput(): never { throw new Error('not modeled'); }
@@ -130,7 +130,7 @@ class RecordingQuery extends ImmediatelyDoneQuery {
 	}
 	override async applyFlagSettings(settings: Parameters<Query['applyFlagSettings']>[0]): Promise<void> { this._warm.flagSettings.push(settings); }
 	// Not `async`: the acknowledgement promise is returned as is, so tests control its exact microtask timing.
-	override setPermissionMode(mode: PermissionMode): Promise<void> {
+	override setPermissionMode(mode: PermissionMode): Promise<undefined> {
 		this._warm.permissionModes.push(mode);
 		return this._warm.acknowledgePermissionMode(mode);
 	}
@@ -139,7 +139,7 @@ class RecordingQuery extends ImmediatelyDoneQuery {
 class RecordingWarmQuery extends FakeWarmQuery {
 	readonly flagSettings: Array<Parameters<Query['applyFlagSettings']>[0]> = [];
 	readonly permissionModes: PermissionMode[] = [];
-	acknowledgePermissionMode: (mode: PermissionMode) => Promise<void> = () => Promise.resolve();
+	acknowledgePermissionMode: (mode: PermissionMode) => Promise<undefined> = () => Promise.resolve(undefined);
 	/** The prompt stream the pipeline handed to the SDK, to observe when a prompt is released. */
 	prompts: AsyncIterable<SDKUserMessage> | undefined;
 
@@ -1358,8 +1358,8 @@ suite('ClaudeSdkPipeline', () => {
 
 		test('a downgrade requested right as an elevated write is acknowledged is applied before a waiting prompt is queued', async () => {
 			const { pipeline, warm, prompts } = await bindWithFirstPrompt(disposables);
-			const acknowledgeBypass = new DeferredPromise<void>();
-			const acknowledgeDefault = new DeferredPromise<void>();
+			const acknowledgeBypass = new DeferredPromise<undefined>();
+			const acknowledgeDefault = new DeferredPromise<undefined>();
 			warm.acknowledgePermissionMode = mode => mode === 'bypassPermissions' ? acknowledgeBypass.p : acknowledgeDefault.p;
 			const events: string[] = [];
 
@@ -1369,10 +1369,10 @@ suite('ClaudeSdkPipeline', () => {
 			const queued = prompts.next().then(() => events.push('prompt queued'));
 			// Runs right after the write sees the acknowledgement and finds nothing left to apply.
 			const downgraded = acknowledgeBypass.p.then(() => pipeline.setPermissionMode('default'));
-			acknowledgeBypass.complete();
+			acknowledgeBypass.complete(undefined);
 			await timeout(0);
 			events.push('default acknowledged');
-			acknowledgeDefault.complete();
+			acknowledgeDefault.complete(undefined);
 			await Promise.all([elevated, downgraded, queued]);
 
 			assert.deepStrictEqual({ permissionModes: warm.permissionModes, events }, {
