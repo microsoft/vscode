@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import './media/patternInputWidget.css';
 import * as dom from '../../../../base/browser/dom.js';
 import { IKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { Toggle } from '../../../../base/browser/ui/toggle/toggle.js';
@@ -138,7 +139,7 @@ export class PatternInputWidget extends Widget {
 
 	private render(options: IOptions): void {
 		this.domNode = document.createElement('div');
-		this.domNode.classList.add('monaco-findInput');
+		this.domNode.classList.add('monaco-findInput', 'search-pattern-input');
 		const history = options.history || [];
 
 		this.inputBox = this._register(new ContextScopedHistoryInputBox(this.domNode, this.contextViewProvider, {
