@@ -1,0 +1,61 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import assert from 'assert';
+import { $ } from '../../../../../base/browser/dom.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ExtensionIdentifier, IExtensionDescription, IExtensionManifest } from '../../../../../platform/extensions/common/extensions.js';
+import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
+import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../../platform/theme/test/common/testThemeService.js';
+import { PANEL_SECTION_BORDER } from '../../../../common/theme.js';
+import { IExtensionFeatureAccessData, IExtensionFeaturesManagementService } from '../../../../services/extensionManagement/common/extensionFeatures.js';
+import { IExtensionService, IExtensionsStatus } from '../../../../services/extensions/common/extensions.js';
+import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { ExtensionFeaturesTab } from '../../browser/extensionFeaturesTab.js';
+
+suite('ExtensionFeaturesTab', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('runtime status disposes the previous content when it changes', () => {
+		const identifier = new ExtensionIdentifier('publisher.name');
+		const onDidChangeExtensionsStatus = disposables.add(new Emitter<ExtensionIdentifier[]>());
+		const onDidChangeAccessData = disposables.add(new Emitter<{ extension: ExtensionIdentifier; featureId: string; accessData: IExtensionFeatureAccessData }>());
+		let rendered = 0;
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		instantiationService.stub(IThemeService, new TestThemeService(new TestColorTheme({ [PANEL_SECTION_BORDER]: '#000000' })));
+		instantiationService.stub(IExtensionService, upcastPartial<IExtensionService>({
+			extensions: [upcastPartial<IExtensionDescription>({ identifier })],
+			onDidChangeExtensionsStatus: onDidChangeExtensionsStatus.event,
+			getExtensionsStatus: () => ({ [identifier.value]: upcastPartial<IExtensionsStatus>({ messages: [], runtimeErrors: [] }) }),
+		}));
+		instantiationService.stub(IExtensionFeaturesManagementService, upcastPartial<IExtensionFeaturesManagementService>({
+			onDidChangeAccessData: onDidChangeAccessData.event,
+			onDidChangeEnablement: Event.None,
+			isEnabled: () => true,
+			getAccessData: () => undefined,
+		}));
+		instantiationService.stub(IMarkdownRendererService, upcastPartial<IMarkdownRendererService>({
+			render: () => {
+				rendered++;
+				return { element: $('div'), dispose: () => { rendered--; } };
+			},
+		}));
+
+		const manifest = upcastPartial<IExtensionManifest>({ publisher: 'publisher', name: 'name', main: 'main.js' });
+		const tab = instantiationService.createInstance(ExtensionFeaturesTab, manifest, undefined);
+		const counts = [rendered];
+		onDidChangeExtensionsStatus.fire([identifier]);
+		counts.push(rendered);
+		onDidChangeAccessData.fire({ extension: identifier, featureId: 'test', accessData: { accessTimes: [] } });
+		counts.push(rendered);
+		tab.dispose();
+		counts.push(rendered);
+
+		assert.deepStrictEqual(counts, [1, 1, 1, 0]);
+	});
+});

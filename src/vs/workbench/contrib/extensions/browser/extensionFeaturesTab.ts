@@ -71,15 +71,20 @@ class RuntimeStatusMarkdownRenderer extends Disposable implements IExtensionFeat
 		const disposables = new DisposableStore();
 		const extensionId = new ExtensionIdentifier(getExtensionId(manifest.publisher, manifest.name));
 		const emitter = disposables.add(new Emitter<HTMLElement>());
+		const elementDisposables = disposables.add(new MutableDisposable<DisposableStore>());
+		const createElement = () => {
+			elementDisposables.value = new DisposableStore();
+			return this.createElement(manifest, elementDisposables.value);
+		};
 		disposables.add(this.extensionService.onDidChangeExtensionsStatus(e => {
 			if (e.some(extension => ExtensionIdentifier.equals(extension, extensionId))) {
-				emitter.fire(this.createElement(manifest, disposables));
+				emitter.fire(createElement());
 			}
 		}));
-		disposables.add(this.extensionFeaturesManagementService.onDidChangeAccessData(e => emitter.fire(this.createElement(manifest, disposables))));
+		disposables.add(this.extensionFeaturesManagementService.onDidChangeAccessData(e => emitter.fire(createElement())));
 		return {
 			onDidChange: emitter.event,
-			data: this.createElement(manifest, disposables),
+			data: createElement(),
 			dispose: () => disposables.dispose()
 		};
 	}
@@ -731,7 +736,7 @@ class ExtensionFeatureView extends Disposable {
 
 		const featureContentElement = append(bodyContent, $('.feature-content'));
 		if (this.feature.renderer) {
-			const renderer = this.instantiationService.createInstance<IExtensionFeatureRenderer>(this.feature.renderer);
+			const renderer = this._register(this.instantiationService.createInstance<IExtensionFeatureRenderer>(this.feature.renderer));
 			if (renderer.type === 'table') {
 				this.renderTableData(featureContentElement, <IExtensionFeatureTableRenderer>renderer);
 			} else if (renderer.type === 'markdown') {
