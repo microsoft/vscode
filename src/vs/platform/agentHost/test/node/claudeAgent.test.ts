@@ -87,7 +87,8 @@ import { AgentHostLaunchKind } from '../../common/agentHostTelemetry.js';
 import { TestAgentHostStartupTelemetryService } from './testAgentHostStartupTelemetryService.js';
 import { IAgentPluginManager, ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { makeMcpServerCustomization } from '../../../agentPlugins/common/pluginParsers.js';
-import { ClaudeAgent, fromSdkModelInfo } from '../../node/claude/claudeAgent.js';
+import { ClaudeAgent } from '../../node/claude/claudeAgent.js';
+import { fromSdkModelInfo } from '../../node/claude/claudeConnection.js';
 import { CLAUDE_PROVIDER_ANTHROPIC, CLAUDE_PROVIDER_COPILOT } from '../../common/claudeProviders.js';
 import { toClaudeModelSelectionId } from '../../node/claude/claudeModelSelection.js';
 import { ClaudeAgentSession } from '../../node/claude/claudeAgentSession.js';
@@ -1288,14 +1289,19 @@ function tick(): Promise<void> {
 	return new Promise(resolve => setImmediate(resolve));
 }
 
-/**
- * Waits until the model refresh that the constructor queues has published. Its
- * `accountInfo` call shows that it has started; it is then either the agent's
- * in-flight refresh or has already published.
- */
-async function bootstrapModelRefresh(agent: ClaudeAgent, sdk: FakeClaudeAgentSdkService): Promise<void> {
+/** Drain the constructor refresh after the fake SDK receives its account probe. */
+async function bootstrapModelRefresh(sdk: FakeClaudeAgentSdkService): Promise<void> {
 	await sdk.waitForCalls(() => sdk.accountInfoCallCount > 0);
-	await agent['_modelRefreshInFlight'];
+	await tick();
+}
+
+/** Reads the fake SDK's proxy bearer; native launches do not set it. */
+function proxyAuthTokenOf(options: Options | undefined): string | undefined {
+	const settings = options?.settings;
+	if (!settings || typeof settings === 'string') {
+		return undefined;
+	}
+	return settings.env?.ANTHROPIC_AUTH_TOKEN;
 }
 
 /**
@@ -1770,7 +1776,7 @@ suite('ClaudeAgent', () => {
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '', supportedEffortLevels: ['high'] },
 		];
 		// The constructor kicks off an initial native refresh; wait for it to publish.
-		await bootstrapModelRefresh(agent, sdk);
+		await bootstrapModelRefresh(sdk);
 		assert.deepStrictEqual({
 			models: agent.models.get().map(m => ({ id: m.id, name: m.name })),
 			proxyStarts: proxy.startCalls.length,
@@ -1795,7 +1801,7 @@ suite('ClaudeAgent', () => {
 			{ value: 'default', resolvedModel: 'claude-sonnet-4-5-20250929', displayName: 'Default (recommended)', description: '' },
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
-		await bootstrapModelRefresh(agent, sdk);
+		await bootstrapModelRefresh(sdk);
 		assert.deepStrictEqual(agent.models.get().map(m => ({ id: m.id, name: m.name })), [
 			{ id: toClaudeModelSelectionId(CLAUDE_PROVIDER_ANTHROPIC, 'claude-sonnet-4-5-20250929'), name: 'Claude Sonnet 4.5' },
 		]);
@@ -1812,7 +1818,7 @@ suite('ClaudeAgent', () => {
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
-		await bootstrapModelRefresh(agent, sdk);
+		await bootstrapModelRefresh(sdk);
 		assert.deepStrictEqual({
 			models: agent.models.get(),
 			accountInfoCalls: sdk.accountInfoCallCount,
@@ -1825,12 +1831,12 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('native model enumeration closes the throwaway query (no leaked subprocess)', async () => {
-		const { agent, sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
+		const { sdk } = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
 		sdk.supportedModelsResult = [
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
 		// The constructor kicks off the initial native enumeration; wait for it.
-		await bootstrapModelRefresh(agent, sdk);
+		await bootstrapModelRefresh(sdk);
 		assert.deepStrictEqual({
 			queries: sdk.enumerationQueries.length,
 			closed: sdk.enumerationQueries[0]?.closeCount,
@@ -1845,7 +1851,7 @@ suite('ClaudeAgent', () => {
 		// circuits sign-in: `authenticate` falls through to acquire a proxy handle
 		// so a session that later picks a Copilot-routed model has a started proxy
 		// to run against — even though the model-less default
-		// (`_defaultTransportMode`) was native right up to this call.
+		// The fallback mode was native right up to this call.
 		const { agent, proxy } = createTestContext(disposables, {
 			nativeAccount: NATIVE_ACCOUNT,
 		});
@@ -1859,7 +1865,7 @@ suite('ClaudeAgent', () => {
 		// sessions; the merged catalog still publishes both providers and
 		// `getProtectedResources()` keeps Copilot optional, so a flip must NOT fire
 		// `auth/required`. Sign-in for a Copilot-routed model defers to the first
-		// send, where `_ensureAuthenticated` throws `AHP_AUTH_REQUIRED`. Signing in
+		// send, where transport resolution throws `AHP_AUTH_REQUIRED`. Signing in
 		// is the surviving runtime flip lever (native default → proxy default).
 		const { agent } = createTestContext(disposables, {
 			nativeAccount: NATIVE_ACCOUNT,
@@ -2178,7 +2184,12 @@ suite('ClaudeAgent', () => {
 	});
 
 	test('an older proxy startup cannot replace a newer authentication on the same endpoint', async () => {
-		const { agent, proxy } = createTestContext(disposables);
+		const { agent, api, proxy, sdk } = createTestContext(disposables);
+		const catalogCredentials: string[] = [];
+		api.models = async token => {
+			catalogCredentials.push(token);
+			return [...ALL_MODELS];
+		};
 		const starts = new Map<string, DeferredPromise<IClaudeProxyHandle>>();
 		const disposed: string[] = [];
 		proxy.start = async token => {
@@ -2199,14 +2210,20 @@ suite('ClaudeAgent', () => {
 		await newer;
 		starts.get('tokA')?.complete(handle('tokA'));
 		await older;
+		await tick();
+
+		const created = await createSession(agent, { workingDirectories: [URI.file('/workspace')] });
+		const chat = defaultChatUri(created.session);
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		await agent.chats.sendMessage(chat, 'hi', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
 
 		assert.deepStrictEqual({
-			githubToken: agent['_githubToken'],
-			proxyNonce: agent['_proxyHandle']?.nonce,
+			catalogCredentials,
+			proxyBearer: proxyAuthTokenOf(sdk.capturedStartupOptions[0]),
 			disposed,
 		}, {
-			githubToken: 'tokB',
-			proxyNonce: 'nonce-for-tokB',
+			catalogCredentials: ['tokB'],
+			proxyBearer: `nonce-for-tokB.${created.sdkSessionId}`,
 			disposed: ['tokA'],
 		});
 	});
@@ -2219,18 +2236,18 @@ suite('ClaudeAgent', () => {
 
 		const accepted = await agent.authenticate('https://api.github.com', '');
 		await tick();
+		await assert.rejects(
+			() => createSession(agent, { workingDirectories: [URI.file('/workspace')] }),
+			error => error instanceof ProtocolError && error.code === AHP_AUTH_REQUIRED,
+		);
 
 		assert.deepStrictEqual({
 			accepted,
-			githubToken: agent['_githubToken'],
-			proxyHandle: agent['_proxyHandle'],
 			startTokens: proxy.startCalls.map(call => call.token),
 			disposeCount: proxy.disposeCount,
 			models: agent.models.get(),
 		}, {
 			accepted: true,
-			githubToken: undefined,
-			proxyHandle: undefined,
 			startTokens: ['tok'],
 			disposeCount: 1,
 			models: [],
@@ -7488,7 +7505,7 @@ suite('ClaudeAgent — agent SDK setup channel', () => {
 		const ctx = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
 		// Let the constructor's own refresh publish before the gate below goes up,
 		// so the only blocked enumeration is the download's.
-		await bootstrapModelRefresh(ctx.agent, ctx.sdk);
+		await bootstrapModelRefresh(ctx.sdk);
 		ctx.sdk.canLoadWithoutDownloadResult = false;
 		await ctx.agent.refreshModels();
 		await settle();
@@ -7516,6 +7533,56 @@ suite('ClaudeAgent — agent SDK setup channel', () => {
 			enumerating: { download: 'downloading', models: 0 },
 			after: 'ready',
 			models: 1,
+		});
+	});
+
+	test('SDK setup preserves readiness ordering across overlapping credential refreshes', async () => {
+		const ctx = createTestContext(disposables, { nativeAccount: NATIVE_ACCOUNT });
+		ctx.sdk.canLoadWithoutDownloadResult = false;
+		const slowReplacement = new DeferredPromise<CCAModel[]>();
+		ctx.api.models = async token => token === 'slow-replacement' ? await slowReplacement.p : [];
+		await ctx.agent.authenticate('https://api.github.com', 'old');
+		await settle();
+
+		ctx.sdk.supportedModelsResult = [
+			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
+		];
+		const checkingLocality = new DeferredPromise<void>();
+		const downloadLocality = new DeferredPromise<boolean>();
+		const enumeratingNative = new DeferredPromise<void>();
+		ctx.sdk.supportedModelsGate = enumeratingNative.p;
+		ctx.sdk.ensureAvailable = async () => {
+			ctx.sdk.canLoadWithoutDownloadResult = true;
+			const canLoadWithoutDownload = ctx.sdk.canLoadWithoutDownload;
+			ctx.sdk.canLoadWithoutDownload = () => {
+				ctx.sdk.canLoadWithoutDownload = canLoadWithoutDownload;
+				void checkingLocality.complete();
+				return downloadLocality.p;
+			};
+		};
+		const enumerationsBefore = ctx.sdk.supportedModelsCallCount;
+		dispatchDownload(ctx);
+		await checkingLocality.p;
+		await ctx.agent.authenticate('https://api.github.com', 'slow-replacement');
+		await ctx.sdk.waitForCalls(() => ctx.sdk.supportedModelsCallCount > enumerationsBefore);
+
+		await downloadLocality.complete(true);
+		await settle();
+		const pending = { download: readSetup(ctx)?.download, models: ctx.agent.models.get().length };
+
+		ctx.sdk.supportedModelsGate = undefined;
+		await ctx.agent.authenticate('https://api.github.com', 'current');
+		await waitForState(ctx.agent.models, models => models.length > 0);
+		await enumeratingNative.complete();
+		await settle();
+		const current = { download: readSetup(ctx)?.download, models: ctx.agent.models.get().length };
+
+		await slowReplacement.complete([...ALL_MODELS]);
+		await settle();
+		assert.deepStrictEqual({ pending, current, afterStaleModels: ctx.agent.models.get().length }, {
+			pending: { download: 'downloading', models: 0 },
+			current: { download: 'ready', models: 1 },
+			afterStaleModels: 1,
 		});
 	});
 
@@ -7658,20 +7725,6 @@ suite('ClaudeAgent — agent SDK setup channel', () => {
 
 suite('ClaudeAgent — per-session provider', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
-
-	/**
-	 * The per-session proxy bearer (`ANTHROPIC_AUTH_TOKEN`) is injected into
-	 * `Options.settings.env` only for the Copilot proxy transport; the native
-	 * transport omits it (see `buildOptions`). Its presence is the cast-free
-	 * discriminator for which transport a captured startup ran on.
-	 */
-	function proxyAuthTokenOf(options: Options | undefined): string | undefined {
-		const settings = options?.settings;
-		if (!settings || typeof settings === 'string') {
-			return undefined;
-		}
-		return settings.env?.ANTHROPIC_AUTH_TOKEN;
-	}
 
 	/**
 	 * Materialize a signed-in session by running one full turn, mirroring the
@@ -7886,7 +7939,7 @@ suite('ClaudeAgent — per-session provider', () => {
 			nativeAccount: NATIVE_ACCOUNT,
 		});
 		// The host default only becomes native once the SDK has been *asked* about
-		// the account — that answer is what `_defaultTransportMode` reads. Await a
+		// the account — that answer is used for the fallback transport. Await a
 		// full refresh, or this materializes on the proxy default and throws
 		// `AHP_AUTH_REQUIRED` while signed out.
 		await ctx.agent.refreshModels();
@@ -8079,7 +8132,7 @@ suite('ClaudeAgent — per-session provider', () => {
 			{ value: 'claude-sonnet-4-5-20250929', displayName: 'Claude Sonnet 4.5', description: '' },
 		];
 		// The constructor kicks off the initial merged enumeration; wait for it.
-		await bootstrapModelRefresh(agent, sdk);
+		await bootstrapModelRefresh(sdk);
 
 		// Signed out → the proxy half contributes nothing; only the native
 		// models appear, provider-qualified.
