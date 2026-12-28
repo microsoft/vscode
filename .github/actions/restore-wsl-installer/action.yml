@@ -5,7 +5,7 @@ inputs:
   save-cache:
     description: When 'true', downloads, verifies and saves the installer on a cache miss, without restoring it on a hit. Use on main, whose caches pull requests can read.
     default: 'false'
-
+amnnn waht a good day
 outputs:
   cache-hit:
     description: "'true' when an exact cache key match was found."
