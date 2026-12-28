@@ -8,7 +8,7 @@ import { Extensions, IOutputChannelRegistry, IOutputService, IOutputChannel, OUT
 import { MainThreadOutputServiceShape, MainContext, ExtHostOutputServiceShape, ExtHostContext } from '../common/extHost.protocol.js';
 import { extHostNamedCustomer, IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
 import { UriComponents, URI } from '../../../base/common/uri.js';
-import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Event } from '../../../base/common/event.js';
 import { IViewsService } from '../../services/views/common/viewsService.js';
 import { isNumber } from '../../../base/common/types.js';
@@ -26,6 +26,8 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 	private readonly _viewsService: IViewsService;
 	private readonly _configurationService: IConfigurationService;
 	private readonly _statusbarService: IStatusbarService;
+
+	private readonly _channels: DisposableMap<string>;
 
 	private readonly _outputStatusItem = this._register(new MutableDisposable<IStatusbarEntryAccessor>());
 
@@ -51,6 +53,8 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 		};
 		this._register(Event.any<unknown>(this._outputService.onActiveOutputChannel, Event.filter(this._viewsService.onDidChangeViewVisibility, ({ id }) => id === OUTPUT_VIEW_ID))(() => setVisibleChannel()));
 		setVisibleChannel();
+
+		this._channels = this._register(new DisposableMap());
 	}
 
 	public async $register(label: string, file: UriComponents, languageId: string | undefined, extensionId: string): Promise<string> {
@@ -60,7 +64,7 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 		const resource = URI.revive(file);
 
 		Registry.as<IOutputChannelRegistry>(Extensions.OutputChannels).registerChannel({ id, label, source: { resource }, log: false, languageId, extensionId });
-		this._register(toDisposable(() => this.$dispose(id)));
+		this._channels.set(id, toDisposable(() => this._getChannel(id)?.dispose()));
 		return id;
 	}
 
@@ -123,8 +127,7 @@ export class MainThreadOutputService extends Disposable implements MainThreadOut
 	}
 
 	public async $dispose(channelId: string): Promise<void> {
-		const channel = this._getChannel(channelId);
-		channel?.dispose();
+		this._channels.deleteAndDispose(channelId);
 	}
 
 	private _getChannel(channelId: string): IOutputChannel | undefined {
