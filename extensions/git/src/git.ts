@@ -1195,7 +1195,12 @@ function parseGitChanges(repositoryRoot: string, raw: string): Change[] {
 				status = Status.DELETED;
 				break;
 
-			// Rename contains two paths, the second one is what the file is renamed/copied to.
+			case 'T':
+				status = Status.TYPE_CHANGED;
+				break;
+
+			// Rename and copy contain two paths, the second one is what the file is renamed/copied to.
+			case 'C':
 			case 'R': {
 				if (index >= segments.length) {
 					break;
@@ -1206,7 +1211,7 @@ function parseGitChanges(repositoryRoot: string, raw: string): Change[] {
 					break;
 				}
 
-				status = Status.INDEX_RENAMED;
+				status = change[0] === 'C' ? Status.INDEX_COPIED : Status.INDEX_RENAMED;
 				uri = renameUri = Uri.file(path.isAbsolute(newPath) ? newPath : path.join(repositoryRoot, newPath));
 				break;
 			}
@@ -1255,6 +1260,10 @@ function parseGitChangesRaw(repositoryRoot: string, raw: string): DiffChange[] {
 				case 'D':
 					status = Status.DELETED;
 					break;
+				case 'T':
+					status = Status.TYPE_CHANGED;
+					break;
+				case 'C':
 				case 'R': {
 					if (index >= segments.length) {
 						break;
@@ -1264,7 +1273,7 @@ function parseGitChangesRaw(repositoryRoot: string, raw: string): DiffChange[] {
 						break;
 					}
 
-					status = Status.INDEX_RENAMED;
+					status = change[0] === 'C' ? Status.INDEX_COPIED : Status.INDEX_RENAMED;
 					uri = renameUri = Uri.file(path.isAbsolute(newPath) ? newPath : path.join(repositoryRoot, newPath));
 					break;
 				}
@@ -1999,7 +2008,7 @@ export class Repository {
 	}
 
 	async diffBetweenWithStats(ref: string, options: { path?: string; similarityThreshold?: number }): Promise<DiffChange[]> {
-		const args = ['diff', '--raw', '--numstat', '--diff-filter=ADMR', '-z',];
+		const args = ['diff', '--raw', '--numstat', '--diff-filter=ACDMRT', '-z',];
 
 		if (options.similarityThreshold) {
 			args.push(`--find-renames=${options.similarityThreshold}%`);
@@ -2019,7 +2028,7 @@ export class Repository {
 	}
 
 	private async diffFiles(ref: string | undefined, options: { cached: boolean; similarityThreshold?: number }): Promise<Change[]> {
-		const args = ['diff', '--name-status', '-z', '--diff-filter=ADMR'];
+		const args = ['diff', '--name-status', '-z', '--diff-filter=ACDMRT'];
 
 		if (options.cached) {
 			args.push('--cached');
@@ -2070,7 +2079,7 @@ export class Repository {
 
 
 	async diffTrees(treeish1: string, treeish2?: string, options?: { similarityThreshold?: number }): Promise<DiffChange[]> {
-		const args = ['diff-tree', '-r', '--raw', '--numstat', '--diff-filter=ADMR', '-z'];
+		const args = ['diff-tree', '-r', '--raw', '--numstat', '--diff-filter=ACDMRT', '-z'];
 
 		if (options?.similarityThreshold) {
 			args.push(`--find-renames=${options.similarityThreshold}%`);
