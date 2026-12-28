@@ -6,6 +6,7 @@
 import { memoize } from '../../../../../base/common/decorators.js';
 import { lcut } from '../../../../../base/common/strings.js';
 import { ISearchRange, ITextSearchMatch, OneLineRange } from '../../../../services/search/common/search.js';
+import { ReplacePattern } from '../../../../services/search/common/replace.js';
 import { ISearchTreeMatch, ISearchTreeFileMatch, MATCH_PREFIX } from './searchTreeCommon.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 
@@ -87,6 +88,11 @@ export class MatchImpl implements ISearchTreeMatch {
 		}
 
 		const fullMatchText = this.fullMatchText();
+		const replaceStringInContext = this.replaceStringInContext(searchModel.replacePattern, fullMatchText, searchModel.preserveCase);
+		if (replaceStringInContext !== null) {
+			return replaceStringInContext;
+		}
+
 		let replaceString = searchModel.replacePattern.getReplaceString(fullMatchText, searchModel.preserveCase);
 		if (replaceString !== null) {
 			return replaceString;
@@ -119,6 +125,27 @@ export class MatchImpl implements ISearchTreeMatch {
 
 		// Match string is still not matching. Could be unsupported matches (multi-line).
 		return searchModel.replacePattern.pattern;
+	}
+
+	/**
+	 * Computes the replace string by matching at the position of this match in the preview text.
+	 */
+	private replaceStringInContext(replacePattern: ReplacePattern, fullMatchText: string, preserveCase: boolean): string | null {
+		const { startLineNumber, startColumn } = this._fullPreviewRange;
+		const text = this.fullMatchText(true);
+		let offset = startColumn;
+		for (let i = 0; i < startLineNumber; i++) {
+			offset += this._fullPreviewLines[i].length + 1;
+		}
+
+		const replaceString = replacePattern.getReplaceStringAt(text, offset, fullMatchText.length, preserveCase);
+		if (replaceString !== null || !text.includes('\r\n')) {
+			return replaceString;
+		}
+
+		// Search/find normalize line endings - check whether \r prevents regex from matching
+		const withoutCR = (value: string) => value.replace(/\r\n/g, '\n');
+		return replacePattern.getReplaceStringAt(withoutCR(text), withoutCR(text.substring(0, offset)).length, withoutCR(fullMatchText).length, preserveCase);
 	}
 
 	fullMatchText(includeSurrounding = false): string {
