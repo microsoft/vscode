@@ -219,7 +219,7 @@ export class JsonRpcProtocol extends Disposable {
 		}
 
 		const cts = new CancellationTokenSource();
-		this._register(toDisposable(() => cts.dispose(true)));
+		const cancelOnDispose = this._register(toDisposable(() => cts.dispose(true)));
 
 		try {
 			const resultOrThenable = this._handlers.handleRequest(request, cts.token);
@@ -256,7 +256,8 @@ export class JsonRpcProtocol extends Disposable {
 			this._send(response);
 			return response;
 		} finally {
-			cts.dispose(true);
+			// Long-lived connections handle many requests, do not keep the disposables of finished ones
+			this._store.delete(cancelOnDispose);
 		}
 	}
 
