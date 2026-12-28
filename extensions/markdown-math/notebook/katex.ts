@@ -2,6 +2,7 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
+import markdownItKatex from '@vscode/markdown-it-katex';
 import { ParseError, renderToString, type KatexOptions } from 'katex';
 import type * as markdownIt from 'markdown-it';
 import type { RendererContext } from 'vscode-notebook-renderer';
@@ -46,7 +47,6 @@ export async function activate(ctx: RendererContext<void>) {
 	styleTemplate.content.appendChild(link);
 	document.head.appendChild(styleTemplate);
 
-	const katex = require('@vscode/markdown-it-katex').default;
 	const katexOptions = {
 		globalGroup: true,
 		enableBareBlocks: true,
@@ -54,7 +54,7 @@ export async function activate(ctx: RendererContext<void>) {
 		macros: {},
 	};
 	markdownItRenderer.extendMarkdownIt((md: markdownIt.MarkdownIt) => {
-		md.use(katex, katexOptions);
+		md.use(markdownItKatex, katexOptions);
 
 		const renderMarkdown = md.render;
 		md.render = function (source, env) {

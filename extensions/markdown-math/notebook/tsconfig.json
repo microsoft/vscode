@@ -9,9 +9,7 @@
 			"DOM",
 			"DOM.Iterable"
 		],
-		"types": [
-			"node"
-		],
+		"types": [],
 		"skipLibCheck": true
 	}
 }

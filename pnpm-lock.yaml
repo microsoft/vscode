@@ -1607,9 +1607,6 @@ importers:
       '@types/markdown-it':
         specifier: ^0.0.0
         version: 0.0.0
-      '@types/node':
-        specifier: 24.x
-        version: 24.12.4
       '@types/vscode-notebook-renderer':
         specifier: ^1.60.0
         version: 1.72.0
