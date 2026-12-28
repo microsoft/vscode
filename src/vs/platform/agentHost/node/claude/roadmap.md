@@ -2105,9 +2105,11 @@ couple-lines follow-up gated on the upstream SDK fix.
 > **Status:** ✅ done. Native (BYO-Anthropic) turns authenticate on the user's
 > own credentials from the subprocess env — `ANTHROPIC_API_KEY`, or a
 > subscription OAuth token in `CLAUDE_CODE_OAUTH_TOKEN` (from `claude
-> setup-token`). The interactive `claude login` keychain session is NOT used in
-> headless/SDK mode (verified empirically). The Phase 19.1 native-binary-path
-> override was explored and removed — it only selects which `claude` build
+> setup-token`). When this phase landed, a credential the `claude` binary keeps
+> itself was not picked up in headless/SDK mode; SDK 0.3.304 does pick it up
+> on macOS (both verified empirically; other platforms not measured). The
+> Phase 19.1 native-binary-path override was explored and removed — it only
+> selects which `claude` build
 > runs, never the credentials. This is the first phase that lets the Claude
 > provider talk to Anthropic **without** the Copilot proxy in the path —
 > using whatever credentials the user already has (an `ANTHROPIC_API_KEY`,

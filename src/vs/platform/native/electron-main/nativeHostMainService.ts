@@ -884,11 +884,9 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 				]
 			}, this.windowById(windowId)?.win ?? undefined);
 
-			if (response === 1 /* Cancel */) {
-				return;
+			if (isLink && response === 0 /* Copy Link */) {
+				this.writeClipboardText(windowId, url);
 			}
-
-			this.writeClipboardText(windowId, url);
 		}
 	}
 

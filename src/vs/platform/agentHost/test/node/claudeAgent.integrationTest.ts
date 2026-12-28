@@ -34,7 +34,7 @@
  */
 
 import type Anthropic from '@anthropic-ai/sdk';
-import type { GetSessionMessagesOptions, Options, PermissionResult, Query, SDKControlInterruptResponse, SDKMessage, SDKResultSuccess, SDKSessionInfo, SDKSystemMessage, SDKUserMessage, SessionMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
+import type { GetSessionMessagesOptions, ModelInfo, Options, PermissionResult, Query, SDKControlInterruptResponse, SDKMessage, SDKResultSuccess, SDKSessionInfo, SDKSystemMessage, SDKUserMessage, SessionMessage, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { CCAModel } from '@vscode/copilot-api';
 import assert from 'assert';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -333,6 +333,7 @@ class StubCopilotApiService implements ICopilotApiService {
 		return this.availableModels;
 	}
 
+	async embeddings(): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(): Promise<Response> {
 		throw new Error('responses not used in Claude integration tests');
 	}
@@ -564,7 +565,7 @@ class RoundTripQuery implements AsyncGenerator<SDKMessage, void> {
 	initializationResult(): never { throw new Error('not modeled'); }
 	reinitialize(): never { throw new Error('not modeled'); }
 	supportedCommands(): never { throw new Error('not modeled'); }
-	supportedModels(): never { throw new Error('not modeled'); }
+	supportedModels(): Promise<ModelInfo[]> { return Promise.resolve([]); }
 	supportedAgents(): never { throw new Error('not modeled'); }
 	mcpServerStatus(): never { throw new Error('not modeled'); }
 	getContextUsage(): never { throw new Error('not modeled'); }

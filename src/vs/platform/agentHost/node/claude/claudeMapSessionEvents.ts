@@ -256,6 +256,7 @@ export function mapSDKMessageToAgentSignals(
 	registry: SubagentRegistry,
 	clientTools?: SessionClientToolsModel,
 	turnDuration?: number,
+	turnModel?: string,
 ): AgentSignal[] {
 	if (logService.getLevel() <= LogLevel.Trace) {
 		try {
@@ -274,7 +275,7 @@ export function mapSDKMessageToAgentSignals(
 				registry,
 			);
 		case 'result':
-			return mapResult(message, chat, turnId, turnDuration, state, logService, registry);
+			return mapResult(message, chat, turnId, turnDuration, turnModel, state, logService, registry);
 		case 'assistant':
 			return tagWithParent(
 				mapAssistantCanonical(message, chat, turnId, state, message.parent_tool_use_id, registry, clientTools),
@@ -475,16 +476,15 @@ function mapResult(
 	session: URI,
 	turnId: string,
 	turnDuration: number | undefined,
+	turnModel: string | undefined,
 	state: ClaudeMapperState,
 	logService: ILogService,
 	registry: SubagentRegistry,
 ): AgentSignal[] {
 	const signals: AgentSignal[] = [];
 	if (message.subtype === 'success') {
-		// `modelUsage` is keyed by model name; pick the first key as the
-		// reported model. Phase 6 turns are single-model; multi-model
-		// attribution is a Phase 7+ concern.
-		const modelKey = Object.keys(message.modelUsage)[0];
+		// `usage` is this turn's main agent loop only, so it belongs to the model the turn ran on. `modelUsage` is
+		// the session's running total for every model it has used, so it does not name the model of the turn.
 		// Per-turn credits are deliberately NOT derived from
 		// `total_cost_usd`: that is the SDK's Anthropic-list-price USD
 		// estimate, not what CAPI actually bills. Real Copilot credits come
@@ -501,17 +501,17 @@ function mapResult(
 					inputTokens: message.usage.input_tokens,
 					outputTokens: message.usage.output_tokens,
 					cacheReadTokens: message.usage.cache_read_input_tokens,
-					...(modelKey ? { model: modelKey } : {}),
-					...(modelKey ? {
+					...(turnModel ? { model: turnModel } : {}),
+					...(turnModel ? {
 						_meta: {
 							turnTokenTotals: [{
-								model: modelKey,
+								model: turnModel,
 								inputTokens: message.usage.input_tokens,
 								cachedTokens: message.usage.cache_read_input_tokens,
 								outputTokens: message.usage.output_tokens,
 							}],
 							directTurnTokenTotals: [{
-								model: modelKey,
+								model: turnModel,
 								inputTokens: message.usage.input_tokens,
 								cachedTokens: message.usage.cache_read_input_tokens,
 								outputTokens: message.usage.output_tokens,

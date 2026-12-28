@@ -87,6 +87,7 @@ import { AgentHostPullRequestResolver, IAgentHostPullRequestResolver } from './s
 import { AgentBranchNameGenerator, IAgentBranchNameGenerator } from './shared/agentBranchNameGenerator.js';
 import { CopilotUtilityModelService, ICopilotUtilityModelService } from './shared/copilotUtilityModelService.js';
 import { AgentHostTurnService, IAgentHostTurnService } from './agentHostTurnService.js';
+import { AgentHostToolSearchService, IAgentHostToolSearchService } from './shared/agentHostToolSearchService.js';
 import { IDevContainerAgentHostMainService } from '../common/devContainerAgentHost.js';
 import { RemoteDevContainerAgentHostService } from './devContainerAgentHostService.js';
 import { AgentHostClientForwardingService, IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
@@ -123,6 +124,7 @@ export function registerAgentHostCoreServices(services: ServiceCollection, input
 	services.set(IAgentHostStorageService, new SyncDescriptor(AgentHostStorageService, [inputs.storageResource]));
 	services.set(IAgentHostGitHubService, new SyncDescriptor(AgentHostGitHubService, [inputs.gitHubServiceOptions]));
 	services.set(ICopilotApiService, inputs.copilotApiService ?? new SyncDescriptor(CopilotApiService, [inputs.fetchFn]));
+	services.set(IAgentHostToolSearchService, new SyncDescriptor(AgentHostToolSearchService));
 	services.set(IAgentHostCustomizationEnablementService, new SyncDescriptor(AgentHostCustomizationEnablementService));
 	services.set(IAgentHostSessionStateStore, new SyncDescriptor(AgentHostSessionStateStore, [SESSION_STATE_MIRROR_FLUSH_DELAY]));
 	services.set(ISessionSandboxPathService, new SyncDescriptor(SessionSandboxPathService));

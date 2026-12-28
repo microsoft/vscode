@@ -13,12 +13,15 @@ suite('github util', function () {
 		const urls = [
 			'https://github.com/microsoft/vscode',
 			'https://github.com/microsoft/vscode.git',
+			'ssh://git@github.com/microsoft/vscode',
+			'ssh://git@github.com/microsoft/vscode.git',
 			'git@github.com:microsoft/vscode.git',
 			'org-123456@github.com:microsoft/vscode.git',
 			'org-123456@github.com:microsoft/vscode',
 			'org-abc@github.com:microsoft/vscode.git',
 			'user@github.com:microsoft/vscode.git',
 			'git@example.com:microsoft/vscode.git',
+			'ssh://git@github.com.example.com/microsoft/vscode.git',
 		];
 
 		assert.deepStrictEqual(urls.map(url => getRepositoryFromUrl(url)), [
@@ -27,6 +30,9 @@ suite('github util', function () {
 			{ owner: 'microsoft', repo: 'vscode' },
 			{ owner: 'microsoft', repo: 'vscode' },
 			{ owner: 'microsoft', repo: 'vscode' },
+			{ owner: 'microsoft', repo: 'vscode' },
+			{ owner: 'microsoft', repo: 'vscode' },
+			undefined,
 			undefined,
 			undefined,
 			undefined,
