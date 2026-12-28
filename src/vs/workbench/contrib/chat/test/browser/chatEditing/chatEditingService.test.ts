@@ -10,7 +10,7 @@ import { autorun, constObservable, IReader, observableValue, waitForState } from
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { assertType } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { mock } from '../../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { assertThrowsAsync, ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { EditOperation } from '../../../../../../editor/common/core/editOperation.js';
@@ -25,7 +25,9 @@ import { ICommandService } from '../../../../../../platform/commands/common/comm
 import { NullCommandService } from '../../../../../../platform/commands/test/common/nullCommandService.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
+import { createTestCodeEditor } from '../../../../../../editor/test/browser/testCodeEditor.js';
 import { MockContextKeyService } from '../../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IEditorPane } from '../../../../../common/editor.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
@@ -43,7 +45,7 @@ import { ChatEditingMultiDiffSourceResolver, ChatEditingService } from '../../..
 import { ChatSessionsService } from '../../../browser/chatSessions/chatSessions.contribution.js';
 import { awaitStatsForSession, getStatsForSession } from '../../../common/chat.js';
 import { ChatAgentService, IChatAgentData, IChatAgentImplementation, IChatAgentService } from '../../../common/participants/chatAgents.js';
-import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
+import { ChatEditingSessionState, emptySessionEntryDiff, getMultiDiffSourceUri, IChatEditReviewSession, IChatEditingService, IChatEditingSession, IEditSessionEntryDiff, IModifiedFileEntry, IModifiedFileEntryEditorIntegration, ModifiedFileEntryState } from '../../../common/editing/chatEditingService.js';
 import { ChatModel, IChatResponseModel } from '../../../common/model/chatModel.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatService } from '../../../common/chatService/chatServiceImpl.js';
@@ -313,6 +315,45 @@ suite('ChatEditingService', function () {
 
 		return entry;
 	}
+
+	test('disposes the editor integration when the editor of a closed group is disposed', async () => {
+		const uri = URI.from({ scheme: 'test', path: 'HelloWorld' });
+		const modelRef = store.add(chatService.startNewLocalSession(ChatAgentLocation.Chat));
+		const model = modelRef.object as ChatModel;
+		const session = model.editingSession;
+		assertType(session);
+		const entry = await idleAfterEdit(session, model, uri, [{ range: new Range(1, 1, 1, 1), text: 'FarBoo\n' }]);
+
+		let created = 0;
+		let disposed = 0;
+		Object.assign(entry, {
+			_createEditorIntegration: () => {
+				created++;
+				return new class extends mock<IModifiedFileEntryEditorIntegration>() {
+					override dispose(): void { disposed++; }
+				};
+			}
+		});
+		const createPane = () => {
+			const editor = store.add(createTestCodeEditor(undefined));
+			return { editor, pane: upcastPartial<IEditorPane>({ getControl: () => editor }) };
+		};
+		const first = createPane();
+		const second = createPane();
+
+		const integration = entry.getEditorIntegration(first.pane);
+		assert.strictEqual(entry.getEditorIntegration(first.pane), integration);
+		entry.getEditorIntegration(second.pane);
+		const opened = { created, disposed };
+		second.editor.dispose();
+		const closed = { created, disposed };
+		await entry.reject();
+
+		assert.deepStrictEqual({ opened, closed }, {
+			opened: { created: 2, disposed: 0 },
+			closed: { created: 2, disposed: 1 },
+		});
+	});
 
 	test('queued edits retain their originating request and tier snapshots', async () => {
 		await runWithFakedTimers({}, async () => {

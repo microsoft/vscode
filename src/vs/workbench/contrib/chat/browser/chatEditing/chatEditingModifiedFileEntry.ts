@@ -5,11 +5,12 @@
 
 import { RunOnceScheduler } from '../../../../../base/common/async.js';
 import { Emitter } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { clamp } from '../../../../../base/common/numbers.js';
 import { autorun, derived, IObservable, ITransaction, observableValue, observableValueOpts, transaction } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { getIEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { TextEdit } from '../../../../../editor/common/languages.js';
 import { EditDeltaInfo } from '../../../../../editor/common/textModelEditSource.js';
 import { localize } from '../../../../../nls.js';
@@ -334,15 +335,24 @@ export abstract class AbstractChatEditingModifiedFileEntry extends Disposable im
 		});
 	}
 
-	private readonly _editorIntegrations = this._register(new DisposableMap<IEditorPane, IModifiedFileEntryEditorIntegration>());
+	private readonly _editorIntegrations = this._register(new DisposableMap<IEditorPane, IDisposable & { readonly integration: IModifiedFileEntryEditorIntegration }>());
 
 	getEditorIntegration(pane: IEditorPane): IModifiedFileEntryEditorIntegration {
 		let value = this._editorIntegrations.get(pane);
 		if (!value) {
-			value = this._createEditorIntegration(pane);
+			const integration = this._createEditorIntegration(pane);
+			// The editor is disposed when its group is closed, which can happen while this entry is still under review
+			const listener = getIEditor(pane.getControl())?.onDidDispose(() => this._editorIntegrations.deleteAndDispose(pane));
+			value = {
+				integration,
+				dispose: () => {
+					listener?.dispose();
+					integration.dispose();
+				}
+			};
 			this._editorIntegrations.set(pane, value);
 		}
-		return value;
+		return value.integration;
 	}
 
 	/**
