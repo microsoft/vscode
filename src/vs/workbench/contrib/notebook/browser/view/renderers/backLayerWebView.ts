@@ -151,6 +151,8 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	private readonly _preloadsCache = new Set<string>();
 	public readonly onMessage: Event<INotebookWebviewMessage> = this._onMessage.event;
 	private _disposed = false;
+	private _initialized = false;
+	private _initializePromise: DeferredPromise<void> | undefined;
 	private _currentKernel?: INotebookKernel;
 
 	private firstInit = true;
@@ -331,11 +333,13 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				">` : ''}
 				<style nonce="${this.nonce}">
 					::highlight(find-highlight) {
-						background-color: var(--vscode-editor-findMatchBackground, ${findMatchHighlight});
+						background-color: var(--vscode-editor-findMatchHighlightBackground, ${findMatchHighlight});
+						color: var(--vscode-editor-findMatchHighlightForeground);
 					}
 
 					::highlight(current-find-highlight) {
-						background-color: var(--vscode-editor-findMatchHighlightBackground, ${currentHighlight});
+						background-color: var(--vscode-editor-findMatchBackground, ${currentHighlight});
+						color: var(--vscode-editor-findMatchForeground);
 					}
 
 					#container .cell_container {
@@ -480,10 +484,12 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 					.find-match {
 						background-color: var(--vscode-editor-findMatchHighlightBackground);
+						color: var(--vscode-editor-findMatchHighlightForeground);
 					}
 
 					.current-find-match {
 						background-color: var(--vscode-editor-findMatchBackground);
+						color: var(--vscode-editor-findMatchForeground);
 					}
 
 					#_defaultColorPalatte {
@@ -546,7 +552,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	}
 
 	isResolved(): this is IResolvedBackLayerWebview {
-		return !!this.webview;
+		return !!this.webview && this._initialized;
 	}
 
 	createWebview(targetWindow: CodeWindow): Promise<void> {
@@ -599,6 +605,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		this._register(new WebviewWindowDragMonitor(targetWindow, () => this.webview));
 
 		const initializePromise = new DeferredPromise<void>();
+		this._initializePromise = initializePromise;
 
 		this._register(this.webview.onFatalError(e => {
 			initializePromise.error(new Error(`Could not initialize webview: ${e.message}}`));
@@ -616,6 +623,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 			switch (data.type) {
 				case 'initialized': {
+					this._initialized = true;
 					initializePromise.complete();
 					this.initializeWebViewState();
 					break;
@@ -732,6 +740,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				case 'did-scroll-wheel': {
 					this.notebookEditor.triggerScroll({
 						...data.payload,
+						view: getWindow(this.element),
 						preventDefault: () => { },
 						stopPropagation: () => { }
 					});
@@ -922,8 +931,9 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 					break;
 				}
 				case 'getOutputItem': {
-					const resolvedResult = this.resolveOutputId(data.outputId);
-					const output = resolvedResult?.output.model.outputs.find(output => output.mime === data.mime);
+					// Idle renderers can request fallback data before their first dimension update.
+					const source = this.reversedInsetMapping.get(data.outputId) ?? this.reversedPendingWebviewIdleInsetMapping.get(data.outputId);
+					const output = source?.model.outputs.find(output => output.mime === data.mime);
 
 					this._sendMessageToWebview({
 						type: 'returnOutputItem',
@@ -1995,6 +2005,9 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 	override dispose() {
 		this._disposed = true;
+		this._initialized = false;
+		this._initializePromise?.complete();
+		this._initializePromise = undefined;
 		this.webview?.dispose();
 		this.webview = undefined;
 		this.notebookEditor = null!;

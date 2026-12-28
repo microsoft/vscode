@@ -20,6 +20,10 @@ export interface IKeybindingItem {
 	weight2: number;
 	extensionId: string | null;
 	isBuiltinExtension: boolean;
+	/** See {@link IKeybindingRule.systemWide}. */
+	systemWide?: boolean;
+	/** See {@link IKeybindingRule.repeat}. */
+	repeat?: ContextKeyExpression;
 }
 
 export interface IKeybindings {
@@ -47,6 +51,19 @@ export interface IKeybindingRule extends IKeybindings {
 	 * Keybinding is disabled if expression returns false.
 	 */
 	when?: ContextKeyExpression | null | undefined;
+	/**
+	 * Also registers the keybinding as a system-wide shortcut on desktop, which works while another application is in
+	 * front, for as long as {@link when} holds in a window of VS Code. That window evaluates {@link when} without
+	 * regard to focus, so it should only depend on keys such as settings.
+	 */
+	systemWide?: boolean;
+	/**
+	 * Lets the last chord of this keybinding of several chords, pressed alone, run it again, or the keybinding of the same
+	 * chords before it and of a last chord with the same modifiers that also repeats, wherever this holds, like tmux's
+	 * `bind -r`: for a second after it ran from its chords, which each repeat restarts and any other key ends. Only
+	 * default keybindings repeat, not those of users or extensions.
+	 */
+	repeat?: ContextKeyExpression;
 }
 
 export interface IExtensionKeybindingRule {
@@ -148,7 +165,7 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 		if (actualKb && actualKb.primary) {
 			const kk = decodeKeybinding(actualKb.primary, OS);
 			if (kk) {
-				result.add(this._registerDefaultKeybinding(kk, rule.id, rule.args, rule.weight, 0, rule.when));
+				result.add(this._registerDefaultKeybinding(kk, rule.id, rule.args, rule.weight, 0, rule.when, rule.systemWide, rule.repeat));
 			}
 		}
 
@@ -157,7 +174,7 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 				const k = actualKb.secondary[i];
 				const kk = decodeKeybinding(k, OS);
 				if (kk) {
-					result.add(this._registerDefaultKeybinding(kk, rule.id, rule.args, rule.weight, -i - 1, rule.when));
+					result.add(this._registerDefaultKeybinding(kk, rule.id, rule.args, rule.weight, -i - 1, rule.when, rule.systemWide, rule.repeat));
 				}
 			}
 		}
@@ -205,7 +222,7 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 		return Array.from(this._keybindingAliases);
 	}
 
-	private _registerDefaultKeybinding(keybinding: Keybinding, commandId: string, commandArgs: any, weight1: number, weight2: number, when: ContextKeyExpression | null | undefined): IDisposable {
+	private _registerDefaultKeybinding(keybinding: Keybinding, commandId: string, commandArgs: any, weight1: number, weight2: number, when: ContextKeyExpression | null | undefined, systemWide: boolean | undefined, repeat: ContextKeyExpression | undefined): IDisposable {
 		const remove = this._coreKeybindings.push({
 			keybinding: keybinding,
 			command: commandId,
@@ -214,7 +231,9 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 			weight1: weight1,
 			weight2: weight2,
 			extensionId: null,
-			isBuiltinExtension: false
+			isBuiltinExtension: false,
+			systemWide,
+			repeat
 		});
 		this._cachedMergedKeybindings = null;
 
@@ -248,7 +267,8 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 						weight1: rule.weight,
 						weight2: 0,
 						extensionId: null,
-						isBuiltinExtension: false
+						isBuiltinExtension: false,
+						repeat: rule.repeat
 					});
 				}
 			}
@@ -266,7 +286,8 @@ class KeybindingsRegistryImpl implements IKeybindingsRegistry {
 							weight1: rule.weight,
 							weight2: -i - 1,
 							extensionId: null,
-							isBuiltinExtension: false
+							isBuiltinExtension: false,
+							repeat: rule.repeat
 						});
 					}
 				}

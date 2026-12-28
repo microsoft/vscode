@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import { CancelablePromise, createCancelablePromise } from '../../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { FileAccess } from '../../../../../base/common/network.js';
@@ -281,6 +283,71 @@ flakySuite('RawSearchService', () => {
 			maxResults: 23
 		}, cb, undefined, 10);
 		assert.deepStrictEqual(results, [10, 10, 3]);
+	});
+
+	test('reuses bounded exact rankings without narrowing from a truncated result', async () => {
+		const service = new RawSearchService();
+		let filterReads = 0;
+		let cancelOnFilter: CancellationTokenSource | undefined;
+		const matches = ['a', 'ab', 'abc'].map(relativePath => ({
+			relativePath,
+			get searchPath() {
+				filterReads++;
+				cancelOnFilter?.cancel();
+				return relativePath;
+			}
+		}));
+		const Engine = class extends TestSearchEngine {
+			constructor() { super(() => matches.shift() ?? null); }
+		};
+		const search = async (filePattern: string, maxResults: number, token?: CancellationToken) => {
+			const paths: string[] = [];
+			const readsBefore = filterReads;
+			const complete = await service.doFileSearchWithEngine(Engine, { ...rawSearch, cacheKey: 'files', sortByScore: true, filePattern, maxResults }, batch => {
+				if (Array.isArray(batch)) {
+					paths.push(...batch.map(match => match.path));
+				}
+			}, token);
+			return { paths, limitHit: complete.limitHit, filtered: filterReads !== readsBefore };
+		};
+
+		await search('', 0);
+		assert.deepStrictEqual([
+			await search('a', 1),
+			await search('ab', 1),
+			await search('a', 1),
+			await search('a', 2)
+		], [
+			{ paths: ['a'], limitHit: true, filtered: true },
+			{ paths: ['ab'], limitHit: true, filtered: true },
+			{ paths: ['a'], limitHit: true, filtered: false },
+			{ paths: ['a', 'ab'], limitHit: true, filtered: true }
+		]);
+		await assert.rejects(search('a', 2, CancellationToken.Cancelled), isCancellationError);
+		cancelOnFilter = new CancellationTokenSource();
+		try {
+			await assert.rejects(search('bc', 2, cancelOnFilter.token), isCancellationError);
+		} finally {
+			cancelOnFilter.dispose();
+			cancelOnFilter = undefined;
+		}
+		assert.strictEqual((await search('bc', 2)).filtered, true, 'a canceled sort must not populate the cache');
+
+		await search('a', 513);
+		assert.strictEqual((await search('a', 513)).filtered, true, 'large rankings must not be cached');
+
+		for (const query of ['b', 'c', 'ac', 'abc']) {
+			await search(query, 2);
+		}
+		const filtered: boolean[] = [];
+		for (const query of ['a', 'c', 'b', 'c']) {
+			filtered.push((await search(query, 2)).filtered);
+		}
+		assert.deepStrictEqual(filtered, [true, false, true, false], 'reusing c keeps it cached when b returns');
+		await service.clearCache('files');
+		await search('', 0);
+		assert.deepStrictEqual((await search('a', 2)).paths, [], 'a new inventory must not reuse old rankings');
+		await service.clearCache('files');
 	});
 
 	test('Cached results', function () {

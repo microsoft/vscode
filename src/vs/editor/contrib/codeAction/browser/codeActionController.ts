@@ -24,7 +24,7 @@ import { IContextKeyService } from '../../../../platform/contextkey/common/conte
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IMarkerService } from '../../../../platform/markers/common/markers.js';
 import { IEditorProgressService } from '../../../../platform/progress/common/progress.js';
-import { editorFindMatchHighlight, editorFindMatchHighlightBorder } from '../../../../platform/theme/common/colorRegistry.js';
+import { editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground } from '../../../../platform/theme/common/colorRegistry.js';
 import { isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { ICodeEditor } from '../../../browser/editorBrowser.js';
@@ -316,7 +316,8 @@ export class CodeActionController extends Disposable implements IEditorContribut
 
 	private static readonly DECORATION = ModelDecorationOptions.register({
 		description: 'quickfix-highlight',
-		className: DECORATION_CLASS_NAME
+		className: DECORATION_CLASS_NAME,
+		inlineClassName: 'quickfix-edit-highlight-inline'
 	});
 
 	public async showCodeActionList(actions: CodeActionSet, at: IAnchor | IPosition, options: IActionShowOptions): Promise<void> {
@@ -476,6 +477,10 @@ registerThemingParticipant((theme, collector) => {
 	};
 
 	addBackgroundColorRule('.quickfix-edit-highlight', theme.getColor(editorFindMatchHighlight));
+	const findMatchHighlightForeground = theme.getColor(editorFindMatchHighlightForeground);
+	if (findMatchHighlightForeground) {
+		collector.addRule(`.monaco-editor .quickfix-edit-highlight-inline { color: ${findMatchHighlightForeground}; }`);
+	}
 	const findMatchHighlightBorder = theme.getColor(editorFindMatchHighlightBorder);
 
 	if (findMatchHighlightBorder) {

@@ -15,6 +15,7 @@ import { posix } from '../../../base/common/path.js';
 import { isEqual } from '../../../base/common/resources.js';
 import { ltrim } from '../../../base/common/strings.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import product from '../../../platform/product/common/product.js';
 import { ISecretStorageProvider } from '../../../platform/secrets/common/secrets.js';
 import { isFolderToOpen, isWorkspaceToOpen } from '../../../platform/window/common/window.js';
@@ -294,8 +295,6 @@ export class LocalStorageSecretStorageProvider implements ISecretStorageProvider
 
 class LocalStorageURLCallbackProvider extends Disposable implements IURLCallbackProvider {
 
-	private static REQUEST_ID = 0;
-
 	private static QUERY_KEYS: ('scheme' | 'authority' | 'path' | 'query' | 'fragment')[] = [
 		'scheme',
 		'authority',
@@ -307,7 +306,7 @@ class LocalStorageURLCallbackProvider extends Disposable implements IURLCallback
 	private readonly _onCallback = this._register(new Emitter<URI>());
 	readonly onCallback = this._onCallback.event;
 
-	private pendingCallbacks = new Set<number>();
+	private pendingCallbacks = new Set<string>();
 	private lastTimeChecked = Date.now();
 	private checkCallbacksTimeout: Timeout | undefined = undefined;
 	private onDidChangeLocalStorageDisposable: IDisposable | undefined;
@@ -317,7 +316,7 @@ class LocalStorageURLCallbackProvider extends Disposable implements IURLCallback
 	}
 
 	create(options: Partial<UriComponents> = {}): URI {
-		const id = ++LocalStorageURLCallbackProvider.REQUEST_ID;
+		const id = generateUuid();
 		const queryParams: string[] = [`vscode-reqid=${id}`];
 
 		for (const key of LocalStorageURLCallbackProvider.QUERY_KEYS) {
@@ -371,7 +370,7 @@ class LocalStorageURLCallbackProvider extends Disposable implements IURLCallback
 	}
 
 	private checkCallbacks(): void {
-		let pendingCallbacks: Set<number> | undefined;
+		let pendingCallbacks: Set<string> | undefined;
 
 		for (const id of this.pendingCallbacks) {
 			const key = `vscode-web.url-callbacks[${id}]`;

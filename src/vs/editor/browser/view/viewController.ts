@@ -419,6 +419,10 @@ export class ViewController {
 		this.userInputEvents.emitMouseUp(e);
 	}
 
+	public emitMouseSelectionEnd(): void {
+		this.userInputEvents.emitMouseSelectionEnd();
+	}
+
 	public emitMouseDown(e: IEditorMouseEvent): void {
 		this.userInputEvents.emitMouseDown(e);
 	}

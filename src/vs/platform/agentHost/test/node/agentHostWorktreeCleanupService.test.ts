@@ -13,12 +13,13 @@ import { isWindows } from '../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../../base/common/resources.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
-import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentSession } from '../../common/agent.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { createNoopGitService, TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 import { AH_META_IS_ARCHIVED_DB_KEY } from '../../common/state/sessionState.js';
+import { AGENT_HOST_CATALOG_PAYLOAD_VERSION, encodeAgentHostCatalogPayload } from '../../node/agentHostCatalogProjection.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostWorktreeCleanupService, IAgentHostWorktreeCleanupOptions } from '../../node/agentHostWorktreeCleanupService.js';
 import type { WorktreeRemovalMode } from '../../node/agentHostWorktreeRemovalDatabase.js';
@@ -140,16 +141,22 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await Promise.all([repository, managed, external].map(uri => fs.mkdir(uri.fsPath, { recursive: true })));
 		const roots = [repository, managed, external];
 		const head = { branch };
-		const gitService = upcastPartial<IAgentHostGitService>({
+		const gitService: IAgentHostGitService = {
+			...createNoopGitService(),
 			getRepositoryRoot: async candidate => extUriBiasedIgnorePathCase.isEqualOrParent(candidate, managed) ? managed : extUriBiasedIgnorePathCase.isEqual(candidate, repository) ? repository : undefined,
 			getWorktreeRoots: async () => roots,
 			getCurrentBranchName: async () => head.branch,
 			getWorktrees: async () => roots.map(path => ({ path, branchName: head.branch })),
-		});
-		return { ...create(undefined, undefined, gitService), repository, managed, external, roots, head, gitService };
+		};
+		const services = create(undefined, undefined, gitService);
+		const owner = AgentSession.uri('copilotcli', 'inventory-owner');
+		const recorded = { repositoryRoot: repository, worktree: managed, branchName: branch };
+		await useWorktree(services.database, owner, recorded, true);
+		services.worktree.sessions.set(owner.toString(), recorded);
+		return { ...services, repository, managed, external, roots, head, gitService, owner };
 	}
 
-	function create(options?: IAgentHostWorktreeCleanupOptions, logService = new NullLogService(), gitService = upcastPartial<IAgentHostGitService>({})) {
+	function create(options?: IAgentHostWorktreeCleanupOptions, logService = new NullLogService(), gitService: IAgentHostGitService = new TestAgentHostGitService()) {
 		const database = disposables.add(new AgentHostDatabase(':memory:'));
 		const worktree = new RecordingWorktreeIsolation();
 		const cleanup = disposables.add(new AgentHostWorktreeCleanupService(options, database, worktree, logService, gitService));
@@ -175,28 +182,109 @@ suite('AgentHostWorktreeCleanupService', () => {
 		});
 	}
 
-	test('explicit cleanup durably adopts an existing managed worktree used with Branch isolation', async () => {
+	test('does not inventory or remove another hosts worktree even with force', async () => {
+		const { cleanup, worktree, database, repository, managed, owner } = await createManagedInventory();
+		worktree.sessions.delete(owner.toString());
+		const inventory = await cleanup.listManagedWorktrees([repository]);
+		for (const force of [false, true]) {
+			await assert.rejects(cleanup.cleanupManagedWorktree(repository, managed, 'agents/recovered', force), /does not own/);
+		}
+		await cleanup.runPass();
+		assert.deepStrictEqual({ inventory, calls: worktree.calls, pending: await pending(database) }, { inventory: [], calls: [], pending: [] });
+	});
+
+	test('rechecks host ownership after inventory before accepting cleanup', async () => {
+		const { cleanup, worktree, database, repository, managed, owner } = await createManagedInventory();
+		const inventory = await cleanup.listManagedWorktrees([repository]);
+		worktree.sessions.delete(owner.toString());
+		await assert.rejects(cleanup.cleanupManagedWorktree(repository, managed, inventory[0].branch), /does not own/);
+		assert.deepStrictEqual({ calls: worktree.calls, pending: await pending(database) }, { calls: [], pending: [] });
+	});
+
+	for (const source of ['metadata', 'catalog'] as const) {
+		test(`explicit cleanup durably adopts an existing Branch worktree from ${source}`, async () => {
+			const { database, cleanup, worktree, repository, managed, external } = await createManagedInventory();
+			worktree.sessions.clear();
+			await useWorktree(database, SESSION, { repositoryRoot: repository, worktree: managed, branchName: 'agents/recovered' }, true);
+			await setCatalogWorkingDirectories(database, [source === 'catalog' ? managed : external]);
+			if (source === 'catalog') {
+				const state = await database.readSessionState(SESSION.toString());
+				assert.ok(state);
+				await database.writeSessionState(SESSION.toString(), state.header.revision, { values: { [SESSION_WORKING_DIRECTORIES_KEY]: null }, folders: [], chats: [], markPayloadDirty: false });
+			}
+			await cleanup.requestSessionWorktreeRemoval(SESSION, 'commit');
+			const afterArchive = await pending(database);
+			const status = await cleanup.sessionWorktreeCleanup(SESSION, true);
+			const requests = (await database.listPendingWorktreeRemovals()).map(removal => ({
+				kind: removal.kind, ownerSession: removal.ownerSession, repository: removal.repositoryRoot, worktree: removal.worktreePath, branch: removal.branch, mode: removal.mode,
+			}));
+			await cleanup.runPass();
+			await cleanup.restoreSessionWorktree(SESSION);
+			assert.deepStrictEqual({ afterArchive, status, requests, recorded: worktree.sessions.get(SESSION.toString()), calls: worktree.calls, pending: await pending(database) }, {
+				afterArchive: [],
+				status: { state: 'pending' },
+				requests: [{
+					kind: 'detached', ownerSession: SESSION.toString(), repository: repository.toString(), worktree: managed.toString(), branch: 'agents/recovered', mode: 'commit',
+				}],
+				recorded: { repositoryRoot: repository, worktree: managed, branchName: 'agents/recovered', managedCleanup: true },
+				calls: [`remove:${managed.toString()}:commit:agents/recovered`, `recreate:${sessionId}`],
+				pending: [],
+			});
+		});
+	}
+
+	async function setCatalogWorkingDirectories(database: AgentHostDatabase, directories: readonly URI[]): Promise<void> {
+		const encoded = encodeAgentHostCatalogPayload({ modifiedTime: 1, isRead: true, isArchived: true, workingDirectories: directories.map(directory => directory.toString()), chats: [] });
+		assert.ok(encoded.ok);
+		await database.upsertSessionV2({
+			session: SESSION.toString(), sessionGeneration: 'generation', sourceRevision: 1, payloadVersion: AGENT_HOST_CATALOG_PAYLOAD_VERSION,
+			payloadHash: encoded.value.payloadHash, verified: true, payload: encoded.value.payload,
+		}, undefined);
+	}
+
+	for (const { kind, payload, version, error } of [
+		{ kind: 'invalid', payload: '{}', version: AGENT_HOST_CATALOG_PAYLOAD_VERSION, error: 'Expected a non-negative safe integer payloadVersion.' },
+		{ kind: 'outdated', payload: JSON.stringify({ payloadVersion: AGENT_HOST_CATALOG_PAYLOAD_VERSION + 1 }), version: AGENT_HOST_CATALOG_PAYLOAD_VERSION + 1, error: `Expected payload version ${AGENT_HOST_CATALOG_PAYLOAD_VERSION}, but got ${AGENT_HOST_CATALOG_PAYLOAD_VERSION + 1}.` },
+	]) {
+		for (const hasRecovery of [true, false]) {
+			test(`${kind} catalog roots do not block cleanup ${hasRecovery ? 'with' : 'without'} recorded recovery`, async () => {
+				const log = new RecordingLogService();
+				const { database, cleanup, worktree } = create(undefined, log);
+				if (!hasRecovery) {
+					worktree.sessions.clear();
+				}
+				await useWorktree(database, SESSION, recorded('archived'), true);
+				await setCatalogWorkingDirectories(database, [recorded('unrecorded').worktree]);
+				const state = await database.readSessionState(SESSION.toString());
+				assert.ok(state);
+				await database.writeSessionState(SESSION.toString(), state.header.revision, { values: { [SESSION_WORKING_DIRECTORIES_KEY]: null }, folders: [], chats: [], markPayloadDirty: false });
+				await sql(database, 'UPDATE sessions_v2 SET payload = ?, payload_version = ? WHERE session_uri = ?', [payload, version, SESSION.toString()]);
+
+				const status = await cleanup.sessionWorktreeCleanup(SESSION, true);
+				const requests = await pending(database);
+				await cleanup.runPass();
+
+				assert.deepStrictEqual({ status, requests, calls: worktree.calls, recovery: [...worktree.sessions.keys()], warnings: log.messages.filter(message => message.startsWith('warn:')) }, {
+					status: { state: hasRecovery ? 'pending' : 'unknown' },
+					requests: hasRecovery ? ['session:commit:0'] : [],
+					calls: hasRecovery ? [`remove:${sessionId}:commit:agents/archived`] : [],
+					recovery: hasRecovery ? [SESSION.toString()] : [],
+					warnings: [`warn:[AgentHostWorktreeCleanup] Ignoring ${kind} catalog roots for session ${SESSION.toString()} (payload version ${version}): ${error}`],
+				});
+			});
+		}
+	}
+
+	test('an explicitly empty workspace does not adopt a stale catalog worktree', async () => {
 		const { database, cleanup, worktree, repository, managed } = await createManagedInventory();
 		worktree.sessions.clear();
 		await useWorktree(database, SESSION, { repositoryRoot: repository, worktree: managed, branchName: 'agents/recovered' }, true);
-		await cleanup.requestSessionWorktreeRemoval(SESSION, 'commit');
-		const afterArchive = await pending(database);
-		const status = await cleanup.sessionWorktreeCleanup(SESSION, true);
-		const requests = (await database.listPendingWorktreeRemovals()).map(removal => ({
-			kind: removal.kind, ownerSession: removal.ownerSession, repository: removal.repositoryRoot, worktree: removal.worktreePath, branch: removal.branch, mode: removal.mode,
-		}));
-		await cleanup.runPass();
-		await cleanup.restoreSessionWorktree(SESSION);
-		assert.deepStrictEqual({ afterArchive, status, requests, recorded: worktree.sessions.get(SESSION.toString()), calls: worktree.calls, pending: await pending(database) }, {
-			afterArchive: [],
-			status: { state: 'pending' },
-			requests: [{
-				kind: 'detached', ownerSession: SESSION.toString(), repository: repository.toString(), worktree: managed.toString(), branch: 'agents/recovered', mode: 'commit',
-			}],
-			recorded: { repositoryRoot: repository, worktree: managed, branchName: 'agents/recovered', managedCleanup: true },
-			calls: [`remove:${managed.toString()}:commit:agents/recovered`, `recreate:${sessionId}`],
-			pending: [],
-		});
+		await setCatalogWorkingDirectories(database, [managed]);
+		const state = await database.readSessionState(SESSION.toString());
+		assert.ok(state);
+		await database.writeSessionState(SESSION.toString(), state.header.revision, { values: { [SESSION_WORKING_DIRECTORIES_KEY]: '[]' }, folders: [], chats: [], markPayloadDirty: false });
+		await cleanup.prepareSessionWorktreeCleanup(SESSION);
+		assert.deepStrictEqual({ recorded: [...worktree.sessions], pending: await pending(database) }, { recorded: [], pending: [] });
 	});
 
 	test('restoring an adopted Branch-isolated session cancels its pending removal', async () => {
@@ -257,9 +345,10 @@ suite('AgentHostWorktreeCleanupService', () => {
 	});
 
 	test('preparation recognizes recorded roots after working-directory URI serialization', async () => {
-		const { database, cleanup, worktree } = create(undefined, undefined, upcastPartial<IAgentHostGitService>({
+		const { database, cleanup, worktree } = create(undefined, undefined, {
+			...createNoopGitService(),
 			getRepositoryRoot: async () => { throw new Error('A recorded worktree must not be rediscovered'); },
-		}));
+		});
 		const root = {
 			repositoryRoot: URI.file(isWindows ? 'C:\\repo' : '/repo'),
 			worktree: URI.file(isWindows ? 'C:\\repo.worktrees\\recorded' : '/repo.worktrees/recorded'),
@@ -988,7 +1077,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 			let database = disposables.add(new AgentHostDatabase(path));
 			try {
 				const worktree = new RecordingWorktreeIsolation();
-				const cleanup = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				const cleanup = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				await useWorktree(database, SESSION, recorded('archived'), true);
 				await cleanup.sessionWorktreeCleanup(SESSION, true);
 				if (state === 'failed') {
@@ -1002,7 +1091,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				await database.close();
 				database = disposables.add(new AgentHostDatabase(path));
 				const restartedWorktree = new RecordingWorktreeIsolation();
-				const restarted = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, restartedWorktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				const restarted = disposables.add(new AgentHostWorktreeCleanupService({ now: () => 100 }, database, restartedWorktree, new NullLogService(), new TestAgentHostGitService()));
 				await restarted.runPass();
 				const afterRestart = await restarted.sessionWorktreeCleanup(SESSION, false);
 				const callsDuringBackoff = [...restartedWorktree.calls];
@@ -1080,7 +1169,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await cleanup.deleteDetachedWorktree(HANDLE);
 		await cleanup.runPass();
 
-		assert.deepStrictEqual({ recordedBeforePass, calls: worktree.calls.slice(1), pending: await pending(database) }, {
+		assert.deepStrictEqual({ recordedBeforePass, calls: worktree.calls.slice(1).sort(), pending: await pending(database) }, {
 			recordedBeforePass: { calls: [`mark:${HANDLE}:true`], pending: ['detached:synced:0', 'session:commit:0', 'session:delete:0', 'session:synced:0'] },
 			calls: [
 				`remove:${sessionId}:commit:agents/archived`,
@@ -1089,7 +1178,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				`remove:${AgentSession.id(deleted)}:delete:agents/deleted`,
 				`remove:${HANDLE}:delete:agents/detached`,
 				`deleteRecord:${HANDLE}`,
-			],
+			].sort(),
 			pending: [],
 		});
 	});
@@ -1109,18 +1198,21 @@ suite('AgentHostWorktreeCleanupService', () => {
 		});
 	});
 
-	test('a removal its owner unarchived after the pass listed it is skipped, and an unarchive waits for a running removal', async () => {
+	test('runs two removals concurrently, skips a queued restored owner, and waits before restoring a running owner', async () => {
 		const { database, worktree, cleanup } = create();
 		const second = AgentSession.uri('copilotcli', 'second');
+		const third = AgentSession.uri('copilotcli', 'third');
 		worktree.sessions.set(second.toString(), recorded('second'));
+		worktree.sessions.set(third.toString(), recorded('third'));
 		await cleanup.requestSessionWorktreeRemoval(SESSION, 'commit');
 		await cleanup.requestSessionWorktreeRemoval(second, 'commit');
+		await cleanup.requestSessionWorktreeRemoval(third, 'commit');
 		worktree.removal = new DeferredPromise<void>();
 
 		const pass = cleanup.runPass();
 		await worktree.removalStarted.p;
-		// The second session is unarchived while the first one's removal runs.
-		await cleanup.restoreSessionWorktree(second);
+		await timeout(0);
+		await cleanup.restoreSessionWorktree(third);
 		// The first session's unarchive waits for its running removal, then recreates the worktree.
 		const restoreFirst = cleanup.restoreSessionWorktree(SESSION);
 		await timeout(0);
@@ -1129,8 +1221,8 @@ suite('AgentHostWorktreeCleanupService', () => {
 		await Promise.all([pass, restoreFirst]);
 
 		assert.deepStrictEqual({ callsWhileRemoving, calls: worktree.calls, pending: await pending(database) }, {
-			callsWhileRemoving: [`remove:${sessionId}:commit:agents/archived`, `recreate:${AgentSession.id(second)}`],
-			calls: [`remove:${sessionId}:commit:agents/archived`, `recreate:${AgentSession.id(second)}`, `recreate:${sessionId}`],
+			callsWhileRemoving: [`remove:${sessionId}:commit:agents/archived`, `remove:${AgentSession.id(second)}:commit:agents/second`, `recreate:${AgentSession.id(third)}`],
+			calls: [`remove:${sessionId}:commit:agents/archived`, `remove:${AgentSession.id(second)}:commit:agents/second`, `recreate:${AgentSession.id(third)}`, `recreate:${sessionId}`],
 			pending: [],
 		});
 	});
@@ -1209,9 +1301,10 @@ suite('AgentHostWorktreeCleanupService', () => {
 		cleanup.start();
 		await scheduledPassRemoval(worktree, cleanup);
 
-		assert.deepStrictEqual({ beforeStart, calls: worktree.calls }, {
+		assert.deepStrictEqual({ beforeStart, firstCall: worktree.calls[0], removals: worktree.calls.slice(1).sort() }, {
 			beforeStart: { calls: [], pending: ['detached:delete:0', 'session:commit:0'] },
-			calls: ['reconcileUnclaimed', `remove:${sessionId}:commit:agents/archived`, `remove:${HANDLE}:delete:agents/detached`, `deleteRecord:${HANDLE}`],
+			firstCall: 'reconcileUnclaimed',
+			removals: [`remove:${sessionId}:commit:agents/archived`, `remove:${HANDLE}:delete:agents/detached`, `deleteRecord:${HANDLE}`].sort(),
 		});
 	});
 
@@ -1377,7 +1470,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 			try {
 				let database = disposables.add(new AgentHostDatabase(path));
 				let worktree = new RecordingWorktreeIsolation();
-				let cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				let cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				// SESSION records the worktree; OTHER_SESSION's moved chat works in it, archived on its own.
 				await useWorktree(database, SESSION, shared, true);
 				await useWorktree(database, OTHER_SESSION, recorded('unrelated'));
@@ -1392,7 +1485,7 @@ suite('AgentHostWorktreeCleanupService', () => {
 				await database.close();
 				database = disposables.add(new AgentHostDatabase(path));
 				worktree = new RecordingWorktreeIsolation();
-				cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), upcastPartial<IAgentHostGitService>({})));
+				cleanup = disposables.add(new AgentHostWorktreeCleanupService(undefined, database, worktree, new NullLogService(), new TestAgentHostGitService()));
 				await cleanup.runPass();
 				const keptAfterRestart = { calls: [...worktree.calls], pending: await pending(database) };
 				await archive(database, OTHER_SESSION);

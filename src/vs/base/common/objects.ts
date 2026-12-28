@@ -127,35 +127,38 @@ export function equals(one: any, other: any): boolean {
 		return false;
 	}
 
-	let i: number;
-	let key: string;
-
 	if (Array.isArray(one)) {
 		if (one.length !== other.length) {
 			return false;
 		}
-		for (i = 0; i < one.length; i++) {
+		for (let i = 0; i < one.length; i++) {
 			if (!equals(one[i], other[i])) {
 				return false;
 			}
 		}
 	} else {
 		const oneKeys: string[] = [];
-
-		for (key in one) {
+		for (const key in one) {
 			oneKeys.push(key);
 		}
-		oneKeys.sort();
-		const otherKeys: string[] = [];
-		for (key in other) {
-			otherKeys.push(key);
+
+		// Most objects enumerate keys in the same order. Only build a lookup for out-of-order keys.
+		let oneKeySet: Set<string> | undefined;
+		let otherKeyCount = 0;
+		for (const key in other) {
+			if (key !== oneKeys[otherKeyCount]) {
+				oneKeySet ??= new Set(oneKeys);
+				if (!oneKeySet.has(key)) {
+					return false;
+				}
+			}
+			otherKeyCount++;
 		}
-		otherKeys.sort();
-		if (!equals(oneKeys, otherKeys)) {
+		if (oneKeys.length !== otherKeyCount) {
 			return false;
 		}
-		for (i = 0; i < oneKeys.length; i++) {
-			if (!equals(one[oneKeys[i]], other[oneKeys[i]])) {
+		for (const key of oneKeys) {
+			if (!equals(one[key], other[key])) {
 				return false;
 			}
 		}

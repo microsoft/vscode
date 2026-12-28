@@ -5,7 +5,7 @@
 
 import * as cp from 'child_process';
 import { Application, Logger } from '../../../../automation';
-import { installAllHandlers, retry } from '../../utils';
+import { describeTreeRow, installAllHandlers, ITreeRow, retry, waitForTreeRows } from '../../utils';
 
 export function setup(logger: Logger) {
 	describe('Search', () => {
@@ -60,6 +60,25 @@ export function setup(logger: Logger) {
 			await app.workbench.search.searchFor('body');
 			await app.workbench.search.waitForResultText('6 results in 3 files');
 			await app.workbench.search.removeFileMatch('app.js', '2 results in 2 files');
+		});
+
+		it('collapses and expands all results, with their levels and positions', async function () {
+			const app = this.app as Application;
+			const rows = '.search-view .results .monaco-list-row';
+			const describe = (row: ITreeRow) => describeTreeRow(row);
+			// The files of the results, and their matches
+			const expanded = ['1/3 expanded', '  1/4', '  2/4', '  3/4', '  4/4', '2/3 expanded', '  1/1', '3/3 expanded', '  1/1'];
+
+			await app.workbench.search.openSearchViewlet();
+			await app.workbench.search.searchFor('body');
+			await app.workbench.search.waitForResultText('6 results in 3 files');
+			await waitForTreeRows(app, rows, describe, expanded);
+
+			await app.workbench.quickaccess.runCommand('search.action.collapseSearchResults');
+			await waitForTreeRows(app, rows, describe, ['1/3 collapsed', '2/3 collapsed', '3/3 collapsed']);
+
+			await app.workbench.quickaccess.runCommand('search.action.expandSearchResults');
+			await waitForTreeRows(app, rows, describe, expanded);
 		});
 
 		it.skip('replaces first search result with a replace term', async function () { // TODO@roblourens https://github.com/microsoft/vscode/issues/137195

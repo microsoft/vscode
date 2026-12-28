@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { registerColor, foreground, editorInfoForeground, editorWarningForeground, errorForeground, badgeBackground, badgeForeground, listDeemphasizedForeground, contrastBorder, inputBorder, toolbarHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
+import { registerColor, themeColor, foreground, editorInfoForeground, editorWarningForeground, errorForeground, badgeBackground, badgeForeground, listDeemphasizedForeground, listHoverForeground, contrastBorder, inputBorder, toolbarHoverBackground } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { Color } from '../../../../base/common/color.js';
@@ -43,8 +43,8 @@ export function registerColors() {
 	const debugViewStateLabelBackground = registerColor('debugView.stateLabelBackground', '#88888844', 'Background color for a label in the CALL STACK view showing the current session\'s or thread\'s state.');
 	const debugViewValueChangedHighlight = registerColor('debugView.valueChangedHighlight', '#569CD6', 'Color used to highlight value changes in the debug views (ie. in the Variables view).');
 
-	const debugConsoleInfoForeground = registerColor('debugConsole.infoForeground', { dark: editorInfoForeground, light: editorInfoForeground, hcDark: foreground, hcLight: foreground }, 'Foreground color for info messages in debug REPL console.');
-	const debugConsoleWarningForeground = registerColor('debugConsole.warningForeground', { dark: editorWarningForeground, light: editorWarningForeground, hcDark: '#008000', hcLight: editorWarningForeground }, 'Foreground color for warning messages in debug REPL console.');
+	const debugConsoleInfoForeground = registerColor('debugConsole.infoForeground', { dark: themeColor(editorInfoForeground), light: themeColor(editorInfoForeground), hcDark: foreground, hcLight: foreground }, 'Foreground color for info messages in debug REPL console.');
+	const debugConsoleWarningForeground = registerColor('debugConsole.warningForeground', { dark: themeColor(editorWarningForeground), light: themeColor(editorWarningForeground), hcDark: '#008000', hcLight: themeColor(editorWarningForeground) }, 'Foreground color for warning messages in debug REPL console.');
 	const debugConsoleErrorForeground = registerColor('debugConsole.errorForeground', errorForeground, 'Foreground color for error messages in debug REPL console.');
 	const debugConsoleSourceForeground = registerColor('debugConsole.sourceForeground', foreground, 'Foreground color for source filenames in debug REPL console.');
 	const debugConsoleInputIconForeground = registerColor('debugConsoleInputIcon.foreground', foreground, 'Foreground color for debug console input marker icon.');
@@ -282,6 +282,15 @@ export function registerColors() {
 			}
 		`);
 
+		if (theme.getColor(listHoverForeground)) {
+			// Let hovered output follow the row's list.hoverForeground instead of its severity color, like other lists
+			collector.addRule(`
+				.monaco-workbench .repl .repl-tree .monaco-list-row:hover:not(.selected):not(.focused) .output .expression :is(.value, .source) {
+					color: inherit;
+				}
+			`);
+		}
+
 		if (!theme.defines(debugConsoleInputIconForeground)) {
 			collector.addRule(`
 				.monaco-workbench.vs .repl .repl-tree .monaco-tl-contents .arrow {
@@ -299,54 +308,26 @@ export function registerColors() {
 			`);
 		}
 
-		const debugIconStartColor = theme.getColor(debugIconStartForeground);
-		if (debugIconStartColor) {
-			collector.addRule(`.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStart)} { color: ${debugIconStartColor}; }`);
-		}
-
-		const debugIconPauseColor = theme.getColor(debugIconPauseForeground);
-		if (debugIconPauseColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugPause)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugPause)} { color: ${debugIconPauseColor}; }`);
-		}
-
-		const debugIconStopColor = theme.getColor(debugIconStopForeground);
-		if (debugIconStopColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStop)},.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStop)} { color: ${debugIconStopColor}; }`);
-		}
-
-		const debugIconDisconnectColor = theme.getColor(debugIconDisconnectForeground);
-		if (debugIconDisconnectColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugDisconnect)},.monaco-workbench .debug-view-content ${ThemeIcon.asCSSSelector(icons.debugDisconnect)}, .monaco-workbench .debug-toolbar ${ThemeIcon.asCSSSelector(icons.debugDisconnect)}, .monaco-workbench .command-center-center ${ThemeIcon.asCSSSelector(icons.debugDisconnect)} { color: ${debugIconDisconnectColor}; }`);
-		}
-
-		const debugIconRestartColor = theme.getColor(debugIconRestartForeground);
-		if (debugIconRestartColor) {
-			collector.addRule(`.monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugRestart)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugRestartFrame)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugRestart)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugRestartFrame)} { color: ${debugIconRestartColor}; }`);
-		}
-
-		const debugIconStepOverColor = theme.getColor(debugIconStepOverForeground);
-		if (debugIconStepOverColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOver)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepOver)} { color: ${debugIconStepOverColor}; }`);
-		}
-
-		const debugIconStepIntoColor = theme.getColor(debugIconStepIntoForeground);
-		if (debugIconStepIntoColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepInto)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepInto)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepInto)} { color: ${debugIconStepIntoColor}; }`);
-		}
-
-		const debugIconStepOutColor = theme.getColor(debugIconStepOutForeground);
-		if (debugIconStepOutColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOut)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepOut)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepOut)} { color: ${debugIconStepOutColor}; }`);
-		}
-
-		const debugIconContinueColor = theme.getColor(debugIconContinueForeground);
-		if (debugIconContinueColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugContinue)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugContinue)}, .monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugReverseContinue)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugReverseContinue)} { color: ${debugIconContinueColor}; }`);
-		}
-
-		const debugIconStepBackColor = theme.getColor(debugIconStepBackForeground);
-		if (debugIconStepBackColor) {
-			collector.addRule(`.monaco-workbench .part > .title > .title-actions .action-label${ThemeIcon.asCSSSelector(icons.debugStepBack)}, .monaco-workbench ${ThemeIcon.asCSSSelector(icons.debugStepBack)} { color: ${debugIconStepBackColor}; }`);
+		// Only color debug icons on debug surfaces, so other contributions reusing these codicons keep their default color.
+		const debugIconScopes = ['.part > .title > .title-actions', '.debug-view-content', '.debug-toolbar', '.part.titlebar'];
+		const debugIconColors: [string, ...ThemeIcon[]][] = [
+			[debugIconStartForeground, icons.debugStart],
+			[debugIconPauseForeground, icons.debugPause],
+			[debugIconStopForeground, icons.debugStop],
+			[debugIconDisconnectForeground, icons.debugDisconnect],
+			[debugIconRestartForeground, icons.debugRestart, icons.debugRestartFrame],
+			[debugIconStepOverForeground, icons.debugStepOver],
+			[debugIconStepIntoForeground, icons.debugStepInto],
+			[debugIconStepOutForeground, icons.debugStepOut],
+			[debugIconContinueForeground, icons.debugContinue, icons.debugReverseContinue],
+			[debugIconStepBackForeground, icons.debugStepBack],
+		];
+		for (const [colorId, ...debugIcons] of debugIconColors) {
+			const color = theme.getColor(colorId);
+			if (color) {
+				const selectors = debugIcons.flatMap(icon => debugIconScopes.map(scope => `.monaco-workbench ${scope} ${ThemeIcon.asCSSSelector(icon)}`));
+				collector.addRule(`${selectors.join(', ')} { color: ${color}; }`);
+			}
 		}
 	});
 }

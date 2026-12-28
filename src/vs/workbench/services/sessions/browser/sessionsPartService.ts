@@ -22,7 +22,8 @@ export interface ISessionGridSlot {
 	readonly placement?: ISessionGridPlacement;
 }
 
-export type SessionGridRequest = { readonly type: 'arrange' } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
+/** A one-time change of the grid's geometry, delivered with its panes; a `reordered` swap's panes already give them swapped. */
+export type SessionGridRequest = { readonly type: 'arrange' | 'even' } | { readonly type: 'swap'; readonly first: string; readonly second: string; readonly reordered: boolean } | { readonly type: 'restore'; readonly grid: ISerializedGrid };
 
 /**
  * A session view hosted by the Sessions part, as seen by services and actions.
@@ -62,8 +63,16 @@ export interface ISessionView {
 	closeChatGroup(chatResource: URI): Promise<boolean>;
 
 	selectWorkspace(folderUri: URI, options?: ISelectWorkspaceOptions): WorkspaceSelectionResult;
+	/**
+	 * Identifies the workspace selection of the new chat the view shows, changing with each selection from any source, or
+	 * `undefined` without a new chat. No other new chat's selection has the same ID. See
+	 * {@link ISelectWorkspaceOptions.expectedSelectionId}.
+	 */
+	getWorkspaceSelectionId(): number | undefined;
 	applyDraft(draft: IAgentsWindowDraft, folderUri: URI | undefined, options: ISelectWorkspaceOptions, token: CancellationToken): Promise<WorkspaceSelectionResult>;
 	selectNoWorkspace(options?: ISelectNoWorkspaceOptions): WorkspaceSelectionResult;
+	/** Starts in the environment of a provider's sessions, as choosing it in the Environment picker does. */
+	selectEnvironment(providerId: string): WorkspaceSelectionResult;
 
 	/** Opens the given chat beside a reference chat, or the active group ("open to the side"). */
 	openChatToSide(resource: URI, referenceChatResource?: URI): Promise<void>;
@@ -96,6 +105,9 @@ export interface ISessionsPartService {
 
 	/** Number of chat surfaces currently shown across all visible session views. */
 	readonly shownChatCount: IObservable<number>;
+
+	/** Whether a pane is maximized, hiding the other panes, whose chats {@link shownChatCount} does not count. */
+	readonly isPaneMaximized: IObservable<boolean>;
 
 	/**
 	 * Reconciles the part's grid so it renders exactly the given visible

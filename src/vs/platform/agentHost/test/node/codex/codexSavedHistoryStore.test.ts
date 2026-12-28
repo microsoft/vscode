@@ -13,7 +13,7 @@ import { join, resolve } from '../../../../../base/common/path.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { CodexSavedHistoryStore, readCodexSqliteHome } from '../../../node/codex/codexSavedHistoryStore.js';
-import type { Thread } from '../../../node/codex/protocol/generated/v2/Thread.js';
+import type { Thread } from '../../../node/codex/protocol/generated/codexProtocol.js';
 
 suite('Codex saved native history storage', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();

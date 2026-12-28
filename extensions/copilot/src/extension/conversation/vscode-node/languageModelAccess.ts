@@ -269,10 +269,6 @@ export class LanguageModelAccess extends Disposable implements IExtensionContrib
 		super.dispose();
 	}
 
-	get currentModels(): vscode.LanguageModelChatInformation[] {
-		return this._currentModels;
-	}
-
 	private async _registerChatProvider(): Promise<void> {
 		const provider: vscode.LanguageModelChatProvider = {
 			onDidChangeLanguageModelChatInformation: this._onDidChange.event,
@@ -908,7 +904,10 @@ export class CopilotLanguageModelWrapper extends Disposable {
 					progress.report(new vscode.LanguageModelThinkingPart(text, delta.thinking.id, metadata));
 					thinkingActive = true;
 				}
-			} else if (thinkingActive) {
+			}
+			// Text ends the reasoning run even when it shares a delta with the last reasoning chunk.
+			// Marking the end on a later delta would put the marker between two chunks of that text.
+			if (thinkingActive && (!delta.thinking || delta.text)) {
 				progress.report(new vscode.LanguageModelThinkingPart('', '', { vscode_reasoning_done: true, ...originMetadata }));
 				thinkingActive = false;
 			}

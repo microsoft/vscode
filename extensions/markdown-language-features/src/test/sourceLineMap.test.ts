@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { SourceLineMap, updateSourceLineAttributes } from '../util/sourceLineMap';
 
 suite('markdown.SourceLineMap', () => {

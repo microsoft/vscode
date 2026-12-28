@@ -12,12 +12,23 @@ import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ChatSpeechToTextService, ChatSpeechToTextState, createDictationCleanupSystemPrompt, isDictationEntitled, resolveDictationBackend, selectAuthoritativeDictationTranscript, selectFinalDictationTranscript, stripDictationFillers } from '../../browser/speechToText/chatSpeechToTextService.js';
+import { ChatSpeechToTextService, ChatSpeechToTextState, createDictationCleanupSystemPrompt, IChatSpeechToTextStopOptions, isDictationEntitled, resolveDictationBackend, selectAuthoritativeDictationTranscript, selectFinalDictationTranscript, stripDictationFillers } from '../../browser/speechToText/chatSpeechToTextService.js';
 import { resolveDictationLanguage } from '../../browser/speechToText/dictationLanguage.js';
-import { ChatEntitlement } from '../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
+import { AuthenticationProviderInformation, AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
+import { ChatAIDisabledSettingId } from '../../common/constants.js';
 import { ILanguageModelChatRequestOptions, ILanguageModelChatResponse, ILanguageModelChatSelector, ILanguageModelsService } from '../../common/languageModels.js';
 import { ChatUtilityModelService, IChatUtilityModelService } from '../../common/chatUtilityModelService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
+import { AccessibilitySignal } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IVoiceCodeTranscriptionClient, IVoiceCodeTranscriptionError } from '../../browser/speechToText/voiceCodeTranscriptionClient.js';
 import { ILocalTranscriptionModelStatus, LocalTranscriptionModelState } from '../../../../../platform/localTranscription/common/localTranscription.js';
 
@@ -37,16 +48,6 @@ type CleanupTestService = {
 		trace: (message: string) => void;
 	};
 	_cleanupWithLanguageModel: (text: string, token: CancellationToken) => Promise<string | undefined>;
-};
-
-type ConfiguredTestService = {
-	_configurationService: { getValue: () => boolean };
-	_getBackend: () => 'mai';
-	_isEntitledForBackend: () => boolean;
-	_transcriptionWsUrl: () => string;
-	_hasGitHubSession: boolean;
-	_localTranscription: { isSupported: boolean };
-	readonly isConfigured: boolean;
 };
 
 type MaiSessionTestService = {
@@ -109,7 +110,9 @@ type StopTestService = {
 	_notificationService: { error: (message: string) => void };
 	_logSessionTelemetry: (outcome: string) => void;
 	_teardown: () => void;
-	_stopAndTranscribe: (generation: number) => Promise<string | undefined>;
+	_stopAndTranscribe: (generation: number, options?: IChatSpeechToTextStopOptions) => Promise<string | undefined>;
+	_cleanupCts: { value: unknown };
+	_cleanupWithLanguageModel: () => Promise<string | undefined>;
 };
 
 type LocalStartupTestService = {
@@ -143,7 +146,7 @@ type StartupFailureTestService = {
 };
 
 type MaiFailureTestService = {
-	_activeBackend: 'mai';
+	_activeBackend: 'nemo' | 'mai';
 	_state: ChatSpeechToTextState;
 	_maiTurnId: string;
 	_sessionGeneration: number;
@@ -154,6 +157,7 @@ type MaiFailureTestService = {
 	_cancelBackend: () => void;
 	_teardown: () => void;
 	_setState: (state: ChatSpeechToTextState) => void;
+	_accessibilitySignalService: { playSignal: (signal: unknown) => void };
 	_notificationService: { error: (message: string) => void };
 	_failMaiSession: (message: string) => void;
 };
@@ -165,6 +169,24 @@ type AudioPushTestService = {
 	_transcriptionClient: Pick<IVoiceCodeTranscriptionClient, 'sendPttAudioChunk'>;
 	_onAudioPushError: (error: unknown) => void;
 	_pushAudio: (samples: Float32Array, window: Window & typeof globalThis) => void;
+};
+
+type AudioFailureTestService = {
+	_activeBackend: 'nemo' | 'mai';
+	_state: ChatSpeechToTextState;
+	_startInProgress: number | undefined;
+	_sessionGeneration: number;
+	_startGeneration: number;
+	_sessionErrorCode: string;
+	_transcriptionClient: Pick<IVoiceCodeTranscriptionClient, 'isConnected'>;
+	_logService: { error: (message: string, error: unknown) => void };
+	_logSessionTelemetry: (outcome: string) => void;
+	_cancelBackend: () => void;
+	_teardown: () => void;
+	_setState: (state: ChatSpeechToTextState) => void;
+	_accessibilitySignalService: { playSignal: (signal: unknown) => void };
+	_notificationService: { error: (message: string) => void };
+	_onAudioPushError: (error: unknown) => void;
 };
 
 suite('ChatSpeechToTextService', () => {
@@ -199,24 +221,50 @@ suite('ChatSpeechToTextService', () => {
 		});
 	});
 
-	test('requires a GitHub session before cloud dictation is configured', () => {
-		const service = Object.create(ChatSpeechToTextService.prototype) as ConfiguredTestService;
-		service._configurationService = { getValue: () => true };
-		service._getBackend = () => 'mai';
-		service._isEntitledForBackend = () => true;
-		service._transcriptionWsUrl = () => 'wss://voice.example.com';
-		service._localTranscription = { isSupported: true };
-
-		service._hasGitHubSession = false;
-		const signedOut = service.isConfigured;
-		service._hasGitHubSession = true;
-		const signedIn = service.isConfigured;
-
-		assert.deepStrictEqual({ signedOut, signedIn }, { signedOut: false, signedIn: true });
+	test('cloud dictation checks for a GitHub session only while AI features are enabled', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const configuration = new TestConfigurationService({ [ChatAIDisabledSettingId]: true, 'dictation.model': 'mai' });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const setDisabled = async (disabled: boolean) => {
+			await configuration.setUserConfiguration(ChatAIDisabledSettingId, disabled);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatAIDisabledSettingId }));
+		};
+		const registered = store.add(new Emitter<AuthenticationProviderInformation>());
+		const github = { id: 'github', label: 'GitHub' };
+		const sessions: AuthenticationSession[] = [];
+		let lookups = 0;
+		instantiationService.stub(IConfigurationService, configuration);
+		instantiationService.stub(IContextKeyService, new MockContextKeyService());
+		instantiationService.stub(IProductService, { voiceWsUrl: 'wss://voice.example.com/realtime/voice' });
+		instantiationService.stub(IChatEntitlementService, { entitlement: ChatEntitlement.Free, onDidChangeEntitlement: Event.None });
+		instantiationService.stub(IAuthenticationService, {
+			onDidChangeSessions: Event.None,
+			onDidRegisterAuthenticationProvider: registered.event,
+			onDidUnregisterAuthenticationProvider: Event.None,
+			getSessions: async () => { lookups++; return sessions; },
+		});
+		const service = store.add(instantiationService.createInstance(ChatSpeechToTextService));
+		const snapshot = () => ({ lookups, configured: service.isConfigured });
+		registered.fire(github);
+		const disabled = snapshot();
+		await setDisabled(false);
+		const signedOut = snapshot();
+		sessions.push(upcastPartial<AuthenticationSession>({ id: 'session' }));
+		registered.fire(github);
+		await Promise.resolve();
+		const signedIn = snapshot();
+		await setDisabled(true);
+		registered.fire(github);
+		assert.deepStrictEqual({ disabled, signedOut, signedIn, disabledAgain: snapshot() }, {
+			disabled: { lookups: 0, configured: false },
+			signedOut: { lookups: 1, configured: false },
+			signedIn: { lookups: 2, configured: true },
+			disabledAgain: { lookups: 2, configured: false },
+		});
 	});
 
 	test('returns the streamed transcript when on-device finalization times out', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		const stop = new DeferredPromise<string>();
 		let cancellations = 0;
@@ -251,7 +299,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('waits for the dedicated MAI final until the backend deadline', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		const sentTurns: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as FinalizationTestService;
@@ -287,7 +335,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('teardown releases a pending MAI final wait immediately', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		const warnings: string[] = [];
 		let disconnects = 0;
 		const service = Object.create(ChatSpeechToTextService.prototype) as MaiTeardownTestService;
@@ -430,6 +478,19 @@ suite('ChatSpeechToTextService', () => {
 			errorCode: '',
 			outcomes: ['completed'],
 		});
+
+		// Cleanup replaces it, unless the user edits it meanwhile. It doesn't run when the user already did.
+		let edited = false, cleanups = 0;
+		service._configurationService = { getValue: () => true };
+		service._logService = new NullLogService();
+		service._cleanupCts = { value: undefined };
+		service._cleanupWithLanguageModel = async () => { cleanups++; edited = true; return 'Cleaned.'; };
+		const stop = async (options?: IChatSpeechToTextStopOptions) => [await service._stopAndTranscribe(0, options), cleanups];
+		const isTranscriptEdited = () => edited;
+		assert.deepStrictEqual(
+			[await stop({ isTranscriptEdited }), await stop({ isTranscriptEdited }), await stop()],
+			[['partial transcript', 1], ['partial transcript', 1], ['Cleaned.', 2]],
+		);
 	});
 
 	test('handles an initial on-device model error', async () => {
@@ -597,6 +658,7 @@ suite('ChatSpeechToTextService', () => {
 		service._cancelBackend = () => calls.push('cancel');
 		service._teardown = () => calls.push('teardown');
 		service._setState = state => calls.push(`state:${state}`);
+		service._accessibilitySignalService = { playSignal: signal => calls.push(signal === AccessibilitySignal.dictationDisconnected ? 'signal:dictationDisconnected' : 'signal:unexpected') };
 		service._notificationService = { error: message => calls.push(`error:${message}`) };
 
 		service._failMaiSession('disconnected');
@@ -610,8 +672,26 @@ suite('ChatSpeechToTextService', () => {
 			sessionGeneration: 3,
 			startGeneration: 5,
 			errorCode: 'disconnect',
-			calls: ['telemetry:error', 'cancel', 'teardown', `state:${ChatSpeechToTextState.Idle}`, 'error:disconnected'],
+			calls: ['telemetry:error', 'cancel', 'teardown', `state:${ChatSpeechToTextState.Idle}`, 'signal:dictationDisconnected', 'error:disconnected'],
 		});
+	});
+
+	test('does not play the disconnected sound when no MAI session is active', () => {
+		const calls: string[] = [];
+		const service = Object.create(ChatSpeechToTextService.prototype) as MaiFailureTestService;
+		service._activeBackend = 'mai';
+		service._state = ChatSpeechToTextState.Idle;
+		service._maiTurnId = '';
+		service._accessibilitySignalService = { playSignal: () => calls.push('signal') };
+		service._notificationService = { error: () => calls.push('error') };
+
+		service._failMaiSession('disconnected');
+		service._activeBackend = 'nemo';
+		service._state = ChatSpeechToTextState.Recording;
+		service._maiTurnId = 'turn-1';
+		service._failMaiSession('disconnected');
+
+		assert.deepStrictEqual(calls, []);
 	});
 
 	test('routes synchronous MAI audio send failures through session failure handling', () => {
@@ -628,6 +708,47 @@ suite('ChatSpeechToTextService', () => {
 
 		assert.doesNotThrow(() => service._pushAudio(new Float32Array([0.5]), mainWindow));
 		assert.deepStrictEqual(failures, [error]);
+	});
+
+	function failAudioPush(backend: 'nemo' | 'mai', isConnected: boolean): { errorCode: string; calls: string[] } {
+		const calls: string[] = [];
+		const service = Object.create(ChatSpeechToTextService.prototype) as AudioFailureTestService;
+		service._activeBackend = backend;
+		service._state = ChatSpeechToTextState.Recording;
+		service._startInProgress = undefined;
+		service._sessionGeneration = 2;
+		service._startGeneration = 4;
+		service._sessionErrorCode = '';
+		service._transcriptionClient = { isConnected };
+		service._logService = { error: () => { } };
+		service._logSessionTelemetry = outcome => calls.push(`telemetry:${outcome}`);
+		service._cancelBackend = () => calls.push('cancel');
+		service._teardown = () => calls.push('teardown');
+		service._setState = state => calls.push(`state:${state}`);
+		service._accessibilitySignalService = { playSignal: signal => calls.push(signal === AccessibilitySignal.dictationDisconnected ? 'signal:dictationDisconnected' : 'signal:unexpected') };
+		service._notificationService = { error: () => calls.push('error') };
+
+		service._onAudioPushError(new Error('audio failed'));
+
+		return { errorCode: service._sessionErrorCode, calls };
+	}
+
+	test('plays the disconnected sound before the notification when cloud audio fails on a closed connection', () => {
+		assert.deepStrictEqual(failAudioPush('mai', false), {
+			errorCode: 'audio',
+			calls: ['signal:dictationDisconnected', 'telemetry:error', 'cancel', 'teardown', `state:${ChatSpeechToTextState.Idle}`, 'error'],
+		});
+	});
+
+	test('does not play the disconnected sound for audio failures on an open cloud connection or on-device', () => {
+		const withoutSignal = ['telemetry:error', 'cancel', 'teardown', `state:${ChatSpeechToTextState.Idle}`, 'error'];
+		assert.deepStrictEqual({
+			openCloudConnection: failAudioPush('mai', true).calls,
+			onDevice: failAudioPush('nemo', false).calls,
+		}, {
+			openCloudConnection: withoutSignal,
+			onDevice: withoutSignal,
+		});
 	});
 
 	test('uses MAI on web and preserves the configured backend on desktop', () => {
@@ -845,7 +966,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('bounds stalled language model cleanup and falls back to the raw transcript', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -857,7 +978,7 @@ suite('ChatSpeechToTextService', () => {
 			selectLanguageModels: async () => ['test-model'],
 			sendChatRequest: () => new Promise<ILanguageModelChatResponse>(() => { }),
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -888,7 +1009,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('reports a timeout during model selection instead of no model', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -900,7 +1021,7 @@ suite('ChatSpeechToTextService', () => {
 			selectLanguageModels: () => new Promise<string[]>(() => { }),
 			sendChatRequest: async () => { throw new Error('Unexpected request'); },
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -925,7 +1046,7 @@ suite('ChatSpeechToTextService', () => {
 	});
 
 	test('allows language model cleanup to complete after 1.5 seconds', async () => {
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		const logs: string[] = [];
 		const service = Object.create(ChatSpeechToTextService.prototype) as CleanupTestService;
@@ -943,7 +1064,7 @@ suite('ChatSpeechToTextService', () => {
 				result: Promise.resolve(undefined),
 			}),
 		};
-		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+		service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 		service._promptsService = {
 			getDictationInstructions: async () => undefined,
 		};
@@ -987,7 +1108,7 @@ suite('ChatSpeechToTextService', () => {
 				},
 				sendChatRequest: () => Promise.reject(new Error('Unexpected request')),
 			};
-			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 			service._promptsService = {
 				getDictationInstructions: async () => undefined,
 			};
@@ -1036,7 +1157,7 @@ suite('ChatSpeechToTextService', () => {
 					};
 				},
 			};
-			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService()));
+			service._chatUtilityModelService = store.add(new ChatUtilityModelService(service._languageModelsService as ILanguageModelsService, new NullLogService(), new TestConfigurationService(), new class extends mock<IAgentHostService>() { }()));
 			service._promptsService = {
 				getDictationInstructions: async () => undefined,
 			};

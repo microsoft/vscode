@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { StandardKeyboardEvent } from '../../browser/keyboardEvent.js';
 import { KeyCode, KeyMod } from '../../common/keyCodes.js';
+import { isLinux } from '../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
 
 function keydown(init: KeyboardEventInit & { keyCode: number }): StandardKeyboardEvent {
@@ -18,6 +19,13 @@ function keydown(init: KeyboardEventInit & { keyCode: number }): StandardKeyboar
 suite('StandardKeyboardEvent', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('distinguishes AltGr from Left Arrow on remote X11 keyboards (#24783)', () => {
+		const altGr = keydown({ key: 'AltGraph', code: 'ArrowLeft', keyCode: 225 });
+		const left = keydown({ key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37, modifierAltGraph: true });
+		const brace = keydown({ key: '{', code: 'Digit7', keyCode: 55, modifierAltGraph: true });
+		assert.deepStrictEqual([altGr.code, left.code, brace.code], [isLinux ? 'AltRight' : 'ArrowLeft', 'ArrowLeft', 'Digit7']);
+	});
 
 	test('reports the pressed key when no composition is in progress', () => {
 		const event = keydown({ keyCode: 13, isComposing: false });

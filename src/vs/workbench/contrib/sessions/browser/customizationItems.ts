@@ -44,7 +44,7 @@ export interface ICustomizationItemConfig {
 		readonly category: ILocalizedString;
 		readonly keybinding?: number;
 		/**
-		 * If set, a context key, kept in sync with where the sidebar offers the item, that scopes the default keybinding.
+		 * If set, a context key, kept in sync with where the item is offered, that scopes the default keybinding.
 		 * Lets the keybindings that users assign a command with the same ID in editor windows, which the Keyboard
 		 * Shortcuts editor scopes to that command's context key, apply to the item's command too.
 		 */
@@ -84,17 +84,18 @@ export function readTotalCustomizationCount(
 	toolEnablementService: IAgentHostToolSetEnablementService,
 	harnessService: ICustomizationHarnessService,
 ): number {
-	harnessService.activeHarness.read(reader);
-	harnessService.availableHarnesses.read(reader);
-	const hiddenSections = new Set(harnessService.getActiveDescriptor().hiddenSections ?? []);
 	let total = 0;
-	for (const config of CUSTOMIZATION_ITEMS) {
-		if (config.section && hiddenSections.has(config.section)) {
-			continue;
-		}
+	for (const config of readVisibleCustomizationConfigs(harnessService, reader)) {
 		total += readCustomizationCount(config, reader, itemsModel, mcpServerCountService, toolsService, toolEnablementService);
 	}
 	return total;
+}
+
+export function readVisibleCustomizationConfigs(harnessService: ICustomizationHarnessService, reader: IReader): readonly ICustomizationItemConfig[] {
+	harnessService.activeHarness.read(reader);
+	harnessService.availableHarnesses.read(reader);
+	const hiddenSections = new Set(harnessService.getActiveDescriptor().hiddenSections ?? []);
+	return CUSTOMIZATION_ITEMS.filter(config => !config.section || !hiddenSections.has(config.section));
 }
 
 export const CUSTOMIZATION_ITEMS: ICustomizationItemConfig[] = [

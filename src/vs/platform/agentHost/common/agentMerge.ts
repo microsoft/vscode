@@ -8,7 +8,7 @@ import { appendEscapedMarkdownInlineCode, escapeMarkdownLinkLabel, escapeMarkdow
 import { structuralEquals } from '../../../base/common/equals.js';
 import { createSchema, schemaProperty } from './agentHostSchema.js';
 import { GitHubActor, PullRequestCheck, PullRequestChecks, PullRequestSnapshot } from '../../github/common/githubPullRequestService.js';
-import { isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
+import { getLatestPullRequestReviews, isPullRequestFeedbackAuthor } from '../../github/common/pullRequestFeedback.js';
 import { classifyRequiredPullRequestChecks, getPullRequestCheckState } from '../../github/common/pullRequestRequiredChecks.js';
 import { getWorkingDirectoryKey } from './agentHostWorkingDirectories.js';
 import { isPullRequestArtifactCheckExcluded } from './githubPullRequestArtifact.js';
@@ -1185,25 +1185,10 @@ function describeIncompleteFragment(snapshot: PullRequestSnapshot, fragment: Eva
 	};
 }
 
-function latestReviewsByAuthor(reviews: PullRequestSnapshot['submittedReviews']['value']): NonNullable<typeof reviews> {
-	const latest = new Map<string, NonNullable<typeof reviews>[number]>();
-	for (const review of reviews ?? []) {
-		if (review.state.toUpperCase() === 'COMMENTED' || review.state.toUpperCase() === 'PENDING') {
-			continue;
-		}
-		const key = review.author?.id ?? review.author?.login.toLowerCase() ?? review.id;
-		const current = latest.get(key);
-		if (!current || (review.submittedAt ?? '') >= (current.submittedAt ?? '')) {
-			latest.set(key, review);
-		}
-	}
-	return [...latest.values()];
-}
-
 function getAgentMergeFeedback(snapshot: PullRequestSnapshot, commentWatermark: string) {
 	const reviewThreads = snapshot.reviewThreads.value!
 		.filter(thread => !thread.isResolved && thread.comments.some(comment => isAgentMergeFeedbackAuthor(comment.author)));
-	const latestReviews = latestReviewsByAuthor(snapshot.submittedReviews.value!);
+	const latestReviews = getLatestPullRequestReviews(snapshot.submittedReviews.value!);
 	const changesRequested = latestReviews.filter(review => review.state.toUpperCase() === 'CHANGES_REQUESTED' && isAgentMergeFeedbackAuthor(review.author));
 	const watermark = Date.parse(commentWatermark);
 	const newComments = snapshot.topLevelComments.value!.filter(comment =>

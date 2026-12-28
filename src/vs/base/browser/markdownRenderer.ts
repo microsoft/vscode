@@ -9,7 +9,7 @@ import { escapeDoubleQuotes, IMarkdownString, isPortableLinkTarget, parseHrefAnd
 import { markdownEscapeEscapedIcons } from '../common/iconLabels.js';
 import { defaultGenerator } from '../common/idGenerator.js';
 import { KeyCode } from '../common/keyCodes.js';
-import { DisposableStore, IDisposable } from '../common/lifecycle.js';
+import { DisposableStore, IDisposable, IReference } from '../common/lifecycle.js';
 import * as marked from '../common/marked/marked.js';
 import { parse } from '../common/marshalling.js';
 import { FileAccess, matchesSomeScheme, Schemas } from '../common/network.js';
@@ -23,9 +23,10 @@ import * as domSanitize from './domSanitize.js';
 import { convertTagToPlaintext } from './domSanitize.js';
 import { StandardKeyboardEvent } from './keyboardEvent.js';
 import { StandardMouseEvent } from './mouseEvent.js';
+import { runWhenNearViewport } from './nearViewport.js';
 import { renderIcon, renderLabelWithIcons } from './ui/iconLabel/iconLabels.js';
 
-export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString) => void;
+export type MarkdownActionHandler = (linkContent: string, mdStr: IMarkdownString, event?: StandardMouseEvent | StandardKeyboardEvent) => void;
 
 /**
  * Options for the rendering of markdown with {@link renderMarkdown}.
@@ -43,6 +44,14 @@ export interface MarkdownRenderOptions {
 	readonly fillInIncompleteTokens?: boolean;
 
 	readonly sanitizerConfig?: MarkdownSanitizerConfig;
+
+	/**
+	 * Loads an image only once it is rendered in or near the visible area, instead of when the
+	 * Markdown is rendered. That includes reading its resource where the image is not loaded
+	 * by the browser itself. Use this where many images can be rendered that are hidden or far
+	 * away, such as in a long or collapsed transcript.
+	 */
+	readonly lazyLoadImages?: boolean;
 
 	readonly markedOptions?: MarkdownRendererMarkedOptions;
 	readonly markedExtensions?: marked.MarkedExtension[];
@@ -321,6 +330,11 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 			}
 			activateLink(markdown, options, mouseEvent);
 		};
+		disposables.add(DOM.addDisposableListener(outElement, 'mousedown', (e) => {
+			if (e.button === 1 && e.target instanceof Element && e.target.closest('a[data-href]')) {
+				e.preventDefault();
+			}
+		}));
 		disposables.add(DOM.addDisposableListener(outElement, 'click', clickCb));
 		disposables.add(DOM.addDisposableListener(outElement, 'auxclick', clickCb));
 
@@ -449,6 +463,11 @@ function replaceChildrenPreservingCodeBlocks(target: HTMLElement, source: HTMLEl
 function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRenderOptions, root: HTMLElement, disposables: DisposableStore) {
 	// eslint-disable-next-line eslint-js/no-restricted-syntax
 	for (const el of root.querySelectorAll('img, audio, video, source')) {
+		const lazy = !!options.lazyLoadImages && el.tagName === 'IMG';
+		if (lazy) {
+			// Set before the browser starts loading the image, which it does once this task ends
+			el.setAttribute('loading', 'lazy');
+		}
 		const src = el.getAttribute('src'); // Get the raw 'src' attribute value as text, not the resolved 'src'
 		if (src) {
 			let href = src;
@@ -463,9 +482,7 @@ function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRender
 				// The browser loads other resources through a transport URL, so keep the resource the element shows
 				el.setAttribute('data-src', uri.toString());
 			}
-			const resolved = FileAccess.resolveBrowserUri(uri);
-			if (resolved) {
-				el.removeAttribute('src');
+			const showResolved = (resolved: Promise<IReference<URI>>) => {
 				void resolved.then(ref => {
 					if (disposables.isDisposed) {
 						ref.dispose();
@@ -479,6 +496,21 @@ function rewriteRenderedLinks(markdown: IMarkdownString, options: MarkdownRender
 						options.asyncRenderCallback?.();
 					}
 				});
+			};
+			// Lazy loading only puts off the load by the browser, not a read that makes the image loadable
+			const deferResolving = lazy && FileAccess.resolvingBrowserUriReads(uri);
+			const resolved = deferResolving ? undefined : FileAccess.resolveBrowserUri(uri);
+			if (resolved) {
+				el.removeAttribute('src');
+				showResolved(resolved);
+			} else if (deferResolving) {
+				el.removeAttribute('src');
+				disposables.add(runWhenNearViewport(el, () => {
+					const resolved = FileAccess.resolveBrowserUri(uri);
+					if (resolved) {
+						showResolved(resolved);
+					}
+				}));
 			} else {
 				el.setAttribute('src', massageHref(markdown, href, true));
 			}
@@ -590,7 +622,7 @@ function activateLink(mdStr: IMarkdownString, options: MarkdownRenderOptions, ev
 			if (mdStr.baseUri) {
 				href = resolveWithBaseUri(URI.from(mdStr.baseUri), href);
 			}
-			options.actionHandler?.(href, mdStr);
+			options.actionHandler?.(href, mdStr, event);
 		}
 	} catch (err) {
 		onUnexpectedError(err);
@@ -845,6 +877,14 @@ export function renderAsPlaintext(str: IMarkdownString | string, options?: {
 	 * default because it changes long-standing output for every caller.
 	 */
 	readonly omitMarkdownSyntax?: boolean;
+	/**
+	 * Provides the text of a code block that is displayed as something other than its source.
+	 * `raw` is the block's Markdown source, including its fences. Return `undefined` to keep the code.
+	 *
+	 * Code blocks inside list items and block quotes are offered too. Such a container is emitted
+	 * as its source, as it is without this option, apart from the blocks in it that get a text.
+	 */
+	readonly codeBlockText?: (languageId: string, text: string, raw: string) => string | undefined;
 }) {
 	if (typeof str === 'string') {
 		return str;
@@ -859,6 +899,19 @@ export function renderAsPlaintext(str: IMarkdownString | string, options?: {
 	const renderer = createPlainTextRenderer();
 	if (options?.includeCodeBlocksFences) {
 		renderer.code = codeBlockFences;
+	}
+	const codeBlockText = options?.codeBlockText;
+	if (codeBlockText) {
+		const renderCode = options?.includeCodeBlocksFences ? codeBlockFences : plainCodeBlock;
+		const describe = (token: marked.Tokens.Code) => {
+			const text = codeBlockText(postProcessCodeBlockLanguageId(token.lang), token.text, token.raw);
+			return text === undefined ? undefined : `\n${escape(text)}\n`;
+		};
+		renderer.code = token => describe(token) ?? renderCode(token);
+		// A list item and a block quote are emitted as their source, which would leave the blocks
+		// inside them undescribed. Where one is described, they are emitted piece by piece instead.
+		renderer.listitem = item => `${describedSource(item.tokens, describe) ?? item.text}\n`;
+		renderer.blockquote = quote => `${describedSource(quote.tokens, describe) ?? quote.text}\n`;
 	}
 	if (options?.useLinkFormatter) {
 		renderer.link = linkFormatter;
@@ -889,9 +942,7 @@ const unescapeInfo = new Map<string, string>([
 function createPlainTextRenderer(): marked.Renderer {
 	const renderer = new marked.Renderer();
 
-	renderer.code = ({ text }: marked.Tokens.Code): string => {
-		return escape(text);
-	};
+	renderer.code = plainCodeBlock;
 	renderer.blockquote = ({ text }: marked.Tokens.Blockquote): string => {
 		return text + '\n';
 	};
@@ -949,6 +1000,10 @@ function createPlainTextRenderer(): marked.Renderer {
 	return renderer;
 }
 
+const plainCodeBlock = ({ text }: marked.Tokens.Code): string => {
+	return escape(text);
+};
+
 const codeBlockFences = ({ text }: marked.Tokens.Code): string => {
 	return `\n\`\`\`\n${escape(text)}\n\`\`\`\n`;
 };
@@ -964,6 +1019,29 @@ const linkFormatter = ({ text, href }: marked.Tokens.Link): string => {
 	}
 	return text;
 };
+
+/**
+ * Returns the source of the given tokens in which the code blocks that `describe` has a text for
+ * are replaced by that text, including those in nested lists and block quotes. Returns `undefined`
+ * when no code block is described, so that the caller keeps the source it already emits.
+ */
+function describedSource(tokens: marked.Token[], describe: (token: marked.Tokens.Code) => string | undefined): string | undefined {
+	let isDescribed = false;
+	const source = tokens.map(token => {
+		let described: string | undefined;
+		if (token.type === 'code') {
+			described = describe(token as marked.Tokens.Code);
+		} else if (token.type === 'blockquote') {
+			described = describedSource((token as marked.Tokens.Blockquote).tokens, describe);
+		} else if (token.type === 'list') {
+			const items = (token as marked.Tokens.List).items.map(item => ({ text: item.text, described: describedSource(item.tokens, describe) }));
+			described = items.some(item => item.described !== undefined) ? items.map(item => `${item.described ?? item.text}\n`).join('') : undefined;
+		}
+		isDescribed ||= described !== undefined;
+		return described ?? token.raw;
+	}).join('');
+	return isDescribed ? source : undefined;
+}
 
 /**
  * Renders a list item from its parsed tokens rather than its raw source, so inline markdown is

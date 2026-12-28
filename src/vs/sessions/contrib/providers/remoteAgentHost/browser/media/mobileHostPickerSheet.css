@@ -37,13 +37,8 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
-.host-picker-row:focus {
+.host-picker-row:focus:not(:focus-visible) {
 	outline: none;
-}
-
-.host-picker-row:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
 
 .host-picker-row:active {
@@ -208,10 +203,6 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
-.host-picker-section-action:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-}
-
 .host-picker-section-action:active {
 	opacity: 0.6;
 }
@@ -229,23 +220,37 @@
 	animation: host-picker-spin 1s linear infinite;
 }
 
-/* ---- Hint and empty copy ------------------------------------------------- */
+/* ---- "Add a computer" steps ---------------------------------------------- */
 
-.host-picker-hint,
+.host-picker-steps {
+	margin: var(--vscode-spacing-size40) var(--vscode-spacing-size200) var(--vscode-spacing-size80);
+	padding-inline-start: var(--vscode-spacing-size200);
+	font-size: var(--vscode-fontSize-body1);
+	line-height: 1.45;
+	color: var(--vscode-foreground);
+}
+
+.host-picker-steps li + li {
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.host-picker-steps li::marker {
+	color: var(--vscode-descriptionForeground);
+}
+
+/* The button's icon, drawn inline so it can be matched on the computer. */
+.host-picker-overlay .host-picker-steps .codicon {
+	vertical-align: text-bottom;
+	color: var(--vscode-textLink-foreground, var(--vscode-button-background));
+}
+
+/* ---- Empty copy ---------------------------------------------------------- */
+
 .host-picker-empty {
 	margin: var(--vscode-spacing-size20) var(--vscode-spacing-size200) var(--vscode-spacing-size60);
 	font-size: 13px;
 	line-height: 18px;
 	color: var(--vscode-descriptionForeground);
-}
-
-.host-picker-hint code {
-	padding: 1px var(--vscode-spacing-size40);
-	border-radius: var(--vscode-cornerRadius-xSmall);
-	background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
-	color: var(--vscode-foreground);
-	font-family: var(--monaco-monospace-font, monospace);
-	font-size: 12px;
 }
 
 @keyframes host-picker-blink {

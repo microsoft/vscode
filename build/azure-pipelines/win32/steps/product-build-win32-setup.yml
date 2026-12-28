@@ -63,6 +63,8 @@ steps:
       azureSubscription: vscode-oss-build-secrets
       KeyVaultName: vscode-oss-build-secrets
       SecretsFilter: "github-token-code-oss"
+    ${{ if eq(parameters.VSCODE_WORKSPACE_IMAGE, 'build') }}:
+      condition: and(succeeded(), eq(variables['WORKSPACE_IMAGE_USED'], 'true'))
 
   - powershell: node build/setup-npm-registry.ts $env:NPM_REGISTRY
     condition: and(succeeded(), ne(variables['NPM_REGISTRY'], 'none'))

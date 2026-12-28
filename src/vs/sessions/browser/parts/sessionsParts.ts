@@ -51,6 +51,10 @@ export class SessionsParts extends Disposable implements ISessionsPartService {
 		return this._mainContent.shownChatCount;
 	}
 
+	get isPaneMaximized() {
+		return this._mainContent.isPaneMaximized;
+	}
+
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAgentWorkbenchLayoutService layoutService: IAgentWorkbenchLayoutService,

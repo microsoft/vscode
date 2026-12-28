@@ -43,7 +43,6 @@ suite('ImageGenerationConfiguration', () => {
 			markdownDescription: copilotCliConfigSchema.definition[CopilotCliConfigKey.ImageGenerationWatermark].protocol.description,
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
-			tags: ['preview', 'experimental'],
 			agentHost: { key: CopilotCliConfigKey.ImageGenerationWatermark },
 		});
 	});

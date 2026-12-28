@@ -274,12 +274,14 @@ class QuickPickSeparatorElement extends BaseQuickPickItemElement {
 }
 
 class QuickInputItemDelegate implements IListVirtualDelegate<IQuickPickElement> {
+	constructor(private readonly minimumItemHeight: number) { }
+
 	getHeight(element: IQuickPickElement): number {
 
 		if (element instanceof QuickPickSeparatorElement) {
-			return 30;
+			return Math.max(30, this.minimumItemHeight);
 		}
-		return element.saneDetail ? 44 : 22;
+		return Math.max(element.saneDetail ? 44 : 22, this.minimumItemHeight);
 	}
 
 	getTemplateId(element: IQuickPickElement): string {
@@ -777,6 +779,7 @@ export class QuickInputList extends Disposable {
 		private linkOpenerDelegate: (content: string) => void,
 		id: string,
 		private styles: IQuickInputStyles,
+		minimumItemHeight = 0,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService
 	) {
@@ -788,7 +791,7 @@ export class QuickInputList extends Disposable {
 			WorkbenchObjectTree<IQuickPickElement, void>,
 			'QuickInput',
 			this._container,
-			new QuickInputItemDelegate(),
+			new QuickInputItemDelegate(minimumItemHeight),
 			[this._itemRenderer, this._separatorRenderer],
 			{
 				filter: {
@@ -1289,13 +1292,7 @@ export class QuickInputList extends Disposable {
 					if (!(e.element instanceof QuickPickItemElement)) {
 						return false;
 					}
-					const parent = this._tree.getParentElement(e.element);
-					if (parent === null || this._getFirstVisibleItem(parent) !== e.element) {
-						this._tree.reveal(e.element);
-					} else {
-						// Only if we are the first child of a separator do we reveal the separator
-						this._tree.reveal(parent);
-					}
+					this._revealItemOnBackwardNavigation(e.element);
 					return true;
 				});
 				const currentFocus = this._tree.getFocus();
@@ -1318,12 +1315,7 @@ export class QuickInputList extends Disposable {
 					if (!(e.element instanceof QuickPickItemElement)) {
 						return false;
 					}
-					const parent = this._tree.getParentElement(e.element);
-					if (parent === null || this._getFirstVisibleItem(parent) !== e.element) {
-						this._tree.reveal(e.element);
-					} else {
-						this._tree.reveal(parent);
-					}
+					this._revealItemOnBackwardNavigation(e.element);
 					return true;
 				});
 				break;
@@ -1376,6 +1368,15 @@ export class QuickInputList extends Disposable {
 				break;
 			}
 		}
+	}
+
+	private _revealItemOnBackwardNavigation(item: QuickPickItemElement): void {
+		const parent = this._tree.getParentElement(item);
+		if (parent !== null && this._getFirstVisibleItem(parent) === item) {
+			this._tree.reveal(parent);
+		}
+		// A separator can itself be visible at the bottom of the viewport while its item is offscreen.
+		this._tree.reveal(item);
 	}
 
 	clearFocus() {

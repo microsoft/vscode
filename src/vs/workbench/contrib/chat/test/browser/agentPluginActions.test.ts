@@ -10,7 +10,7 @@ import { agentHostConnectionKinds } from '../../../../../platform/agentHost/test
 import { Event } from '../../../../../base/common/event.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { Action } from '../../../../../base/common/actions.js';
+import { Action, ActionRunner } from '../../../../../base/common/actions.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IHoverLifecycleOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -22,13 +22,16 @@ import { PluginFormat } from '../../../../../platform/agentPlugins/common/plugin
 import { CustomizationEnablementKind, CustomizationType, type PluginCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { createAgentHostEnablePluginAction, createPolicyManagedEnablementAction, createUninstallPluginAction, OrganizationRequiredUninstallActionViewItem, getAgentHostPluginEnablementActions, getPluginPolicyEnablement, isPluginPolicyBlocked, removePluginWithMarketplaceOwnership } from '../../browser/agentPluginActions.js';
+import { createAgentHostEnablePluginAction, createPolicyManagedEnablementAction, createUninstallPluginAction, InstallPluginAction, OrganizationRequiredUninstallActionViewItem, getAgentHostPluginEnablementActions, getPluginPolicyEnablement, isPluginPolicyBlocked, removePluginWithMarketplaceOwnership } from '../../browser/agentPluginActions.js';
+import { AgentPluginItemKind } from '../../browser/agentPluginEditor/agentPluginItems.js';
 import { IAgentHostCustomizationService } from '../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, emptyCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { ContributionEnablementState } from '../../common/enablement.js';
 import { getAgentHostCustomizationUri } from '../../common/agentHostSessionCustomizations.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
+import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
+import { checkPluginSourceSupported, IMarketplacePlugin, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../common/plugins/pluginMarketplaceService.js';
 
 suite('AgentPluginActions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -36,6 +39,7 @@ suite('AgentPluginActions', () => {
 	function createPlugin(remove?: () => Promise<boolean>, policyEnablement?: boolean): IAgentPlugin {
 		return {
 			uri: URI.file('/plugins/local-plugin'),
+			discovery: 'configured',
 			format: PluginFormat.Copilot,
 			label: 'Local Plugin',
 			enablement: observableValue('enablement', ContributionEnablementState.EnabledProfile),
@@ -80,6 +84,40 @@ suite('AgentPluginActions', () => {
 		assert.ok(action);
 		store.add(action);
 		assert.strictEqual(await action.runAndGetResult(), false);
+	});
+
+	test('Install shows why an archive plugin cannot be installed', async () => {
+		const errors: unknown[] = [];
+		const notificationService = new class extends mock<INotificationService>() {
+			override error(message: unknown): void {
+				errors.push(message);
+			}
+		}();
+		const pluginInstallService = new class extends mock<IPluginInstallService>() {
+			override async installPlugin(plugin: IMarketplacePlugin): Promise<void> {
+				checkPluginSourceSupported(plugin.sourceDescriptor.kind);
+			}
+		}();
+		const action = store.add(new InstallPluginAction({
+			kind: AgentPluginItemKind.Marketplace,
+			name: 'archive-plugin',
+			description: '',
+			source: '',
+			sourceDescriptor: { kind: PluginSourceKind.Archive },
+			marketplace: 'owner/catalog',
+			marketplaceReference: parseMarketplaceReference('owner/catalog')!,
+			marketplaceType: MarketplaceType.Copilot,
+		}, pluginInstallService, notificationService));
+		const runner = store.add(new ActionRunner());
+		const runErrors: unknown[] = [];
+		store.add(runner.onDidRun(e => runErrors.push(e.error)));
+
+		await runner.run(action);
+
+		assert.deepStrictEqual({ errors, runErrors }, {
+			errors: ['Unable to install plugin: Archive-based plugins cannot be installed by the Local harness. Switch to the Copilot harness to install this plugin.'],
+			runErrors: [undefined],
+		});
 	});
 
 	test('routes an exactly recorded plugin through marketplace uninstall', async () => {
@@ -331,18 +369,18 @@ suite('AgentPluginActions', () => {
 		const session = URI.parse('other-session://opaque/conversation');
 		const customization: PluginCustomization = {
 			type: CustomizationType.Plugin, id: 'opaque-plugin', name: 'Native', uri: 'file:///plugins/native',
-			_meta: withRuntimePluginEnablement(undefined, { provider: 'custom-provider', plugin: 'native@marketplace', globalEnabled: false, effectiveEnabled: true, repositorySupported: true }),
+			_meta: withRuntimePluginEnablement(undefined, { provider: 'custom-provider', plugin: 'native@marketplace', globalEnabled: false, effectiveEnabled: true, repositorySupported: true, repositoryEnabled: true }),
 		};
 		const service = new class extends mock<IAgentHostCustomizationService>() {
 			override canSetRuntimePluginEnablement(): boolean { return true; }
-			override async setRuntimePluginEnablement(...args: [URI, string, 'global' | 'repository', boolean]): Promise<void> { calls.push(args); }
+			override async setRuntimePluginEnablement(...args: [URI, string, 'global' | 'repository', boolean | null]): Promise<void> { calls.push(args); }
 		}();
 		const actions = getAgentHostPluginEnablementActions(service, undefined, session, customization, true);
 		await actions[0].run();
 		await actions[1].run();
 		assert.deepStrictEqual({ actions: actions.map(action => [action.label, action.enabled]), calls }, {
-			actions: [['Enable Globally', true], ['Disable for Repository', true]],
-			calls: [[session, 'opaque-plugin', 'global', true], [session, 'opaque-plugin', 'repository', false]],
+			actions: [['Disable for Workspace', true], ['Use Global Enablement', true]],
+			calls: [[session, 'opaque-plugin', 'repository', false], [session, 'opaque-plugin', 'repository', null]],
 		});
 	});
 
@@ -363,6 +401,34 @@ suite('AgentPluginActions', () => {
 		await createAgentHostEnablePluginAction(service, undefined, session, reason.plugin, CustomizationEnablementKind.Global).run();
 		assert.deepStrictEqual(calls, [[session, plugin.id, 'global', true]]);
 	});
+
+	for (const [globalEnabled, effectiveEnabled] of [[false, true], [true, false]] as const) {
+		test(`runtime plugin switch reflects session activation ${effectiveEnabled} instead of global ${globalEnabled}`, async () => {
+			const calls: [URI, string, 'global' | 'repository', boolean | null][] = [];
+			const session = URI.parse('other-session:/opaque');
+			const plugin: PluginCustomization = {
+				type: CustomizationType.Plugin, id: 'native', name: 'Native', uri: 'other-host:/plugin',
+				_meta: withRuntimePluginEnablement(undefined, {
+					provider: 'other', plugin: 'native@marketplace', globalEnabled,
+					effectiveEnabled, repositorySupported: true, repositoryEnabled: null,
+				}),
+			};
+			const service = new class extends mock<IAgentHostCustomizationService>() {
+				override canSetRuntimePluginEnablement(): boolean { return true; }
+				override async setRuntimePluginEnablement(...args: [URI, string, 'global' | 'repository', boolean | null]): Promise<void> { calls.push(args); }
+			}();
+			const [toggle] = getAgentHostPluginEnablementActions(service, undefined, session, plugin, true);
+			const writesBeforeToggle = calls.length;
+			await toggle.run();
+			assert.deepStrictEqual({
+				checked: toggle.checked, label: toggle.label, scope: toggle.scope, enabled: toggle.enabled,
+				writesBeforeToggle, calls,
+			}, {
+				checked: effectiveEnabled, label: effectiveEnabled ? 'Disable Globally' : 'Enable Globally', scope: 'global', enabled: true,
+				writesBeforeToggle: 0, calls: [[session, plugin.id, 'global', !effectiveEnabled]],
+			});
+		});
+	}
 
 	test('runtime-owned plugins remain read-only on hosts without the management capability', async () => {
 		const customization: PluginCustomization = {
@@ -401,6 +467,47 @@ suite('AgentPluginActions', () => {
 			ready: [
 				{ enabled: true, checked: false, tooltip: undefined },
 				{ enabled: false, checked: undefined, tooltip: 'This plugin does not support workspace enablement. You can change global enablement.' },
+			],
+		});
+	});
+
+	test('plugin switches follow explicit scope and preserve activation when selecting workspace scope', async () => {
+		const session = URI.parse('other-session:/opaque');
+		const calls: unknown[][] = [];
+		const service = new class extends mock<IAgentHostCustomizationService>() {
+			override canSetRuntimePluginEnablement(): boolean { return true; }
+			override async setRuntimePluginEnablement(...args: [URI, string, 'global' | 'repository', boolean | null]): Promise<void> { calls.push(args); }
+		}();
+		const results = [];
+		for (const [repositoryEnabled, effectiveEnabled] of [[null, true], [null, false], [true, true], [false, false], [undefined, true]] as const) {
+			const plugin: PluginCustomization = {
+				type: CustomizationType.Plugin, id: 'native', name: 'Native', uri: 'other-host:/plugin',
+				_meta: withRuntimePluginEnablement(undefined, {
+					provider: 'other', plugin: 'native@marketplace', globalEnabled: true,
+					effectiveEnabled, repositorySupported: true, repositoryEnabled,
+				}),
+			};
+			const [toggle, scope] = getAgentHostPluginEnablementActions(service, undefined, session, plugin, true);
+			results.push({ checked: toggle.checked, scope: toggle.scope, label: scope.label, available: scope.enabled });
+			if (scope.enabled) {
+				await scope.run();
+			}
+			await toggle.run();
+		}
+		assert.deepStrictEqual({ results, calls: calls.map(call => call.slice(2)) }, {
+			results: [
+				{ checked: true, scope: 'global', label: 'Manage Enablement for This Workspace', available: true },
+				{ checked: false, scope: 'global', label: 'Manage Enablement for This Workspace', available: true },
+				{ checked: true, scope: 'workspace', label: 'Use Global Enablement', available: true },
+				{ checked: false, scope: 'workspace', label: 'Use Global Enablement', available: true },
+				{ checked: true, scope: 'global', label: 'Manage Enablement for This Workspace', available: false },
+			],
+			calls: [
+				['repository', true], ['global', false],
+				['repository', false], ['global', true],
+				['repository', null], ['repository', false],
+				['repository', null], ['repository', true],
+				['global', false],
 			],
 		});
 	});

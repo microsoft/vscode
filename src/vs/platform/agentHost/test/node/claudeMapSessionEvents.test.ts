@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { ModelUsage } from '@anthropic-ai/claude-agent-sdk';
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { URI } from '../../../../base/common/uri.js';
@@ -837,7 +838,7 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 			},
 		};
 
-		const signals = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r());
+		const signals = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, 'claude-test');
 
 		// Pipeline (Phase 9 refactor) owns the protocol-Turn boundary; it
 		// fires ChatTurnComplete via `onTurnComplete` only on the FINAL
@@ -864,6 +865,32 @@ suite('claudeMapSessionEvents — direct mapper tests', () => {
 				},
 			},
 		]);
+	});
+
+	/** The cumulative `modelUsage` entry of one model, as the SDK reports it in a result. */
+	function makeModelUsage(inputTokens: number, outputTokens: number): ModelUsage {
+		return { inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0, contextWindow: 1_000_000, maxOutputTokens: 128_000 };
+	}
+
+	test('the usage of a turn is reported under the model the turn ran on, whatever modelUsage lists for the session', () => {
+		const usageOfTurn = (turnModel?: string) => {
+			const result = makeResultSuccess(SESSION_ID);
+			// An earlier turn of the session ran on Haiku. Only `usage` is about this turn.
+			result.modelUsage = { 'claude-haiku-5-5': makeModelUsage(4, 239), 'claude-opus-5-5': makeModelUsage(2, 4) };
+			result.usage.input_tokens = 2;
+			result.usage.output_tokens = 4;
+			const [signal] = mapSDKMessageToAgentSignals(result, SESSION, TURN_ID, new ClaudeMapperState(), new NullLogService(), r(), undefined, undefined, turnModel);
+			assert.ok(signal.kind === 'action' && signal.action.type === ActionType.ChatUsage);
+			return signal.action.usage;
+		};
+		const turnTotals = [{ model: 'claude-opus-5-5', inputTokens: 2, cachedTokens: 0, outputTokens: 4 }];
+		assert.deepStrictEqual({
+			ranOnOpus: usageOfTurn('claude-opus-5-5'),
+			modelUnknown: usageOfTurn(),
+		}, {
+			ranOnOpus: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0, model: 'claude-opus-5-5', _meta: { turnTokenTotals: turnTotals, directTurnTokenTotals: turnTotals } },
+			modelUnknown: { inputTokens: 2, outputTokens: 4, cacheReadTokens: 0 },
+		});
 	});
 
 	test('result success does not derive credits from total_cost_usd', () => {

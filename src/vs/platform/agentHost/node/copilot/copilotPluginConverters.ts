@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { spawn } from 'child_process';
-import type { CustomAgentConfig, MCPServerConfig, SessionHooks } from '@github/copilot-sdk';
+import type { CustomAgentConfig, MCPServerConfig, SessionHooks } from '@microsoft/copilot-sdk';
 import { StringSHA1 } from '../../../../base/common/hash.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { dirname } from '../../../../base/common/path.js';
@@ -18,6 +18,7 @@ import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotC
 import { McpServerType, type IMcpServerConfiguration } from '../../../mcp/common/mcpPlatformTypes.js';
 import { resolveAgentDisableModelInvocation, type IMcpServerDefinition, type INamedPluginResource, type IParsedHookCommand, type IParsedHookGroup, type IParsedPlugin } from '../../../agentPlugins/common/pluginParsers.js';
 import type { ChildCustomization } from '../../common/state/protocol/state.js';
+import { HandoffServerToolName } from '../../common/serverToolNames.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 
@@ -186,8 +187,49 @@ function getCustomAgentHooks(md: MarkdownNode): CustomAgentConfig['hooks'] {
 	return hooks.length > 0 ? Object.fromEntries(hooks) : undefined;
 }
 
+/** Whether a custom agent file declares hooks in its frontmatter. */
+export function customAgentFileDeclaresHooks(content: string): boolean {
+	const md = parseFrontMatter(content);
+	return !!md && getCustomAgentHooks(md) !== undefined;
+}
+
 function customAgentDescription(name: string, description?: string): string {
 	return (description ? `${name}: ${description}` : name).replace(/\s+/g, ' ').trim();
+}
+
+function getCustomAgentHandoffInstructions(md: MarkdownNode): string | undefined {
+	if (md.header?.type !== 'map') {
+		return undefined;
+	}
+	const node = md.header.properties.find(property => property.key.value === 'handoffs')?.value;
+	if (node?.type !== 'sequence') {
+		return undefined;
+	}
+	const handoffs: { label: string; agent: string; prompt: string; model?: string }[] = [];
+	for (const item of node.items) {
+		if (item.type !== 'map') {
+			continue;
+		}
+		const getString = (key: string) => {
+			const value = item.properties.find(property => property.key.value === key)?.value;
+			return value?.type === 'scalar' ? value.value : undefined;
+		};
+		const label = getString('label');
+		const agent = getString('agent');
+		const prompt = getString('prompt');
+		const model = getString('model');
+		if (label?.trim() && agent?.trim() && prompt?.trim()) {
+			handoffs.push({ label, agent, prompt, ...(model?.trim() ? { model } : {}) });
+		}
+	}
+	if (!handoffs.length) {
+		return undefined;
+	}
+	return [
+		'## Handoffs',
+		`When your task is complete in a top-level chat (not a subagent task), use the ${HandoffServerToolName.Handoff} tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.`,
+		JSON.stringify(handoffs, undefined, '\t'),
+	].join('\n\n');
 }
 
 /**
@@ -201,12 +243,15 @@ function customAgentDescription(name: string, description?: string): string {
  *  - `reasoning-effort` is forwarded when it is a supported runtime value.
  *  - `prompt` is the markdown body that follows the frontmatter (or the
  *    full file content when there is no frontmatter).
+ *  - When enabled, `handoffs` become body instructions for the host handoff tool.
  */
 export async function toSdkCustomAgents(
 	agents: readonly ISdkCustomAgentResource[],
 	fileService: IFileService,
 	availableModelIds?: ReadonlySet<string>,
 	clientToolNames?: ReadonlyMap<string, string>,
+	includeHooks = true,
+	includeHandoffs = false,
 ): Promise<ICopilotCustomAgentConfig[]> {
 	const configs: ICopilotCustomAgentConfig[] = [];
 	for (const agent of agents) {
@@ -226,14 +271,19 @@ export async function toSdkCustomAgents(
 				const description = md.getStringValue('description');
 				const tools = md.getStringArrayValue('tools');
 				const skills = md.getStringArrayValue('skills');
-				const hooks = getCustomAgentHooks(md);
+				const hooks = includeHooks ? getCustomAgentHooks(md) : undefined;
 				const reasoningEffort = md.getStringValue('reasoning-effort');
 				let infer = md.getBooleanValue('infer');
 				const disableModelInvocation = resolveAgentDisableModelInvocation(infer, md.getBooleanValue('disable-model-invocation'));
 				if (infer === undefined && disableModelInvocation === true) {
 					infer = false;
 				}
-				const prompt = md.body ?? raw;
+				const handoffInstructions = includeHandoffs ? getCustomAgentHandoffInstructions(md) : undefined;
+				const prompt = handoffInstructions ? `${md.body ?? raw}\n\n${handoffInstructions}` : md.body ?? raw;
+				const sdkTools = tools && tools.length > 0 ? [...tools] : null;
+				if (handoffInstructions && sdkTools && !sdkTools.includes(HandoffServerToolName.Handoff)) {
+					sdkTools.push(HandoffServerToolName.Handoff);
+				}
 				const scalarModel = md.getStringValue('model') || undefined;
 				const models = md.getStringArrayValue('model') ?? undefined;
 				const model = scalarModel ?? models?.find(model => availableModelIds?.has(model)) ?? models?.[0];
@@ -243,7 +293,7 @@ export async function toSdkCustomAgents(
 					description: customAgentDescription(displayName, description),
 					...(model ? { model } : {}),
 					...(isCustomAgentReasoningEffort(reasoningEffort) ? { reasoningEffort } : {}),
-					tools: tools && tools.length > 0 ? tools : null,
+					tools: sdkTools,
 					...(skills !== undefined ? { skills } : {}),
 					...(hooks ? { hooks } : {}),
 					...(infer !== undefined ? { infer } : {}),
@@ -306,6 +356,7 @@ export function toChildCustomizations(plugins: readonly IParsedPlugin[]): ChildC
 		for (const a of plugin.agents) { add(a.customization); }
 		for (const s of plugin.skills) { add(s.customization); }
 		for (const r of plugin.instructions) { add(r.customization); }
+		for (const prompt of plugin.prompts ?? []) { add(prompt); }
 		for (const h of plugin.hooks) { add(h.customization); }
 		for (const m of plugin.mcpServers) { add(m.customization); }
 	}

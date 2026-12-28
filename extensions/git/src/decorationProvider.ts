@@ -5,7 +5,7 @@
 
 import { window, workspace, Uri, Disposable, Event, EventEmitter, FileDecoration, FileDecorationProvider, ThemeColor, l10n, SourceControlHistoryItemRef } from 'vscode';
 import * as path from 'path';
-import { Repository, GitResourceGroup } from './repository';
+import { isGitIgnoreFile, Repository, Resource } from './repository';
 import { Model } from './model';
 import { debounce } from './decorators';
 import { filterEvent, dispose, anyEvent, PromiseSource, combinedDisposable, runAndSubscribeEvent } from './util';
@@ -32,12 +32,14 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 	private queue = new Map<string, { repository: Repository; queue: Map<string, PromiseSource<FileDecoration | undefined>> }>();
 	private disposables: Disposable[] = [];
 
-	constructor(private model: Pick<Model, 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository'>) {
+	constructor(private model: Pick<Model, 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository' | 'onDidChangeIgnoreRules'>) {
 		const onDidChangeRepository = anyEvent<unknown>(
-			filterEvent(workspace.onDidSaveTextDocument, e => /\.gitignore$|\.git\/info\/exclude$/.test(e.uri.path)),
+			filterEvent(workspace.onDidSaveTextDocument, e => isGitIgnoreFile(e.uri)),
+			model.onDidChangeIgnoreRules,
 			model.onDidOpenRepository,
 			model.onDidCloseRepository
 		);
+		this.disposables.push(this._onDidChangeDecorations);
 		this.disposables.push(onDidChangeRepository(() => this._onDidChangeDecorations.fire(undefined)));
 		this.disposables.push(model.onDidCloseRepository(repository => this.onDidCloseRepository(repository)));
 		this.disposables.push(window.registerFileDecorationProvider(this));
@@ -60,6 +62,10 @@ export class GitIgnoreDecorationProvider implements FileDecorationProvider {
 	}
 
 	async provideFileDecoration(uri: Uri): Promise<FileDecoration | undefined> {
+		if (uri.scheme !== 'file') {
+			return;
+		}
+
 		const repository = this.model.getRepository(uri);
 
 		if (!repository) {
@@ -138,10 +144,10 @@ class GitDecorationProvider implements FileDecorationProvider {
 	private onDidRunGitStatus(): void {
 		const newDecorations = new Map<string, FileDecoration>();
 
-		this.collectDecorationData(this.repository.indexGroup, newDecorations);
-		this.collectDecorationData(this.repository.untrackedGroup, newDecorations);
-		this.collectDecorationData(this.repository.workingTreeGroup, newDecorations);
-		this.collectDecorationData(this.repository.mergeGroup, newDecorations);
+		this.collectDecorationData(this.repository.indexChanges, newDecorations);
+		this.collectDecorationData(this.repository.untrackedChanges, newDecorations);
+		this.collectDecorationData(this.repository.workingTreeChanges, newDecorations);
+		this.collectDecorationData(this.repository.mergeChanges, newDecorations);
 		this.collectSubmoduleDecorationData(newDecorations);
 
 		const uris = new Set([...this.decorations.keys()].concat([...newDecorations.keys()]));
@@ -149,8 +155,8 @@ class GitDecorationProvider implements FileDecorationProvider {
 		this._onDidChangeDecorations.fire([...uris.values()].map(value => Uri.parse(value, true)));
 	}
 
-	private collectDecorationData(group: GitResourceGroup, bucket: Map<string, FileDecoration>): void {
-		for (const r of group.resourceStates) {
+	private collectDecorationData(resources: readonly Resource[], bucket: Map<string, FileDecoration>): void {
+		for (const r of resources) {
 			const decoration = r.resourceDecoration;
 
 			if (decoration) {

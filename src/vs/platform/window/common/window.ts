@@ -60,6 +60,9 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
+	/** Apply the file dialog's window policy to files picked within the application. */
+	readonly fromFilePicker?: boolean;
+
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;
@@ -94,6 +97,8 @@ export interface IOpenedMainWindow extends IOpenedWindow {
 	readonly workspace?: IAnyWorkspaceIdentifier;
 	readonly dirty: boolean;
 	readonly iconPath?: URI;
+	/** When the window was last focused, in milliseconds since the epoch. Only reported on desktop, not on web. */
+	readonly lastFocusTime?: number;
 }
 
 export interface IOpenedAuxiliaryWindow extends IOpenedWindow {
@@ -105,6 +110,14 @@ export function isOpenedAuxiliaryWindow(candidate: IOpenedMainWindow | IOpenedAu
 }
 
 export interface IOpenEmptyWindowOptions extends IBaseOpenWindowsOptions { }
+
+/** A multi-root workspace of an editor window. */
+export interface IAgentsWindowWorkspace {
+	/** The workspace's `.code-workspace` file; absent for an untitled workspace, whose folders are selected without a workspace. */
+	readonly file?: UriComponents;
+	/** The workspace's folders, in their order. Never empty. */
+	readonly folders: readonly UriComponents[];
+}
 
 export interface IAgentsWindowDraft {
 	readonly inputText: string;
@@ -220,9 +233,25 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	/** The Copilot walkthrough on the Welcome page, the Level Up with Copilot guide. */
+	Walkthrough = 'walkthrough',
+	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
+	AgentsLauncher = 'agentsLauncher',
 	Unknown = 'unknown',
+}
+
+/** The IPC channel on which the main process asks the Agents window to show the Agents Launcher, with its {@link IAgentsLauncherOptions}. */
+export const AGENTS_LAUNCHER_IPC_CHANNEL = 'vscode:showAgentsLauncher';
+
+/** How the Agents Launcher shows, as `workbench.action.agentsLauncher` takes it, such as from the `args` of a keybinding. */
+export interface IAgentsLauncherOptions {
+	/**
+	 * The workspace its composer starts in: `''` for a chat without a workspace, as picking Chat in its workspace picker does.
+	 * The workspace it has stays when undefined. Folder paths are not supported yet.
+	 */
+	readonly workspace?: string;
 }
 
 export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowOpenSource {
@@ -239,8 +268,11 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.Walkthrough:
+		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:
+		case AgentsWindowOpenSource.AgentsLauncher:
 		case AgentsWindowOpenSource.Unknown:
 			return true;
 		default:
@@ -436,8 +468,7 @@ export function getWindowControlsStyle(configurationService: IConfigurationServi
 		return WindowControlsStyle.NATIVE; // only supported on Windows/Linux desktop with custom titlebar
 	}
 
-	const configuration = configurationService.getValue<IWindowSettings | undefined>('window');
-	const style = configuration?.controlsStyle;
+	const style = configurationService.getValue<WindowControlsStyle>('window.controlsStyle');
 	if (style === WindowControlsStyle.CUSTOM || style === WindowControlsStyle.HIDDEN) {
 		return style;
 	}
@@ -580,6 +611,22 @@ export interface IOSConfiguration {
 	readonly arch: string;
 }
 
+/**
+ * The alternate location a single-folder window was at, persisted so that
+ * the window can start at it again after a reload or restart.
+ */
+export interface IWindowFolderLocation {
+
+	/** The resource of the alternate location. */
+	readonly uri: string;
+
+	/** The label of the alternate location. */
+	readonly label: string;
+
+	/** The identifier of the provider that resolved the alternate location. */
+	readonly providerId: string;
+}
+
 export interface INativeWindowConfiguration extends IWindowConfiguration, NativeParsedArgs, ISandboxConfiguration {
 	mainPid: number;
 	handle?: VSBuffer;
@@ -605,6 +652,12 @@ export interface INativeWindowConfiguration extends IWindowConfiguration, Native
 	partsSplash?: IPartsSplash;
 
 	workspace?: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier;
+
+	/** Set when the single-folder `workspace` (its primary location) is at an alternate location. */
+	folderLocation?: IWindowFolderLocation;
+
+	/** Set when the window was meant to start at an alternate location that no longer exists. */
+	folderLocationMissing?: { readonly label: string };
 
 	isInitialStartup?: boolean;
 	logLevel: LogLevel;

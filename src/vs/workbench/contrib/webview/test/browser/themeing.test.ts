@@ -55,3 +55,36 @@ suite('Webview semantic sizes', () => {
 		});
 	});
 });
+
+suite('Webview find colors', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const type of [ColorScheme.HIGH_CONTRAST_DARK, ColorScheme.HIGH_CONTRAST_LIGHT]) {
+		test(`${type} exports find backgrounds and foregrounds and respects customizations`, () => {
+			const configuration = new TestConfigurationService({ editor: {} });
+			store.add(configuration.onDidChangeConfigurationEmitter);
+			const sizes = store.add(new WorkbenchSizeService(configuration, store.add(new NullLogService())));
+			const theme = ColorThemeData.createUnloadedThemeForThemeType(type);
+			const themes = new class extends mock<IWorkbenchThemeService>() {
+				override getColorTheme() { return theme; }
+				override onDidColorThemeChange = Event.None;
+			}();
+			const provider = store.add(new WebviewThemeDataProvider(themes, configuration, sizes));
+			const keys = ['findMatchBackground', 'findMatchForeground', 'findMatchHighlightBackground', 'findMatchHighlightForeground'];
+			const defaults = provider.getWebviewThemeData().styles;
+			assert.ok(keys.every(key => defaults[`vscode-editor-${key}`] !== undefined));
+
+			theme.setCustomColors({
+				'editor.findMatchBackground': '#123456',
+				'editor.findMatchForeground': '#ffffff',
+				'editor.findMatchHighlightBackground': '#23456780',
+				'editor.findMatchHighlightForeground': '#eeeeee',
+			});
+			const customizedProvider = store.add(new WebviewThemeDataProvider(themes, configuration, sizes));
+			const styles = customizedProvider.getWebviewThemeData().styles;
+			assert.deepStrictEqual(keys.map(key => styles[`vscode-editor-${key}`]), [
+				'#123456', '#ffffff', 'rgba(35, 69, 103, 0.5)', '#eeeeee',
+			]);
+		});
+	}
+});

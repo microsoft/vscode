@@ -5,6 +5,7 @@
 
 import { deepStrictEqual, strictEqual } from 'assert';
 import { equals } from '../../../../../../base/common/arrays.js';
+import { isLinux } from '../../../../../../base/common/platform.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -12,17 +13,21 @@ import { ContextMenuService } from '../../../../../../platform/contextview/brows
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import type { IShellLaunchConfig } from '../../../../../../platform/terminal/common/terminal.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IViewDescriptorService } from '../../../../../common/views.js';
 import { IDetectedLinks, TerminalLinkManager } from '../../browser/terminalLinkManager.js';
-import { ITerminalCapabilityImplMap, ITerminalCapabilityStore, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
-import { ITerminalConfiguration, ITerminalProcessManager } from '../../../../terminal/common/terminal.js';
+import { TerminalCapabilityStore } from '../../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
+import { ITerminalConfiguration, ITerminalProcessInfo, ITerminalProcessManager } from '../../../../terminal/common/terminal.js';
 import { TestViewDescriptorService } from '../../../../terminal/test/browser/xterm/xtermTestUtils.js';
-import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { TestProductService, TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import type { ILink, Terminal } from '@xterm/xterm';
 import { IXtermCore } from '../../../../terminal/browser/xterm-private.js';
+import { ITerminalConfigurationService } from '../../../../terminal/browser/terminal.js';
 import { TerminalLinkResolver } from '../../browser/terminalLinkResolver.js';
 import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -65,6 +70,9 @@ class TestLinkManager extends TerminalLinkManager {
 	setLinks(links: IDetectedLinks): void {
 		this._links = links;
 	}
+	getDetectedWords(line: number): Promise<ILink[] | undefined> {
+		return super._getLinksForType(line, 'word');
+	}
 }
 
 suite('TerminalLinkManager', () => {
@@ -76,6 +84,7 @@ suite('TerminalLinkManager', () => {
 	let viewDescriptorService: TestViewDescriptorService;
 	let xterm: Terminal;
 	let linkManager: TestLinkManager;
+	let openedUrls: string[];
 
 	setup(async () => {
 		configurationService = new TestConfigurationService({
@@ -94,22 +103,41 @@ suite('TerminalLinkManager', () => {
 		instantiationService.stub(IContextMenuService, store.add(instantiationService.createInstance(ContextMenuService)));
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.set(IProductService, TestProductService);
+		openedUrls = [];
+		instantiationService.stub(IOpenerService, { open: async target => { openedUrls.push(target.toString()); return true; } });
+		instantiationService.stub(ITerminalConfigurationService, { config: upcastPartial<ITerminalConfiguration>({ allowedLinkSchemes: ['https'] }) });
 		instantiationService.stub(IStorageService, store.add(new TestStorageService()));
 		instantiationService.stub(IThemeService, themeService);
 		instantiationService.stub(IViewDescriptorService, viewDescriptorService);
 
 		const TerminalCtor = (await importAMDNodeModule<typeof import('@xterm/xterm')>('@xterm/xterm', 'lib/xterm.js')).Terminal;
 		xterm = store.add(new TerminalCtor({ allowProposedApi: true, cols: 80, rows: 30, logger: TestXtermLogger }));
-		linkManager = store.add(instantiationService.createInstance(TestLinkManager, xterm, upcastPartial<ITerminalProcessManager>({
-			get initialCwd() {
-				return '';
-			}
-			// eslint-disable-next-line local/code-no-any-casts
-		}), {
-			get<T extends TerminalCapability>(capability: T): ITerminalCapabilityImplMap[T] | undefined {
-				return undefined;
-			}
-		} as Partial<ITerminalCapabilityStore> as any, instantiationService.createInstance(TerminalLinkResolver)));
+		linkManager = createLinkManager(upcastPartial<ITerminalProcessManager>({ initialCwd: '', write: async () => { } }), {});
+	});
+
+	function createLinkManager(processInfo: ITerminalProcessInfo, shellLaunchConfig: IShellLaunchConfig | undefined): TestLinkManager {
+		return store.add(instantiationService.createInstance(TestLinkManager, xterm, processInfo, store.add(new TerminalCapabilityStore()), instantiationService.createInstance(TerminalLinkResolver), shellLaunchConfig));
+	}
+
+	(isLinux ? test : test.skip)('only integrated terminals delegate middle-click selection paste to the clipboard contribution', async () => {
+		await new Promise<void>(resolve => xterm.write('printed', resolve));
+		const middleClick = async (manager: TestLinkManager) => {
+			const [word] = (await manager.getDetectedWords(1))!;
+			const event = new MouseEvent('mouseup', { button: 1, cancelable: true });
+			word.activate(event, word.text);
+			return event.defaultPrevented;
+		};
+		const detached = createLinkManager(upcastPartial<ITerminalProcessInfo>({ initialCwd: '' }), undefined);
+		deepStrictEqual([await middleClick(linkManager), await middleClick(detached)], [false, true]);
+	});
+
+	(isLinux ? test : test.skip)('Ctrl+middle-click on an OSC 8 link does not also open it', async () => {
+		const range = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } };
+		const handler = xterm.options.linkHandler!;
+		await handler.activate(new MouseEvent('mouseup', { ctrlKey: true, button: 1 }), 'https://example.com/middle', range);
+		await handler.activate(new MouseEvent('mouseup', { ctrlKey: true, button: 0 }), 'https://example.com/left', range);
+		deepStrictEqual(openedUrls, ['https://example.com/left']);
 	});
 
 	suite('registerExternalLinkProvider', () => {

@@ -86,6 +86,11 @@ export const agentsGradientTintColor = registerColor(
 	localize('agentsGradient.tintColor', 'Tint color used in the background gradient of the agent sessions window shell.')
 );
 
+export const agentsActionPickerFocusBorder = registerColor(
+	'agentsActionPicker.focusBorder', null,
+	localize('agentsActionPicker.focusBorder', "Border color of the focused action picker item in the Agents window. Falls back to the menu selection border.")
+);
+
 // ============================================================================
 // Agent feedback editor widgets
 // ============================================================================
@@ -221,6 +226,39 @@ export const activeSessionViewForeground = registerColor(
 export const inactiveSessionViewForeground = registerColor(
 	'inactiveSessionView.foreground', agentsPanelForeground,
 	localize('inactiveSessionView.foreground', 'Foreground color of an inactive session view in the agent sessions window.')
+);
+
+// ============================================================================
+// CI failures banner
+// ============================================================================
+
+export const agentsCIBannerBorder = registerColor(
+	'agentsCIBanner.border',
+	{ dark: '#D18616', light: '#B35900', hcDark: '#FFB86C', hcLight: '#8F3F00' },
+	localize('agentsCIBanner.border', 'Border color of the banner shown above the chat input when a pull request has failing checks. Its background is a tint of this color.')
+);
+
+export const agentsCIBannerIconForeground = registerColor(
+	'agentsCIBanner.iconForeground', agentsCIBannerBorder,
+	localize('agentsCIBanner.iconForeground', 'Icon color of the banner shown above the chat input when a pull request has failing checks.')
+);
+
+export const agentsCIBannerButtonBackground = registerColor(
+	'agentsCIBanner.buttonBackground',
+	{ dark: '#B35900', light: '#B35900', hcDark: '#FFB86C', hcLight: '#8F3F00' },
+	localize('agentsCIBanner.buttonBackground', 'Background color of the primary action, such as Fix Checks, in the banner shown when a pull request has failing checks.')
+);
+
+export const agentsCIBannerButtonForeground = registerColor(
+	'agentsCIBanner.buttonForeground',
+	{ dark: Color.white, light: Color.white, hcDark: Color.black, hcLight: Color.white },
+	localize('agentsCIBanner.buttonForeground', 'Foreground color of the primary action, such as Fix Checks, in the banner shown when a pull request has failing checks.')
+);
+
+export const agentsCIBannerButtonHoverBackground = registerColor(
+	'agentsCIBanner.buttonHoverBackground',
+	{ dark: '#9E4A00', light: '#9E4A00', hcDark: '#F0A050', hcLight: '#A04A00' },
+	localize('agentsCIBanner.buttonHoverBackground', 'Background color of the primary action, such as Fix Checks, when hovered in the banner shown when a pull request has failing checks.')
 );
 
 // ============================================================================

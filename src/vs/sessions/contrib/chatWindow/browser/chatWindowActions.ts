@@ -40,7 +40,6 @@ import { IChat, ISession } from '../../../../workbench/services/sessions/common/
 import { SessionChangesEditorInput } from '../../../../workbench/contrib/sessionChanges/browser/sessionChangesEditorInput.js';
 import { ISessionChangesService } from '../../../../workbench/services/sessions/common/sessionChangesService.js';
 import { EmptyFileEditorInput } from '../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
-import { ChatWindowsEnabledContext } from './openChatInWindow.js';
 
 //#region Close
 
@@ -93,12 +92,12 @@ registerAction2(class NewSessionInChatWindowAction extends Action2 {
 			category: ChatWindowCategory,
 			icon: Codicon.plus,
 			f1: true,
-			precondition: ContextKeyExpr.and(ChatWindowsEnabledContext, ChatWindowLayoutCommandsContext),
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, ChatWindowLayoutCommandsContext),
 			menu: {
 				id: AgentsWindowMenus.TitleBarLeftLayout,
 				group: 'navigation',
 				order: 1,
-				when: ContextKeyExpr.and(ChatWindowsEnabledContext, ChatWindowLayoutCommandsContext, SessionsWelcomeVisibleContext.toNegated(), SessionsTitleBarNewSessionEnabledContext),
+				when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatWindowLayoutCommandsContext, SessionsWelcomeVisibleContext.toNegated(), SessionsTitleBarNewSessionEnabledContext),
 			},
 			keybinding: {
 				primary: KeyMod.CtrlCmd | KeyCode.KeyN,

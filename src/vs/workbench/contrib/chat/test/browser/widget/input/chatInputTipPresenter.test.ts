@@ -230,6 +230,33 @@ suite('ChatInputTipPresenter', () => {
 		});
 	});
 
+	test('re-evaluates the tip when Computer Use availability changes, keeping a tip that stays', () => {
+		const store = disposables.add(new DisposableStore());
+		const contextKeyService = store.add(new ContextKeyService(new TestConfigurationService()));
+		const availability = contextKeyService.createKey<string>(ChatContextKeys.computerUseAvailability.key, '');
+		const noticeHost = store.add(new ChatInputNoticeHost(() => { }));
+		const fixture = createPresenter(store, noticeHost, {
+			contextKeyService,
+			getTip: () => availability.get() === 'on' ? undefined : TIP,
+		});
+		store.add(fixture.presenter);
+
+		const rendered = fixture.container.firstChild;
+		availability.set('off');
+		const kept = fixture.container.firstChild === rendered;
+		const showing = [fixture.showing()];
+		availability.set('on');
+		showing.push(fixture.showing());
+		availability.set('off');
+		showing.push(fixture.showing());
+
+		assert.deepStrictEqual({ kept, showing, welcomeTipCalls: fixture.welcomeTipCalls() }, {
+			kept: true,
+			showing: [true, false, true],
+			welcomeTipCalls: 4,
+		});
+	});
+
 	test('replaces the rendered tip when a contextual provider changes', () => {
 		const store = disposables.add(new DisposableStore());
 		const noticeHost = store.add(new ChatInputNoticeHost(() => { }));

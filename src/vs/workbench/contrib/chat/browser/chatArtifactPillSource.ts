@@ -150,7 +150,11 @@ export class ChatArtifactPillSource extends Disposable {
 		}
 		await this.openerService.open(uri, {
 			fromUserGesture: true,
-			editorOptions: { override: getEditorOverrideForChatResource(uri, this.configurationService) },
+			editorOptions: {
+				pinned: true,
+				initialMode: 'edit',
+				override: getEditorOverrideForChatResource(uri, this.configurationService),
+			},
 		});
 	}
 

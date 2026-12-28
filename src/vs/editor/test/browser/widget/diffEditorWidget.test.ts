@@ -10,32 +10,61 @@ import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { TestAccessibilityService } from '../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { emptyProgressRunner, IEditorProgressService } from '../../../../platform/progress/common/progress.js';
 import { IDiffProviderFactoryService } from '../../../browser/widget/diffEditor/diffProviderFactoryService.js';
 import { DiffEditorOptions } from '../../../browser/widget/diffEditor/diffEditorOptions.js';
 import { DiffEditorWidget } from '../../../browser/widget/diffEditor/diffEditorWidget.js';
 import { DiffEditorViewModel, UnchangedRegion } from '../../../browser/widget/diffEditor/diffEditorViewModel.js';
+import { EditorGutter } from '../../../browser/widget/diffEditor/utils/editorGutter.js';
 import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
+import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
+import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { instantiateTextModel } from '../../common/testTextModel.js';
 import { TestDiffProviderFactoryService } from '../diff/testDiffProviderFactoryService.js';
-import { createCodeEditorServices } from '../testCodeEditor.js';
+import { createCodeEditorServices, instantiateTestCodeEditor } from '../testCodeEditor.js';
 
 suite('DiffEditorWidget2', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	function createDiffEditorServices() {
+		const services = new ServiceCollection();
+		services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		services.set(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		return createCodeEditorServices(disposables, services);
+	}
+
+	test('both sides expose the effective whitespace toggle state of their diff editor', () => {
+		const instantiationService = createDiffEditorServices();
+		const contextKeys = disposables.add(instantiationService.createInstance(ContextKeyService));
+		instantiationService.stub(IContextKeyService, contextKeys);
+		const widget = disposables.add(instantiationService.createInstance(DiffEditorWidget, document.createElement('div'), {
+			ignoreTrimWhitespace: false,
+			renderGutterMenu: false
+		}, {
+			originalEditor: { contributions: [] },
+			modifiedEditor: { contributions: [] }
+		}));
+		const readBothSides = () => [widget.getOriginalEditor(), widget.getModifiedEditor()].map(editor =>
+			contextKeys.getContext(editor.getContainerDomNode()).getValue(EditorContextKeys.diffEditorShowWhitespaceDifferences.key)
+		);
+
+		const initial = readBothSides();
+		widget.updateOptions({ ignoreTrimWhitespace: true });
+		assert.deepStrictEqual({ initial, updated: readBothSides() }, { initial: [true, true], updated: [false, false] });
+	});
+
 	for (const renderSideBySide of [true, false]) {
 		test(`compact disclosures expand and collapse with a persistent keyboard target (side by side: ${renderSideBySide})`, async () => {
-			const services = new ServiceCollection();
-			services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
-			services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
-				override show() { return emptyProgressRunner; }
-			}());
-			services.set(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
-			const instantiationService = createCodeEditorServices(disposables, services);
+			const instantiationService = createDiffEditorServices();
 			const container = document.createElement('div');
 			document.body.appendChild(container);
 			disposables.add(toDisposable(() => container.remove()));
@@ -216,6 +245,31 @@ suite('DiffEditorWidget2', () => {
 				3,
 				3,
 			)), (['[1,96) - [1,96)']));
+		});
+	});
+
+	suite('EditorGutter', () => {
+		test('lays out its items as the editor scrolls without reading its height', () => {
+			const instantiationService = createCodeEditorServices(disposables);
+			const model = disposables.add(instantiateTextModel(instantiationService, Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join('\n')));
+			const editor = disposables.add(instantiateTestCodeEditor(instantiationService, model, { envConfig: { outerWidth: 400, outerHeight: 200 } }));
+			assert.ok(editor instanceof CodeEditorWidget);
+			// Reading it would force a layout on every scroll event.
+			const domNode = document.createElement('div');
+			let heightReads = 0;
+			Object.defineProperty(domNode, 'clientHeight', { get: () => { heightReads++; return 200; } });
+			let layouts = 0;
+			disposables.add(new EditorGutter(editor, domNode, {
+				getIntersectingGutterItems: () => [{ id: 'all', range: new LineRange(1, 301) }],
+				createView: () => ({ layout: () => { layouts++; }, dispose: () => { } }),
+			}));
+
+			heightReads = 0;
+			layouts = 0;
+			for (let i = 1; i <= 10; i++) {
+				editor.setScrollTop(i * 40);
+			}
+			assert.deepStrictEqual({ layouts, heightReads }, { layouts: 10, heightReads: 0 });
 		});
 	});
 });

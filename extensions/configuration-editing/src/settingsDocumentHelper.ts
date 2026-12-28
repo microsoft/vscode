@@ -36,8 +36,8 @@ export class SettingsDocument {
 			return this.provideLanguageCompletionItems(location, position);
 		}
 
-		// workbench.editor.label
-		if (location.path[0] === 'workbench.editor.label.patterns') {
+		// workbench.editor.customLabels.patterns
+		if (location.path[0] === 'workbench.editor.customLabels.patterns' && location.path.length === 2) {
 			return this.provideEditorLabelCompletionItems(location, position);
 		}
 

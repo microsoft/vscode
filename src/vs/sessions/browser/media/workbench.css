@@ -251,6 +251,15 @@
 	margin-right: var(--agents-floating-panel-gap);
 }
 
+/* When the panel reaches the dock, align its edge with the inset frame above it. */
+.agent-sessions-workbench.session-activity-bar-column-visible:not(.panel-alignment-center) .part.panel {
+	margin-right: var(--agents-side-pane-frame-inset);
+}
+
+.agent-sessions-workbench.session-activity-bar-column-visible.noeditorpane .part.panel {
+	margin-right: var(--agents-session-frame-inset);
+}
+
 /* Compact surfaces share a single separator without reserving space for card frames. */
 .monaco-workbench.agent-sessions-workbench.modern-ui-compact .agents-card-surface,
 .monaco-workbench.agent-sessions-workbench.modern-ui-compact .part:is(.panel, .auxiliarybar),
@@ -269,6 +278,11 @@
 	box-sizing: border-box;
 	pointer-events: none;
 	z-index: 10;
+}
+
+/* Compact cards only draw their leading edges, so the Session Activity Bar column owns the separator beside them. */
+.monaco-workbench.agent-sessions-workbench.modern-ui-compact:not(.hc-black):not(.hc-light) .session-activity-bar-column .session-activity-bar.docked {
+	border-left-color: var(--vscode-agentsPanel-border, transparent);
 }
 
 .monaco-workbench.agent-sessions-workbench.modern-ui-compact.dock-detail-panel .part.auxiliarybar::before {

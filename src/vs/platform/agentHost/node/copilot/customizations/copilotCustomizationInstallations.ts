@@ -3,21 +3,23 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotClient, InstallationConfirmationHandler, InstallationConfirmationRequest } from '@github/copilot-sdk';
+import type { CopilotClient, InstallationConfirmationHandler, InstallationConfirmationRequest } from '@microsoft/copilot-sdk';
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { disposableTimeout, raceCancellationError } from '../../../../../base/common/async.js';
 import { cancelOnDispose } from '../../../../../base/common/cancellation.js';
 import { structuralEquals } from '../../../../../base/common/equals.js';
+import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { joinPath } from '../../../../../base/common/resources.js';
-import { hasKey } from '../../../../../base/common/types.js';
+import { hasKey, isObject } from '../../../../../base/common/types.js';
 import { stableStringify } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
+import { IRequestContext } from '../../../../../base/parts/request/common/request.js';
 import { localize } from '../../../../../nls.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationCatalogue, IAgentCustomizationInstallationChoice, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationInstallationHandle, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentCustomizationInstallationValuePrompt, IAgentCustomizationMarketplaceSearchItem, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult } from '../../../common/agent.js';
 import { ICopilotMcpServerConfiguration, toCopilotMcpServerConfiguration } from '../../../../mcp/common/mcpCopilotConfiguration.js';
-import { parseMcpGalleryServerConfiguration } from '../../../../mcp/common/mcpGalleryService.js';
+import { getUrlInMcpGallery, parseMcpGalleryServerConfiguration } from '../../../../mcp/common/mcpGalleryService.js';
 import { IMcpServerArgument, IMcpServerPackage, IMcpServerVariableInput, RegistryType, RemoteTransport, TransportType } from '../../../../mcp/common/mcpManagement.js';
 import { McpServerManifestParser } from '../../../../mcp/common/mcpManagementService.js';
 import { IMcpServerConfiguration, McpServerType } from '../../../../mcp/common/mcpPlatformTypes.js';
@@ -46,6 +48,14 @@ const copilotPluginMediaType = 'application/vnd.github.copilot-plugin';
 const mcpServerMediaType = 'application/mcp-server+json';
 const configuredMcpInstallationPrefix = 'mcp-config:';
 
+function configuredMcpInstallationId(serverName: string): string {
+	return `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`;
+}
+const mcpCardRequestTimeoutMs = 30_000;
+/** The runtime contract's limit for an embedded MCP server card's `data`. */
+const maxEmbeddedMcpCardBytes = 1024 * 1024;
+const maxMcpCardBytes = 5 * 1024 * 1024;
+
 const skillInstallationContract = {
 	...catalogContract,
 	requiredCapabilities: [...catalogContract.requiredCapabilities, 'skill-confirmed-installation'],
@@ -62,6 +72,27 @@ const mcpConfiguredInstallationContract = {
 };
 
 const maxConfiguredEntries = 128;
+
+/**
+ * Resolves the receipt id of the owned (catalog-installed) MCP installation that
+ * provides `serverName`, or `undefined` for manually configured servers. The
+ * runtime refuses to start, enable, disable or stop an owned server without it.
+ */
+export async function findOwnedMcpInstallationId(rpc: Partial<Pick<CopilotClient['rpc'], 'mcp'>>, policySessionId: string, serverName: string): Promise<string | undefined> {
+	if (!rpc.mcp?.installations?.list) {
+		return undefined;
+	}
+	const result = await rpc.mcp.installations.list({ contract: mcpInstallationContract, policySessionId });
+	if (result.kind !== 'outcome' || result.outcome.kind !== 'listed' && result.outcome.kind !== 'recovered') {
+		return undefined;
+	}
+	const installation = result.outcome.installations.find(candidate => candidate.identity.serverName === serverName);
+	if (!installation) {
+		return undefined;
+	}
+	const portable: IPortableInstallationSummary = installation;
+	return portable.record?.installationId ?? portable.installationId;
+}
 const maxConfiguredKeyBytes = 1024;
 const installationSecretReferencePattern = /\$\{installation-secret:(?<id>[^}]*)\}/g;
 const planSecretPlaceholderPattern = /^\$\{secret:(?<id>[^}]+)\}$/;
@@ -142,6 +173,7 @@ type InstallableCatalogCandidate = Extract<CatalogCandidate, { readonly kind: 'a
 type CatalogCandidateKind = InstallableCatalogCandidate['kind'];
 type McpPlanInstallSource = Parameters<CopilotClient['rpc']['mcp']['planInstall']>[0]['source'];
 type McpServerCardReference = Parameters<CopilotClient['rpc']['mcp']['prepareInstall']>[0]['source'];
+type McpServerCardEmbedded = Extract<McpServerCardReference, { readonly kind: 'embedded' }>;
 
 class RetainedCatalogSelection extends Disposable {
 	constructor(
@@ -287,11 +319,15 @@ export class CopilotCustomizationInstallations extends Disposable {
 	 * session creation is never verified. Chat sessions are only verified if a
 	 * token change reaches them while live, so they are not guaranteed to have a
 	 * verified credential and must not be used as the policy session.
+	 * @param getMcpGalleryUrl Reads the MCP Gallery service URL configured in
+	 * VS Code. Only server cards of that gallery are downloaded by the host
+	 * rather than by the runtime.
 	 */
 	constructor(
 		private readonly getClient: () => Promise<ICopilotCustomizationInstallationClient>,
 		private readonly createPolicySession: (client: ICopilotCustomizationInstallationClient, sessionId: string) => Promise<ICopilotCustomizationPolicySession>,
 		private readonly requestService?: IRequestService,
+		private readonly getMcpGalleryUrl: () => string | undefined = () => undefined,
 	) {
 		super();
 	}
@@ -530,7 +566,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 	 * an ordinary configured server, like the direct-card fallback. Secrets
 	 * never take this path.
 	 */
-	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<undefined> {
+	private async applyHostConfiguration(preparation: PendingCustomizationPreparation, { choice, configuration, serverPackage, serverRemote }: IConfigurableMcpChoice, answers: IAgentCustomizationInstallationAnswers): Promise<IAgentCustomizationInstallationApplyResult> {
 		const config = serverPackage
 			? toMcpPackageConfiguration(withMcpPackageValues(serverPackage, choice.requiredValues, answers.inputs))
 			: toMcpRemoteConfiguration(serverRemote!, choice.requiredValues, answers.inputs);
@@ -542,7 +578,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		} catch {
 			throw new CustomizationInstallationFailure('write-failed', localize('copilot.customizationInstallation.applyUncertain', "The installation result is unknown. Refresh the installed customizations before trying again."));
 		}
-		return undefined;
+		return { kind: 'receipt', installationId: configuredMcpInstallationId(preparation.plan.target.configKey) };
 	}
 
 	private async prepareConfiguredInstall(
@@ -669,6 +705,9 @@ export class CopilotCustomizationInstallations extends Disposable {
 				const outcome = this.assertApplied(result, operation.review.action, operation.sensitive);
 				return this.toApplyResult(operation.review, outcome);
 			}
+			if (operation.review.kind === 'mcp' && operation.review.action === 'install') {
+				return { kind: 'receipt', installationId: configuredMcpInstallationId(operation.review.target) };
+			}
 			return undefined;
 		} finally {
 			this.removeOperation(operation);
@@ -717,7 +756,12 @@ export class CopilotCustomizationInstallations extends Disposable {
 			throw new Error(localize('copilot.customizationInstallation.unsupported', "This customization does not provide an installation identity."));
 		}
 		if (request.installation.kind === 'mcp' && request.installation.source) {
-			const card = request.installation.source;
+			const source = request.installation.source;
+			// The runtime refuses card URLs at private network addresses, where a configured gallery may be. The host
+			// downloads only that gallery's cards, and the runtime plans from their exact bytes. The runtime retrieves
+			// any other URL itself, under its own protections.
+			const galleryCardUrl = getConfiguredMcpGalleryCardUrl(source.url, this.getMcpGalleryUrl());
+			const card = galleryCardUrl ? await this.downloadMcpGalleryCard(galleryCardUrl, source.mediaType) : source;
 			return this.prepareMcpInstall(
 				client,
 				policySessionId,
@@ -936,7 +980,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 				const remotes = source.kind === 'card' ? choices.filter(isConfigurableRemoteChoice).filter(choice => choice.secretPlaceholders.length === 0) : [];
 				const packages = choices.filter(isConfigurablePackageChoice);
 				if (remotes.length || packages.length) {
-					const server = await this.fetchMcpCardServer(card, planned.plan);
+					const server = await this.readMcpCardServer(card, planned.plan);
 					return this.requestMcpConfiguration(client, policySessionId, request, planned.plan, card, [
 						...remotes.map(choice => ({ choice, serverRemote: findMcpRemote(server, planned.plan, choice) })),
 						...packages.map(choice => ({ choice, serverPackage: findMcpPackage(server, planned.plan, choice) })),
@@ -1032,12 +1076,14 @@ export class CopilotCustomizationInstallations extends Disposable {
 		candidate: InstallableCatalogCandidate | undefined,
 	): IAgentCustomizationInstallationConfigurationRequest {
 		const choices = new Map<string, IConfigurableMcpChoice & { readonly preview?: IMcpPackagePreview }>();
-		for (const { choice, serverPackage, serverRemote } of configurable) {
-			const configuration = plan.configurationChanges[plan.transportChoices.indexOf(choice)];
+		for (const { choice: planned, serverPackage, serverRemote } of configurable) {
+			const configuration = plan.configurationChanges[plan.transportChoices.indexOf(planned)];
+			const choice = serverPackage ? withMcpCardPackageValues(planned, serverPackage) : planned;
 			const preview = serverPackage && describeMcpPackage(serverPackage);
 			const hostFields = serverPackage ? localPackageFields : serverRemote ? remoteFields : undefined;
 			if (configuration && configuration.operation === 'add' && configuration.scope === 'user' && configuration.configKey === plan.target.configKey
-				&& (!serverPackage || preview !== undefined)
+				// A package the host could not write is refused now rather than after its values were collected.
+				&& (!serverPackage || preview !== undefined && canWriteMcpPackage(serverPackage, choice.requiredValues))
 				&& (!hostFields || configuration.secretReferences.length === 0 && configuration.changedFields.every(field => hostFields.has(field)))
 			) {
 				choices.set(choice.choiceId, { choice, configuration, serverPackage, serverRemote, preview });
@@ -1177,42 +1223,65 @@ export class CopilotCustomizationInstallations extends Disposable {
 		plan: McpInstallPlanned,
 		choice: Extract<McpTransportChoice, { readonly installMethod: 'package' }>,
 	): Promise<ICopilotMcpServerConfiguration> {
-		return toMcpPackageConfiguration(findMcpPackage(await this.fetchMcpCardServer(card, plan), plan, choice));
+		return toMcpPackageConfiguration(findMcpPackage(await this.readMcpCardServer(card, plan), plan, choice));
 	}
 
-	/** Fetches the plan's card and verifies it against the plan's digest. */
-	private async fetchMcpCardServer(card: McpServerCardReference, plan: McpInstallPlanned): Promise<ReturnType<typeof parseMcpGalleryServerConfiguration>> {
-		if (card.kind !== 'url' || !this.requestService) {
-			throw new Error(localize('copilot.customizationInstallation.mcpCardUnavailable', "The MCP server card is unavailable for local configuration."));
-		}
-		const context = await this.requestService.request({
-			type: 'GET',
-			url: card.url,
-			followRedirects: 0,
-			timeout: 30_000,
-			logUrl: false,
-			callSite: 'copilotCustomizationInstallations.resolveMcpPackageConfiguration',
-		}, this.lifetimeToken);
-		let data: unknown;
-		try {
-			if (!isSuccess(context)) {
-				throw new Error(localize('copilot.customizationInstallation.mcpCardFetchFailed', "Could not read the MCP server card (HTTP {0}).", context.res.statusCode));
-			}
-			const text = await raceCancellationError(readBoundedResponse(context, 5 * 1024 * 1024,
-				() => new Error(localize('copilot.customizationInstallation.mcpCardTooLarge', "The MCP server card is too large to install."))), this.lifetimeToken);
-			try {
-				data = JSON.parse(text);
-			} catch {
-				throw new Error(localize('copilot.customizationInstallation.mcpCardInvalid', "The MCP server card contains invalid JSON."));
-			}
-		} finally {
-			context.stream.destroy();
-		}
+	/** Downloads a card of the configured MCP Gallery so the runtime can plan from its exact bytes as an embedded card. */
+	private async downloadMcpGalleryCard(url: string, mediaType: McpServerCardEmbedded['mediaType']): Promise<McpServerCardEmbedded> {
+		const data = await this.downloadMcpCard(url, maxEmbeddedMcpCardBytes, 'copilotCustomizationInstallations.downloadMcpGalleryCard');
+		// Refuses invalid JSON before planning.
+		parseMcpCard(data);
+		return { kind: 'embedded', mediaType, data };
+	}
+
+	/** Reads the plan's card, downloading a URL card, and verifies it against the plan's digest. */
+	private async readMcpCardServer(card: McpServerCardReference, plan: McpInstallPlanned): Promise<ReturnType<typeof parseMcpGalleryServerConfiguration>> {
+		// An embedded card holds the bytes the plan was made from, so it is not downloaded again.
+		const data = normalizeMcpServerCard(parseMcpCard(card.kind === 'embedded'
+			? card.data
+			: await this.downloadMcpCard(card.url, maxMcpCardBytes, 'copilotCustomizationInstallations.resolveMcpPackageConfiguration')));
 		const digest = createHash('sha256').update(stableStringify(data)).digest('hex');
 		if (plan.provenance.cardDigest.algorithm !== 'sha256-rfc8785' || digest !== plan.provenance.cardDigest.value) {
 			throw new Error(localize('copilot.customizationInstallation.mcpCardChanged', "The MCP server card changed after installation review. Refresh Browse and try again."));
 		}
 		return parseMcpGalleryServerConfiguration(data);
+	}
+
+	/** Downloads an MCP server card's text without following redirects and with a bounded read. */
+	private async downloadMcpCard(url: string, maxBytes: number, callSite: string): Promise<string> {
+		if (!this.requestService) {
+			throw new Error(localize('copilot.customizationInstallation.mcpCardUnavailable', "The MCP server card is unavailable for local configuration."));
+		}
+		// Request failures carry no message a user can act on, such as "fetch failed".
+		const toDownloadError = (error: unknown) => isCancellationError(error)
+			? error
+			: new Error(localize('copilot.customizationInstallation.mcpCardDownloadFailed', "Could not download the MCP server card. Check your network connection and try again."));
+		let context: IRequestContext;
+		try {
+			context = await this.requestService.request({
+				type: 'GET',
+				url,
+				followRedirects: 0,
+				timeout: mcpCardRequestTimeoutMs,
+				logUrl: false,
+				callSite,
+			}, this.lifetimeToken);
+		} catch (error) {
+			throw toDownloadError(error);
+		}
+		try {
+			if (!isSuccess(context)) {
+				throw new Error(localize('copilot.customizationInstallation.mcpCardFetchFailed', "Could not read the MCP server card (HTTP {0}).", context.res.statusCode));
+			}
+			const tooLarge = new Error(localize('copilot.customizationInstallation.mcpCardTooLarge', "The MCP server card is too large to install."));
+			try {
+				return await raceCancellationError(readBoundedResponse(context, maxBytes, () => tooLarge), this.lifetimeToken);
+			} catch (error) {
+				throw error === tooLarge ? error : toDownloadError(error);
+			}
+		} finally {
+			context.stream.destroy();
+		}
 	}
 
 	private async prepareUninstall(client: ICopilotCustomizationInstallationClient, policySessionId: string, installationId: string): Promise<IAgentCustomizationInstallationReview> {
@@ -1474,7 +1543,7 @@ export class CopilotCustomizationInstallations extends Disposable {
 		return Object.keys(servers)
 			.filter(serverName => !receiptNames.has(serverName))
 			.map(serverName => ({
-				installationId: `${configuredMcpInstallationPrefix}${encodeURIComponent(serverName)}`,
+				installationId: configuredMcpInstallationId(serverName),
 				kind: 'mcp' as const,
 				mediaType: mcpServerMediaType,
 				serverName,
@@ -1735,6 +1804,23 @@ function isMatchingEffectiveMcpConfiguration(
 }
 
 /**
+ * Normalizes `cardUrl` when it addresses a server in a versioned `servers` collection of the configured MCP Gallery,
+ * such as `<gallery>/v0.1/servers/<name>/versions/latest`. Dot segments are resolved first, so a gallery entry
+ * named `..`, whose card URL leaves that collection, is refused.
+ */
+function getConfiguredMcpGalleryCardUrl(cardUrl: string, galleryUrl: string | undefined): string | undefined {
+	if (!galleryUrl) {
+		return undefined;
+	}
+	const url = getUrlInMcpGallery(cardUrl, galleryUrl);
+	if (!url) {
+		return undefined;
+	}
+	const galleryPath = new URL(galleryUrl).pathname.replace(/\/+$/, '');
+	return /^\/[^/]+\/servers\/[^/]/.test(url.pathname.slice(galleryPath.length)) ? url.href : undefined;
+}
+
+/**
  * A remote choice VS Code can collect values for: header and URL values plus
  * secrets. Repeated values are refused because the runtime accepts one string
  * per `(category, key)` and this client has no multi-value encoding.
@@ -1762,6 +1848,26 @@ function isConfigurablePackageChoice(choice: McpTransportChoice): choice is Extr
 		&& choice.requiredValues.length <= maxConfiguredEntries
 		&& choice.requiredValues.every(value => value.category === 'environment-variable' ? !value.isRepeated : value.category === 'runtime-argument' || value.category === 'package-argument')
 		&& new Set(choice.requiredValues.map(value => `${value.category}\0${value.key}`)).size === choice.requiredValues.length;
+}
+
+/** Parses the JSON text of an MCP server card. */
+function parseMcpCard(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		throw new Error(localize('copilot.customizationInstallation.mcpCardInvalid', "The MCP server card contains invalid JSON."));
+	}
+}
+
+/**
+ * Wraps a bare `server.json` document as `{ server }`, matching the Copilot runtime's
+ * `normalise_server_card` before canonical digest verification and schema parsing.
+ */
+function normalizeMcpServerCard(data: unknown): unknown {
+	if (isObject(data) && !Object.hasOwn(data, 'server') && Object.hasOwn(data, 'name') && typeof (data as { readonly name?: unknown }).name === 'string') {
+		return { server: data };
+	}
+	return data;
 }
 
 /** Finds the single stdio package in a verified card that the plan's package choice describes. */
@@ -1927,11 +2033,76 @@ function describeMcpPackage(serverPackage: IMcpServerPackage): IMcpPackagePrevie
 	}
 }
 
+/**
+ * A named argument the card gives no value, description or default, such as `--rm`, or `--from`
+ * ahead of the positional value it takes. Like the local installer, the host writes it as a bare
+ * flag and never asks for it. A boolean one is a switch, so it stays a question.
+ */
+function isMcpFixedFlag(entry: IMcpServerArgument): boolean {
+	return entry.type === 'named' && !entry.value && !entry.description && entry.default === undefined
+		&& entry.format !== 'boolean' && !entry.choices?.length && !Object.keys(entry.variables ?? {}).length;
+}
+
+/** The only variable of a repeated argument. Such an argument is written once per value supplied for that variable. */
+function getMcpRepeatedVariable(entry: { readonly isRepeated?: boolean; readonly variables?: IMcpServerVariableInput['variables'] }): string | undefined {
+	const names = entry.isRepeated ? Object.keys(entry.variables ?? {}) : [];
+	return names.length === 1 && entry.variables?.[names[0]].value === undefined ? names[0] : undefined;
+}
+
+/**
+ * Corrects the values a plan asks for against the verified card package, which says what the plan
+ * does not: a fixed flag is not a value, and a repeated argument's variable is supplied once per
+ * repetition and only has to be supplied when the card requires it.
+ */
+function withMcpCardPackageValues(choice: McpTransportChoice, serverPackage: IMcpServerPackage): McpTransportChoice {
+	const fixed = new Set<string>();
+	const repeated = new Map<string, boolean>();
+	const read = (entries: readonly IMcpServerArgument[] | undefined, category: string) => {
+		for (const entry of entries ?? []) {
+			const variable = getMcpRepeatedVariable(entry);
+			if (entry.type === 'named' && isMcpFixedFlag(entry)) {
+				fixed.add(`${category}\0${entry.name}`);
+			} else if (variable !== undefined) {
+				repeated.set(`${category}\0${variable}`, !!(entry.isRequired || entry.variables?.[variable].isRequired));
+			}
+		}
+	};
+	read(serverPackage.runtimeArguments, 'runtime-argument');
+	read(serverPackage.packageArguments, 'package-argument');
+	return {
+		...choice,
+		requiredValues: choice.requiredValues.flatMap(value => {
+			const key = `${value.category}\0${value.key}`;
+			const required = repeated.get(key);
+			return fixed.has(key) ? [] : required === undefined ? [value] : [{ ...value, isRepeated: true, required }];
+		}),
+	};
+}
+
+/** Whether the host can write a package once every declared value is supplied. */
+function canWriteMcpPackage(serverPackage: IMcpServerPackage, declared: readonly McpTransportChoice['requiredValues'][number][]): boolean {
+	const inputs = declared.map(value => ({
+		category: value.category,
+		key: value.key,
+		value: value.kind === 'enum' ? value.enumValues[0] ?? 'value' : value.valueType === 'boolean' ? 'true' : value.valueType === 'number' ? '0' : 'value',
+	}));
+	try {
+		toMcpPackageConfiguration(withMcpPackageValues(serverPackage, declared, inputs));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** The `(category, key)` of every value placed inside a template (a URL or nested variable), which can't be omitted. */
 function mcpTemplateValueKeys(serverPackage: IMcpServerPackage | undefined, serverRemote: RemoteTransport | undefined): ReadonlySet<string> {
 	const keys = new Set<string>();
-	const nested = (entries: readonly IMcpServerVariableInput[] | undefined, category: string) => {
+	const nested = (entries: readonly (IMcpServerVariableInput & { readonly isRepeated?: boolean })[] | undefined, category: string) => {
 		for (const entry of entries ?? []) {
+			// A repeated argument without values is left out, so its variable can be omitted.
+			if (getMcpRepeatedVariable(entry) !== undefined) {
+				continue;
+			}
 			for (const name of Object.keys(entry.variables ?? {})) {
 				keys.add(`${category}\0${name}`);
 			}
@@ -1958,7 +2129,9 @@ function mcpTemplateValueKeys(serverPackage: IMcpServerPackage | undefined, serv
  * optional entry is dropped. Like the runtime, a named argument set to `true`
  * becomes a bare flag and one set to `false` is dropped. Every declared value
  * must land in exactly one place; otherwise the package is refused rather than
- * guessed.
+ * guessed. A fixed flag is written as it is, except that it is left out with
+ * the repeated argument after it when that argument has no values. A repeated
+ * argument with one variable is written once per value of that variable.
  */
 function withMcpPackageValues(serverPackage: IMcpServerPackage, declared: readonly McpTransportChoice['requiredValues'][number][], inputs: IAgentCustomizationInstallationAnswers['inputs']): IMcpServerPackage {
 	const unsupported = () => new CustomizationInstallationFailure('invalid-request', localize('copilot.customizationInstallation.mcpPackageInputsRequired', "This MCP package requires additional configuration that Browse cannot collect yet."));
@@ -1973,22 +2146,37 @@ function withMcpPackageValues(serverPackage: IMcpServerPackage, declared: readon
 		}
 		return entry.type === 'named' && value === 'true' ? [{ type: 'named', name: entry.name }] : [{ ...entry, value }];
 	};
-	const args = (entries: readonly IMcpServerArgument[] | undefined, category: string) => entries?.flatMap((entry, index): IMcpServerArgument[] => {
-		const key = entry.type === 'named' ? entry.name : entry.valueHint ?? `argument-${index}`;
-		if (entry.isRepeated) {
-			// A repeated argument is written once per submitted value; nested templates can't be repeated.
-			if (entry.variables && Object.keys(entry.variables).length) {
-				throw unsupported();
+	const args = (entries: readonly IMcpServerArgument[] | undefined, category: string) => {
+		const written = entries?.map((entry, index): IMcpServerArgument[] => {
+			if (isMcpFixedFlag(entry)) {
+				return [entry];
 			}
-			const values = entry.value ? undefined : takeAll(category, key);
-			return values ? values.flatMap(value => withValue(entry, value)) : [entry];
-		}
-		const resolved = resolve(entry, category, key);
-		if (resolved.kind === 'keep') {
-			return [resolved.entry];
-		}
-		return resolved.kind === 'omit' ? [] : withValue(entry, resolved.value);
-	});
+			const variable = getMcpRepeatedVariable(entry);
+			if (variable !== undefined) {
+				const values = takeAll(category, variable);
+				return values ? values.map(value => ({ ...entry, variables: { [variable]: { ...entry.variables?.[variable], value } } })) : [entry];
+			}
+			const key = entry.type === 'named' ? entry.name : entry.valueHint ?? `argument-${index}`;
+			if (entry.isRepeated) {
+				// A repeated argument is written once per submitted value; a template with several variables can't be repeated.
+				if (entry.variables && Object.keys(entry.variables).length) {
+					throw unsupported();
+				}
+				const values = entry.value ? undefined : takeAll(category, key);
+				return values ? values.flatMap(value => withValue(entry, value)) : [entry];
+			}
+			const resolved = resolve(entry, category, key);
+			if (resolved.kind === 'keep') {
+				return [resolved.entry];
+			}
+			return resolved.kind === 'omit' ? [] : withValue(entry, resolved.value);
+		});
+		// A fixed flag introduces the repeated argument after it, so it is left out when that argument has no values.
+		return written?.flatMap((argument, index) => {
+			const next = entries?.[index + 1];
+			return entries && isMcpFixedFlag(entries[index]) && next?.type === 'positional' && next.isRepeated && !written[index + 1].length ? [] : argument;
+		});
+	};
 	const resolved: IMcpServerPackage = {
 		...serverPackage,
 		environmentVariables,

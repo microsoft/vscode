@@ -36,7 +36,6 @@ Each timestamped log folder has this structure:
 <timestamp>/
 ├── main.log                    # Electron main process (app lifecycle, window management)
 ├── agenthost.log               # Agent host process (Copilot agent, model listing, agent sessions)
-├── mcpGateway.log              # MCP gateway/server coordination
 ├── sharedprocess.log           # Shared process (extensions gallery, global services)
 ├── telemetry.log               # Telemetry events
 ├── terminal.log                # Terminal/pty activity
@@ -85,7 +84,7 @@ Follow the returned `clientId` through `[WebPubSubRelayTransport]` and `[RemoteA
 | Extension issues | `window1/exthost/exthost.log`, `window1/exthost/<publisher.ext>/` |
 | Copilot / agent issues | `agenthost.log`, `window1/exthost/GitHub.copilot-chat/` |
 | Agent host IPC (Agents app) | `window1/output_<timestamp>/agenthost.*.log` |
-| MCP server problems | `mcpGateway.log`, `window1/mcpServer.*.log` |
+| MCP server problems | `window1/mcpServer.*.log` |
 | Terminal problems | `terminal.log`, `ptyhost.log` |
 | Network / auth issues | `network-shared.log`, `window1/network.log` |
 | Settings sync | `userDataSync.log` |

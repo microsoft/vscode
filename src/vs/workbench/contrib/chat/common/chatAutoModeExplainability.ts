@@ -25,6 +25,9 @@ export function autoModeRoutingTitle(part: IChatAutoModeResolutionPart): string 
 		if (!part.resolved) {
 			return localize('modelRouter.routing', "{0} picking a model", part.router);
 		}
+		if (part.kept && part.effortChangedFrom) {
+			return modelRouterEffortChangedTitle(part.router, part.effortChangedFrom.effort, part.effort);
+		}
 		// A chat saved while named routes were written as playbooks stored the name as `playbook`.
 		const legacyName = (part as { readonly playbook?: unknown }).playbook;
 		const routeName = part.routeName ?? (typeof legacyName === 'string' ? legacyName : undefined);
@@ -35,7 +38,7 @@ export function autoModeRoutingTitle(part: IChatAutoModeResolutionPart): string 
 				: part.kept
 					? localize('modelRouter.kept', "{0} stayed on {1}", part.router, part.resolved.name)
 					: part.defaulted
-						? localize('modelRouter.defaulted', "{0} used {1}, its first route", part.router, part.resolved.name)
+						? localize('modelRouter.defaulted', "{0} used {1}, its fallback route", part.router, part.resolved.name)
 						: localize('modelRouter.routed', "{0} picked {1}", part.router, part.resolved.name);
 		const withEffort = part.effort
 			? localize('modelRouter.withEffort', "{0} \u00b7 {1} effort", title, getReasoningEffortLabel(part.effort))
@@ -52,6 +55,16 @@ export function autoModeRoutingTitle(part: IChatAutoModeResolutionPart): string 
 		: localize('autoMode.routedTo', "Auto routed task to {0}", part.resolved.name));
 }
 
+/** The routing line for a chat that stayed on its model at another effort. A turn without an effort ran on the model's default. */
+function modelRouterEffortChangedTitle(router: string, from: string | undefined, to: string | undefined): string {
+	if (from && to) {
+		return localize('modelRouter.effortChanged', "{0} changed effort from {1} to {2}", router, getReasoningEffortLabel(from), getReasoningEffortLabel(to));
+	}
+	return to
+		? localize('modelRouter.effortChangedFromDefault', "{0} changed effort from the model's default to {1}", router, getReasoningEffortLabel(to))
+		: localize('modelRouter.effortChangedToDefault', "{0} changed effort from {1} to the model's default", router, getReasoningEffortLabel(from ?? ''));
+}
+
 /** The routing line for a route that has a name: it names the route as well as the model it runs on. */
 function modelRouterNamedRouteTitle(router: string, route: string, model: string, part: Pick<IChatAutoModeResolutionPart, 'switchedFrom' | 'kept' | 'defaulted'>): string {
 	// A chat that moves to the router gets one routing line, so it has to name the route too.
@@ -65,7 +78,7 @@ function modelRouterNamedRouteTitle(router: string, route: string, model: string
 		return localize('modelRouter.namedRouteKept', "{0} stayed on its {1} route on {2}", router, route, model);
 	}
 	return part.defaulted
-		? localize('modelRouter.namedRouteDefaulted', "{0} used its first route, {1}, on {2}", router, route, model)
+		? localize('modelRouter.namedRouteDefaulted', "{0} used its fallback route, {1}, on {2}", router, route, model)
 		: localize('modelRouter.namedRouteRouted', "{0} picked its {1} route on {2}", router, route, model);
 }
 
@@ -75,7 +88,7 @@ export function autoModeRoutingHover(part: IChatAutoModeResolutionPart): string 
 		return undefined;
 	}
 	return part.kept
-		? localize('modelRouter.hover.kept', "The chat stays on its model unless the work clearly changes, because switching loses the prompt cache.")
+		? localize('modelRouter.hover.kept', "The chat stays on its route while a message carries on with its earlier work.")
 		: part.defaulted
 			? localize('modelRouter.hover.defaulted', "No route clearly fit this request, or routing was unavailable.")
 			: part.preference
