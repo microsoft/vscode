@@ -57,7 +57,7 @@ export function applyLineChanges(original: TextDocument, modified: TextDocument,
 	return result.join('');
 }
 
-export function toLineRanges(selections: readonly Selection[], textDocument: TextDocument): Range[] {
+export function toLineRanges(selections: readonly Range[], textDocument: TextDocument): Range[] {
 	const lineRanges = selections.map(s => {
 		const startLine = textDocument.lineAt(s.start.line);
 		const endLine = textDocument.lineAt(s.end.line);
@@ -66,30 +66,58 @@ export function toLineRanges(selections: readonly Selection[], textDocument: Tex
 
 	lineRanges.sort((a, b) => a.start.line - b.start.line);
 
-	const result = lineRanges.reduce((result, l) => {
-		if (result.length === 0) {
-			result.push(l);
-			return result;
+	const result: Range[] = [];
+	for (const range of lineRanges) {
+		const last = result.at(-1);
+		if (last && range.start.line <= last.end.line + 1) {
+			result[result.length - 1] = last.union(range);
+		} else {
+			result.push(range);
 		}
-
-		const [last, ...rest] = result;
-		const intersection = l.intersection(last);
-
-		if (intersection) {
-			return [intersection, ...rest];
-		}
-
-		if (l.start.line === last.end.line + 1) {
-			const merge = new Range(last.start, l.end);
-			return [merge, ...rest];
-		}
-
-		return [l, ...result];
-	}, [] as Range[]);
-
-	result.reverse();
+	}
 
 	return result;
+}
+
+/** Returns undefined if a partial replacement cannot be mapped back to individual original lines. */
+export function getChangesToRevert(document: TextDocument, changes: readonly LineChange[], selections: readonly Selection[]): LineChange[] | undefined {
+	const ranges = toLineRanges(selections.map(selection =>
+		!selection.isSingleLine && selection.end.character === 0
+			? selection.with({ end: document.lineAt(selection.end.line - 1).range.end })
+			: selection
+	), document);
+
+	const result: LineChange[] = [];
+	for (const change of changes) {
+		const modifiedRange = getModifiedRange(document, change);
+		if (change.modifiedEndLineNumber === 0) {
+			// A deletion sits between lines. Only revert it if the selection touches that boundary.
+			if (selections.some(selection => selection.intersection(modifiedRange))) {
+				result.push(change);
+			}
+			continue;
+		}
+
+		for (const range of ranges) {
+			if (range.start.isAfter(modifiedRange.end)) {
+				break;
+			}
+			const selected = intersectDiffWithRange(document, change, range);
+			if (!selected) {
+				continue;
+			}
+
+			if (change.originalEndLineNumber !== 0 && !hasSameLineCount(change) && !range.contains(modifiedRange)) {
+				return undefined;
+			}
+			result.push(selected);
+		}
+	}
+	return result;
+}
+
+function hasSameLineCount(diff: LineChange): boolean {
+	return diff.originalEndLineNumber - diff.originalStartLineNumber === diff.modifiedEndLineNumber - diff.modifiedStartLineNumber;
 }
 
 export function getModifiedRange(textDocument: TextDocument, diff: LineChange): Range {
@@ -121,7 +149,7 @@ export function intersectDiffWithRange(textDocument: TextDocument, diff: LineCha
 		const modifiedEndLineNumber = intersection.end.line + 1;
 
 		// heuristic: same number of lines on both sides, let's assume line by line
-		if (diff.originalEndLineNumber - diff.originalStartLineNumber === diff.modifiedEndLineNumber - diff.modifiedStartLineNumber) {
+		if (hasSameLineCount(diff)) {
 			const delta = modifiedStartLineNumber - diff.modifiedStartLineNumber;
 			const length = modifiedEndLineNumber - modifiedStartLineNumber;
 
