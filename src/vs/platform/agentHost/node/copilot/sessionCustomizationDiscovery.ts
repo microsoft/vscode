@@ -716,7 +716,7 @@ export class SessionCustomizationDiscovery extends Disposable {
 			throwIfCancelled(token);
 			const mcpServers = mcpDiscovery.servers;
 			// With `chat.useHooks` off, sessions leave out repository, user and plugin hooks; policy hooks still run.
-			const isTurnedOff = (hook: ChildCustomization) => !hooks.enabled && turnedOffHookSources.has(readCustomizationDiscoveryMeta(hook)?.source ?? '');
+			const isTurnedOff = (customization: ChildCustomization) => customization.type === CustomizationType.Hook && !hooks.enabled && turnedOffHookSources.has(readCustomizationDiscoveryMeta(customization)?.source ?? '');
 			const discoveredHooks = hooks.discovered?.children ?? [];
 			// A plugin hook that won't run is published once, with the reason in the turned-off directory, and keeps its plugin
 			// identity in its discovery metadata. Its plugin is still listed.
