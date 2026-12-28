@@ -579,4 +579,20 @@ suite('FindSectionHeaders', () => {
 			typescript: [{ text: 'Ts Section', line: 1, startColumn: 11, endColumn: 22 }],
 		});
 	});
+
+	test('advances past a zero-length match in non-empty text', () => {
+		const find = (lines: string[]) => findSectionHeaders(new TestSectionHeaderFinderTarget(lines), {
+			findRegionSectionHeaders: false,
+			findMarkSectionHeaders: true,
+			markSectionHeaderRegex: '(?<=MARK: )(?<label>.*)$'
+		}).map(h => h.text);
+
+		assert.deepStrictEqual({
+			atEndOfInput: find(['// MARK: ']),
+			beforeLaterHeader: find(['// MARK: ', '// MARK: Next']),
+		}, {
+			atEndOfInput: [],
+			beforeLaterHeader: ['Next'],
+		});
+	});
 });
