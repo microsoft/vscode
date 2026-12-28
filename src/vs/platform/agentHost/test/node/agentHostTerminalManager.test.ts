@@ -600,6 +600,38 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 		assert.strictEqual(didEnterAltBuffer, false);
 	});
 
+	test('disposing a running terminal reports its exit once', async () => {
+		const logService = new NullLogService();
+		const stateManager = disposables.add(new AgentHostStateManager(logService));
+		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const productService = { _serviceBrand: undefined, applicationName: 'vscode' } as IProductService;
+		const pty = new TestPty();
+		const manager = disposables.add(new TestAgentHostTerminalManager(stateManager, logService, productService, configurationService, pty));
+		const uri = 'agenthost-terminal://test/dispose-running';
+		const exits: string[] = [];
+		disposables.add(stateManager.onDidEmitEnvelope(envelope => {
+			if (envelope.action.type === ActionType.TerminalExited) {
+				exits.push(envelope.channel);
+			}
+		}));
+
+		const createTerminal = manager.createTerminal({
+			channel: uri,
+			claim: { kind: TerminalClaimKind.Client, clientId: 'test-client' },
+			cwd: process.cwd(),
+			cols: 80,
+			rows: 24,
+		}, { shell: '/bin/bash' });
+		await pty.dataListenerRegistered.p;
+		pty.fireData('prompt');
+		await createTerminal;
+
+		manager.disposeTerminal(uri);
+		manager.disposeTerminal(uri);
+
+		assert.deepStrictEqual({ exits, hasTerminal: manager.hasTerminal(uri) }, { exits: [uri], hasTerminal: false });
+	});
+
 	test('client-suppressed terminal queries are stripped from client-facing data', () => {
 		function filter(data: string): string {
 			return removeTerminalQueriesSuppressedFromClient(data, { pendingData: '' });
