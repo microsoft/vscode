@@ -4,9 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import { Uri } from 'vscode';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import * as sinon from 'sinon';
+import { CancellationTokenSource, commands, ExtensionContext, extensions, TabInputTextDiff, TimelineTriggerKind, Uri, window, workspace } from 'vscode';
+import type { GitExtensionImpl } from '../api/extension';
+import { CommandCenter } from '../commands';
+import * as main from '../main';
+import type { Model } from '../model';
 import { Operation } from '../operation';
-import { getWorkspaceTimelinePage, isTimelineRelevantOperation, isTimelineRelevantRepositoryChange, TimelineUpstreamTracker } from '../timelineProvider';
+import { getWorkspaceTimelinePage, GitTimelineItem, GitTimelineProvider, isTimelineRelevantOperation, isTimelineRelevantRepositoryChange, TimelineUpstreamTracker } from '../timelineProvider';
 
 suite('git timeline', () => {
 	interface TestCommit {
@@ -87,5 +95,109 @@ suite('git timeline', () => {
 			// A fetch that creates the upstream of HEAD in another repository
 			tracker.onDidRunOperation('/other', { operation: Operation.Fetch(true), error: undefined }, 'x'),
 		], [false, false, false, true, true, false, true]);
+	});
+
+	suite('renamed file', () => {
+		let root: string;
+		let uri: Uri;
+		let commandCenter: CommandCenter;
+		let provider: GitTimelineProvider;
+		let items: GitTimelineItem[];
+
+		suiteSetup(async () => {
+			const extension = extensions.getExtension<GitExtensionImpl>('vscode.git');
+			assert.ok(extension);
+			await extension.activate();
+			const model = extension.exports.model;
+			assert.ok(model);
+			// The tests can run in another instance of the module than the activated extension
+			sinon.stub(main, 'getExtensionContext').returns({ extensionUri: extension.extensionUri } as ExtensionContext);
+
+			root = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-timeline-')));
+			await model.git.init(root, { defaultBranch: 'main' });
+			await model.git.exec(root, ['config', 'user.name', 'Timeline Tester']);
+			await model.git.exec(root, ['config', 'user.email', 'timeline@example.com']);
+			await model.git.exec(root, ['config', 'commit.gpgsign', 'false']);
+			await model.git.exec(root, ['config', 'core.autocrlf', 'false']);
+
+			const commit = async (name: string, content: string) => {
+				await fs.promises.writeFile(path.join(root, name), content);
+				await model.git.exec(root, ['add', name]);
+				await model.git.exec(root, ['commit', '-m', content.trim().split('\n').at(-1)!]);
+			};
+
+			await commit('old.txt', 'one\n');
+			await commit('old.txt', 'one\ntwo\n');
+			await fs.promises.mkdir(path.join(root, 'folder'));
+			await model.git.exec(root, ['mv', 'old.txt', 'folder/new.txt']);
+			await commit('folder/new.txt', 'one\ntwo\nthree\n');
+			await commit('folder/new.txt', 'one\ntwo\nthree\nfour\n');
+
+			assert.ok(await extension.exports.getAPI(1).openRepository(Uri.file(root)));
+			uri = Uri.file(path.join(root, 'folder', 'new.txt'));
+
+			// Without repositories, so that it does not register a second timeline provider
+			const timelineModel: Pick<Model, 'repositories' | 'getRepository' | 'onDidOpenRepository' | 'onDidCloseRepository' | 'onDidChangeRepository' | 'getSourceControlHistoryItemDetailsProviders'> = {
+				repositories: [],
+				getRepository: hint => model.getRepository(hint),
+				onDidOpenRepository: model.onDidOpenRepository,
+				onDidCloseRepository: model.onDidCloseRepository,
+				onDidChangeRepository: model.onDidChangeRepository,
+				getSourceControlHistoryItemDetailsProviders: () => []
+			};
+			commandCenter = Object.create(CommandCenter.prototype);
+			provider = new GitTimelineProvider(timelineModel as Model, commandCenter);
+
+			const tokenSource = new CancellationTokenSource();
+			const timeline = await provider.provideTimeline(uri, { triggerKind: TimelineTriggerKind.Automatic }, tokenSource.token);
+			tokenSource.dispose();
+			items = timeline.items.filter(item => GitTimelineItem.is(item));
+		});
+
+		suiteTeardown(async () => {
+			sinon.restore();
+			provider?.dispose();
+			await commands.executeCommand('workbench.action.closeAllEditors');
+			if (root) {
+				await commands.executeCommand('git.close', Uri.file(root));
+				await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		async function getText(uri: Uri): Promise<string> {
+			return (await workspace.openTextDocument(uri)).getText();
+		}
+
+		test('opens the changes of each commit with the name the file had', async () => {
+			const diffs = await Promise.all(items.map(async item => {
+				const [originalUri, modifiedUri, title] = item.command!.arguments!;
+				return { title, original: await getText(originalUri), modified: await getText(modifiedUri) };
+			}));
+
+			const [four, three, two, one] = items.map(item => item.shortRef);
+			assert.deepStrictEqual(diffs, [
+				{ title: `new.txt (${three}) \u2194 new.txt (${four})`, original: 'one\ntwo\nthree\n', modified: 'one\ntwo\nthree\nfour\n' },
+				{ title: `old.txt (${two}) \u2194 new.txt (${three})`, original: 'one\ntwo\n', modified: 'one\ntwo\nthree\n' },
+				{ title: `old.txt (${one}) \u2194 old.txt (${two})`, original: 'one\n', modified: 'one\ntwo\n' },
+				{ title: `old.txt (${items[3].shortPreviousRef}) \u2194 old.txt (${one})`, original: '', modified: 'one\n' },
+			]);
+		});
+
+		test('compares selected commits across the rename', async () => {
+			await commandCenter.timelineSelectForCompare(items[3], uri, 'git-history');
+			await commandCenter.timelineCompareWithSelected(items[0], uri, 'git-history');
+
+			const tab = window.tabGroups.activeTabGroup.activeTab;
+			assert.ok(tab?.input instanceof TabInputTextDiff);
+			assert.deepStrictEqual({
+				label: tab.label,
+				original: await getText(tab.input.original),
+				modified: await getText(tab.input.modified)
+			}, {
+				label: `old.txt (${items[3].shortRef}) \u2194 new.txt (${items[0].shortRef})`,
+				original: 'one\n',
+				modified: 'one\ntwo\nthree\nfour\n'
+			});
+		});
 	});
 });

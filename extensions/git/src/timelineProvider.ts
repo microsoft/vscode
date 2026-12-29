@@ -27,6 +27,9 @@ export class GitTimelineItem extends TimelineItem {
 	readonly previousRef: string;
 	readonly message: string;
 
+	/** The file at `previousRef`, when it can have another name there than in the working tree. */
+	previousResourceUri: Uri | undefined;
+
 	constructor(
 		ref: string,
 		previousRef: string,
@@ -298,13 +301,15 @@ export class GitTimelineProvider implements TimelineProvider, WorkspaceTimelineP
 				continue;
 			}
 
-			const previousRef = commits[index + 1]?.hash ?? emptyTree;
+			const previousCommit = commits.at(index + 1);
+			const previousRef = previousCommit?.hash ?? emptyTree;
 			const item = new GitTimelineItem(c.hash, previousRef, message, timestamp, c.hash, 'git:file:commit', Uri.file(repo.root));
 			item.iconPath = new ThemeIcon('git-commit');
 			item.description = description;
 			item.tooltip = tooltip;
 			// The file can have had another name at this commit when following renames
 			item.resourceUri = c.filePath ? toGitUri(Uri.file(path.join(repo.root, c.filePath)), c.hash) : undefined;
+			item.previousResourceUri = previousCommit?.filePath ? toGitUri(Uri.file(path.join(repo.root, previousCommit.filePath)), previousRef) : undefined;
 
 			const cmd = this.commands.resolveTimelineOpenDiffCommand(item, uri);
 			if (cmd) {
