@@ -17,8 +17,25 @@ export function getCSSMode(cssLanguageService: CSSLanguageService, documentRegio
 			return 'css';
 		},
 		async doValidation(document: TextDocument, settings = workspace.settings) {
-			const embedded = embeddedCSSDocuments.get(document);
-			return (cssLanguageService.doValidation(embedded, cssStylesheets.get(embedded), settings && settings.css) as Diagnostic[]);
+			// Parse each region separately so a missing brace cannot consume later styles or the HTML padding.
+			const diagnostics: Diagnostic[] = [];
+			for (const region of documentRegions.get(document).getEmbeddedRegions('css')) {
+				const { prefix, content, suffix } = region;
+				const css = TextDocument.create(document.uri, 'css', document.version, prefix + content + suffix);
+				const stylesheet = cssLanguageService.parseStylesheet(css);
+				// Anchor EOF errors before the closing tag's indentation. Keep the real EOF for unclosed styles.
+				const contentEnd = !suffix && region.end < document.getText().length ? content.trimEnd().length : content.length;
+				const positionInHTML = (position: Position) => {
+					// The selector and braces added for style attributes have no corresponding HTML text.
+					const offset = css.offsetAt(position) - prefix.length;
+					return document.positionAt(region.start + Math.max(0, Math.min(offset, contentEnd)));
+				};
+				for (const diagnostic of cssLanguageService.doValidation(css, stylesheet, settings?.css)) {
+					const { start, end } = diagnostic.range;
+					diagnostics.push({ ...diagnostic, range: Range.create(positionInHTML(start), positionInHTML(end)) });
+				}
+			}
+			return diagnostics;
 		},
 		async doComplete(document: TextDocument, position: Position, documentContext: DocumentContext, _settings = workspace.settings) {
 			const embedded = embeddedCSSDocuments.get(document);
