@@ -11,7 +11,7 @@ import { Color } from '../../../../../base/common/color.js';
 import { BugIndicatingError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, thenIfNotDisposed, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, autorunWithStore, derived, IObservable, IReader, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, autorunWithStore, derived, IObservable, IReader, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -19,6 +19,7 @@ import './media/mergeEditor.css';
 import { ICodeEditor, IViewZoneChangeAccessor } from '../../../../../editor/browser/editorBrowser.js';
 import { ICodeEditorService } from '../../../../../editor/browser/services/codeEditorService.js';
 import { StableEditorScrollState } from '../../../../../editor/browser/stableEditorScroll.js';
+import { connectorTextGap } from '../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { IEditorOptions as ICodeEditorOptions } from '../../../../../editor/common/config/editorOptions.js';
 import { ICodeEditorViewState, ScrollType } from '../../../../../editor/common/editorCommon.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -43,12 +44,12 @@ import { IMergeEditorInputModel } from '../mergeEditorInputModel.js';
 import { MergeEditorModel } from '../model/mergeEditorModel.js';
 import { deepMerge, PersistentStore } from '../utils.js';
 import { BaseCodeEditorView } from './editors/baseCodeEditorView.js';
-import { MergeEditorConnectors } from './mergeEditorConnectors.js';
+import { inputActionsWidth, MergeEditorConnectors, resultActionsWidth } from './mergeEditorConnectors.js';
 import { MergeEditorUnchangedRegions } from './mergeEditorUnchangedRegions.js';
 import { ScrollSynchronizer } from './scrollSynchronizer.js';
 import { MergeEditorViewModel } from './viewModel.js';
 import { ViewZoneComputer } from './viewZones.js';
-import { ctxIsMergeEditor, ctxMergeBaseUri, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, ctxMergeResultUri, MergeEditorCurvedConnectors, MergeEditorLayoutKind } from '../../common/mergeEditor.js';
+import { ctxIsMergeEditor, ctxMergeBaseUri, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, ctxMergeResultUri, MergeEditorLayoutKind, usesCurvedMergeLayout } from '../../common/mergeEditor.js';
 import { settingsSashBorder } from '../../../preferences/common/settingsEditorColorRegistry.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorResolverService, MergeEditorInputFactoryFunction, RegisteredEditorPriority } from '../../../../services/editor/common/editorResolverService.js';
@@ -69,7 +70,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 	}
 
 	private rootHtmlElement: HTMLElement | undefined;
-	private configuredFolding: boolean | undefined;
+	private readonly editorOptions = observableValue<ICodeEditorOptions>(this, {});
 	private readonly _grid;
 	private readonly input1View;
 	private readonly baseView;
@@ -139,13 +140,34 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.input2View.editor,
 			this.inputResultView.editor,
 		);
-		this.curvedConnectors = observableConfigValue(MergeEditorCurvedConnectors, false, configurationService);
+		this.curvedConnectors = observableFromEvent(this, configurationService.onDidChangeConfiguration, () => usesCurvedMergeLayout(configurationService));
 		const leftLineNumbersOnRight = observableConfigValue('mergeEditor.experimental.leftLineNumbersOnRight', true, configurationService);
+		const hideUnchanged = observableConfigValue('diffEditor.hideUnchangedRegions.enabled', false, configurationService);
 		this._register(autorun(reader => {
-			const left = this.curvedConnectors.read(reader) ? this._viewModel.read(reader)?.leftInput : undefined;
+			const options = this.editorOptions.read(reader);
+			const curved = this.curvedConnectors.read(reader);
+			const left = curved ? this._viewModel.read(reader)?.leftInput : undefined;
+			const common = deepMerge<ICodeEditorOptions>(options, {
+				minimap: { enabled: false },
+				glyphMargin: curved && hideUnchanged.read(reader),
+				folding: curved ? false : options.folding,
+				lineNumbersMinChars: curved ? 3 : 2,
+			});
+			const readOnly = { ...common, readOnly: true, readOnlyMessage: undefined };
 			for (const input of [this.input1View, this.input2View]) {
-				input.editor.setComparisonLayout(input === left, input === left && leftLineNumbersOnRight.read(reader) ? 0 : undefined);
+				const innerNumbers = input === left && options.lineNumbers !== 'off' && leftLineNumbersOnRight.read(reader);
+				input.editor.setComparisonLayout(input === left, innerNumbers ? inputActionsWidth : undefined);
+				input.updateOptions({
+					...readOnly,
+					lineDecorationsWidth: curved && !innerNumbers ? inputActionsWidth + connectorTextGap : options.lineDecorationsWidth,
+				});
 			}
+			this.inputResultView.updateOptions({
+				...common,
+				lineDecorationsWidth: curved ? resultActionsWidth + connectorTextGap : options.lineDecorationsWidth,
+				overviewRulerBorder: curved ? false : options.overviewRulerBorder,
+			});
+			this.baseViewOptions.set(readOnly, undefined);
 		}));
 		this.scrollSynchronizer = this._register(new ScrollSynchronizer(this._viewModel, this.input1View, this.input2View, this.baseView, this.inputResultView, this._layoutModeObs, this.curvedConnectors));
 		this._onDidChangeSizeConstraints = this._register(new Emitter<void>());
@@ -198,9 +220,6 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			const line = active && viewModel?.model.getLineRangeInResult(active.baseRange).startLineNumber;
 			const reveal = line && result.getVisibleRanges().some(r => r.startLineNumber <= line && line <= r.endLineNumber);
 			parent.classList.toggle('with-curved-connectors', enabled);
-			for (const view of [this.input1View, this.input2View, this.inputResultView]) {
-				view.editor.updateOptions({ lineNumbersMinChars: enabled ? 3 : 2, folding: enabled ? false : this.configuredFolding });
-			}
 			this.applyLayout(this._layoutMode.value);
 			if (viewModel) {
 				reader.store.add(this.instantiationService.createInstance(MergeEditorConnectors, viewModel));
@@ -210,31 +229,11 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 				}
 			}
 		}));
-		this.applyOptions(initialOptions);
+		this.editorOptions.set(initialOptions, undefined);
 	}
 
 	protected updateEditorControlOptions(options: ICodeEditorOptions): void {
-		this.applyOptions(options);
-	}
-
-	private applyOptions(options: ICodeEditorOptions): void {
-		this.configuredFolding = options.folding ?? this.configuredFolding;
-		const inputOptions: ICodeEditorOptions = deepMerge<ICodeEditorOptions>(options, {
-			minimap: { enabled: false },
-			glyphMargin: false,
-			folding: this.curvedConnectors.get() ? false : this.configuredFolding,
-			lineNumbersMinChars: this.curvedConnectors.get() ? 3 : 2
-		});
-
-		const readOnlyInputOptions: ICodeEditorOptions = deepMerge<ICodeEditorOptions>(inputOptions, {
-			readOnly: true,
-			readOnlyMessage: undefined
-		});
-
-		this.input1View.updateOptions(readOnlyInputOptions);
-		this.input2View.updateOptions(readOnlyInputOptions);
-		this.baseViewOptions.set({ ...this.input2View.editor.getRawOptions() }, undefined);
-		this.inputResultView.updateOptions(inputOptions);
+		this.editorOptions.set(deepMerge(this.editorOptions.get(), options), undefined);
 	}
 
 	protected getMainControl(): ICodeEditor | undefined {

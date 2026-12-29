@@ -21,14 +21,16 @@ import { MergeEditorInput, MergeEditorInputData } from '../mergeEditorInput.js';
 import { IMergeEditorInputModel } from '../mergeEditorInputModel.js';
 import { MergeEditor } from '../view/mergeEditor.js';
 import { MergeEditorViewModel } from '../view/viewModel.js';
-import { ctxIsMergeEditor, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, MergeEditorCurvedConnectors, StorageCloseWithConflicts } from '../../common/mergeEditor.js';
+import { ctxIsMergeEditor, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, MergeEditorCurvedConnectors, MergeEditorUseOriginalLayout, StorageCloseWithConflicts } from '../../common/mergeEditor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { transaction } from '../../../../../base/common/observable.js';
 import { ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 
-const curvedMerge = ContextKeyExpr.has(`config.${MergeEditorCurvedConnectors}`);
+const curvedConnectorsEnabled = ContextKeyExpr.has(`config.${MergeEditorCurvedConnectors}`);
+const originalLayout = ContextKeyExpr.has(`config.${MergeEditorUseOriginalLayout}`);
+const curvedMerge = ContextKeyExpr.and(curvedConnectorsEnabled, originalLayout.negate())!;
 
 MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
 	command: {
@@ -187,6 +189,22 @@ type IRelaxedOpenArgs = {
 	input2: IRelaxedInputData | string;
 	output: UriComponents | string;
 };
+
+export class ToggleOriginalLayout extends Action2 {
+	constructor() {
+		super({
+			id: 'mergeEditor.toggleOriginalLayout',
+			title: localize2('layout.original', "Use Original Merge Editor Layout"),
+			toggled: originalLayout,
+			menu: { id: MenuId.EditorTitle, group: '1_merge', order: 8, when: ContextKeyExpr.and(ctxIsMergeEditor, curvedConnectorsEnabled) },
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		const configuration = accessor.get(IConfigurationService);
+		return configuration.updateValue(MergeEditorUseOriginalLayout, !configuration.getValue<boolean>(MergeEditorUseOriginalLayout));
+	}
+}
 
 export class SetMixedLayout extends Action2 {
 	constructor() {
@@ -352,7 +370,7 @@ export class ToggleCurvedConnectors extends Action2 {
 			id: 'mergeEditor.toggleCurvedConnectors',
 			category: mergeEditorCategory,
 			title: localize2('toggleCurvedConnectors', "Toggle Curved Connectors"),
-			toggled: curvedMerge,
+			toggled: curvedConnectorsEnabled,
 			f1: true,
 		});
 	}
@@ -701,6 +719,7 @@ export class AcceptMerge extends MergeEditorAction2 {
 	override async runWithMergeEditor({ inputModel, editorIdentifier, viewModel }: MergeEditorAction2Args, accessor: ServicesAccessor) {
 		const dialogService = accessor.get(IDialogService);
 		const editorService = accessor.get(IEditorService);
+		const configuration = accessor.get(IConfigurationService);
 
 		if (viewModel.model.unhandledConflictsCount.get() > 0) {
 			const { confirmed } = await dialogService.confirm({
@@ -716,8 +735,8 @@ export class AcceptMerge extends MergeEditorAction2 {
 			}
 		}
 
-		// The active editor is authoritative, even in a multi-root workspace.
-		const shouldStage = !viewModel.curvedConnectors.get();
+		// A layout change must not opt the user into staging the result.
+		const shouldStage = !configuration.getValue<boolean>(MergeEditorCurvedConnectors);
 		await inputModel.accept();
 		await editorService.closeEditor(editorIdentifier);
 

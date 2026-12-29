@@ -3,14 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { $ } from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { toAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, IObservable, transaction } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
-import { CurvedConnectors } from '../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
+import { connectorTextGap, CurvedConnectors } from '../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { EditorPair, MappedEditorScrolling } from '../../../../../editor/browser/widget/diffEditor/utils/mappedScrolling.js';
 import { LineRange } from '../../../../../editor/common/core/ranges/lineRange.js';
 import { localize } from '../../../../../nls.js';
@@ -20,6 +21,10 @@ import { LineRangeMapping, MappingAlignment } from '../model/mapping.js';
 import { ModifiedBaseRange, ModifiedBaseRangeState, ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
 import { InputCodeEditorView } from './editors/inputCodeEditorView.js';
 import { MergeEditorViewModel } from './viewModel.js';
+
+// Two 20px actions per input and one in the result, with 4px on either side.
+export const inputActionsWidth = 48;
+export const resultActionsWidth = 28;
 
 export class MergeEditorConnectors extends Disposable {
 	constructor(
@@ -60,6 +65,21 @@ export class MergeEditorConnectors extends Disposable {
 		}));
 	}
 
+	private createActionMargin(editor: ICodeEditor, width: number): HTMLElement {
+		const margin = editor.getContainerDomNode().appendChild($('div.merge-connector-margin'));
+		this._register(toDisposable(() => margin.remove()));
+		const layout = () => {
+			const { lineNumbersLeft, contentLeft, contentWidth } = editor.getLayoutInfo();
+			const innerNumbers = lineNumbersLeft > contentLeft;
+			const start = innerNumbers ? contentLeft + contentWidth : contentLeft - connectorTextGap - width;
+			margin.style.left = start + 'px';
+			margin.style.width = width + 'px';
+		};
+		this._register(editor.onDidLayoutChange(layout));
+		layout();
+		return margin;
+	}
+
 	private addGutter(input: InputCodeEditorView, left: boolean): void {
 		const { model, resultCodeEditorView, showNonConflictingChanges } = this.viewModel;
 		const changes = derived(reader => {
@@ -91,10 +111,15 @@ export class MergeEditorConnectors extends Disposable {
 
 		const result = resultCodeEditorView.editor;
 		const connectors = this._register(new CurvedConnectors(
-			left ? input.editor : result, left ? result : input.editor, { width: 70, controls: left ? 'left' : 'right' }, changes,
-			(item, path, actions, store) => {
+			left ? input.editor : result, left ? result : input.editor, {
+				width: 34,
+				controls: left ? 'left' : 'right',
+				actionHost: this.createActionMargin(input.editor, inputActionsWidth),
+				oppositeActionHost: left ? this.createActionMargin(result, resultActionsWidth) : undefined,
+			}, changes,
+			(item, path, actions, store, resultActions) => {
 				if (item.range) {
-					this.createActions(item.range, input, left, path, actions, store);
+					this.createActions(item.range, input, left, path, actions, resultActions, store);
 				} else {
 					path.classList.add('manual');
 				}
@@ -110,14 +135,18 @@ export class MergeEditorConnectors extends Disposable {
 		}));
 	}
 
-	private createActions(range: ModifiedBaseRange, input: InputCodeEditorView, left: boolean, path: SVGElement, container: HTMLElement, store: DisposableStore): void {
+	private createActions(range: ModifiedBaseRange, input: InputCodeEditorView, left: boolean, path: SVGElement, container: HTMLElement, resultContainer: HTMLElement | undefined, store: DisposableStore): void {
 		const vm = this.viewModel;
 		const { model } = vm;
 		const side = input.inputNumber;
 		const bar = store.add(new ActionBar(container, { ariaLabel: localize('resolutionActions', "Resolve change at line {0}", range.getInputRange(side).startLineNumber) }));
+		const combine = resultContainer && range.isConflicting && range.canBeCombined
+			? store.add(new ActionBar(resultContainer, { ariaLabel: localize('combineActions', "Combine changes in the result") }))
+			: undefined;
 
 		store.add(autorun(reader => {
 			bar.clear();
+			combine?.clear();
 			if (!model.hasBaseRange(range)) { return; }
 
 			const state = model.getState(range).read(reader);
@@ -155,10 +184,10 @@ export class MergeEditorConnectors extends Disposable {
 						model.setInputHandled(range, side, true, tx);
 					});
 				}));
-				if (left && range.canBeCombined) {
-					actions.push(action('combine', Codicon.gitMerge, range.isOrderRelevant
+				if (combine && !model.isInputHandled(range, input.otherInputNumber).read(reader)) {
+					combine.push(action('combine', range.isOrderRelevant ? Codicon.gitMerge : Codicon.wand, range.isOrderRelevant
 						? localize('both', "Accept Both (Left First)") : localize('combine', "Combine Compatible Changes"),
-					acceptBoth));
+					acceptBoth), { icon: true, label: false });
 				}
 				actions.push(action('accept', arrow, left ? localize('left', "Accept from Left") : localize('right', "Accept from Right"),
 					() => accept(ModifiedBaseRangeState.base.withInputValue(side, true))));

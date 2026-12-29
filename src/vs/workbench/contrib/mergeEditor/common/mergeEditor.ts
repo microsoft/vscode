@@ -4,11 +4,17 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 
 export type MergeEditorLayoutKind = 'mixed' | 'columns';
 
 export const MergeEditorCurvedConnectors = 'mergeEditor.experimental.curvedConnectors';
+export const MergeEditorUseOriginalLayout = 'mergeEditor.experimental.useOriginalLayout';
+
+export function usesCurvedMergeLayout(configuration: IConfigurationService): boolean {
+	return configuration.getValue<boolean>(MergeEditorCurvedConnectors) && !configuration.getValue<boolean>(MergeEditorUseOriginalLayout);
+}
 
 export const ctxIsMergeEditor = new RawContextKey<boolean>('isMergeEditor', false, { type: 'boolean', description: localize('is', 'The editor is a merge editor') });
 export const ctxIsMergeResultEditor = new RawContextKey<boolean>('isMergeResultEditor', false, { type: 'boolean', description: localize('isr', 'The editor is a the result editor of a merge editor.') });

@@ -11,7 +11,7 @@ import { IConfigurationService } from '../../../../platform/configuration/common
 import { ContextKeyEqualsExpr } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
-import { MergeEditorCurvedConnectors } from '../common/mergeEditor.js';
+import { usesCurvedMergeLayout } from '../common/mergeEditor.js';
 
 
 export class MergeEditorAccessibilityHelpProvider implements IAccessibleViewImplementation {
@@ -30,7 +30,7 @@ export class MergeEditorAccessibilityHelpProvider implements IAccessibleViewImpl
 		const content = [
 			localize('msg1', "You are in a merge editor."),
 			localize('msg2', "Navigate between merge conflicts using the commands Go to Next Unhandled Conflict{0} and Go to Previous Unhandled Conflict{1}.", '<keybinding:merge.goToNextUnhandledConflict>', '<keybinding:merge.goToPreviousUnhandledConflict>'),
-			accessor.get(IConfigurationService).getValue<boolean>(MergeEditorCurvedConnectors)
+			usesCurvedMergeLayout(accessor.get(IConfigurationService))
 				? localize('curvedInputs', "The editable result is between the two read-only inputs. Toggle the current conflict from the left{0} or from the right{1}.", '<keybinding:merge.toggleActiveConflictInput1>', '<keybinding:merge.toggleActiveConflictInput2>')
 				: localize('msg3', "Run the command Merge Editor: Accept All Incoming Changes from the Left{0} and Merge Editor: Accept All Current Changes from the Right{1}", '<keybinding:merge.acceptAllInput1>', '<keybinding:merge.acceptAllInput2>'),
 			localize('msg4', "Complete the Merge{0}.", '<keybinding:mergeEditor.acceptMerge>'),

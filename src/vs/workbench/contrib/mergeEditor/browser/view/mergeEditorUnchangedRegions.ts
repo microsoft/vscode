@@ -9,7 +9,7 @@ import { autorun, derived, derivedObservableWithCache, IObservable, transaction 
 import { isDefined } from '../../../../../base/common/types.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { RevealPreference, UnchangedRegion } from '../../../../../editor/browser/widget/diffEditor/diffEditorViewModel.js';
-import { CollapsedCodeOverlayWidget, HideUnchangedRegionsFeature, IDiffEditorBreadcrumbsSource } from '../../../../../editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature.js';
+import { bindUnchangedRegionControls, CollapsedCodeOverlayWidget, HideUnchangedRegionsFeature, IDiffEditorBreadcrumbsSource } from '../../../../../editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature.js';
 import { applyViewZones, PlaceholderViewZone } from '../../../../../editor/browser/widget/diffEditor/utils.js';
 import { diffEditorDefaultOptions } from '../../../../../editor/common/config/diffEditor.js';
 import { CursorChangeReason } from '../../../../../editor/common/cursorEvents.js';
@@ -121,18 +121,22 @@ function bindPane(
 	instantiationService: IInstantiationService,
 ): DisposableStore {
 	const store = new DisposableStore();
-	const projected = regions.map(items => items.map(item => ({ region: item.region, offset: start(item) - item.region.modifiedLineNumber })));
+	const projected = regions.map(items => items.map(item => {
+		const offset = start(item) - item.region.modifiedLineNumber;
+		return { region: item.region, offset, range: item.region.modifiedUnchangedRange.delta(offset) };
+	}));
+	store.add(bindUnchangedRegionControls(editor, projected));
 	store.add(autorun(reader => {
 		const hidden = projected.read(reader).map(({ region, offset }) => region.getHiddenModifiedRange(reader).delta(offset).toInclusiveRange());
 		editor.setHiddenAreas(hidden.filter(isDefined), store);
 	}));
 	store.add(toDisposable(() => editor.setHiddenAreas([], store)));
-	store.add(applyViewZones(editor, derived(reader => projected.read(reader).map(({ region, offset }) => {
+	store.add(applyViewZones(editor, derived(reader => projected.read(reader).filter(({ region }) => !region.shouldHideControls(reader)).map(({ region, offset, range }) => {
 		const afterLine = derived(reader => region.getHiddenModifiedRange(reader).startLineNumber + offset - 1);
-		const zone = new PlaceholderViewZone(afterLine, 40);
+		const zone = new PlaceholderViewZone(afterLine, CollapsedCodeOverlayWidget.height);
 		reader.store.add(instantiationService.createInstance(CollapsedCodeOverlayWidget,
-			editor, zone, region, region.modifiedUnchangedRange.delta(offset), false, source,
-			line => region.showModifiedLine(line, RevealPreference.FromBottom, undefined), reveal, undefined, true));
+			editor, zone, region, range, false, source,
+			line => region.showModifiedLine(line, RevealPreference.FromBottom, undefined), reveal, undefined, false));
 		return zone;
 	}))));
 	store.add(editor.onDidChangeCursorPosition(e => {

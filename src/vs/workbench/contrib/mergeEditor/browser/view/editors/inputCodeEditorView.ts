@@ -14,6 +14,7 @@ import { autorun, autorunOpts, derived, derivedOpts, IObservable, ISettableObser
 import { noBreakWhitespace } from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
+import { addConnectorLineStarts } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
 import { localize } from '../../../../../../nls.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
@@ -144,6 +145,9 @@ export class InputCodeEditorView extends CodeEditorView {
 						if (diff.rangeMappings) {
 							for (const d of diff.rangeMappings) {
 								if (showDeletionMarkers || !d.outputRange.isEmpty()) {
+									if (viewModel.curvedConnectors.read(reader) && viewModel.rightInput === this) {
+										addConnectorLineStarts(result, d.outputRange);
+									}
 									result.push({
 										range: d.outputRange,
 										options: {

@@ -16,7 +16,7 @@ import {
 	CompareInput2WithBaseCommand, GoToNextUnhandledConflict, GoToPreviousUnhandledConflict, OpenBaseFile, OpenMergeEditor,
 	OpenResultResource, ResetToBaseAndAutoMergeCommand, SetColumnLayout, SetMixedLayout, ShowHideTopBase, ShowHideCenterBase, ShowHideBase,
 	ShowNonConflictingChanges, ToggleActiveConflictInput1, ToggleActiveConflictInput2, ResetCloseWithConflictsChoice,
-	AcceptAllCombination, ToggleBetweenInputs, ToggleCurvedConnectors
+	AcceptAllCombination, ToggleBetweenInputs, ToggleCurvedConnectors, ToggleOriginalLayout
 } from './commands/commands.js';
 import { MergeEditorCopyContentsToJSON, MergeEditorLoadContentsFromFolder, MergeEditorSaveContentsToFolder } from './commands/devCommands.js';
 import { MergeEditorInput } from './mergeEditorInput.js';
@@ -24,7 +24,7 @@ import { MergeEditor, MergeEditorOpenHandlerContribution, MergeEditorResolverCon
 import { MergeEditorSerializer } from './mergeEditorSerializer.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { MergeEditorAccessibilityHelpProvider } from './mergeEditorAccessibilityHelp.js';
-import { MergeEditorCurvedConnectors } from '../common/mergeEditor.js';
+import { MergeEditorCurvedConnectors, MergeEditorUseOriginalLayout } from '../common/mergeEditor.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(
@@ -48,6 +48,12 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 			type: 'boolean',
 			default: false,
 			description: localize('curvedConnectors', "Show the editable merge result between the two inputs with curved connectors and inline resolution controls. Completing a Git merge leaves the result unstaged."),
+			tags: ['experimental'],
+		},
+		[MergeEditorUseOriginalLayout]: {
+			type: 'boolean',
+			default: false,
+			markdownDescription: localize('useOriginalLayout', "Use the original merge editor layout and controls when `#mergeEditor.experimental.curvedConnectors#` is enabled."),
 			tags: ['experimental'],
 		},
 		'mergeEditor.experimental.leftLineNumbersOnRight': {
@@ -77,6 +83,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 
 registerAction2(OpenResultResource);
 registerAction2(ToggleCurvedConnectors);
+registerAction2(ToggleOriginalLayout);
 registerAction2(SetMixedLayout);
 registerAction2(SetColumnLayout);
 registerAction2(OpenMergeEditor);

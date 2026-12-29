@@ -89,7 +89,8 @@
 	background-color: var(--vscode-mergeEditor-change-background);
 }
 
-.monaco-workbench .merge-editor .merge-editor-diff-word {
+.monaco-workbench .merge-editor .merge-editor-diff-word,
+.monaco-workbench .merge-editor .connector-line-start {
 	background-color: var(--vscode-mergeEditor-change-word-background);
 }
 
@@ -299,7 +300,7 @@
 
 .monaco-workbench .merge-editor.with-curved-connectors {
 	.code-view.input > .container > .gutter {
-		width: 70px;
+		width: 34px;
 	}
 
 	.monaco-split-view2.horizontal > .sash-container > .monaco-sash.vertical::before {
@@ -314,14 +315,15 @@
 		display: none;
 	}
 
-	/* A comparison pane can have its line numbers flush with either edge. */
-	.diff-hidden-lines-disclosure .center {
-		margin-inline: 0;
-		width: 100%;
+	:is(.before-connector, .after-connector) {
+		position: relative;
 	}
 
-	.diff-hidden-lines-disclosure .line-number-control {
-		transform: none;
+	.merge-connector-margin {
+		position: absolute;
+		inset-block: 0;
+		overflow: hidden;
+		pointer-events: none;
 	}
 
 	.unresolved {
@@ -345,7 +347,7 @@
 	}
 
 	.curved-connectors path,
-	.merge-editor-block:is(.handled, .unresolved, .manual) {
+	.merge-editor-block:is(.accepted, .ignored, .automatic, .unresolved, .manual) {
 		color: color-mix(in srgb, var(--merge-editor-state-color) 12%, transparent);
 
 		&.focused {
@@ -357,7 +359,7 @@
 		fill: currentColor;
 	}
 
-	.merge-editor-block:is(.handled, .unresolved, .manual) {
+	.merge-editor-block:is(.accepted, .ignored, .automatic, .unresolved, .manual) {
 		background-color: currentColor;
 		border: none;
 		border-block: 1px solid var(--vscode-contrastBorder);
@@ -369,9 +371,6 @@
 	}
 
 	.connector-actions {
-		transform: translateY(-50%);
-		left: 2px;
-
 		.action-label.codicon {
 			color: var(--vscode-editor-foreground);
 			padding: 2px;
@@ -387,10 +386,5 @@
 		.action-item:not(.disabled) .action-label:hover {
 			background-color: var(--vscode-toolbar-hoverBackground);
 		}
-	}
-
-	.controls-right > .connector-actions {
-		left: auto;
-		right: 2px;
 	}
 }

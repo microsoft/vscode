@@ -26,7 +26,7 @@ import { ILanguageSupport, ITextFileSaveOptions, ITextFileService } from '../../
 import { alert } from '../../../../base/browser/ui/aria/aria.js';
 import { MergeEditorType } from './view/viewModel.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { MergeEditorCurvedConnectors } from '../common/mergeEditor.js';
+import { usesCurvedMergeLayout } from '../common/mergeEditor.js';
 
 export class MergeEditorInputData {
 	constructor(
@@ -196,7 +196,7 @@ export class MergeEditorInput extends AbstractTextResourceEditorInput implements
 		if (this._focusedEditor !== editor) {
 			this._focusedEditor = editor;
 			this.logService.trace('alertFocusedEditor', editor);
-			if (this.configurationService.getValue<boolean>(MergeEditorCurvedConnectors) && (editor === 'input1' || editor === 'input2')) {
+			if (usesCurvedMergeLayout(this.configurationService) && (editor === 'input1' || editor === 'input2')) {
 				const left = (editor === 'input2') === !!this.input2.isCurrent;
 				const title = (editor === 'input1' ? this.input1 : this.input2).title;
 				alert(left ? localize('mergeEditor.left', "{0}, Left Input", title ?? '') : localize('mergeEditor.right', "{0}, Right Input", title ?? ''));

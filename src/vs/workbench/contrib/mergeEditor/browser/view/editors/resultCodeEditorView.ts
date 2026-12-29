@@ -10,6 +10,7 @@ import { CompareResult } from '../../../../../../base/common/arrays.js';
 import { BugIndicatingError } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, autorunWithStore, derived, IObservable } from '../../../../../../base/common/observable.js';
+import { addConnectorLineStarts } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
 import { localize } from '../../../../../../nls.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
@@ -216,6 +217,9 @@ export class ResultCodeEditorView extends CodeEditorView {
 
 					if (diff.rangeMappings) {
 						for (const d of diff.rangeMappings) {
+							if (viewModel.curvedConnectors.read(reader)) {
+								addConnectorLineStarts(result, d.outputRange);
+							}
 							result.push({
 								range: d.outputRange,
 								options: {
