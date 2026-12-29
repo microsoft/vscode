@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IMarkerData, MarkerSeverity } from '../../common/markers.js';
@@ -146,6 +147,40 @@ suite('Marker Service', () => {
 			});
 		});
 	}
+
+	test('statistics only keep resources that have markers', async () => {
+		service = new markerService.MarkerService();
+		const resource = URI.parse('file:///path/file.cs');
+		const otherResource = URI.parse('file:///path/other.cs');
+		const snapshot = () => {
+			const { errors, warnings } = service.getStatistics();
+			// The totals hide resources that are kept without markers.
+			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers
+			return { errors, warnings, resources: service['_stats']['_data'].size };
+		};
+		const change = async (resource: URI, markers: IMarkerData[]) => {
+			const changed = Event.toPromise(service.onMarkerChanged);
+			service.changeOne('owner', resource, markers);
+			await changed;
+			return snapshot();
+		};
+
+		assert.deepStrictEqual([
+			await change(resource, [randomMarkerData()]),
+			await change(otherResource, [randomMarkerData(MarkerSeverity.Warning)]),
+			await change(resource, []),
+			await change(resource, [randomMarkerData()]),
+			await change(resource, []),
+			await change(otherResource, []),
+		], [
+			{ errors: 1, warnings: 0, resources: 1 },
+			{ errors: 1, warnings: 1, resources: 2 },
+			{ errors: 0, warnings: 1, resources: 1 },
+			{ errors: 1, warnings: 1, resources: 2 },
+			{ errors: 0, warnings: 1, resources: 1 },
+			{ errors: 0, warnings: 0, resources: 0 },
+		]);
+	});
 
 	test('changeAll sends event for cleared', () => {
 
