@@ -7,6 +7,7 @@ import { strictEqual } from 'assert';
 import { fromNow, fromNowByDay, getDurationString, getExpirationTime, getRemainingTimeInSeconds, isExpired, safeIntl } from '../../common/date.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from './utils.js';
 import { LANGUAGE_DEFAULT } from '../../common/platform.js';
+import { runWithFakedTimers } from './virtualScheduling/index.js';
 
 suite('Date', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -58,7 +59,7 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 350 * 24 * 60 * 60 * 1000), '1 yr');
 			strictEqual(fromNow(Date.now() - 340 * 24 * 60 * 60 * 1000), '11 mos');
 		});
-		test('exact rollover cutoffs round into the next unit', () => {
+		test('exact rollover cutoffs round into the next unit', () => runWithFakedTimers({ startTime: Date.UTC(2026, 0, 1) }, async () => {
 			// each unit owns the durations that round into it, so the exact rounding
 			// cutoffs must not keep the previous unit's label: one second below the
 			// cutoff stays with the old unit, at the cutoff the value rounds into the
@@ -74,7 +75,7 @@ suite('Date', () => {
 			strictEqual(fromNow(Date.now() - 30 * 24 * 60 * 60 * 1000), '1 mo');
 			strictEqual(fromNow(Date.now() - 344 * 24 * 60 * 60 * 1000 - 23 * 60 * 60 * 1000 - 59 * 60 * 1000 - 59 * 1000), '11 mos');
 			strictEqual(fromNow(Date.now() - 345 * 24 * 60 * 60 * 1000), '1 yr');
-		});
+		}));
 	});
 
 	suite('fromNowByDay', () => {
