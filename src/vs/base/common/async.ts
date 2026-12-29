@@ -1576,11 +1576,11 @@ export let _runWhenIdle: (targetWindow: IdleApi, callback: (idle: IdleDeadline) 
 				if (disposed) {
 					return;
 				}
-				const end = Date.now() + IDLE_FALLBACK_BUDGET_MS;
+				const end = performance.now() + IDLE_FALLBACK_BUDGET_MS;
 				const deadline: IdleDeadline = {
 					didTimeout: true,
 					timeRemaining() {
-						return Math.max(0, end - Date.now());
+						return Math.max(0, end - performance.now());
 					}
 				};
 				runner(Object.freeze(deadline));

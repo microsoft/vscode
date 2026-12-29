@@ -208,7 +208,7 @@ suite('Contributions', () => {
 		}
 
 		test('creates more than one contribution per callback when the idle callback timed out', async () => {
-			const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+			const clock = sinon.useFakeTimers({ toFake: ['performance'] });
 			try {
 				const { registry, created, runners } = setupIdleTest(3);
 				assert.strictEqual(runners.length, 1);
@@ -226,7 +226,7 @@ suite('Contributions', () => {
 		test('reschedules when the budget of a timed out idle callback is used up', async () => {
 			// Each contribution takes a bit more than half of the budget, so
 			// a timed out callback runs out of budget after two contributions.
-			const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+			const clock = sinon.useFakeTimers({ toFake: ['performance'] });
 			try {
 				const step = Math.ceil(IDLE_FALLBACK_BUDGET_MS * 0.6);
 				const { registry, created, runners } = setupIdleTest(3, () => clock.tick(step));

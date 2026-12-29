@@ -330,8 +330,8 @@ export class WorkbenchContributionsRegistry extends Disposable implements IWorkb
 			// time, so without a budget only one contribution would be created
 			// per timeout. This matters for windows that never get idle
 			// periods, such as windows that are never shown.
-			const forcedDeadline = idle.didTimeout ? Date.now() + IDLE_FALLBACK_BUDGET_MS : 0;
-			const timeRemaining = () => Math.max(idle.timeRemaining(), forcedDeadline - Date.now());
+			const forcedDeadline = idle.didTimeout ? performance.now() + IDLE_FALLBACK_BUDGET_MS : 0;
+			const timeRemaining = () => Math.max(idle.timeRemaining(), forcedDeadline - performance.now());
 
 			while (i < contributions.length) {
 				const contribution = contributions[i++];
