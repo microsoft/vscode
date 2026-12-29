@@ -71,7 +71,7 @@ export class MainThreadTunnelService extends Disposable implements MainThreadTun
 	async $registerPortsAttributesProvider(selector: PortAttributesSelector, providerHandle: number): Promise<void> {
 		this.portsAttributesProviders.set(providerHandle, selector);
 		if (!this._alreadyRegistered) {
-			this.remoteExplorerService.tunnelModel.addAttributesProvider(this);
+			this._register(this.remoteExplorerService.tunnelModel.addAttributesProvider(this));
 			this._alreadyRegistered = true;
 		}
 	}

@@ -228,6 +228,24 @@ suite('TunnelModel', () => {
 		return Array.from(model.detected.values()).map(tunnel => ({ port: tunnel.remotePort, name: tunnel.name, protocol: tunnel.protocol, localUri: tunnel.localUri.toString() }));
 	}
 
+	test('does not ask a removed attributes provider', async () => {
+		const { model } = createModel({});
+		const asked: string[] = [];
+		const addProvider = (name: string) => model.addAttributesProvider({
+			async providePortAttributes() {
+				asked.push(name);
+				return [];
+			}
+		});
+		const first = addProvider('first');
+		store.add(addProvider('second'));
+
+		first.dispose();
+		await model.getAttributes([{ host: 'localhost', port: 3000 }]);
+
+		assert.deepStrictEqual(asked, ['second']);
+	});
+
 	test('applies the configured label and protocol to environment tunnels, also after the setting changes', async () => {
 		const { model, environmentTunnels, changeSetting } = createModel({ '3000': { label: 'Web', protocol: TunnelProtocol.Https } });
 		model.addEnvironmentTunnels([

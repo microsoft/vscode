@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as nls from '../../../../nls.js';
+import { insert } from '../../../../base/common/arrays.js';
 import { debounce } from '../../../../base/common/decorators.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { hash } from '../../../../base/common/hash.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -1094,7 +1095,7 @@ export class TunnelModel extends Disposable {
 		return mergedAttributes;
 	}
 
-	addAttributesProvider(provider: PortAttributesProvider) {
-		this.portAttributesProviders.push(provider);
+	addAttributesProvider(provider: PortAttributesProvider): IDisposable {
+		return toDisposable(insert(this.portAttributesProviders, provider));
 	}
 }
