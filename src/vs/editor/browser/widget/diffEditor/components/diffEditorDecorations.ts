@@ -12,7 +12,7 @@ import { DiffEditorViewModel } from '../diffEditorViewModel.js';
 import { DiffEditorWidget } from '../diffEditorWidget.js';
 import { connectorPadding } from '../features/curvedConnectors.js';
 import { MovedBlocksLinesFeature } from '../features/movedBlocksLinesFeature.js';
-import { diffAddDecoration, diffAddDecorationEmpty, diffDeleteDecoration, diffDeleteDecorationEmpty, diffLineAddDecorationBackground, diffLineAddDecorationBackgroundWithIndicator, diffLineDeleteDecorationBackground, diffLineDeleteDecorationBackgroundWithIndicator, diffWholeLineAddDecoration, diffWholeLineDeleteDecoration } from '../registrations.contribution.js';
+import { diffAddDecoration, diffAddDecorationEmpty, diffDeleteDecoration, diffDeleteDecorationEmpty, diffLineAddDecorationBackground, diffLineAddDecorationBackgroundWithIndicator, diffLineDeleteDecorationBackground, diffLineDeleteDecorationBackgroundWithIndicator, diffLineModifyDecorationBackground, diffWholeLineAddDecoration, diffWholeLineDeleteDecoration } from '../registrations.contribution.js';
 import { applyObservableDecorations } from '../utils.js';
 import { EditorLayoutInfo } from '../../../../common/config/editorOptions.js';
 import { Range } from '../../../../common/core/range.js';
@@ -42,18 +42,24 @@ export class DiffEditorDecorations extends Disposable {
 		const renderIndicators = this._options.renderIndicators.read(reader);
 		const showEmptyDecorations = this._options.showEmptyDecorations.read(reader);
 		const curved = this._options.curvedConnectors.read(reader);
+		const removedLine = renderIndicators && !curved ? diffLineDeleteDecorationBackgroundWithIndicator : diffLineDeleteDecorationBackground;
+		const addedLine = renderIndicators ? diffLineAddDecorationBackgroundWithIndicator : diffLineAddDecorationBackground;
+		// In a replacement the empty marker shows what happened in the opposite pane.
+		const emptyOriginal = curved ? diffAddDecorationEmpty : diffDeleteDecorationEmpty;
+		const emptyModified = curved ? diffDeleteDecorationEmpty : diffAddDecorationEmpty;
 
 		const originalDecorations: IModelDeltaDecoration[] = [];
 		const modifiedDecorations: IModelDeltaDecoration[] = [];
 		if (!movedTextToCompare) {
 			for (const m of diff.mappings) {
+				const replacement = curved && !m.lineRangeMapping.original.isEmpty && !m.lineRangeMapping.modified.isEmpty;
 				if (!m.lineRangeMapping.original.isEmpty) {
-					originalDecorations.push({ range: m.lineRangeMapping.original.toInclusiveRange()!, options: renderIndicators ? diffLineDeleteDecorationBackgroundWithIndicator : diffLineDeleteDecorationBackground });
+					originalDecorations.push({ range: m.lineRangeMapping.original.toInclusiveRange()!, options: replacement ? diffLineModifyDecorationBackground : removedLine });
 				} else if (curved) {
 					originalDecorations.push(boundaryDecoration(m.lineRangeMapping.original.startLineNumber, diffModel.model.original.getLineCount(), 'diff-insert-boundary', this._editors.originalObs.layoutInfo.read(reader)));
 				}
 				if (!m.lineRangeMapping.modified.isEmpty) {
-					modifiedDecorations.push({ range: m.lineRangeMapping.modified.toInclusiveRange()!, options: renderIndicators ? diffLineAddDecorationBackgroundWithIndicator : diffLineAddDecorationBackground });
+					modifiedDecorations.push({ range: m.lineRangeMapping.modified.toInclusiveRange()!, options: replacement ? diffLineModifyDecorationBackground : addedLine });
 				} else if (curved) {
 					modifiedDecorations.push(boundaryDecoration(m.lineRangeMapping.modified.startLineNumber, diffModel.model.modified.getLineCount(), 'diff-delete-boundary', this._editors.modifiedObs.layoutInfo.read(reader)));
 				}
@@ -70,10 +76,10 @@ export class DiffEditorDecorations extends Disposable {
 					for (const i of m.lineRangeMapping.innerChanges || []) {
 						// Don't show empty markers outside the line range
 						if (m.lineRangeMapping.original.contains(i.originalRange.startLineNumber)) {
-							originalDecorations.push({ range: i.originalRange, options: (i.originalRange.isEmpty() && showEmptyDecorations) ? diffDeleteDecorationEmpty : diffDeleteDecoration });
+							originalDecorations.push({ range: i.originalRange, options: (i.originalRange.isEmpty() && showEmptyDecorations) ? emptyOriginal : diffDeleteDecoration });
 						}
 						if (m.lineRangeMapping.modified.contains(i.modifiedRange.startLineNumber)) {
-							modifiedDecorations.push({ range: i.modifiedRange, options: (i.modifiedRange.isEmpty() && showEmptyDecorations && !useInlineDiff) ? diffAddDecorationEmpty : diffAddDecoration });
+							modifiedDecorations.push({ range: i.modifiedRange, options: (i.modifiedRange.isEmpty() && showEmptyDecorations && !useInlineDiff) ? emptyModified : diffAddDecoration });
 						}
 						if (useInlineDiff) {
 							const deletedText = diffModel!.model.original.getValueInRange(i.originalRange);
@@ -138,11 +144,15 @@ export class DiffEditorDecorations extends Disposable {
 
 function boundaryDecoration(line: number, lineCount: number, blockClassName: string, layout: EditorLayoutInfo): IModelDeltaDecoration {
 	const at = Math.min(line, lineCount);
+	const padding = connectorPadding(layout);
+	// The two one-pixel edges of the band meet here. Keep both visible at BOF.
+	padding[0] = line === 1 ? 0 : 1;
+	padding[2] = 2 - padding[0];
 	return {
 		range: new Range(at, 1, at, 1),
 		options: {
 			description: 'diff-boundary', blockClassName, blockIsAfterEnd: line > lineCount,
-			blockPadding: connectorPadding(layout)
+			blockPadding: padding
 		}
 	};
 }

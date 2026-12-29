@@ -1106,6 +1106,7 @@ export interface IEnvironmentalOptions {
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
 	readonly rightLineNumbersInset?: number;
+	readonly scrollbarOnLeft?: boolean;
 	readonly emptySelectionClipboard: boolean;
 	readonly pixelRatio: number;
 	readonly tabFocusMode: boolean;
@@ -2761,6 +2762,7 @@ export interface EditorLayoutInfoComputerEnv {
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
 	readonly rightLineNumbersInset?: number;
+	readonly scrollbarOnLeft?: boolean;
 	readonly typicalHalfwidthCharacterWidth: number;
 	readonly maxDigitWidth: number;
 	readonly pixelRatio: number;
@@ -2868,6 +2870,7 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			viewLineCount: env.viewLineCount,
 			lineNumbersDigitCount: env.lineNumbersDigitCount,
 			rightLineNumbersInset: env.rightLineNumbersInset,
+			scrollbarOnLeft: env.scrollbarOnLeft,
 			typicalHalfwidthCharacterWidth: env.fontInfo.typicalHalfwidthCharacterWidth,
 			maxDigitWidth: env.fontInfo.maxDigitWidth,
 			pixelRatio: env.pixelRatio,
@@ -3135,17 +3138,17 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			glyphMarginWidth = lineHeight * env.glyphMarginDecorationLaneCount;
 		}
 
-		// In comparison panes only the number column changes sides. Keep glyphs
-		// and folding controls in place, and reserve room for any actions.
+		// Keep comparison actions and line numbers at the inner edge, leaving
+		// glyphs and the fold controls clear of the outer scrollbar.
 		const numbersOnRight = env.rightLineNumbersInset !== undefined && showLineNumbers && !minimap.enabled;
 		const numberPadding = numbersOnRight ? 7 : 0;
 
-		let glyphMarginLeft = 0;
+		let glyphMarginLeft = env.scrollbarOnLeft ? verticalScrollbarWidth : 0;
 		let lineNumbersLeft = glyphMarginLeft + glyphMarginWidth;
 		let decorationsLeft = lineNumbersLeft + (numbersOnRight ? 0 : lineNumbersWidth);
 		let contentLeft = decorationsLeft + lineDecorationsWidth;
 
-		const remainingWidth = outerWidth - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth
+		const remainingWidth = outerWidth - glyphMarginLeft - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth
 			- (numbersOnRight ? env.rightLineNumbersInset! + 2 * numberPadding : 0);
 
 		let isWordWrapMinified = false;

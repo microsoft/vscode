@@ -22,8 +22,8 @@ import { DiffEditorOptions } from '../diffEditorOptions.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 
 export class DiffEditorEditors extends Disposable {
-	public static readonly connectorActionWidth = 22;
-	public static readonly stageActionInset = 5;
+	private static readonly connectorActionWidth = 26;
+	public static readonly connectorTextGap = 6;
 	public readonly original;
 	public readonly modified;
 
@@ -96,11 +96,11 @@ export class DiffEditorEditors extends Disposable {
 			_options.editorOptions.read(reader);
 
 			this._options.renderSideBySide.read(reader);
-			this._options.curvedConnectors.read(reader);
+			const curved = this._options.curvedConnectors.read(reader);
 
 			this.modified.updateOptions(this._adjustOptionsForRightHandSide(reader, changeSummary));
 			this.original.updateOptions(this._adjustOptionsForLeftHandSide(reader, changeSummary));
-			this.original.setLineNumbersOnRight(this._options.leftLineNumbersOnRight.read(reader), DiffEditorEditors.connectorActionWidth);
+			this.original.setComparisonLayout(curved, this._options.leftLineNumbersOnRight.read(reader) ? DiffEditorEditors.connectorActionWidth : undefined);
 		}));
 	}
 
@@ -156,7 +156,9 @@ export class DiffEditorEditors extends Disposable {
 			result.unicodeHighlight = this._options.editorOptions.get().unicodeHighlight || {};
 			result.wordWrapOverride1 = this._options.diffWordWrap.get();
 		}
-		result.glyphMargin = this._options.renderSideBySide.get();
+		const curved = this._options.curvedConnectors.get();
+		result.glyphMargin = this._options.renderSideBySide.get() && (!curved || this._options.hideUnchangedRegions.get());
+		result.lineDecorationsWidth = curved ? (result.glyphMargin ? 0 : DiffEditorEditors.connectorTextGap) : this._options.editorOptions.get().lineDecorationsWidth;
 
 		if (changedOptions.originalAriaLabel) {
 			result.ariaLabel = changedOptions.originalAriaLabel;
@@ -178,7 +180,7 @@ export class DiffEditorEditors extends Disposable {
 		result.revealHorizontalRightPadding = EditorOptions.revealHorizontalRightPadding.defaultValue + OverviewRulerFeature.ENTIRE_DIFF_OVERVIEW_WIDTH;
 		const decorationsWidth = this._options.editorOptions.get().lineDecorationsWidth;
 		result.lineDecorationsWidth = this._options.leftLineNumbersOnRight.get()
-			? Math.max(DiffEditorEditors.connectorActionWidth + DiffEditorEditors.stageActionInset, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
+			? Math.max(DiffEditorEditors.connectorActionWidth + 2 + DiffEditorEditors.connectorTextGap, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
 			: decorationsWidth;
 		result.scrollbar!.verticalHasArrows = false;
 		result.extraEditorClassName = 'modified-in-monaco-diff-editor';
@@ -201,7 +203,7 @@ export class DiffEditorEditors extends Disposable {
 
 		// Clone scrollbar options before changing them
 		clonedOptions.scrollbar = { ...(clonedOptions.scrollbar || {}) };
-		clonedOptions.folding = this._options.curvedConnectors.get() && (this._options.editorOptions.get().folding ?? true);
+		clonedOptions.folding = false;
 		clonedOptions.codeLens = this._options.diffCodeLens.get();
 		clonedOptions.fixedOverflowWidgets = true;
 

@@ -1472,8 +1472,8 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		}
 	}
 
-	public setLineNumbersOnRight(onRight: boolean, inset = 0): void {
-		this._configuration.setLineNumbersOnRight(onRight, inset);
+	public setComparisonLayout(scrollbarOnLeft: boolean, rightLineNumbersInset?: number): void {
+		this._configuration.setComparisonLayout(scrollbarOnLeft, rightLineNumbersInset);
 	}
 
 	public getLayoutInfo(): EditorLayoutInfo {

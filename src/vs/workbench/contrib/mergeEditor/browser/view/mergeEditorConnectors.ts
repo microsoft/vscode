@@ -91,7 +91,7 @@ export class MergeEditorConnectors extends Disposable {
 
 		const result = resultCodeEditorView.editor;
 		const connectors = this._register(new CurvedConnectors(
-			left ? input.editor : result, left ? result : input.editor, { width: 76, controls: left ? 'left' : 'right' }, changes,
+			left ? input.editor : result, left ? result : input.editor, { width: 70, controls: left ? 'left' : 'right' }, changes,
 			(item, path, actions, store) => {
 				if (item.range) {
 					this.createActions(item.range, input, left, path, actions, store);
@@ -101,6 +101,13 @@ export class MergeEditorConnectors extends Disposable {
 			}
 		));
 		input.gutter.appendChild(connectors.element);
+		this._register(autorun(reader => {
+			const sashes = input.boundarySashes.read(reader);
+			const sash = left ? sashes.right : sashes.left;
+			if (sash) {
+				reader.store.add(connectors.linkSash(sash));
+			}
+		}));
 	}
 
 	private createActions(range: ModifiedBaseRange, input: InputCodeEditorView, left: boolean, path: SVGElement, container: HTMLElement, store: DisposableStore): void {

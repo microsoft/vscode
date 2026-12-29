@@ -5,6 +5,7 @@
 
 import { $, addDisposableListener, AnimationFrameScheduler, EventType } from '../../../../../base/browser/dom.js';
 import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
+import { Orientation, Sash } from '../../../../../base/browser/ui/sash/sash.js';
 import { findFirstIdxMonotonousOrArrLen } from '../../../../../base/common/arraysFind.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { clamp } from '../../../../../base/common/numbers.js';
@@ -41,12 +42,18 @@ function extent(editor: ICodeEditor, range: LineRange): [number, number] {
 
 class Connector extends Disposable {
 	readonly path = $.SVG('path');
+	readonly edges?: SVGPathElement;
 	readonly actions = $('div.connector-actions');
 
-	constructor(svg: SVGElement, container: HTMLElement) {
+	constructor(svg: SVGElement, container: HTMLElement, drawEdges: boolean) {
 		super();
 		svg.appendChild(this.path);
 		this._register(toDisposable(() => this.path.remove()));
+		if (drawEdges) {
+			this.edges = $.SVG('path', { class: 'connector-edges' });
+			svg.appendChild(this.edges);
+			this._register(toDisposable(() => this.edges?.remove()));
+		}
 		container.appendChild(this.actions);
 		this._register(toDisposable(() => this.actions.remove()));
 	}
@@ -62,16 +69,22 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 	readonly element = $('div.curved-connectors');
 	private readonly svg = $.SVG('svg', { 'aria-hidden': 'true', preserveAspectRatio: 'none' });
 	private readonly visible = this._register(new DisposableMap<T, Connector>());
-	private static nextGradientId = 0;
+	private leftMargin = 0;
+	private rightMargin = 0;
 
-	/** Keep a replacement as one native hunk, with the theme's removal and addition colors at its ends. */
-	public useDiffColors(): void {
-		const id = 'diff-change-' + CurvedConnectors.nextGradientId++;
-		this.svg.prepend($.SVG('defs', {}, $.SVG('linearGradient', { id },
-			$.SVG('stop', { offset: '0%', class: 'removed' }),
-			$.SVG('stop', { offset: '100%', class: 'added' }),
-		)));
-		this.element.style.setProperty('--diff-connector-fill', `url(#${id})`);
+	/** Forward drags and double-clicks to the editor's existing split view. */
+	public linkSash(target: Sash): Sash {
+		const size = this.layout.width;
+		const sash = new Sash(this.element, { getVerticalSashLeft: () => size / 2 }, { orientation: Orientation.VERTICAL, size });
+		sash.linkedSash = target;
+		return sash;
+	}
+
+	public setMargins(left: number, right: number): void {
+		this.leftMargin = left;
+		this.rightMargin = right;
+		this.element.style.setProperty('--diff-connector-left', left + 'px');
+		this.element.style.setProperty('--diff-connector-right', right + 'px');
 	}
 
 	constructor(
@@ -86,6 +99,11 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		this.element.classList.add('controls-' + layout.controls);
 		this.element.appendChild(this.svg);
 		this._register(toDisposable(() => this.element.remove()));
+		for (const [editor, className] of [[left, 'before-connector'], [right, 'after-connector']] as const) {
+			const container = editor.getContainerDomNode();
+			container.classList.add(className);
+			this._register(toDisposable(() => container.classList.remove(className)));
+		}
 
 		const redraw = this._register(new AnimationFrameScheduler(this.element, () => this.render()));
 		for (const editor of [left, right]) {
@@ -125,10 +143,13 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		const firstRight = findFirstIdxMonotonousOrArrLen(changes, m => lineBoundary(this.right, m.modified.endLineNumberExclusive) >= rightTop);
 		const stale = new Set(this.visible.keys());
 		const { width: w, controls } = this.layout;
+		const isDiff = controls === 'both' || controls === 'margins';
 		this.svg.setAttribute('viewBox', `0 0 ${w} ${height}`);
 		const start = controls === 'both' ? 22 : controls === 'left' ? 40 : 0;
 		const end = controls === 'both' ? w - 22 : controls === 'right' ? w - 40 : w;
 		const mid = (start + end) / 2;
+		const upper = (left: number, right: number) => `H${start} C${mid} ${left} ${mid} ${right} ${end} ${right}`;
+		const lower = (left: number, right: number) => `H${end} C${mid} ${right} ${mid} ${left} ${start} ${left}`;
 		const leftHeight = this.left.getOption(EditorOption.lineHeight);
 		const rightHeight = this.right.getOption(EditorOption.lineHeight);
 		for (let i = Math.min(firstLeft, firstRight); i < changes.length; i++) {
@@ -147,18 +168,31 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			stale.delete(item);
 			let connector = this.visible.get(item);
 			if (!connector) {
-				connector = new Connector(this.svg, this.element);
+				connector = new Connector(this.svg, this.element, isDiff);
 				this.visible.set(item, connector);
 				this.create(item, connector.path, connector.actions, connector.store);
 			}
-			connector.path.setAttribute('d', `M0 ${a} H${start} C${mid} ${a} ${mid} ${c} ${end} ${c} H${w} V${d} H${end} C${mid} ${d} ${mid} ${b} ${start} ${b} H0 Z`);
+			const topLeft = isDiff && item.original.isEmpty && item.original.startLineNumber > 1 ? a - 1 : a;
+			const topRight = isDiff && item.modified.isEmpty && item.modified.startLineNumber > 1 ? c - 1 : c;
+			const bottomLeft = isDiff && item.original.isEmpty ? topLeft + 2 : b;
+			const bottomRight = isDiff && item.modified.isEmpty ? topRight + 2 : d;
+			connector.path.setAttribute('d', `M0 ${topLeft} ${upper(topLeft, topRight)} H${w} V${bottomRight} ${lower(bottomLeft, bottomRight)} H0 Z`);
+			if (connector.edges) {
+				// Open paths continue through the number columns without outlining the
+				// vertical joins. Empty endpoints already have a full-width decoration.
+				const x1 = item.original.isEmpty ? 0 : -this.leftMargin;
+				const x2 = item.modified.isEmpty ? w : w + this.rightMargin;
+				connector.edges.setAttribute('d',
+					`M${x1} ${topLeft + 0.5} ${upper(topLeft + 0.5, topRight + 0.5)} H${x2} ` +
+					`M${x2} ${bottomRight - 0.5} ${lower(bottomLeft - 0.5, bottomRight - 0.5)} H${x1}`);
+			}
 
 			// The actions follow their own first line, including when the other
 			// endpoint is offscreen. Pin only within the extent of a tall hunk.
 			const left = actionPosition(a, b, leftHeight, height);
 			const right = actionPosition(c, d, rightHeight, height);
 			connector.actions.style.top = (controls === 'right' ? right : left) + 'px';
-			if (controls === 'both' || controls === 'margins') {
+			if (isDiff) {
 				connector.actions.style.setProperty('--diff-connector-action-offset', (right - left) + 'px');
 			}
 		}

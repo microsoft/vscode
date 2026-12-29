@@ -299,7 +299,11 @@
 
 .monaco-workbench .merge-editor.with-curved-connectors {
 	.code-view.input > .container > .gutter {
-		width: 76px;
+		width: 70px;
+	}
+
+	.monaco-split-view2.horizontal > .sash-container > .monaco-sash.vertical::before {
+		display: none;
 	}
 
 	.code-view.input.left-input > .container > .gutter {
@@ -360,7 +364,7 @@
 
 		.action-label.codicon {
 			color: var(--vscode-editor-foreground);
-			padding: 1px;
+			padding: 2px;
 			font-size: var(--vscode-codiconFontSize);
 		}
 

@@ -54,6 +54,7 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 	private _viewLineCount: number = 1;
 	private _lineNumbersDigitCount: number = 1;
 	private _rightLineNumbersInset: number | undefined;
+	private _scrollbarOnLeft = false;
 	private _reservedHeight: number = 0;
 	private _glyphMarginDecorationLaneCount: number = 1;
 	private _targetWindowId: number;
@@ -135,6 +136,7 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 			viewLineCount: this._viewLineCount,
 			lineNumbersDigitCount: this._lineNumbersDigitCount,
 			rightLineNumbersInset: this._rightLineNumbersInset,
+			scrollbarOnLeft: this._scrollbarOnLeft,
 			emptySelectionClipboard: partialEnv.emptySelectionClipboard,
 			pixelRatio: partialEnv.pixelRatio,
 			tabFocusMode: this._validatedOptions.get(EditorOption.tabFocusMode) || TabFocus.getTabFocusMode(),
@@ -210,10 +212,10 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		this._recomputeOptions();
 	}
 
-	public setLineNumbersOnRight(onRight: boolean, inset = 0): void {
-		const value = onRight ? inset : undefined;
-		if (this._rightLineNumbersInset !== value) {
-			this._rightLineNumbersInset = value;
+	public setComparisonLayout(scrollbarOnLeft: boolean, rightLineNumbersInset?: number): void {
+		if (this._scrollbarOnLeft !== scrollbarOnLeft || this._rightLineNumbersInset !== rightLineNumbersInset) {
+			this._scrollbarOnLeft = scrollbarOnLeft;
+			this._rightLineNumbersInset = rightLineNumbersInset;
 			this._recomputeOptions();
 		}
 	}

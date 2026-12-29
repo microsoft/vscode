@@ -22,6 +22,7 @@ import { DiffEditorViewModel, UnchangedRegion } from '../../../browser/widget/di
 import { EditorGutter } from '../../../browser/widget/diffEditor/utils/editorGutter.js';
 import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
+import { EditorOption } from '../../../common/config/editorOptions.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
 import { EditorContextKeys } from '../../../common/editorContextKeys.js';
@@ -134,8 +135,41 @@ suite('DiffEditorWidget2', () => {
 			right.setScrollTop(right.getTopForLineNumber(550));
 			await frame();
 			assert.strictEqual(left.getScrollTop(), 0);
-			const count = container.querySelectorAll('.curved-connectors path').length;
+			const count = container.querySelectorAll('.curved-connectors .modify').length;
 			assert.ok(count > 7 && count <= 16, `Expected two viewports of changes, got ${count}`);
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
+	test('curved replacements share a line tint and mark word edits on the correct side', async () => {
+		const { widget, container, left, right, frame } = createSideBySideDiff(
+			'const total = base;\nsame\nconst fee = amount + tax;',
+			'const total = base + tax;\nsame\nconst fee = amount;',
+		);
+		try {
+			widget.updateOptions({ experimental: { curvedConnectors: true } });
+			await widget.waitForDiff();
+			await frame();
+			left.render(true);
+			right.render(true);
+			assert.strictEqual(container.querySelectorAll('.curved-connectors .modify').length, 2);
+			assert.ok(container.querySelector('.original .line-modify'));
+			assert.ok(container.querySelector('.modified .line-modify'));
+			assert.ok(container.querySelector('.original .char-insert.diff-range-empty'));
+			assert.ok(container.querySelector('.original .char-delete:not(.diff-range-empty)'));
+			assert.ok(container.querySelector('.modified .char-delete.diff-range-empty'));
+			assert.ok(container.querySelector('.modified .char-insert:not(.diff-range-empty)'));
+			for (const edges of container.querySelectorAll('.connector-edges')) {
+				const d = edges.getAttribute('d')!;
+				assert.strictEqual(d.split('M').length, 3);
+				assert.doesNotMatch(d, /[VZ]/);
+			}
+			widget.updateOptions({ experimental: { curvedConnectors: false } });
+			await frame();
+			assert.strictEqual(container.querySelector('.line-modify'), null);
+			assert.ok(container.querySelector('.original .line-delete'));
+			assert.ok(container.querySelector('.modified .line-insert'));
 		} finally {
 			widget.setDiffModel(null);
 		}
@@ -156,12 +190,18 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(left.getTopForLineNumber(2), 20);
 			assert.strictEqual(right.getTopForLineNumber(4), 60);
 			assert.ok(initial > left.getTopForLineNumber(2));
-			assert.strictEqual(container.querySelectorAll('.curved-connectors path').length, 2);
+			assert.strictEqual(container.querySelectorAll('.curved-connectors .connector-edges').length, 2);
 			assert.strictEqual(container.querySelectorAll('.curved-connectors .revertButton').length, 2);
-			assert.ok(container.querySelector('.curved-connectors .insert')!.getAttribute('d')!.startsWith('M0 20 '));
+			assert.ok(container.querySelector('.curved-connectors .insert')!.getAttribute('d')!.startsWith('M0 19 '));
+			assert.strictEqual(container.querySelector('.diff-insert-boundary')?.getBoundingClientRect().height, 2);
+			assert.strictEqual(container.querySelector('.diff-delete-boundary')?.getBoundingClientRect().height, 2);
 			assert.ok(container.querySelector('.curved-connectors .delete'));
 			assert.deepStrictEqual(widget.getLineChanges(), changes);
 			const layout = left.getLayoutInfo();
+			assert.strictEqual(layout.glyphMarginLeft, layout.verticalScrollbarWidth);
+			assert.strictEqual(left.getOption(EditorOption.folding), false);
+			assert.strictEqual(right.getOption(EditorOption.folding), false);
+			assert.ok(container.querySelector('.curved-connectors > .monaco-sash'));
 			assert.ok(layout.lineNumbersLeft > layout.contentLeft + layout.contentWidth);
 			assert.ok(layout.lineNumbersLeft + layout.lineNumbersWidth <= layout.width);
 			assert.ok(right.getLayoutInfo().lineNumbersLeft < right.getLayoutInfo().contentLeft);
@@ -169,7 +209,7 @@ suite('DiffEditorWidget2', () => {
 			const number = left.getDomNode()!.querySelector('.line-numbers')!.getBoundingClientRect();
 			assert.strictEqual(left.getTargetAtClientPoint(number.right - 10, number.top + 8)?.type, MouseTargetType.GUTTER_LINE_NUMBERS);
 			widget.updateOptions({ experimental: { leftLineNumbersOnRight: false } });
-			assert.strictEqual(left.getLayoutInfo().lineNumbersLeft, originalNumbersLeft);
+			assert.strictEqual(left.getLayoutInfo().lineNumbersLeft, layout.verticalScrollbarWidth + layout.glyphMarginWidth);
 			assert.ok(container.querySelector('.curved-connectors'));
 			widget.updateOptions({ experimental: { leftLineNumbersOnRight: true } });
 
@@ -188,6 +228,7 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(container.querySelector('.curved-connectors'), null);
 			assert.strictEqual(left.getTopForLineNumber(2), initial);
 			assert.strictEqual(left.getLayoutInfo().lineNumbersLeft, originalNumbersLeft);
+			assert.strictEqual(left.getLayoutInfo().glyphMarginLeft, 0);
 			assert.ok(zone.isConnected);
 			widget.updateOptions({ experimental: { curvedConnectors: true } });
 			await frame();

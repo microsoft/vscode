@@ -20,8 +20,18 @@
 
 	> .connector-actions {
 		position: absolute;
+		z-index: 1;
 		left: 50%;
 		transform: translate(-50%, -50%);
+		pointer-events: none;
+
+		.action-item {
+			pointer-events: auto;
+		}
+	}
+
+	> .monaco-sash.vertical {
+		z-index: 0;
 	}
 
 	/* A pair of theme chevrons shares a single native button and hit target. */
@@ -48,63 +58,117 @@
 	}
 }
 
+/* The native sash handles dragging. Only the cursor changes on hover. */
+.curved-connectors > .monaco-sash.vertical::before,
+.monaco-diff-editor.with-curved-connectors > .monaco-sash.vertical::before {
+	display: none;
+}
+
+/* Separate text from the comparison controls without breaking up the bands. */
+.before-connector > .monaco-editor > .overflow-guard > .editor-scrollable::after,
+.after-connector > .monaco-editor > .overflow-guard > .margin::after {
+	content: '';
+	position: absolute;
+	z-index: 1;
+	inset-block: 0;
+	width: 1px;
+	background: var(--vscode-surface-border, var(--vscode-diffEditor-border, var(--vscode-widget-border)));
+	pointer-events: none;
+}
+
+.before-connector > .monaco-editor > .overflow-guard > .editor-scrollable::after {
+	right: 0;
+}
+
+.after-connector > .monaco-editor > .overflow-guard > .margin::after {
+	right: 5px;
+}
+
+/* Keep the native scrollbar and its overview ruler together on the outer
+   edge of the first editor. The overflow guard is their containing block. */
+.before-connector:not(.after-connector) > .monaco-editor > .overflow-guard {
+	contain: paint;
+
+	> .editor-scrollable > :is(.scrollbar.vertical, .decorationsOverviewRuler) {
+		position: fixed !important;
+		left: 0;
+	}
+}
+
 /* High contrast themes can use transparent fills and rely on outlines. */
-.hc-black .curved-connectors path,
-.hc-light .curved-connectors path {
-	stroke: var(--vscode-contrastBorder, currentColor);
+:is(.hc-black, .hc-light) .curved-connectors {
+	--diff-connector-outline: var(--vscode-contrastBorder, currentColor);
+
+	&:is(.controls-left, .controls-right) path {
+		stroke: var(--diff-connector-outline);
+	}
 }
 
 .monaco-diff-editor.side-by-side > .curved-connectors {
 	position: absolute;
 	top: 0;
+	z-index: 2;
+	overflow: visible;
+	clip-path: inset(0 calc(-1 * var(--diff-connector-right)) 0 calc(-1 * var(--diff-connector-left)));
 
-	.removed {
-		stop-color: var(--diff-connector-removed);
-	}
-
-	.added {
-		stop-color: var(--diff-connector-added);
+	> svg {
+		overflow: visible;
 	}
 
 	.insert {
 		fill: var(--diff-connector-added);
+
+		+ .connector-edges {
+			stroke: var(--diff-connector-added-edge);
+		}
 	}
 
 	.delete {
 		fill: var(--diff-connector-removed);
+
+		+ .connector-edges {
+			stroke: var(--diff-connector-removed-edge);
+		}
 	}
 
 	.modify {
-		fill: var(--diff-connector-fill);
+		fill: var(--diff-connector-modified);
+
+		+ .connector-edges {
+			stroke: var(--diff-connector-outline, color-mix(in srgb, var(--diff-connector-modified-color) 23%, transparent));
+		}
+	}
+
+	.connector-edges {
+		fill: none;
 	}
 
 	> .connector-actions {
-		pointer-events: none;
 		width: 100%;
 	}
 
 	/* The actual line numbers stay in their native editors, selectable between
 	   the two controls. Clip vertically at the viewport, including tall hunks. */
-	&.controls-margins {
-		z-index: 2;
-		overflow: visible;
-		clip-path: inset(0 calc(-1 * var(--diff-connector-right)) 0 calc(-1 * var(--diff-connector-left)));
-
-		> .connector-actions {
-			left: calc(-1 * var(--diff-connector-left));
-			right: calc(-1 * var(--diff-connector-right));
-			width: auto;
-			transform: translateY(-50%);
-		}
+	&.controls-margins > .connector-actions {
+		left: calc(-1 * var(--diff-connector-left));
+		right: calc(-1 * var(--diff-connector-right));
+		width: auto;
+		transform: translateY(-50%);
 	}
 
 	.revertButton {
 		display: flex;
-		width: 22px;
+		margin-left: 3px;
+		width: 20px;
 		height: 20px;
+		border-radius: var(--vscode-cornerRadius-medium);
 		justify-content: center;
 		pointer-events: auto;
 		cursor: pointer;
+
+		&:hover {
+			background: var(--vscode-toolbar-hoverBackground);
+		}
 	}
 
 	.gutterItem {
@@ -124,7 +188,9 @@
 				width: 100%;
 
 				.action-item {
-					pointer-events: auto;
+					&:hover {
+						background: transparent;
+					}
 
 					&:has(.codicon-plus) {
 						margin-left: auto;
@@ -133,9 +199,14 @@
 
 					.action-label {
 						color: var(--vscode-editor-foreground);
-						padding: 2px 3px;
+						padding: 2px;
 					}
 				}
+			}
+
+			.monaco-toolbar .monaco-action-bar .actions-container {
+				box-sizing: border-box;
+				padding-inline: 3px;
 			}
 		}
 	}
@@ -143,8 +214,12 @@
 
 .monaco-diff-editor.side-by-side.with-curved-connectors {
 	/* Match the adjacent margins, including themes with distinct gutter colors. */
-	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground)));
-	--diff-connector-removed: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground)));
+	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground, transparent)));
+	--diff-connector-removed: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground, transparent)));
+	--diff-connector-added-edge: var(--vscode-diffEditor-insertedTextBackground, var(--vscode-diffEditor-insertedTextBorder));
+	--diff-connector-removed-edge: var(--vscode-diffEditor-removedTextBackground, var(--vscode-diffEditor-removedTextBorder));
+	--diff-connector-modified-color: var(--vscode-editorGutter-modifiedBackground, var(--vscode-focusBorder));
+	--diff-connector-modified: color-mix(in srgb, var(--diff-connector-modified-color) 18%, transparent);
 
 	> .moved-blocks-lines {
 		z-index: 3;
@@ -158,20 +233,38 @@
 		background-color: var(--diff-connector-removed);
 	}
 
-	/* Keep insertion markers distinct from the interactive Git stage action. */
+	.line-modify, .gutter-modify {
+		background-color: var(--diff-connector-modified);
+	}
+
+	/* Keep the two native highlight layers on changed text. Both remain
+	   translucent so the selection and other decorations are still visible. */
+	.line-modify ~ .char-insert:not(.diff-range-empty) {
+		background-color: var(--vscode-diffEditor-insertedLineBackground);
+		background-image: linear-gradient(var(--vscode-diffEditor-insertedTextBackground), var(--vscode-diffEditor-insertedTextBackground));
+	}
+
+	.line-modify ~ .char-delete:not(.diff-range-empty) {
+		background-color: var(--vscode-diffEditor-removedLineBackground);
+		background-image: linear-gradient(var(--vscode-diffEditor-removedTextBackground), var(--vscode-diffEditor-removedTextBackground));
+	}
+
+	/* Avoid a duplicate plus sign next to the interactive Git stage action. */
 	&:has(> .curved-connectors .codicon-plus) > .editor.modified .insert-sign::before {
-		content: '';
-		position: absolute;
-		right: 0;
-		height: 100%;
-		border-right: 2px solid var(--vscode-editorGutter-addedBackground);
+		display: none;
 	}
 
 	.diff-insert-boundary {
-		border-top: 1px solid color-mix(in srgb, var(--vscode-editorGutter-addedBackground) 60%, transparent);
+		background-color: var(--diff-connector-added);
+		color: var(--diff-connector-added-edge);
 	}
 
 	.diff-delete-boundary {
-		border-top: 1px solid color-mix(in srgb, var(--vscode-editorGutter-deletedBackground) 60%, transparent);
+		background-color: var(--diff-connector-removed);
+		color: var(--diff-connector-removed-edge);
+	}
+
+	.diff-insert-boundary, .diff-delete-boundary {
+		box-shadow: inset 0 0 0 1px currentColor;
 	}
 }

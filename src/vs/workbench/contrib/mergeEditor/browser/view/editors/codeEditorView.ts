@@ -5,9 +5,10 @@
 
 import { h } from '../../../../../../base/browser/dom.js';
 import { IView, IViewSize } from '../../../../../../base/browser/ui/grid/grid.js';
+import { IBoundarySashes } from '../../../../../../base/browser/ui/sash/sash.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { IObservable, IReader, autorun, derived, observableFromEvent } from '../../../../../../base/common/observable.js';
+import { IObservable, IReader, autorun, derived, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { EditorExtensionsRegistry, IEditorContributionDescription } from '../../../../../../editor/browser/editorExtensions.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
 import { connectorPadding } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
@@ -34,6 +35,7 @@ export abstract class CodeEditorView extends Disposable {
 	private readonly _onDidViewChange;
 
 	public readonly view: IView;
+	public readonly boundarySashes = observableValue<IBoundarySashes>(this, {});
 
 	protected readonly checkboxesVisible;
 	protected readonly showDeletionMarkers;
@@ -81,6 +83,7 @@ export abstract class CodeEditorView extends Disposable {
 			minimumHeight: DEFAULT_EDITOR_MIN_DIMENSIONS.height,
 			maximumHeight: DEFAULT_EDITOR_MAX_DIMENSIONS.height,
 			onDidChange: this._onDidViewChange.event,
+			setBoundarySashes: sashes => this.boundarySashes.set(sashes, undefined),
 			layout: (width: number, height: number, top: number, left: number) => {
 				setStyle(this.htmlElements.root, { width, height, top, left });
 				this.editor.layout({

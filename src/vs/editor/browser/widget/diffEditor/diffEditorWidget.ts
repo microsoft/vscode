@@ -474,8 +474,8 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			}));
 			const useMargins = this._options.leftLineNumbersOnRight.read(reader);
 			const connectors = reader.store.add(new CurvedConnectors(original, modified, useMargins
-				? { width: 40, controls: 'margins' }
-				: { width: 78, controls: 'both' }, mappings, (change, path, actions, store) => {
+				? { width: 34, controls: 'margins' }
+				: { width: 72, controls: 'both' }, mappings, (change, path, actions, store) => {
 				path.classList.add(change.original.isEmpty ? 'insert' : change.modified.isEmpty ? 'delete' : 'modify');
 				if (gutter) {
 					gutter.createConnectorToolbar(change, actions, store);
@@ -483,15 +483,15 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 					buttons.createConnectorButton(change, actions, store);
 				}
 			}));
-			connectors.useDiffColors();
-			if (useMargins) {
-				reader.store.add(autorun(reader => {
-					const left = this._editors.originalObs.layoutInfo.read(reader);
-					const right = this._editors.modifiedObs.layoutInfo.read(reader);
-					connectors.element.style.setProperty('--diff-connector-left', (left.width - left.contentLeft - left.contentWidth) + 'px');
-					connectors.element.style.setProperty('--diff-connector-right', (right.decorationsLeft + DiffEditorEditors.stageActionInset + DiffEditorEditors.connectorActionWidth) + 'px');
-				}));
+			const sash = this._sash.read(reader);
+			if (sash && this._options.enableSplitViewResizing.read(reader)) {
+				reader.store.add(connectors.linkSash(sash.sash));
 			}
+			reader.store.add(autorun(reader => {
+				const left = this._editors.originalObs.layoutInfo.read(reader);
+				const right = this._editors.modifiedObs.layoutInfo.read(reader);
+				connectors.setMargins(left.width - left.contentLeft - left.contentWidth, Math.max(0, right.contentLeft - DiffEditorEditors.connectorTextGap));
+			}));
 			this.elements.root.prepend(connectors.element);
 			reader.store.add(applyStyle(connectors.element, { visibility }));
 			return connectors;
