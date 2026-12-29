@@ -470,6 +470,10 @@ import product from '../../platform/product/common/product.js';
 		}
 	};
 	if (isLinux) {
+		schema.properties!['disable-font-subpixel-positioning'] = {
+			type: 'boolean',
+			description: localize('argv.disableFontSubpixelPositioning', "Disables subpixel positioning of text. This can improve font hinting on scaled displays but may change character spacing. Requires a restart.")
+		};
 		schema.properties!['force-renderer-accessibility'] = {
 			type: 'boolean',
 			description: localize('argv.force-renderer-accessibility', 'Forces the renderer to be accessible. ONLY change this if you are using a screen reader on Linux. On other platforms the renderer will automatically be accessible. This flag is automatically set if you have editor.accessibilitySupport: on.'),
