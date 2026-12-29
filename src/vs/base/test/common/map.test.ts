@@ -124,6 +124,19 @@ suite('Map', () => {
 		assert.strictEqual(map.get('2'), '2');
 		assert.strictEqual(map.get('3'), true);
 
+		const falsyMap = new LinkedMap<string, number | string | boolean | null | undefined>();
+		falsyMap.set('zero', 0);
+		falsyMap.set('empty', '');
+		falsyMap.set('false', false);
+		falsyMap.set('null', null);
+		falsyMap.set('undefined', undefined);
+		for (const key of ['zero', 'empty', 'false', 'null', 'undefined']) {
+			assert.strictEqual(falsyMap.delete(key), true, `Expected delete('${key}') to return true`);
+			assert.strictEqual(falsyMap.has(key), false, `Expected '${key}' to be removed`);
+			assert.strictEqual(falsyMap.delete(key), false, `Expected second delete('${key}') to return false`);
+		}
+		assert.strictEqual(falsyMap.size, 0);
+
 		map.clear();
 
 		assert.strictEqual(map.size, 0);

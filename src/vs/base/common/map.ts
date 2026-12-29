@@ -319,7 +319,11 @@ export class LinkedMap<K, V> implements Map<K, V> {
 	}
 
 	delete(key: K): boolean {
-		return !!this.remove(key);
+		if (!this._map.has(key)) {
+			return false;
+		}
+		this.remove(key);
+		return true;
 	}
 
 	remove(key: K): V | undefined {
