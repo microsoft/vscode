@@ -99,12 +99,20 @@ function concatMultilineCellSource(source: string | string[]): string {
 	return concatMultilineString(source).replace(/\r\n/g, '\n');
 }
 
+/**
+ * nbformat splits text with Python's `str.splitlines`, so an item can end with any of these line boundaries.
+ */
+const lineBoundaries = new Set(['\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029']);
+
+/**
+ * Adds a line feed only after items without a line boundary, as some notebooks store lines without their endings.
+ */
 function concatMultilineString(str: string | string[]): string {
 	if (Array.isArray(str)) {
 		let result = '';
 		for (let i = 0; i < str.length; i += 1) {
 			const s = str[i];
-			if (i < str.length - 1 && !s.endsWith('\n')) {
+			if (i < str.length - 1 && !lineBoundaries.has(s.slice(-1))) {
 				result = result.concat(`${s}\n`);
 			} else {
 				result = result.concat(s);

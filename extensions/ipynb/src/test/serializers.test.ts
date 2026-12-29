@@ -660,6 +660,35 @@ suite(`ipynb serializer`, () => {
 				{ 'application/vnd.custom+json': [1, 2, 3] },
 			]);
 		});
+
+		suite('Multi-line strings', () => {
+			function deserializeLines(lines: string[]) {
+				const [cell] = jupyterNotebookModelToNotebookData({
+					cells: [{
+						cell_type: 'code',
+						metadata: {},
+						source: lines,
+						outputs: [
+							{ output_type: 'stream', name: 'stdout', text: lines },
+							{ output_type: 'display_data', metadata: {}, data: { 'text/plain': lines } }
+						]
+					}]
+				}, 'python').cells;
+				const [stream, displayData] = cell.outputs!.map(output => new TextDecoder().decode(output.items[0].data));
+				return { source: cell.value, stream, displayData };
+			}
+
+			test('Joins lines that nbformat split at any Python line boundary', () => {
+				const lines = ['\r', ' 50%\r', '100%\n', 'a\v', 'b\f', 'c\x1c', 'd\x1d', 'e\x1e', 'f\x85', 'g\u2028', 'h\u2029', 'i'];
+				const text = '\r 50%\r100%\na\vb\fc\x1cd\x1de\x1ef\x85g\u2028h\u2029i';
+				assert.deepStrictEqual(deserializeLines(lines), { source: text, stream: text, displayData: text });
+			});
+
+			test('Adds a line feed after lines without a line boundary', () => {
+				const text = 'one\n\ntwo';
+				assert.deepStrictEqual(deserializeLines(['one', '', 'two']), { source: text, stream: text, displayData: text });
+			});
+		});
 	});
 
 	suite('Output Order', () => {
