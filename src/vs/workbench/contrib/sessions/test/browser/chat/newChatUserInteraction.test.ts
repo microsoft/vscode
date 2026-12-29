@@ -127,7 +127,7 @@ suite('Sessions - New chat user-perceived TTFP', () => {
 			_comparisonSelection: { enabled: constObservable(false) },
 			_workspacePicker: { validateSelectedWorkspace: async () => true, clearAttachedContext: () => { }, showPicker: () => { } },
 			_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
-			agentFeedbackService: { removeFeedback: () => { } },
+			agentFeedbackService: { removeFeedback: () => { }, removeFeedbacks: () => { } },
 			_getWorkspaceRoots: () => [],
 			newSessionComposerService: { notifyWillSendRequest: () => { } },
 			sessionsManagementService: {
