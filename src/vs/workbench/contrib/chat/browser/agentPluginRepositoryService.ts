@@ -329,8 +329,10 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	async pullRepository(marketplace: IMarketplaceReference, options?: IPullRepositoryOptions): Promise<boolean> {
 		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace, options?.marketplaceType));
 		return this._cloneSequencer.queue(operationKey, async () => {
+			this._throwIfCancelled(options?.token);
 			const repoDir = this.getRepositoryUri(marketplace, options?.marketplaceType);
 			const repoExists = await this._fileService.exists(repoDir);
+			this._throwIfCancelled(options?.token);
 			if (!repoExists) {
 				this._logService.warn(`[AgentPluginRepositoryService] Cannot update plugin '${options?.pluginName ?? marketplace.displayLabel}': repository not cloned`);
 				return false;
@@ -340,8 +342,8 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 
 			try {
 				const changed = options?.silent
-					? await this._pluginGit.pull(repoDir)
-					: await this._pullWithProgress(repoDir, updateLabel);
+					? await this._pluginGit.pull(repoDir, options.token)
+					: await this._pullWithProgress(repoDir, updateLabel, options?.token);
 
 				// An explicit pull leaves the clone exactly as fresh as a stale
 				// refresh would, so record it — otherwise flows that pull and then
@@ -350,6 +352,9 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 				this._updateMarketplaceIndex(marketplace, repoDir, options?.marketplaceType, Date.now());
 				return changed;
 			} catch (err) {
+				if (isCancellationError(err)) {
+					throw err;
+				}
 				this._logService.error(`[AgentPluginRepositoryService] Failed to update ${marketplace.displayLabel}:`, err);
 				if (!options?.silent) {
 					const primaryActions = [new Action('showGitOutput', localize('showGitOutput', "Show Git Output"), undefined, true, () => this._commandService.executeCommand('git.showOutput'))];
@@ -373,8 +378,8 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	/** Pulls a clone behind a cancellable progress notification. */
-	private async _pullWithProgress(repoDir: URI, updateLabel: string): Promise<boolean> {
-		const cts = new CancellationTokenSource();
+	private async _pullWithProgress(repoDir: URI, updateLabel: string, token?: CancellationToken): Promise<boolean> {
+		const cts = new CancellationTokenSource(token);
 		try {
 			return await this._progressService.withProgress(
 				{
@@ -586,20 +591,26 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 		return this._cloneSequencer.queue(repoDir.fsPath, () => repo.update(this._cacheRoot, plugin, options));
 	}
 
-	async fetchRepository(marketplace: IMarketplaceReference): Promise<boolean> {
+	async fetchRepository(marketplace: IMarketplaceReference, token: CancellationToken): Promise<boolean> {
 		const operationKey = this._getRepositoryOperationKey(marketplace, this.getRepositoryUri(marketplace));
 		return this._cloneSequencer.queue(operationKey, async () => {
+			CancellationToken.throwIfCanceled(token);
 			const repoDir = this.getRepositoryUri(marketplace);
 			const repoExists = await this._fileService.exists(repoDir);
+			CancellationToken.throwIfCanceled(token);
 			if (!repoExists) {
 				return false;
 			}
 
 			try {
-				await this._pluginGit.fetchRepository(repoDir);
+				await this._pluginGit.fetchRepository(repoDir, token);
+				CancellationToken.throwIfCanceled(token);
 				const behindCount = await this._pluginGit.revListCount(repoDir, 'HEAD', '@{u}');
 				return behindCount > 0;
 			} catch (err) {
+				if (isCancellationError(err)) {
+					throw err;
+				}
 				this._logService.debug(`[AgentPluginRepositoryService] Silent fetch failed for ${marketplace.displayLabel}:`, err);
 				return false;
 			}

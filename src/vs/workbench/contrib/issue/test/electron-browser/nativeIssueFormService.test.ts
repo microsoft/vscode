@@ -48,7 +48,7 @@ import { TestExperimentTriggerTelemetryService } from '../../../../../platform/t
 import { IUntypedEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { AuxiliaryWindowMode, BeforeAuxiliaryWindowUnloadEvent, IAuxiliaryWindow, IAuxiliaryWindowOpenOptions, IAuxiliaryWindowService } from '../../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
-import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IEditorService, PreferredGroup } from '../../../../services/editor/common/editorService.js';
 import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { IHostService } from '../../../../services/host/browser/host.js';
@@ -58,6 +58,7 @@ import { TestLayoutService, workbenchInstantiationService } from '../../../../te
 import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { IssueReporterEditorInput } from '../../browser/issueReporterEditorInput.js';
 import { IRecordingService } from '../../browser/recordingService.js';
+import { AccessibilityCommandId } from '../../../accessibility/common/accessibilityCommands.js';
 import { IScreenshotToolService, ScreenshotToolResult } from '../../../screenshotTool/browser/screenshotTool.js';
 import { createTestScreenshotToolService } from '../../../screenshotTool/test/browser/screenshotToolTestUtils.js';
 import { IIssueFormService, IssueReporterData, IssueSource } from '../../common/issue.js';
@@ -147,9 +148,11 @@ class TestAuxiliaryWindow extends Disposable implements IAuxiliaryWindow {
 					this.vetoReasons.push(reason);
 				}
 			},
-			vetoSilently: () => {
+			confirm: () => assert.fail('Unexpected hosted component in the test reporter'),
+			handleClose: close => {
 				vetoed = true;
 				this.silentVetoes++;
+				close();
 			}
 		});
 		if (vetoed) {
@@ -907,6 +910,34 @@ suite('NativeIssueFormService reporter windows', () => {
 		assert.deepStrictEqual({ dispatched, received: received.slice(0, keys.length), prevented, closePrevented: close.defaultPrevented, retained: !inputs()[0].isDisposed(), opens: opens.length }, {
 			dispatched: [], received: keys, prevented: keys.map(() => false), closePrevented: true, retained: true, opens: 0,
 		});
+	});
+
+	test('allows opening and navigating Accessibility Help without forwarding reporter form keys', async () => {
+		const { service, windows, inputs, keybindings, instantiation } = createService();
+		await service.openReporter(data());
+		const reporter = windows[0];
+		const modal = new class extends mock<IModalEditorPart>() { }();
+		let modalWindowId = mainWindow.vscodeWindowId;
+		instantiation.stub(IEditorGroupsService, 'getModalEditorPart', (id: number) => id === modalWindowId ? modal : undefined);
+		keybindings.bindings = [{ command: AccessibilityCommandId.OpenAccessibilityHelp, key: KeyMod.Alt | KeyCode.F1 }];
+		const dispatched: string[] = [];
+		store.add(addDisposableListener(reporter.document.defaultView!, 'keydown', event => dispatched.push(event.key)));
+		store.add(addDisposableListener(reporter.document.defaultView!, 'keyup', event => dispatched.push(`up ${event.key}`)));
+		const form = inputs()[0].descriptionInput;
+		const press = (target: HTMLElement, key: string, keyCode: number, altKey = false) => {
+			for (const type of ['keydown', 'keyup']) {
+				target.dispatchEvent(new KeyboardEvent(type, { key, keyCode, altKey, bubbles: true }));
+			}
+		};
+		press(form, 'F1', 112, true);
+		modalWindowId = reporter.window.vscodeWindowId;
+		press(form, 'F1', 112, true);
+		const help = reporter.container.appendChild($('div.accessible-view')).appendChild($('textarea'));
+		press(help, 'ArrowDown', 40);
+		press(help, 'F6', 117, true);
+		press(form, 'ArrowDown', 40);
+		press(form, 'F6', 117, true);
+		assert.deepStrictEqual(dispatched, ['F1', 'ArrowDown', 'up ArrowDown', 'F6', 'up F6']);
 	});
 
 	test('does not isolate source-window or ordinary auxiliary-editor key events', async () => {

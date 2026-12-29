@@ -20,8 +20,8 @@ import { createDecorator } from '../../../../../../platform/instantiation/common
 import { IModePickerDelegate } from './modePickerActionItem.js';
 import { ILanguageModelsService, isAutoLanguageModel } from '../../../common/languageModels.js';
 import { IModelPickerDelegate } from './modelPicker/modelPickerActionItem.js';
-import { getModelProviderIcon } from './modelPicker/modelProviderIcons.js';
-import { isPendingLegacyAutoModel } from './modelPicker/modelPickerPresentation.js';
+import { getModelProviderIcon } from '../../languageModels/modelProviderIcons.js';
+import { isPendingLegacyAutoModel } from '../../languageModels/modelPickerPresentation.js';
 
 export interface IChatPhoneInputSessionContext {
 	readonly providerId: string;

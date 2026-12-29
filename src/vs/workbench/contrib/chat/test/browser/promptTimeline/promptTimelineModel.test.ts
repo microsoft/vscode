@@ -11,6 +11,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { buildAgentMergePrompt } from '../../../../../../platform/agentHost/common/agentMergePrompt.js';
+import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -133,6 +134,7 @@ suite('PromptTimelineModel', () => {
 			onDidLayout: Event.None,
 			inputPart: upcastPartial<ChatWidget['inputPart']>({ height: observableValue('inputHeight', 0) }),
 			reveal: item => revealed.push(item.id),
+			setPendingRequestExtraHorizontalPadding: () => { },
 		});
 		const services = store.add(new TestInstantiationService());
 		let lookups = 0;
@@ -159,6 +161,35 @@ suite('PromptTimelineModel', () => {
 		restored[500].click();
 		assert.deepStrictEqual({ expanded, otherTitle, count: restored.length, title: restored[500].textContent, revealed, lookups },
 			{ expanded: 'true', otherTitle: 'Other chat', count: 1000, title: 'Prompt 500', revealed: ['id-999', 'id-500'], lookups: 0 });
+	});
+
+	test('only the gutter reserves extra padding for queued messages', () => {
+		const host = document.body.appendChild(document.createElement('div'));
+		store.add(toDisposable(() => host.remove()));
+		const paddings: number[] = [];
+		const { widget } = createWidget([], 300, 300, {
+			location: ChatAgentLocation.Chat,
+			domNode: host,
+			onDidLayout: Event.None,
+			inputPart: upcastPartial<ChatWidget['inputPart']>({ height: observableValue('inputHeight', 0) }),
+			setPendingRequestExtraHorizontalPadding: padding => paddings.push(padding),
+		});
+		const services = store.add(new TestInstantiationService());
+		services.stub(IChatResponseFileChangesService, {});
+		services.stub(IChatEditingService, {});
+		services.stub(IEditorService, {});
+		services.stub(IFileService, {});
+		const configurationService = new TestConfigurationService({ [PROMPT_TIMELINE_STICKY_SCROLL_SETTING]: false });
+		const setDisplay = (display: string) => {
+			configurationService.setUserConfiguration(PROMPT_TIMELINE_DISPLAY_SETTING, display);
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === PROMPT_TIMELINE_DISPLAY_SETTING }));
+		};
+		configurationService.setUserConfiguration(PROMPT_TIMELINE_DISPLAY_SETTING, 'gutter');
+		store.add(new PromptTimelineWidgetContrib(widget, services, configurationService, upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true })));
+		setDisplay('ruler');
+		setDisplay('gutter');
+		setDisplay('off');
+		assert.deepStrictEqual(paddings, [12, 0, 12, 0]);
 	});
 
 	test('the ruler only recomputes the changed prompt and suppresses equal diff stats', () => {

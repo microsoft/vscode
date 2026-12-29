@@ -35,8 +35,7 @@ import { IMultiDiffEditorOptions } from '../../../../editor/common/multiDiffEdit
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { SideBySideEditorInput } from '../../../common/editor/sideBySideEditorInput.js';
 import { EditorGroupColumn, columnToEditorGroup } from '../../../services/editor/common/editorGroupColumn.js';
-import { EditorGroupLayout, GroupDirection, GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorReplacement, IModalEditorPart, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
-import { mainWindow } from '../../../../base/browser/window.js';
+import { EditorGroupLayout, GroupDirection, GroupLocation, GroupsOrder, IEditorGroup, IEditorGroupsService, IEditorReplacement, preferredSideBySideGroupDirection } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../../services/editor/common/editorResolverService.js';
 import { OpenWithEditorPicker } from '../../../services/editor/browser/openWithEditorPicker.js';
 import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
@@ -1519,24 +1518,19 @@ export class MoveModalEditorToMainWindowAction extends Action2 {
 		const editorGroupsService = accessor.get(IEditorGroupsService);
 		const dialogService = accessor.get(IDialogService);
 
-		for (const part of editorGroupsService.parts) {
-			if (isModalEditorPart(part)) {
-				if (!canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
-					return false;
-				}
-
-				// Before anything moves: closing the part merges back what can go, one editor after another
-				const veto = getModalToMainTransferVeto(part, editorGroupsService.mainPart);
-				if (veto) {
-					showEditorTransferVeto(dialogService, veto);
-					return false;
-				}
-
-				return part.close({ mergeAllEditorsToMainPart: true });
-			}
+		const part = editorGroupsService.activeModalEditorPart;
+		if (!part || !canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
+			return false;
 		}
 
-		return false;
+		// Before anything moves: closing the part merges back what can go, one editor after another
+		const veto = getModalToMainTransferVeto(part, editorGroupsService.mainPart);
+		if (veto) {
+			showEditorTransferVeto(dialogService, veto);
+			return false;
+		}
+
+		return part.close({ mergeAllEditorsToMainPart: true });
 	}
 }
 
@@ -1565,39 +1559,35 @@ function registerModalEditorCommands(): void {
 			const editorGroupsService = accessor.get(IEditorGroupsService);
 			const dialogService = accessor.get(IDialogService);
 
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					if (!canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
-						return;
+			const part = editorGroupsService.activeModalEditorPart;
+			if (!part || !canMoveModalEditorToEditorArea(part.activeGroup.activeEditor)) {
+				return;
+			}
+			const groups = part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE);
+			const moved = await transferToNewWindow({
+				// All editors of all its groups go, or none
+				getVeto: target => {
+					for (const group of groups) {
+						const veto = getGroupTransferVeto(group, target);
+						if (veto) {
+							return veto;
+						}
 					}
-					const groups = part.getGroups(GroupsOrder.MOST_RECENTLY_ACTIVE);
-					const moved = await transferToNewWindow({
-						// All editors of all its groups go, or none
-						getVeto: target => {
-							for (const group of groups) {
-								const veto = getGroupTransferVeto(group, target);
-								if (veto) {
-									return veto;
-								}
-							}
-							return undefined;
-						},
-						showVeto: veto => showEditorTransferVeto(dialogService, veto),
-						createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
-						isSourceAlive: () => editorGroupsService.parts.includes(part),
-						transfer: auxiliaryEditorPart => {
-							for (const group of groups) {
-								group.moveEditors(group.editors.map(editor => ({ editor, options: { preserveFocus: true } })), auxiliaryEditorPart.activeGroup);
-							}
+					return undefined;
+				},
+				showVeto: veto => showEditorTransferVeto(dialogService, veto),
+				createPart: () => editorGroupsService.createAuxiliaryEditorPart(),
+				isSourceAlive: () => editorGroupsService.parts.includes(part),
+				transfer: auxiliaryEditorPart => {
+					for (const group of groups) {
+						group.moveEditors(group.editors.map(editor => ({ editor, options: { preserveFocus: true } })), auxiliaryEditorPart.activeGroup);
+					}
 
-							auxiliaryEditorPart.activeGroup.focus();
-						},
-					});
-					if (moved) {
-						await part.close();
-					}
-					break;
-				}
+					auxiliaryEditorPart.activeGroup.focus();
+				},
+			});
+			if (moved) {
+				await part.close();
 			}
 		}
 	});
@@ -1613,14 +1603,7 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					part.toggleSidebar();
-					break;
-				}
-			}
+			accessor.get(IEditorGroupsService).activeModalEditorPart?.toggleSidebar();
 		}
 	});
 
@@ -1646,14 +1629,7 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					part.toggleMaximized();
-					break;
-				}
-			}
+			accessor.get(IEditorGroupsService).activeModalEditorPart?.toggleMaximized();
 		}
 	});
 
@@ -1694,14 +1670,7 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		async run(accessor: ServicesAccessor): Promise<void> {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					await part.close();
-					break;
-				}
-			}
+			await accessor.get(IEditorGroupsService).activeModalEditorPart?.close();
 		}
 	});
 
@@ -1734,16 +1703,9 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					const nav = part.navigation;
-					if (nav && nav.current > 0) {
-						nav.navigate(nav.current - 1);
-					}
-					break;
-				}
+			const nav = accessor.get(IEditorGroupsService).activeModalEditorPart?.navigation;
+			if (nav && nav.current > 0) {
+				nav.navigate(nav.current - 1);
 			}
 		}
 	});
@@ -1763,32 +1725,12 @@ function registerModalEditorCommands(): void {
 			});
 		}
 		run(accessor: ServicesAccessor): void {
-			const editorGroupsService = accessor.get(IEditorGroupsService);
-
-			for (const part of editorGroupsService.parts) {
-				if (isModalEditorPart(part)) {
-					const nav = part.navigation;
-					if (nav && nav.current < nav.total - 1) {
-						nav.navigate(nav.current + 1);
-					}
-					break;
-				}
+			const nav = accessor.get(IEditorGroupsService).activeModalEditorPart?.navigation;
+			if (nav && nav.current < nav.total - 1) {
+				nav.navigate(nav.current + 1);
 			}
 		}
 	});
-}
-
-function isModalEditorPart(obj: unknown): obj is IModalEditorPart {
-	const part = obj as IModalEditorPart | undefined;
-
-	return !!part
-		&& typeof part.close === 'function'
-		&& typeof part.onWillClose === 'function'
-		&& typeof part.toggleMaximized === 'function'
-		&& typeof part.maximized === 'boolean'
-		&& typeof part.updateOptions === 'function'
-		&& !!part.modalElement
-		&& part.windowId === mainWindow.vscodeWindowId;
 }
 
 export function setup(): void {

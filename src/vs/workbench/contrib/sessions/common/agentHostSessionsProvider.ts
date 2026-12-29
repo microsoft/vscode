@@ -547,6 +547,9 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	/** Session whose customization snapshot changed, or void for a provider-wide change. */
 	readonly onDidChangeCustomizations: Event<ISession | void>;
 
+	/** Fires when a draft no client has sent to is deleted, also as the provider goes away; graduation is reported as a replaced session. */
+	readonly onDidDeleteNewSession: Event<ISession>;
+
 	/**
 	 * Returns the full set of customizations.
 	 */

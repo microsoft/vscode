@@ -3800,11 +3800,12 @@ suite('ModernUIContribution', () => {
 			document.body.appendChild(root);
 			store.add(toDisposable(() => root.remove()));
 
-			const leftPrimarySideBarSash = appendElement(root, 'monaco-sash vertical minimum primary-sidebar-sash');
-			const rightPrimarySideBarSash = appendElement(root, 'monaco-sash vertical maximum primary-sidebar-sash');
-			const minimumAuxiliaryBarSash = appendElement(root, 'monaco-sash vertical minimum');
-			const maximumAuxiliaryBarSash = appendElement(root, 'monaco-sash vertical maximum');
-			const panelSash = appendElement(root, 'monaco-sash horizontal maximum');
+			const grid = appendElement(root, 'monaco-grid-view');
+			const leftPrimarySideBarSash = appendElement(grid, 'monaco-sash vertical minimum primary-sidebar-sash');
+			const rightPrimarySideBarSash = appendElement(grid, 'monaco-sash vertical maximum primary-sidebar-sash');
+			const minimumAuxiliaryBarSash = appendElement(grid, 'monaco-sash vertical minimum');
+			const maximumAuxiliaryBarSash = appendElement(grid, 'monaco-sash vertical maximum');
+			const panelSash = appendElement(grid, 'monaco-sash horizontal maximum');
 			const targetWindow = getWindow(root);
 
 			return {
@@ -3905,7 +3906,7 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const workbenchSash = appendElement(root, 'monaco-sash vertical');
+		const workbenchSash = appendElement(appendElement(root, 'monaco-grid-view'), 'monaco-sash vertical');
 		const modal = appendElement(root, 'monaco-modal-editor-block');
 		const resizable = appendElement(modal, 'modal-editor-resizable');
 		const verticalSash = appendElement(resizable, 'monaco-sash vertical');
@@ -3934,14 +3935,72 @@ suite('ModernUIContribution', () => {
 		});
 	});
 
+	test('only the sashes between top-level parts are styled as card boundaries', () => {
+		const sashStyles = (layoutState: string) => {
+			const root = appendElement(document.body, `monaco-workbench modern-ui floating-panels ${layoutState}`);
+			root.style.cssText = '--vscode-spacing-size40: 4px; --vscode-spacing-sizeNone: 0px; --vscode-sash-size: 4px; --vscode-sash-hover-size: 4px;';
+			store.add(toDisposable(() => root.remove()));
+
+			const grid = appendElement(root, 'monaco-grid-view');
+			const widget = appendElement(root, 'widget-above-the-grid');
+			const gridOfWidget = appendElement(widget, 'monaco-grid-view');
+			const targetWindow = getWindow(root);
+			const styles = (sashes: Record<string, HTMLElement>) => Object.entries(sashes).map(([name, sash]) => {
+				const highlight = targetWindow.getComputedStyle(sash, '::before');
+				return {
+					name,
+					grip: targetWindow.getComputedStyle(sash, '::after').content !== 'none',
+					offset: targetWindow.getComputedStyle(sash).transform !== 'none',
+					highlightInsets: [highlight.top, highlight.right, highlight.bottom, highlight.left].join(' '),
+				};
+			});
+
+			return {
+				betweenParts: styles({
+					vertical: appendElement(grid, 'monaco-sash vertical'),
+					horizontal: appendElement(grid, 'monaco-sash horizontal maximum'),
+				}),
+				elsewhere: styles({
+					withinPart: appendElement(appendElement(grid, 'part'), 'monaco-sash vertical'),
+					withinPartOutsideGrid: appendElement(appendElement(root, 'part'), 'monaco-sash vertical'),
+					verticalInWidget: appendElement(widget, 'monaco-sash vertical'),
+					horizontalInWidget: appendElement(widget, 'monaco-sash horizontal maximum'),
+					verticalInGridOfWidget: appendElement(gridOfWidget, 'monaco-sash vertical'),
+					horizontalInGridOfWidget: appendElement(gridOfWidget, 'monaco-sash horizontal maximum'),
+				}),
+			};
+		};
+		const layoutStates = ['', 'top-window-edge', 'nostatusbar', 'floating-panel-outer-left', 'floating-panel-outer-right', 'nopanel'];
+		const unstyled = (name: string) => ({ name, grip: false, offset: false, highlightInsets: '0px 0px 0px 0px' });
+
+		assert.deepStrictEqual({
+			betweenParts: sashStyles('').betweenParts,
+			elsewhere: layoutStates.map(layoutState => sashStyles(layoutState).elsewhere),
+		}, {
+			betweenParts: [
+				{ name: 'vertical', grip: true, offset: true, highlightInsets: '0px 0px 4px 0px' },
+				{ name: 'horizontal', grip: true, offset: true, highlightInsets: '0px -2px 0px 2px' },
+			],
+			elsewhere: layoutStates.map(() => [
+				unstyled('withinPart'),
+				unstyled('withinPartOutsideGrid'),
+				unstyled('verticalInWidget'),
+				unstyled('horizontalInWidget'),
+				unstyled('verticalInGridOfWidget'),
+				unstyled('horizontalInGridOfWidget'),
+			]),
+		});
+	});
+
 	test('compact density hides sash grips', () => {
 		const root = document.createElement('div');
 		root.className = 'monaco-workbench modern-ui modern-ui-compact';
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
-		const horizontalSash = appendElement(root, 'monaco-sash horizontal');
+		const grid = appendElement(root, 'monaco-grid-view');
+		const verticalSash = appendElement(grid, 'monaco-sash vertical');
+		const horizontalSash = appendElement(grid, 'monaco-sash horizontal');
 		const targetWindow = getWindow(root);
 
 		assert.deepStrictEqual({
@@ -3960,8 +4019,9 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
-		const horizontalSash = appendElement(root, 'monaco-sash horizontal');
+		const grid = appendElement(root, 'monaco-grid-view');
+		const verticalSash = appendElement(grid, 'monaco-sash vertical');
+		const horizontalSash = appendElement(grid, 'monaco-sash horizontal');
 		const targetWindow = getWindow(root);
 		const verticalStyle = targetWindow.getComputedStyle(verticalSash, '::after');
 		const horizontalStyle = targetWindow.getComputedStyle(horizontalSash, '::after');
@@ -3996,7 +4056,7 @@ suite('ModernUIContribution', () => {
 		document.body.appendChild(root);
 		store.add(toDisposable(() => root.remove()));
 
-		const verticalSash = appendElement(root, 'monaco-sash vertical');
+		const verticalSash = appendElement(appendElement(root, 'monaco-grid-view'), 'monaco-sash vertical');
 		const targetWindow = getWindow(root);
 		const attachedStyle = targetWindow.getComputedStyle(verticalSash, '::before');
 		const attachedInsets = [attachedStyle.top, attachedStyle.bottom];

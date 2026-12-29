@@ -829,8 +829,9 @@ item's real editable `file:` `uri`:
   (no separate projector function): client-pushed entries (with the per-id
   enablement overlay) first, then the discovered + built-in tier appended.
 - **Watcher** (`ClaudeCustomizationWatcher`): correlated watch on both
-  `.claude` roots (recursive) + `<cwd>` narrowed to `.mcp.json`, debounced;
-  fires `onDidCustomizationsChange` so the list updates live.
+  `.claude` roots (recursive, excluding `.claude/worktrees`) + `<cwd>` narrowed
+  to `.mcp.json`, debounced; fires `onDidCustomizationsChange` so the list
+  updates live.
 - The synthetic-stub `ClaudeSdkCustomizationBundler` (Phase 11) is **deleted**.
 
 **Phase 17 — hooks + native plugins (surface only).** Phase 17 extends the
