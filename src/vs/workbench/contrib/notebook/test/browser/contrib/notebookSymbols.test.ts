@@ -118,7 +118,7 @@ suite('Notebook Symbols', function () {
 		const cell = createCellViewModel();
 
 		await entryFactory.cacheSymbols(cell, CancellationToken.None);
-		const entries = entryFactory.getOutlineEntries(createCellViewModel(), 0);
+		const entries = entryFactory.getOutlineEntries(cell, 0);
 
 		assert.equal(entries.length, 6, 'wrong number of outline entries');
 		assert.equal(entries[0].label, '# code');
@@ -144,8 +144,8 @@ suite('Notebook Symbols', function () {
 		await entryFactory.cacheSymbols(cell1, CancellationToken.None);
 		await entryFactory.cacheSymbols(cell2, CancellationToken.None);
 
-		const entries1 = entryFactory.getOutlineEntries(createCellViewModel(1, '$1'), 0);
-		const entries2 = entryFactory.getOutlineEntries(createCellViewModel(1, '$2'), 0);
+		const entries1 = entryFactory.getOutlineEntries(cell1, 0);
+		const entries2 = entryFactory.getOutlineEntries(cell2, 0);
 
 
 		assert.equal(entries1.length, 2, 'wrong number of outline entries');
@@ -154,6 +154,20 @@ suite('Notebook Symbols', function () {
 		assert.equal(entries2.length, 2, 'wrong number of outline entries');
 		assert.equal(entries2[0].label, '# code');
 		assert.equal(entries2[1].label, 'var2');
+	});
+
+	test('Symbols are cached for the cell and not for its id', async function () {
+		setSymbolsForTextModel([{ name: 'var1', range: {} }]);
+		const entryFactory = new NotebookOutlineEntryFactory(executionService, outlineModelService, textModelService);
+		const cell = createCellViewModel();
+		const otherCell = createCellViewModel();
+
+		await entryFactory.cacheSymbols(cell, CancellationToken.None);
+
+		assert.deepStrictEqual(
+			[cell, otherCell].map(cell => entryFactory.getOutlineEntries(cell, 0).map(entry => entry.label)),
+			[['# code', 'var1'], ['# code']]
+		);
 	});
 
 });

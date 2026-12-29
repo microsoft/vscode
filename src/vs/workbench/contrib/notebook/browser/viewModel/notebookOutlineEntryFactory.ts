@@ -56,7 +56,7 @@ export class NotebookOutlineEntryFactory implements INotebookOutlineEntryFactory
 
 	declare readonly _serviceBrand: undefined;
 
-	private cellOutlineEntryCache: Record<string, entryDesc[]> = {};
+	private readonly cellOutlineEntryCache = new WeakMap<ICellViewModel, entryDesc[]>();
 	private readonly cachedMarkdownOutlineEntries = new WeakMap<ICellViewModel, { alternativeId: number; headers: { depth: number; text: string }[] }>();
 	constructor(
 		@INotebookExecutionStateService private readonly executionStateService: INotebookExecutionStateService,
@@ -96,7 +96,7 @@ export class NotebookOutlineEntryFactory implements INotebookOutlineEntryFactory
 			let preview = content.trim();
 
 			if (!isMarkdown) {
-				const cached = this.cellOutlineEntryCache[cell.id];
+				const cached = this.cellOutlineEntryCache.get(cell);
 
 				// Gathering symbols from the model is an async operation, but this provider is syncronous.
 				// So symbols need to be precached before this function is called to get the full list.
@@ -131,7 +131,7 @@ export class NotebookOutlineEntryFactory implements INotebookOutlineEntryFactory
 			const textModel = ref.object.textEditorModel;
 			const outlineModel = await this.outlineModelService.getOrCreate(textModel, cancelToken);
 			const entries = createOutlineEntries(outlineModel.getTopLevelSymbols(), 8);
-			this.cellOutlineEntryCache[cell.id] = entries;
+			this.cellOutlineEntryCache.set(cell, entries);
 		} finally {
 			ref.dispose();
 		}
