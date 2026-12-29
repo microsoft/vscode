@@ -7,7 +7,7 @@ import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitte
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
-import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
+import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, realpathNative, toDisposable, eventToPromise } from './util';
 import { Git } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -832,7 +832,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 	private async getRepositoryRootRealPath(repositoryRoot: string): Promise<string | undefined> {
 		try {
-			const repositoryRootRealPath = await fs.promises.realpath(repositoryRoot);
+			const repositoryRootRealPath = await realpathNative(repositoryRoot);
 			return !pathEquals(repositoryRoot, repositoryRootRealPath) ? repositoryRootRealPath : undefined;
 		} catch (err) {
 			this.logger.warn(`[Model][getRepositoryRootRealPath] Failed to get repository realpath for "${repositoryRoot}": ${err}`);
@@ -1085,8 +1085,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 
 		try {
-			// Use the repository real path
-			const repoPathRealPath = await fs.promises.realpath(repoPath, { encoding: 'utf8' });
+			// Use the repository real path (realpathNative also resolves Windows subst drives)
+			const repoPathRealPath = await realpathNative(repoPath);
 			const openRepositoryRealPath = this.openRepositories
 				.find(r => pathEquals(r.repository.rootRealPath ?? r.repository.root, repoPathRealPath));
 
@@ -1130,12 +1130,17 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			outer:
 			for (const liveRepository of this.openRepositories.sort((a, b) => b.repository.root.length - a.repository.root.length)) {
-				if (!isDescendant(liveRepository.repository.root, resourcePath)) {
+				const matchedRoot = isDescendant(liveRepository.repository.root, resourcePath)
+					? liveRepository.repository.root
+					: (liveRepository.repository.rootRealPath && isDescendant(liveRepository.repository.rootRealPath, resourcePath)
+						? liveRepository.repository.rootRealPath
+						: undefined);
+				if (!matchedRoot) {
 					continue;
 				}
 
 				for (const submodule of liveRepository.repository.submodules) {
-					const submoduleRoot = path.join(liveRepository.repository.root, submodule.path);
+					const submoduleRoot = path.join(matchedRoot, submodule.path);
 
 					if (isDescendant(submoduleRoot, resourcePath)) {
 						continue outer;
@@ -1301,7 +1306,7 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 		if (!result) {
 			try {
-				result = await fs.promises.realpath(workspaceFolder.uri.fsPath, { encoding: 'utf8' });
+				result = await realpathNative(workspaceFolder.uri.fsPath);
 				this._workspaceFolders.set(workspaceFolder.uri.fsPath, result);
 			} catch (err) {
 				// noop - Workspace folder does not exist
