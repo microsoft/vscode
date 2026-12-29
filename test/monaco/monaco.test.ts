@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as playwright from '@playwright/test';
-import { assert } from 'chai';
 import { injectAxe } from 'axe-playwright';
 
 const PORT = 8563;
@@ -68,7 +67,7 @@ describe('API Integration Tests', function (): void {
 	});
 
 	it('`monaco` is not exposed as global', async function (): Promise<any> {
-		assert.strictEqual(await page.evaluate(`typeof monaco`), 'undefined');
+		playwright.expect(await page.evaluate(`typeof monaco`)).toBe('undefined');
 	});
 
 	it('Focus and Type', async function (): Promise<any> {
@@ -81,7 +80,7 @@ describe('API Integration Tests', function (): void {
 			});
 		})()
 		`);
-		assert.strictEqual(await page.evaluate(`instance.getModel().getLineContent(1)`), 'afrom banana import *');
+		playwright.expect(await page.evaluate(`instance.getModel().getLineContent(1)`)).toBe('afrom banana import *');
 	});
 
 	it('Type and Undo', async function (): Promise<any> {
@@ -95,7 +94,7 @@ describe('API Integration Tests', function (): void {
 			instance.getModel().undo();
 		})()
 		`);
-		assert.strictEqual(await page.evaluate(`instance.getModel().getLineContent(1)`), 'from banana import *');
+		playwright.expect(await page.evaluate(`instance.getModel().getLineContent(1)`)).toBe('from banana import *');
 	});
 
 	it('Multi Cursor', async function (): Promise<any> {
@@ -116,7 +115,7 @@ describe('API Integration Tests', function (): void {
 
 		await page.waitForTimeout(1000);
 
-		assert.deepStrictEqual(await page.evaluate(`
+		playwright.expect(await page.evaluate(`
 			[
 				instance.getModel().getLineContent(1),
 				instance.getModel().getLineContent(2),
@@ -126,7 +125,7 @@ describe('API Integration Tests', function (): void {
 				instance.getModel().getLineContent(6),
 				instance.getModel().getLineContent(7),
 			]
-		`), [
+		`)).toStrictEqual([
 			'# from banana import *',
 			'# ',
 			'# class Monkey:',
@@ -238,7 +237,7 @@ describe('API Integration Tests', function (): void {
 				const container = document.querySelector('.monaco-editor');
 				return container?.getAttribute('role');
 			});
-			assert.isDefined(role, 'Monaco editor container should have a role attribute');
+			playwright.expect(role, 'Monaco editor container should have a role attribute').toBeDefined();
 		});
 
 		it('Monaco editor should have an ARIA label', async () => {
@@ -246,7 +245,7 @@ describe('API Integration Tests', function (): void {
 				const container = document.querySelector('.monaco-editor');
 				return container?.getAttribute('aria-label');
 			});
-			assert.isDefined(ariaLabel, 'Monaco editor container should have an aria-label attribute');
+			playwright.expect(ariaLabel, 'Monaco editor container should have an aria-label attribute').toBeDefined();
 		});
 
 		it('All toolbar buttons should have accessible names', async () => {
@@ -256,7 +255,7 @@ describe('API Integration Tests', function (): void {
 					return !label;
 				}).map(btn => btn.outerHTML);
 			});
-			assert.deepEqual(buttonsWithoutLabel, [], 'All toolbar buttons should have accessible names');
+			playwright.expect(buttonsWithoutLabel, 'All toolbar buttons should have accessible names').toEqual([]);
 		});
 	});
 });
