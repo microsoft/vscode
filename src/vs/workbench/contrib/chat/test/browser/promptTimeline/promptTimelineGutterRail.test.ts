@@ -12,6 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { getIconsStyleSheet } from '../../../../../../platform/theme/browser/iconsStyleSheet.js';
 import { PromptTimelineGutterRail, restDotCount } from '../../../browser/promptTimeline/promptTimelineGutterRail.js';
 import { PromptTick } from '../../../browser/promptTimeline/promptTimelineModel.js';
+import '../../../browser/widget/media/chat.css';
 
 suite('PromptTimelineGutterRail', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -489,6 +490,46 @@ suite('PromptTimelineGutterRail', () => {
 			response: '24px',
 			request: '24px',
 			editing: '0px',
+		});
+	});
+
+	test('keeps the drag handle of queued messages clear of the dots', () => {
+		const session = append(document.body, $('.interactive-session.prompt-timeline-host.prompt-timeline-with-gutter.prompt-timeline-with-gutter-handle'));
+		store.add(toDisposable(() => session.remove()));
+		session.style.cssText = 'position: fixed; top: 0; left: 0; width: 400px; height: 300px; z-index: 10000;';
+		session.style.setProperty('--vscode-spacing-size160', '16px');
+		session.style.setProperty('--vscode-spacing-size240', '24px');
+
+		const row = append(session, $('.interactive-item-container.interactive-request.pending-request'));
+		row.style.cssText = 'position: absolute; top: 130px; width: 100%; height: 40px; box-sizing: border-box;';
+		const dragHandle = append(row, $('.chat-pending-drag-handle'));
+		dragHandle.style.height = '16px';
+		const message = append(row, $('.value'));
+
+		const rail = store.add(new PromptTimelineGutterRail());
+		session.appendChild(rail.domNode);
+		rail.setTicks(Array.from({ length: 12 }, (_, index) => tick(index)));
+
+		const dots = rail.domNode.querySelector<HTMLElement>('.prompt-timeline-gutter-rest')!.getBoundingClientRect();
+		const handle = dragHandle.getBoundingClientRect();
+		const y = handle.top + handle.height / 2;
+		const resting = {
+			dotsReachTheRow: dots.top < handle.top && dots.bottom > handle.bottom,
+			handleReceivesPointer: [handle.left + 1, handle.right - 1].map(x => document.elementFromPoint(x, y) === dragHandle),
+			handleClearOfDots: handle.left >= dots.right,
+			messageClearOfHandle: message.getBoundingClientRect().left >= handle.right,
+		};
+		row.classList.add('editing');
+		const shownWhileEditing = dragHandle.getClientRects().length > 0;
+		row.classList.replace('editing', 'system-initiated-request');
+
+		assert.deepStrictEqual({ ...resting, shownWhileEditing, systemNoticePadding: getWindow(row).getComputedStyle(row).paddingLeft }, {
+			dotsReachTheRow: true,
+			handleReceivesPointer: [true, true],
+			handleClearOfDots: true,
+			messageClearOfHandle: true,
+			shownWhileEditing: false,
+			systemNoticePadding: '24px',
 		});
 	});
 });

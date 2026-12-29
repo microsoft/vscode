@@ -14,6 +14,7 @@ import { format, ILogService, NullLogService } from '../../../log/common/log.js'
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { IConfigurationService, type IConfigurationChangeEvent } from '../../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
 import { ILabelService, type ResourceLabelFormatter } from '../../../label/common/label.js';
@@ -229,11 +230,15 @@ class TestConfigurationService {
 
 	private _entries: IRawRemoteAgentHostEntry[] = [];
 	private _workspaceEntries: IRawRemoteAgentHostEntry[] = [];
+	private _aiDisabled = false;
 	private _enabled = true;
 	private _autoConnect = true;
 	updateValueCalls = 0;
 
 	getValue(key?: string): unknown {
+		if (key === ChatAIDisabledSettingId) {
+			return this._aiDisabled;
+		}
 		if (key === RemoteAgentHostsEnabledSettingId) {
 			return this._enabled;
 		}
@@ -283,6 +288,13 @@ class TestConfigurationService {
 		this._entries = entries;
 		this._onDidChangeConfiguration.fire({
 			affectsConfiguration: (key: string) => key === RemoteAgentHostsSettingId || key === RemoteAgentHostsEnabledSettingId,
+		});
+	}
+
+	setAIDisabled(disabled: boolean): void {
+		this._aiDisabled = disabled;
+		this._onDidChangeConfiguration.fire({
+			affectsConfiguration: key => key === ChatAIDisabledSettingId,
 		});
 	}
 
@@ -904,6 +916,28 @@ suite('RemoteAgentHostService', () => {
 
 		assert.strictEqual(connection.address, 'fast-host:1234');
 		assert.strictEqual(connection.name, 'Fast Host');
+	});
+
+	test('AI disablement prevents remote connections without removing configured hosts', async () => {
+		service.dispose();
+		configService.setAIDisabled(true);
+		configService.setWorkspaceEntries([{ name: 'Workspace', address: 'ws://workspace:8080' }]);
+		service = disposables.add(instantiationService.createInstance(EditorWindowRemoteAgentHostService));
+		service.reconnect('workspace:8080');
+		assert.strictEqual(createdClients.length, 0);
+		await assert.rejects(service.waitForConnection('workspace:8080'), /not enabled/);
+
+		configService.setAIDisabled(false);
+		await waitForCreatedClients(1);
+		createdClients[0].connectDeferred.complete();
+		await waitForConnected();
+		configService.setAIDisabled(true);
+
+		assert.deepStrictEqual({
+			clientsCreated: createdClients.length,
+			connected: service.connections,
+			configured: service.configuredEntries.map(getEntryAddress),
+		}, { clientsCreated: 1, connected: [], configured: ['workspace:8080'] });
 	});
 
 	test('disabling the enabled setting disconnects all remotes', async () => {

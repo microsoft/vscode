@@ -620,7 +620,7 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 		private readonly key: string,
 		private readonly overrides: IConfigurationInspectOverrides,
 		private readonly _value: V | undefined,
-		readonly overrideIdentifiers: string[] | undefined,
+		private readonly consolidatedConfiguration: ConfigurationModel,
 		private readonly defaultConfiguration: ConfigurationModel,
 		private readonly policyConfiguration: ConfigurationModel | undefined,
 		private readonly applicationConfiguration: ConfigurationModel | undefined,
@@ -636,6 +636,23 @@ class ConfigurationInspectValue<V> implements IConfigurationValue<V> {
 
 	get value(): V | undefined {
 		return freeze(this._value);
+	}
+
+	private _overrideIdentifiers: string[] | null | undefined;
+	get overrideIdentifiers(): string[] | undefined {
+		if (this._overrideIdentifiers === undefined) {
+			// Resolving a language's overrides merges its settings. Most callers only inspect a value.
+			const identifiers = new Set<string>();
+			for (const override of this.consolidatedConfiguration.overrides) {
+				for (const identifier of override.identifiers) {
+					if (this.consolidatedConfiguration.getOverrideValue(this.key, identifier) !== undefined) {
+						identifiers.add(identifier);
+					}
+				}
+			}
+			this._overrideIdentifiers = identifiers.size ? [...identifiers] : null;
+		}
+		return this._overrideIdentifiers ?? undefined;
 	}
 
 	private toInspectValue(inspectValue: IInspectValue<V> | undefined | null): IInspectValue<V> | undefined {
@@ -861,20 +878,11 @@ export class Configuration {
 		const consolidateConfigurationModel = this.getConsolidatedConfigurationModel(key, overrides, workspace);
 		const folderConfigurationModel = this.getFolderConfigurationModelForResource(overrides.resource, workspace);
 		const memoryConfigurationModel = overrides.resource ? this._memoryConfigurationByResource.get(overrides.resource) || this._memoryConfiguration : this._memoryConfiguration;
-		const overrideIdentifiers = new Set<string>();
-		for (const override of consolidateConfigurationModel.overrides) {
-			for (const overrideIdentifier of override.identifiers) {
-				if (consolidateConfigurationModel.getOverrideValue(key, overrideIdentifier) !== undefined) {
-					overrideIdentifiers.add(overrideIdentifier);
-				}
-			}
-		}
-
 		return new ConfigurationInspectValue<C>(
 			key,
 			overrides,
 			consolidateConfigurationModel.getValue<C>(key),
-			overrideIdentifiers.size ? [...overrideIdentifiers] : undefined,
+			consolidateConfigurationModel,
 			this._defaultConfiguration,
 			this._policyConfiguration.isEmpty() ? undefined : this._policyConfiguration,
 			this.applicationConfiguration.isEmpty() ? undefined : this.applicationConfiguration,

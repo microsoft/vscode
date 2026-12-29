@@ -690,10 +690,18 @@ export class McpServer extends Disposable implements IMcpServer {
 			|| (identity.command?.some(hasConfigurationVariable) ?? false);
 	}
 
+	private _canStart(): boolean {
+		// The service debounces collection changes, so a hidden server can still have live callers.
+		return !this._store.isDisposed && !!this._fullDefinitions.get().server;
+	}
+
 	public start({ interaction, autoTrustChanges, promptType, debug, errorOnUserInteraction }: IMcpServerStartOpts = {}): Promise<McpConnectionState> {
 		interaction?.participants.set(this.definition.id, { s: 'unknown' });
 
 		return this._connectionSequencer.queue<McpConnectionState>(async () => {
+			if (!this._canStart()) {
+				return { state: McpConnectionState.Kind.Stopped };
+			}
 			const preStartBlock = this._policyBlock.get();
 			if (preStartBlock) {
 				const definition = this._fullDefinitions.get().server;
@@ -714,7 +722,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					.map(r => r.waitForInitialProviderPromises()));
 				// This can happen if the server was created from a cached MCP server seen
 				// from an extension, but then it wasn't registered when the extension activated.
-				if (this._store.isDisposed) {
+				if (!this._canStart()) {
 					return { state: McpConnectionState.Kind.Stopped };
 				}
 			}
@@ -749,7 +757,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					return { state: McpConnectionState.Kind.Stopped };
 				}
 
-				if (this._store.isDisposed) {
+				if (!this._canStart()) {
 					connection.dispose();
 					return { state: McpConnectionState.Kind.Stopped };
 				}
@@ -762,7 +770,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					connection.dispose();
 					throw error;
 				}
-				if (this._store.isDisposed) {
+				if (!this._canStart()) {
 					connection.dispose();
 					return { state: McpConnectionState.Kind.Stopped };
 				}

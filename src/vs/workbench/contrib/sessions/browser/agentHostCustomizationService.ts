@@ -205,8 +205,10 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			return;
 		}
 
-		// Keep both subscriptions alive under one map key so replacing the provider entry disposes both together.
+		// Keep the subscriptions alive under one map key so replacing the provider entry disposes them together.
 		this._providerListeners.set(provider, combinedDisposable(
+			// A deleted draft is not reported among the removed sessions.
+			provider.onDidDeleteNewSession(session => this._disposeMcpDiagnostics(session.resource)),
 			provider.onDidChangeCustomAgents(() => {
 				this._fireCustomAgentsChanged();
 			}),
