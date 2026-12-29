@@ -132,7 +132,7 @@ export default class CommandHandler implements vscode.Disposable {
 
 		const docPath = editor.document.uri.path;
 		const fileName = docPath.substring(docPath.lastIndexOf('/') + 1); // avoid NodeJS path to keep browser webpack small
-		const title = vscode.l10n.t("{0}: Current Changes ↔ Incoming Changes", fileName);
+		const title = vscode.l10n.t("{0}: Current Changes â†” Incoming Changes", fileName);
 		const mergeConflictConfig = vscode.workspace.getConfiguration('merge-conflict');
 		const openToTheSide = mergeConflictConfig.get<string>('diffViewPosition');
 		const opts: vscode.TextDocumentShowOptions = {
@@ -142,6 +142,7 @@ export default class CommandHandler implements vscode.Disposable {
 
 		if (openToTheSide === 'Below') {
 			const existingDiffGroup = vscode.window.tabGroups.all.find(group =>
+				group.viewColumn !== editor.viewColumn &&
 				group.tabs.some(tab =>
 					tab.input instanceof vscode.TabInputTextDiff &&
 					tab.input.original.scheme === ContentProvider.scheme
