@@ -638,6 +638,7 @@ export class TestingDecorations extends Disposable implements IEditorContributio
 			for (const [message, { id }] of this.loggedMessageDecorations) {
 				if (!seen.has(message)) {
 					accessor.removeDecoration(id);
+					this.loggedMessageDecorations.delete(message);
 				}
 			}
 		});
