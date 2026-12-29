@@ -8,11 +8,17 @@
 // point and factory instead of the standard workbench ones.
 
 import './sessions.web.main.js';
-import { create } from './browser/web.factory.js';
+import { create as createWebWorkbench } from './browser/web.factory.js';
+import { createSessionsWorkbench } from './browser/workbenchFactory.js';
+import { IWorkbenchConstructionOptions } from '../workbench/browser/web.api.js';
 import { URI } from '../base/common/uri.js';
 import { Event, Emitter } from '../base/common/event.js';
 import { Disposable } from '../base/common/lifecycle.js';
 import { LogLevel } from '../platform/log/common/log.js';
+
+function create(domElement: HTMLElement, options: IWorkbenchConstructionOptions) {
+	return createWebWorkbench(domElement, options, createSessionsWorkbench);
+}
 
 export {
 	create,

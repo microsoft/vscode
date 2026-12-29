@@ -11,8 +11,7 @@ import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { MessageAttachmentKind, type MessageAttachment, type MessageEmbeddedResourceAttachment, type MessageResourceAttachment } from '../../common/state/sessionState.js';
 import { isHostSnapshotAttachment, readHostSnapshotAttachmentMeta } from '../../common/meta/agentSnapshotAttachmentMeta.js';
-import type { UserInput } from './protocol/generated/v2/UserInput.js';
-import type { TextElement } from './protocol/generated/v2/TextElement.js';
+import type { TextElement, UserInput } from './protocol/generated/codexProtocol.js';
 
 /**
  * Translate the agent host's `(prompt, attachments)` shape into codex's
@@ -60,6 +59,9 @@ export function resolveCodexInput(
 		for (const att of attachments) {
 			switch (att.type) {
 				case MessageAttachmentKind.Resource: {
+					if (att.displayKind === 'skill') {
+						break;
+					}
 					const uri = URI.parse(att.uri);
 					if (uri.scheme === 'file' && isImageResourceAttachment(att, uri)) {
 						input.push({ type: 'localImage', path: uri.fsPath });

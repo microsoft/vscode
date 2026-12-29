@@ -97,7 +97,7 @@ function createCoordinator(exitOnKill = true, ordering?: string[], installExitCo
 }
 
 suite('TunnelProcessCoordinator', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('resolves Remote Tunnel Access modes', () => {
 		assert.deepStrictEqual([
@@ -152,6 +152,26 @@ suite('TunnelProcessCoordinator', () => {
 		}
 	});
 
+	test('restarting while idle leaves independently started tunnels alone', async () => {
+		const { coordinator, processes } = createCoordinator();
+		store.add(coordinator);
+
+		await coordinator.restart();
+
+		assert.deepStrictEqual(processes.map(process => process.args), []);
+	});
+
+	test('cancelling a queued start does not stop an independent tunnel', async () => {
+		const { coordinator, processes } = createCoordinator();
+		store.add(coordinator);
+
+		const start = coordinator.setRemoteAccess(activeMode(), LogLevel.Info);
+		await coordinator.setRemoteAccess(INACTIVE_TUNNEL_MODE, LogLevel.Info);
+		await start;
+
+		assert.deepStrictEqual(processes.map(process => process.args), []);
+	});
+
 	test('stops the tunnel instead of resuming a narrower mode when Remote Tunnel Access is disabled', async () => {
 		const { coordinator, processes } = createCoordinator();
 		try {
@@ -161,10 +181,12 @@ suite('TunnelProcessCoordinator', () => {
 
 			assert.deepStrictEqual({
 				tunnelWasStopped: tunnel.wasKilled(),
+				killCommands: processes.filter(process => process.args.includes('kill')).map(process => process.args),
 				status: coordinator.getStatus(),
 				agentHostProcessStarted: processes.some(process => process.args.includes('--agent-host-only')),
 			}, {
 				tunnelWasStopped: true,
+				killCommands: [['tunnel', 'kill']],
 				status: { mode: 'none', tunnelName: undefined, tunnelId: undefined, connectionState: 'disconnected', serviceInstallFailed: false },
 				agentHostProcessStarted: false,
 			});
@@ -348,24 +370,21 @@ suite('TunnelProcessCoordinator', () => {
 
 	test('uninstalls the service when a restart preempts the reconcile', async () => {
 		const { coordinator, processes } = createCoordinator();
-		try {
-			await coordinator.setRemoteAccess(activeMode(true), LogLevel.Info);
-			// Turning the service off owes an uninstall. A restart in the same
-			// tick preempts that reconcile, so the requirement must survive.
-			const stopService = coordinator.setRemoteAccess(INACTIVE_TUNNEL_MODE, LogLevel.Info);
-			const restart = coordinator.restart();
-			await Promise.all([stopService, restart]);
+		store.add(coordinator);
+		await coordinator.setRemoteAccess(activeMode(true), LogLevel.Info);
+		// Turning the service off owes an uninstall. A restart in the same
+		// tick preempts that reconcile, so the requirement must survive.
+		const stopService = coordinator.setRemoteAccess(INACTIVE_TUNNEL_MODE, LogLevel.Info);
+		const restart = coordinator.restart();
+		await Promise.all([stopService, restart]);
 
-			assert.deepStrictEqual({
-				uninstalled: processes.some(process => process.args.includes('uninstall')),
-				status: coordinator.getStatus().mode,
-			}, {
-				uninstalled: true,
-				status: 'none',
-			});
-		} finally {
-			coordinator.dispose();
-		}
+		assert.deepStrictEqual({
+			uninstalled: processes.some(process => process.args.includes('uninstall')),
+			status: coordinator.getStatus().mode,
+		}, {
+			uninstalled: true,
+			status: 'none',
+		});
 	});
 
 	test('parses and fans machine-status events to every registered consumer', async () => {

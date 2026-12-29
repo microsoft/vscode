@@ -12,8 +12,8 @@ import { areSameExtensions, BetterMergeId, getExtensionDependencies, isMalicious
 import { IWorkspaceContextService, WorkbenchState } from '../../../../platform/workspace/common/workspace.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-import { ExtensionType, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE, EXTENSIONS_AGENTS_WINDOW_MANAGEMENT, IExtension, IExtensionManifest, isAuthenticationProviderExtension, isLanguagePackExtension, isResolverExtension } from '../../../../platform/extensions/common/extensions.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ExtensionType, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE, EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE_EXTENSIONS, EXTENSIONS_AGENTS_WINDOW_MANAGEMENT, IExtension, IExtensionManifest, isAuthenticationProviderExtension, isLanguagePackExtension, isResolverExtension } from '../../../../platform/extensions/common/extensions.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { StorageManager } from '../../../../platform/extensionManagement/common/extensionEnablementService.js';
@@ -26,7 +26,7 @@ import { NotificationTelemetryId, NotificationActionTelemetryId } from '../../..
 import { IHostService } from '../../host/browser/host.js';
 import { IExtensionBisectService } from './extensionBisect.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { IExtensionManifestPropertiesService } from '../../extensions/common/extensionManifestPropertiesService.js';
+import { IExtensionManifestPropertiesService, isSupportedOnSessionsWindowOnlyWhenManaged } from '../../extensions/common/extensionManifestPropertiesService.js';
 import { isVirtualWorkspace } from '../../../../platform/workspace/common/virtualWorkspace.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
@@ -124,6 +124,12 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 			this._extensionUnificationEnabled = this.configurationService.getValue<boolean>(EXTENSION_UNIFICATION_SETTING);
 		}
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (this._chatExtensionId && e.affectsConfiguration(ChatAIDisabledSettingId)) {
+				const chat = this.extensionsManager.extensions.filter(ext => ext.identifier.id.toLowerCase() === this._chatExtensionId);
+				if (chat.length) {
+					this._onEnablementChanged.fire(this._withDependents(chat));
+				}
+			}
 			if (e.affectsConfiguration(EXTENSION_UNIFICATION_SETTING)) {
 				const extensionUnificationEnabled = this.configurationService.getValue<boolean>(EXTENSION_UNIFICATION_SETTING);
 				if (!extensionUnificationEnabled) {
@@ -131,9 +137,10 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 					this._onEnablementChanged.fire(this.extensionsManager.extensions.filter(ext => unificationExtensions.includes(ext.identifier.id.toLowerCase())));
 				}
 			}
-			if (this.environmentService.isSessionsWindow && (e.affectsConfiguration(EXTENSIONS_AGENTS_WINDOW_MANAGEMENT) || e.affectsConfiguration(EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE))) {
+			if (this.environmentService.isSessionsWindow && (e.affectsConfiguration(EXTENSIONS_AGENTS_WINDOW_MANAGEMENT) || e.affectsConfiguration(EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE) || e.affectsConfiguration(EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE_EXTENSIONS))) {
 				// Start or stop the extensions whose state depends on Agents window management, and the extensions that depend on them.
-				const affected = this._withDependents(this.extensionsManager.extensions.filter(ext => !ext.isBuiltin && !this.extensionManifestPropertiesService.canExecuteOnSessionsWindow(ext.manifest, ext.isBuiltin)));
+				// Management also decides whether extensions without code support the Agents window.
+				const affected = this._withDependents(this.extensionsManager.extensions.filter(ext => !ext.isBuiltin && (isSupportedOnSessionsWindowOnlyWhenManaged(ext.manifest) || !this.extensionManifestPropertiesService.canExecuteOnSessionsWindow(ext.manifest, ext.isBuiltin))));
 				if (affected.length) {
 					this._onEnablementChanged.fire(affected);
 				}
@@ -315,6 +322,8 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 	async setEnablement(extensions: IExtension[], newState: EnablementState): Promise<boolean[]> {
 		await this.extensionsManager.whenInitialized();
 
+		// Enabling a dependency or an extension pack must not undo an AI opt-out.
+		const chatIndex = extensions.findIndex(e => e.identifier.id.toLowerCase() === this._chatExtensionId);
 		if (newState === EnablementState.EnabledGlobally || newState === EnablementState.EnabledWorkspace) {
 			extensions.push(...this.getExtensionsToEnableRecursively(extensions, this.extensionsManager.extensions, newState, { dependencies: true, pack: true }));
 		}
@@ -345,6 +354,15 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 		const changedExtensions = extensions.filter((e, index) => result[index]);
 		if (changedExtensions.length) {
 			this._onEnablementChanged.fire(changedExtensions);
+
+			if (this.isEnabledEnablementState(newState) && chatIndex !== -1 && result[chatIndex]) {
+				const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
+				if (workspace && disabled.workspaceValue === true) {
+					await this.configurationService.updateValue(ChatAIDisabledSettingId, false, ConfigurationTarget.WORKSPACE);
+				} else if (!workspace && disabled.value === true) {
+					await this.configurationService.updateValue(ChatAIDisabledSettingId, false);
+				}
+			}
 		}
 		return result;
 	}
@@ -647,6 +665,13 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 	}
 
 	private _getUserEnablementState(identifier: IExtensionIdentifier): EnablementState {
+		// Settings Sync can change extension enablement independently of the AI opt-out.
+		if (identifier.id.toLowerCase() === this._chatExtensionId) {
+			const disabled = this.configurationService.inspect<boolean>(ChatAIDisabledSettingId);
+			if (disabled.value === true) {
+				return disabled.workspaceValue === true ? EnablementState.DisabledWorkspace : EnablementState.DisabledGlobally;
+			}
+		}
 		if (this.hasWorkspace) {
 			if (this._getWorkspaceEnabledExtensions().filter(e => areSameExtensions(e, identifier))[0]) {
 				return EnablementState.EnabledWorkspace;
@@ -684,8 +709,8 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 			if (userEnablementState === EnablementState.EnabledWorkspace) {
 				return false;
 			}
-			// Extensions that users haven't enabled or disabled for the sessions window are enabled there automatically when they could be useful.
-			if (userEnablementState === EnablementState.EnabledGlobally && this._isSessionsWindowAutoEnablementEnabled() && this.extensionManifestPropertiesService.canAutoEnableOnSessionsWindow(extension.manifest)) {
+			// Extensions that users haven't enabled or disabled for the sessions window are enabled there automatically when they could be useful or are listed.
+			if (userEnablementState === EnablementState.EnabledGlobally && this.extensionManifestPropertiesService.shouldAutoEnableOnSessionsWindow(extension.manifest)) {
 				return false;
 			}
 		}
@@ -707,10 +732,6 @@ export class ExtensionEnablementService extends Disposable implements IWorkbench
 
 	private _isSessionsWindowManagementEnabled(): boolean {
 		return this.configurationService.getValue<boolean>(EXTENSIONS_AGENTS_WINDOW_MANAGEMENT) === true;
-	}
-
-	private _isSessionsWindowAutoEnablementEnabled(): boolean {
-		return this.configurationService.getValue<boolean>(EXTENSIONS_AGENTS_WINDOW_AUTO_ENABLE) === true;
 	}
 
 	/**

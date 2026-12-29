@@ -172,13 +172,19 @@ export class ChatModelFeedbackSurveyWidget extends Disposable {
 		}
 
 		const body = dom.append(panel, dom.$('.chat-feedback-survey-body'));
+		// The footer pairs the step indicator with the step's action, like the ask question tool.
+		const footer = dom.$('.chat-feedback-survey-footer');
+		if (state.config.steps.length > 1) {
+			const progress = dom.append(footer, dom.$('.chat-feedback-survey-progress'));
+			progress.textContent = localize('chat.feedbackSurvey.progress', "Step {0} of {1}", state.stepIndex + 1, state.config.steps.length);
+		}
+
 		const firstControl = step.kind === ChatModelFeedbackSurveyStepKind.Choice
 			? this.renderChoiceStep(response, body, state.instanceId, step.id, step.options, step.title)
-			: this.renderTextStep(response, state, body, step);
+			: this.renderTextStep(response, state, body, footer, step);
 
-		if (state.config.steps.length > 1) {
-			const progress = dom.append(panel, dom.$('.chat-feedback-survey-progress'));
-			progress.textContent = localize('chat.feedbackSurvey.progress', "Step {0} of {1}", state.stepIndex + 1, state.config.steps.length);
+		if (footer.hasChildNodes()) {
+			panel.appendChild(footer);
 		}
 
 		const stepKey = `${state.instanceId}:${state.stepIndex}`;
@@ -245,7 +251,7 @@ export class ChatModelFeedbackSurveyWidget extends Disposable {
 		return listbox.domNode;
 	}
 
-	private renderTextStep(response: IChatResponseViewModel, state: IChatModelFeedbackSurveyState, body: HTMLElement, step: IChatModelFeedbackSurveyTextStep): HTMLElement {
+	private renderTextStep(response: IChatResponseViewModel, state: IChatModelFeedbackSurveyState, body: HTMLElement, footer: HTMLElement, step: IChatModelFeedbackSurveyTextStep): HTMLElement {
 		const inputBox = this.renderDisposables.add(new InputBox(body, undefined, {
 			placeholder: step.placeholder,
 			ariaLabel: step.title,
@@ -257,7 +263,7 @@ export class ChatModelFeedbackSurveyWidget extends Disposable {
 		inputBox.inputElement.maxLength = step.maxLength;
 		this.renderDisposables.add(inputBox.onDidChange(value => this.surveyService.setCommentDraft(response, value)));
 
-		const actions = dom.append(body, dom.$('.chat-feedback-survey-actions'));
+		const actions = dom.append(footer, dom.$('.chat-feedback-survey-actions'));
 		const submit = this.renderDisposables.add(new Button(actions, { ...defaultButtonStyles }));
 		submit.label = localize('chat.feedbackSurvey.submit', "Submit");
 		this.renderDisposables.add(submit.onDidClick(() => this.surveyService.submit(response, inputBox.value)));

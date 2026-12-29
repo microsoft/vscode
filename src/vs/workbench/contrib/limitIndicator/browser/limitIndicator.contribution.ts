@@ -12,9 +12,7 @@ import { IEditorContribution } from '../../../../editor/common/editorCommon.js';
 import { IMarkerDecorationsService } from '../../../../editor/common/services/markerDecorations.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ILanguageStatus, ILanguageStatusService } from '../../../services/languageStatus/common/languageStatusService.js';
-import { Registry } from '../../../../platform/registry/common/platform.js';
-import { Extensions as WorkbenchExtensions, IWorkbenchContributionsRegistry, IWorkbenchContribution } from '../../../common/contributions.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import * as nls from '../../../../nls.js';
 
@@ -29,6 +27,8 @@ const configureSettingsLabel = nls.localize('status.button.configure', "Configur
  * Currently this is used for folding ranges, for color decorators and for marker decorations.
  */
 export class LimitIndicatorContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.limitIndicator.languageStatus';
 
 	constructor(
 		@IEditorService editorService: IEditorService,
@@ -101,9 +101,9 @@ class FoldingRangeAccessor implements LanguageFeatureAccessor {
 
 class DiagnosticDecorationAccessor implements LanguageFeatureAccessor {
 	readonly id = 'diagnosticsLimitInfo';
-	readonly name = nls.localize('diagnosticHighlightsStatusItem.name', "Diagnostic Highlight Status");
-	readonly label = nls.localize('status.limitedDiagnosticHighlights.short', "Diagnostic highlights");
-	readonly source = nls.localize('diagnosticHighlightsStatusItem.source', "Diagnostics");
+	readonly name = nls.localize('diagnosticHighlightsStatusItem.name', "Problems Status");
+	readonly label = nls.localize('status.limitedDiagnosticHighlights.short', "Problems");
+	readonly source = nls.localize('diagnosticHighlightsStatusItem.source', "Problems");
 
 	getLimitReporter(editor: ICodeEditor): LimitInfo | undefined {
 		return DiagnosticDecorationLimitReporter.get(editor) ?? undefined;
@@ -168,13 +168,13 @@ export class DiagnosticDecorationLimitReporter extends Disposable implements IEd
 
 	private _getLimitedMessage(limited: number | false, isMarkersSourceTruncated: boolean): string | false {
 		if (isMarkersSourceTruncated && limited !== false) {
-			return nls.localize('status.limitedDiagnosticsAndHighlights.details', "Some diagnostics are not shown, and only {0} diagnostics are highlighted in the editor for performance reasons.", limited);
+			return nls.localize('status.limitedDiagnosticsAndHighlights.details', "Some problems are not shown in the problems view, and only {0} problems are rendered in the editor for performance reasons.", limited);
 		}
 		if (isMarkersSourceTruncated) {
-			return nls.localize('status.limitedDiagnostics.details', "Some diagnostics are not shown for performance reasons.");
+			return nls.localize('status.limitedDiagnostics.details', "Some problems are not shown in the problems view for performance reasons.");
 		}
 		if (limited !== false) {
-			return nls.localize('status.limitedDiagnosticHighlights.details', "Only {0} diagnostics are highlighted in the editor for performance reasons.", limited);
+			return nls.localize('status.limitedDiagnosticHighlights.details', "Only {0} problems are rendered in the editor for performance reasons.", limited);
 		}
 		return false;
 	}
@@ -247,9 +247,6 @@ class LanguageStatusEntry implements IDisposable {
 	}
 }
 
-Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench).registerWorkbenchContribution(
-	LimitIndicatorContribution,
-	LifecyclePhase.Restored
-);
+registerWorkbenchContribution2(LimitIndicatorContribution.ID, LimitIndicatorContribution, WorkbenchPhase.AfterRestored);
 
 registerEditorContribution(DiagnosticDecorationLimitReporter.ID, DiagnosticDecorationLimitReporter, EditorContributionInstantiation.Lazy);

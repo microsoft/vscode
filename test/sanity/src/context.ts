@@ -38,7 +38,6 @@ const targetArtifacts: Readonly<Record<string, string>> = {
 	'cli-darwin-arm64': 'vscode_cli_darwin_arm64_cli',
 	'cli-darwin-x64': 'vscode_cli_darwin_x64_cli',
 	'cli-linux-arm64': 'vscode_cli_linux_arm64_cli',
-	'cli-linux-armhf': 'vscode_cli_linux_armhf_cli',
 	'cli-linux-x64': 'vscode_cli_linux_x64_cli',
 	'cli-win32-arm64': 'vscode_cli_win32_arm64_cli',
 	'cli-win32-x64': 'vscode_cli_win32_x64_cli',
@@ -49,12 +48,9 @@ const targetArtifacts: Readonly<Record<string, string>> = {
 	'darwin-universal-dmg': 'vscode_client_darwin_universal_dmg',
 	'darwin-x64-dmg': 'vscode_client_darwin_x64_dmg',
 	'linux-arm64': 'vscode_client_linux_arm64_archive-unsigned',
-	'linux-armhf': 'vscode_client_linux_armhf_archive-unsigned',
 	'linux-deb-arm64': 'vscode_client_linux_arm64_deb-package',
-	'linux-deb-armhf': 'vscode_client_linux_armhf_deb-package',
 	'linux-deb-x64': 'vscode_client_linux_x64_deb-package',
 	'linux-rpm-arm64': 'vscode_client_linux_arm64_rpm-package',
-	'linux-rpm-armhf': 'vscode_client_linux_armhf_rpm-package',
 	'linux-rpm-x64': 'vscode_client_linux_x64_rpm-package',
 	'linux-snap-x64': 'vscode_client_linux_x64_snap',
 	'linux-x64': 'vscode_client_linux_x64_archive-unsigned',
@@ -105,6 +101,9 @@ const maxCapturedLogFileBytes = 2 * 1024 * 1024;
 
 /** How many bytes of logs {@link TestContext.captureLogs} copies at most per capture. */
 const maxCapturedLogBytes = 10 * 1024 * 1024;
+
+/** The experiment service (ExP) that assigns treatments to the workbench. */
+const experimentsUrlPattern = /^https:\/\/[^/]*exp-tas\.com\//i;
 
 /**
  * Provides context and utilities for VS Code sanity tests.
@@ -444,8 +443,11 @@ export class TestContext {
 		const { url, sha256hash } = await this.fetchMetadata(target);
 		const filePath = path.join(this.createTempDir(), path.basename(url));
 
+		// `run` is synchronous, so a stalled download blocks the event loop and the mocha timeout cannot fire until
+		// it ends. Abort transfers that stay below 1 MB/s for 60 s (healthy CDN downloads average 3+ MB/s) so that
+		// curl retries them on a new connection.
 		this.log(`Downloading ${url} to ${filePath}`);
-		this.runNoErrors('curl', '-fSL', '--retry', '5', '--retry-delay', '2', '--retry-all-errors', '-o', filePath, url);
+		this.runNoErrors('curl', '-fSL', '--connect-timeout', '30', '--speed-limit', '1048576', '--speed-time', '60', '--retry', '5', '--retry-delay', '2', '--retry-all-errors', '-o', filePath, url);
 		this.log(`Downloaded ${url} to ${filePath}`);
 
 		this.validateSha256Hash(filePath, sha256hash);
@@ -1378,13 +1380,17 @@ export class TestContext {
 	}
 
 	/**
-	 * Awaits a page promise and sets the default timeout.
+	 * Awaits a page promise, sets the default timeout and blocks experiment assignments.
+	 * Sanity tests check the build itself, so they run without the experiment treatments (ExP)
+	 * that are live for users at the time, which change without a build. Desktop apps also get
+	 * `--disable-experiments`, which a browser workbench has no equivalent for.
 	 * @param pagePromise The promise that resolves to a Page.
 	 * @returns The page with the timeout configured.
 	 */
 	public async getPage(pagePromise: Promise<Page>): Promise<Page> {
 		const page = await pagePromise;
 		page.setDefaultTimeout(3 * 60 * 1000);
+		await page.route(experimentsUrlPattern, route => route.abort('blockedbyclient'));
 		return page;
 	}
 
@@ -1534,6 +1540,27 @@ export class TestContext {
 			}
 		} catch (e) {
 			this.warn(`Failed to capture logs: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+
+	/**
+	 * Writes a diagnostics file for the current test into the screenshots directory, as
+	 * `<test>-<fileName>`, so it is uploaded with the screenshots.
+	 */
+	public writeDiagnostics(fileName: string, content: string | Buffer) {
+		if (!this.currentTestName) {
+			return;
+		}
+
+		try {
+			const screenshotDir = this.options.screenshotsDir ?? path.join(this.osTempDir, 'vscode-sanity-screenshots');
+			fs.mkdirSync(screenshotDir, { recursive: true });
+			const sanitizedName = this.currentTestName.replace(/[^a-zA-Z0-9_-]/g, '_');
+			const target = path.join(screenshotDir, `${sanitizedName}-${fileName}`);
+			fs.writeFileSync(target, content);
+			this.log(`Diagnostics saved to: ${target}`);
+		} catch (e) {
+			this.warn(`Failed to write diagnostics ${fileName}: ${e instanceof Error ? e.message : String(e)}`);
 		}
 	}
 

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { createRequire } from 'module';
 import type { IPty, IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -16,7 +17,7 @@ import { TerminalClaimKind, TerminalContentPart, TerminalLifecycleStatus, type T
 import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
-import { AgentHostTerminalManager, formatTerminalText, removeTerminalQueriesSuppressedFromClient, type ITerminalQueryFilterState } from '../../node/agentHostTerminalManager.js';
+import { AgentHostTerminalManager, formatTerminalText, preventKillByProcessId, removeTerminalQueriesSuppressedFromClient, type ITerminalQueryFilterState } from '../../node/agentHostTerminalManager.js';
 import { Osc633Event, Osc633EventType, Osc633Parser } from '../../node/osc633Parser.js';
 
 /**
@@ -274,9 +275,7 @@ async function waitForWrites(pty: TestPty, count: number): Promise<void> {
 
 suite('AgentHostTerminalManager – command detection integration', () => {
 
-	const disposables = new DisposableStore();
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('formats command input with terminal enter semantics', () => {
 		assert.strictEqual(formatTerminalText('echo first\necho second', { shouldExecute: true }), 'echo first\recho second\r');
@@ -916,9 +915,7 @@ suite('AgentHostTerminalManager – command detection integration', () => {
 
 suite('AgentHostTerminalManager – output-only terminals', () => {
 
-	const disposables = new DisposableStore();
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createManager() {
 		const logService = new NullLogService();
@@ -1056,4 +1053,41 @@ suite('AgentHostTerminalManager – output-only terminals', () => {
 		});
 	});
 
+});
+
+suite('AgentHostTerminalManager – closing terminals on Windows', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('closes the console without killing processes by the ID that the shell had', () => {
+		// The Windows implementation of node-pty without its native part, so that this runs on every platform
+		const nodeRequire = createRequire(import.meta.url);
+		const { WindowsTerminal } = nodeRequire('node-pty/lib/windowsTerminal.js') as { WindowsTerminal: { prototype: IPty } };
+		const { WindowsPtyAgent } = nodeRequire('node-pty/lib/windowsPtyAgent.js') as { WindowsPtyAgent: { prototype: object } };
+		const kill = (prepare: (pty: IPty) => void) => {
+			const calls: string[] = [];
+			const agentPrototype = Object.assign(Object.create(WindowsPtyAgent.prototype), {
+				_getConsoleProcessList: () => { calls.push('look up processes to kill'); return Promise.resolve([]); },
+			});
+			const agent = Object.assign(Object.create(agentPrototype), {
+				_ptyNative: { kill: () => { calls.push('close console'); } },
+				_conoutSocketWorker: { dispose: () => { } },
+				_inSocket: {},
+				_outSocket: {},
+			});
+			const pty: IPty = Object.assign(Object.create(WindowsTerminal.prototype), { _isReady: true, _socket: {}, _agent: agent });
+			prepare(pty);
+			pty.kill();
+			return calls;
+		};
+
+		assert.deepStrictEqual({
+			// Once node-pty stops doing this itself, `preventKillByProcessId` can go
+			nodePty: kill(() => { }),
+			agentHost: kill(preventKillByProcessId),
+		}, {
+			nodePty: ['look up processes to kill', 'close console'],
+			agentHost: ['close console'],
+		});
+	});
 });

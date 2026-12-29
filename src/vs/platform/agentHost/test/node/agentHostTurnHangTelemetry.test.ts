@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { createHash } from 'crypto';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
@@ -17,14 +18,16 @@ import { ServiceCollection } from '../../../instantiation/common/serviceCollecti
 import { FileService } from '../../../files/common/fileService.js';
 import { IFileService } from '../../../files/common/files.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
-import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
+import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { AgentSession, IAgent } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { withEphemeralSessionMeta } from '../../common/meta/agentEphemeralSessionMeta.js';
-import { SessionInputRequestKind } from '../../common/state/protocol/state.js';
+import { withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { CustomizationType, McpServerStatus, SessionInputRequestKind } from '../../common/state/protocol/state.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
+import { chatToolCallComplete, chatToolCallReady, chatToolCallStart, chatTurnComplete } from '../common/chatActionBuilders.js';
 import { buildDefaultChatUri, buildSubagentChatUri, ChatInputQuestionKind, MessageKind, ResponsePartKind, SessionStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind } from '../../common/state/sessionState.js';
 import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../common/agentHostCheckpointService.js';
 import { IAgentHostChatContributions } from '../../common/agentHostChatContributionsService.js';
@@ -34,7 +37,12 @@ import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/loca
 import { AgentHostChatContributions } from '../../node/agentHostChatContributionsService.js';
 import { IAgentHostPeerChatPersistenceService } from '../../node/agentHostPeerChatStore.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { nullNextActionPrediction } from './agentServiceTestUtils.js';
+import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
+import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
+import { AgentHostManagedSettingsService, IAgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostSubscriptionService } from '../../node/agentHostSubscriptionService.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
@@ -42,6 +50,7 @@ import { AgentSessionRegistry, IAgentSessionRegistry } from '../../node/agentSes
 import { AdditionalWorktreeLifecycleService, IAdditionalWorktreeLifecycleService } from '../../node/chatContributions/additionalWorktreeLifecycle/additionalWorktreeLifecycleService.js';
 import { ISessionWorkspaceConversionService } from '../../node/chatContributions/sessionWorkspaceConversion/sessionWorkspaceConversionService.js';
 import { IAgentHostScheduledChatMoves } from '../../node/chatContributions/scheduledChatMoves/scheduledChatMovesService.js';
+import { IAgentHostResumeAfterRestart } from '../../node/chatContributions/resumeAfterRestart/resumeAfterRestartService.js';
 import { IAgentHostArchivedChatWorkspaceService } from '../../node/chatContributions/chatArchive/archivedChatWorkspaceService.js';
 import { IAgentHostProviderService } from '../../node/agentHostProviderService.js';
 import { createTestAgentHostProviderService } from './testAgentHostProviderService.js';
@@ -58,6 +67,7 @@ import { AgentHostArtifactEventService, IAgentHostArtifactEventService } from '.
 import { AgentHostArtifactIntegrationDirectory, IAgentHostArtifactIntegrationDirectory } from '../../node/artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { ArtifactIntegrationRegistry } from '../../../artifactIntegrations/common/artifactIntegrationRegistry.js';
 import { AgentHostToolCallTracker, IAgentHostToolCallTracker } from '../../node/agentHostToolCallTracker.js';
+import { IFolderIsolationService } from '../../node/chatContributions/folderIsolation/folderIsolation.js';
 import { AgentHostTurnTracker, IAgentHostTurnTracker, TURN_ACTIVITY_NONE, TURN_HANG_THRESHOLD_MS } from '../../node/agentHostTurnTracker.js';
 import { AgentHostTurnService, IAgentHostTurnService } from '../../node/agentHostTurnService.js';
 import { AgentHostTelemetryReporter, IAgentHostTelemetryReporter } from '../../node/agentHostTelemetryReporter.js';
@@ -75,58 +85,8 @@ import { MockAgent } from './mockAgent.js';
 import { TestAgentHostTerminalManager } from './testAgentHostTerminalManager.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
-
-class FakeChangesetService implements IAgentHostChangesetService {
-	declare readonly _serviceBrand: undefined;
-	registerStaticChangesets(): void { }
-	restoreStaticChangeset(): void { }
-	parsePersistedStaticChangesets(): { session?: undefined } { return {}; }
-	applyPersistedStaticChangesets(): void { }
-	restorePersistedStaticChangesets(): { session?: undefined } { return {}; }
-	persistChangesSummary(): void { }
-	isStaticChangesetComputeActive(): boolean { return false; }
-	getListMetadataKeys() { return undefined; }
-	computeListEntryChanges() { return undefined; }
-	refreshBranchChangeset(): void { }
-	refreshSessionChangeset(): void { }
-	refreshWorkingSetChangeset(): void { }
-	refreshChangesetCatalog(): void { }
-	onWorkingDirectoryAvailable(): void { }
-	recomputeSubscribedChangesets(): void { }
-	async computeUncommittedChangeset(session: string): Promise<string> { return `${session}/changeset/uncommitted`; }
-	async computeTurnChangeset(session: string): Promise<string> { return `${session}/x`; }
-	async computeCompareTurnsChangeset(session: string): Promise<string> { return `${session}/y`; }
-	onToolCallEditsApplied(): void { }
-	onTurnComplete(): void { }
-	onSessionTruncated(): void { }
-	openTrackedTurnDatabase(): undefined { return undefined; }
-	openTrackedSessionDatabases() { return { sources: [], otherChatDatabases: [], workingDirectories: undefined, folderScope: undefined, dispose: () => { } }; }
-	onFileEditsDiscarded(): void { }
-	onFileEditsAccepted(): void { }
-	ensureChatChangesSummary(): void { }
-	refreshChatChangesSummary(): void { }
-}
-
-class CapturingTelemetryService implements ITelemetryService {
-	declare readonly _serviceBrand: undefined;
-	readonly telemetryLevel = TelemetryLevel.USAGE;
-	readonly sessionId = 'test-session';
-	readonly machineId = 'test-machine';
-	readonly sqmId = 'test-sqm';
-	readonly devDeviceId = 'test-dev-device';
-	readonly firstSessionDate = 'test-first-session-date';
-	readonly sendErrorTelemetry = false;
-	readonly events: { eventName: string; data: unknown }[] = [];
-
-	publicLog(): void { }
-	publicLog2(eventName: string, data?: unknown): void {
-		this.events.push({ eventName, data });
-	}
-	publicLogError(): void { }
-	publicLogError2(): void { }
-	setExperimentProperty(): void { }
-	setCommonProperty(): void { }
-}
+import { FakeChangesetService } from '../common/fakeChangesetService.js';
+import { CapturingTelemetryService } from '../common/capturingTelemetryService.js';
 
 /**
  * Integration tests for the turn hang watchdog owned by
@@ -257,6 +217,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			[IAgentHostAuthenticationService, authenticationService],
 			[IAgentHostLocalTurns, sharedLocalTurns],
 			[ILogService, logService],
+			[IFolderIsolationService, { _serviceBrand: undefined, request: () => { }, onTurnEnd: () => { }, isMoving: () => false, isRequested: () => false } satisfies IFolderIsolationService],
 			[IAgentConfigurationService, configService],
 			[IAgentHostChangesetService, new FakeChangesetService()],
 			[IAgentHostCheckpointService, checkpointService],
@@ -269,6 +230,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			[IAgentHostTerminalManager, disposables.add(new TestAgentHostTerminalManager())],
 			[ISessionDataService, sessionDataService],
 			[IAgentHostSessionStateStore, sessionStateStore],
+			[IAgentHostManagedSettingsService, disposables.add(new AgentHostManagedSettingsService())],
 			[IAgentHostWorktreeIsolation, worktreeIsolation],
 			[IAgentHostWorktreeCleanupService, worktreeCleanup],
 			[IAdditionalWorktreeLifecycleService, new AdditionalWorktreeLifecycleService(sessionStateStore, worktreeCleanup)],
@@ -293,12 +255,14 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 				updateSessionWorkspace: async () => { },
 			} satisfies ISessionWorkspaceConversionService],
 			[IAgentHostScheduledChatMoves, { _serviceBrand: undefined, schedule: () => { }, turnEnded: () => { } } satisfies IAgentHostScheduledChatMoves],
+			[IAgentHostResumeAfterRestart, { _serviceBrand: undefined, recordWorkingChats: () => { }, willResumeWorkingChats: () => false } satisfies IAgentHostResumeAfterRestart],
 			[IAgentHostArchivedChatWorkspaceService, { _serviceBrand: undefined, setChatWorkspaceAttached: async () => { } } satisfies IAgentHostArchivedChatWorkspaceService],
 		);
 		const instantiationService = disposables.add(new InstantiationService(services, /*strict*/ true));
 		const chatContributions = disposables.add(new AgentHostChatContributions(logService, instantiationService));
 		services.set(IAgentHostChatContributions, chatContributions);
 		services.set(IAgentHostArtifactEventService, disposables.add(new AgentHostArtifactEventService()));
+		services.set(IAgentHostPullRequestAutopilotService, nullPullRequestAutopilotService);
 		services.set(IAgentHostArtifactIntegrationDirectory, disposables.add(new AgentHostArtifactIntegrationDirectory(disposables.add(new ArtifactIntegrationRegistry()))));
 		services.set(IAgentHostSessionPromptService, {
 			_serviceBrand: undefined,
@@ -321,6 +285,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		// Blocked-turn hang telemetry is reported by `SessionInputNeededContribution`,
 		// so the built-in contributions must be registered for this graph to mirror
 		// production wiring.
+		services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 		disposables.add(registerBuiltInChatContributions(chatContributions));
 		sideEffects = disposables.add(instantiationService.createInstance(AgentSideEffects, stateManager, customizationEnablementService, {
 			getAgent: () => agent,
@@ -350,7 +315,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			startTurn('turn');
 			agent.captureTurnTelemetryContext = () => { throw new Error('Unexpected context read after admission'); };
 			await timeout(TURN_HANG_THRESHOLD_MS + 1);
-			fire({ type: ActionType.ChatTurnComplete, turnId: 'turn', duration: 1 });
+			fire(chatTurnComplete('turn', 1));
 			const expected = provider === 'codex' ? snapshot : {};
 			assert.deepStrictEqual(telemetry.events.map(event => ({
 				name: event.eventName,
@@ -427,7 +392,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			await timeout(TURN_HANG_THRESHOLD_MS - 1000);
 			delta('turn-busy', `chunk-${i}`);
 		}
-		fire({ type: ActionType.ChatTurnComplete, turnId: 'turn-busy', duration: 1000 });
+		fire(chatTurnComplete('turn-busy', 1000));
 
 		assert.deepStrictEqual({ hangs: hangEvents(), recoveries: hangRecoveryEvents() }, { hangs: [], recoveries: [] });
 	}));
@@ -435,20 +400,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('tags a turn blocked on a tool confirmation as an expected wait on the user', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-confirm');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-confirm',
-			toolCallId: 'tc-confirm',
-			toolName: 'write',
-			displayName: 'write',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-confirm',
-			toolCallId: 'tc-confirm',
-			invocationMessage: 'Write file',
-			confirmationTitle: 'Write file',
-		});
+		fire(chatToolCallStart('turn-confirm', 'tc-confirm', 'write', 'write'));
+		fire(chatToolCallReady('turn-confirm', 'tc-confirm', 'Write file', { confirmationTitle: 'Write file' }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(e => ({
@@ -462,7 +415,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			hangReason: 'waitingOnUser',
 			isExpected: true,
 			blockedOn: SessionInputRequestKind.ToolConfirmation,
-			toolId: 'write',
+			toolId: `sha256:${createHash('sha256').update('write').digest('hex')}`,
 			toolSourceKind: 'agentHost',
 			inFlightToolCallCount: 1,
 		}]);
@@ -471,16 +424,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('Fusion phase progress does not count as an in-flight tool for hang classification', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-fusion');
-		fire({
-			type: ActionType.ChatToolCallStart, turnId: 'turn-fusion',
-			toolCallId: 'fusion:workflow:phase', toolName: 'hydrafusion_phase', displayName: 'Main pass',
-			_meta: { toolKind: 'fusionPhase' },
-		});
-		fire({
-			type: ActionType.ChatToolCallReady, turnId: 'turn-fusion', toolCallId: 'fusion:workflow:phase',
-			invocationMessage: 'Main pass', confirmed: ToolCallConfirmationReason.NotNeeded,
-			_meta: { toolKind: 'fusionPhase' },
-		});
+		fire(chatToolCallStart('turn-fusion', 'fusion:workflow:phase', 'hydrafusion_phase', 'Main pass', { _meta: { toolKind: 'fusionPhase' } }));
+		fire(chatToolCallReady('turn-fusion', 'fusion:workflow:phase', 'Main pass', { confirmed: ToolCallConfirmationReason.NotNeeded, _meta: { toolKind: 'fusionPhase' } }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(event => ({
@@ -493,25 +438,13 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('tags a silent long-running tool call as runningTool, then reports a real stall once it completes', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-tool');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-tool',
-			toolCallId: 'tc-slow',
-			toolName: 'bash',
-			displayName: 'bash',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-tool',
-			toolCallId: 'tc-slow',
-			invocationMessage: 'Run build',
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-		});
+		fire(chatToolCallStart('turn-tool', 'tc-slow', 'bash', 'bash'));
+		fire(chatToolCallReady('turn-tool', 'tc-slow', 'Run build', { confirmed: ToolCallConfirmationReason.NotNeeded }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		// The tool finally returns, but the agent loop never picks the turn
 		// back up — the second report distinguishes that from the first.
-		fire({ type: ActionType.ChatToolCallComplete, turnId: 'turn-tool', toolCallId: 'tc-slow', result: { success: true, pastTenseMessage: 'built' } });
+		fire(chatToolCallComplete('turn-tool', 'tc-slow', { success: true, pastTenseMessage: 'built' }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(e => ({
@@ -540,7 +473,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		setupSession(true);
 		startTurn('turn-recovered');
 		await timeout(TURN_HANG_THRESHOLD_MS);
-		fire({ type: ActionType.ChatTurnComplete, turnId: 'turn-recovered', duration: 1000 });
+		fire(chatTurnComplete('turn-recovered', 1000));
 
 		assert.deepStrictEqual(hangRecoveryEvents(), [{
 			eventName: 'agentHost.hungTurnCompleted',
@@ -565,7 +498,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		startTurn('turn-quick');
 		responsePart('turn-quick');
 		delta('turn-quick', 'hi');
-		fire({ type: ActionType.ChatTurnComplete, turnId: 'turn-quick', duration: 1000 });
+		fire(chatTurnComplete('turn-quick', 1000));
 		await timeout(2 * TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual({ hangs: hangEvents(), recoveries: hangRecoveryEvents() }, { hangs: [], recoveries: [] });
@@ -742,20 +675,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('reports provider stage for new and resumed subagent turns', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-parent');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-parent',
-			toolCallId: 'tc-subagent',
-			toolName: 'task',
-			displayName: 'Task',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-parent',
-			toolCallId: 'tc-subagent',
-			invocationMessage: 'Exploring code',
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-		});
+		fire(chatToolCallStart('turn-parent', 'tc-subagent', 'task', 'Task'));
+		fire(chatToolCallReady('turn-parent', 'tc-subagent', 'Exploring code', { confirmed: ToolCallConfirmationReason.NotNeeded }));
 		agent.fireProgress({
 			kind: 'subagent_started',
 			chat: URI.parse(defaultChatUri),
@@ -774,7 +695,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		agent.fireProgress({
 			kind: 'action',
 			resource: URI.parse(subagentChat),
-			action: { type: ActionType.ChatTurnComplete, turnId: firstTurnId, duration: TURN_HANG_THRESHOLD_MS },
+			action: chatTurnComplete(firstTurnId, TURN_HANG_THRESHOLD_MS),
 		});
 		agent.fireProgress({
 			kind: 'subagent_started',
@@ -835,20 +756,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('keeps watching a turn after the user answers a confirmation it had hung on', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-answered');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-answered',
-			toolCallId: 'tc-answered',
-			toolName: 'write',
-			displayName: 'write',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-answered',
-			toolCallId: 'tc-answered',
-			invocationMessage: 'Write file',
-			confirmationTitle: 'Write file',
-		});
+		fire(chatToolCallStart('turn-answered', 'tc-answered', 'write', 'write'));
+		fire(chatToolCallReady('turn-answered', 'tc-answered', 'Write file', { confirmationTitle: 'Write file' }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		const confirmed: ChatAction = {
@@ -860,7 +769,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		};
 		stateManager.dispatchClientAction(defaultChatUri, confirmed, { clientId: 'test', clientSeq: 2 });
 		sideEffects.handleAction(defaultChatUri, confirmed);
-		fire({ type: ActionType.ChatToolCallComplete, turnId: 'turn-answered', toolCallId: 'tc-answered', result: { success: true, pastTenseMessage: 'wrote file' } });
+		fire(chatToolCallComplete('turn-answered', 'tc-answered', { success: true, pastTenseMessage: 'wrote file' }));
 
 		// The tool is done and nothing is blocking, but the agent loop
 		// never picks the turn back up.
@@ -875,24 +784,11 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('tags a client-executed tool as runningTool, not as a wait on the user', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-client');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-client',
-			toolCallId: 'tc-client',
-			toolName: 'run_tests',
-			displayName: 'run_tests',
-			contributor: { kind: ToolCallContributorKind.Client, clientId: 'client-1' },
-		});
+		fire(chatToolCallStart('turn-client', 'tc-client', 'run_tests', 'run_tests', { contributor: { kind: ToolCallContributorKind.Client, clientId: 'client-1' } }));
 		// Confirmation is not needed, so the call goes straight to running
 		// and is surfaced as a `toolClientExecution` input request. That is
 		// delegated work, not a prompt — the turn is not waiting on a human.
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-client',
-			toolCallId: 'tc-client',
-			invocationMessage: 'Run tests',
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-		});
+		fire(chatToolCallReady('turn-client', 'tc-client', 'Run tests', { confirmed: ToolCallConfirmationReason.NotNeeded }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(e => ({
@@ -906,7 +802,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			hangReason: 'runningTool',
 			isExpected: true,
 			blockedOn: undefined,
-			toolId: 'run_tests',
+			toolId: `sha256:${createHash('sha256').update('run_tests').digest('hex')}`,
 			toolSourceKind: 'client',
 			inFlightToolCallCount: 1,
 		}]);
@@ -915,8 +811,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('names the longest-running tool when several are in flight', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-parallel');
-		fire({ type: ActionType.ChatToolCallStart, turnId: 'turn-parallel', toolCallId: 'tc-a', toolName: 'bash', displayName: 'bash' });
-		fire({ type: ActionType.ChatToolCallStart, turnId: 'turn-parallel', toolCallId: 'tc-b', toolName: 'read_file', displayName: 'read_file' });
+		fire(chatToolCallStart('turn-parallel', 'tc-a', 'bash', 'bash'));
+		fire(chatToolCallStart('turn-parallel', 'tc-b', 'read_file', 'read_file'));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		// `toolId` is a best guess among parallel calls; `inFlightToolCallCount`
@@ -931,7 +827,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		setupSession();
 		startTurn('turn-refined');
 		// The start signal carries no contributor; `ready` supplies it.
-		fire({ type: ActionType.ChatToolCallStart, turnId: 'turn-refined', toolCallId: 'tc-refined', toolName: 'lookup', displayName: 'lookup' });
+		fire(chatToolCallStart('turn-refined', 'tc-refined', 'lookup', 'lookup'));
 		fire({
 			type: ActionType.ChatToolCallReady,
 			turnId: 'turn-refined',
@@ -945,7 +841,27 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		assert.deepStrictEqual(hangEvents().map(e => ({
 			toolId: e.data.toolId,
 			toolSourceKind: e.data.toolSourceKind,
-		})), [{ toolId: 'lookup', toolSourceKind: 'mcp' }]);
+		})), [{ toolId: `sha256:${createHash('sha256').update('lookup').digest('hex')}`, toolSourceKind: 'mcp' }]);
+	}));
+
+	test('reports a hung tool of an MCP server bundled with the runtime by name', () => runWithFakedTimers({}, async () => {
+		setupSession();
+		stateManager.setSessionCustomizations(sessionKey, [{
+			type: CustomizationType.McpServer,
+			id: 'computer-use',
+			uri: 'mcp://computer-use/server',
+			name: 'computer-use',
+			state: { kind: McpServerStatus.Ready },
+			_meta: withMcpServerSourceMeta(undefined, 'builtin'),
+		}]);
+		startTurn('turn-bundled');
+		fire(chatToolCallStart('turn-bundled', 'tc-bundled', 'computer-use-click', 'computer-use-click', { contributor: { kind: ToolCallContributorKind.MCP, customizationId: 'computer-use' } }));
+		await timeout(TURN_HANG_THRESHOLD_MS);
+
+		assert.deepStrictEqual(hangEvents().map(e => ({
+			toolId: e.data.toolId,
+			toolSourceKind: e.data.toolSourceKind,
+		})), [{ toolId: 'computer-use-click', toolSourceKind: 'mcp' }]);
 	}));
 
 	test('names the tool the blocker gates, not another tool that happens to be running', () => runWithFakedTimers({}, async () => {
@@ -953,24 +869,12 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 		startTurn('turn-mixed');
 		// A long-running tool starts first, so it is the earliest entry in
 		// the in-flight set...
-		fire({ type: ActionType.ChatToolCallStart, turnId: 'turn-mixed', toolCallId: 'tc-running', toolName: 'bash', displayName: 'bash' });
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-mixed',
-			toolCallId: 'tc-running',
-			invocationMessage: 'Run build',
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-		});
+		fire(chatToolCallStart('turn-mixed', 'tc-running', 'bash', 'bash'));
+		fire(chatToolCallReady('turn-mixed', 'tc-running', 'Run build', { confirmed: ToolCallConfirmationReason.NotNeeded }));
 		// ...but a second tool is what actually blocks on the user, so that
 		// is the one the report must name.
-		fire({ type: ActionType.ChatToolCallStart, turnId: 'turn-mixed', toolCallId: 'tc-gated', toolName: 'write', displayName: 'write' });
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-mixed',
-			toolCallId: 'tc-gated',
-			invocationMessage: 'Write file',
-			confirmationTitle: 'Write file',
-		});
+		fire(chatToolCallStart('turn-mixed', 'tc-gated', 'write', 'write'));
+		fire(chatToolCallReady('turn-mixed', 'tc-gated', 'Write file', { confirmationTitle: 'Write file' }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(e => ({
@@ -979,7 +883,7 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 			inFlightToolCallCount: e.data.inFlightToolCallCount,
 		})), [{
 			hangReason: 'waitingOnUser',
-			toolId: 'write',
+			toolId: `sha256:${createHash('sha256').update('write').digest('hex')}`,
 			inFlightToolCallCount: 2,
 		}]);
 	}));
@@ -987,30 +891,12 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('leaves the tool unnamed when the user is reviewing a completed result', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-result');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-result',
-			toolCallId: 'tc-result',
-			toolName: 'write',
-			displayName: 'write',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-result',
-			toolCallId: 'tc-result',
-			invocationMessage: 'Write file',
-			confirmed: ToolCallConfirmationReason.NotNeeded,
-		});
+		fire(chatToolCallStart('turn-result', 'tc-result', 'write', 'write'));
+		fire(chatToolCallReady('turn-result', 'tc-result', 'Write file', { confirmed: ToolCallConfirmationReason.NotNeeded }));
 		// The tool ran to completion and is now awaiting *result* review, so
 		// it has left the in-flight set. The turn waits on the user reading
 		// a result, not on a tool — `toolId` is deliberately undefined.
-		fire({
-			type: ActionType.ChatToolCallComplete,
-			turnId: 'turn-result',
-			toolCallId: 'tc-result',
-			result: { success: true, pastTenseMessage: 'wrote file' },
-			requiresResultConfirmation: true,
-		});
+		fire(chatToolCallComplete('turn-result', 'tc-result', { success: true, pastTenseMessage: 'wrote file' }, { requiresResultConfirmation: true }));
 		await timeout(TURN_HANG_THRESHOLD_MS);
 
 		assert.deepStrictEqual(hangEvents().map(e => ({
@@ -1062,20 +948,8 @@ suite('AgentSideEffects — turn hang telemetry', () => {
 	test('reports a real stall when the agent goes quiet after a denied confirmation', () => runWithFakedTimers({}, async () => {
 		setupSession();
 		startTurn('turn-denied');
-		fire({
-			type: ActionType.ChatToolCallStart,
-			turnId: 'turn-denied',
-			toolCallId: 'tc-denied',
-			toolName: 'write',
-			displayName: 'write',
-		});
-		fire({
-			type: ActionType.ChatToolCallReady,
-			turnId: 'turn-denied',
-			toolCallId: 'tc-denied',
-			invocationMessage: 'Write file',
-			confirmationTitle: 'Write file',
-		});
+		fire(chatToolCallStart('turn-denied', 'tc-denied', 'write', 'write'));
+		fire(chatToolCallReady('turn-denied', 'tc-denied', 'Write file', { confirmationTitle: 'Write file' }));
 
 		// Denial is terminal — no `ChatToolCallComplete` follows, so the
 		// tool must not stay in the turn's in-flight set.

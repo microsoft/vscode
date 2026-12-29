@@ -8,11 +8,11 @@ import * as DOM from '../../../../../../base/browser/dom.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, IObservable, observableFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -20,8 +20,10 @@ import { ICommandService } from '../../../../../../platform/commands/common/comm
 import { IConfigurationChangeEvent } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
-import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, CustomizationMarketplaceRecoveryGroup, CustomizationMarketplaceService, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSections, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, CustomizationMarketplaceRecoveryGroup, CustomizationMarketplaceService, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSections, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService, ICustomizationMarketplaceSourceInfo, ICustomizationMarketplaceSourcesChangeEvent, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceConfiguration, CustomizationMarketplaceSources } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IListService, ListService, WorkbenchList } from '../../../../../../platform/list/browser/listService.js';
 import { INotificationService, NoOpNotification, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
@@ -30,18 +32,22 @@ import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/
 import { IUserInteractionService, MockUserInteractionService } from '../../../../../../platform/userInteraction/browser/userInteractionService.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
-import { IMcpWorkbenchService, IWorkbenchMcpServer } from '../../../../mcp/common/mcpTypes.js';
+import { IMcpWorkbenchService, IWorkbenchMcpServer, McpServerInstallState } from '../../../../mcp/common/mcpTypes.js';
 import { AICustomizationDiscoveryPage } from '../../../browser/aiCustomization/aiCustomizationDiscoveryPage.js';
+import { CopilotConnectorsMarketplaceProvider, ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
 import { IAICustomizationItemSource, IAICustomizationListItem } from '../../../browser/aiCustomization/aiCustomizationItemSource.js';
 import { IAICustomizationItemsModel, ItemsModelSection } from '../../../browser/aiCustomization/aiCustomizationItemsModel.js';
 import { DELETE_AI_CUSTOMIZATION_ID } from '../../../browser/aiCustomization/aiCustomizationManagement.js';
 import { getPluginCustomizationMarketplaceSourceId } from '../../../browser/aiCustomization/pluginCustomizationMarketplaceProvider.js';
-import { MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID } from '../../../browser/actions/chatPluginActions.js';
+import { AddPluginMarketplaceAction, MANAGE_PLUGIN_MARKETPLACES_COMMAND_ID } from '../../../browser/actions/chatPluginActions.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
+import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
+import { ICustomizationItem } from '../../../common/customizationHarnessService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, CustomizationMarketplaceInstallOrigin, CustomizationMarketplaceInstallState, ICustomizationMarketplaceInstallService } from '../../../common/customizationMarketplaceInstallService.js';
 import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
 import { IMarketplacePlugin, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { PromptsType } from '../../../common/promptSyntax/promptTypes.js';
+import '../../../../modernUI/browser/media/roundedCorners.css';
 
 suite('AICustomizationDiscoveryPage', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,6 +89,11 @@ suite('AICustomizationDiscoveryPage', () => {
 		installedIdentifiers: readonly string[] = [],
 		browseSections?: ICustomizationMarketplaceBrowseSections | Promise<ICustomizationMarketplaceBrowseSections>,
 		sourcePreviews: Readonly<Record<string, readonly ICustomizationMarketplaceResource[] | Promise<readonly ICustomizationMarketplaceResource[]>>> = {},
+		providerItems: readonly ICustomizationItem[] = [],
+		marketplaceSources: readonly ICustomizationMarketplaceSourceInfo[] = sources,
+		connectorsService: ICopilotConnectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors: [], cacheToken: CancellationToken.None }; }
+		}(),
 	) {
 		const container = DOM.append(mainWindow.document.body, DOM.$('.customization-discovery-test'));
 		container.style.width = '900px';
@@ -91,13 +102,22 @@ suite('AICustomizationDiscoveryPage', () => {
 		const configuration = new TestConfigurationService({
 			'workbench.list.smoothScrolling': false,
 			[CustomizationMarketplaceConfiguration.MarketplaceEnabled]: true,
-			...Object.fromEntries(sources
+			...Object.fromEntries(marketplaceSources
 				.filter(source => !source.id.startsWith(`${CustomizationMarketplaceSources.PluginMarketplaces.id}.`))
 				.map(source => [source.enablementSetting, enabledSources.includes(source.id)])),
 		});
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configuration }, store);
+		instantiationService.stub(ICopilotConnectorsService, connectorsService);
 		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const hovers = new Map<Parameters<IHoverService['setupDelayedHover']>[0], Parameters<IHoverService['setupDelayedHover']>[1]>();
+		instantiationService.stub(IHoverService, {
+			...NullHoverService,
+			setupDelayedHover: (target, options) => {
+				hovers.set(target, options);
+				return toDisposable(() => hovers.delete(target));
+			},
+		});
 		const telemetry: { readonly name: string; readonly data: Record<string, unknown> }[] = [];
 		instantiationService.stub(ITelemetryService, new class extends NullTelemetryServiceShape {
 			override publicLog2(eventName?: string, data?: Record<string, unknown>): void {
@@ -126,7 +146,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		const requests: { options: ICustomizationMarketplaceQuery; token: CancellationToken; onProgress: CustomizationMarketplaceQueryProgressCallback | undefined; result: DeferredPromise<ICustomizationMarketplacePage> }[] = [];
 		let browseSectionsProgress: Parameters<NonNullable<ICustomizationMarketplaceService['getBrowseSections']>>[2];
 		const installs: { identifier: string; origin: CustomizationMarketplaceInstallOrigin | undefined; result: DeferredPromise<void> }[] = [];
-		const marketplaceChanges = store.add(new Emitter<void>());
+		const marketplaceChanges = store.add(new Emitter<ICustomizationMarketplaceSourcesChangeEvent>());
 		const recoveryActions = new Map<string, ICustomizationMarketplaceSourceRecoveryAction>();
 		const deletions: DeferredPromise<void>[] = [];
 		const commands: { id: string; args: readonly unknown[] }[] = [];
@@ -154,8 +174,8 @@ suite('AICustomizationDiscoveryPage', () => {
 			}
 		}());
 		instantiationService.stub(ICustomizationMarketplaceService, new class extends mock<ICustomizationMarketplaceService>() {
-			override readonly sources = sources;
-			override readonly allSources = sources;
+			override readonly sources = marketplaceSources;
+			override readonly allSources = marketplaceSources;
 			override readonly onDidChangeSources = marketplaceChanges.event;
 			override getSourceRecoveryAction(sourceId: string) { return recoveryActions.get(sourceId); }
 			override async getBrowseSections(_options: Pick<ICustomizationMarketplaceQuery, 'sourceIds'>, _token: CancellationToken, onProgress?: (progress: ICustomizationMarketplaceBrowseSectionsProgress) => void) {
@@ -174,6 +194,8 @@ suite('AICustomizationDiscoveryPage', () => {
 		const installChanges = store.add(new Emitter<void>());
 		const installStates = new Map<string, CustomizationMarketplaceInstallState>();
 		const recordedResources = new Map<string, ICustomizationMarketplaceResource>();
+		const installationAliases = new Map<string, string>();
+		const installationIds = new Map<string, string>();
 		const repairs: string[] = [];
 		const cancellations: string[] = [];
 		const uninstalls: string[] = [];
@@ -181,12 +203,17 @@ suite('AICustomizationDiscoveryPage', () => {
 		const getInstallations = () => createCustomizationMarketplaceInstallationSnapshot([...recordedResources.values()].flatMap(resource => {
 			const state = installStates.get(getCustomizationMarketplaceResourceKey(resource));
 			return state?.kind === 'checking' || state?.kind === 'installed' || state?.kind === 'missing' || state?.kind === 'repairing' || state?.kind === 'uninstalling' || state?.kind === 'error'
-				? [{ resource, state }]
+				? [{ resource, state, installationId: installationIds.get(getCustomizationMarketplaceResourceKey(resource)) }]
 				: [];
 		}));
 		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
 			override readonly onDidChange = installChanges.event;
 			override readonly installations = observableFromEvent(installChanges.event, getInstallations);
+			override findInstallation(resource: ICustomizationMarketplaceResource) {
+				const installationKey = installationAliases.get(getCustomizationMarketplaceResourceKey(resource));
+				const installationResource = installationKey ? recordedResources.get(installationKey) : resource;
+				return installationResource ? this.installations.get().findByResource(installationResource) : undefined;
+			}
 			override getInstallState(resource: ICustomizationMarketplaceResource): CustomizationMarketplaceInstallState {
 				if (installedIdentifiers.includes(resource.identifier)) {
 					return { kind: 'installed', target: { kind: 'skill', uri: URI.file(`/installed/${resource.identifier}`) } };
@@ -236,7 +263,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		instantiationService.stub(IAICustomizationItemsModel, new class extends mock<IAICustomizationItemsModel>() {
 			override getActiveItemSource(): IAICustomizationItemSource {
 				return new class extends mock<IAICustomizationItemSource>() {
-					override async fetchProviderItems() { return []; }
+					override async fetchProviderItems() { return providerItems; }
 				}();
 			}
 			override getItems(section: ItemsModelSection) {
@@ -247,21 +274,24 @@ suite('AICustomizationDiscoveryPage', () => {
 			override readonly plugins = constObservable(installedPlugins);
 		}());
 		const mcpChanges = store.add(new Emitter<IWorkbenchMcpServer | undefined>());
+		let installedMcpServers: IWorkbenchMcpServer[] = [];
 		instantiationService.stub(IMcpWorkbenchService, new class extends mock<IMcpWorkbenchService>() {
 			override readonly onChange = mcpChanges.event;
 			override readonly onReset = Event.None;
-			override readonly local = [];
+			override get local() { return installedMcpServers; }
 			override readonly whenInitialLocalMcpServersLoaded = Promise.resolve();
 		}());
 		const creationEvents: string[] = [];
+		let marketplaceNavigationChanges = 0;
 		const openedDetails: ICustomizationMarketplaceResource[] = [];
 		const openedInstalled: NonNullable<Parameters<NonNullable<ConstructorParameters<typeof AICustomizationDiscoveryPage>[2]['openInstalled']>>[0]>[] = [];
 		instantiationService.stub(IAICustomizationWorkspaceService, new class extends mock<IAICustomizationWorkspaceService>() {
 			override async generateCustomization(type: PromptsType): Promise<void> { creationEvents.push(type); }
 		}());
-		const page = store.add(instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, {
-			selectSection() { creationEvents.push('navigate'); }, async createCustomization(section) { creationEvents.push(section); }, selectSectionWithMarketplace() { }, openInstalled(target) { openedInstalled.push(target); }, openMarketplaceItem(resource) { openedDetails.push(resource); }, closeEditor() { creationEvents.push('close'); }, reviewMigrations() { }, prefillChat() { },
-		}, 'Copilot'));
+		const callbacks: ConstructorParameters<typeof AICustomizationDiscoveryPage>[2] = {
+			selectSection() { creationEvents.push('navigate'); }, async createCustomization(section) { creationEvents.push(section); }, selectSectionWithMarketplace() { }, openInstalled(target) { openedInstalled.push(target); }, openMarketplaceItem(resource) { openedDetails.push(resource); }, marketplaceNavigationChanged() { marketplaceNavigationChanges++; }, closeEditor() { creationEvents.push('close'); }, reviewMigrations() { }, prefillChat() { },
+		};
+		const page = store.add(instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, callbacks, 'Copilot'));
 		page.rebuildCards(new Set(visibleSections));
 		page.layout(new DOM.Dimension(900, 600));
 		function getSourceActions() {
@@ -272,19 +302,33 @@ suite('AICustomizationDiscoveryPage', () => {
 			return sourceMenu.getActions();
 		}
 		return {
-			page, container, configuration, requests, marketplaceChanges, entitlement, sentimentChanged, recoveryActions, notifications, prompts, promptHandles, getSourceActions, listService, creationEvents, opened, openedDetails, openedInstalled, deletions, installs, repairs, cancellations, uninstalls, commands, telemetry,
+			page, container, configuration, instantiationService, callbacks, requests, marketplaceChanges, entitlement, sentimentChanged, recoveryActions, notifications, prompts, promptHandles, getSourceActions, listService, creationEvents, opened, openedDetails, openedInstalled, deletions, installs, repairs, cancellations, uninstalls, commands, telemetry,
+			getMarketplaceNavigationChanges: () => marketplaceNavigationChanges,
+			getHoverContent: (target: HTMLElement) => {
+				const options = hovers.get(target);
+				return typeof options === 'function' ? options().content : options?.content;
+			},
 			reportBrowseSectionsProgress: (progress: Parameters<NonNullable<typeof browseSectionsProgress>>[0]) => browseSectionsProgress?.(progress),
-			setInstallState: (resource: ICustomizationMarketplaceResource, state: CustomizationMarketplaceInstallState) => {
+			setInstallState: (resource: ICustomizationMarketplaceResource, state: CustomizationMarketplaceInstallState, record = true) => {
 				const key = getCustomizationMarketplaceResourceKey(resource);
 				installStates.set(key, state);
-				if (state.kind === 'checking' || state.kind === 'installed' || state.kind === 'missing' || state.kind === 'repairing' || state.kind === 'uninstalling' || state.kind === 'error') {
+				if (record && (state.kind === 'checking' || state.kind === 'installed' || state.kind === 'missing' || state.kind === 'repairing' || state.kind === 'uninstalling' || state.kind === 'error')) {
 					recordedResources.set(key, resource);
 				} else {
 					recordedResources.delete(key);
 				}
 			},
+			setInstallationAlias: (resource: ICustomizationMarketplaceResource, installation: ICustomizationMarketplaceResource) => {
+				const installationKey = getCustomizationMarketplaceResourceKey(installation);
+				installationAliases.set(getCustomizationMarketplaceResourceKey(resource), installationKey);
+				installationIds.set(installationKey, `test:${installationKey}`);
+			},
 			notifyInstallChange: () => installChanges.fire(),
 			notifyMcpChange: () => mcpChanges.fire(undefined),
+			setInstalledMcpServers: (servers: IWorkbenchMcpServer[]) => {
+				installedMcpServers = servers;
+				mcpChanges.fire(undefined);
+			},
 			setInstalledSkills: (items: readonly IAICustomizationListItem[]) => installedSkills.set(items, undefined),
 			setRepairHandler: (handler: (resource: ICustomizationMarketplaceResource) => Promise<void>) => { onRepair = handler; },
 			setRecoveryAction: (action: ICustomizationMarketplaceSourceRecoveryAction) => { recoveryActions.set('other', action); },
@@ -297,6 +341,7 @@ suite('AICustomizationDiscoveryPage', () => {
 				await action.run();
 				sourceMenu?.onHide?.(false);
 				sourceMenu = undefined;
+				return action.label;
 			},
 			selectSource: async (id: string | undefined) => {
 				const button = container.querySelector<HTMLElement>('.customization-discovery-source .monaco-button');
@@ -415,6 +460,16 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	}
 
+	test('Add Customization offers direct marketplace addition even without the Plugins section', async () => {
+		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Agents]);
+		const label = await fixture.selectAddCustomization('addMarketplace');
+		assert.deepStrictEqual({ label, commands: fixture.commands, creationEvents: fixture.creationEvents }, {
+			label: 'Add Marketplace',
+			commands: [{ id: AddPluginMarketplaceAction.ID, args: [] }],
+			creationEvents: [],
+		});
+	});
+
 	test('title and menu buttons use the expected casing', () => {
 		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Agents]);
 		const title = fixture.container.querySelector<HTMLElement>('.customization-discovery-title');
@@ -433,7 +488,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			title: 'Browse customizations',
 			buttons: [
 				{ label: 'Add Customization', small: true, hasChevron: true, hasPopup: 'menu' },
-				{ label: 'All Sources', small: true, hasChevron: true, hasPopup: 'menu' },
+				{ label: 'All Marketplaces', small: true, hasChevron: true, hasPopup: 'menu' },
 			],
 		});
 	});
@@ -474,7 +529,19 @@ suite('AICustomizationDiscoveryPage', () => {
 		);
 	});
 
-	test('announces loading only after the scheduled catalog search starts', async () => {
+	test('several pages can exist at the same time', () => {
+		// e.g. while the editor moves into a new window, the new pane is created before the old one is disposed
+		const fixture = createPage();
+		const container = DOM.append(mainWindow.document.body, DOM.$('.customization-discovery-test'));
+		store.add(toDisposable(() => container.remove()));
+		const second = store.add(fixture.instantiationService.createInstance(AICustomizationDiscoveryPage, container, undefined, fixture.callbacks, 'Copilot'));
+		assert.strictEqual(
+			second.container.querySelector('.customization-discovery-search .suggest-input-placeholder')?.textContent,
+			'Search MCP servers, plugins, skills and more...',
+		);
+	});
+
+	test('does not announce loading progress after a scheduled catalog search starts', async () => {
 		const ariaHost = DOM.append(mainWindow.document.body, DOM.$('div'));
 		store.add(toDisposable(() => ariaHost.remove()));
 		setARIAContainer(ariaHost);
@@ -502,8 +569,38 @@ suite('AICustomizationDiscoveryPage', () => {
 
 		assert.deepStrictEqual({ pending, loading, complete }, {
 			pending: { requests: 1, busy: 'true', announcements: [] },
-			loading: { requests: 2, announcements: ['Loading customizations...'] },
+			loading: { requests: 2, announcements: [] },
 			complete: ['1 customizations found.'],
+		});
+	});
+
+	test('announces the same catalog error again after Retry', async () => {
+		const ariaHost = DOM.append(mainWindow.document.body, DOM.$('div'));
+		store.add(toDisposable(() => ariaHost.remove()));
+		setARIAContainer(ariaHost);
+		const fixture = createPage();
+		fixture.page.setSearchQuery('mail');
+		fixture.page.setVisible(true);
+
+		await fixture.requests[0].result.error(new Error('temporary failure'));
+		await timeout(0);
+		const announcements = [...ariaHost.querySelectorAll('.monaco-status')];
+		const first = announcements.map(element => element.textContent).findIndex(Boolean);
+		const firstAnnouncement = { index: first, message: announcements[first]?.textContent };
+		const retry = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-results .customization-discovery-state .monaco-button');
+		assert.ok(retry);
+		retry.click();
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.error(new Error('temporary failure'));
+		await timeout(0);
+		const second = announcements.map(element => element.textContent).findIndex(Boolean);
+
+		assert.deepStrictEqual({
+			first: firstAnnouncement,
+			second: { index: second, message: announcements[second]?.textContent },
+		}, {
+			first: { index: 0, message: 'Could not load available customizations. temporary failure' },
+			second: { index: 1, message: 'Could not load available customizations. temporary failure' },
 		});
 	});
 
@@ -596,7 +693,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		};
 		assert.deepStrictEqual({
 			connector: getResultVerification('copilot-connector'),
-			accessibility: fixture.page.getAccessibilityContent().includes('copilot-connector\nMCP server · Copilot Connectors · Verified by GitHub'),
+			accessibility: fixture.page.getAccessibilityContent().includes('copilot-connector\nMCP server · Marketplace: Copilot Connectors · Verified by GitHub'),
 		}, {
 			connector: { visible: true, label: 'Verified by GitHub', hidden: null, afterDetail: true },
 			accessibility: true,
@@ -688,7 +785,66 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	});
 
+	test('installation notifications update only the affected search row and retain focus on unchanged rows', async () => {
+		const fixture = createPage(['agentFinder']);
+		const items = ['first', 'second', 'third'].map(name => resource(name));
+		fixture.page.setSearchQuery('@type:mcp');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items });
+		await timeout(0);
+		const buttons = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-result-actions .monaco-button')];
+		assert.strictEqual(buttons.length, 3);
+		buttons[2].focus();
+
+		fixture.notifyInstallChange();
+		fixture.setInstallState(resource('unrelated'), { kind: 'installing' });
+		fixture.notifyInstallChange();
+		const unchanged = buttons.map(button => button.isConnected);
+
+		fixture.setInstallState(items[1], { kind: 'installing' });
+		fixture.notifyInstallChange();
+		const installingButton = fixture.container.querySelectorAll('.customization-discovery-result-actions .monaco-button')[1];
+		fixture.notifyInstallChange();
+		assert.deepStrictEqual({
+			unchanged,
+			retained: buttons.map(button => button.isConnected),
+			focused: DOM.getActiveElement() === buttons[2],
+			installingButtonRetained: installingButton.isConnected,
+			installing: installingButton.getAttribute('aria-busy'),
+			requests: fixture.requests.length,
+		}, {
+			unchanged: [true, true, true],
+			retained: [true, false, true],
+			focused: true,
+			installingButtonRetained: true,
+			installing: 'true',
+			requests: 1,
+		});
+	});
+
 	for (const targetKind of ['skill', 'plugin'] as const) {
+		test(`equivalent ${targetKind} installation target URIs keep search actions and focus`, async () => {
+			const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Skills, AICustomizationManagementSection.Plugins]);
+			const item = resource('installed-item', { mediaType: targetKind === 'skill' ? CustomizationMarketplaceMediaType.Skill : CustomizationMarketplaceMediaType.CopilotPlugin });
+			const targetUri = URI.file('/installed/item');
+			fixture.setInstallState(item, { kind: 'installed', target: { kind: targetKind, uri: targetUri, name: 'item' } });
+			fixture.page.setSearchQuery(`@type:${targetKind}`);
+			fixture.page.setVisible(true);
+			await fixture.requests[0].result.complete({ items: [item] });
+			await timeout(0);
+			const button = fixture.container.querySelector<HTMLElement>('.customization-discovery-result-actions .monaco-button')!;
+			assert.ok(button);
+			button.focus();
+			targetUri.toString();
+
+			fixture.setInstallState(item, { kind: 'installed', target: { kind: targetKind, uri: URI.file('/installed/item'), name: 'item' } });
+			fixture.notifyInstallChange();
+			assert.deepStrictEqual({
+				retained: button.isConnected,
+				focused: DOM.getActiveElement() === button,
+			}, { retained: true, focused: true });
+		});
+
 		test(`equivalent ${targetKind} installation target URIs keep browse cards and focus`, async () => {
 			const fixture = createPage(['agentFinder']);
 			const item = resource('installed-item');
@@ -852,19 +1008,21 @@ suite('AICustomizationDiscoveryPage', () => {
 	}
 
 	for (const query of ['', 'mail', '@type:plugin mail']) {
-		test(`initial loading reserves progress space without loading text or placeholders (${query || 'browse'})`, async () => {
+		test(`initial loading collapses empty status space without loading text or placeholders (${query || 'browse'})`, async () => {
 			const fixture = createPage();
 			fixture.page.setSearchQuery(query);
 			fixture.page.setVisible(true);
 			const search = fixture.container.querySelector<HTMLElement>('.customization-discovery-search-row')!;
 			const progress = fixture.container.querySelector<HTMLElement>('.customization-discovery-progress')!;
-			const pendingPosition = { top: search.getBoundingClientRect().top, progressHeight: progress.offsetHeight };
+			const browseStatus = fixture.container.querySelector<HTMLElement>('.customization-discovery-browse > .customization-discovery-state')!;
+			const pendingPosition = { top: search.getBoundingClientRect().top, progressHeight: progress.offsetHeight, statusHeight: browseStatus.offsetHeight };
 			assert.ok(progress.offsetHeight > 0);
 			assert.deepStrictEqual(loadingState(fixture.container), {
 				progress: true, placeholder: false, status: ['', ''],
 			});
+			assert.strictEqual(browseStatus.offsetHeight, 0);
 			assert.strictEqual(progress.querySelector('[role="progressbar"]')?.getAttribute('aria-label'), 'Loading customizations');
-			assert.ok(fixture.page.getAccessibilityContent().includes('Loading customizations...'));
+			assert.ok(fixture.page.getAccessibilityContent().includes('Loading customizations.'));
 
 			await fixture.requests[0].result.complete({
 				items: [resource('mail-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin })],
@@ -872,11 +1030,12 @@ suite('AICustomizationDiscoveryPage', () => {
 			await timeout(0);
 			assert.deepStrictEqual({
 				state: loadingState(fixture.container),
-				position: { top: search.getBoundingClientRect().top, progressHeight: progress.offsetHeight },
+				position: { top: search.getBoundingClientRect().top, progressHeight: progress.offsetHeight, statusHeight: browseStatus.offsetHeight },
 			}, {
 				state: { progress: false, placeholder: false, status: ['', ''] },
 				position: pendingPosition,
 			});
+			assert.ok(!fixture.page.getAccessibilityContent().includes('Loading customizations.'));
 		});
 	}
 
@@ -958,6 +1117,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		list.reveal(24);
 		const placeholder = fixture.container.querySelector<HTMLElement>('.customization-discovery-result-content.loading')!;
 		assert.ok(placeholder.inert);
+		assert.ok(fixture.container.querySelector('.monaco-list-row[aria-label="Loading more customizations"]'));
 		placeholder.querySelector<HTMLButtonElement>('button')!.click();
 		const spinner = placeholder.querySelector<HTMLElement>('.customization-discovery-result-loading')!;
 		assert.deepStrictEqual({
@@ -1073,6 +1233,493 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, { requests: 3, visible: ['mail-plugin'] });
 	});
 
+	test('canvas search uses plugin pages and filters explicit compatibility tags', async () => {
+		const fixture = createPage();
+		fixture.page.setSearchQuery('@type:canvas');
+		fixture.page.setVisible(true);
+		const cursor = { token: 'canvas-next-page' };
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('category-only-canvas', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					tags: ['canvas'],
+				}),
+			],
+		});
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({
+			items: [
+				resource('first-page-canvas', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas'],
+					installCount: 5,
+				}),
+				resource('missing-count', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas'],
+				}),
+				resource('description-only-canvas', {
+					description: 'A canvas workflow without compatibility metadata',
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+				}),
+			],
+			nextCursor: cursor,
+		});
+		await waitForRequestCount(fixture.requests, 3);
+		await fixture.requests[2].result.complete({
+			items: [
+				resource('canvas-plugin', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas'],
+					installCount: 12,
+				}),
+				resource('canvas-only-plugin', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas-only'],
+					installCount: 5,
+				}),
+				resource('zero-count', {
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas'],
+					installCount: 0,
+				}),
+			],
+		});
+		await timeout(0);
+		const content = fixture.page.getAccessibilityContent();
+		const lines = content.split('\n');
+		const positions = ['canvas-plugin', 'first-page-canvas', 'canvas-only-plugin', 'missing-count', 'zero-count'].map(name => content.indexOf(name));
+
+		assert.deepStrictEqual({
+			requests: fixture.requests.map(request => request.options),
+			canvas: lines.includes('canvas-plugin'),
+			canvasOnly: lines.includes('canvas-only-plugin'),
+			firstPageCanvas: lines.includes('first-page-canvas'),
+			descriptionOnly: lines.includes('description-only-canvas'),
+			categoryOnly: lines.includes('category-only-canvas'),
+			positions,
+			ariaLabel: fixture.container.querySelector('.customization-discovery-results .monaco-list')?.getAttribute('aria-label'),
+		}, {
+			requests: [
+				{ query: undefined, mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, sourceIds: undefined, pageSize: 50, cursor: undefined },
+				{ query: 'canvas', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, sourceIds: [CustomizationMarketplaceSources.AgentFinderPublicFeed.id], pageSize: 50, cursor: undefined },
+				{ query: 'canvas', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, sourceIds: [CustomizationMarketplaceSources.AgentFinderPublicFeed.id], pageSize: 50, cursor },
+			],
+			canvas: true,
+			canvasOnly: true,
+			firstPageCanvas: true,
+			descriptionOnly: false,
+			categoryOnly: false,
+			positions: [...positions].sort((first, second) => first - second),
+			ariaLabel: 'Canvas extension search results',
+		});
+	});
+
+	test('canvas text search preserves user text and requests only plugins', async () => {
+		const fixture = createPage();
+		fixture.page.setSearchQuery('diagram @type:canvas');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('diagram-semantic-first', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, compatibilityTags: ['canvas'], installCount: 1 }),
+				resource('diagram-popular-second', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, compatibilityTags: ['canvas'], installCount: 100 }),
+				resource('diagram-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin }),
+			],
+		});
+		await timeout(0);
+		const content = fixture.page.getAccessibilityContent();
+
+		assert.deepStrictEqual({
+			request: fixture.requests[0].options,
+			semanticOrder: content.indexOf('diagram-semantic-first') < content.indexOf('diagram-popular-second'),
+			ordinary: content.includes('diagram-plugin'),
+		}, {
+			request: { query: 'diagram', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, sourceIds: undefined, pageSize: 24, cursor: undefined },
+			semanticOrder: true,
+			ordinary: false,
+		});
+	});
+
+	test('combining Canvas with another type preserves the other type query and results', async () => {
+		const fixture = createPage();
+		fixture.page.setSearchQuery('@type:mcp @type:canvas');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [resource('mail-mcp')],
+		});
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({
+			items: [resource('canvas-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, compatibilityTags: ['canvas'] })],
+		});
+		await timeout(0);
+		const content = fixture.page.getAccessibilityContent();
+
+		assert.deepStrictEqual({
+			requests: fixture.requests.map(request => request.options),
+			mcp: content.includes('mail-mcp'),
+			canvas: content.includes('canvas-plugin'),
+			ariaLabel: fixture.container.querySelector('.customization-discovery-results .monaco-list')?.getAttribute('aria-label'),
+		}, {
+			requests: [
+				{ query: undefined, mediaType: undefined, sourceIds: undefined, pageSize: 24, cursor: undefined },
+				{ query: 'canvas', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, sourceIds: [CustomizationMarketplaceSources.AgentFinderPublicFeed.id], pageSize: 50, cursor: undefined },
+			],
+			mcp: true,
+			canvas: true,
+			ariaLabel: 'Customization search results',
+		});
+	});
+
+	test('source-specific canvas-compatible plugins appear under Plugins and Canvases without the GitHub Feed fallback', async () => {
+		const fixture = createPage([configuredMarketplaceSourceId]);
+		fixture.page.showMarketplace('@type:plugin', configuredMarketplaceSourceId);
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('configured-canvas', {
+					sourceId: configuredMarketplaceSourceId,
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas-only'],
+				}),
+			],
+		});
+		await timeout(0);
+		const pluginResults = [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent);
+
+		fixture.page.setSearchQuery('@type:canvas');
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({
+			items: [
+				resource('configured-canvas', {
+					sourceId: configuredMarketplaceSourceId,
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					compatibilityTags: ['canvas-only'],
+				}),
+			],
+		});
+		await timeout(0);
+		const canvasResults = [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent);
+
+		assert.deepStrictEqual({
+			requests: fixture.requests.map(request => request.options),
+			pluginResults,
+			canvasResults,
+		}, {
+			requests: [
+				{
+					query: undefined,
+					mediaType: undefined,
+					sourceIds: [configuredMarketplaceSourceId],
+					pageSize: 24,
+					cursor: undefined,
+				},
+				{
+					query: undefined,
+					mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+					sourceIds: [configuredMarketplaceSourceId],
+					pageSize: 50,
+					cursor: undefined,
+				},
+			],
+			pluginResults: ['configured-canvas'],
+			canvasResults: ['configured-canvas'],
+		});
+	});
+
+	test('plugin search includes ordinary, canvas-capable, and canvas-only plugins', async () => {
+		const fixture = createPage();
+		fixture.page.setSearchQuery('@type:plugin');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('ordinary-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin }),
+				resource('canvas-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, compatibilityTags: ['canvas'] }),
+				resource('canvas-only-plugin', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, compatibilityTags: ['canvas-only'] }),
+			],
+		});
+		await timeout(0);
+		const content = fixture.page.getAccessibilityContent();
+
+		assert.deepStrictEqual({
+			ordinary: content.includes('ordinary-plugin'),
+			canvas: content.includes('canvas-plugin'),
+			canvasOnly: content.includes('canvas-only-plugin'),
+		}, {
+			ordinary: true,
+			canvas: true,
+			canvasOnly: true,
+		});
+	});
+
+	test('installed plugin and Canvas filters retain distinct name-only provider rows', async () => {
+		const plugin = resource('canvas-only-plugin', {
+			mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+			compatibilityTags: ['canvas', 'canvas-only'],
+		});
+		const fixture = createPage(
+			undefined,
+			[AICustomizationManagementSection.Plugins],
+			[],
+			undefined,
+			[],
+			undefined,
+			{},
+			[{
+				uri: URI.file('/provider/canvas-only-plugin'),
+				type: 'plugin',
+				name: 'canvas-only-plugin',
+				description: 'Canvas only',
+				source: 'plugin',
+				extensionId: undefined,
+				pluginUri: undefined,
+			}, {
+				uri: URI.file('/provider/ordinary-plugin'),
+				type: 'plugin',
+				name: 'ordinary-plugin',
+				description: 'Ordinary plugin',
+				source: 'plugin',
+				extensionId: undefined,
+				pluginUri: undefined,
+			}],
+		);
+		fixture.setInstallState(plugin, { kind: 'installed', target: { kind: 'plugin', name: 'canvas-only-plugin' } });
+		fixture.notifyInstallChange();
+		fixture.page.setVisible(true);
+
+		const getRows = () => [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent).sort();
+		fixture.page.setSearchQuery('@installed');
+		await timeout(0);
+		const allResults = getRows();
+
+		fixture.page.setSearchQuery('@installed @type:plugin');
+		await timeout(0);
+		const pluginResults = getRows();
+
+		fixture.page.setSearchQuery('@installed @type:canvas');
+		await timeout(0);
+		const canvasResults = getRows();
+
+		fixture.page.setSearchQuery('@installed @type:plugin @type:canvas');
+		await timeout(0);
+		const combinedResults = getRows();
+
+		assert.deepStrictEqual({
+			allResults,
+			pluginResults,
+			canvasResults,
+			combinedResults,
+		}, {
+			allResults: ['canvas-only-plugin', 'canvas-only-plugin', 'ordinary-plugin'],
+			pluginResults: ['canvas-only-plugin', 'canvas-only-plugin', 'ordinary-plugin'],
+			canvasResults: ['canvas-only-plugin'],
+			combinedResults: ['canvas-only-plugin', 'canvas-only-plugin', 'ordinary-plugin'],
+		});
+	});
+
+	test('retains a provider plugin with the same name as a catalog-backed local plugin', async () => {
+		const plugin = resource('shared-name', {
+			mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+			compatibilityTags: ['canvas', 'canvas-only'],
+		});
+		const localPlugin = new class extends mock<IAgentPlugin>() {
+			override readonly uri = URI.file('/local/shared-name');
+			override readonly label = 'shared-name';
+		}();
+		const fixture = createPage(undefined, [AICustomizationManagementSection.Plugins], [localPlugin], undefined, [], undefined, {}, [{
+			uri: URI.file('/provider/shared-name'),
+			type: 'plugin',
+			name: 'shared-name',
+			source: 'plugin',
+			extensionId: undefined,
+			pluginUri: undefined,
+		}]);
+		fixture.setInstallState(plugin, { kind: 'installed', target: { kind: 'plugin', uri: localPlugin.uri, name: 'shared-name' } });
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('@installed @type:plugin');
+		fixture.page.setVisible(true);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			rows: [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			accessibleNames: fixture.page.getAccessibilityContent().split('\n').filter(line => line === 'shared-name'),
+		}, {
+			rows: ['shared-name', 'shared-name'],
+			accessibleNames: ['shared-name', 'shared-name'],
+		});
+	});
+
+	test('merges local and provider plugin entries into the installed marketplace row', async () => {
+		const uri = URI.file('/plugins/handy-commands');
+		const plugin = new class extends mock<IAgentPlugin>() {
+			override readonly uri = uri;
+			override readonly label = 'handy-commands';
+		}();
+		const candidate = resource('handy-commands', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
+		const fixture = createPage(undefined, [AICustomizationManagementSection.Plugins], [plugin], undefined, [], undefined, {}, [{
+			uri, type: 'plugin', name: 'handy-commands', source: 'plugin', extensionId: undefined, pluginUri: undefined,
+		}]);
+		fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'plugin', uri, name: 'handy-commands' } });
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('@installed handy');
+		fixture.page.setVisible(true);
+		await timeout(0);
+
+		const rows = [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent);
+		const accessibleNames = fixture.page.getAccessibilityContent().split('\n').filter(line => line === 'handy-commands');
+		const actions = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-result-actions .monaco-button')];
+		actions[0]?.click();
+		await timeout(0);
+		assert.deepStrictEqual({ rows, accessibleNames, actions: actions.map(action => action.textContent), uninstalls: fixture.uninstalls }, {
+			rows: ['handy-commands'], accessibleNames: ['handy-commands'], actions: ['Uninstall'], uninstalls: ['handy-commands'],
+		});
+	});
+
+	test('keeps installed results at their marketplace position and places unranked local items last', async () => {
+		const installed = resource('mail-installed', { displayName: 'Mail Installed MCP' });
+		const recorded = resource('mail-recorded');
+		const fixture = createPage(['agentFinder']);
+		fixture.page.setSearchQuery('mail');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [resource('mail-first'), installed, resource('mail-middle'), recorded, resource('mail-last')],
+		});
+		await timeout(0);
+
+		const getOrder = () => ({
+			rows: [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			accessible: fixture.page.getAccessibilityContent().split('\n').filter(line => /^(?:mail-(?:first|middle|recorded|last)|Mail Installed MCP|Local mail skill)$/.test(line)),
+			actions: [...fixture.container.querySelectorAll('.customization-discovery-result-actions .monaco-button')].map(element => element.textContent),
+		});
+		const beforeInstall = getOrder();
+		fixture.setInstallState(installed, { kind: 'installed', target: { kind: 'mcp', id: 'installed-mail-server' } });
+		fixture.setInstallState(recorded, { kind: 'installed', target: { kind: 'mcp', id: 'recorded-mail-server' } });
+		fixture.notifyInstallChange();
+		fixture.setInstalledMcpServers([new class extends mock<IWorkbenchMcpServer>() {
+			override readonly id = 'installed-mail-server';
+			override readonly label = 'Mail Installed MCP';
+			override readonly installState = McpServerInstallState.Installed;
+			override readonly local = new class extends mock<NonNullable<IWorkbenchMcpServer['local']>>() { }();
+		}()]);
+		await timeout(0);
+		const search = getOrder();
+		fixture.page.setSearchQuery('@installed mail');
+		await timeout(0);
+
+		assert.deepStrictEqual({ beforeInstall, search, installed: getOrder() }, {
+			beforeInstall: {
+				rows: ['mail-first', 'Mail Installed MCP', 'mail-middle', 'mail-recorded', 'mail-last', 'Local mail skill'],
+				accessible: ['mail-first', 'Mail Installed MCP', 'mail-middle', 'mail-recorded', 'mail-last', 'Local mail skill'],
+				actions: ['Install', 'Install', 'Install', 'Install', 'Install', 'Uninstall'],
+			},
+			search: {
+				rows: ['mail-first', 'Mail Installed MCP', 'mail-middle', 'mail-recorded', 'mail-last', 'Local mail skill'],
+				accessible: ['mail-first', 'Mail Installed MCP', 'mail-middle', 'mail-recorded', 'mail-last', 'Local mail skill'],
+				actions: ['Install', 'Uninstall', 'Install', 'Uninstall', 'Install', 'Uninstall'],
+			},
+			installed: {
+				rows: ['Mail Installed MCP', 'mail-recorded', 'Local mail skill'],
+				accessible: ['Mail Installed MCP', 'mail-recorded', 'Local mail skill'],
+				actions: ['Uninstall', 'Uninstall', 'Uninstall'],
+			},
+		});
+	});
+
+	test('merges an installed MCP catalog alias into the linked connector alternative', async () => {
+		const installed = resource('installed-slack', { displayName: 'slack' });
+		const alternative = resource('slack-gallery', { displayName: 'Slack MCP', connectorIds: ['slack'] });
+		const connector = resource('slack-connector', {
+			displayName: 'Slack', sourceId: 'copilotConnectors', installation: { kind: 'copilotConnector', name: 'slack' },
+		});
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.setInstalledMcpServers([new class extends mock<IWorkbenchMcpServer>() {
+			override readonly id = 'installed-slack-server';
+			override readonly label = 'slack';
+			override readonly installState = McpServerInstallState.Installed;
+			override readonly local = new class extends mock<NonNullable<IWorkbenchMcpServer['local']>>() { }();
+		}()]);
+		for (const candidate of [installed, alternative]) {
+			fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'mcp', id: 'installed-slack-server' } });
+		}
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('slack');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [alternative, connector] });
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label')?.click();
+		await timeout(0);
+		const rows = [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent);
+		const accessibleNames = fixture.page.getAccessibilityContent().split('\n').filter(line => /^(slack|Slack|Slack MCP)$/.test(line)).sort();
+		const alternativeAction = fixture.container.querySelector<HTMLElement>('.linked-alternative .monaco-button');
+		const label = alternativeAction?.textContent;
+		alternativeAction?.click();
+		await timeout(0);
+		assert.deepStrictEqual({ rows, accessibleNames, label, uninstalls: fixture.uninstalls }, {
+			rows: ['Slack', 'slack'], accessibleNames: ['Slack', 'Slack MCP'], label: 'Uninstall', uninstalls: ['slack-gallery'],
+		});
+	});
+
+	test('merges MCP catalog aliases through a name-only provider installation', async () => {
+		const installation = resource('installed-slack', { displayName: 'Slack' });
+		const first = resource('slack-gallery', { displayName: 'Slack MCP' });
+		const second = resource('slack-registry', { displayName: 'Slack server' });
+		const fixture = createPage(['agentFinder']);
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, name: 'slack' } };
+		fixture.setInstallState(installation, state);
+		for (const candidate of [first, second]) {
+			fixture.setInstallState(candidate, state, false);
+			fixture.setInstallationAlias(candidate, installation);
+		}
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('slack');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first, second] });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			rows: [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			accessibleNames: fixture.page.getAccessibilityContent().split('\n').filter(line => /^Slack/.test(line)),
+		}, {
+			rows: ['Slack MCP'],
+			accessibleNames: ['Slack MCP'],
+		});
+	});
+
+	test('matches an installed item through any alias that shares its installation', async () => {
+		const target = { kind: 'mcp' as const, id: 'shared-mail-server' };
+		const first = resource('mail-gallery', { displayName: 'Mail server' });
+		const second = resource('mail-registry', { displayName: 'Office server', description: 'Calendar tools' });
+		const fixture = createPage(['agentFinder']);
+		fixture.setInstallState(first, { kind: 'installed', target });
+		fixture.setInstallState(second, { kind: 'installed', target });
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('@installed calendar');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		await fixture.requests[0]?.result.complete({ items: [] });
+		await timeout(0);
+		assert.deepStrictEqual(
+			[...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			['Mail server'],
+		);
+	});
+
+	test('retains distinct installed targets with the same catalog display name', async () => {
+		const first = resource('first-handy', { displayName: 'handy', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
+		const second = resource('second-handy', { displayName: 'handy', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
+		const fixture = createPage(undefined, [AICustomizationManagementSection.Plugins]);
+		for (const candidate of [first, second]) {
+			fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'plugin', uri: URI.file(`/plugins/${candidate.identifier}`), name: 'handy' } });
+		}
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('@installed handy');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		assert.deepStrictEqual({
+			rows: [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
+			actions: [...fixture.container.querySelectorAll('.customization-discovery-result-actions .monaco-button')].map(element => element.textContent),
+		}, { rows: ['handy', 'handy'], actions: ['Uninstall', 'Uninstall'] });
+	});
+
 	test('plugin-only search finds a match after the first 24 filtered items', async () => {
 		const fixture = createPage();
 		fixture.page.setSearchQuery('@type:plugin mail');
@@ -1091,6 +1738,30 @@ suite('AICustomizationDiscoveryPage', () => {
 			cursors: fixture.requests.map(request => request.options.cursor),
 			visible: fixture.page.getAccessibilityContent().match(/^mail-(?:plugin|skill-\d+)$/gm),
 		}, { cursors: [undefined, cursor], visible: ['mail-plugin'] });
+	});
+
+	test('search treats dashes and spaces as equivalent word separators', async () => {
+		const items = [
+			resource('handy-commands', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin }),
+			resource('io.github.chromedevtools/chrome-devtools-mcp', { displayName: 'Chrome DevTools MCP' }),
+			resource('unrelated', { displayName: 'Unrelated Server' }),
+		];
+		const visible: Record<string, string[]> = {};
+		for (const query of ['handy commands', 'handy-commands', 'chrome-devtools', 'chrome devtools', 'chrome']) {
+			const fixture = createPage();
+			fixture.page.setSearchQuery(query);
+			fixture.page.setVisible(true);
+			await fixture.requests[0].result.complete({ items });
+			await timeout(0);
+			visible[query] = fixture.page.getAccessibilityContent().split('\n').filter(line => /^(handy-commands|Chrome DevTools MCP|Unrelated Server)$/.test(line));
+		}
+		assert.deepStrictEqual(visible, {
+			'handy commands': ['handy-commands'],
+			'handy-commands': ['handy-commands'],
+			'chrome-devtools': ['Chrome DevTools MCP'],
+			'chrome devtools': ['Chrome DevTools MCP'],
+			'chrome': ['Chrome DevTools MCP'],
+		});
 	});
 
 	test('filtered backfill automatically continues after a bounded batch', async () => {
@@ -1225,6 +1896,8 @@ suite('AICustomizationDiscoveryPage', () => {
 			order: fixture.page.getAccessibilityContent().match(/^atlassian-(?:public-(?:first|last)|connector|mcp)$/gm),
 			expanded: disclosure.getAttribute('aria-expanded'),
 			label: disclosure.textContent,
+			ariaLabel: disclosure.getAttribute('aria-label'),
+			rowAriaLabel: disclosure.closest('.monaco-list-row')?.getAttribute('aria-label'),
 			hasChevron: disclosure.querySelector('.codicon-chevron-right-compact') !== null,
 			connectedRows: connectedRows.map(row => row.textContent),
 		};
@@ -1236,6 +1909,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			expandedOrder: fixture.page.getAccessibilityContent().match(/^atlassian-(?:public-(?:first|last)|connector|mcp)$/gm),
 			expanded: expandedDisclosure?.getAttribute('aria-expanded'),
 			expandedLabel: expandedDisclosure?.textContent,
+			expandedAriaLabel: expandedDisclosure?.getAttribute('aria-label'),
 			hasExpandedChevron: expandedDisclosure?.querySelector('.codicon-chevron-down-compact') !== null,
 			expandedAlternativeContent: fixture.container.querySelector('.customization-discovery-result-content.linked-alternative')?.textContent,
 		}, {
@@ -1243,17 +1917,20 @@ suite('AICustomizationDiscoveryPage', () => {
 				order: ['atlassian-connector', 'atlassian-public-first', 'atlassian-public-last'],
 				expanded: 'false',
 				label: '1 alternative customization',
+				ariaLabel: 'Show 1 alternative customization',
+				rowAriaLabel: '1 alternative customization, collapsed',
 				hasChevron: true,
 				connectedRows: [
-					'atlassian-connectorMCP server · Copilot ConnectorsConnect',
-					'1 alternative customizationatlassian-mcpMCP server · GitHub FeedInstall',
+					'atlassian-connectorMCP server · Marketplace: Copilot ConnectorsConnect',
+					'1 alternative customizationatlassian-mcpMCP server · Marketplace: GitHub FeedInstall',
 				],
 			},
 			expandedOrder: ['atlassian-connector', 'atlassian-mcp', 'atlassian-public-first', 'atlassian-public-last'],
 			expanded: 'true',
 			expandedLabel: '1 alternative customization',
+			expandedAriaLabel: 'Hide 1 alternative customization',
 			hasExpandedChevron: true,
-			expandedAlternativeContent: '1 alternative customizationatlassian-mcpMCP server · GitHub FeedInstall',
+			expandedAlternativeContent: '1 alternative customizationatlassian-mcpMCP server · Marketplace: GitHub FeedInstall',
 		});
 	});
 
@@ -1380,12 +2057,159 @@ suite('AICustomizationDiscoveryPage', () => {
 		]);
 	});
 
-	test('groups linked alternatives in empty-query Browse cards', async () => {
+	test('keeps the list focus outline off a focused disclosure and an unfocused list', async () => {
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.container.style.setProperty('--vscode-strokeThickness', '1px');
+		fixture.container.style.setProperty('--vscode-focusBorder', 'rgb(12, 120, 240)');
+		fixture.page.setSearchQuery('focus-group');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('focus-group-mcp', { connectorIds: ['focus-group'] }),
+				resource('focus-group-connector', {
+					sourceId: 'copilotConnectors',
+					installation: { kind: 'copilotConnector', name: 'focus-group' },
+				}),
+			],
+		});
+		await timeout(0);
+
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]')?.click();
+		await timeout(0);
+		const disclosure = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]');
+		const primary = fixture.container.querySelector<HTMLElement>('.first-alternative .customization-discovery-result-primary');
+		const list = fixture.container.querySelector<HTMLElement>('.customization-discovery-list .monaco-list');
+		assert.ok(disclosure && primary && list);
+		const disclosureFocus = { active: mainWindow.document.activeElement === disclosure, rowOutline: mainWindow.getComputedStyle(primary).outlineStyle };
+		list.focus();
+		const listHasFocus = list.matches(':focus');
+		const listFocus = { active: mainWindow.document.activeElement === list, rowOutline: mainWindow.getComputedStyle(primary).outlineStyle };
+		fixture.page.focus();
+		const outsideFocus = { active: !list.contains(mainWindow.document.activeElement), rowOutline: mainWindow.getComputedStyle(primary).outlineStyle };
+		assert.deepStrictEqual({ disclosureFocus, listFocus, outsideFocus }, {
+			disclosureFocus: { active: true, rowOutline: 'none' },
+			listFocus: { active: true, rowOutline: listHasFocus ? 'solid' : 'none' },
+			outsideFocus: { active: true, rowOutline: 'none' },
+		});
+	});
+
+	test('keeps accessible alternatives with their connectors across installation states', async () => {
+		const connectorA = resource('shared-alpha-connector', {
+			sourceId: 'copilotConnectors',
+			installation: { kind: 'copilotConnector', name: 'alpha' },
+		});
+		const connectorB = resource('shared-beta-connector', {
+			sourceId: 'copilotConnectors',
+			installation: { kind: 'copilotConnector', name: 'beta' },
+		});
+		const alternativeA = resource('shared-alpha-one', { connectorIds: ['alpha'] });
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.setInstallState(alternativeA, { kind: 'installed', target: { kind: 'mcp', id: 'alpha-one' } });
+		fixture.setInstallState(connectorB, { kind: 'installed', target: { kind: 'copilotConnector', name: 'beta' } });
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('shared');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				alternativeA,
+				resource('shared-alpha-two', { connectorIds: ['alpha'] }),
+				connectorA,
+				resource('shared-beta-one', { connectorIds: ['beta'] }),
+				connectorB,
+			],
+		});
+		await timeout(0);
+
+		const content = () => fixture.page.getAccessibilityContent().match(/^(?:shared-(?:alpha|beta)-(?:connector|one|two)|[12] alternative customizations?)$/gm);
+		const collapsed = content();
+		for (let index = 0; index < 2; index++) {
+			fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+			await timeout(0);
+		}
+		assert.deepStrictEqual({ collapsed, expanded: content() }, {
+			collapsed: ['shared-alpha-connector', '2 alternative customizations', 'shared-beta-connector', '1 alternative customization'],
+			expanded: ['shared-alpha-connector', '2 alternative customizations', 'shared-alpha-one', 'shared-alpha-two', 'shared-beta-connector', '1 alternative customization', 'shared-beta-one'],
+		});
+	});
+
+	for (const query of ['workiq', 'work iq', 'work-iq']) {
+		test(`filters linked groups together for "${query}" and retains multiple alternatives`, async () => {
+			const fixture = createPage(
+				['agentFinder', 'copilotConnectors'],
+				[AICustomizationManagementSection.McpServers, AICustomizationManagementSection.Plugins],
+			);
+			fixture.page.setSearchQuery(query);
+			fixture.page.setVisible(true);
+			await fixture.requests[0].result.complete({
+				items: [
+					resource('workiq-tools', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, connectorIds: ['workiqmcp'] }),
+					resource('workiq-productivity', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, connectorIds: ['workiqmcp'] }),
+					resource('connector', {
+						displayName: 'Work IQ',
+						sourceId: 'copilotConnectors',
+						installation: { kind: 'copilotConnector', name: 'workiqmcp' },
+					}),
+					resource('unrelated'),
+				],
+			});
+			await timeout(0);
+
+			let disclosure = fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]');
+			assert.ok(disclosure);
+			const collapsed = {
+				names: [...fixture.container.querySelectorAll('.linked-connector .customization-discovery-result-name')].map(element => element.textContent),
+				disclosures: fixture.container.querySelectorAll('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]').length,
+				label: disclosure.textContent,
+				ariaLabel: disclosure.getAttribute('aria-label'),
+				rowAriaLabel: disclosure.closest('.monaco-list-row')?.getAttribute('aria-label'),
+				accessible: fixture.page.getAccessibilityContent().match(/^(?:Work IQ|workiq-tools|workiq-productivity|2 alternative customizations)$/gm),
+				unrelated: fixture.page.getAccessibilityContent().includes('unrelated'),
+			};
+			disclosure.click();
+			await timeout(0);
+			disclosure = fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]');
+			const expanded = {
+				names: fixture.page.getAccessibilityContent().match(/^(?:Work IQ|workiq-tools|workiq-productivity)$/gm),
+				disclosures: fixture.container.querySelectorAll('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]').length,
+				label: disclosure?.textContent,
+				ariaLabel: disclosure?.getAttribute('aria-label'),
+				expanded: disclosure?.getAttribute('aria-expanded'),
+			};
+			disclosure?.click();
+			await timeout(0);
+			assert.deepStrictEqual({
+				collapsed,
+				expanded,
+				collapsedAgain: fixture.page.getAccessibilityContent().match(/^(?:Work IQ|workiq-tools|workiq-productivity|2 alternative customizations)$/gm),
+			}, {
+				collapsed: {
+					names: ['Work IQ'],
+					disclosures: 1,
+					label: '2 alternative customizations',
+					ariaLabel: 'Show 2 alternative customizations',
+					rowAriaLabel: '2 alternative customizations, collapsed',
+					accessible: ['Work IQ', '2 alternative customizations'],
+					unrelated: false,
+				},
+				expanded: {
+					names: ['Work IQ', 'workiq-tools', 'workiq-productivity'],
+					disclosures: 1,
+					label: '2 alternative customizations',
+					ariaLabel: 'Hide 2 alternative customizations',
+					expanded: 'true',
+				},
+				collapsedAgain: ['Work IQ', '2 alternative customizations'],
+			});
+		});
+	}
+
+	test('groups multiple linked alternatives in empty-query Browse cards', async () => {
 		const fixture = createPage(['agentFinder', 'copilotConnectors']);
 		fixture.page.setVisible(true);
 		await fixture.requests[0].result.complete({
 			items: [
 				resource('browse-mcp', { connectorIds: ['browse'] }),
+				resource('browse-other-mcp', { connectorIds: ['browse'] }),
 				resource('browse-connector', {
 					sourceId: 'copilotConnectors',
 					installation: { kind: 'copilotConnector', name: 'browse' },
@@ -1401,21 +2225,735 @@ suite('AICustomizationDiscoveryPage', () => {
 		assert.deepStrictEqual({
 			cards: [...group.querySelectorAll('.customization-discovery-card-name')].map(element => element.textContent),
 			expanded: disclosure.getAttribute('aria-expanded'),
+			label: disclosure.textContent,
+			ariaLabel: disclosure.getAttribute('aria-label'),
+			disclosures: group.querySelectorAll('.customization-discovery-card-linked-label').length,
 		}, {
 			cards: ['browse-connector'],
 			expanded: 'false',
+			label: '2 alternative customizations',
+			ariaLabel: 'Show 2 alternative customizations',
+			disclosures: 1,
 		});
+		disclosure.focus();
 		disclosure.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
 		await timeout(0);
 		disclosure = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-card-linked-label');
-		assert.deepStrictEqual({
+		const expanded = {
 			cards: [...fixture.container.querySelectorAll('.customization-discovery-card-group .customization-discovery-card-name')].map(element => element.textContent),
 			expanded: disclosure?.getAttribute('aria-expanded'),
+			ariaLabel: disclosure?.getAttribute('aria-label'),
 			focusRestored: mainWindow.document.activeElement === disclosure,
+		};
+		disclosure?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', keyCode: 32, bubbles: true, cancelable: true }));
+		await timeout(0);
+		disclosure = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-card-linked-label');
+		assert.deepStrictEqual({
+			expanded,
+			collapsed: {
+				cards: [...fixture.container.querySelectorAll('.customization-discovery-card-group .customization-discovery-card-name')].map(element => element.textContent),
+				expanded: disclosure?.getAttribute('aria-expanded'),
+				focusRestored: mainWindow.document.activeElement === disclosure,
+			},
 		}, {
-			cards: ['browse-connector', 'browse-mcp'],
+			expanded: {
+				cards: ['browse-connector', 'browse-mcp', 'browse-other-mcp'],
+				expanded: 'true',
+				ariaLabel: 'Hide 2 alternative customizations',
+				focusRestored: true,
+			},
+			collapsed: { cards: ['browse-connector'], expanded: 'false', focusRestored: true },
+		});
+	});
+
+	test('resolves a Connector by ID without searching for unreturned alternatives', async () => {
+		const connectorsConfiguration = new TestConfigurationService({ [CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled]: true });
+		store.add(connectorsConfiguration.onDidChangeConfigurationEmitter);
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Outlook', description: 'Email', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override readonly authorizationRequired = false;
+			override async getConnectorsSnapshot() {
+				return { connectors, cacheToken: CancellationToken.None };
+			}
+		}();
+		const alternatives = [
+			resource('agenda-tools', { displayName: 'Agenda tools', connectorIds: ['calendar'] }),
+			resource('outlook-mcp', { displayName: 'Outlook MCP', connectorIds: ['calendar'] }),
+		];
+		const marketplace = new CustomizationMarketplaceService([
+			{
+				id: 'agentFinder', query: async options => {
+					const items = alternatives.filter(item => customizationSearchMatchesAny(options.query ?? '', [item.displayName]));
+					return { items, total: items.length };
+				}
+			},
+			new CopilotConnectorsMarketplaceProvider(connectorsService, connectorsConfiguration),
+		]);
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		const request = fixture.requests[0];
+		await request.result.complete(await marketplace.query({ ...request.options, sourceIds: ['agentFinder', 'copilotConnectors'] }, request.token));
+		await timeout(0);
+		const collapsed = fixture.page.getAccessibilityContent().match(/^(?:Outlook|Agenda tools|Outlook MCP|\d alternative customizations?)$/gm);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			collapsed,
+			expanded: fixture.page.getAccessibilityContent().match(/^(?:Outlook|Agenda tools|Outlook MCP|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			collapsed: ['Outlook', '1 alternative customization'],
+			expanded: ['Outlook', '1 alternative customization', 'Agenda tools'],
+			requests: 1,
+		});
+	});
+
+	test('preserves Connector IDs and text matches from a deduplicated installation alias', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('mail', { displayName: 'Mail server' });
+		const alias = resource('alias', { displayName: 'Office server', description: 'Agenda tools', connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-mail-server' } };
+		fixture.setInstallState(first, state);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first, alias] });
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Mail server|Office server|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, { content: ['Calendar Connector', '1 alternative customization', 'Mail server'], requests: 1 });
+	});
+
+	test('keeps a supplemental Connector at the first deduplicated alias position', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-first');
+		const alias = resource('agenda-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.setInstallState(first, state);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first, resource('agenda-middle'), alias] });
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|agenda-(?:first|middle|alias)|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			content: ['Calendar Connector', '1 alternative customization', 'agenda-first', 'agenda-middle'],
+			requests: 1,
+		});
+	});
+
+	for (const sameKey of [false, true]) {
+		test(`resolves Connector IDs from a recorded installation ${sameKey ? 'with the same key' : 'alias absent from the returned page'}`, async () => {
+			const connectors: readonly ICopilotConnector[] = [{
+				name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+				connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+			}];
+			let snapshotCalls = 0;
+			const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+				override async getConnectorsSnapshot() {
+					snapshotCalls++;
+					return { connectors, cacheToken: CancellationToken.None };
+				}
+			}();
+			const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+			const first = resource('agenda-result', { displayName: 'Agenda result' });
+			const recorded = resource(sameKey ? 'agenda-result' : 'saved-alias', { displayName: 'Saved metadata', connectorIds: ['calendar'] });
+			const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+			fixture.setInstallState(first, state, false);
+			fixture.setInstallState(recorded, state);
+			fixture.notifyInstallChange();
+			fixture.page.setSearchQuery('agenda');
+			fixture.page.setVisible(true);
+			await fixture.requests[0].result.complete({ items: [first] });
+			await timeout(0);
+			fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+			await timeout(0);
+			assert.deepStrictEqual({
+				content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|Saved metadata|\d alternative customizations?)$/gm),
+				requests: fixture.requests.length,
+				snapshotCalls,
+			}, { content: ['Calendar Connector', '1 alternative customization', 'Agenda result'], requests: 1, snapshotCalls: 1 });
+		});
+	}
+
+	test('refreshes recorded alias Connector links and cancels stale lookups', async () => {
+		const snapshot = new DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }>();
+		const snapshotTokens: CancellationToken[] = [];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override getConnectorsSnapshot(token: CancellationToken) {
+				snapshotTokens.push(token);
+				return snapshot.p;
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-result', { displayName: 'Agenda result' });
+		const alias = resource('saved-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first] });
+		await timeout(0);
+		fixture.setInstallState(first, state, false);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		const unchanged = { calls: snapshotTokens.length, cancelled: snapshotTokens[0]?.isCancellationRequested };
+		fixture.setInstallState(alias, { kind: 'available' });
+		fixture.notifyInstallChange();
+		await snapshot.complete({
+			connectors: [{
+				name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+				connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+			}],
+			cacheToken: CancellationToken.None,
+		});
+		await timeout(0);
+		const staleVisible = fixture.page.getAccessibilityContent().includes('Calendar Connector');
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		await timeout(0);
+		assert.deepStrictEqual({
+			unchanged,
+			cancelled: snapshotTokens[0]?.isCancellationRequested,
+			staleVisible,
+			refreshed: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+			snapshotCalls: snapshotTokens.length,
+		}, {
+			unchanged: { calls: 1, cancelled: false },
+			cancelled: true,
+			staleVisible: false,
+			refreshed: ['Calendar Connector', '1 alternative customization'],
+			requests: 1,
+			snapshotCalls: 2,
+		});
+	});
+
+	test('resolves all matching Connector IDs from a large snapshot without promoting their groups', async () => {
+		const connectors: readonly ICopilotConnector[] = Array.from({ length: 510 }, (_, index) => ({
+			name: `connector-${index}`, displayName: `Connector ${index}`, description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [{ name: `server-${index}`, type: 'http' }],
+		}));
+		let snapshotCalls = 0;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() {
+				snapshotCalls++;
+				return { connectors, cacheToken: CancellationToken.None };
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'other', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const results = [
+			resource('agenda-high', { displayName: 'Agenda high' }),
+			...Array.from({ length: 7 }, (_, index) => resource(`agenda-${index}`, {
+				sourceId: 'other', displayName: `Agenda ${index}`, connectorIds: [`SERVER-${503 + index}`],
+			})),
+		];
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: results });
+		await timeout(0);
+		const first = fixture.page.getAccessibilityContent().match(/^(?:Agenda high|Connector \d+|\d alternative customizations?)$/gm);
+		fixture.page.setSearchQuery('agenda second');
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({ items: results.map(item => ({ ...item, description: 'agenda second' })) });
+		await timeout(0);
+		assert.deepStrictEqual({
+			first,
+			second: fixture.page.getAccessibilityContent().match(/^(?:Agenda high|Connector \d+|\d alternative customizations?)$/gm),
+			marketplaceRequests: fixture.requests.length,
+			snapshotCalls,
+		}, {
+			first: ['Agenda high', ...Array.from({ length: 7 }, (_, index) => [`Connector ${503 + index}`, '1 alternative customization']).flat()],
+			second: ['Agenda high', ...Array.from({ length: 7 }, (_, index) => [`Connector ${503 + index}`, '1 alternative customization']).flat()],
+			marketplaceRequests: 2,
+			snapshotCalls: 2,
+		});
+	});
+
+	test('rebuilds the Connector index when the snapshot changes', async () => {
+		const cancellation = store.add(new CancellationTokenSource());
+		let connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Original Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		let cacheToken = cancellation.token;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [resource('agenda', { connectorIds: ['calendar'] })] });
+		await timeout(0);
+		const original = fixture.page.getAccessibilityContent().includes('Original Connector');
+		cancellation.cancel();
+		connectors = [{ ...connectors[0], displayName: 'Updated Connector' }];
+		cacheToken = CancellationToken.None;
+		fixture.page.setSearchQuery('agenda updated');
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({ items: [resource('agenda', { description: 'agenda updated', connectorIds: ['calendar'] })] });
+		await timeout(0);
+		const updated = fixture.page.getAccessibilityContent();
+		assert.deepStrictEqual({
+			original,
+			updated: updated.includes('Updated Connector'),
+			stale: updated.includes('Original Connector'),
+			requests: fixture.requests.length,
+		}, { original: true, updated: true, stale: false, requests: 2 });
+	});
+
+	test('does not group an alternative when its Connector ID is ambiguous', async () => {
+		const connectors: readonly ICopilotConnector[] = ['one', 'two'].map(name => ({
+			name, displayName: `Connector ${name}`, description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [{ name: 'shared-server', type: 'http' }],
+		}));
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [resource('agenda', { displayName: 'Agenda tools', connectorIds: ['shared-server'] })] });
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Agenda tools|Connector one|Connector two|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, { content: ['Agenda tools'], requests: 1 });
+	});
+
+	test('keeps uniquely linked groups after earlier ambiguous results', async () => {
+		const connectors: readonly ICopilotConnector[] = ['alpha', 'beta'].map(name => ({
+			name, displayName: `Connector ${name}`, description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [{ name: 'shared-server', type: 'http' }],
+		}));
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('agenda-ambiguous', { connectorIds: ['shared-server'] }),
+				resource('agenda-middle'),
+				resource('agenda-linked', { connectorIds: ['beta'] }),
+			],
+		});
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Connector (?:alpha|beta)|agenda-(?:ambiguous|middle|linked)|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			content: ['agenda-ambiguous', 'agenda-middle', 'Connector beta', '1 alternative customization', 'agenda-linked'],
+			requests: 1,
+		});
+	});
+
+	test('ranks a supplemental group by its highest-priority alternative', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'other', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('agenda-low', { sourceId: 'other', connectorIds: ['calendar'] }),
+				resource('agenda-high-unlinked'),
+				resource('agenda-high-linked', { connectorIds: ['calendar'] }),
+			],
+		});
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual(
+			fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|agenda-(?:low|high-unlinked|high-linked)|\d alternative customizations?)$/gm),
+			['agenda-high-unlinked', 'Calendar Connector', '2 alternative customizations', 'agenda-low', 'agenda-high-linked'],
+		);
+	});
+
+	test('does not retry Connector lookup when its source failed', async () => {
+		let snapshotCalls = 0;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() {
+				snapshotCalls++;
+				return { connectors: [], cacheToken: CancellationToken.None };
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [resource('agenda', { connectorIds: ['calendar'] })],
+			sourceErrors: [{ sourceId: 'copilotConnectors', message: 'Unavailable' }],
+		});
+		await timeout(0);
+		assert.deepStrictEqual({
+			snapshotCalls,
+			result: fixture.page.getAccessibilityContent().includes('agenda'),
+			requests: fixture.requests.length,
+		}, { snapshotCalls: 0, result: true, requests: 1 });
+	});
+
+	test('adds differently named alternatives when their search result page arrives', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Outlook', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() { return { connectors, cacheToken: CancellationToken.None }; }
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [resource('first', { displayName: 'Agenda tools', connectorIds: ['calendar'] })],
+			nextCursor: { token: 'next-page' },
+		});
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({
+			items: [resource('second', { displayName: 'Schedule helper', description: 'Agenda integration', connectorIds: ['calendar'] })],
+		});
+		await timeout(0);
+		fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded="false"]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			content: fixture.page.getAccessibilityContent().match(/^(?:Outlook|Agenda tools|Schedule helper|\d alternative customizations?)$/gm),
+			requests: fixture.requests.length,
+		}, {
+			content: ['Outlook', '2 alternative customizations', 'Agenda tools', 'Schedule helper'],
+			requests: 2,
+		});
+	});
+
+	test('cancels stale Connector resolution when the search changes', async () => {
+		const snapshot = new DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }>();
+		let snapshotToken: CancellationToken | undefined;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override getConnectorsSnapshot(token: CancellationToken) {
+				snapshotToken = token;
+				return snapshot.p;
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [resource('agenda', { connectorIds: ['calendar'] })] });
+		await timeout(0);
+		const resultsVisible = fixture.page.getAccessibilityContent().includes('agenda');
+		fixture.page.setSearchQuery('new search');
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({ items: [resource('new search')] });
+		await snapshot.complete({
+			connectors: [{
+				name: 'calendar', displayName: 'Old connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+				connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+			}],
+			cacheToken: CancellationToken.None,
+		});
+		await timeout(0);
+		assert.deepStrictEqual({
+			cancelled: snapshotToken?.isCancellationRequested,
+			staleVisible: fixture.page.getAccessibilityContent().includes('Old connector'),
+			resultsVisible,
+			requests: fixture.requests.length,
+		}, { cancelled: true, staleVisible: false, resultsVisible: true, requests: 2 });
+	});
+
+	test('resumes a cancelled Connector lookup when discovery is shown again', async () => {
+		const snapshots: { token: CancellationToken; result: DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }> }[] = [];
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override getConnectorsSnapshot(token: CancellationToken) {
+				const result = new DeferredPromise<{ connectors: readonly ICopilotConnector[]; cacheToken: CancellationToken }>();
+				snapshots.push({ token, result });
+				return result.p;
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [resource('agenda', { connectorIds: ['calendar'] })] });
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.page.setVisible(true);
+		await timeout(0);
+		const connector = {
+			name: 'calendar', displayName: 'Fresh Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected' as const, scopes: [], mcpServers: [],
+		};
+		await snapshots[1]?.result.complete({ connectors: [connector], cacheToken: CancellationToken.None });
+		await snapshots[0].result.complete({ connectors: [{ ...connector, displayName: 'Stale Connector' }], cacheToken: CancellationToken.None });
+		await timeout(0);
+		assert.deepStrictEqual({
+			cancelled: snapshots[0].token.isCancellationRequested,
+			snapshotCalls: snapshots.length,
+			requests: fixture.requests.length,
+			content: fixture.page.getAccessibilityContent().match(/^(?:Fresh Connector|Stale Connector|agenda|\d alternative customizations?)$/gm),
+		}, { cancelled: true, snapshotCalls: 2, requests: 1, content: ['Fresh Connector', '1 alternative customization'] });
+	});
+
+	test('refreshes changed installation aliases after discovery is shown again', async () => {
+		const connectors: readonly ICopilotConnector[] = [{
+			name: 'calendar', displayName: 'Calendar Connector', description: '', tags: [], keywords: [], capabilities: [], representativeQueries: [],
+			connectionStatus: 'not_connected', scopes: [], mcpServers: [],
+		}];
+		let snapshotCalls = 0;
+		const connectorsService = new class extends mock<ICopilotConnectorsService>() {
+			override async getConnectorsSnapshot() {
+				snapshotCalls++;
+				return { connectors, cacheToken: CancellationToken.None };
+			}
+		}();
+		const fixture = createPage(['agentFinder', 'copilotConnectors'], undefined, [], undefined, [], undefined, {}, [], sources, connectorsService);
+		const first = resource('agenda-result', { displayName: 'Agenda result' });
+		const alias = resource('saved-alias', { connectorIds: ['calendar'] });
+		const state = { kind: 'installed' as const, target: { kind: 'mcp' as const, id: 'shared-agenda-server' } };
+		fixture.page.setSearchQuery('agenda');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first] });
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.setInstallState(first, state, false);
+		fixture.setInstallState(alias, state);
+		fixture.notifyInstallChange();
+		fixture.page.setVisible(true);
+		await timeout(0);
+		fixture.page.setVisible(false);
+		fixture.page.setVisible(true);
+		await timeout(0);
+		assert.deepStrictEqual({
+			snapshotCalls,
+			requests: fixture.requests.length,
+			content: fixture.page.getAccessibilityContent().match(/^(?:Calendar Connector|Agenda result|\d alternative customizations?)$/gm),
+		}, { snapshotCalls: 1, requests: 1, content: ['Calendar Connector', '1 alternative customization'] });
+	});
+
+	test('updates an expanded group when another alternative arrives', async () => {
+		const connector = resource('paging-connector', {
+			sourceId: 'copilotConnectors',
+			installation: { kind: 'copilotConnector', name: 'paging' },
+		});
+		const first = resource('paging-first', { connectorIds: ['paging'] });
+		const second = resource('paging-second', { connectorIds: ['paging'] });
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.page.setSearchQuery('paging');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [connector, first], nextCursor: { token: 'next-page' } });
+		await waitForRequestCount(fixture.requests, 2);
+
+		let disclosure = fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]');
+		assert.ok(disclosure);
+		const initialLabel = disclosure.textContent;
+		disclosure.click();
+		await timeout(0);
+		await fixture.requests[1].result.complete({ items: [second] });
+		await timeout(0);
+		disclosure = fixture.container.querySelector<HTMLButtonElement>('.linked-alternative .customization-discovery-result-linked-label[aria-expanded]');
+		assert.deepStrictEqual({
+			initialLabel,
+			label: disclosure?.textContent,
+			ariaLabel: disclosure?.getAttribute('aria-label'),
+			expanded: disclosure?.getAttribute('aria-expanded'),
+			focusRestored: mainWindow.document.activeElement === disclosure,
+			names: fixture.page.getAccessibilityContent().match(/^paging-(?:connector|first|second)$/gm),
+		}, {
+			initialLabel: '1 alternative customization',
+			label: '2 alternative customizations',
+			ariaLabel: 'Hide 2 alternative customizations',
 			expanded: 'true',
 			focusRestored: true,
+			names: ['paging-connector', 'paging-first', 'paging-second'],
+		});
+	});
+
+	test('keeps the result count stable when a group is expanded or collapsed', async () => {
+		const ariaHost = DOM.append(mainWindow.document.body, DOM.$('div'));
+		store.add(toDisposable(() => ariaHost.remove()));
+		setARIAContainer(ariaHost);
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.page.setSearchQuery('count');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('count-first', { connectorIds: ['count'] }),
+				resource('count-second', { connectorIds: ['count'] }),
+				resource('count-connector', {
+					sourceId: 'copilotConnectors',
+					installation: { kind: 'copilotConnector', name: 'count' },
+				}),
+			],
+		});
+		await timeout(0);
+		const announcements = () => [...ariaHost.querySelectorAll('.monaco-status')].map(element => element.textContent).filter(Boolean);
+		const collapsed = announcements();
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]')?.click();
+		await timeout(0);
+		const expanded = announcements();
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]')?.click();
+		await timeout(0);
+		assert.deepStrictEqual({ collapsed, expanded, collapsedAgain: announcements() }, {
+			collapsed: ['3 customizations found.'],
+			expanded: ['3 customizations found.'],
+			collapsedAgain: ['3 customizations found.'],
+		});
+	});
+
+	test('draws the linked group frame within its rows in normal and high contrast themes', async () => {
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.container.style.setProperty('--vscode-strokeThickness', '1px');
+		fixture.container.style.setProperty('--vscode-cornerRadius-small', '4px');
+		fixture.container.style.setProperty('--vscode-cornerRadius-medium', '8px');
+		fixture.container.style.setProperty('--vscode-widget-border', 'rgb(24, 48, 72)');
+		fixture.container.style.setProperty('--vscode-contrastBorder', 'rgb(255, 255, 255)');
+		fixture.page.setSearchQuery('frame');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [
+				resource('frame-first', { connectorIds: ['frame'] }),
+				resource('frame-second', { connectorIds: ['frame'] }),
+				resource('frame-connector', {
+					sourceId: 'copilotConnectors',
+					installation: { kind: 'copilotConnector', name: 'frame' },
+				}),
+			],
+		});
+		await timeout(0);
+		const frame = () => {
+			const rows = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-result-content.linked-connector, .customization-discovery-result-content.linked-alternative')];
+			const bounds = rows.map(row => row.getBoundingClientRect());
+			return {
+				borders: rows.map(row => {
+					const style = mainWindow.getComputedStyle(row);
+					return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+				}),
+				colors: rows.map(row => mainWindow.getComputedStyle(row).borderRightColor),
+				rowRadii: rows.map(row => mainWindow.getComputedStyle(row.parentElement!).borderRadius),
+				adjacent: bounds.slice(1).every((bounds, index) => Math.abs(bounds.top - rows[index].getBoundingClientRect().bottom) < 0.1),
+				overlays: rows.map(row => {
+					const content = mainWindow.getComputedStyle(row, '::before').content;
+					return content !== 'none' && content !== 'normal';
+				}),
+			};
+		};
+		const collapsed = frame();
+		fixture.container.classList.add('modern-ui');
+		const modernCollapsed = frame();
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]')?.click();
+		await timeout(0);
+		const modernExpanded = frame();
+		fixture.container.classList.add('hc-black');
+		const highContrastDark = frame();
+		fixture.container.classList.replace('hc-black', 'hc-light');
+		const highContrastLight = frame();
+		fixture.container.classList.remove('modern-ui', 'hc-light');
+		const expanded = frame();
+		const expandedBorders = [
+			['1px', '1px', '0px', '1px'],
+			['1px', '1px', '0px', '1px'],
+			['0px', '1px', '1px', '1px'],
+		];
+		assert.deepStrictEqual({ collapsed, modernCollapsed, expanded, modernExpanded, highContrastDark, highContrastLight }, {
+			collapsed: {
+				borders: [['1px', '1px', '0px', '1px'], ['1px', '1px', '1px', '1px']],
+				colors: ['rgb(24, 48, 72)', 'rgb(24, 48, 72)'],
+				rowRadii: ['8px 8px 0px 0px', '0px 0px 8px 8px'],
+				adjacent: true,
+				overlays: [false, false],
+			},
+			modernCollapsed: {
+				borders: [['1px', '1px', '0px', '1px'], ['1px', '1px', '1px', '1px']],
+				colors: ['rgb(24, 48, 72)', 'rgb(24, 48, 72)'],
+				rowRadii: ['8px 8px 0px 0px', '0px 0px 8px 8px'],
+				adjacent: true,
+				overlays: [false, false],
+			},
+			expanded: { borders: expandedBorders, colors: Array(3).fill('rgb(24, 48, 72)'), rowRadii: ['8px 8px 0px 0px', '0px', '0px 0px 8px 8px'], adjacent: true, overlays: [false, false, false] },
+			modernExpanded: { borders: expandedBorders, colors: Array(3).fill('rgb(24, 48, 72)'), rowRadii: ['8px 8px 0px 0px', '0px', '0px 0px 8px 8px'], adjacent: true, overlays: [false, false, false] },
+			highContrastDark: { borders: expandedBorders, colors: Array(3).fill('rgb(255, 255, 255)'), rowRadii: ['8px 8px 0px 0px', '0px', '0px 0px 8px 8px'], adjacent: true, overlays: [false, false, false] },
+			highContrastLight: { borders: expandedBorders, colors: Array(3).fill('rgb(255, 255, 255)'), rowRadii: ['8px 8px 0px 0px', '0px', '0px 0px 8px 8px'], adjacent: true, overlays: [false, false, false] },
+		});
+	});
+
+	test('hides all installed alternatives in a collapsed group without duplicating them', async () => {
+		const connector = resource('example-connector', {
+			sourceId: 'copilotConnectors',
+			installation: { kind: 'copilotConnector', name: 'example-group' },
+		});
+		const alternatives = ['first', 'second'].map(name => resource(`example-${name}`, { connectorIds: ['example-group'] }));
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.setInstalledMcpServers(alternatives.map(candidate => new class extends mock<IWorkbenchMcpServer>() {
+			override readonly id = candidate.identifier;
+			override readonly label = candidate.displayName;
+			override readonly installState = McpServerInstallState.Installed;
+			override readonly local = new class extends mock<NonNullable<IWorkbenchMcpServer['local']>>() { }();
+		}()));
+		for (const candidate of alternatives) {
+			fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'mcp', id: candidate.identifier } });
+		}
+		fixture.notifyInstallChange();
+		fixture.page.setSearchQuery('example');
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [...alternatives, connector] });
+		await timeout(0);
+		const collapsed = {
+			rows: fixture.container.querySelectorAll('.customization-discovery-result-content:not(.loading)').length,
+			names: fixture.page.getAccessibilityContent().match(/^example-(?:connector|first|second)$/gm),
+			disclosures: fixture.page.getAccessibilityContent().match(/^2 alternative customizations$/gm),
+		};
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-linked-label[aria-expanded]')?.click();
+		await timeout(0);
+		const expanded = {
+			rows: fixture.container.querySelectorAll('.customization-discovery-result-content:not(.loading)').length,
+			names: fixture.page.getAccessibilityContent().match(/^example-(?:connector|first|second)$/gm)?.sort(),
+		};
+		fixture.page.setSearchQuery('@installed example');
+		await timeout(0);
+		assert.deepStrictEqual({
+			collapsed,
+			expanded,
+			installedOnly: {
+				names: fixture.page.getAccessibilityContent().match(/^example-(?:connector|first|second)$/gm)?.sort(),
+				disclosures: fixture.container.querySelectorAll('.customization-discovery-result-linked-label[aria-expanded]').length,
+			},
+		}, {
+			collapsed: { rows: 2, names: ['example-connector'], disclosures: ['2 alternative customizations'] },
+			expanded: { rows: 3, names: ['example-connector', 'example-first', 'example-second'] },
+			installedOnly: { names: ['example-first', 'example-second'], disclosures: 0 },
 		});
 	});
 
@@ -1750,6 +3288,138 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	});
 
+	function createRequiredPlugin(policyEnablement: IObservable<boolean | undefined>, removals: string[]): IAgentPlugin {
+		return new class extends mock<IAgentPlugin>() {
+			override readonly uri = URI.file('/plugins/handy-commands');
+			override readonly label = 'handy-commands';
+			override readonly policyEnablement = policyEnablement;
+			override async remove(): Promise<boolean> {
+				removals.push(this.label);
+				return true;
+			}
+		}();
+	}
+
+	test('organization-required plugin browse cards keep a disabled Uninstall that explains why', async () => {
+		const candidate = resource('handy-commands', { mediaType: CustomizationMarketplaceMediaType.CopilotPlugin });
+		const removals: string[] = [];
+		const policyEnablement = observableValue<boolean | undefined>('policyEnablement', undefined);
+		const plugin = createRequiredPlugin(policyEnablement, removals);
+		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Plugins], [plugin]);
+		fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'plugin', uri: plugin.uri } });
+		fixture.notifyInstallChange();
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [candidate] });
+		await timeout(0);
+		const getAction = () => {
+			const action = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-card-actions .monaco-button');
+			return { label: action?.textContent, disabled: action?.getAttribute('aria-disabled'), ariaLabel: action?.getAttribute('aria-label') };
+		};
+		const unmanaged = getAction();
+		policyEnablement.set(true, undefined);
+		const required = getAction();
+		fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-card-actions .monaco-button')?.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({ unmanaged, required, afterClick: getAction(), uninstalls: fixture.uninstalls, removals }, {
+			unmanaged: { label: 'Uninstall', disabled: 'false', ariaLabel: 'Uninstall handy-commands' },
+			required: { label: 'Uninstall', disabled: 'true', ariaLabel: 'Uninstall handy-commands. This plugin is managed by your organization.' },
+			afterClick: { label: 'Uninstall', disabled: 'true', ariaLabel: 'Uninstall handy-commands. This plugin is managed by your organization.' },
+			uninstalls: [],
+			removals: [],
+		});
+	});
+
+	test('customizations contributed by an organization-required plugin keep a disabled Uninstall', async () => {
+		const removals: string[] = [];
+		const plugin = createRequiredPlugin(constObservable(true), removals);
+		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Skills], [plugin]);
+		fixture.setInstalledSkills([
+			{ id: 'plugin-skill', uri: URI.joinPath(plugin.uri, 'skills', 'triage', 'SKILL.md'), name: 'handy-commands:triage', filename: 'SKILL.md', description: 'Contributed', source: 'plugin', pluginUri: plugin.uri, promptType: PromptsType.skill, disabled: false },
+			{ id: 'nested-skill', uri: URI.joinPath(plugin.uri, 'skills', 'review', 'SKILL.md'), name: 'handy-commands:review', filename: 'SKILL.md', description: 'Contributed without a recorded plugin', source: 'plugin', promptType: PromptsType.skill, disabled: false },
+			{ id: 'local-skill', uri: URI.file('/workspace/.github/skills/handy/SKILL.md'), name: 'handy-local', filename: 'SKILL.md', description: 'Local', source: 'local', promptType: PromptsType.skill, disabled: false },
+		]);
+		fixture.page.setSearchQuery('@installed handy');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		const buttons = [...fixture.container.querySelectorAll<HTMLButtonElement>('.customization-discovery-results .monaco-list-row .monaco-button')];
+		const rows = buttons.map(button => ({ disabled: button.getAttribute('aria-disabled'), ariaLabel: button.getAttribute('aria-label') }));
+		for (const button of buttons) {
+			button.click();
+		}
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			rows,
+			deletedUris: fixture.commands.filter(command => command.id === DELETE_AI_CUSTOMIZATION_ID).map(command => (command.args[0] as { uri: URI }).uri.path),
+			removals,
+		}, {
+			rows: [
+				{ disabled: 'true', ariaLabel: 'Uninstall handy-commands:review. This plugin is managed by your organization.' },
+				{ disabled: 'true', ariaLabel: 'Uninstall handy-commands:triage. This plugin is managed by your organization.' },
+				{ disabled: 'false', ariaLabel: 'Uninstall handy-local' },
+			],
+			deletedUris: ['/workspace/.github/skills/handy/SKILL.md'],
+			removals: [],
+		});
+		for (const deletion of fixture.deletions) {
+			await deletion.complete();
+		}
+	});
+
+	test('search rows follow organization plugin requirements as they change', async () => {
+		const removals: string[] = [];
+		const policyEnablement = observableValue<boolean | undefined>('policyEnablement', undefined);
+		const plugin = createRequiredPlugin(policyEnablement, removals);
+		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Plugins], [plugin]);
+		fixture.page.setSearchQuery('@installed handy');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		const getAction = () => {
+			const action = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-results .monaco-list-row .monaco-button');
+			return { disabled: action?.getAttribute('aria-disabled'), ariaLabel: action?.getAttribute('aria-label') };
+		};
+		const unmanaged = getAction();
+		policyEnablement.set(true, undefined);
+		const required = getAction();
+		policyEnablement.set(undefined, undefined);
+
+		assert.deepStrictEqual({ unmanaged, required, released: getAction(), removals }, {
+			unmanaged: { disabled: 'false', ariaLabel: 'Uninstall handy-commands' },
+			required: { disabled: 'true', ariaLabel: 'Uninstall handy-commands. This plugin is managed by your organization.' },
+			released: { disabled: 'false', ariaLabel: 'Uninstall handy-commands' },
+			removals: [],
+		});
+	});
+
+	test('organization-required plugin search rows never offer Retry Uninstall', async () => {
+		const removals: string[] = [];
+		const plugin = createRequiredPlugin(constObservable(true), removals);
+		const fixture = createPage(['agentFinder'], [AICustomizationManagementSection.Plugins], [plugin]);
+		fixture.page.setSearchQuery('@installed handy');
+		fixture.page.setVisible(true);
+		await timeout(0);
+		const action = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-results .monaco-list-row .monaco-button');
+		action?.click();
+		await timeout(0);
+		const row = fixture.container.querySelector<HTMLElement>('.customization-discovery-results .monaco-list-row');
+		const after = fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-results .monaco-list-row .monaco-button');
+
+		assert.deepStrictEqual({
+			label: after?.textContent,
+			disabled: after?.getAttribute('aria-disabled'),
+			ariaLabel: after?.getAttribute('aria-label'),
+			rowMentionsOrganization: row?.getAttribute('aria-label')?.endsWith('This plugin is managed by your organization.'),
+			removals,
+		}, {
+			label: 'Uninstall',
+			disabled: 'true',
+			ariaLabel: 'Uninstall handy-commands. This plugin is managed by your organization.',
+			rowMentionsOrganization: true,
+			removals: [],
+		});
+	});
+
 	test('installed Connector browse cards preserve the Connector identity', async () => {
 		const candidate = resource('mail', {
 			sourceId: CustomizationMarketplaceSources.CopilotConnectors.id,
@@ -1919,7 +3589,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			actions: [...fixture.container.querySelectorAll('.customization-discovery-result-actions .monaco-button')].map(element => element.textContent),
 		}, {
 			rows: ['Local mail skill', 'Local mail skill'],
-			actions: ['Uninstall', 'Install'],
+			actions: ['Install', 'Uninstall'],
 		});
 	});
 
@@ -1957,7 +3627,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			repairs: fixture.repairs,
 			actionsAfter: [...fixture.container.querySelectorAll('.customization-discovery-result-actions .monaco-button')].map(element => element.textContent),
 		}, {
-			before: { detail: 'Skill · GitHub Feed · Missing files', actions: ['Repair', 'Uninstall'] },
+			before: { detail: 'Skill · Marketplace: GitHub Feed · Missing files', actions: ['Repair', 'Uninstall'] },
 			navigation: {
 				ariaLabel: 'View details for Repair mail skill',
 				openedDetails: ['repair-mail'],
@@ -2004,12 +3674,69 @@ suite('AICustomizationDiscoveryPage', () => {
 			cancelAriaLabel: cancel.getAttribute('aria-label'),
 			cancellations: fixture.cancellations,
 		}, {
-			disconnected: { detail: 'MCP server · Copilot Connectors · Disconnected', actions: ['Reconnect', 'Disconnect'] },
-			repairingDetail: 'MCP server · Copilot Connectors · Reconnecting',
+			disconnected: { detail: 'MCP server · Marketplace: Copilot Connectors · Disconnected', actions: ['Reconnect', 'Disconnect'] },
+			repairingDetail: 'MCP server · Marketplace: Copilot Connectors · Reconnecting',
 			cancelAriaLabel: 'Cancel reconnecting Mail',
 			cancellations: ['mail'],
 		});
 	});
+
+	for (const connector of [false, true]) {
+		test(`failed ${connector ? 'connector reconnect' : 'skill repair'} shows a notification`, async () => {
+			const candidate = resource('repair-item', connector ? {
+				displayName: 'Mail',
+				sourceId: CustomizationMarketplaceSources.CopilotConnectors.id,
+				installation: { kind: 'copilotConnector', name: 'mail' },
+			} : {
+				displayName: 'Mail skill',
+				mediaType: CustomizationMarketplaceMediaType.Skill,
+				installation: { kind: 'skill', repository: 'owner/catalog', ref: 'v1', path: 'skills/mail' },
+			});
+			const target = connector
+				? { kind: 'copilotConnector' as const, name: 'mail' }
+				: { kind: 'skill' as const, uri: URI.file('/workspace/.agents/skills/mail/SKILL.md') };
+			const fixture = createPage([candidate.sourceId]);
+			fixture.setInstallState(candidate, { kind: 'missing', target });
+			fixture.setRepairHandler(async () => {
+				fixture.setInstallState(candidate, { kind: 'missing', target });
+				fixture.notifyInstallChange();
+				throw new Error('Test repair failed');
+			});
+			fixture.page.setSearchQuery('@installed mail');
+			fixture.page.setVisible(true);
+			const action = () => [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-results .monaco-list-row')]
+				.find(row => row.querySelector('.customization-discovery-result-name')?.textContent === candidate.displayName)!
+				.querySelector<HTMLButtonElement>('.customization-discovery-result-actions .monaco-button')!;
+			assert.strictEqual(action().textContent, connector ? 'Reconnect' : 'Repair');
+			action().click();
+			await timeout(0);
+			const failure = {
+				label: action().textContent,
+				ariaLabel: action().getAttribute('aria-label'),
+				hover: fixture.getHoverContent(action()),
+			};
+			fixture.setRepairHandler(async () => { });
+			action().click();
+			await timeout(0);
+			assert.deepStrictEqual({
+				failure,
+				repaired: action().textContent,
+				repairedHover: fixture.getHoverContent(action()),
+				repairs: fixture.repairs,
+				notifications: fixture.notifications,
+			}, {
+				failure: {
+					label: connector ? 'Reconnect' : 'Repair',
+					ariaLabel: connector ? 'Reconnect Mail' : 'Repair Mail skill',
+					hover: undefined,
+				},
+				repaired: connector ? 'Disconnect' : 'Uninstall',
+				repairedHover: undefined,
+				repairs: ['repair-item', 'repair-item'],
+				notifications: [connector ? 'Could not reconnect Mail. Test repair failed' : 'Could not repair Mail skill. Test repair failed'],
+			});
+		});
+	}
 
 	test('shows missing records in installed-only search without querying the catalog', async () => {
 		const candidate = resource('retired-skill', {
@@ -2031,7 +3758,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, {
 			requests: 0,
 			name: 'Retired recorded skill',
-			detail: 'Skill · retired · Missing files',
+			detail: 'Skill · Marketplace: retired · Missing files',
 			actions: ['Repair', 'Uninstall'],
 		});
 	});
@@ -2052,7 +3779,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			detail: fixture.container.querySelector('.customization-discovery-result-detail')?.textContent,
 			action: fixture.container.querySelector<HTMLButtonElement>('.customization-discovery-result-actions .monaco-button')?.textContent,
 			disabled: fixture.container.querySelector<HTMLElement>('.customization-discovery-result-actions .monaco-button')?.getAttribute('aria-disabled'),
-		}, { detail: 'Skill · GitHub Feed · Could not verify installation', action: 'Uninstall', disabled: 'false' });
+		}, { detail: 'Skill · Marketplace: GitHub Feed · Could not verify installation', action: 'Uninstall', disabled: 'false' });
 	});
 
 	test('explains unresolved plugin identity and disables uninstall until inventory recovers', async () => {
@@ -2077,7 +3804,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ unresolved, recovered: button()?.getAttribute('aria-disabled') }, {
 			unresolved: {
-				detail: `Plugin · GitHub Feed · ${message}`,
+				detail: `Plugin · Marketplace: GitHub Feed · ${message}`,
 				action: 'Uninstall',
 				disabled: 'true',
 				label: `Uninstall Token Pacman Plugin. ${message}`,
@@ -2245,20 +3972,47 @@ suite('AICustomizationDiscoveryPage', () => {
 			items: [resource('review', { sourceId: configuredMarketplaceSourceId, mediaType: CustomizationMarketplaceMediaType.ClaudePlugin, description: 'Review code', originLabel: 'owner/catalog' })],
 		});
 		await timeout(0);
-		const availableAccessible = fixture.page.getAccessibilityContent().includes('review\nPlugin · owner/catalog\nReview code');
+		const availableAccessible = fixture.page.getAccessibilityContent().includes('review\nPlugin · Marketplace: owner/catalog\nReview code');
+		const availableDetail = fixture.container.querySelector('.customization-discovery-result-detail')?.textContent;
 		await fixture.selectSource(configuredMarketplaceSourceId);
 		await fixture.requests[1].result.complete({ items: [] });
 		assert.deepStrictEqual({
 			requests: fixture.requests.map(request => request.options.sourceIds),
 			source: fixture.container.querySelector('.customization-discovery-source .monaco-button')?.textContent,
+			availableDetail,
 			availableAccessible,
 			accessible: fixture.page.getAccessibilityContent().includes('owner/catalog'),
 		}, {
 			requests: [undefined, [configuredMarketplaceSourceId]],
 			source: 'owner/catalog',
+			availableDetail: 'Plugin · Marketplace: owner/catalog',
 			availableAccessible: true,
 			accessible: true,
 		});
+	});
+
+	test('Browse cards identify their marketplace separately from their customization type', async () => {
+		const fixture = createPage(['agentFinder']);
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({
+			items: [resource('figma', { originLabel: 'Figma' })],
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			detail: fixture.container.querySelector('.customization-discovery-card-metadata')?.textContent,
+			accessible: fixture.page.getAccessibilityContent().includes('figma\nMCP server · Marketplace: GitHub Feed · Figma'),
+		}, {
+			detail: 'MCP server · Marketplace: GitHub Feed · Figma',
+			accessible: true,
+		});
+	});
+
+	test('search and source changes invalidate pending marketplace navigation', async () => {
+		const fixture = createPage(['agentFinder']);
+		fixture.page.setSearchQuery('figma');
+		await fixture.selectSource('agentFinder');
+		assert.strictEqual(fixture.getMarketplaceNavigationChanges(), 2);
 	});
 
 	test('marketplace navigation applies its source and clears stale sources for general browse', async () => {
@@ -2304,8 +4058,8 @@ suite('AICustomizationDiscoveryPage', () => {
 				{ query: undefined, sourceIds: undefined },
 			],
 			configuredPluginSource: 'owner/catalog',
-			generalMcpSource: 'All Sources',
-			generalPluginSource: 'All Sources',
+			generalMcpSource: 'All Marketplaces',
+			generalPluginSource: 'All Marketplaces',
 		});
 	});
 
@@ -2332,7 +4086,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		fixture.page.setVisible(true);
 		await fixture.requests[0].result.complete({ items: [resource('blocked', { sourceId: configuredMarketplaceSourceId })] });
 		await timeout(0);
-		fixture.marketplaceChanges.fire();
+		fixture.marketplaceChanges.fire({});
 		await timeout(0);
 		await fixture.requests[1].result.complete({ items: [] });
 		assert.deepStrictEqual({
@@ -2341,7 +4095,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		}, { queries: 2, containsBlocked: false });
 	});
 
-	test('workspace marketplace changes reset plugin results and cursor without requerying the public source', async () => {
+	test('workspace marketplace changes retain plugin results while resetting the cursor', async () => {
 		const fixture = createPage([configuredMarketplaceSourceId]);
 		fixture.page.setSearchQuery('@type:plugin review');
 		fixture.page.setVisible(true);
@@ -2350,7 +4104,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			nextCursor: { token: 'old-cursor' },
 		});
 		await timeout(0);
-		fixture.marketplaceChanges.fire();
+		fixture.marketplaceChanges.fire({});
 		await timeout(0);
 		const resetRequest = fixture.requests.at(-1)!;
 		const beforeNewResults = {
@@ -2365,16 +4119,69 @@ suite('AICustomizationDiscoveryPage', () => {
 			beforeNewResults,
 			newResultVisible: fixture.page.getAccessibilityContent().includes('new-review'),
 		}, {
-			beforeNewResults: { resetCursor: undefined, previousResultVisible: false },
+			beforeNewResults: { resetCursor: undefined, previousResultVisible: true },
 			newResultVisible: true,
 		});
 	});
+
+	for (const query of ['', '@type:mcp']) {
+		test(`same-source refresh retains results, focus and scroll through progress and completion (${query || 'selected source'})`, async () => {
+			const fixture = createPage(['agentFinder']);
+			await fixture.selectSource('agentFinder');
+			fixture.page.setSearchQuery(query);
+			fixture.page.setVisible(true);
+			const items = () => Array.from({ length: 24 }, (_, index) => resource(`retained-${index}`));
+			await fixture.requests[0].result.complete({ items: items() });
+			await timeout(0);
+			const listElement = fixture.container.querySelector<HTMLElement>('.customization-discovery-results .monaco-list')!;
+			listElement.focus();
+			listElement.dispatchEvent(new FocusEvent('focus'));
+			const list = fixture.listService.lastFocusedList;
+			assert.ok(list instanceof WorkbenchList);
+			list.scrollTop = list.scrollHeight;
+			list.setFocus([23]);
+			list.setSelection([23]);
+			const scrollTop = list.scrollTop;
+			assert.ok(scrollTop > 0);
+			const button = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-result-actions .monaco-button')].at(-1)!;
+			assert.ok(button);
+			button.focus();
+
+			const snapshots: { retained: boolean; focused: boolean; scrollTop: number; focus: number[]; selection: number[]; busy: string | null }[] = [];
+			const snapshot = () => snapshots.push({
+				retained: button.isConnected,
+				focused: DOM.getActiveElement() === button,
+				scrollTop: list.scrollTop,
+				focus: list.getFocus(),
+				selection: list.getSelection(),
+				busy: fixture.container.querySelector('.customization-discovery-results')!.getAttribute('aria-busy'),
+			});
+			fixture.marketplaceChanges.fire({});
+			await waitForRequestCount(fixture.requests, 2);
+			snapshot();
+			fixture.requests[1].onProgress?.({
+				page: { items: [] },
+				completedSourceIds: [],
+				cachedSourceIds: [],
+				totalSourceCount: 1,
+			});
+			snapshot();
+			await fixture.requests[1].result.complete({ items: items() });
+			await timeout(0);
+			snapshot();
+			assert.deepStrictEqual(snapshots, [
+				{ retained: true, focused: true, scrollTop, focus: [23], selection: [23], busy: 'true' },
+				{ retained: true, focused: true, scrollTop, focus: [23], selection: [23], busy: 'true' },
+				{ retained: true, focused: true, scrollTop, focus: [23], selection: [23], busy: 'false' },
+			]);
+		});
+	}
 
 	test('plugin marketplace changes reload Discover while the public feed remains enabled', async () => {
 		const fixture = createPage([CustomizationMarketplaceSources.AgentFinderPublicFeed.id]);
 		fixture.page.setVisible(true);
 		await fixture.requests[0].result.complete({ items: [resource('public')] });
-		fixture.marketplaceChanges.fire();
+		fixture.marketplaceChanges.fire({});
 		await timeout(0);
 		await fixture.requests[1].result.complete({ items: [] });
 		assert.deepStrictEqual({
@@ -2387,12 +4194,14 @@ suite('AICustomizationDiscoveryPage', () => {
 		const fixture = createPage(['other']);
 		fixture.page.setVisible(true);
 		await fixture.requests[0].result.complete({ items: [resource('old-item', { sourceId: 'other' })] });
+		fixture.marketplaceChanges.fire({});
 		await fixture.configuration.setUserConfiguration(otherSourceUrlSetting, 'https://new.registry.test');
 		fixture.configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 			override affectsConfiguration(section: string): boolean { return section === otherSourceUrlSetting; }
 		}());
 		await timeout(0);
 		assert.strictEqual(fixture.requests.length, 2);
+		assert.ok(!fixture.page.getAccessibilityContent().includes('old-item'));
 		await fixture.requests[1].result.complete({
 			items: [],
 			sourceErrors: [{ sourceId: 'other', message: 'Source is changing. Try again.' }],
@@ -2583,16 +4392,16 @@ suite('AICustomizationDiscoveryPage', () => {
 			disabledSelectable: fixture.getSourceActions().some(action => action.id === 'customizationDiscovery.source.copilotConnectors'),
 			content: fixture.page.getAccessibilityContent().match(/^(?:connector|public|stale)-mail$/gm),
 		}, {
-			labels: ['All Sources', 'owner/catalog', 'anthropics/claude-code', 'GitHub Feed', 'Copilot Connectors', 'Configure Marketplaces'],
+			labels: ['All Marketplaces', 'owner/catalog', 'anthropics/claude-code', 'GitHub Feed', 'Copilot Connectors', 'Manage Marketplaces'],
 			selected: { label: 'Copilot Connectors', cancelled: true, content: ['connector-mail'] },
 			selections: [undefined, ['copilotConnectors'], undefined],
-			finalLabel: 'All Sources',
+			finalLabel: 'All Marketplaces',
 			disabledSelectable: false,
 			content: ['public-mail'],
 		});
 	});
 
-	test('Configure Marketplaces opens the marketplace management quick pick', async () => {
+	test('Manage Marketplaces uses the shared marketplace management command', async () => {
 		const fixture = createPage(['agentFinder']);
 		await fixture.configureMarketplaces();
 		assert.deepStrictEqual(fixture.commands, [{
@@ -2615,10 +4424,10 @@ suite('AICustomizationDiscoveryPage', () => {
 			item: fixture.container.querySelector('.customization-discovery-card-name')?.textContent,
 			status: fixture.container.querySelector('.customization-discovery-browse .customization-discovery-state')?.textContent,
 			busy: fixture.container.querySelector('.customization-discovery-browse')?.getAttribute('aria-busy'),
-			accessible: fixture.page.getAccessibilityContent().includes('Loading customizations... 1 of 2 sources loaded.'),
+			accessible: fixture.page.getAccessibilityContent().includes('Loading customizations'),
 		}, {
 			item: undefined,
-			status: 'Loading customizations... 1 of 2 sources loaded.',
+			status: '',
 			busy: 'true',
 			accessible: true,
 		});
@@ -2692,7 +4501,30 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	});
 
-	test('rate limits Browse loading announcements', async () => {
+	test('keeps cached refresh progress free of visible, announced, and reserved status text space', async () => {
+		const fixture = createPage(['agentFinder', 'copilotConnectors']);
+		fixture.page.setVisible(true);
+		fixture.requests[0].onProgress?.({
+			page: { items: [resource('cached-source')] },
+			completedSourceIds: ['agentFinder'],
+			cachedSourceIds: ['agentFinder'],
+			totalSourceCount: 2,
+		});
+
+		assert.deepStrictEqual({
+			status: fixture.container.querySelector('.customization-discovery-browse .customization-discovery-state')?.textContent,
+			statusHeight: fixture.container.querySelector<HTMLElement>('.customization-discovery-browse > .customization-discovery-state')?.offsetHeight,
+			accessible: fixture.page.getAccessibilityContent().includes('Refreshing customizations'),
+		}, {
+			status: '',
+			statusHeight: 0,
+			accessible: false,
+		});
+
+		await fixture.requests[0].result.complete({ items: [resource('cached-source')] });
+	});
+
+	test('does not announce Browse loading progress', async () => {
 		const ariaHost = DOM.append(mainWindow.document.body, DOM.$('div'));
 		store.add(toDisposable(() => ariaHost.remove()));
 		setARIAContainer(ariaHost);
@@ -2712,13 +4544,13 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 		const immediate = [...ariaHost.querySelectorAll('.monaco-status')].map(element => element.textContent).filter(Boolean);
 
-		await timeout(1_050);
-		const settled = [...ariaHost.querySelectorAll('.monaco-status')].map(element => element.textContent).filter(Boolean);
 		await fixture.requests[0].result.complete({ items: [resource('fast-source'), resource('second-source')] });
+		await timeout(0);
+		const settled = [...ariaHost.querySelectorAll('.monaco-status')].map(element => element.textContent).filter(Boolean);
 
 		assert.deepStrictEqual({ immediate, settled }, {
-			immediate: ['Loading customizations... 1 of 3 sources loaded.'],
-			settled: ['Loading customizations... 2 of 3 sources loaded.'],
+			immediate: [],
+			settled: [],
 		});
 	});
 
@@ -2856,7 +4688,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		});
 	});
 
-	test('renders source shelves after editorial content and opens selected-source results', async () => {
+	test('renders the Connector shelf before editorial content and opens selected-source results', async () => {
 		const browseSections = {
 			sourceId: CustomizationMarketplaceSources.AgentFinderPublicFeed.id,
 			sections: [{
@@ -2891,11 +4723,14 @@ suite('AICustomizationDiscoveryPage', () => {
 
 		const initialSections = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-section')].map(section => ({
 			title: section.querySelector('.customization-discovery-section-title')?.textContent,
+			featured: section.classList.contains('featured'),
 			items: [...section.querySelectorAll('.customization-discovery-card-name')].map(element => element.textContent),
 			action: section.querySelector<HTMLButtonElement>('.customization-discovery-show-all'),
 		}));
-		const accessibleViewAll = fixture.page.getAccessibilityContent().includes('View all customizations from Copilot Connectors.');
-		initialSections[1].action?.click();
+		const accessible = fixture.page.getAccessibilityContent();
+		const accessibleViewAll = accessible.includes('View all customizations from Copilot Connectors.');
+		const accessibleOrder = accessible.indexOf('Copilot Connectors') < accessible.indexOf('Editor\'s picks');
+		initialSections[0].action?.click();
 		await timeout(0);
 		await fixture.requests[1].result.complete({ items: connectorItems.slice(0, 2) });
 		await timeout(0);
@@ -2903,35 +4738,120 @@ suite('AICustomizationDiscoveryPage', () => {
 		assert.deepStrictEqual({
 			initial: initialSections.map(section => ({
 				title: section.title,
+				featured: section.featured,
 				items: section.items,
 				action: section.action?.textContent,
 				ariaLabel: section.action?.ariaLabel,
 			})),
 			accessibleViewAll,
+			accessibleOrder,
 			selectedSource: fixture.container.querySelector('.customization-discovery-source .monaco-button')?.textContent,
 			sourceResults: [...fixture.container.querySelectorAll('.customization-discovery-result-name')].map(element => element.textContent),
 			resultSourceIds: fixture.requests[1].options.sourceIds,
 		}, {
 			initial: [{
-				title: 'Editor\'s picks',
-				items: ['Editorial item'],
-				action: undefined,
-				ariaLabel: undefined,
-			}, {
 				title: 'Copilot Connectors',
+				featured: true,
 				items: ['Connector 0', 'Connector 1', 'Connector 2', 'Connector 3'],
 				action: 'View All',
 				ariaLabel: 'View all customizations from Copilot Connectors',
 			}, {
+				title: 'Editor\'s picks',
+				featured: false,
+				items: ['Editorial item'],
+				action: undefined,
+				ariaLabel: undefined,
+			}, {
 				title: 'Other Feed',
+				featured: false,
 				items: ['Other skill', 'Other MCP'],
 				action: 'View All',
 				ariaLabel: 'View all customizations from Other Feed',
 			}],
 			accessibleViewAll: true,
+			accessibleOrder: true,
 			selectedSource: 'Copilot Connectors',
 			sourceResults: ['Connector 0', 'Connector 1'],
 			resultSourceIds: ['copilotConnectors'],
+		});
+	});
+
+	test('empty source preview refresh clears retained shelves and their cached results', async () => {
+		const previews: Record<string, readonly ICustomizationMarketplaceResource[] | Promise<readonly ICustomizationMarketplaceResource[]>> = {
+			other: [resource('retired-preview', { sourceId: 'other' })],
+		};
+		const fixture = createPage(
+			['agentFinder', 'other'],
+			[AICustomizationManagementSection.McpServers],
+			[],
+			undefined,
+			[],
+			{ sourceId: 'agentFinder', sections: [{ id: 'editorial', title: 'Editorial', items: [resource('editorial-item')] }] },
+			previews,
+		);
+		const names = () => [...fixture.container.querySelectorAll('.customization-discovery-card-name')].map(element => element.textContent);
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [] });
+		await timeout(0);
+		const initial = names();
+
+		const refreshedPreviews = new DeferredPromise<readonly ICustomizationMarketplaceResource[]>();
+		previews.other = refreshedPreviews.p;
+		fixture.marketplaceChanges.fire({});
+		await waitForRequestCount(fixture.requests, 2);
+		await fixture.requests[1].result.complete({ items: [] });
+		await timeout(0);
+		const pending = names();
+		await refreshedPreviews.complete([]);
+		await timeout(0);
+		const refreshed = names();
+		fixture.page.setSearchQuery('@installed');
+		fixture.page.setSearchQuery('');
+		assert.deepStrictEqual({
+			initial,
+			pending,
+			refreshed,
+			restored: names(),
+			accessible: fixture.page.getAccessibilityContent().includes('retired-preview'),
+			requests: fixture.requests.length,
+		}, {
+			initial: ['editorial-item', 'retired-preview'],
+			pending: ['editorial-item', 'retired-preview'],
+			refreshed: ['editorial-item'],
+			restored: ['editorial-item'],
+			accessible: false,
+			requests: 2,
+		});
+	});
+
+	test('marks a marketplace from a GitHub Team on its shelf, in the source menu, and in the accessible view', async () => {
+		const fixture = createPage(
+			['agentFinder', 'other'],
+			[AICustomizationManagementSection.McpServers],
+			[],
+			undefined,
+			[],
+			{ sourceId: 'agentFinder', sections: [{ id: 'editorial', title: 'Editorial', items: [resource('editorial-item')] }] },
+			{ other: [resource('team-item', { sourceId: 'other' })] },
+			[],
+			[CustomizationMarketplaceSources.AgentFinderPublicFeed, { ...secondSource, teamProvided: true }],
+		);
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [] });
+		await timeout(0);
+
+		const tags = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-section')].map(section => {
+			const tag = section.querySelector<HTMLElement>('.customization-discovery-section-header > .team-provided-tag');
+			return [section.querySelector('.customization-discovery-section-title')?.textContent, tag?.textContent, tag && fixture.getHoverContent(tag)];
+		});
+		assert.deepStrictEqual({
+			tags,
+			sourceMenu: fixture.getSourceActions().map(action => action.label).filter(Boolean),
+			accessible: fixture.page.getAccessibilityContent().match(/^.*Other Feed.*$/gm),
+		}, {
+			tags: [['Editorial', undefined, null], ['Other Feed', 'Managed by your GitHub Team', 'Provided by your GitHub Team.']],
+			sourceMenu: ['All Marketplaces', 'GitHub Feed', 'Other Feed (Managed by GitHub Team)', 'Manage Marketplaces'],
+			accessible: ['Other Feed (Managed by GitHub Team)', 'View all customizations from Other Feed.', 'MCP server · Marketplace: Other Feed · Available'],
 		});
 	});
 
@@ -3037,6 +4957,68 @@ suite('AICustomizationDiscoveryPage', () => {
 		await fixture.requests[2].result.complete({ items: [resource('source-24', { sourceId: 'other' })] });
 	});
 
+	async function loadScrolledSourceResults(fixture: ReturnType<typeof createPage>) {
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [] });
+		await timeout(0);
+		await fixture.selectSource('other');
+		const sourceResources = (start: number, count: number) => Array.from({ length: count }, (_, index) => resource(`source-${start + index}`, { sourceId: 'other', mediaType: CustomizationMarketplaceMediaType.McpServer }));
+		await fixture.requests[1].result.complete({ items: sourceResources(0, 24), nextCursor: { token: 'page-2' } });
+		await timeout(0);
+		const listElement = fixture.container.querySelector<HTMLElement>('.customization-discovery-results .monaco-list')!;
+		listElement.focus();
+		listElement.dispatchEvent(new FocusEvent('focus'));
+		const list = fixture.listService.lastFocusedList;
+		assert.ok(list instanceof WorkbenchList);
+		list.scrollTop = list.scrollHeight;
+		await waitForRequestCount(fixture.requests, 3);
+		await fixture.requests[2].result.complete({ items: sourceResources(24, 10) });
+		await timeout(0);
+		list.scrollTop = 1300;
+		const row = [...fixture.container.querySelectorAll<HTMLElement>('.customization-discovery-result-content')]
+			.find(row => row.querySelector('.customization-discovery-result-name')?.textContent === 'source-30')!;
+		return { list, row, sourceResources, state: () => ({ length: list.length, scrollTop: list.scrollTop, rowRetained: row.isConnected }) };
+	}
+
+	test('source changes outside the selected source keep its loaded results without reloading', async () => {
+		const fixture = createPage(['other']);
+		const { state } = await loadScrolledSourceResults(fixture);
+		const before = state();
+		fixture.marketplaceChanges.fire({ sourceIds: ['unrelated'] });
+		await timeout(10);
+
+		assert.deepStrictEqual({ state: state(), requests: fixture.requests.length }, { state: before, requests: 3 });
+	});
+
+	test('background refreshes restore loaded results and scroll position in one update', async () => {
+		const fixture = createPage(['other']);
+		const { state, sourceResources } = await loadScrolledSourceResults(fixture);
+		const before = state();
+		fixture.marketplaceChanges.fire({ sourceIds: ['other'] });
+		await waitForRequestCount(fixture.requests, 4);
+		fixture.requests[3].onProgress?.({ page: { items: sourceResources(0, 5) }, completedSourceIds: [], cachedSourceIds: [], totalSourceCount: 1 });
+		const afterPartialProgress = state();
+		await fixture.requests[3].result.complete({ items: sourceResources(0, 24), nextCursor: { token: 'refreshed-page-2' }, sourceErrors: [{ sourceId: 'other', message: 'Refresh warning' }] });
+		await waitForRequestCount(fixture.requests, 5);
+		const whileRestoringDepth = state();
+		await fixture.requests[4].result.complete({ items: sourceResources(24, 10), nextCursor: { token: 'refreshed-page-3' }, sourceErrors: [{ sourceId: 'unrelated', message: 'Unrelated warning' }] });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			afterPartialProgress,
+			whileRestoringDepth,
+			after: state(),
+			cursors: fixture.requests.slice(3).map(request => request.options.cursor),
+			firstPageErrorReported: fixture.prompts.some(([, message]) => String(message).includes('Refresh warning')),
+		}, {
+			afterPartialProgress: before,
+			whileRestoringDepth: before,
+			after: before,
+			cursors: [undefined, { token: 'refreshed-page-2' }],
+			firstPageErrorReported: true,
+		});
+	});
+
 	test('selected-source Browse replaces progressive snapshots with native final order', async () => {
 		const fixture = createPage(['other']);
 		fixture.page.setVisible(true);
@@ -3065,7 +5047,7 @@ suite('AICustomizationDiscoveryPage', () => {
 		);
 	});
 
-	test('final All Sources Browse snapshots discard stale cached results', async () => {
+	test('final All Marketplaces Browse snapshots discard stale cached results', async () => {
 		const fixture = createPage(['agentFinder']);
 		fixture.page.setVisible(true);
 		fixture.requests[0].onProgress?.({
@@ -3152,6 +5134,38 @@ suite('AICustomizationDiscoveryPage', () => {
 			headings: ['Expand your agent\'s horizons'],
 			warning: true,
 			item: 'catalog-skill',
+		});
+	});
+
+	test('deduplicates installed catalog aliases in fallback Browse cards', async () => {
+		const first = resource('handy-gallery', { displayName: 'Handy' });
+		const second = resource('handy-registry', { displayName: 'Handy alias' });
+		const fixture = createPage(
+			['agentFinder'],
+			[AICustomizationManagementSection.McpServers],
+			[],
+			undefined,
+			[],
+			{
+				sourceId: CustomizationMarketplaceSources.AgentFinderPublicFeed.id,
+				sections: [],
+				error: 'Curated feeds unavailable',
+			},
+		);
+		for (const candidate of [first, second]) {
+			fixture.setInstallState(candidate, { kind: 'installed', target: { kind: 'mcp', id: 'handy-server' } });
+		}
+		fixture.notifyInstallChange();
+		fixture.page.setVisible(true);
+		await fixture.requests[0].result.complete({ items: [first, second] });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			cards: [...fixture.container.querySelectorAll('.customization-discovery-card-name')].map(element => element.textContent),
+			accessibleNames: fixture.page.getAccessibilityContent().split('\n').filter(line => line.startsWith('Handy')),
+		}, {
+			cards: ['Handy'],
+			accessibleNames: ['Handy'],
 		});
 	});
 
@@ -3249,7 +5263,7 @@ suite('AICustomizationDiscoveryPage', () => {
 			content: fixture.page.getAccessibilityContent().match(/^(?:all|connector)-(?:featured|search)$/gm),
 		}, {
 			browseMode: true,
-			source: 'All Sources',
+			source: 'All Marketplaces',
 			content: ['all-featured'],
 		});
 	});

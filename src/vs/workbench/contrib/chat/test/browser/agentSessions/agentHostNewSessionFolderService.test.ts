@@ -15,6 +15,7 @@ import { IWorkspaceContextService, IWorkspaceFolder, IWorkspace, IWorkspaceFolde
 import type { AgentInfo, RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { AgentHostNewSessionFolderService, computeDesiredWorkingDirectories, computeWorkingDirectories } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
+import { IAgentsModeService, NullAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 
 suite('AgentHostNewSessionFolderService', () => {
 	const ds = ensureNoDisposablesAreLeakedInTestSuite();
@@ -38,7 +39,7 @@ suite('AgentHostNewSessionFolderService', () => {
 				return { folders: workspaceFolders.map(uri => ({ uri } as IWorkspaceFolder)) } as IWorkspace;
 			}
 		};
-		service = ds.add(new AgentHostNewSessionFolderService(chatService, workspaceContextService, { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService));
+		service = ds.add(new AgentHostNewSessionFolderService(chatService, workspaceContextService, { extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService, new NullAgentsModeService()));
 		cleanup = ds.add(new DisposableStore());
 	});
 
@@ -194,6 +195,26 @@ suite('AgentHostNewSessionFolderService', () => {
 		});
 	});
 
+	test('in Agents mode, a new session can work in the window\'s own folder while the window shows another folder', () => {
+		const resolve = (agentsMode: boolean) => {
+			const windowFolder = URI.file('/repoWindow');
+			const folders = ds.add(new AgentHostNewSessionFolderService(
+				new class extends mock<IChatService>() { override readonly onDidDisposeSession = onDidDisposeSession.event; },
+				new class extends mock<IWorkspaceContextService>() {
+					override readonly onDidChangeWorkspaceFolders = onDidChangeWorkspaceFolders.event;
+					// The window shows the folder of the session it shows, not its own
+					override getWorkspace(): IWorkspace { return { folders: [{ uri: folderB } as IWorkspaceFolder] } as IWorkspace; }
+				},
+				{ extUri: extUriBiasedIgnorePathCase } as Partial<IUriIdentityService> as IUriIdentityService,
+				new class extends mock<IAgentsModeService>() { override readonly isActive = agentsMode; override readonly windowFolders = [windowFolder]; },
+			));
+			folders.setFolder(sessionA, windowFolder, { updateDefault: false });
+			return folders.resolveNewSessionPrimary(sessionA)?.path;
+		};
+		// Outside the mode, a folder the window does not have is not honored, as before
+		assert.deepStrictEqual({ inMode: resolve(true), outsideMode: resolve(false) }, { inMode: '/repoWindow', outsideMode: '/repoB' });
+	});
+
 	test('clears a removed selection on a case-sensitive remote even when a case-variant folder remains', () => {
 		const repoUpper = URI.parse('vscode-remote://ssh-remote+host/work/Repo');
 		const repoLower = URI.parse('vscode-remote://ssh-remote+host/work/repo');
@@ -210,7 +231,7 @@ suite('AgentHostNewSessionFolderService', () => {
 		};
 		// A provider-aware, case-sensitive comparator (as IUriIdentityService.extUri
 		// resolves for a case-sensitive remote filesystem).
-		const caseSensitive = ds.add(new AgentHostNewSessionFolderService(chatSvc, wsSvc, { extUri: new ExtUri(() => false) } as Partial<IUriIdentityService> as IUriIdentityService));
+		const caseSensitive = ds.add(new AgentHostNewSessionFolderService(chatSvc, wsSvc, { extUri: new ExtUri(() => false) } as Partial<IUriIdentityService> as IUriIdentityService, new NullAgentsModeService()));
 
 		caseSensitive.setFolder(sessionA, repoUpper);
 		remoteFolders = [repoLower];

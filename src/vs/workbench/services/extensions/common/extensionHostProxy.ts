@@ -39,6 +39,13 @@ export interface IExtensionHostProxy {
 	setRemoteEnvironment(env: { [key: string]: string | null }): Promise<void>;
 	updateRemoteConnectionData(connectionData: IRemoteConnectionData): Promise<void>;
 	deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void>;
+	/**
+	 * Lets the tasks that hold an extension lock (`ExtensionContext.withLock`) finish. From now
+	 * on the extension host is granted no more locks. To be called before the extension host is
+	 * told to terminate, because from then on it can no longer reach this side, e.g. to store a
+	 * secret.
+	 */
+	drainExtensionLocks(): Promise<void>;
 	test_latency(n: number): Promise<number>;
 	test_up(b: VSBuffer): Promise<number>;
 	test_down(size: number): Promise<VSBuffer>;

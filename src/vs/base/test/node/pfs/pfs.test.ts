@@ -11,7 +11,7 @@ import { VSBuffer } from '../../../common/buffer.js';
 import { randomPath } from '../../../common/extpath.js';
 import { FileAccess } from '../../../common/network.js';
 import { basename, dirname, join, sep } from '../../../common/path.js';
-import { isWindows } from '../../../common/platform.js';
+import { isCI, isWindows } from '../../../common/platform.js';
 import { configureFlushOnWrite, Promises, realcase, realpathSync, RimRafMode, SymlinkSupport, writeFileSync } from '../../../node/pfs.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../common/utils.js';
 import { flakySuite, getRandomTestPath } from '../testUtils.js';
@@ -179,6 +179,55 @@ flakySuite('PFS', function () {
 		await Promises.rm(parentDir);
 
 		assert.ok(!fs.existsSync(parentDir));
+	});
+
+	test('atomic rename replaces an existing file', async () => {
+		const source = join(testDir, 'source');
+		const target = join(testDir, 'target');
+		await fs.promises.writeFile(source, 'new');
+		await fs.promises.writeFile(target, 'old');
+		await Promises.renameAtomic(source, target);
+		assert.deepStrictEqual({
+			sourceExists: fs.existsSync(source),
+			target: await fs.promises.readFile(target, 'utf8'),
+		}, { sourceExists: false, target: 'new' });
+	});
+
+	for (const { code, suffix } of [{ code: 'EXDEV', suffix: '' }, { code: 'EINVAL', suffix: '.' }]) {
+		test(`atomic rename never copies on ${code} (${suffix || 'regular filename'})`, async () => {
+			const source = join(testDir, `source${suffix}`);
+			const target = join(testDir, 'target');
+			await fs.promises.writeFile(source, 'new');
+			await fs.promises.writeFile(target, 'old');
+			const failure = Object.assign(new Error(code), { code });
+			let attempts = 0;
+			await assert.rejects(Promises.renameAtomic(source, target, undefined, async () => {
+				attempts++;
+				throw failure;
+			}), error => error === failure);
+			assert.deepStrictEqual({
+				attempts,
+				source: await fs.promises.readFile(source, 'utf8'),
+				target: await fs.promises.readFile(target, 'utf8'),
+			}, { attempts: 1, source: 'new', target: 'old' });
+		});
+	}
+
+	(isWindows ? test : test.skip)('atomic rename retains Windows retries for transient errors', async () => {
+		const source = join(testDir, 'source');
+		const target = join(testDir, 'target');
+		await fs.promises.writeFile(source, 'new');
+		await fs.promises.writeFile(target, 'old');
+		let attempts = 0;
+		await Promises.renameAtomic(source, target, 1000, async (from, to) => {
+			if (++attempts === 1) {
+				throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+			}
+			await fs.promises.rename(from, to);
+		});
+		assert.deepStrictEqual({
+			attempts, target: await fs.promises.readFile(target, 'utf8'),
+		}, { attempts: 2, target: 'new' });
 	});
 
 	test('rename without retry', async () => {
@@ -399,6 +448,34 @@ flakySuite('PFS', function () {
 		assert.strictEqual(children.some(n => n.isFile()), true);
 	});
 
+	test('bounded readdir recovers the whole batch after a failed lstat and counts unknown entries', async () => {
+		const file = (name: string) => ({ name, isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false });
+		let closed = 0;
+		const children = await Promises.readdir(testDir, {
+			withFileTypes: true,
+			limit: 3,
+			opendir: async (path, { bufferSize }) => {
+				let index = 0;
+				return {
+					async read() {
+						switch (index++) {
+							case 0: return file('before');
+							case 1: throw Object.assign(new Error('Missing entry'), { syscall: 'lstat', code: 'ENOENT', path: join(path, 'missing') });
+							case 2: return bufferSize === 1 ? file('after') : null;
+							default: throw new Error('Read past the limit');
+						}
+					},
+					async close() { closed++; }
+				};
+			}
+		});
+
+		assert.deepStrictEqual({ closed, children: children.map(c => [c.name, c.isFile(), c.isDirectory(), c.isSymbolicLink()]) }, {
+			closed: 2,
+			children: [['before', true, false, false], ['missing', false, false, false], ['after', true, false, false]]
+		});
+	});
+
 	test('writeFile (string)', async () => {
 		const smallData = 'Hello World';
 		const bigData = (new Array(100 * 1024)).join('Large String\n');
@@ -480,13 +557,19 @@ flakySuite('PFS', function () {
 
 		// assume case insensitive file system
 		if (process.platform === 'win32' || process.platform === 'darwin') {
-			const upper = testDir.toUpperCase();
+			// realcase cannot resolve 8.3 short names, such as `RUNNER~1` in a temp folder
+			// `C:\Users\RUNNER~1\AppData\Local\Temp` on Windows: start from the long path
+			const dir = await fs.promises.realpath(testDir);
+			const upper = dir.toUpperCase();
 			const real = await realcase(upper);
 
-			if (real) { // can be null in case of permission errors
+			// can be null in case of permission errors, but not on CI machines, where
+			// the test would otherwise pass without asserting anything
+			assert.ok(real || !isCI, `realcase returned null for ${upper}`);
+			if (real) {
 				assert.notStrictEqual(real, upper);
 				assert.strictEqual(real.toUpperCase(), upper);
-				assert.strictEqual(real, testDir);
+				assert.strictEqual(real, dir);
 			}
 		}
 

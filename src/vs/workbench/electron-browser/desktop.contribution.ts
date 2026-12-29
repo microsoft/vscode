@@ -265,6 +265,8 @@ import product from '../../platform/product/common/product.js';
 				'default': 'auto',
 				'scope': ConfigurationScope.APPLICATION,
 				'markdownDescription': localize('window.customTitleBarVisibility', "Adjust when the custom title bar should be shown. The custom title bar can be hidden when in full screen mode with `windowed`. The custom title bar can only be hidden in non full screen mode with `never` when {0} is set to `native`.", '`#window.titleBarStyle#`'),
+				// A named layout that shows editor actions or the activity bar in the title bar keeps the custom title bar that it shows for them
+				layoutOverridable: true
 			},
 			'window.menuStyle': {
 				'type': 'string',

@@ -8,14 +8,19 @@ import { Disposable, DisposableMap, DisposableStore } from '../../../base/common
 import { revive } from '../../../base/common/marshalling.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { isUriComponents, URI, UriComponents } from '../../../base/common/uri.js';
+import { CommandsRegistry } from '../../../platform/commands/common/commands.js';
 import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
+import { IFileService } from '../../../platform/files/common/files.js';
 import { ILogService } from '../../../platform/log/common/log.js';
 import { IProductService } from '../../../platform/product/common/productService.js';
 import { toToolSetKey } from '../../contrib/chat/common/tools/languageModelToolsContribution.js';
-import { CountTokensCallback, ILanguageModelToolsService, IToolData, IToolInvocation, IToolProgressStep, IToolResult, ToolDataSource, ToolProgress, toolResultHasBuffers, ToolSet } from '../../contrib/chat/common/tools/languageModelToolsService.js';
+import { CountTokensCallback, ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolInvocation, IToolInvocationPreparationContext, IToolProgressStep, IToolResult, ToolDataSource, ToolProgress, toolResultHasBuffers, ToolSet } from '../../contrib/chat/common/tools/languageModelToolsService.js';
 import { extHostNamedCustomer, IExtHostContext } from '../../services/extensions/common/extHostCustomers.js';
 import { Dto, SerializableObjectWithBuffers } from '../../services/extensions/common/proxyIdentifier.js';
 import { ExtHostContext, ExtHostLanguageModelToolsShape, IToolDataDto, IToolDefinitionDto, MainContext, MainThreadLanguageModelToolsShape } from '../common/extHost.protocol.js';
+
+CommandsRegistry.registerCommand('_chat.resolveReadPath', (accessor, resource: UriComponents) =>
+	accessor.get(IFileService).realpath(URI.revive(resource), { strict: true }));
 
 @extHostNamedCustomer(MainContext.MainThreadLanguageModelTools)
 export class MainThreadLanguageModelTools extends Disposable implements MainThreadLanguageModelToolsShape {
@@ -58,6 +63,18 @@ export class MainThreadLanguageModelTools extends Disposable implements MainThre
 
 	async $getTools(): Promise<IToolDataDto[]> {
 		return this.getToolDtos();
+	}
+
+	private async _prepareToolInvocation(id: string, context: IToolInvocationPreparationContext, token: CancellationToken): Promise<IPreparedToolInvocation | undefined> {
+		const prepared = await this._proxy.$prepareToolInvocation(id, context, token);
+		const target = prepared?.confirmationMessages?.externalReadTarget;
+		return prepared && {
+			...prepared,
+			confirmationMessages: prepared.confirmationMessages && {
+				...prepared.confirmationMessages,
+				externalReadTarget: target && { requested: URI.revive(target.requested), resolved: URI.revive(target.resolved), isDirectory: target.isDirectory },
+			},
+		};
 	}
 
 	async $invokeTool(dto: Dto<IToolInvocation>, token?: CancellationToken): Promise<Dto<IToolResult> | SerializableObjectWithBuffers<Dto<IToolResult>>> {
@@ -103,7 +120,7 @@ export class MainThreadLanguageModelTools extends Disposable implements MainThre
 						this._runningToolCalls.delete(dto.callId);
 					}
 				},
-				prepareToolInvocation: (context, token) => this._proxy.$prepareToolInvocation(id, context, token),
+				prepareToolInvocation: (context, token) => this._prepareToolInvocation(id, context, token),
 				handleToolStream: hasHandleToolStream ? (context, token) => this._proxy.$handleToolStream(id, context, token) : undefined,
 			});
 		this._tools.set(id, disposable);
@@ -163,7 +180,7 @@ export class MainThreadLanguageModelTools extends Disposable implements MainThre
 					}
 				},
 				handleToolStream: hasHandleToolStream ? (context, token) => this._proxy.$handleToolStream(id, context, token) : undefined,
-				prepareToolInvocation: (context, token) => this._proxy.$prepareToolInvocation(id, context, token),
+				prepareToolInvocation: (context, token) => this._prepareToolInvocation(id, context, token),
 			}
 		));
 

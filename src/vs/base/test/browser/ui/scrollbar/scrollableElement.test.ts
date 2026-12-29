@@ -4,7 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getZoomFactor, isChrome, setZoomFactor } from '../../../../browser/browser.js';
+import { StandardWheelEvent } from '../../../../browser/mouseEvent.js';
 import { MouseWheelClassifier } from '../../../../browser/ui/scrollbar/scrollableElement.js';
+import { mainWindow } from '../../../../browser/window.js';
+import { isLinux } from '../../../../common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 export type IMouseWheelEvent = [number, number, number];
@@ -12,6 +16,36 @@ export type IMouseWheelEvent = [number, number, number];
 suite('MouseWheelClassifier', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	(isLinux && isChrome ? test : test.skip)('distinguishes a zoomed Linux wheel notch from fractional input with the same legacy delta', () => {
+		const zoom = 1.2 ** 4;
+		const previousZoom = getZoomFactor(mainWindow);
+		const classify = (init: WheelEventInit, legacyY: number, legacyX = 0) => {
+			const event = new class extends WheelEvent {
+				get wheelDelta() { return legacyY || legacyX; }
+				get wheelDeltaY() { return legacyY; }
+				get wheelDeltaX() { return legacyX; }
+			}('wheel', { view: mainWindow, ...init });
+			const classifier = new MouseWheelClassifier();
+			classifier.acceptStandardWheelEvent(new StandardWheelEvent(event));
+			return classifier.isPhysicalMouseWheel();
+		};
+		try {
+			setZoomFactor(zoom, mainWindow);
+			const notch = 120 / zoom;
+			assert.deepStrictEqual({
+				down: classify({ deltaY: notch }, -57),
+				up: classify({ deltaY: -notch }, 57),
+				fractional: classify({ deltaY: 57.01 }, -57),
+				mismatched: classify({ deltaY: notch }, -32),
+				lines: classify({ deltaY: notch, deltaMode: WheelEvent.DOM_DELTA_LINE }, -57),
+				subpixelX: classify({ deltaX: 1 / zoom, deltaY: notch }, -57),
+				subpixelY: classify({ deltaX: notch, deltaY: -1 / zoom }, 0, -57),
+			}, { down: true, up: true, fractional: false, mismatched: false, lines: false, subpixelX: false, subpixelY: false });
+		} finally {
+			setZoomFactor(previousZoom, mainWindow);
+		}
+	});
 
 	test('OSX - Apple Magic Mouse', () => {
 		const testData: IMouseWheelEvent[] = [

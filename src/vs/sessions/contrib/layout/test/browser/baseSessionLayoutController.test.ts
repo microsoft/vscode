@@ -9,19 +9,46 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mainWindow } from '../../../../../base/browser/window.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { StorageScope, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { ViewContainerLocation } from '../../../../../workbench/common/views.js';
 import { TERMINAL_VIEW_ID } from '../../../../../workbench/contrib/terminal/common/terminal.js';
+import { EmptyFileEditorInput } from '../../../../../workbench/contrib/sessions/browser/emptyFileEditorInput.js';
+import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { SideBySideEditorInput } from '../../../../../workbench/common/editor/sideBySideEditorInput.js';
+import { DiffEditorInput } from '../../../../../workbench/common/editor/diffEditorInput.js';
 import { BaseLayoutController } from '../../browser/baseSessionLayoutController.js';
 import { IMenuItem, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyValue, IContext } from '../../../../../platform/contextkey/common/contextkey.js';
-import { SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING } from '../../../../common/sessionConfig.js';
-import { Menus } from '../../../../browser/menus.js';
+import { SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING, SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING, SESSION_ACTIVITY_BAR_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { SessionEditorWorkingSetService } from '../../common/sessionEditorWorkingSet.js';
-import { SessionStatus } from '../../../../services/sessions/common/session.js';
+import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
+import { constObservable, observableValue } from '../../../../../base/common/observable.js';
+import { OS } from '../../../../../base/common/platform.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { KeybindingResolver, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
+import { ResolvedKeybindingItem } from '../../../../../platform/keybinding/common/resolvedKeybindingItem.js';
+import { createUSLayoutResolvedKeybinding } from '../../../../../platform/keybinding/test/common/keybindingsTestUtils.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
+import { IsSessionsWindowContext, LayoutModeContext } from '../../../../../workbench/common/contextkeys.js';
+import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { IChatWindow, IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { ChatWindowLayoutMode } from '../../../../../workbench/contrib/chatWindow/common/chatWindowLayout.js';
+import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
+import { CustomViewVisibleContext } from '../../../../common/agentsWindowContextKeys.js';
+import { TOGGLE_SIDE_PANEL_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { addPeerChat, createTestHarness, ICreateOptions, ITestLayoutHarness, makePaneComposite, makeSession, setActiveChat, TestStubEditorInput } from './layoutControllerTestUtils.js';
+import { stubSessionsHostLayout } from '../../../../test/browser/sessionsHostLayoutTestUtils.js';
+import { SessionWorktreeCleanupEditorInput } from '../../../../../workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanupEditorInput.js';
 
 /** Concrete, behaviourless subclass so the abstract base (its view-state hook is a no-op) can be instantiated. */
 class TestBaseLayoutController extends BaseLayoutController { }
@@ -35,6 +62,8 @@ class TestRevealEmptyWorkingSetLayoutController extends BaseLayoutController {
 	protected override _shouldRevealEditorPartForEmptyWorkingSet(revealEditorPart: boolean): boolean { return revealEditorPart; }
 	protected override _shouldHideEditorPartOnApply(editorPartHidden: boolean): boolean { return editorPartHidden; }
 }
+
+const noOtherEditorParts = upcastPartial<IEditorGroupsService>({ parts: [] });
 
 suite('BaseLayoutController', () => {
 
@@ -57,51 +86,183 @@ suite('BaseLayoutController', () => {
 	}
 
 	teardown(() => store.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function describeWorkingSetRestore() {
 		const { owner, restoring, applying } = harness.editorWorkingSetService.restoreState.get();
 		return { owner: owner && { session: owner.sessionResource.toString(), chat: owner.chatResource?.toString() }, restoring, applying };
 	}
 
-	test('shows the side panel toggle at the top of the session activity bar only while it can show there', () => {
-		const registration = BaseLayoutController.registerSidePaneToggleAction();
-		try {
-			const find = (menu: MenuId) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).filter(item => item.command.id === 'workbench.action.agentToggleSidePanel');
-			const titleBar = find(Menus.TitleBarSessionMenu)[0];
-			const activityBar = find(Menus.SessionActivityBar)[0];
-			const appearance = find(MenuId.MenubarAppearanceMenu)[0];
-			// Where the toggle shows in each layout, for a hidden panel and a closed welcome view in the main window.
-			const base: Record<string, ContextKeyValue> = { agentSessionsDesktopLayout: true, [`config.${SESSION_ACTIVITY_BAR_SETTING}`]: true, [`config.${SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING}`]: true };
-			const scenarios: Record<string, Record<string, ContextKeyValue>> = {
-				layoutActions: base,
-				layoutActionsOff: { ...base, [`config.${SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING}`]: false },
-				activityBarOff: { ...base, [`config.${SESSION_ACTIVITY_BAR_SETTING}`]: false },
-				// The activity bar is hidden with the Sessions part while the editor is maximized, and in the phone layout.
-				editorMaximized: { ...base, editorMaximized: true },
-				phoneLayout: { ...base, sessionsIsPhoneLayout: true },
-			};
-			const shows = (item: IMenuItem | undefined, values: Record<string, ContextKeyValue>) => !!item && item.when?.evaluate({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined } satisfies IContext) !== false;
-			const placement = Object.fromEntries(Object.entries(scenarios).map(([name, values]) => [name, [
-				...(shows(titleBar, values) ? ['titleBar'] : []),
-				...(shows(activityBar, values) ? ['activityBar'] : []),
-			]]));
+	test('keeps docked Worktree Cleanup open when the session layout owner changes', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const session = makeSession(URI.parse('session:cleanup'));
+		harness.activeSessionObs.set(session, undefined);
+		await timeout(0);
+		harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+		harness.onDidActiveEditorChange.fire();
+		harness.applyWorkingSetCalls = [];
+		harness.activeSessionObs.set(undefined, undefined);
+		await timeout(0);
+		const deferred = { applies: [...harness.applyWorkingSetCalls], restore: describeWorkingSetRestore() };
+		harness.activeEditorInput = undefined;
+		harness.onDidActiveEditorChange.fire();
+		await timeout(0);
+		assert.deepStrictEqual({ deferred, applies: harness.applyWorkingSetCalls, restore: describeWorkingSetRestore() }, {
+			deferred: { applies: [], restore: { owner: undefined, restoring: true, applying: false } },
+			applies: ['empty'],
+			restore: { owner: undefined, restoring: false, applying: false },
+		});
+	});
 
-			assert.deepStrictEqual({ titleBar: { group: titleBar?.group, order: titleBar?.order }, activityBar: { group: activityBar?.group, order: activityBar?.order }, appearance: { group: appearance?.group, order: appearance?.order }, placement }, {
-				titleBar: { group: 'navigation', order: 11 },
-				activityBar: { group: '1_sidePanel', order: 0 },
-				appearance: { group: '2_workbench_layout', order: 2 },
-				placement: {
-					layoutActions: ['activityBar'],
-					layoutActionsOff: ['titleBar'],
-					activityBarOff: ['titleBar'],
-					editorMaximized: ['titleBar'],
-					phoneLayout: ['titleBar'],
-				},
+	for (const chatLayoutMode of [undefined, 'chat'] as const) {
+		test(`defers working sets during Cleanup without overwriting incoming editors (${chatLayoutMode ?? 'legacy'})`, async () => {
+			createController({ useModal: 'some', chatLayoutMode, desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }] });
+			const sessionA = makeSession(URI.parse('session:a'));
+			const sessionB = makeSession(URI.parse('session:b'));
+			const sessionC = makeSession(URI.parse('session:c'));
+			const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+			const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+			harness.visibleEditorsList = [{}];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileB];
+			harness.activeEditorInput = fileB;
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			harness.activeGroupEditors = [fileA];
+			harness.activeEditorInput = store.add(new SessionWorktreeCleanupEditorInput());
+			harness.onDidActiveEditorChange.fire();
+			harness.applyWorkingSetCalls = [];
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const savesBeforeShutdown = harness.saveWorkingSetCalls.length;
+			harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
+			const deferred = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+				shutdownSavedIncoming: harness.saveWorkingSetCalls.length !== savesBeforeShutdown,
+			};
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			const returnedToOriginal = {
+				applies: [...harness.applyWorkingSetCalls],
+				restoring: describeWorkingSetRestore().restoring,
+			};
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			harness.activeSessionObs.set(sessionC, undefined);
+			await timeout(0);
+			harness.activeEditorInput = undefined;
+			harness.onDidActiveEditorChange.fire();
+			await timeout(0);
+			const afterClose = { applies: [...harness.applyWorkingSetCalls], restoring: describeWorkingSetRestore().restoring };
+			harness.activeSessionObs.set(sessionB, undefined);
+			await timeout(0);
+			const restoredB = harness.activeGroupEditors.map(editor => editor.resource?.toString());
+			harness.activeSessionObs.set(sessionA, undefined);
+			await timeout(0);
+			assert.deepStrictEqual({
+				deferred, returnedToOriginal, afterClose, restoredB,
+				restoredA: harness.activeGroupEditors.map(editor => editor.resource?.toString()),
+			}, {
+				deferred: { applies: [], restoring: true, shutdownSavedIncoming: false },
+				returnedToOriginal: { applies: [], restoring: false },
+				afterClose: { applies: ['empty'], restoring: false },
+				restoredB: [fileB.resource.toString()],
+				restoredA: [fileA.resource.toString()],
 			});
-		} finally {
-			registration.dispose();
-		}
+		});
+	}
+
+	test('the side panel\'s command, run in a chat window, toggles the editor of that window, never the side panel of the main window, whatever key the user binds to it', () => {
+		disposables.add(BaseLayoutController.registerSidePaneToggleAction());
+		const layoutMode = observableValue('layoutMode', ChatWindowLayoutMode.SideBySide);
+		const chatWindow = new class extends mock<IChatWindow>() {
+			override readonly layoutMode = layoutMode;
+			override setLayoutMode(mode: ChatWindowLayoutMode) { layoutMode.set(mode, undefined); }
+			override showEditor() { layoutMode.set(ChatWindowLayoutMode.SideBySide, undefined); }
+		}();
+		const active: { window: IChatWindow | undefined } = { window: chatWindow };
+		const sidePaneToggles: boolean[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IChatWindowService, new class extends mock<IChatWindowService>() {
+			override get activeWindow() { return active.window; }
+		}());
+		instantiationService.stub(IAgentWorkbenchLayoutService, new class extends mock<IAgentWorkbenchLayoutService>() {
+			override toggleSidePane() { sidePaneToggles.push(true); return true; }
+		}());
+		stubSessionsHostLayout(instantiationService);
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
+		const run = () => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(TOGGLE_SIDE_PANEL_COMMAND_ID)!.handler(accessor));
+
+		run();
+		const hidden = layoutMode.get();
+		run();
+		const shown = layoutMode.get();
+		active.window = undefined;
+		run();
+
+		// A user's key for the command, such as Cmd+I in the Agents window, runs it in a chat window, where it is enabled even
+		// while the main window shows a custom view.
+		const chatWindowValues: Record<string, ContextKeyValue> = { [IsSessionsWindowContext.key]: true, [ChatContextKeys.enabled.key]: true, [LayoutModeContext.key]: ChatWindowLayoutMode.SideBySide, [CustomViewVisibleContext.key]: true };
+		const chatWindowContext: IContext = { getValue: <T extends ContextKeyValue>(key: string) => chatWindowValues[key] as T | undefined };
+		const userKeybinding = new ResolvedKeybindingItem(createUSLayoutResolvedKeybinding(KeyMod.CtrlCmd | KeyCode.KeyI, OS), TOGGLE_SIDE_PANEL_COMMAND_ID, null, IsSessionsWindowContext, false, null, false);
+		const resolved = new KeybindingResolver([], [userKeybinding], () => { }).resolve(chatWindowContext, [], userKeybinding.chords[0]);
+		const precondition = CommandsRegistry.getCommand(TOGGLE_SIDE_PANEL_COMMAND_ID) && MenuRegistry.getCommand(TOGGLE_SIDE_PANEL_COMMAND_ID)?.precondition;
+
+		assert.deepStrictEqual({
+			hidden, shown, sidePaneToggles,
+			resolved: resolved.kind === ResultKind.KbFound ? resolved.commandId : undefined,
+			enabledInChatWindow: precondition?.evaluate(chatWindowContext),
+		}, {
+			hidden: ChatWindowLayoutMode.ChatOnly,
+			shown: ChatWindowLayoutMode.SideBySide,
+			sidePaneToggles: [true],
+			resolved: TOGGLE_SIDE_PANEL_COMMAND_ID,
+			enabledInChatWindow: true,
+		});
+	});
+
+	test('shows the side panel toggle at the top of the session activity bar only while it can show there', () => {
+		disposables.add(BaseLayoutController.registerSidePaneToggleAction());
+		const find = (menu: MenuId) => MenuRegistry.getMenuItems(menu).filter(isIMenuItem).filter(item => item.command.id === 'workbench.action.agentToggleSidePanel');
+		const titleBar = find(AgentsWindowMenus.TitleBarSessionMenu)[0];
+		const activityBar = find(Menus.SessionActivityBar)[0];
+		const appearance = find(MenuId.MenubarAppearanceMenu)[0];
+		// Where the toggle shows in each layout, for a hidden panel and a closed welcome view in the main window.
+		const base: Record<string, ContextKeyValue> = { agentSessionsDesktopLayout: true, [`config.${SESSION_ACTIVITY_BAR_SETTING}`]: true, [`config.${SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING}`]: true };
+		const scenarios: Record<string, Record<string, ContextKeyValue>> = {
+			layoutActions: base,
+			layoutActionsOff: { ...base, [`config.${SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING}`]: false },
+			docked: { ...base, [`config.${SESSION_ACTIVITY_BAR_LAYOUT_ACTIONS_SETTING}`]: false, [`config.${SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING}`]: true },
+			dockedActivityBarOff: { ...base, [`config.${SESSION_ACTIVITY_BAR_SETTING}`]: false, [`config.${SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING}`]: true },
+			dockedEditorMaximized: { ...base, editorMaximized: true, [`config.${SESSION_ACTIVITY_BAR_FIXED_COLUMN_SETTING}`]: true },
+			activityBarOff: { ...base, [`config.${SESSION_ACTIVITY_BAR_SETTING}`]: false },
+			// The activity bar is hidden with the Sessions part while the editor is maximized, and in the phone layout.
+			editorMaximized: { ...base, editorMaximized: true },
+			phoneLayout: { ...base, sessionsIsPhoneLayout: true },
+		};
+		const shows = (item: IMenuItem | undefined, values: Record<string, ContextKeyValue>) => !!item && item.when?.evaluate({ getValue: <T extends ContextKeyValue>(key: string) => values[key] as T | undefined } satisfies IContext) !== false;
+		const placement = Object.fromEntries(Object.entries(scenarios).map(([name, values]) => [name, [
+			...(shows(titleBar, values) ? ['titleBar'] : []),
+			...(shows(activityBar, values) ? ['activityBar'] : []),
+		]]));
+
+		assert.deepStrictEqual({ titleBar: { group: titleBar?.group, order: titleBar?.order }, activityBar: { group: activityBar?.group, order: activityBar?.order }, appearance: { group: appearance?.group, order: appearance?.order }, placement }, {
+			titleBar: { group: 'navigation', order: 11 },
+			activityBar: { group: '1_sidePanel', order: 0 },
+			appearance: { group: '2_workbench_layout', order: 2 },
+			placement: {
+				layoutActions: ['activityBar'],
+				layoutActionsOff: ['titleBar'],
+				docked: ['titleBar'],
+				dockedActivityBarOff: ['titleBar'],
+				dockedEditorMaximized: ['titleBar'],
+				activityBarOff: ['titleBar'],
+				editorMaximized: ['titleBar'],
+				phoneLayout: ['titleBar'],
+			},
+		});
 	});
 
 	// --- [B1] Panel visibility ---
@@ -282,6 +443,45 @@ suite('BaseLayoutController', () => {
 		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
 	});
 
+	test('[B6] restores the session panel state after a custom view closes', () => {
+		createWorkbenchPanelController();
+		harness.partVisibility.set(Parts.PANEL_PART, true);
+		const session = makeSession(URI.parse('session:1'));
+		harness.activeSessionObs.set(session, undefined);
+		harness.activePaneCompositeId = 'view.a';
+		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.a'), viewContainerLocation: ViewContainerLocation.Panel });
+
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, true);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: true });
+		harness.activePaneCompositeId = 'view.b';
+		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.b'), viewContainerLocation: ViewContainerLocation.Panel });
+		harness.openPaneCompositeCalls = [];
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, false);
+		harness.onDidChangePartVisibility.fire({ partId: Parts.CUSTOM_VIEW_GRID_PART, visible: false });
+
+		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
+	});
+
+	test('[B1/B6] hidden session changes do not overwrite the custom view panel state', () => {
+		createController();
+		const first = makeSession(URI.parse('session:1'));
+		const second = makeSession(URI.parse('session:2'));
+		harness.activeSessionObs.set(first, undefined);
+		harness.partVisibility.set(Parts.CUSTOM_VIEW_GRID_PART, true);
+		harness.partVisibility.set(Parts.PANEL_PART, true);
+		harness.activePaneCompositeId = 'view.custom';
+		harness.openPaneCompositeCalls = [];
+		harness.activeSessionObs.set(second, undefined);
+
+		assert.deepStrictEqual({
+			panelVisible: harness.partVisibility.get(Parts.PANEL_PART),
+			opened: harness.openPaneCompositeCalls,
+		}, {
+			panelVisible: true,
+			opened: [],
+		});
+	});
+
 	test('[B6] persists the session\'s panel view', () => {
 		createWorkbenchPanelController();
 		harness.partVisibility.set(Parts.PANEL_PART, true);
@@ -356,6 +556,472 @@ suite('BaseLayoutController', () => {
 		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
 	});
 
+	test('[B6] carries a draft\'s remembered panel view when replaced by another draft', () => {
+		createWorkbenchPanelController();
+		harness.partVisibility.set(Parts.PANEL_PART, true);
+
+		const draft1 = makeSession(URI.parse('session:draft1'), { status: SessionStatus.Untitled, isCreated: false });
+		const draft2 = makeSession(URI.parse('session:draft2'), { status: SessionStatus.Untitled, isCreated: false });
+
+		harness.activeSessionObs.set(draft1, undefined);
+		harness.activePaneCompositeId = 'view.a';
+		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.a'), viewContainerLocation: ViewContainerLocation.Panel });
+
+		harness.activeSessionObs.set(draft2, undefined);
+		harness.openPaneCompositeCalls = [];
+		harness.onDidReplaceNewDraftSession.fire({ from: draft1, to: draft2 });
+
+		assert.deepStrictEqual(harness.openPaneCompositeCalls, [{ id: 'view.a', location: ViewContainerLocation.Panel }]);
+	});
+
+	test('[B2] replaces an active new draft session without wiping working set or open editors', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', workspaceFolders });
+
+		const draft1 = makeSession(URI.parse('session:draft1'), { status: SessionStatus.Untitled, isCreated: false });
+		const draft2 = makeSession(URI.parse('session:draft2'), { status: SessionStatus.Untitled, isCreated: false });
+
+		harness.activeSessionObs.set(draft1, undefined);
+		await timeout(0);
+
+		harness.applyWorkingSetCalls = [];
+		harness.onDidReplaceNewDraftSession.fire({ from: draft1, to: draft2 });
+		harness.activeSessionObs.set(draft2, undefined);
+		await timeout(0);
+
+		assert.strictEqual(
+			harness.applyWorkingSetCalls.filter(call => call === 'empty').length,
+			0,
+			'replacing an active draft with a new draft must not apply an empty working set'
+		);
+	});
+
+	test('[B2] only tracks replacements while the outgoing draft is shown', () => {
+		const controller = createController();
+		const existing = makeSession(URI.parse('session:existing'));
+		harness.activeSessionObs.set(existing, undefined);
+		for (let i = 0; i < 12; i++) {
+			const from = makeSession(URI.parse(`session:draft-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			const to = makeSession(URI.parse(`session:replacement-${i}`), { status: SessionStatus.Untitled, isCreated: false });
+			harness.onDidReplaceNewDraftSession.fire({ from, to });
+		}
+		// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Verify retained state without exposing a test-only API.
+		assert.strictEqual(controller['_replacedSessionResources'].size, 0);
+	});
+
+	test('[B2] switching away discards an empty untitled editor bound to a file path instead of saving it into the working set', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', workspaceFolders });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		const untitled = URI.from({ scheme: 'untitled', path: '/REPORT.md.' });
+		const regular = URI.file('/repo/a.ts');
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		harness.untitledWithPath = [{ resource: untitled, content: '' }];
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(untitled, { dirty: true })), store.add(new TestStubEditorInput(regular))];
+		harness.visibleEditorsList = [{}, {}];
+
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources.map(r => r.toString()), [untitled.toString()]);
+		assert.deepStrictEqual(harness.saveWorkingSetCalls, [`session-working-set:${sessionA.resource.toString()}`]);
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.activeGroupEditors.map(e => e.resource?.toString()), [regular.toString()]);
+	});
+
+	test('[B2] switching away does not revert an empty untitled editor open in an external window, and does not save a working set when only floating editors exist', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', chatLayoutMode: 'chat', desktopLayout: true, workspaceFolders });
+
+		const session = makeSession(URI.parse('session:a'));
+		const peer = addPeerChat(session, URI.parse('chat:forked'));
+		const sharedUntitled = URI.from({ scheme: 'untitled', path: '/SHARED.md' });
+		const floatingOnly = store.add(new TestStubEditorInput(URI.file('/repo/floating-changes.ts')));
+
+		harness.activeSessionObs.set(session, undefined);
+		await timeout(0);
+
+		// Empty main editor area with a floating Changes window open in another window.
+		harness.activeGroupEditors = [];
+		harness.externalGroupEditors = [floatingOnly];
+		harness.visibleEditorsList = [floatingOnly];
+
+		setActiveChat(session, peer);
+		await timeout(0);
+		const afterEmptyMainSwitch = {
+			saves: [...harness.saveWorkingSetCalls],
+			applyScopes: [...harness.applyWorkingSetScopes],
+		};
+
+		// Shared untitled editor open in both main and a floating window must not be reverted on switch.
+		const mainUntitled = store.add(new TestStubEditorInput(sharedUntitled, { dirty: true }));
+		const externalUntitled = store.add(new TestStubEditorInput(sharedUntitled, { dirty: true }));
+		harness.untitledWithPath = [{ resource: sharedUntitled, content: '' }];
+		harness.activeGroupEditors = [mainUntitled];
+		harness.externalGroupEditors = [externalUntitled];
+		harness.visibleEditorsList = [mainUntitled, externalUntitled];
+
+		setActiveChat(session, session.mainChat.get());
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			afterEmptyMainSwitch,
+			reverted: harness.revertedUntitledResources.map(r => r.toString()),
+			saveScopes: harness.saveWorkingSetScopes,
+			applyScopes: harness.applyWorkingSetScopes,
+		}, {
+			afterEmptyMainSwitch: {
+				saves: [],
+				applyScopes: ['mainWindow'],
+			},
+			reverted: [],
+			saveScopes: ['mainWindow'],
+			applyScopes: ['mainWindow', 'mainWindow'],
+		});
+	});
+
+	test('[B2] switching away discards empty path-associated untitled editors in main-window modal parts but keeps nonempty ones', async () => {
+		createController({ useModal: 'all', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		const empty = URI.from({ scheme: Schemas.untitled, path: '/empty.md' });
+		const nonempty = URI.from({ scheme: Schemas.untitled, path: '/nonempty.md' });
+		harness.untitledWithPath = [{ resource: empty, content: '' }, { resource: nonempty, content: 'Keep me' }];
+		const editors = [empty, nonempty].map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+		harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+			windowId: mainWindow.vscodeWindowId,
+			isTransient: false,
+			groups: [upcastPartial<IEditorGroup>({ id: 3, editors })],
+		})];
+
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources.map(resource => resource.toString()), [empty.toString()]);
+	});
+
+	for (const transient of [false, true]) {
+		for (const kind of ['diff', 'sideBySide'] as const) {
+			test(`[B2] preserves empty untitled models on both sides of ${kind} editors in ${transient ? 'transient main-window' : 'floating'} parts`, async () => {
+				createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+				const sessionA = makeSession(URI.parse('session:a'));
+				const sessionB = makeSession(URI.parse('session:b'));
+				harness.activeSessionObs.set(sessionA, undefined);
+				await timeout(0);
+
+				const resources = ['primary', 'secondary'].map(name => URI.from({ scheme: Schemas.untitled, path: `/${name}.md` }));
+				const [primary, secondary] = resources.map(resource => store.add(new TestStubEditorInput(resource, { dirty: true })));
+				harness.untitledWithPath = resources.map(resource => ({ resource, content: '' }));
+				harness.activeGroupEditors = [primary, secondary];
+				const wrapper = store.add(kind === 'diff'
+					? harness.instaService.createInstance(DiffEditorInput, 'Diff', undefined, secondary, primary, undefined)
+					: harness.instaService.createInstance(SideBySideEditorInput, 'Side by Side', undefined, secondary, primary));
+				harness.additionalEditorParts = [upcastPartial<IEditorPart>({
+					windowId: mainWindow.vscodeWindowId + (transient ? 0 : 1),
+					isTransient: transient,
+					groups: [upcastPartial<IEditorGroup>({ id: 3, editors: [wrapper] })],
+				})];
+
+				harness.activeSessionObs.set(sessionB, undefined);
+				await timeout(0);
+
+				assert.deepStrictEqual(harness.revertedUntitledResources, []);
+			});
+		}
+	}
+
+	test('[B2] switching away from an applied session whose files moved to another window saves the placeholder-only set instead of keeping the stale one', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', workspaceFolders });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		const fileA = store.add(new TestStubEditorInput(URI.file('/repo/a.ts')));
+		harness.activeGroupEditors = [fileA];
+		harness.visibleEditorsList = [fileA];
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		const fileB = store.add(new TestStubEditorInput(URI.file('/repo/b.ts')));
+		harness.activeGroupEditors = [fileB];
+		harness.visibleEditorsList = [fileB];
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		const placeholder = store.add(new EmptyFileEditorInput(undefined, harness.layoutService, noOtherEditorParts));
+		harness.activeGroupEditors = [placeholder];
+		harness.visibleEditorsList = [placeholder, store.add(new TestStubEditorInput(URI.file('/repo/in-a-chat-window.ts')))];
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.saveWorkingSetCalls, [`session-working-set:${sessionA.resource.toString()}`, `session-working-set:${sessionB.resource.toString()}`, `session-working-set:${sessionA.resource.toString()}`]);
+		assert.strictEqual(harness.editorWorkingSetService.takeEditorsFor(sessionA, sessionA.mainChat.get().resource)?.editors.length, 0);
+	});
+
+	test('[B2] closing every file of a restored session while the empty-file placeholder remains saves the empty set when switching away', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		const placeholder = store.add(new EmptyFileEditorInput(undefined, harness.layoutService, noOtherEditorParts));
+		harness.activeGroupEditors = [placeholder];
+		harness.visibleEditorsList = [placeholder];
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.activeGroupEditors.map(editor => editor.resource?.path), []);
+	});
+
+	test('a stash whose handoff fails while its session is focused again is applied to the main part', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		const handle = harness.editorWorkingSetService.takeEditorsFor(sessionA, sessionA.mainChat.get().resource);
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		const whileLeased = harness.activeGroupEditors.map(editor => editor.resource?.path);
+		handle?.dispose();
+		await timeout(0);
+
+		assert.deepStrictEqual({ whileLeased, afterFailure: harness.activeGroupEditors.map(editor => editor.resource?.path) }, { whileLeased: [], afterFailure: ['/repo/util.ts'] });
+	});
+
+	test('takes the editors of a session whose working set is saved, which stay saved until the taker has them', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		const taken = harness.editorWorkingSetService.takeEditorsFor(sessionA, sessionA.mainChat.get().resource);
+		const beforeAccept = harness.deleteWorkingSetCalls.length;
+		taken?.accept();
+
+		assert.deepStrictEqual({
+			editors: taken?.editors.map(editor => editor.resource?.path),
+			deletedBeforeAccept: beforeAccept,
+			deletedAfterAccept: harness.deleteWorkingSetCalls,
+			takenAgain: harness.editorWorkingSetService.takeEditorsFor(sessionA, sessionA.mainChat.get().resource),
+			ofTheActiveSession: harness.editorWorkingSetService.takeEditorsFor(sessionB, sessionB.mainChat.get().resource),
+		}, {
+			editors: ['/repo/util.ts'],
+			deletedBeforeAccept: 0,
+			deletedAfterAccept: [`session-working-set:${sessionA.resource.toString()}`],
+			takenAgain: undefined,
+			ofTheActiveSession: undefined,
+		});
+	});
+
+	test('hands a session\'s stashed editors to one taker at a time until it accepts or disposes', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		const chat = sessionA.mainChat.get().resource;
+
+		const first = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		const whileTaken = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		first?.dispose();
+		const afterDispose = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		afterDispose?.accept();
+		afterDispose?.dispose();
+
+		assert.deepStrictEqual({
+			first: first?.editors.length,
+			whileTaken,
+			afterDispose: afterDispose?.editors.length,
+			afterAccept: harness.editorWorkingSetService.takeEditorsFor(sessionA, chat),
+		}, { first: 1, whileTaken: undefined, afterDispose: 1, afterAccept: undefined });
+	});
+
+	test('accepting a stash disposes the resolved editors the window did not adopt', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		const handle = harness.editorWorkingSetService.takeEditorsFor(sessionA, sessionA.mainChat.get().resource);
+		handle?.accept();
+
+		assert.deepStrictEqual(handle?.editors.map(editor => editor.isDisposed()), [true]);
+	});
+
+	test('a stash taken for a window is not applied to the main part meanwhile, and the old handle never removes a newer stash', async () => {
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		const chat = sessionA.mainChat.get().resource;
+
+		const handle = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/newer.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		handle?.accept();
+		handle?.dispose();
+		const newer = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+
+		assert.deepStrictEqual({
+			taken: handle?.editors.length,
+			newer: newer?.editors.map(editor => editor.resource?.path),
+		}, { taken: 1, newer: ['/repo/newer.ts'] });
+		newer?.dispose();
+	});
+
+	test('a stash whose handoff fails after its session was removed is not resurrected', async () => {
+		createController({ useModal: 'some', chatLayoutMode: 'chat', desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		const chat = sessionA.mainChat.get().resource;
+
+		const handle = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		harness.onDidChangeSessions.fire({ added: [], removed: [sessionA], changed: [] });
+		handle?.dispose();
+
+		assert.deepStrictEqual({
+			taken: handle?.editors.length,
+			afterDispose: harness.editorWorkingSetService.takeEditorsFor(sessionA, chat),
+		}, { taken: 1, afterDispose: undefined });
+	});
+
+	test('a stash whose handoff fails after its session was replaced is restored under the replacement', async () => {
+		createController({ useModal: 'some', chatLayoutMode: 'chat', desktopLayout: true, workspaceFolders: [{ uri: URI.file('/repo') }] });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const replacement = makeSession(URI.parse('session:a2'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(URI.file('/repo/util.ts')))];
+		harness.visibleEditorsList = harness.activeGroupEditors;
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+		const chat = sessionA.mainChat.get().resource;
+
+		const handle = harness.editorWorkingSetService.takeEditorsFor(sessionA, chat);
+		harness.onDidReplaceSession.fire({ from: sessionA, to: replacement });
+		handle?.dispose();
+		const restored = harness.editorWorkingSetService.takeEditorsFor(replacement, replacement.mainChat.get().resource);
+
+		assert.deepStrictEqual({
+			taken: handle?.editors.length,
+			restored: restored?.editors.map(editor => editor.resource?.path),
+			old: harness.editorWorkingSetService.takeEditorsFor(sessionA, chat),
+		}, { taken: 1, restored: ['/repo/util.ts'], old: undefined });
+		restored?.dispose();
+	});
+
+	test('[B2] switching away keeps an untitled editor bound to a file path that has content and restores it on return', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', workspaceFolders });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const sessionB = makeSession(URI.parse('session:b'));
+		const untitled = URI.from({ scheme: 'untitled', path: '/REPORT.md.' });
+		const regular = URI.file('/repo/a.ts');
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		harness.untitledWithPath = [{ resource: untitled, content: 'hello' }];
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(untitled, { dirty: true })), store.add(new TestStubEditorInput(regular))];
+		harness.visibleEditorsList = [{}, {}];
+
+		harness.activeSessionObs.set(sessionB, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources, []);
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(harness.activeGroupEditors.map(e => e.resource?.toString()), [untitled.toString(), regular.toString()]);
+	});
+
+	test('[B2] a state flush keeps an empty untitled editor bound to a file path open in the active session', async () => {
+		const workspaceFolders = [{ uri: URI.file('/repo') }];
+		createController({ useModal: 'some', workspaceFolders });
+
+		const sessionA = makeSession(URI.parse('session:a'));
+		const untitled = URI.from({ scheme: 'untitled', path: '/REPORT.md.' });
+
+		harness.activeSessionObs.set(sessionA, undefined);
+		await timeout(0);
+
+		harness.untitledWithPath = [{ resource: untitled, content: '' }];
+		harness.activeGroupEditors = [store.add(new TestStubEditorInput(untitled, { dirty: true }))];
+		harness.visibleEditorsList = [{}];
+
+		harness.storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+
+		assert.deepStrictEqual(harness.revertedUntitledResources, []);
+	});
+
 	test('[B6] a same-resource draft promotion does not block the committed session\'s next outgoing working-set save', async () => {
 		const workspaceFolders = [{ uri: URI.file('/repo') }];
 		createController({ useModal: 'some', workspaceFolders });
@@ -373,7 +1039,9 @@ suite('BaseLayoutController', () => {
 		harness.onDidReplaceSession.fire({ from: draft, to: committed });
 		await timeout(0);
 
-		harness.visibleEditorsList = [{}, {}];
+		const sameEditors = [store.add(new TestStubEditorInput(URI.file('/repo/same-a.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/same-b.ts')))];
+		harness.activeGroupEditors = sameEditors;
+		harness.visibleEditorsList = sameEditors;
 
 		harness.saveWorkingSetCalls = [];
 		harness.activeSessionObs.set(other, undefined);
@@ -404,9 +1072,11 @@ suite('BaseLayoutController', () => {
 		const laterReuse = makeSession(draftResource, { status: SessionStatus.Completed });
 		const unrelated = makeSession(URI.parse('session:unrelated'));
 
-		harness.visibleEditorsList = [{}];
 		harness.activeSessionObs.set(laterReuse, undefined);
 		await timeout(0);
+		const reusedFile = store.add(new TestStubEditorInput(URI.file('/repo/reused.ts')));
+		harness.activeGroupEditors = [reusedFile];
+		harness.visibleEditorsList = [reusedFile];
 
 		harness.saveWorkingSetCalls = [];
 		harness.activeSessionObs.set(unrelated, undefined);
@@ -430,7 +1100,9 @@ suite('BaseLayoutController', () => {
 		harness.activeSessionObs.set(session, undefined);
 		await timeout(0);
 
-		harness.visibleEditorsList = [{}];
+		const mainFile = store.add(new TestStubEditorInput(URI.file('/repo/main.ts')));
+		harness.activeGroupEditors = [mainFile];
+		harness.visibleEditorsList = [mainFile];
 		harness.activePaneCompositeId = 'view.main';
 		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.main'), viewContainerLocation: ViewContainerLocation.Panel });
 
@@ -438,7 +1110,9 @@ suite('BaseLayoutController', () => {
 		await timeout(0);
 		assert.deepStrictEqual(harness.openPaneCompositeCalls.at(-1), { id: TERMINAL_VIEW_ID, location: ViewContainerLocation.Panel }, 'a peer chat starts with no remembered panel view on first visit');
 
-		harness.visibleEditorsList = [{}, {}];
+		const peerFiles = [store.add(new TestStubEditorInput(URI.file('/repo/peer-1.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/peer-2.ts')))];
+		harness.activeGroupEditors = peerFiles;
+		harness.visibleEditorsList = peerFiles;
 		harness.activePaneCompositeId = 'view.peer';
 		harness.onDidPaneCompositeOpen.fire({ composite: makePaneComposite('view.peer'), viewContainerLocation: ViewContainerLocation.Panel });
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
@@ -520,7 +1194,9 @@ suite('BaseLayoutController', () => {
 
 		// Session 1 keeps editors open but the user hid the editor part (e.g. by
 		// closing the Side Panel). The [B2] listener captures this eagerly.
-		harness.visibleEditorsList = [{}];
+		const session1File = store.add(new TestStubEditorInput(URI.file('/repo/s1.ts')));
+		harness.activeGroupEditors = [session1File];
+		harness.visibleEditorsList = [session1File];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 		harness.partVisibility.set(Parts.EDITOR_PART, false);
@@ -551,7 +1227,9 @@ suite('BaseLayoutController', () => {
 		// Two sessions visible at once: the editor area is shared, so its
 		// visibility is not a per-session choice — the [B2] listener must skip
 		// capturing it even when the editor part visibility changes.
-		harness.visibleEditorsList = [{}];
+		const sharedFile = store.add(new TestStubEditorInput(URI.file('/repo/shared.ts')));
+		harness.activeGroupEditors = [sharedFile];
+		harness.visibleEditorsList = [sharedFile];
 		harness.visibleSessionsObs.set([session1, session2], undefined);
 		harness.activeSessionObs.set(session1, undefined);
 		harness.partVisibility.set(Parts.EDITOR_PART, false);
@@ -578,7 +1256,9 @@ suite('BaseLayoutController', () => {
 		const session1 = makeSession(URI.parse('session:1'));
 		const session2 = makeSession(URI.parse('session:2'));
 
-		harness.visibleEditorsList = [{}];
+		const modalModeFile = store.add(new TestStubEditorInput(URI.file('/repo/modal.ts')));
+		harness.activeGroupEditors = [modalModeFile];
+		harness.visibleEditorsList = [modalModeFile];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 
@@ -627,7 +1307,9 @@ suite('BaseLayoutController', () => {
 			},
 		});
 
-		harness.visibleEditorsList = [{}];
+		const eagerFile = store.add(new TestStubEditorInput(URI.file('/repo/eager.ts')));
+		harness.activeGroupEditors = [eagerFile];
+		harness.visibleEditorsList = [eagerFile];
 		harness.activeSessionObs.set(session1, undefined);
 		await timeout(0);
 
@@ -708,6 +1390,46 @@ suite('BaseLayoutController', () => {
 		});
 	});
 
+	test('[R16] a held-back restore settles when its session switches to a chat with another workspace, and a later same-session switch does not restore again', async () => {
+		const otherWorkspace = {
+			uri: URI.file('/other'),
+			label: 'other',
+			icon: Codicon.repo,
+			folders: [{ root: URI.file('/other'), workingDirectory: URI.file('/other'), name: 'other', description: undefined, gitRepository: undefined }],
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+		};
+		createController({ useModal: 'some', workspaceFolders: [{ uri: URI.file('/repo') }] });
+		const session1 = makeSession(URI.parse('session:1'));
+		const session2 = makeSession(URI.parse('session:2'), { workspace: otherWorkspace });
+		const main = session2.activeChat.get();
+		const peer = { ...addPeerChat(session2, URI.parse('session:2#peer')), workspace: constObservable(undefined) };
+		harness.activeSessionObs.set(session1, undefined);
+		await timeout(0);
+		harness.applyWorkingSetCalls = [];
+
+		// Session 2's restore waits for its main chat's workspace, which the folders never get: the user switches to a chat without one.
+		harness.activeSessionObs.set(session2, undefined);
+		await timeout(0);
+		const whileHydrating = describeWorkingSetRestore();
+		setActiveChat(session2, peer);
+		harness.onDidChangeWorkspaceFolders.fire();
+		await timeout(0);
+		const settled = { restore: describeWorkingSetRestore(), applies: harness.applyWorkingSetCalls.length };
+
+		// Back to the main chat, whose workspace now arrives: the session's working set stays, rather than restoring again.
+		harness.workspaceFolders = [...harness.workspaceFolders, { uri: otherWorkspace.uri }];
+		setActiveChat(session2, main);
+		harness.onDidChangeWorkspaceFolders.fire();
+		await timeout(0);
+
+		assert.deepStrictEqual({ whileHydrating, settled, appliesAfterSwitchBack: harness.applyWorkingSetCalls.length }, {
+			whileHydrating: { owner: { session: 'session:2', chat: undefined }, restoring: true, applying: false },
+			settled: { restore: { owner: { session: 'session:2', chat: undefined }, restoring: false, applying: false }, applies: 1 },
+			appliesAfterSwitchBack: 1,
+		});
+	});
+
 	test('[B2] once a held-back workspace folder arrives, the gated apply restores the still-current session\'s own saved working set, not a stale or empty one', async () => {
 		const otherWorkspace = {
 			uri: URI.file('/other'),
@@ -774,7 +1496,9 @@ suite('BaseLayoutController', () => {
 		});
 		const otherSession = makeSession(URI.parse('session:2'), { workspace: chatWorkspace });
 
-		harness.visibleEditorsList = [{}];
+		const gatedFile = store.add(new TestStubEditorInput(URI.file('/chat/gated.ts')));
+		harness.activeGroupEditors = [gatedFile];
+		harness.visibleEditorsList = [gatedFile];
 		harness.activeSessionObs.set(session, undefined);
 		await timeout(0);
 		harness.activeSessionObs.set(otherSession, undefined);
@@ -904,13 +1628,17 @@ suite('BaseLayoutController', () => {
 		await timeout(0);
 		assert.ok(session.activeChat.get() === main);
 
-		harness.visibleEditorsList = [{}];
+		const mainFile = store.add(new TestStubEditorInput(URI.file('/repo/main-phone.ts')));
+		harness.activeGroupEditors = [mainFile];
+		harness.visibleEditorsList = [mainFile];
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const [mainWorkingSetName] = harness.saveWorkingSetCalls;
 
 		setActiveChat(session, peer);
 		await timeout(0);
-		harness.visibleEditorsList = [{}, {}];
+		const peerFiles = [store.add(new TestStubEditorInput(URI.file('/repo/peer-phone-1.ts'))), store.add(new TestStubEditorInput(URI.file('/repo/peer-phone-2.ts')))];
+		harness.activeGroupEditors = peerFiles;
+		harness.visibleEditorsList = peerFiles;
 		harness.storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		assert.deepStrictEqual(harness.saveWorkingSetCalls.slice(0, 2), [mainWorkingSetName, mainWorkingSetName]);
 		const peerWorkingSetName = harness.saveWorkingSetCalls.at(-1);

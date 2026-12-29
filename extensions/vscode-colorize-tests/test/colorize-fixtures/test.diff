@@ -5,3 +5,11 @@ index e4f37c4..557db03 100644
 @@ -1 +1 @@
 -Hello world
 +Hello World
+diff --git a/f.txt b/f.txt
+index ebf73a30be638d8d73ecf01732eede89afd918abc66020e4581ffea97d02f583..89e3c9601d5caf7cd6d585d661aeaae423c665a8d794e33313bd5d761aad1a7d 100644
+--- a/f.txt
++++ b/f.txt
+@@ -1,2 +1,3 @@
+ a
+ b
++c

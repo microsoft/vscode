@@ -3,23 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveWindow } from '../../../../base/browser/dom.js';
 import { renderAsPlaintext } from '../../../../base/browser/markdownRenderer.js';
 import { IMarkdownString } from '../../../../base/common/htmlContent.js';
 import { stripIcons } from '../../../../base/common/iconLabels.js';
 import { getMediaMime } from '../../../../base/common/mime.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/resources.js';
+import { escapeRegExpCharacters } from '../../../../base/common/strings.js';
 import { URI } from '../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { localize } from '../../../../nls.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import type { IImageCarouselMarkUp } from '../../imageCarousel/browser/imageCarouselTypes.js';
+import { OPEN_IMAGE_CAROUSEL_COMMAND_ID } from '../../imageCarousel/browser/imageCarouselCommand.js';
+import { getAttachmentLabel, getAttachmentMention, isStandaloneAttachmentMention } from '../common/attachments/chatInlineAttachments.js';
 import type { IChatRequestVariableEntry } from '../common/attachments/chatVariableEntries.js';
 import { extractImagesFromChatRequest, extractImagesFromChatResponse, extractImagesFromChatVariables, getChatImageResourceComparisonKey, IChatExtractedImage } from '../common/chatImageExtraction.js';
 import { IChatSessionsService } from '../common/chatSessionsService.js';
 import { IChatRequestViewModel, IChatResponseViewModel, isRequestVM, isResponseVM } from '../common/model/chatViewModel.js';
 import { IChatWidgetService } from './chat.js';
+import { ChatAttachmentModel } from './attachments/chatAttachmentModel.js';
+import { IChatAttachmentWidgetRegistry, IChatImageAttachmentEditor } from './attachments/chatAttachmentWidgetRegistry.js';
 
 export const IChatImageCarouselService = createDecorator<IChatImageCarouselService>('chatImageCarouselService');
 
@@ -29,6 +36,8 @@ export interface IChatImageCarouselOptions {
 	/** Input from a composer that is not registered with the chat widget service. */
 	readonly currentInput?: { readonly text: string; readonly attachments: readonly IChatRequestVariableEntry[] };
 	readonly additionalImages?: readonly { readonly uri: URI; readonly mimeType: string; readonly name?: string }[];
+	/** Include chat history and current input alongside the explicit images. Defaults to true. */
+	readonly includeChatImages?: boolean;
 	/** Identifies the clicked image when its resource does not, like an image that a response shows (see `getChatMarkdownImageId`). */
 	readonly imageId?: string;
 }
@@ -55,6 +64,8 @@ export interface ICarouselImage {
 	readonly data?: Uint8Array;
 	readonly uri?: URI;
 	readonly caption?: string;
+	/** Shows a markup of the image, see the Images Preview's `ICarouselImage.markUp`. */
+	readonly markUp?: (container: HTMLElement) => IImageCarouselMarkUp;
 }
 
 export interface ICarouselSection {
@@ -146,8 +157,18 @@ export async function collectCarouselSections(
 	if (currentInput) {
 		const inputImages = deduplicateConsecutiveImages(extractImagesFromChatVariables(currentInput.attachments));
 		if (inputImages.length > 0) {
+			const labels = new Map<string, string>();
+			for (const attachment of currentInput.attachments) {
+				const mention = getAttachmentMention(attachment.name);
+				if (!labels.has(mention)) {
+					labels.set(mention, getAttachmentLabel(attachment));
+				}
+			}
+			const pattern = [...labels.keys()].sort((a, b) => b.length - a.length).map(escapeRegExpCharacters).join('|');
+			const title = currentInput.text.trim().replace(new RegExp(pattern, 'g'), (mention, offset: number, text: string) =>
+				isStandaloneAttachmentMention(text, offset, offset + mention.length) ? labels.get(mention)! : mention);
 			sections.push({
-				title: currentInput.text.trim() || localize('chatImageCarousel.currentInput', "Current Input"),
+				title: title || localize('chatImageCarousel.currentInput', "Current Input"),
 				images: inputImages.map(image => toCarouselImage(image, true))
 			});
 		}
@@ -305,8 +326,6 @@ export function buildSingleImageArgs(resource: URI, data: Uint8Array): ICarousel
 
 //#endregion
 
-const CAROUSEL_COMMAND = 'workbench.action.chat.openImageInCarousel';
-
 export class ChatImageCarouselService implements IChatImageCarouselService {
 
 	declare readonly _serviceBrand: undefined;
@@ -316,20 +335,29 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 		@ICommandService private readonly commandService: ICommandService,
 		@IFileService private readonly fileService: IFileService,
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
+		@IChatAttachmentWidgetRegistry private readonly attachmentWidgetRegistry: IChatAttachmentWidgetRegistry,
 	) { }
 
 	async openCarouselAtResource(resource: URI, data?: Uint8Array, options?: IChatImageCarouselOptions): Promise<void> {
-		const widget = options?.sessionResource ? this.chatWidgetService.getWidgetBySessionResource(options.sessionResource) : options?.currentInput ? undefined : this.chatWidgetService.lastFocusedWidget;
+		// Collecting images can take long enough for another window to gain focus.
+		const windowId = getActiveWindow().vscodeWindowId;
+		const widget = options?.includeChatImages === false ? undefined : options?.sessionResource ? this.chatWidgetService.getWidgetBySessionResource(options.sessionResource) : options?.currentInput ? undefined : this.chatWidgetService.lastFocusedWidget;
 		const items = widget?.viewModel?.getItems().filter(
 			(item): item is IChatRequestViewModel | IChatResponseViewModel => isRequestVM(item) || isResponseVM(item)
 		) ?? [];
 		const readFile = async (uri: URI) => (await this.fileService.readFile(uri)).value.buffer;
 		const sections = await collectCarouselSections(items, readFile, undefined, (sessionResource, href) => this.chatSessionsService.resolveChatResponseUri(sessionResource, href, 'image'));
-		const currentInput = options?.currentInput ?? (widget ? {
+		const currentInput = options?.includeChatImages === false ? undefined : options?.currentInput ?? (widget ? {
 			text: widget.getInput(),
 			attachments: widget.attachmentModel.attachments,
 		} : undefined);
-		const currentInputSections = await collectCarouselSections([], readFile, currentInput);
+		let currentInputSections = await collectCarouselSections([], readFile, currentInput);
+		// The images of the widget's own input can be marked up, which keeps them attached with their changes.
+		const attachmentModel = currentInput && !options?.currentInput ? widget?.attachmentModel : undefined;
+		const imageEditor = this.attachmentWidgetRegistry.imageEditor;
+		if (attachmentModel && currentInputSections.length > 0 && imageEditor) {
+			currentInputSections = this.withMarkUp(currentInputSections, attachmentModel, imageEditor);
+		}
 		const preferredSectionIndex = options?.preferCurrentInput && currentInputSections.length > 0 ? sections.length : undefined;
 		sections.push(...currentInputSections);
 		const additionalImages = options?.additionalImages?.filter(image => findClickedImageIndex(sections, image.uri) < 0) ?? [];
@@ -342,22 +370,28 @@ export class ChatImageCarouselService implements IChatImageCarouselService {
 		const clickedById = options?.imageId === undefined ? -1 : sections.flatMap(section => section.images).findIndex(image => image.id === options.imageId);
 		const clickedGlobalIndex = clickedById >= 0 ? clickedById : findClickedImageIndex(sections, resource, data, preferredSectionIndex);
 
-		if (clickedGlobalIndex === -1 || sections.length === 0) {
-			await this.openSingleImage(resource, data);
-			return;
-		}
-
-		const args = buildCollectionArgs(sections, clickedGlobalIndex, options?.sessionResource ?? widget?.viewModel?.sessionResource ?? resource);
-		await this.commandService.executeCommand(CAROUSEL_COMMAND, args);
+		const args = clickedGlobalIndex === -1 || sections.length === 0
+			? buildSingleImageArgs(resource, data ?? await readFile(resource))
+			: buildCollectionArgs(sections, clickedGlobalIndex, options?.sessionResource ?? widget?.viewModel?.sessionResource ?? resource);
+		await this.commandService.executeCommand(OPEN_IMAGE_CAROUSEL_COMMAND_ID, args, windowId);
 	}
 
-	private async openSingleImage(resource: URI, data?: Uint8Array): Promise<void> {
-		if (!data) {
-			const content = await this.fileService.readFile(resource);
-			data = content.value.buffer;
+	/** Lets the user mark up the images of the input, which belong to the given attachments. */
+	private withMarkUp(sections: readonly ICarouselSection[], attachmentModel: ChatAttachmentModel, imageEditor: IChatImageAttachmentEditor): ICarouselSection[] {
+		const attachmentIds = new Map<string, string>();
+		for (const attachment of attachmentModel.attachments) {
+			const [image] = extractImagesFromChatVariables([attachment]);
+			if (image && !attachmentIds.has(image.id)) {
+				attachmentIds.set(image.id, attachment.id);
+			}
 		}
-
-		const args = buildSingleImageArgs(resource, data);
-		await this.commandService.executeCommand(CAROUSEL_COMMAND, args);
+		return sections.map(section => ({
+			...section,
+			images: section.images.map(image => {
+				const attachmentId = attachmentIds.get(image.id);
+				return attachmentId === undefined ? image : { ...image, markUp: (container: HTMLElement) => imageEditor.createMarkUp(container, attachmentModel, attachmentId) };
+			}),
+		}));
 	}
+
 }

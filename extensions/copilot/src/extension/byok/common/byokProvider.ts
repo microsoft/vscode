@@ -2,10 +2,13 @@
  *  Copyright (c) Microsoft Corporation. All rights reserved.
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
-import type { Disposable, LanguageModelChatInformation, LanguageModelDataPart, LanguageModelTextPart, LanguageModelThinkingPart, LanguageModelToolCallPart, LanguageModelToolResultPart } from 'vscode';
+import type { LanguageModelChatInformation, LanguageModelDataPart, LanguageModelTextPart, LanguageModelThinkingPart, LanguageModelToolCallPart, LanguageModelToolResultPart } from 'vscode';
 import { CopilotToken } from '../../../platform/authentication/common/copilotToken';
 import { EndpointEditToolName, IChatModelInformation, IChatModelRequestOptions, ModelSupportedEndpoint } from '../../../platform/endpoint/common/endpointProvider';
 import { TokenizerType } from '../../../util/common/tokenizer';
+import { resolveModelTokenLimits } from '../../../util/vs/platform/agentHost/common/byokModelTokenLimits';
+
+export { resolveModelTokenLimits };
 
 export const enum BYOKAuthType {
 	/**
@@ -22,27 +25,7 @@ export const enum BYOKAuthType {
 	None
 }
 
-interface BYOKBaseModelConfig {
-	modelId: string;
-	capabilities?: BYOKModelCapabilities;
-}
-
 export type LMResponsePart = LanguageModelTextPart | LanguageModelToolCallPart | LanguageModelDataPart | LanguageModelThinkingPart | LanguageModelToolResultPart;
-
-export interface BYOKGlobalKeyModelConfig extends BYOKBaseModelConfig {
-	apiKey: string;
-}
-
-export interface BYOKPerModelConfig extends BYOKBaseModelConfig {
-	apiKey: string;
-	deploymentUrl: string;
-}
-
-interface BYOKNoAuthModelConfig extends BYOKBaseModelConfig {
-	// No additional fields required
-}
-
-export type BYOKModelConfig = BYOKGlobalKeyModelConfig | BYOKPerModelConfig | BYOKNoAuthModelConfig;
 
 export interface BYOKModelCapabilities {
 	name: string;
@@ -86,56 +69,8 @@ export interface BYOKModelCapabilities {
 	reasoningEffortFormat?: 'chat-completions' | 'responses' | 'messages';
 }
 
-export interface BYOKModelRegistry {
-	readonly name: string;
-	readonly authType: BYOKAuthType;
-	updateKnownModelsList(knownModels: BYOKKnownModels | undefined): void;
-	getAllModels(apiKey?: string): Promise<{ id: string; name: string }[]>;
-	registerModel(config: BYOKModelConfig): Promise<Disposable>;
-}
-
 // Many model providers don't have robust model lists. This allows us to map id -> information about models, and then if we don't know the model just let the user enter a custom id
 export type BYOKKnownModels = Record<string, BYOKModelCapabilities>;
-
-// Type guards to ensure correct config type
-export function isGlobalKeyConfig(config: BYOKModelConfig): config is BYOKGlobalKeyModelConfig {
-	return 'apiKey' in config && !('deploymentUrl' in config);
-}
-
-export function isPerModelConfig(config: BYOKModelConfig): config is BYOKPerModelConfig {
-	return 'apiKey' in config && 'deploymentUrl' in config;
-}
-
-export function isNoAuthConfig(config: BYOKModelConfig): config is BYOKNoAuthModelConfig {
-	return !('apiKey' in config) && !('deploymentUrl' in config);
-}
-
-/**
- * Resolves a model's token limits from its BYOK capabilities, honoring an explicit
- * {@link BYOKModelCapabilities.contextWindow} when provided.
- *
- * - When `contextWindow` is set it is the source of truth for the full window and, if
- *   `maxInputTokens` is omitted, the prompt budget is derived as
- *   `contextWindow - maxOutputTokens`.
- * - Otherwise the window falls back to `maxInputTokens + maxOutputTokens` for backward
- *   compatibility.
- *
- * The returned limits are always internally consistent: `maxOutputTokens` is clamped so
- * it never exceeds the context window, and `maxInputTokens` is clamped to the remaining
- * budget (`contextWindow - maxOutputTokens`). This prevents invalid combinations such as
- * `maxOutputTokens > contextWindow`, or a `maxInputTokens` supplied alongside a smaller
- * `contextWindow` overflowing the window.
- */
-export function resolveModelTokenLimits(capabilities: Pick<BYOKModelCapabilities, 'maxInputTokens' | 'maxOutputTokens' | 'contextWindow'>): { contextWindow: number; maxInputTokens: number; maxOutputTokens: number } {
-	const contextWindow = capabilities.contextWindow ?? ((capabilities.maxInputTokens ?? 0) + capabilities.maxOutputTokens);
-	// The output budget can never exceed the full window.
-	const maxOutputTokens = Math.min(capabilities.maxOutputTokens, contextWindow);
-	// The prompt budget is whatever remains after the output reservation; an explicitly
-	// provided maxInputTokens is clamped to that remaining budget.
-	const remainingInputBudget = Math.max(0, contextWindow - maxOutputTokens);
-	const maxInputTokens = Math.min(capabilities.maxInputTokens ?? remainingInputBudget, remainingInputBudget);
-	return { contextWindow, maxInputTokens, maxOutputTokens };
-}
 
 export function resolveModelInfo(modelId: string, providerName: string, knownModels: BYOKKnownModels | undefined, modelCapabilities?: BYOKModelCapabilities): IChatModelInformation {
 	// Model Capabilities are something the user has decided on so those take precedence, then we rely on known model info, then defaults.
@@ -187,13 +122,6 @@ export function resolveModelInfo(modelId: string, providerName: string, knownMod
 	return modelInfo;
 }
 
-export function byokKnownModelsToAPIInfo(providerName: string, knownModels: BYOKKnownModels | undefined): LanguageModelChatInformation[] {
-	if (!knownModels) {
-		return [];
-	}
-	return Object.entries(knownModels).map(([id, capabilities]) => byokKnownModelToAPIInfo(providerName, id, capabilities));
-}
-
 export function byokKnownModelToAPIInfo(providerName: string, id: string, capabilities: BYOKModelCapabilities): LanguageModelChatInformation {
 	const limits = resolveModelTokenLimits(capabilities);
 	return {
@@ -231,68 +159,4 @@ export function isClientBYOKAllowed(hasGitHubSession: boolean, copilotToken: Omi
 		return false;
 	}
 	return copilotToken.isInternal || copilotToken.isIndividual || copilotToken.isClientBYOKEnabled();
-}
-
-/**
- * Result of handling an API key update operation.
- */
-export interface HandleAPIKeyUpdateResult {
-	/**
-	 * The new API key value, or undefined if the key was deleted or operation was cancelled.
-	 */
-	apiKey: string | undefined;
-	/**
-	 * Whether the API key was deleted (user entered empty string during reconfigure).
-	 */
-	deleted: boolean;
-	/**
-	 * Whether the operation was cancelled (user dismissed the input).
-	 */
-	cancelled: boolean;
-}
-
-/**
- * Storage service interface for BYOK API key operations.
- * This is a minimal interface to avoid importing the full IBYOKStorageService in common code.
- */
-export interface IBYOKStorageServiceLike {
-	getAPIKey(providerName: string, modelId?: string): Promise<string | undefined>;
-	storeAPIKey(providerName: string, apiKey: string, authType: BYOKAuthType, modelId?: string): Promise<void>;
-	deleteAPIKey(providerName: string, authType: BYOKAuthType, modelId?: string): Promise<void>;
-}
-
-/**
- * Handles API key update flow for BYOK providers using a consistent pattern.
- * This utility handles all three cases from promptForAPIKey:
- * - undefined: user cancelled/dismissed the input
- * - empty string: user wants to delete the saved key (only when reconfiguring)
- * - non-empty string: user provided a new API key
- *
- * @param providerName - Name of the provider (e.g., 'Anthropic', 'Gemini')
- * @param storageService - Storage service for API key operations
- * @param promptForAPIKeyFn - Function to prompt user for API key
- * @returns Result containing the new API key (if any) and status flags
- */
-export async function handleAPIKeyUpdate(
-	providerName: string,
-	storageService: IBYOKStorageServiceLike,
-	promptForAPIKeyFn: (providerName: string, reconfigure: boolean) => Promise<string | undefined>
-): Promise<HandleAPIKeyUpdateResult> {
-	const existingKey = await storageService.getAPIKey(providerName);
-	const isReconfiguring = existingKey !== undefined;
-
-	const newAPIKey = await promptForAPIKeyFn(providerName, isReconfiguring);
-
-	if (newAPIKey === undefined) {
-		// User cancelled/dismissed the input
-		return { apiKey: undefined, deleted: false, cancelled: true };
-	} else if (newAPIKey === '') {
-		// User wants to delete the key (only valid when reconfiguring)
-		await storageService.deleteAPIKey(providerName, BYOKAuthType.GlobalApiKey);
-		return { apiKey: undefined, deleted: true, cancelled: false };
-	} else {
-		// User provided a new API key
-		await storageService.storeAPIKey(providerName, newAPIKey, BYOKAuthType.GlobalApiKey);
-		return { apiKey: newAPIKey, deleted: false, cancelled: false };
-	}
 }

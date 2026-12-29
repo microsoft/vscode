@@ -3,18 +3,24 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { INotificationsModel, INotificationChangeEvent, NotificationChangeType, IStatusMessageChangeEvent, StatusMessageChangeType, IStatusMessageViewItem, NotificationsPosition, NotificationsSettings, getNotificationsPosition } from '../../../common/notifications.js';
+import { INotificationsModel, INotificationChangeEvent, INotificationViewItem, NotificationChangeType, IStatusMessageChangeEvent, StatusMessageChangeType, IStatusMessageViewItem, NotificationsPosition, NotificationsSettings, getNotificationsPosition } from '../../../common/notifications.js';
 import { IStatusbarService, StatusbarAlignment, IStatusbarEntryAccessor, IStatusbarEntry } from '../../../services/statusbar/browser/statusbar.js';
 import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { HIDE_NOTIFICATIONS_CENTER, SHOW_NOTIFICATIONS_CENTER } from './notificationsCommands.js';
 import { localize } from '../../../../nls.js';
 import { INotificationService, NotificationsFilter } from '../../../../platform/notification/common/notification.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { Emitter } from '../../../../base/common/event.js';
 
 export class NotificationsStatus extends Disposable {
 
 	private notificationsCenterStatusItem: IStatusbarEntryAccessor | undefined;
-	private newNotificationsCount = 0;
+	private readonly newNotifications = new Set<INotificationViewItem>();
+	private get newNotificationsCount(): number { return this.newNotifications.size; }
+	private readonly _onDidChangeActivity = this._register(new Emitter<string | undefined>());
+	readonly onDidChangeActivity = this._onDidChangeActivity.event;
+	private _activity: string | undefined;
+	get activity(): string | undefined { return this._activity; }
 
 	private currentStatusMessage: [IStatusMessageViewItem, IDisposable] | undefined;
 
@@ -57,9 +63,9 @@ export class NotificationsStatus extends Disposable {
 		// appeared as toast and not in the notification center
 		if (!this.isNotificationsCenterVisible) {
 			if (e.kind === NotificationChangeType.ADD) {
-				this.newNotificationsCount++;
-			} else if (e.kind === NotificationChangeType.REMOVE && this.newNotificationsCount > 0) {
-				this.newNotificationsCount--;
+				this.newNotifications.add(e.item);
+			} else if (e.kind === NotificationChangeType.REMOVE) {
+				this.newNotifications.delete(e.item);
 			}
 		}
 
@@ -79,6 +85,11 @@ export class NotificationsStatus extends Disposable {
 					notificationsInProgress++;
 				}
 			}
+		}
+		const activity = notificationsInProgress > 0 || this.newNotificationsCount > 0 ? this.getTooltip(notificationsInProgress) : undefined;
+		if (this._activity !== activity) {
+			this._activity = activity;
+			this._onDidChangeActivity.fire(activity);
 		}
 
 		// Show the status bar entry depending on do not disturb setting
@@ -187,7 +198,7 @@ export class NotificationsStatus extends Disposable {
 
 		if (this.isNotificationsCenterVisible !== isCenterVisible) {
 			this.isNotificationsCenterVisible = isCenterVisible;
-			this.newNotificationsCount = 0; // Showing the notification center resets the unread counter to 0
+			this.newNotifications.clear(); // Showing the notification center resets the unread counter to 0
 			updateNotificationsCenterStatusItem = true;
 		}
 
