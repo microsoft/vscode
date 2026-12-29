@@ -117,6 +117,9 @@ export class MergeEditorConnectors extends Disposable {
 			const resolution = vm.getResolution(range, side, reader);
 			const enabled = model.isUpToDate.read(reader);
 			path.setAttribute('class', resolution);
+			reader.store.add(autorun(reader => {
+				path.classList.toggle('focused', vm.activeModifiedBaseRange.read(reader) === range);
+			}));
 			container.className = 'connector-actions ' + resolution;
 
 			const action = (id: string, icon: ThemeIcon, label: string, run?: () => void) => toAction({

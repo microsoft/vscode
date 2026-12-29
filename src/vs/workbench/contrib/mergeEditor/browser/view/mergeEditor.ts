@@ -716,7 +716,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			size: 100,
 			groups: descriptor,
 		}, {
-			styles: { separatorBorder: this.theme.getColor(settingsSashBorder) ?? Color.transparent },
+			styles: this.curvedConnectors.get() ? undefined : { separatorBorder: this.theme.getColor(settingsSashBorder) ?? Color.transparent },
 			proportionalLayout: true
 		});
 

@@ -18,14 +18,6 @@
 		pointer-events: none;
 	}
 
-	path {
-		fill: currentColor;
-		fill-opacity: 0.17;
-		stroke: currentColor;
-		stroke-opacity: 0.46;
-		stroke-width: 1px;
-	}
-
 	> .connector-actions {
 		position: absolute;
 		left: 50%;
@@ -56,10 +48,10 @@
 	}
 }
 
+/* High contrast themes can use transparent fills and rely on outlines. */
 .hc-black .curved-connectors path,
 .hc-light .curved-connectors path {
 	stroke: var(--vscode-contrastBorder, currentColor);
-	stroke-opacity: 1;
 }
 
 .monaco-diff-editor.side-by-side > .curved-connectors {
@@ -67,30 +59,23 @@
 	top: 0;
 
 	.removed {
-		stop-color: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+		stop-color: var(--diff-connector-removed);
 	}
 
 	.added {
-		stop-color: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+		stop-color: var(--diff-connector-added);
 	}
 
 	.insert {
-		color: var(--vscode-editorGutter-addedBackground);
-		fill: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
-		fill-opacity: 1;
+		fill: var(--diff-connector-added);
 	}
 
 	.delete {
-		color: var(--vscode-editorGutter-deletedBackground);
-		fill: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
-		fill-opacity: 1;
+		fill: var(--diff-connector-removed);
 	}
 
 	.modify {
 		fill: var(--diff-connector-fill);
-		fill-opacity: 1;
-		stroke: var(--diff-connector-fill);
-		stroke-opacity: 1;
 	}
 
 	> .connector-actions {
@@ -157,22 +142,20 @@
 }
 
 .monaco-diff-editor.side-by-side.with-curved-connectors {
+	/* Match the adjacent margins, including themes with distinct gutter colors. */
+	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground)));
+	--diff-connector-removed: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground)));
+
 	> .moved-blocks-lines {
 		z-index: 3;
 	}
 
-	> .editor.modified,
-	> .editor.original {
-		box-shadow: none;
-		border: none;
-	}
-
 	.gutter-insert {
-		background-color: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground)));
+		background-color: var(--diff-connector-added);
 	}
 
 	.gutter-delete {
-		background-color: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground)));
+		background-color: var(--diff-connector-removed);
 	}
 
 	/* Keep insertion markers distinct from the interactive Git stage action. */

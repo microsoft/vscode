@@ -330,19 +330,24 @@
 		--merge-editor-state-color: var(--vscode-editorGutter-modifiedBackground);
 	}
 
+	.curved-connectors path,
+	.merge-editor-block:is(.handled, .unresolved, .manual) {
+		color: color-mix(in srgb, var(--merge-editor-state-color) 12%, transparent);
+
+		&.focused {
+			color: color-mix(in srgb, var(--merge-editor-state-color) 21%, transparent);
+		}
+	}
+
 	.curved-connectors path {
-		color: var(--merge-editor-state-color);
-		fill-opacity: 0.12;
+		fill: currentColor;
 	}
 
 	.merge-editor-block:is(.handled, .unresolved, .manual) {
-		background-color: color-mix(in srgb, var(--merge-editor-state-color) 12%, transparent);
+		background-color: currentColor;
 		border: none;
-		border-block: 1px solid color-mix(in srgb, var(--merge-editor-state-color) 44%, transparent);
-
-		&.focused {
-			border-color: var(--merge-editor-state-color);
-		}
+		border-block: 1px solid var(--vscode-contrastBorder);
+		min-height: 1px;
 	}
 
 	.code-view:is(.input, .result) .merge-editor-diff {
