@@ -219,8 +219,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13(tslib@2.8.1)
       '@microsoft/copilot-sdk':
-        specifier: 2.0.17-preview.2
-        version: 2.0.17-preview.2
+        specifier: 2.0.17-preview.16
+        version: 2.0.17-preview.16
       '@microsoft/dev-tunnels-connections':
         specifier: ^1.3.61
         version: 1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)
@@ -3540,6 +3540,7 @@ packages:
 
   '@fluentui/react-virtualizer@9.0.0-alpha.100':
     resolution: {integrity: sha512-e7u3SP2Smv5+9Adey+pOerGmHq2D6Nd0ek/iWbc/o0CKX5QMeHwbUlZAbVVsrX/vwIeeZ3+qJMt+UH3hHI+wdw==}
+    deprecated: Deprecating react-virtualizer in Fluent core - migrating to fluentui-contrib repo for stable release
     peerDependencies:
       '@types/react': '>=16.14.0 <19.0.0'
       '@types/react-dom': '>=16.9.0 <19.0.0'
@@ -3722,6 +3723,7 @@ packages:
   '@koa/router@15.6.0':
     resolution: {integrity: sha512-iEOXlvGIBqSNkGXrg0XtMARAOm5zA24oedXxiTGEkrD4JgwVjfRDddCQvW1s4WEcwDYvyecRbf8BikXsuEEj8w==}
     engines: {node: '>= 20'}
+    deprecated: 'Security: before 15.7.2, middleware added with router.use() (such as an auth check) can be skipped by a router prefix, a route path, or the case or percent-encoding of a request, and a nested router ignores its host option. Upgrade to 15.7.2 or later: https://github.com/koajs/router/security/advisories'
     peerDependencies:
       koa: ^2.0.0 || ^3.0.0
 
@@ -3912,52 +3914,52 @@ packages:
   '@microsoft/applicationinsights-web-snippet@1.0.1':
     resolution: {integrity: sha512-2IHAOaLauc8qaAitvWS+U931T+ze+7MNWrDHY47IENP5y2UA0vqJDu67kWZDdpCN1fFC77sfgfB+HV7SrKshnQ==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.2':
-    resolution: {integrity: sha512-PO3jCPbXj0+4q8pcRpSNjFYf60Xa8y00F+SkAsyLUM5MrdG5LwopMz6m1h4V7Y21tgJN5Z3qgrG+JPlvMkUmWg==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.16':
+    resolution: {integrity: sha512-5qZP31Ad9I7n3Is/M0fi/2HRzWfBrgaNqjfFsf0I875xcoJsb+Kj1l/UC9xPpNL4uLflRdja+RmW8fTY0OmPmw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.2':
-    resolution: {integrity: sha512-84P68t5yOG1quKYad72VlRra4W/RmTKihkVob3ZQ/cgysK8b0bzqmdq5ipmUcEoM3c1Zh0aE3EKg7FUku3QIJA==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.16':
+    resolution: {integrity: sha512-vuZtkSxYYSoFWFbJHDcnw+7BqoU/018hSAS30yLkTmtDLJCVN/vSba3fAbMuL5dlEAwa3uWKmClghLaT0YcMmA==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.2':
-    resolution: {integrity: sha512-mhJWQpxkNKOEX86lejBrGo48J2nGFVlWahzV/9iFJPpt8eHlfxQxWkskgg/PThMigyGplgIoWGQ1CUokdTTYDw==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.16':
+    resolution: {integrity: sha512-NCxVkSUVqAGCtRLUdBlXl/geUE1xTez3ctMYjhxUKyQ8JLEblDmjbi9Oha3KHcGpquzZUS7X7HU4oE1kopAz6w==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.2':
-    resolution: {integrity: sha512-l0uy2lI3kHLVg7GXwYvaFAtflys1wN+1hWGTXizaiiCp4eKQ/Yk/ilfktGpeN3Y0GhyqcKrG8RPZRFQ8sF0z8g==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.16':
+    resolution: {integrity: sha512-QieSAvC6bA7Cz/rHB9U0Jz22YrXhm4CJ2OuejaUIFB9M3pnChz8GpSH9wGRCX8gKAOrpO72Dl3u2w7D0Or5sUA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.2':
-    resolution: {integrity: sha512-d2CWxNV7jG+2IwD0I/9VeLQvM8OqV4pFsnDCCRU4vnh7cC/hJ7iHSoiz4/6AvgANGXgyQovv6ZQwmw6sn9Aq0Q==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.16':
+    resolution: {integrity: sha512-jDqzpGCV/UdwDB4dIhj7DAH73BGXRe0Sk/e87FFinZww3LmugFIyk8Gvtob3qDxK2CZDmsgO12iME7dRJ/HJow==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.2':
-    resolution: {integrity: sha512-acGy1052M9CQjk7nn7iDPiuQ9HA3ByBExnwCaAUwjvwpSTxL6E9dCsPdB2xOITM8YfRIi36nOENVZ64DiA5uDg==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.16':
+    resolution: {integrity: sha512-9Uu6k7fzZbMTDLK6kLM6A9sHAFYnSFcTszU8nqHYaVu+1P4HTCfFhFO1d55PkKUY63FJpRSBHLqrL3zMjduPTw==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.2':
-    resolution: {integrity: sha512-kNwAI7kTgwXYDtzjub6JTjMMF/Q2gWhDmh6AVWkfE9zqOiifrnJk9lmwgpuRarRE1bbwhpPqbQY8xVsnK6SBDw==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.16':
+    resolution: {integrity: sha512-G2nnzjLq4rJySRkKDe3k8xtvaFuiucPCvB7xtx5H7ciOexeejrFXc8zXEZovAtrZ0GWKwOFWbM60dfWzsd0QxA==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.2':
-    resolution: {integrity: sha512-4DXoodeX++dqurJsHkMiZ4AUa2Le+FSfzP7BliyasBvLV6LzbRthpT+QVGzkUEjcd2HUOckUmPsPXjs2K0LBjg==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.16':
+    resolution: {integrity: sha512-zYsit3J2gCbmY/5VRX+Jro6Se3nTbR/TyjiDBVXPmCJHhRArZ+Y2PI/40Wbfs5bUl/zKJoEw26vgd1OzlRaTMw==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.17-preview.2':
-    resolution: {integrity: sha512-qBUMFzDmoVAGX/1Z94+QgDgt1uW1/NOcLz3bh7xfj2t7KqhMfdzqY7Mh8lvDwJ4/8PydSOsWicoldm7axtLirA==}
+  '@microsoft/copilot-sdk@2.0.17-preview.16':
+    resolution: {integrity: sha512-fvbwice+YpHBHKh4CG3NIo/iVOV3tM5ApTRFhMxjiXEIOoyFxlsC2riAgeWePxUnCdCroyF5GzblXsN6AWusMQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dev-tunnels-connections@1.3.61':
@@ -4405,24 +4407,28 @@ packages:
   '@opentelemetry/sdk-trace-base@1.30.1':
     resolution: {integrity: sha512-jVPgBbH1gCy2Lb7X0AVQ8XAfgg0pJ4nvl8/IiQA6nxOsPvS+0zMJaFSs2ltXe0J6C8dqjcnpyqINDJmU30+uOg==}
     engines: {node: '>=14'}
+    deprecated: Use @opentelemetry/sdk-trace package
     peerDependencies:
       '@opentelemetry/api': '>=1.0.0 <1.10.0'
 
   '@opentelemetry/sdk-trace-base@2.8.0':
     resolution: {integrity: sha512-mhU4jp+vW0mGbFRd+GeXHvmfA4aDqWjBjLC3pE5XMpLs0IE2ryYb019Ts2AQrOq67gaTF25D91+fgvEHDZEnuQ==}
     engines: {node: ^18.19.0 || >=20.6.0}
+    deprecated: Use @opentelemetry/sdk-trace package
     peerDependencies:
       '@opentelemetry/api': '>=1.3.0 <1.10.0'
 
   '@opentelemetry/sdk-trace-node@2.8.0':
     resolution: {integrity: sha512-nZt9OGufioAc3AfoLTqA9bsAeaMJAictYDdI2VcNQ+PmT+3rfKjAZDZvgPfd8VPX0O5Bw1hdQF6kDK8VSpZiWg==}
     engines: {node: ^18.19.0 || >=20.6.0}
+    deprecated: Use @opentelemetry/sdk-trace package
     peerDependencies:
       '@opentelemetry/api': '>=1.0.0 <1.10.0'
 
   '@opentelemetry/sdk-trace-web@2.8.0':
     resolution: {integrity: sha512-P3ZM8BGJ5mwjtyfAxRyxsCyWHvaj+xahdhLoS3YiPsEyTHcWTVzx2691C8SrGkpvro3tNFCsWuNNrvM+spKODg==}
     engines: {node: ^18.19.0 || >=20.6.0}
+    deprecated: Use @opentelemetry/sdk-trace package
     peerDependencies:
       '@opentelemetry/api': '>=1.0.0 <1.10.0'
 
@@ -14228,45 +14234,45 @@ snapshots:
 
   '@microsoft/applicationinsights-web-snippet@1.0.1': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-linux-x64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.2':
+  '@microsoft/copilot-sdk-win32-x64@2.0.17-preview.16':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.17-preview.2':
+  '@microsoft/copilot-sdk@2.0.17-preview.16':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-linux-x64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.17-preview.2
-      '@microsoft/copilot-sdk-win32-x64': 2.0.17-preview.2
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-linux-x64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.17-preview.16
+      '@microsoft/copilot-sdk-win32-x64': 2.0.17-preview.16
 
   '@microsoft/dev-tunnels-connections@1.3.61(@microsoft/dev-tunnels-ssh-tcp@3.12.22)(@microsoft/dev-tunnels-ssh@3.12.22)':
     dependencies:
