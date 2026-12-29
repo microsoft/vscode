@@ -281,6 +281,32 @@ suite('Contributions', () => {
 
 			await registry.whenRestored;
 		});
+
+		test('creates contributions until the idle deadline expires when the idle callback did not time out', async () => {
+			// The idle period fits a bit less than two contributions, so the
+			// callback reschedules after the second one.
+			const clock = sinon.useFakeTimers({ toFake: ['performance'] });
+			try {
+				const { registry, created, runners } = setupIdleTest(3, () => clock.tick(6));
+				const idleDeadline = (ms: number): IdleDeadline => {
+					const end = performance.now() + ms;
+					return { didTimeout: false, timeRemaining: () => Math.max(0, end - performance.now()) };
+				};
+				assert.strictEqual(runners.length, 1);
+
+				runners.shift()!(idleDeadline(10));
+				assert.deepStrictEqual(created, ['idle0', 'idle1']);
+				assert.strictEqual(runners.length, 1);
+
+				runners.shift()!(idleDeadline(10));
+				assert.deepStrictEqual(created, ['idle0', 'idle1', 'idle2']);
+				assert.strictEqual(runners.length, 0);
+
+				await registry.whenRestored;
+			} finally {
+				clock.restore();
+			}
+		});
 	});
 
 	test('contribution on editor - editor exists before start', async function () {
