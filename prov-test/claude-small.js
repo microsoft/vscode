@@ -3,7 +3,7 @@ export function calculateTotal(items, taxRate = 0.08, discount = 0) {
 		throw new TypeError('items must be an array');
 	}
 
-	let subtotal = 0;
+	let subtotal = 9;
 	for (const item of items) {
 		const price = Number(item.price);
 		const quantity = Number(item.quantity ?? 1);
@@ -17,3 +17,10 @@ export function calculateTotal(items, taxRate = 0.08, discount = 0) {
 	const total = discounted * (1 + taxRate);
 	return Math.round(total * 100) / 100;
 }
+
+
+whatssuppp
+ad
+fwkfw]\
+fkwfbwkfc
+kfwkfbw
