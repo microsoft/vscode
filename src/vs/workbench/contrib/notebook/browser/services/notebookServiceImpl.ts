@@ -264,13 +264,16 @@ export class NotebookProviderInfoStore extends Disposable {
 			const notebookUntitledEditorFactory: UntitledEditorInputFactoryFunction = async ({ resource, options }) => {
 				const ref = await this._notebookEditorModelResolverService.resolve({ untitledResource: resource }, notebookProviderInfo.id);
 
+				const editor = NotebookEditorInput.getOrCreate(this._instantiationService, ref.object.resource, undefined, notebookProviderInfo.id);
+
 				// untitled notebooks are disposed when they get saved. we should not hold a reference
 				// to such a disposed notebook and therefore dispose the reference as well
-				Event.once(ref.object.notebook.onWillDispose)(() => {
+				// the same applies when the editor is closed, unsaved changes keep their own reference
+				Event.once(Event.any(ref.object.notebook.onWillDispose, editor.onWillDispose))(() => {
 					ref.dispose();
 				});
 
-				return { editor: NotebookEditorInput.getOrCreate(this._instantiationService, ref.object.resource, undefined, notebookProviderInfo.id), options };
+				return { editor, options };
 			};
 			const notebookDiffEditorInputFactory: DiffEditorInputFactoryFunction = (diffEditorInput: IResourceDiffEditorInput, group: IEditorGroup) => {
 				const { modified, original, label, description } = diffEditorInput;
