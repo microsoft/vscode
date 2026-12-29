@@ -246,6 +246,30 @@ suite('Contributions', () => {
 			}
 		});
 
+		test('budget of a timed out idle callback does not count wall-clock jumps', async () => {
+			// Each contribution moves the wall clock back by a minute, which
+			// must not extend the budget of the timed out callback.
+			const clock = sinon.useFakeTimers({ toFake: ['Date', 'performance'] });
+			try {
+				const step = Math.ceil(IDLE_FALLBACK_BUDGET_MS * 0.6);
+				const { registry, created, runners } = setupIdleTest(3, () => {
+					clock.setSystemTime(Date.now() - 60_000);
+					clock.tick(step);
+				});
+				assert.strictEqual(runners.length, 1);
+
+				runners.shift()!({ didTimeout: true, timeRemaining: () => 0 });
+				assert.deepStrictEqual(created, ['idle0', 'idle1']);
+				assert.strictEqual(runners.length, 1);
+
+				runners.shift()!({ didTimeout: true, timeRemaining: () => 0 });
+				assert.deepStrictEqual(created, ['idle0', 'idle1', 'idle2']);
+				await registry.whenRestored;
+			} finally {
+				clock.restore();
+			}
+		});
+
 		test('creates one contribution per callback when the idle callback did not time out', async () => {
 			const { registry, created, runners } = setupIdleTest(3);
 
