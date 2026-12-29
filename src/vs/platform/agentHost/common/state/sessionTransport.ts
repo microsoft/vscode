@@ -28,6 +28,19 @@ export function parseProtocolMessage(text: string): ProtocolMessage {
 	return message;
 }
 
+/** Whether `message` belongs to a TCP channel, which counts the size of what it receives. */
+export function isTcpMessage(message: object): boolean {
+	const channel = (message as { readonly params?: { readonly channel?: unknown } }).params?.channel;
+	return typeof channel === 'string' && channel.startsWith('ahp-tcp:');
+}
+
+/** Relays deliver a message without its text. Its sender counted `JSON.stringify(message)`, whose length survives a JSON round trip. */
+export function measureRelayedMessage(message: object): void {
+	if (isTcpMessage(message)) {
+		receivedMessageSizes.set(message, JSON.stringify(message).length * 2);
+	}
+}
+
 export function getProtocolMessageSize(message: object): number {
 	const bytes = receivedMessageSizes.get(message);
 	if (bytes === undefined) {

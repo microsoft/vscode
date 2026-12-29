@@ -206,6 +206,13 @@ export const RequestDevTunnelSignInExtensionMethod = 'vscode/requestDevTunnelSig
  */
 export const DevTunnelChangedNotification = 'vscode/devTunnel/changed';
 /**
+ * Asks a host reached through its GitHub environment for access to its VS Code Server, and waits for the host's owner
+ * to decide, which can take minutes. Until that access is withdrawn, `createTcpConnection` on this connection reaches
+ * that server only, whatever its host and port, although `tcpConnections` is not advertised. Hosts that don't offer a
+ * server reject it.
+ */
+export const RequestGitHubEnvironmentServerExtensionMethod = 'vscode/requestGitHubEnvironmentServer';
+/**
  * Moves a single-chat session under another session (Block 4); advertised by `vscode.sessionMove` whether or not moving
  * chats is enabled, which can change after a client connected. A move while it is off is refused with `disabled`.
  */
@@ -517,6 +524,7 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 	[ShareDevTunnelExtensionMethod]: { params: Record<string, never>; result: IAgentHostDevTunnel };
 	[StopDevTunnelExtensionMethod]: { params: Record<string, never>; result: void };
 	[RequestDevTunnelSignInExtensionMethod]: { params: Record<string, never>; result: void };
+	[RequestGitHubEnvironmentServerExtensionMethod]: { params: Record<string, never>; result: { readonly connectionToken: string } };
 	[InstallSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };

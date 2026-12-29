@@ -4,17 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { once } from 'events';
+import { EventEmitter, once } from 'events';
 import { createServer, Socket } from 'net';
 import { randomBytes } from 'crypto';
 import * as tls from 'tls';
 import { DeferredPromise } from '../../../../base/common/async.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
-import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable, type DisposableStore } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
+import { generateUuid } from '../../../../base/common/uuid.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { vObj, vString } from '../../../../base/common/validation.js';
+import { createRandomIPCHandle } from '../../../../base/parts/ipc/node/ipc.net.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
@@ -25,17 +28,25 @@ import type { IAssignmentService } from '../../../assignment/common/assignment.j
 // This loopback integration test exercises the renderer client and native host together.
 // eslint-disable-next-line local/code-layering, local/code-import-patterns
 import { AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
+// eslint-disable-next-line local/code-layering, local/code-import-patterns
+import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
+import type { AuthenticateParams } from '../../common/agent.js';
+import type { IAgentHostAuthenticationScope } from '../../common/agentHostCredentials.js';
 import type { IAgentService } from '../../common/agentService.js';
 import { IAgentHostResourceService } from '../../common/agentHostResourceService.js';
 import { AgentHostFileSystemProvider } from '../../common/agentHostFileSystemProvider.js';
 import { NullAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
+import { RequestGitHubEnvironmentServerExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
 import { AgentHostTcpBudget, agentHostTcpReceiveLimits, type IAgentHostTcpConnection } from '../../common/agentHostTcpConnection.js';
-import { parseProtocolMessage, type IProtocolTransport } from '../../common/state/sessionTransport.js';
-import { isJsonRpcNotification, isJsonRpcResponse, ProtocolError, type ProtocolMessage, type JsonRpcRequest } from '../../common/state/sessionProtocol.js';
+import { parseProtocolMessage, type IProtocolServer, type IProtocolTransport } from '../../common/state/sessionTransport.js';
+import { AhpErrorCodes, isJsonRpcNotification, isJsonRpcResponse, JsonRpcErrorCodes, ProtocolError, type ProtocolMessage, type JsonRpcRequest } from '../../common/state/sessionProtocol.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostClientConnectionService } from '../../node/agentHostClientConnectionService.js';
 import { AgentHostManagedSettingsService } from '../../node/agentHostManagedSettingsService.js';
-import { ProtocolServerHandler } from '../../node/protocolServerHandler.js';
+import { MissionControlAuthentication, MissionControlSealing, sealMissionControlCredential } from '../../node/missionControl/missionControlAuthentication.js';
+import type { MissionControlControlVerifier, IMissionControlSpawn } from '../../node/missionControl/missionControlControl.js';
+import { MissionControlProtocolServer } from '../../node/missionControl/missionControlProtocolServer.js';
+import { ProtocolServerHandler, type IGitHubEnvironmentServerAccess, type IProtocolServerConfig } from '../../node/protocolServerHandler.js';
 import { NullAgentHostClientForwardingService } from '../../node/agentHostClientForwarding.js';
 import { MockDevContainerService } from '../common/mockDevContainerService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
@@ -94,6 +105,69 @@ class Wire extends Disposable implements IProtocolTransport {
 	}
 }
 
+/** The host's end of a relay lane, authenticated as the environment's owner. */
+class RelayLane extends Wire {
+	readonly relayClientId = generateUuid();
+	authenticated = true;
+	private readonly _expire = this._register(new Emitter<void>());
+	readonly onDidRelayAuthenticationExpire = this._expire.event;
+	get relayAuthentication() { return { authenticated: this.authenticated, resource: 'https://api.github.com', owner: '1' }; }
+
+	constructor(readonly relayPassive = false) { super(); }
+
+	expire(): void {
+		this.authenticated = false;
+		this._expire.fire();
+	}
+}
+
+/** Joins both production relay transports. Only the Web PubSub service between them is simulated; `deliver` can lose its messages. */
+async function createRelay(store: Pick<DisposableStore, 'add'>, clientId: string, deliver: (data: object) => boolean) {
+	const [owner, resource, prefix] = ['123', 'https://api.github.com', 'user.123.env.test'];
+	const groups = new Map<string, (data: object) => void>();
+	const accept = (receive: (data: string) => void) => {
+		let sequenceId = 0;
+		const send = (frame: object) => receive(JSON.stringify(frame));
+		queueMicrotask(() => send({ type: 'system', event: 'connected' }));
+		return (text: string) => queueMicrotask(() => {
+			const { type, group, ackId, data } = JSON.parse(text) as { type: string; group: string; ackId?: number; data: object };
+			if (type === 'joinGroup') {
+				groups.set(group, data => send({ type: 'message', from: 'group', fromUserId: owner, group, dataType: 'json', sequenceId: ++sequenceId, data }));
+			} else if (type === 'sendToGroup' && deliver(data)) {
+				groups.get(group)?.(data);
+			}
+			if (ackId !== undefined) {
+				send({ type: 'ack', ackId, success: true });
+			}
+		});
+	};
+	await MissionControlSealing.ready();
+	const sealing = store.add(new MissionControlSealing());
+	const key = sealing.advertisedKeys.find(key => key.use === 'auth-token')!;
+	const host = new EventEmitter();
+	const server = store.add(new MissionControlProtocolServer(
+		{ url: 'wss://relay.test/', access_token: 'test', groups: { control: `${prefix}.control` } }, owner, 'test',
+		new class extends mock<MissionControlControlVerifier>() {
+			override verify(request: IMissionControlSpawn) { return request; }
+		}(),
+		() => Object.assign(host, { send: accept(data => host.emit('message', data)), close() { } }), error => { throw error; },
+		() => new MissionControlAuthentication(sealing, owner, resource, async () => Response.json({ id: Number(owner), type: 'User' }), false), sealing.rootMeta,
+	));
+	await server.connect();
+	const lane = `${prefix}.client.${clientId}`;
+	return {
+		server, authentication: { resource, token: await sealMissionControlCredential({ resource, token: 'test', key: { ...key, use: 'auth-token' } }) },
+		createTransport: () => store.add(new WebPubSubRelayTransport({
+			clientConnectionKind: AgentHostClientConnectionKind.MissionControl, clientId, url: 'wss://relay.test/', toHostGroup: `${lane}.to-host`, joinGroups: [`${lane}.broadcast`, `${lane}.to-client`],
+			webSocketFactory: () => {
+				const socket: IWebSocketLike = { onopen: null, onmessage: null, onclose: null, onerror: null, close() { }, send: accept(data => socket.onmessage?.({ data })) };
+				groups.get(`${prefix}.control`)?.({ kind: 'spawn_request', client_id: clientId });
+				return socket;
+			},
+		}, new NullLogService())),
+	};
+}
+
 suite('AHP windowed TCP', function () {
 	this.timeout(20_000);
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -121,6 +195,10 @@ suite('AHP windowed TCP', function () {
 			override addSubscriber(): void { }
 			override unsubscribe(): void { }
 			override dispatchAction(): void { }
+			override async authenticate(params: AuthenticateParams, scope?: IAgentHostAuthenticationScope) {
+				await scope?.authenticate(params, [params.resource]);
+				return { authenticated: true };
+			}
 			override async subscribe(resource: URI) {
 				const snapshot = state.getSnapshot(resource.toString());
 				assert.ok(snapshot);
@@ -130,9 +208,9 @@ suite('AHP windowed TCP', function () {
 		const managedSettings = store.add(new AgentHostManagedSettingsService());
 		const clientConnections = store.add(new AgentHostClientConnectionService());
 		const devContainers = store.add(new MockDevContainerService());
-		function listener(): Emitter<IProtocolTransport> {
+		function listener(config: IProtocolServerConfig = {}, server?: IProtocolServer): Emitter<IProtocolTransport> {
 			const connections = store.add(new Emitter<IProtocolTransport>());
-			store.add(new ProtocolServerHandler(service, state, { onConnection: connections.event, address: 'test', dispose() { } }, {},
+			store.add(new ProtocolServerHandler(service, state, server ?? { onConnection: connections.event, address: 'test', dispose() { } }, config,
 				store.add(new AgentHostFileSystemProvider()), log, NullTelemetryService,
 				managedSettings, clientConnections, devContainers, NullAgentHostOTelService, createTestChatOwnershipService(state), createTestAgentHostProxyResolver(), NullAgentHostClientForwardingService));
 			return connections;
@@ -158,9 +236,10 @@ suite('AHP windowed TCP', function () {
 			connections.fire(remote);
 			return local;
 		}
-		const client = store.add(new AgentHostProtocolClient('tcp-test', () => wire = transport(), {
-			clientId: 'tcp-client', loadEstimator: { hasHighLoad: () => false },
+		const createClient = (clientId: string, createTransport: () => IProtocolTransport, authentication?: AuthenticateParams) => store.add(new AgentHostProtocolClient('tcp-test', createTransport, {
+			clientId, loadEstimator: { hasHighLoad: () => false },
 			reconnectPolicy: { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 },
+			resolveInitialAuthentication: authentication && (async () => authentication),
 		}, log, new class extends mock<IAgentHostResourceService>() {
 			override connectionClosed(): void { }
 		}(), new TestConfigurationService(), NullTelemetryService,
@@ -174,10 +253,19 @@ suite('AHP windowed TCP', function () {
 				override readonly onDidRefetchAssignments = Event.None;
 				override async getCurrentExperiments(): Promise<string[] | undefined> { return undefined; }
 			}()));
+		const client = createClient('tcp-client', () => wire = transport());
 		await client.connect();
 		return {
-			client, log, get wire() { return wire; }, port: address.port, newTransport: transport,
+			client, createClient, listener, log, get wire() { return wire; }, port: address.port, newTransport: transport,
 			newListenerTransport: () => transport(listener()),
+			async connect(remote: Wire & IProtocolTransport, config: IProtocolServerConfig): Promise<Wire> {
+				const local = store.add(new Wire());
+				local.peer = store.add(remote);
+				remote.peer = local;
+				listener(config).fire(remote);
+				await local.request({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientId: remote.relayClientId ?? 'direct', protocolVersions: ['1.0.0'] } });
+				return local;
+			},
 			open: () => client.openTcpConnection({ host: '127.0.0.1', port: address.port }),
 		};
 	}
@@ -213,6 +301,148 @@ suite('AHP windowed TCP', function () {
 		});
 		wire.send({ jsonrpc: '2.0', method: 'unsubscribe', params: { channel } });
 		assert.deepStrictEqual(result, {});
+	});
+
+	const requestServer = { jsonrpc: '2.0', id: 2, method: RequestGitHubEnvironmentServerExtensionMethod, params: {} } as const;
+	const failure = (promise: Promise<unknown>) => promise.then(() => 'succeeded', error => error instanceof ProtocolError ? error.code : String(error));
+
+	test('an approved relay client reaches only the offered server until access is withdrawn or its authentication expires', async () => {
+		const h = await harness(() => assert.fail('A relay client must not reach a destination it names'));
+		const sockets: Socket[] = [];
+		const connected = store.add(new Emitter<void>());
+		const server = createServer({ allowHalfOpen: true }, socket => {
+			sockets.push(socket);
+			socket.on('error', () => { });
+			connected.fire();
+		});
+		const socketPath = createRandomIPCHandle();
+		server.listen(socketPath);
+		await once(server, 'listening');
+		store.add(toDisposable(() => server.close()));
+		let withdrawal = store.add(new CancellationTokenSource());
+		let id = 10;
+		const lane = new RelayLane();
+		const wire = await h.connect(lane, {
+			gitHubEnvironmentServer: { requestAccess: async () => ({ socketPath, connectionToken: 'token', withdrawn: withdrawal.token }) },
+		});
+		const open = async (channel: string) => {
+			const accepted = Event.toPromise(connected.event);
+			await wire.request({ jsonrpc: '2.0', id: id++, method: 'createTcpConnection', params: { channel, host: '127.0.0.1', port: h.port } });
+			await accepted;
+			await wire.request({ jsonrpc: '2.0', id: id++, method: 'subscribe', params: { channel, flowControl: { receive: agentHostTcpReceiveLimits } } });
+		};
+
+		const closesStream = async (socket: Socket, action: () => void) => {
+			const reset = Event.toPromise(Event.filter(wire.onMessage, message => isJsonRpcNotification(message) && (message.method as string) === 'tcp/reset'));
+			const closed = once(socket.resume().on('end', () => socket.end()), 'close');
+			action();
+			await Promise.all([reset, closed]);
+		};
+
+		const beforeApproval = await failure(open('ahp-tcp:/early'));
+		const granted = await wire.request(requestServer);
+		await open('ahp-tcp:/open');
+		const opening = failure(open('ahp-tcp:/opening'));
+		await Promise.resolve();
+		await closesStream(sockets[0], () => withdrawal.cancel());
+		const afterWithdrawal = [await opening, await failure(open('ahp-tcp:/late')), await failure(wire.request({ ...requestServer, id: id++ }))];
+		const ping = await wire.request({ jsonrpc: '2.0', id: id++, method: 'ping', params: {} });
+		withdrawal = store.add(new CancellationTokenSource());
+		await wire.request({ ...requestServer, id: id++ });
+		await open('ahp-tcp:/again');
+		await closesStream(sockets[sockets.length - 1], () => lane.expire());
+		lane.authenticated = true;
+		const afterExpiry = await failure(wire.request({ jsonrpc: '2.0', id: id++, method: 'createTcpConnection', params: { channel: 'ahp-tcp:/expired', host: '127.0.0.1', port: h.port } }));
+
+		assert.deepStrictEqual({ beforeApproval, granted, afterWithdrawal, ping, afterExpiry }, {
+			beforeApproval: JsonRpcErrorCodes.MethodNotFound,
+			granted: { connectionToken: 'token' },
+			afterWithdrawal: [AhpErrorCodes.TcpConnectionOpenFailed, JsonRpcErrorCodes.MethodNotFound, AhpErrorCodes.PermissionDenied],
+			ping: null, afterExpiry: JsonRpcErrorCodes.MethodNotFound,
+		});
+		wire.drop();
+	});
+
+	test('only an authenticated, writable and still connected relay client is given access to the offered server', async () => {
+		const h = await harness(() => { });
+		const access: IGitHubEnvironmentServerAccess = { socketPath: createRandomIPCHandle(), connectionToken: 'token', withdrawn: CancellationToken.None };
+		const attempt = async <T extends Wire & IProtocolTransport>(remote: T, decide?: (remote: T) => IGitHubEnvironmentServerAccess | undefined) => {
+			const asked = new DeferredPromise<CancellationToken>();
+			const decision = new DeferredPromise<IGitHubEnvironmentServerAccess | undefined>();
+			const wire = await h.connect(remote, {
+				gitHubEnvironmentServer: { requestAccess: (_client, token) => { asked.complete(token); return decision.p; } },
+			});
+			const outcome = failure(wire.request(requestServer));
+			if (decide) {
+				const token = await asked.p;
+				decision.complete(decide(remote));
+				if (remote.closed) {
+					return { cancelled: token.isCancellationRequested, sent: remote.sent.length };
+				}
+			}
+			const requested = await outcome;
+			if (decide && remote instanceof RelayLane) {
+				remote.authenticated = true;
+			}
+			const opened = await failure(wire.request({ jsonrpc: '2.0', id: 3, method: 'createTcpConnection', params: { channel: 'ahp-tcp:/refused', host: '127.0.0.1', port: h.port } }));
+			return { asked: asked.isSettled, requested, opened };
+		};
+		const unauthenticated = new RelayLane();
+		unauthenticated.authenticated = false;
+
+		assert.deepStrictEqual({
+			direct: await attempt(new Wire()),
+			unauthenticated: await attempt(unauthenticated),
+			passive: await attempt(new RelayLane(true)),
+			refused: await attempt(new RelayLane(), () => undefined),
+			withdrawn: await attempt(new RelayLane(), () => ({ ...access, withdrawn: CancellationToken.Cancelled })),
+			expired: await attempt(new RelayLane(), remote => { remote.expire(); return access; }),
+			disconnected: await attempt(new RelayLane(), remote => { remote.peer.drop(); return access; }),
+		}, {
+			direct: { asked: false, requested: AhpErrorCodes.PermissionDenied, opened: 'succeeded' },
+			unauthenticated: { asked: false, requested: AhpErrorCodes.AuthRequired, opened: AhpErrorCodes.AuthRequired },
+			passive: { asked: false, requested: JsonRpcErrorCodes.InvalidRequest, opened: JsonRpcErrorCodes.InvalidRequest },
+			refused: { asked: true, requested: AhpErrorCodes.PermissionDenied, opened: JsonRpcErrorCodes.MethodNotFound },
+			withdrawn: { asked: true, requested: AhpErrorCodes.PermissionDenied, opened: JsonRpcErrorCodes.MethodNotFound },
+			expired: { asked: true, requested: AhpErrorCodes.AuthRequired, opened: JsonRpcErrorCodes.MethodNotFound },
+			disconnected: { cancelled: true, sent: 1 },
+		});
+	});
+
+	test('streams to the offered server work over Mission Control, and fail instead of skipping data that the relay lost', async () => {
+		const h = await harness(() => { });
+		const input = randomBytes(5 * 1024 * 1024 + 1);
+		const socketPath = createRandomIPCHandle();
+		const server = createServer({ allowHalfOpen: true }, socket => socket.on('error', () => { }).pipe(socket));
+		server.listen(socketPath);
+		await once(server, 'listening');
+		store.add(toDisposable(() => server.close()));
+		let lost = false;
+		const relay = await createRelay(store, 'relay-client', data => !lost || !JSON.stringify(data).includes('"tcp/data"') || (lost = false));
+		h.listener({
+			relayRootMeta: {}, scopedRelayCredentials: true,
+			gitHubEnvironmentServer: { requestAccess: async () => ({ socketPath, connectionToken: 'token', withdrawn: CancellationToken.None }) },
+		}, relay.server);
+		const client = h.createClient('relay-client', relay.createTransport, relay.authentication);
+		await client.connect();
+		const { connectionToken, openStream } = await client.acquireGitHubEnvironmentServer(CancellationToken.None);
+
+		const stream = store.add(await openStream());
+		const output = readAll(stream);
+		for (let offset = 0; offset < input.byteLength; offset += 1024 * 1024) {
+			await stream.write(VSBuffer.wrap(input.subarray(offset, offset + 1024 * 1024)));
+		}
+		await stream.end();
+		const echoed = (await output).equals(input);
+
+		for (const next of [(stream: IAgentHostTcpConnection) => stream.write(VSBuffer.fromString('next')), (stream: IAgentHostTcpConnection) => stream.end()]) {
+			const damaged = store.add(await openStream());
+			lost = true;
+			void damaged.write(VSBuffer.fromString('lost')).then(() => next(damaged)).catch(() => { });
+			await assert.rejects(readAll(damaged));
+		}
+		await client.ping();
+		assert.deepStrictEqual({ connectionToken, echoed }, { connectionToken: 'token', echoed: true });
 	});
 
 	test('clients do not open TCP destinations without an advertised capability', async () => {

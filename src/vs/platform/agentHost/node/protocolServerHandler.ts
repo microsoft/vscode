@@ -25,7 +25,7 @@ import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
 import { disposableTimeout, raceCancellationError, raceTimeout, SequencerByKey } from '../../../base/common/async.js';
-import { cancelOnDispose, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { cancelOnDispose, CancellationTokenSource, type CancellationToken } from '../../../base/common/cancellation.js';
 import { agentDecisionErrorData, agentDecisionsRequestValidator, type IAgentDecisionsResult } from '../common/agentDecisions.js';
 import { lstat, realpath, stat } from 'fs/promises';
 import { parseSessionDbUri } from '../common/sessionDbUri.js';
@@ -71,7 +71,7 @@ import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type AutomationOperationPrecondition, type IAgentService } from '../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, RequestGitHubEnvironmentServerExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionCommandMap, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -532,6 +532,8 @@ interface IConnectedClient {
 	devContainers?: DevContainerAgentHostProtocol;
 	/** Delivers the client's forwarding notifications while the agent host forwards its agents. */
 	forwarding?: { readonly onData: Emitter<{ readonly connection: number; readonly data: VSBuffer }>; readonly onClose: Emitter<number> };
+	/** The VS Code Server this connection was given access to. Never carried over to another connection. */
+	gitHubEnvironmentServer?: IGitHubEnvironmentServerAccess;
 	readonly clientId: string;
 	readonly clientInfo: Implementation | undefined;
 	/** Replaced when the client reports a new assignment context. */
@@ -775,6 +777,11 @@ export interface IProtocolServerConfig {
 	 * client. Never offered to direct clients.
 	 */
 	readonly devTunnel?: IProtocolServerDevTunnel;
+	/**
+	 * Lets relay clients ask for access to a VS Code Server next to this host. Off unless the host's composition
+	 * supplies it, and never offered to direct or read-only clients.
+	 */
+	readonly gitHubEnvironmentServer?: IProtocolServerGitHubEnvironmentServer;
 	/** The build advertised with the upgrade method. Defaults to this process's build. */
 	readonly build?: IAgentHostBuild;
 }
@@ -803,6 +810,29 @@ export interface IProtocolServerDevTunnel {
 	stop(checkAuthorization: () => void): Promise<void>;
 	/** Asks the user of this host's application to sign in to Dev Tunnels, so that {@link share} can succeed. */
 	requestSignIn(checkAuthorization: () => void): Promise<void>;
+}
+
+/** A VS Code Server that one relay client may reach until access is withdrawn. */
+export interface IGitHubEnvironmentServerAccess {
+	/**
+	 * A Unix domain socket in a private directory, or a local named pipe, so that no other user of this machine can
+	 * connect to the server or take its place. Never sent to the client.
+	 */
+	readonly socketPath: string;
+	/** The server's own connection token, which each of the client's connections still has to present to it. */
+	readonly connectionToken: string;
+	/** Cancelled when the owner withdraws access, when it expires and when the server exits. Closes the client's streams. */
+	readonly withdrawn: CancellationToken;
+}
+
+export interface IProtocolServerGitHubEnvironmentServer {
+	/**
+	 * Decides whether this client, already authenticated as the environment's owner, may reach a VS Code Server. A person
+	 * can take minutes to answer. Resolves to `undefined` when refused. Clients ask for every resolution, so answer a
+	 * client that still has access with the same object, and concurrent requests of a client with one question.
+	 * @param token Cancelled when the client disconnects.
+	 */
+	requestAccess(client: { readonly clientId: string; readonly clientInfo: Implementation | undefined }, token: CancellationToken): Promise<IGitHubEnvironmentServerAccess | undefined>;
 }
 
 /**
@@ -982,6 +1012,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					this._clearScopedModels(client);
 					const expired = this._chatViews(client);
 					client.expiredChatViews = new Map([...expired].map(([channel, view]) => [channel, this._createChatView(client!, channel, view.count)]));
+					client.gitHubEnvironmentServer = undefined;
+					// Releasing them below would leave the client's ends open.
+					client.channels.tcp.closeAll(new Error('Relay identity authentication expired'));
 					this._releaseClientSubscriptions(client, record, true);
 					this._reconcileActiveClientSubscriptions(client);
 					this._rejectPendingReverseRequestsForConnection(client, new ProtocolError(AHP_AUTH_REQUIRED, 'Relay identity authentication expired'));
@@ -1218,6 +1251,28 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _getDevTunnelMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostDevTunnelCapabilityMetaKey> {
 		const devTunnel = this._config.devTunnel;
 		return devTunnel && this._servesDevTunnel(transport) ? { [AgentHostDevTunnelCapabilityMetaKey]: devTunnel.status } : {};
+	}
+
+	/** Asks the host's composition for access and binds it to this connection. Neither chat nor authentication implies it. */
+	private async _requestGitHubEnvironmentServer(client: IConnectedClient): Promise<IAgentHostExtensionCommandMap[typeof RequestGitHubEnvironmentServerExtensionMethod]['result']> {
+		const server = this._config.gitHubEnvironmentServer;
+		// Only the environment's owner can authenticate a relay connection, and direct connections have no relay identity.
+		if (!server || client.transport.relayAuthentication?.authenticated !== true) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'VS Code Server access is not available on this connection');
+		}
+		const checkAuthorization = this._captureRelayAuthorization(client);
+		const token = cancelOnDispose(client.disposables);
+		const access = await raceCancellationError(server.requestAccess({ clientId: client.clientId, clientInfo: client.clientInfo }, token), token);
+		// The decision can outlive this client's credential and even the access itself.
+		checkAuthorization();
+		if (!access || access.withdrawn.isCancellationRequested) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'VS Code Server access was not granted');
+		}
+		if (client.gitHubEnvironmentServer !== access) {
+			client.gitHubEnvironmentServer = access;
+			client.disposables.add(access.withdrawn.onCancellationRequested(() => client.channels.tcp.closeAll(new Error('VS Code Server access was withdrawn'))));
+		}
+		return { connectionToken: access.connectionToken };
 	}
 
 	/** The capabilities whose status can change while a client connects, reported as of the response. */
@@ -2721,6 +2776,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 */
 	private readonly _requestHandlers: RequestHandlerMap = {
 		createTcpConnection: async (client, params) => {
+			const server = client.gitHubEnvironmentServer;
+			if (server && !server.withdrawn.isCancellationRequested) {
+				return client.channels.tcp.create(params, server.socketPath);
+			}
 			if (!this._supportsTcpConnections(client.transport)) {
 				throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not available to relay clients: createTcpConnection');
 			}
@@ -5136,6 +5195,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return method === ShareDevTunnelExtensionMethod ? devTunnel.share(checkAuthorization)
 				: method === StopDevTunnelExtensionMethod ? devTunnel.stop(checkAuthorization)
 					: devTunnel.requestSignIn(checkAuthorization);
+		}
+		if (method === RequestGitHubEnvironmentServerExtensionMethod) {
+			return this._requestGitHubEnvironmentServer(client);
 		}
 		if (client.transport.relayClientId !== undefined) {
 			const request = this._config.extension?.requests.get(method);

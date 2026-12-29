@@ -36,6 +36,15 @@ Backend tests supply `IMissionControlOptions` directly to `MissionControlEnviron
 
 The backend setting's experimental feature tag does not restrict availability to development builds.
 
+### VS Code Server access for editor windows
+
+The proposed `workspace.resolveGitHubEnvironment` API lets the Remote - Tunnels extension connect an editor window to a GitHub Environment (authority `ghenv+<lowercase hex of the environment ID>`). No shipped host offers this. A host does so only when its composition sets `gitHubEnvironmentServer` in `IProtocolServerConfig`.
+
+- **Approval:** the client asks when a window resolves, never when chat connects. The composition decides, which can take minutes. Withdrawal and an expired sign-in close the streams and keep chat connected.
+- **Reach:** the host picks the one local socket that the client's streams connect to. Relay clients can't open any other TCP connection.
+- **Streams:** they are ordinary AHP TCP channels with a larger window, because the relay adds latency. A lost connection ends them without replay, and VS Code Server reconnects over the next one.
+- **Confidentiality:** the connection token and the editor's data are not sealed, so the relay service can read them. AHP transcripts redact both. Protect this traffic before offering a server to users.
+
 ### Disable mirrored repository metadata
 
 Set the unregistered, default-off `chat.agentHost.experimentalMissionControl.disableRepositoryMetadata` setting to `true` in the host owner's local User settings to skip repository resolution and omit the `project` field from newly registered mirrored sessions. Application user settings also apply; workspace, workspace-folder, remote-user, and default values cannot enable it. Session actions and SDK metadata continue to be mirrored, and local AHP project identity and the environment's project catalogue are unchanged.

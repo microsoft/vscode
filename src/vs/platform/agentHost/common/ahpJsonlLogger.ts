@@ -449,7 +449,7 @@ function redactAuthenticationRequest(message: Record<string, unknown>): Record<s
  * would otherwise be required to find every URI in a message payload.
  */
 function _ahpReplacer(this: unknown, _key: string, value: unknown): unknown {
-	if (_key === 'ownershipToken') {
+	if (_key === 'ownershipToken' || _key === 'connectionToken') {
 		return '<redacted>';
 	}
 	if (isRecord(value)) {

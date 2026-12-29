@@ -16,8 +16,7 @@ export const enum AgentHostTcpSupport {
 
 /**
  * Whether {@link IAgentConnection.openTcpConnection} can succeed on a
- * connection: the host advertises TCP and the transport preserves the message
- * sizes windowed delivery relies on (relay transports do not).
+ * connection: the host advertises TCP, which it never does to a relay client.
  */
 export function getAgentHostTcpSupport(connection: IAgentConnection | undefined, reader: IReader | undefined): AgentHostTcpSupport {
 	if (!connection) {

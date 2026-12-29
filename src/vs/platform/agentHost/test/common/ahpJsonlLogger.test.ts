@@ -470,6 +470,13 @@ suite('AhpJsonlLogger', () => {
 		}, { logged: '<redacted>', live: ['PRIVATE CLIENT CA'] });
 	});
 
+	test('redacts a VS Code Server connection token without modifying the live result', () => {
+		const response = { jsonrpc: '2.0', id: 1, result: { connectionToken: 'PRIVATE' } };
+		assert.deepStrictEqual({ logged: JSON.parse(stringifyAhpLogEntry(response)).result, live: response.result }, {
+			logged: { connectionToken: '<redacted>' }, live: { connectionToken: 'PRIVATE' },
+		});
+	});
+
 	test('redacts native MCP configurations, installation answers and preparation credentials without mutating messages', () => {
 		const messages = [
 			{ jsonrpc: '2.0', id: 1, method: 'vscode/addMcpServerConfiguration', params: { provider: 'copilotcli', name: 'docs', config: { type: 'http', url: 'https://example.com/?token=PRIVATE', headers: { Authorization: 'PRIVATE' } } } },
