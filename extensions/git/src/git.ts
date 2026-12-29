@@ -2578,22 +2578,22 @@ export class Repository {
 			env: { 'GIT_HTTP_USER_AGENT': this.git.userAgent }
 		};
 
-		if (options.remote) {
-			args.push(options.remote);
-
-			if (options.ref) {
-				args.push(options.ref);
-			}
-		} else if (options.all) {
-			args.push('--all');
-		}
-
 		if (options.prune) {
 			args.push('--prune');
 		}
 
 		if (typeof options.depth === 'number') {
 			args.push(`--depth=${options.depth}`);
+		}
+
+		if (options.remote) {
+			args.push('--', options.remote);
+
+			if (options.ref) {
+				args.push(options.ref);
+			}
+		} else if (options.all) {
+			args.push('--all');
 		}
 
 		if (options.silent) {
@@ -2626,7 +2626,7 @@ export class Repository {
 			args.push('--force');
 		}
 
-		args.push(options.remote);
+		args.push('--', options.remote);
 
 		const refspecs = options.tags.map(tag => `refs/tags/${tag}:refs/tags/${tag}`);
 		for (const chunk of splitInChunks(refspecs, MAX_CLI_LENGTH)) {
@@ -2655,6 +2655,9 @@ export class Repository {
 		}
 
 		if (remote && branch) {
+			if (remote.startsWith('-') || branch.startsWith('-')) {
+				throw new Error(`Invalid git pull argument: remote and branch cannot start with '-'`);
+			}
 			args.push(remote);
 			args.push(branch);
 		}
@@ -2739,12 +2742,14 @@ export class Repository {
 			args.push('--tags');
 		}
 
-		if (remote) {
-			args.push(remote);
-		}
-
-		if (name) {
-			args.push(name);
+		if (remote || name) {
+			args.push('--');
+			if (remote) {
+				args.push(remote);
+			}
+			if (name) {
+				args.push(name);
+			}
 		}
 
 		try {
@@ -3199,7 +3204,7 @@ export class Repository {
 			args.push('--tags');
 		}
 
-		args.push(remote);
+		args.push('--', remote);
 
 		const result = await this.exec(args, { cancellationToken: opts?.cancellationToken });
 
