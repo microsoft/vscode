@@ -367,28 +367,33 @@ suite('Webview shell messaging', () => {
 		const html = readFileSync(join(sourceDir, '../../browser/pre/index.html'), 'utf8');
 		const handler = html.match(/contentWindow\.addEventListener\('contextmenu', (?<handler>e => \{[\s\S]*?\r?\n\t{5}\})\);/)?.groups?.handler;
 		assert.ok(handler);
-		const showsWorkbenchMenu = (onElectron: boolean, touchOnly: boolean, button: number, defaultPrevented = false) => {
+		const dispatchContextMenu = (onElectron: boolean, touchOnly: boolean, button: number, defaultPrevented = false) => {
 			let posted = false;
+			let prevented = false;
 			new Function('onElectron', 'touchOnly', 'hostMessaging', `return ${handler};`)(onElectron, { matches: touchOnly }, { postMessage: () => { posted = true; } })(
-				{ defaultPrevented, button, clientX: 0, clientY: 0, target: null, preventDefault: () => { } });
-			return posted;
+				{ defaultPrevented, button, clientX: 0, clientY: 0, target: null, preventDefault: () => { prevented = true; } });
+			return { posted, prevented };
 		};
 
 		assert.deepStrictEqual({
 			// A long-press, a selection-handle release and a keyboard menu all report `button: -1`.
-			touchDeviceLongPressOrHandleRelease: showsWorkbenchMenu(false, true, -1),
-			touchDeviceRightClick: showsWorkbenchMenu(false, true, 2),
-			desktopBrowserRightClick: showsWorkbenchMenu(false, false, 2),
-			desktopBrowserKeyboardOrTouch: showsWorkbenchMenu(false, false, -1),
-			electronOnTouchDevice: showsWorkbenchMenu(true, true, -1),
-			handledByContent: showsWorkbenchMenu(false, false, 2, true),
+			touchDeviceLongPressOrHandleRelease: dispatchContextMenu(false, true, -1),
+			touchDevicePrimaryButton: dispatchContextMenu(false, true, 0),
+			touchDeviceMiddleButton: dispatchContextMenu(false, true, 1),
+			touchDeviceRightClick: dispatchContextMenu(false, true, 2),
+			desktopBrowserRightClick: dispatchContextMenu(false, false, 2),
+			desktopBrowserKeyboardOrTouch: dispatchContextMenu(false, false, -1),
+			electronOnTouchDevice: dispatchContextMenu(true, true, -1),
+			handledByContent: dispatchContextMenu(false, false, 2, true),
 		}, {
-			touchDeviceLongPressOrHandleRelease: false,
-			touchDeviceRightClick: true,
-			desktopBrowserRightClick: true,
-			desktopBrowserKeyboardOrTouch: true,
-			electronOnTouchDevice: true,
-			handledByContent: false,
+			touchDeviceLongPressOrHandleRelease: { posted: false, prevented: false },
+			touchDevicePrimaryButton: { posted: false, prevented: false },
+			touchDeviceMiddleButton: { posted: false, prevented: false },
+			touchDeviceRightClick: { posted: true, prevented: true },
+			desktopBrowserRightClick: { posted: true, prevented: true },
+			desktopBrowserKeyboardOrTouch: { posted: true, prevented: true },
+			electronOnTouchDevice: { posted: true, prevented: true },
+			handledByContent: { posted: false, prevented: false },
 		});
 	});
 
