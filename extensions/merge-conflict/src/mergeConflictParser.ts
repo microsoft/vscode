@@ -9,10 +9,10 @@ import TelemetryReporter from '@vscode/extension-telemetry';
 
 const startHeaderMarker = '<<<<<<<';
 const endFooterMarker = '>>>>>>>';
-const startHeaderRegex = /^(<{7,})(?: (.*))?$/;
-const commonAncestorsRegex = /^(\|{7,})(?: (.*))?$/;
+const startHeaderRegex = /^(<{7,})(?: ([\s\S]*))?$/;
+const commonAncestorsRegex = /^(\|{7,})(?: ([\s\S]*))?$/;
 const splitterRegex = /^(={7,})$/;
-const endFooterRegex = /^(>{7,})(?: (.*))?$/;
+const endFooterRegex = /^(>{7,})(?: ([\s\S]*))?$/;
 
 interface IScanMergedConflict {
 	markerLength: number;
