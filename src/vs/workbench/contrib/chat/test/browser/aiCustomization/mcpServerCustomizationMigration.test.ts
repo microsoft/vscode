@@ -8,6 +8,7 @@ import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
+import { Event } from '../../../../../../base/common/event.js';
 import { parse } from '../../../../../../base/common/jsonc.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
@@ -24,6 +25,7 @@ import { IFileWriteOptions, IStat } from '../../../../../../platform/files/commo
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
 import { TestSecretStorageService } from '../../../../../../platform/secrets/test/common/testSecretStorageService.js';
+import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IMcpServerConfiguration, McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { parseWorkspaceRootMcpConfiguration } from '../../../../../../platform/mcp/common/mcpWorkspaceConfiguration.js';
 import { StorageScope } from '../../../../../../platform/storage/common/storage.js';
@@ -374,9 +376,19 @@ suite('McpServerCustomizationMigration', () => {
 				override dispose() { }
 			}()));
 			const configurationService = new TestConfigurationService({ 'mcp.port': 8080 });
+			const allowedMcpServersService: IAllowedMcpServersService = {
+				_serviceBrand: undefined,
+				onDidChangeAllowedMcpServers: Event.None,
+				hasManagedAllowlist: false,
+				isAllowed: () => true,
+				isServerAllowedBeforeResolution: () => true,
+				isServerAllowed: () => true,
+				getServerPolicyVariableValues: () => [],
+			};
 			const assessment = await assessMcpServersForCopilotAgentHost(
 				mcpServers,
 				new TestConfigurationResolverService([], undefined, configurationService),
+				allowedMcpServersService,
 				'agent-host-copilotcli',
 				[],
 				LazyCollectionState.AllKnown,

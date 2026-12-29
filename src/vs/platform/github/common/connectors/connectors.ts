@@ -4,10 +4,27 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct } from '../../../../base/common/arrays.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { ApiRequestOptions } from '../client/request.js';
 
 /** OAuth permission requested by VS Code for explicit Connector management actions. */
 export const copilotConnectorsScope = 'write:plugin_gateway_connections';
+
+/** Public catalog names that do not use the `githubcopilot` prefix but may still be reported in telemetry. */
+const copilotConnectorTelemetryNames = new Set([
+	'kusto',
+	'microsoftlearndocsmcpserver',
+	'slack',
+	'workiqmcp',
+]);
+
+/**
+ * The Connector catalog name to report in telemetry: names with the public `githubcopilot` prefix or on the
+ * explicit allowlist, and `other` for every other name, which may identify a private Connector.
+ */
+export function toCopilotConnectorTelemetryName(name: string | undefined): string {
+	return name && (name.startsWith('githubcopilot') || copilotConnectorTelemetryNames.has(name)) ? name : 'other';
+}
 
 /**
  * The scopes of the account's GitHub Copilot credential without Copilot Connector authorization: those of its
@@ -134,11 +151,11 @@ export interface ConnectorConnectionResult {
 /** Connector catalog and connection management for an explicitly selected GitHub grant. */
 export interface IConnectorsClient {
 	/** GET /plugins: list eligible plugins and their connection status. */
-	getCatalog(signal: AbortSignal, options?: ApiRequestOptions): Promise<ConnectorCatalog>;
+	getCatalog(cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<ConnectorCatalog>;
 
 	/** PUT /connectors/managed/{name}/connection: establish or refresh a connection, returning any required consent link. */
-	connect(name: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<ConnectorConnectionResult>;
+	connect(name: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<ConnectorConnectionResult>;
 
 	/** DELETE /connectors/managed/{name}/connection: disconnect while leaving the connector available to reconnect. */
-	disconnect(name: string, signal: AbortSignal, options?: ApiRequestOptions): Promise<void>;
+	disconnect(name: string, cancellationToken: CancellationToken, options?: ApiRequestOptions): Promise<void>;
 }

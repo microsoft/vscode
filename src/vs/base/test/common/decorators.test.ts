@@ -138,7 +138,7 @@ suite('Decorators', () => {
 
 	test('throttle', () => {
 		const spy = sinon.spy();
-		const clock = sinon.useFakeTimers();
+		const clock = sinon.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
 		store.add(toDisposable(() => clock.restore()));
 		class ThrottleTest {
 			private _handle: Function;

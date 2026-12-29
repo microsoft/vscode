@@ -15,7 +15,6 @@ import { isCopilotAgentHostSessionType } from '../../../../../platform/agentHost
 
 export const MODEL_ENTRY_TEMPLATE_ID = 'model.entry.template';
 export const VENDOR_ENTRY_TEMPLATE_ID = 'vendor.entry.template';
-export const GROUP_ENTRY_TEMPLATE_ID = 'group.entry.template';
 
 const wordFilter = or(matchesBaseContiguousSubString, matchesWords);
 const CAPABILITY_REGEX = /@capability:\s*([^\s]+)/gi;
@@ -141,6 +140,7 @@ export class ChatModelsViewModel extends Disposable {
 	private readonly collapsedGroups = new Set<string>();
 	private searchValue: string = '';
 	private modelsSorted: boolean = false;
+	private hasRefreshed: boolean = false;
 
 	private _sessionType: string | undefined;
 
@@ -480,11 +480,18 @@ export class ChatModelsViewModel extends Disposable {
 	}
 
 	async refresh(): Promise<void> {
+		if (!this.hasRefreshed) {
+			// Show the models that are already resolved right away. Resolving every vendor can take long,
+			// or never finish when a single provider does not respond, and vendors that resolve without
+			// changes do not fire a change event. Later refreshes keep the listed models until resolved.
+			this.hasRefreshed = true;
+			this.refreshAllVendors();
+		}
 		await this.languageModelsService.selectLanguageModels({});
-		await this.refreshAllVendors();
+		this.refreshAllVendors();
 	}
 
-	private async refreshAllVendors(): Promise<void> {
+	private refreshAllVendors(): void {
 		this.languageModels = [];
 		this.languageModelGroupStatuses = [];
 		for (const vendor of this.getVendors()) {

@@ -33,7 +33,7 @@ import { IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
 import { AcceptToolConfirmationActionId, registerChatToolActions, SkipToolConfirmationActionId } from '../../../../contrib/chat/browser/actions/chatToolActions.js';
 import { getSubagentEditorResource, OpenSubagentChatActionViewItem } from '../../../../contrib/chat/browser/widget/chatContentParts/chatSubagentOpenChat.js';
 import { IChatProgress, IChatSubagentToolInvocationData, IChatToolInvocation } from '../../../../contrib/chat/common/chatService/chatService.js';
-import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatProgressAnimation, ChatProgressVerbosity, CollapsedToolsDisplayMode, ThinkingDisplayMode } from '../../../../contrib/chat/common/constants.js';
+import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatAgentLocation, ChatConfiguration, ChatProgressAnimation, ChatProgressVerbosity } from '../../../../contrib/chat/common/constants.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../../contrib/chat/common/languageModels.js';
 import { ChatModel, ChatRequestModel } from '../../../../contrib/chat/common/model/chatModel.js';
 import { ChatViewModel } from '../../../../contrib/chat/common/model/chatViewModel.js';
@@ -106,9 +106,9 @@ const scenarios: Record<string, Scenario> = {
 	PersistentCompletedAgentReadAfterSubagents: { phase: 'parallel', sectionTail: 'tool', persistentProgress: ChatProgressAnimation.Draw, description: 'Draw/Compact keeps the completed Read agent row after four active subagent pills, with one persistent footer saying 4 subagents running.' },
 	UnknownModel: { phase: 'running', model: 'unknown', description: 'The child is known to be running, but its model is not known yet. Do not invent a model name.' },
 	LateModelDiscovery: { phase: 'running', model: 'late', description: 'The worker starts without model metadata. Show Model publishes its identity while it is still running; the existing pill must update without waiting for completion.' },
-	MatchingParentModel: { phase: 'running', model: 'same', description: 'The child and parent have the same canonical model. The redundant inline model label is hidden.' },
+	MatchingParentModel: { phase: 'running', model: 'same', description: 'The child shows its model inline even when it uses the same model as the parent.' },
 	AutoParentConcreteChild: { phase: 'running', model: 'autoParent', description: 'The parent selected Auto. The known concrete child model remains useful information and is shown.' },
-	MatchingByokModel: { phase: 'running', model: 'byokSame', description: 'The child display name includes its provider, but its canonical model matches the parent. The inline label stays hidden.' },
+	MatchingByokModel: { phase: 'running', model: 'byokSame', description: 'The child shows its provider and model name even when its model matches the parent.' },
 	CreatedPeerChat: { phase: 'peerChat', description: 'create_session(currentSession) creates a peer chat, not a child task. Its structured result is a chat link after the final answer.' },
 	CreatedIndependentSession: { phase: 'independentSession', description: 'create_session(independent) creates a separate session. Its structured result is a session link, not a subagent progress pill.' },
 	NarrowBackgroundRunning: { phase: 'running', narrow: true, description: 'The same live child pill in a narrow pane: task, model, and latest tool must remain usable without horizontal overflow.' },
@@ -219,8 +219,6 @@ async function renderLifecycle(context: ComponentFixtureContext, name: string, s
 	const children = new ResourceMap<Child>();
 	let inspectedChild: Child | undefined;
 	const config = instantiationService.get(IConfigurationService) as TestConfigurationService;
-	config.setUserConfiguration(ChatConfiguration.ThinkingStyle, ThinkingDisplayMode.Collapsed);
-	config.setUserConfiguration('chat.agent.thinking.collapsedTools', CollapsedToolsDisplayMode.Always);
 	config.setUserConfiguration(ChatConfiguration.ThinkingGenerateTitles, false);
 	config.setUserConfiguration(ChatConfiguration.ThinkingPhrases, { mode: 'replace', phrases: ['Working'] });
 	config.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, true);
@@ -309,9 +307,10 @@ async function renderLifecycle(context: ComponentFixtureContext, name: string, s
 		}
 		return child;
 	};
+	const childModelName = scenario.model === 'byokSame' ? 'OpenRouter/Amazon: Nova Micro 1.0' : scenario.model === 'same' ? parentModelName : 'GPT-5.6 Sol';
 	const setChildModel = (child: Child) => {
 		child.data.modelId = scenario.model === 'same' || scenario.model === 'byokSame' ? parentModelId : 'agent-host-copilotcli:gpt-5.6-sol';
-		child.data.modelName = scenario.model === 'byokSame' ? 'OpenRouter/Amazon: Nova Micro 1.0' : scenario.model === 'same' ? parentModelName : 'GPT-5.6 Sol';
+		child.data.modelName = childModelName;
 	};
 	const notifyChild = (child: Child) => {
 		child.invocation.notifyToolSpecificDataChanged();
@@ -705,8 +704,8 @@ async function renderLifecycle(context: ComponentFixtureContext, name: string, s
 	}
 	const pill = preview.querySelector<HTMLElement>('.chat-subagent-pill-widget');
 	if (pill) {
-		const expectedModel = scenario.model === 'unknown' || scenario.model === 'late' || scenario.model === 'same' || scenario.model === 'byokSame' ? '' : 'GPT-5.6 Sol';
-		const displayedModel = pill.querySelector('.chat-subagent-pill-model')?.textContent ?? '';
+		const expectedModel = scenario.model === 'unknown' || scenario.model === 'late' ? '' : childModelName;
+		const displayedModel = pill.querySelector('.chat-subagent-pill-model:not(.hidden)')?.textContent ?? '';
 		if (displayedModel !== expectedModel) {
 			throw new Error(`${name}: expected inline model "${expectedModel}", got "${displayedModel}"`);
 		}

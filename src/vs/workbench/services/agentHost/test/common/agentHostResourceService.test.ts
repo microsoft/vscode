@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { FileOperationError, FileOperationResult, IFileService } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import {
 	AgentHostAccessMode,
@@ -19,6 +21,8 @@ import {
 	AgentHostResourcePermissionError,
 	LOCAL_AGENT_HOST_RESOURCE_IDENTITY,
 } from '../../../../../platform/agentHost/common/agentHostResourceService.js';
+import { ContentEncoding, ResourceCopyParams, ResourceMoveParams } from '../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { ROOT_STATE_URI } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { AgentHostResourceService } from '../../common/agentHostResourceService.js';
 import { ITextModelService } from '../../../../../editor/common/services/resolverService.js';
 
@@ -48,6 +52,7 @@ function createStubFileService(opts?: {
 	realpathReturns?: (uri: URI) => URI | undefined;
 }): IFileService {
 	return {
+		canHandleResource: async () => true,
 		realpath: async (resource: URI) => opts?.realpathReturns ? opts.realpathReturns(resource) : resource,
 	} as unknown as IFileService;
 }
@@ -60,7 +65,7 @@ suite('AgentHostResourceService', () => {
 		if (initial) {
 			void config.setUserConfiguration(AgentHostLocalFilePermissionsSettingId, initial);
 		}
-		const service = disposables.add(new AgentHostResourceService(config, fileService, stubTextModelService, new NullLogService()));
+		const service = disposables.add(new AgentHostResourceService(config, Object.assign({ canHandleResource: async () => true }, fileService), stubTextModelService, new NullLogService()));
 		return { service, config };
 	}
 
@@ -400,6 +405,232 @@ suite('AgentHostResourceService', () => {
 			nestedMissingThroughSymlink: false,
 			oneLevelMissingThroughSymlink: false,
 			nestedMissingInsideGrant: true,
+		});
+	});
+
+	function describeOutcome(promise: Promise<unknown>): Promise<string> {
+		return promise.then(
+			() => 'ok',
+			err => !(err instanceof AgentHostResourcePermissionError) ? String(err)
+				: err.request ? `denied ${URI.parse(err.request.uri).path}`
+					: 'denied without request',
+		);
+	}
+
+	const notFound = () => new FileOperationError('not found', FileOperationResult.FILE_NOT_FOUND);
+
+	suite('move and copy with nested symlinks', () => {
+		/**
+		 * `/safe/src/docs` links to `/safe/docs`, which links back to `/safe/src`
+		 * and optionally to `/sensitive` through `leak` or to the missing
+		 * `/safe/gone` through `broken`. Paths map to their realpath by
+		 * substituting symlink prefixes until none applies.
+		 */
+		function createTreeFileService(extraLink: 'leak' | 'broken' | undefined, operations: string[]): IFileService {
+			const links: Record<string, string> = {
+				'/safe/src/docs': '/safe/docs',
+				'/safe/docs/loop': '/safe/src',
+				'/safe/docs/leak': '/sensitive',
+				'/safe/docs/broken': '/safe/gone',
+			};
+			const directories: Record<string, Array<{ name: string; isDirectory: boolean; isSymbolicLink?: boolean }>> = {
+				'/safe/src': [
+					{ name: 'file.txt', isDirectory: false },
+					{ name: 'docs', isDirectory: true, isSymbolicLink: true },
+				],
+				'/safe/docs': [
+					{ name: 'loop', isDirectory: true, isSymbolicLink: true },
+					...(extraLink ? [{ name: extraLink, isDirectory: extraLink === 'leak', isSymbolicLink: true }] : []),
+				],
+				'/sensitive': [{ name: 'secret.txt', isDirectory: false }],
+			};
+			const realpath = (path: string): string => {
+				for (const [link, target] of Object.entries(links)) {
+					if (path === link || path.startsWith(link + '/')) {
+						return realpath(target + path.slice(link.length));
+					}
+				}
+				return path;
+			};
+			return {
+				realpath: async (resource: URI) => {
+					const real = realpath(resource.path);
+					if (real.startsWith('/safe/gone')) {
+						throw notFound();
+					}
+					return URI.file(real);
+				},
+				stat: async (resource: URI) => {
+					const separator = resource.path.lastIndexOf('/');
+					if (!links[realpath(resource.path.slice(0, separator)) + resource.path.slice(separator)]) {
+						throw notFound();
+					}
+					return { resource, isSymbolicLink: true };
+				},
+				resolve: async (resource: URI) => ({
+					resource,
+					isDirectory: !!directories[realpath(resource.path)],
+					children: directories[realpath(resource.path)]?.map(child => ({ ...child, resource: URI.joinPath(resource, child.name) })),
+				}),
+				move: async (source: URI, target: URI) => { operations.push(`move ${source.path} ${target.path}`); },
+				copy: async (source: URI, target: URI) => { operations.push(`copy ${source.path} ${target.path}`); },
+			} as unknown as IFileService;
+		}
+
+		async function runOperations(extraLink: 'leak' | 'broken' | undefined) {
+			const operations: string[] = [];
+			const { service } = createService({
+				'host': {
+					[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+				},
+			}, createTreeFileService(extraLink, operations));
+			const params: ResourceMoveParams & ResourceCopyParams = { channel: ROOT_STATE_URI, source: URI.file('/safe/src').toString(), destination: URI.file('/safe/dest').toString() };
+			return {
+				move: await describeOutcome(service.move('host', params)),
+				copy: await describeOutcome(service.copy('host', params)),
+				operations,
+			};
+		}
+
+		test('rejects a symlink inside a linked directory that resolves outside the grant', async () => {
+			assert.deepStrictEqual(await runOperations('leak'), {
+				move: 'denied /safe/src/docs/leak',
+				copy: 'denied /safe/src/docs/leak',
+				operations: [],
+			});
+		});
+
+		test('allows a dangling symlink inside the tree', async () => {
+			assert.deepStrictEqual(await runOperations('broken'), {
+				move: 'ok',
+				copy: 'ok',
+				operations: ['move /safe/src /safe/dest', 'copy /safe/src /safe/dest'],
+			});
+		});
+
+		test('allows symlinks, including cycles, that resolve inside the grant', async () => {
+			assert.deepStrictEqual(await runOperations(undefined), {
+				move: 'ok',
+				copy: 'ok',
+				operations: ['move /safe/src /safe/dest', 'copy /safe/src /safe/dest'],
+			});
+		});
+	});
+
+	test('dangling symlinks are denied without a permission request', async () => {
+		// `/safe/dangling` is a symlink whose target does not exist; `/safe/new`
+		// does not exist at all.
+		const writes: string[] = [];
+		const fileService = {
+			realpath: async (resource: URI) => {
+				if (resource.path.startsWith('/safe/dangling') || resource.path.startsWith('/safe/new')) {
+					throw notFound();
+				}
+				return resource;
+			},
+			stat: async (resource: URI) => {
+				if (resource.path !== '/safe/dangling') {
+					throw notFound();
+				}
+				return { resource, isSymbolicLink: true };
+			},
+			writeFile: async (resource: URI) => { writes.push(resource.path); },
+		} as unknown as IFileService;
+		const { service } = createService({
+			'host': {
+				[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+			},
+		}, fileService);
+		const write = (path: string) => service.write('host', { channel: ROOT_STATE_URI, uri: URI.file(path).toString(), data: 'x', encoding: ContentEncoding.Utf8 });
+
+		assert.deepStrictEqual({
+			writeThroughDangling: await describeOutcome(write('/safe/dangling')),
+			writeBelowDangling: await describeOutcome(write('/safe/dangling/file.txt')),
+			requestDangling: await describeOutcome(service.request('host', { channel: ROOT_STATE_URI, uri: URI.file('/safe/dangling').toString(), write: true })),
+			writeNewNestedFile: await describeOutcome(write('/safe/new/dir/file.txt')),
+			pending: service.allPending.get().length,
+			writes,
+		}, {
+			writeThroughDangling: 'denied without request',
+			writeBelowDangling: 'denied without request',
+			requestDangling: 'denied without request',
+			writeNewNestedFile: 'ok',
+			pending: 0,
+			writes: ['/safe/new/dir/file.txt'],
+		});
+	});
+
+	test('implicit grants cover virtual resources without a file system provider', async () => {
+		const untitled = URI.from({ scheme: 'untitled', path: 'Untitled-1' });
+		const fileService = {
+			canHandleResource: async (resource: URI) => resource.scheme === 'file',
+			realpath: async () => { throw new Error('No file system provider'); },
+			stat: async () => { throw new Error('No file system provider'); },
+		} as unknown as IFileService;
+		const { service } = createService(undefined, fileService);
+		disposables.add(service.grantImplicitRead('host', untitled));
+
+		assert.strictEqual(await service.check('host', untitled, AgentHostPermissionMode.Read), true);
+	});
+
+	test('check waits for a lazily activated provider before resolving symlinks', async () => {
+		// The provider is not registered until activation; `/safe/sym` links to `/sensitive`.
+		let activated = false;
+		const fileService = {
+			hasProvider: () => activated,
+			canHandleResource: async () => { activated = true; return true; },
+			realpath: async (resource: URI) => resource.path.startsWith('/safe/sym')
+				? URI.file('/sensitive' + resource.path.slice('/safe/sym'.length))
+				: resource,
+		} as unknown as IFileService;
+		const { service } = createService({
+			'host': {
+				[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+			},
+		}, fileService);
+
+		assert.strictEqual(await service.check('host', URI.file('/safe/sym/secret'), AgentHostPermissionMode.Read), false);
+	});
+
+	test('remote moves wait for earlier operations of the same host and block its later ones', async () => {
+		const events: string[] = [];
+		const firstRead = new DeferredPromise<void>();
+		const fileService = {
+			realpath: async (resource: URI) => resource,
+			resolve: async (resource: URI) => ({ resource, isDirectory: false }),
+			readFile: async (resource: URI) => {
+				events.push(`read ${resource.path}`);
+				if (resource.path === '/safe/a') {
+					await firstRead.p;
+				}
+				events.push(`read ${resource.path} done`);
+				return { value: VSBuffer.fromString('') };
+			},
+			move: async () => { events.push('move'); },
+		} as unknown as IFileService;
+		const { service } = createService({
+			'host': {
+				[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+			},
+			'other-host': {
+				[URI.file('/safe').toString()]: AgentHostAccessMode.ReadWrite,
+			},
+		}, fileService);
+
+		const operations = [
+			service.read('host', URI.file('/safe/a')),
+			service.move('host', { channel: ROOT_STATE_URI, source: URI.file('/safe/from').toString(), destination: URI.file('/safe/to').toString() }),
+			service.read('host', URI.file('/safe/b')),
+			service.read('other-host', URI.file('/safe/c')),
+		];
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const whileFirstReadRuns = [...events];
+		firstRead.complete();
+		await Promise.all(operations);
+
+		assert.deepStrictEqual({ whileFirstReadRuns, events }, {
+			whileFirstReadRuns: ['read /safe/a', 'read /safe/c', 'read /safe/c done'],
+			events: ['read /safe/a', 'read /safe/c', 'read /safe/c done', 'read /safe/a done', 'move', 'read /safe/b', 'read /safe/b done'],
 		});
 	});
 

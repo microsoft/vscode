@@ -4,15 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import {
 	IRemoteAgentHostConnectionInfo,
 	IRemoteAgentHostService,
+	RemoteAgentHostAutoConnectSettingId,
 	RemoteAgentHostConnectionStatus,
 	RemoteAgentHostsEnabledSettingId,
 } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -26,6 +30,7 @@ import {
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
@@ -33,28 +38,35 @@ import { ActiveTunnelMode, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMod
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IAuthenticationService } from '../../../../../../workbench/services/authentication/common/authentication.js';
 import { IHostService } from '../../../../../../workbench/services/host/browser/host.js';
-import { ISessionsProvider } from '../../../../../services/sessions/common/sessionsProvider.js';
-import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../services/sessions/browser/sessionsProvidersService.js';
-import { IAgentHostFilterService } from '../../../../../services/agentHostFilter/common/agentHostFilter.js';
-import { IConnectionDiagnosticsService } from '../../browser/connectionDiagnostics.js';
-import { RemoteAgentHostSessionsProvider } from '../../browser/remoteAgentHostSessionsProvider.js';
+import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { IAgentHostFilterService } from '../../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
+import { IConnectionDiagnosticsService } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/connectionDiagnostics.js';
+import { IRemoteAgentHostSessionsProviderConfig, RemoteAgentHostSessionsProvider } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remoteAgentHostSessionsProvider.js';
 import { TunnelAgentHostContribution } from '../../browser/tunnelAgentHost.contribution.js';
 
 class StubProvider extends mock<RemoteAgentHostSessionsProvider>() {
 	readonly setConnectionCalls: Array<{ connection: IAgentConnection; defaultDirectory: string | undefined }> = [];
 	readonly clearConnectionCalls: undefined[] = [];
+	published = true;
 
 	override readonly id: string;
 	override readonly remoteAddress: string;
-	override get label(): string { return this.name; }
+	private _stubLabel: string;
+	override get label(): string { return this._stubLabel; }
 
 	private readonly _status = observableValue<RemoteAgentHostConnectionStatus>('status', RemoteAgentHostConnectionStatus.connecting);
 	override readonly connectionStatus = this._status;
 
-	constructor(address: string, private readonly name: string) {
+	constructor(address: string, name: string) {
 		super();
 		this.id = `agenthost-${address}`;
 		this.remoteAddress = address;
+		this._stubLabel = name;
+	}
+
+	override setLabel(name: string): void {
+		this._stubLabel = name;
 	}
 
 	override setConnectionStatus(status: RemoteAgentHostConnectionStatus): void {
@@ -63,9 +75,10 @@ class StubProvider extends mock<RemoteAgentHostSessionsProvider>() {
 
 	override setConnection(connection: IAgentConnection, defaultDirectory?: string): void {
 		this.setConnectionCalls.push({ connection, defaultDirectory });
+		this.published = true;
 	}
 
-	override unpublishCachedSessions(): void { /* noop */ }
+	override unpublishCachedSessions(): void { this.published = false; }
 	override clearConnection(): void { this.clearConnectionCalls.push(undefined); }
 
 	override dispose(): void { /* noop */ }
@@ -112,6 +125,10 @@ class StubTunnelService extends Disposable implements ITunnelAgentHostService {
 		this._cached = [{ tunnelId: tunnel.tunnelId, clusterId: tunnel.clusterId, name: tunnel.name, authProvider }, ...this._cached.filter(cached => cached.tunnelId !== tunnel.tunnelId)];
 		this._onDidChangeTunnels.fire();
 	}
+	updateCachedTunnel(tunnel: ITunnelInfo): void {
+		this._cached = this._cached.map(cached => cached.tunnelId === tunnel.tunnelId ? { ...cached, clusterId: tunnel.clusterId, name: tunnel.name, protocolVersion: tunnel.protocolVersion } : cached);
+		this._onDidChangeTunnels.fire();
+	}
 	removeCachedTunnel(tunnelId: string): void {
 		this._cached = this._cached.filter(tunnel => tunnel.tunnelId !== tunnelId);
 		this._onDidChangeTunnels.fire();
@@ -131,6 +148,8 @@ class StubTunnelService extends Disposable implements ITunnelAgentHostService {
 	suppressAutoConnect(id: string): void { this._suppressed.add(id); }
 	clearAutoConnectSuppression(id: string): void { this._suppressed.delete(id); }
 	async getAuthProvider(_options?: { silent?: boolean }): Promise<'github' | 'microsoft' | undefined> { return undefined; }
+
+	getSelectedServerType(_address: string): undefined { return undefined; }
 
 	async connect(tunnel: ITunnelInfo, authProvider?: 'github' | 'microsoft', options?: { readonly userInitiated?: boolean }): Promise<void> {
 		this.connectCalls.push({ tunnel, authProvider, options });
@@ -176,6 +195,9 @@ class StubRemoteAgentHostService extends Disposable {
 	fireConnectionChange(): void {
 		this._onDidChangeConnections.fire();
 	}
+
+	readonly reconnectCalls: string[] = [];
+	reconnect(address: string): void { this.reconnectCalls.push(address); }
 }
 
 class StubHostService extends mock<IHostService>() {
@@ -213,7 +235,13 @@ class StubRemoteTunnelService extends Disposable implements IRemoteTunnelService
 		return this.getTunnelStatus();
 	}
 
+	startSecondaryTunnel(): Promise<TunnelStatus> {
+		return this.getTunnelStatus();
+	}
+
 	async stopTunnel(): Promise<void> { }
+	async promoteSecondaryTunnel(): Promise<TunnelMode> { return INACTIVE_TUNNEL_MODE; }
+	async stopSecondaryTunnel(): Promise<void> { }
 
 	async getTunnelName(): Promise<string | undefined> {
 		return this._status.type === 'connected' ? this._status.info.tunnelName : undefined;
@@ -250,17 +278,22 @@ class StubSessionsProvidersService extends Disposable {
 
 class StubFilterService {
 	declare readonly _serviceBrand: undefined;
-	registerDiscoveryHandler(_handler: () => Promise<void>): IDisposable { return toDisposable(() => { }); }
+	registerDiscoveryHandler(_handler: Parameters<IAgentHostFilterService['registerDiscoveryHandler']>[0]): IDisposable { return toDisposable(() => { }); }
 	async rediscover(): Promise<boolean> { return true; }
 }
 
 class TestTunnelContribution extends TunnelAgentHostContribution {
 	protected override get isWebPlatform(): boolean { return true; }
-	readonly stubProviders = new Map<string, StubProvider>();
+	// Created lazily: the base constructor creates providers for already cached tunnels before field initializers run.
+	private _stubProviders: Map<string, StubProvider> | undefined;
+	private _providerConfigs: Map<string, IRemoteAgentHostSessionsProviderConfig> | undefined;
+	get stubProviders(): Map<string, StubProvider> { return this._stubProviders ??= new Map(); }
+	get providerConfigs(): Map<string, IRemoteAgentHostSessionsProviderConfig> { return this._providerConfigs ??= new Map(); }
 
-	protected override _instantiateProvider(address: string, name: string): RemoteAgentHostSessionsProvider {
-		const stub = new StubProvider(address, name);
-		this.stubProviders.set(address, stub);
+	protected override _instantiateProvider(config: IRemoteAgentHostSessionsProviderConfig): RemoteAgentHostSessionsProvider {
+		const stub = new StubProvider(config.address, config.name);
+		this.stubProviders.set(config.address, stub);
+		this.providerConfigs.set(config.address, config);
 		return stub as unknown as RemoteAgentHostSessionsProvider;
 	}
 }
@@ -271,10 +304,12 @@ suite('TunnelAgentHostContribution', () => {
 
 	function createInstantiationService(): TestInstantiationService {
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiationService.stub(IConnectionDiagnosticsService, {
 			trackDiscovery: (_trigger, discover) => discover(() => { }),
 			recordHostAction: () => { },
 		});
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		return instantiationService;
 	}
 
@@ -293,7 +328,7 @@ suite('TunnelAgentHostContribution', () => {
 			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
 			instantiationService.stub(IHostService, new StubHostService());
 			instantiationService.stub(IRemoteTunnelService, store.add(new StubRemoteTunnelService()));
-			let discover: (() => Promise<void>) | undefined;
+			let discover: Parameters<IAgentHostFilterService['registerDiscoveryHandler']>[0] | undefined;
 			instantiationService.stub(IAgentHostFilterService, {
 				registerDiscoveryHandler: handler => {
 					discover = handler;
@@ -308,7 +343,7 @@ suite('TunnelAgentHostContribution', () => {
 			tunnelService.setCached([tunnel]);
 			tunnelService.setListed([tunnel]);
 			assert.ok(discover);
-			await discover();
+			await discover('manual');
 			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
 			remoteService.addConnection({
 				address, name: tunnel.name, clientId: undefined,
@@ -323,9 +358,9 @@ suite('TunnelAgentHostContribution', () => {
 			}));
 			remoteService.pendingConnections.push({ address, startedAt: Date.now(), userInitiated: false });
 			remoteService.firePendingChange();
-			await discover();
+			await discover('manual');
 			remoteService.setConnectionStatus(address, RemoteAgentHostConnectionStatus.connecting, 'First failure');
-			await discover();
+			await discover('manual');
 			listener.dispose();
 			remoteService.pendingConnections.length = 0;
 			remoteService.setConnectionStatus(address, RemoteAgentHostConnectionStatus.disconnected, 'Retry failed');
@@ -459,6 +494,102 @@ suite('TunnelAgentHostContribution', () => {
 		});
 	}
 
+	test('discovery refreshes a renamed cached tunnel and its provider label', async () => {
+		const tunnelService = store.add(new StubTunnelService());
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, store.add(new StubRemoteAgentHostService()) as unknown as IRemoteAgentHostService);
+		instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()) as unknown as ISessionsProvidersService);
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+		instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+		instantiationService.stub(IHostService, new StubHostService());
+		instantiationService.stub(IRemoteTunnelService, store.add(new StubRemoteTunnelService()));
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		const renamed: ITunnelInfo = { tunnelId: 'tunnel-renamed', clusterId: 'use', name: 'New Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		const other: ITunnelInfo = { tunnelId: 'tunnel-other', clusterId: 'use', name: 'Other', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		const address = `${TUNNEL_ADDRESS_PREFIX}${renamed.tunnelId}`;
+		tunnelService.setCached([
+			{ tunnelId: other.tunnelId, clusterId: other.clusterId, name: other.name, protocolVersion: 6, authProvider: 'github' },
+			{ tunnelId: renamed.tunnelId, clusterId: renamed.clusterId, name: 'Old Name', authProvider: 'microsoft' },
+		]);
+		const provider = contribution.stubProviders.get(address)!;
+		const before = provider.label;
+		tunnelService.setListed([other, renamed]);
+		const testable = contribution as unknown as {
+			_silentStatusCheck(): Promise<void>;
+			_connectTunnel(address: string, options: { readonly userInitiated: boolean }): Promise<void>;
+		};
+
+		await testable._silentStatusCheck();
+		await testable._connectTunnel(address, { userInitiated: false });
+
+		assert.deepStrictEqual({
+			before,
+			after: provider.label,
+			sameProvider: contribution.stubProviders.get(address) === provider,
+			cached: tunnelService.getCachedTunnels(),
+			connected: tunnelService.connectCalls.map(call => ({ name: call.tunnel.name, authProvider: call.authProvider })),
+		}, {
+			before: 'Old Name',
+			after: 'New Name',
+			sameProvider: true,
+			cached: [
+				{ tunnelId: other.tunnelId, clusterId: other.clusterId, name: other.name, protocolVersion: 6, authProvider: 'github' },
+				{ tunnelId: renamed.tunnelId, clusterId: renamed.clusterId, name: 'New Name', protocolVersion: 6, authProvider: 'microsoft' },
+			],
+			connected: [{ name: 'New Name', authProvider: 'microsoft' }],
+		});
+	});
+
+	test('an older discovery that completes last does not undo a newer rename', async () => {
+		const pendingDiscoveries: DeferredPromise<ITunnelInfo[]>[] = [];
+		const tunnelService = store.add(new class extends StubTunnelService {
+			override listTunnels(): Promise<ITunnelInfo[]> {
+				const discovery = new DeferredPromise<ITunnelInfo[]>();
+				pendingDiscoveries.push(discovery);
+				return discovery.p;
+			}
+		}());
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, store.add(new StubRemoteAgentHostService()) as unknown as IRemoteAgentHostService);
+		instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()) as unknown as ISessionsProvidersService);
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+		instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+		instantiationService.stub(IHostService, new StubHostService());
+		instantiationService.stub(IRemoteTunnelService, store.add(new StubRemoteTunnelService()));
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		const tunnel: ITunnelInfo = { tunnelId: 'tunnel-renamed', clusterId: 'use', name: 'New Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		tunnelService.setCached([{ tunnelId: tunnel.tunnelId, clusterId: tunnel.clusterId, name: 'Old Name', protocolVersion: 6, authProvider: 'github' }]);
+		const testable = contribution as unknown as { _silentStatusCheck(): Promise<void> };
+
+		const older = testable._silentStatusCheck();
+		const newer = testable._silentStatusCheck();
+		pendingDiscoveries[1].complete([tunnel]);
+		await newer;
+		pendingDiscoveries[0].complete([{ ...tunnel, name: 'Old Name' }]);
+		await older;
+
+		assert.deepStrictEqual({
+			discoveries: pendingDiscoveries.length,
+			label: contribution.stubProviders.get(address)!.label,
+			cached: tunnelService.getCachedTunnels().map(cached => cached.name),
+		}, {
+			discoveries: 2,
+			label: 'New Name',
+			cached: ['New Name'],
+		});
+	});
+
 	test('failed discovery preserves cached tunnels and providers', async () => {
 		const tunnelService = store.add(new StubTunnelService());
 		const remoteService = store.add(new StubRemoteAgentHostService());
@@ -502,7 +633,89 @@ suite('TunnelAgentHostContribution', () => {
 		});
 	});
 
-	test('suppresses a locally hosted tunnel without removing its provider', () => {
+	test('remembers this computer\'s tunnel across an empty discovery result while sharing is off', async () => {
+		const tunnelService = store.add(new StubTunnelService());
+		const remoteService = store.add(new StubRemoteAgentHostService());
+		const providersService = store.add(new StubSessionsProvidersService());
+		const configurationService = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true });
+		const remoteTunnelService = store.add(new StubRemoteTunnelService());
+		const storageService = store.add(new InMemoryStorageService());
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(IStorageService, storageService);
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, remoteService as unknown as IRemoteAgentHostService);
+		instantiationService.stub(ISessionsProvidersService, providersService as unknown as ISessionsProvidersService);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+		instantiationService.stub(IHostService, new StubHostService());
+		instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		const localTunnelId = () => storageService.get('tunnelAgentHost.localTunnelId', StorageScope.APPLICATION);
+
+		remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'This Computer', tunnelId: 'tunnel-local', isAttached: false }, serviceInstallFailed: false });
+		const remembered = localTunnelId();
+		remoteTunnelService.setStatus({ type: 'disconnected' });
+		// Tunnel listing reports failures as an empty list.
+		tunnelService.setListed([]);
+		await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
+		const afterEmptyDiscovery = localTunnelId();
+		remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'This Computer', tunnelId: 'tunnel-replaced', isAttached: false }, serviceInstallFailed: false });
+
+		assert.deepStrictEqual({ remembered, afterEmptyDiscovery, afterHostingAnotherTunnel: localTunnelId() }, {
+			remembered: 'tunnel-local',
+			afterEmptyDiscovery: 'tunnel-local',
+			afterHostingAnotherTunnel: 'tunnel-replaced',
+		});
+	});
+
+	test('keeps this computer\'s own tunnel out of the environment pickers', () => {
+		const tunnelService = store.add(new StubTunnelService());
+		const remoteService = store.add(new StubRemoteAgentHostService());
+		const providersService = store.add(new StubSessionsProvidersService());
+		const configurationService = new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true });
+		const remoteTunnelService = store.add(new StubRemoteTunnelService());
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, remoteService as unknown as IRemoteAgentHostService);
+		instantiationService.stub(ISessionsProvidersService, providersService as unknown as ISessionsProvidersService);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+		instantiationService.stub(IHostService, new StubHostService());
+		instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		tunnelService.setCached([
+			{ tunnelId: 'tunnel-local', clusterId: 'use', name: 'This Computer' },
+			{ tunnelId: 'tunnel-other', clusterId: 'use', name: 'Other Computer' },
+		]);
+		const read = () => [...contribution.providerConfigs.values()].map(config => ({
+			name: config.name,
+			localRegistration: config.localRegistration?.get(),
+			pickerVisible: config.isVisibleInEnvironmentPicker?.get(),
+		}));
+		const before = read();
+		remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'This Computer', tunnelId: 'tunnel-local', isAttached: false }, serviceInstallFailed: false });
+
+		assert.deepStrictEqual({ before, after: read() }, {
+			before: [
+				{ name: 'This Computer', localRegistration: undefined, pickerVisible: true },
+				{ name: 'Other Computer', localRegistration: undefined, pickerVisible: true },
+			],
+			after: [
+				{ name: 'This Computer', localRegistration: 'devTunnel', pickerVisible: false },
+				{ name: 'Other Computer', localRegistration: undefined, pickerVisible: true },
+			],
+		});
+	});
+
+	test('suppresses this computer\'s tunnel without removing its provider, also after sharing stops', () => {
 		const tunnelService = store.add(new StubTunnelService());
 		const remoteService = store.add(new StubRemoteAgentHostService());
 		const providersService = store.add(new StubSessionsProvidersService());
@@ -538,8 +751,302 @@ suite('TunnelAgentHostContribution', () => {
 		});
 
 		remoteTunnelService.setStatus({ type: 'disconnected' });
-		assert.strictEqual(tunnelService.isAutoConnectSuppressed(tunnelId), false);
+		const afterSharingStops = tunnelService.isAutoConnectSuppressed(tunnelId);
+		remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'Replacement Tunnel', tunnelId: 'tunnel-replacement', isAttached: false }, serviceInstallFailed: false });
+		assert.deepStrictEqual({ afterSharingStops, afterHostingAnotherTunnel: tunnelService.isAutoConnectSuppressed(tunnelId) }, {
+			afterSharingStops: true,
+			afterHostingAnotherTunnel: false,
+		});
 	});
+
+	test('leaves a paired Dev Tunnel to its GitHub environment, and connects a kept one with GitHub', async () => {
+		const tunnelService = store.add(new class extends StubTunnelService {
+			readonly listOptions: unknown[] = [];
+			override listTunnels(options?: { silent?: boolean }): Promise<ITunnelInfo[]> {
+				this.listOptions.push(options);
+				return super.listTunnels(options);
+			}
+		}());
+		const remoteService = store.add(new StubRemoteAgentHostService());
+		const hostService = new StubHostService();
+		const paired: ITunnelInfo = { tunnelId: 'tunnel-paired', clusterId: 'use', name: 'Laptop', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		const other: ITunnelInfo = { tunnelId: 'tunnel-other', clusterId: 'use', name: 'Other', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		const kept: ITunnelInfo = { tunnelId: 'tunnel-kept', clusterId: 'use', name: 'Desktop', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+		let keepTunnel: ((address: string, tunnelId: string) => void) | undefined;
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, remoteService as unknown as IRemoteAgentHostService);
+		instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()) as unknown as ISessionsProvidersService);
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true, [RemoteAgentHostAutoConnectSettingId]: true }));
+		instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+		instantiationService.stub(IHostService, hostService);
+		instantiationService.stub(IRemoteTunnelService, store.add(new StubRemoteTunnelService()));
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new class extends NullGitHubEnvironmentDevTunnelService {
+			override readonly tunnelIds = constObservable(new Set([paired.tunnelId]));
+			override readonly pairedTunnelIds = constObservable(new Set([paired.tunnelId]));
+			override registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable {
+				keepTunnel = handler;
+				return Disposable.None;
+			}
+		}());
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		tunnelService.setListed([paired, other, kept]);
+
+		keepTunnel!('cloudsandbox:environment', kept.tunnelId);
+		await timeout(0);
+		const keptListOptions = [...tunnelService.listOptions];
+		await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
+		hostService.fireFocus(true);
+
+		assert.deepStrictEqual({
+			keptListOptions,
+			connected: tunnelService.connectCalls.map(call => ({ tunnelId: call.tunnel.tunnelId, authProvider: call.authProvider, userInitiated: call.options?.userInitiated })),
+			cached: tunnelService.getCachedTunnels().map(tunnel => tunnel.tunnelId).sort(),
+			published: Object.fromEntries([paired, other].map(tunnel => [tunnel.tunnelId, contribution.stubProviders.get(`${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`)?.published])),
+			reconnectedOnFocus: [...remoteService.reconnectCalls].sort(),
+		}, {
+			keptListOptions: [{ authProvider: 'github', silent: true }],
+			connected: [{ tunnelId: kept.tunnelId, authProvider: 'github', userInitiated: true }],
+			cached: [kept.tunnelId, other.tunnelId, paired.tunnelId],
+			published: { [paired.tunnelId]: false, [other.tunnelId]: true },
+			reconnectedOnFocus: [`${TUNNEL_ADDRESS_PREFIX}${kept.tunnelId}`, `${TUNNEL_ADDRESS_PREFIX}${other.tunnelId}`],
+		});
+	});
+
+	test('hides this computer\'s cached sessions and does not republish them on late connections', () => {
+		const tunnelService = store.add(new StubTunnelService());
+		const remoteService = store.add(new StubRemoteAgentHostService());
+		const providersService = store.add(new StubSessionsProvidersService());
+		const remoteTunnelService = store.add(new StubRemoteTunnelService());
+		const instantiationService = createInstantiationService();
+		instantiationService.stub(ITunnelAgentHostService, tunnelService);
+		instantiationService.stub(IRemoteAgentHostService, remoteService);
+		instantiationService.stub(ISessionsProvidersService, providersService);
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+		instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+		instantiationService.stub(IHostService, new StubHostService());
+		instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+		instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+		const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+		const localAddress = `${TUNNEL_ADDRESS_PREFIX}local`;
+		const remoteAddress = `${TUNNEL_ADDRESS_PREFIX}remote`;
+		tunnelService.setCached([
+			{ tunnelId: 'local', clusterId: 'use', name: 'This Computer' },
+			{ tunnelId: 'remote', clusterId: 'use', name: 'Other Computer' },
+		]);
+		const local = contribution.stubProviders.get(localAddress)!;
+		const remote = contribution.stubProviders.get(remoteAddress)!;
+		const connection = new class extends mock<IAgentConnection>() { }();
+		remoteService.addConnection({ address: localAddress, name: 'This Computer', clientId: 'local', status: RemoteAgentHostConnectionStatus.connected }, connection);
+		remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'This Computer', tunnelId: 'local', isAttached: false }, serviceInstallFailed: false });
+		const afterIdentification = { local: local.published, remote: remote.published, cleared: local.clearConnectionCalls.length };
+		remoteService.fireConnectionChange();
+		remoteTunnelService.setStatus({ type: 'disconnected' });
+
+		assert.deepStrictEqual({
+			afterIdentification,
+			afterLateConnection: { local: local.published, remote: remote.published, wired: local.setConnectionCalls.length },
+			providers: providersService.getProviders().map(provider => provider.id),
+		}, {
+			afterIdentification: { local: false, remote: true, cleared: 1 },
+			afterLateConnection: { local: false, remote: true, wired: 1 },
+			providers: [`agenthost-${localAddress}`, `agenthost-${remoteAddress}`],
+		});
+	});
+
+	for (const cachedFirst of [true, false]) {
+		test(`keeps a name-identified local tunnel hidden after sharing stops (cached first: ${cachedFirst})`, async () => {
+			const tunnelService = store.add(new StubTunnelService());
+			const remoteService = store.add(new StubRemoteAgentHostService());
+			const remoteTunnelService = store.add(new StubRemoteTunnelService());
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, remoteService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, new TestNotificationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+			const tunnel = { tunnelId: 'local', clusterId: 'use', name: 'This Computer' };
+			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+			tunnelService.setListed([{ ...tunnel, tags: [], protocolVersion: 6, hostConnectionCount: 1 }]);
+			if (cachedFirst) {
+				tunnelService.setCached([tunnel]);
+			}
+			remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: tunnel.name, isAttached: false }, serviceInstallFailed: false });
+			if (!cachedFirst) {
+				tunnelService.setCached([tunnel]);
+			}
+			await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
+			const provider = contribution.stubProviders.get(address)!;
+			const hiddenWhileSharing = !provider.published;
+			remoteTunnelService.setStatus({ type: 'disconnected' });
+			remoteService.addConnection(
+				{ address, name: tunnel.name, clientId: 'local', status: RemoteAgentHostConnectionStatus.connected },
+				new class extends mock<IAgentConnection>() { }(),
+			);
+			const afterSharingStops = { published: provider.published, wired: provider.setConnectionCalls.length };
+			remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: 'Replacement', tunnelId: 'replacement', isAttached: false }, serviceInstallFailed: false });
+			remoteService.fireConnectionChange();
+
+			assert.deepStrictEqual({
+				hiddenWhileSharing,
+				afterSharingStops,
+				afterReplacement: { published: provider.published, wired: provider.setConnectionCalls.length },
+			}, {
+				hiddenWhileSharing: true,
+				afterSharingStops: { published: false, wired: 0 },
+				afterReplacement: { published: true, wired: 1 },
+			});
+		});
+	}
+
+	for (const { remoteFirst, previouslyRemembered } of [
+		{ remoteFirst: true, previouslyRemembered: true },
+		{ remoteFirst: true, previouslyRemembered: false },
+		{ remoteFirst: false, previouslyRemembered: true },
+		{ remoteFirst: false, previouslyRemembered: false },
+	]) {
+		test(`does not remember an ambiguous name during discovery (remote first: ${remoteFirst}, remembered: ${previouslyRemembered})`, async () => {
+			const tunnelService = store.add(new StubTunnelService());
+			const remoteService = store.add(new StubRemoteAgentHostService());
+			const remoteTunnelService = store.add(new StubRemoteTunnelService());
+			const storageService = store.add(new InMemoryStorageService());
+			if (previouslyRemembered) {
+				storageService.store('tunnelAgentHost.localTunnelId', 'local', StorageScope.APPLICATION, StorageTarget.MACHINE);
+			}
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, remoteService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, new TestNotificationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+			const tunnel = (tunnelId: string): ITunnelInfo => ({ tunnelId, clusterId: 'use', name: 'Same Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 });
+			const remote = tunnel('remote');
+			const local = tunnel('local');
+			const address = `${TUNNEL_ADDRESS_PREFIX}remote`;
+			tunnelService.setListed(remoteFirst ? [remote, local] : [local, remote]);
+			remoteService.addConnection(
+				{ address, name: remote.name, clientId: 'remote', status: RemoteAgentHostConnectionStatus.connected },
+				new class extends mock<IAgentConnection>() { }(),
+			);
+			remoteTunnelService.setStatus({ type: 'connected', info: { tunnelName: remote.name, isAttached: false }, serviceInstallFailed: false });
+			await (contribution as unknown as { _silentStatusCheck(): Promise<void> })._silentStatusCheck();
+			remoteService.fireConnectionChange();
+			const provider = contribution.stubProviders.get(address)!;
+			const sharing = { remembered: storageService.get('tunnelAgentHost.localTunnelId', StorageScope.APPLICATION), published: provider.published, disconnects: [...tunnelService.disconnectCalls] };
+			remoteTunnelService.setStatus({ type: 'disconnected' });
+			remoteService.fireConnectionChange();
+			const stopped = { published: provider.published, suppressed: tunnelService.isAutoConnectSuppressed('remote') };
+			contribution.dispose();
+			const cached = tunnelService.getCachedTunnels();
+			tunnelService.setCached([]);
+			const reloaded = store.add(instantiationService.createInstance(TestTunnelContribution));
+			tunnelService.setCached(cached);
+
+			assert.deepStrictEqual({ sharing, stopped, reloaded: reloaded.stubProviders.get(address)!.published }, {
+				sharing: { remembered: previouslyRemembered ? 'local' : undefined, published: true, disconnects: [] },
+				stopped: { published: true, suppressed: false },
+				reloaded: true,
+			});
+		});
+	}
+
+	for (const statusFromEvent of [false, true]) {
+		test(`does not identify a legacy tunnel from discovery started before ${statusFromEvent ? 'a status event' : 'the initial status'}`, async () => {
+			const pendingDiscoveries: DeferredPromise<ITunnelInfo[]>[] = [];
+			const tunnelService = store.add(new class extends StubTunnelService {
+				override listTunnels(): Promise<ITunnelInfo[]> {
+					const discovery = new DeferredPromise<ITunnelInfo[]>();
+					pendingDiscoveries.push(discovery);
+					return discovery.p;
+				}
+			}());
+			const remoteService = store.add(new StubRemoteAgentHostService());
+			const remoteTunnelService = store.add(new StubRemoteTunnelService());
+			const storageService = store.add(new InMemoryStorageService());
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, remoteService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()));
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, new TestNotificationService());
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None });
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } });
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, remoteTunnelService);
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService());
+			const other: ITunnelInfo = { tunnelId: 'other', clusterId: 'use', name: 'Shared Name', tags: [], protocolVersion: 6, hostConnectionCount: 1 };
+			const local: ITunnelInfo = { ...other, tunnelId: 'local' };
+			const status: TunnelStatus = { type: 'connected', info: { tunnelName: other.name, isAttached: false }, serviceInstallFailed: false };
+			const address = `${TUNNEL_ADDRESS_PREFIX}${other.tunnelId}`;
+			if (!statusFromEvent) {
+				remoteTunnelService.setStatus(status);
+			}
+			const contribution = store.add(instantiationService.createInstance(TestTunnelContribution));
+			const testable = contribution as unknown as { _silentStatusCheck(): Promise<void> };
+			remoteService.addConnection(
+				{ address, name: other.name, clientId: 'other', status: RemoteAgentHostConnectionStatus.connected },
+				new class extends mock<IAgentConnection>() { }(),
+			);
+			const snapshot = () => ({
+				remembered: storageService.get('tunnelAgentHost.localTunnelId', StorageScope.APPLICATION),
+				suppressed: tunnelService.isAutoConnectSuppressed(other.tunnelId),
+				published: contribution.stubProviders.get(address)?.published,
+				wired: (contribution.stubProviders.get(address)?.setConnectionCalls.length ?? 0) > 0,
+				disconnected: [...tunnelService.disconnectCalls],
+			});
+			const stale = testable._silentStatusCheck();
+			if (statusFromEvent) {
+				remoteTunnelService.setStatus(status);
+			}
+			await timeout(0);
+			assert.ok(pendingDiscoveries.length > 1, 'the current status should start a fresh discovery');
+			pendingDiscoveries[0].complete([other]);
+			await stale;
+			remoteService.fireConnectionChange();
+			const afterStale = snapshot();
+			const fresh = testable._silentStatusCheck();
+			for (const discovery of pendingDiscoveries.slice(1)) {
+				discovery.complete([other, local]);
+			}
+			await fresh;
+			remoteService.fireConnectionChange();
+			const afterFresh = snapshot();
+			const pendingBeforeStop = pendingDiscoveries.length;
+			remoteTunnelService.setStatus({ type: 'disconnected' });
+			const stopped = testable._silentStatusCheck();
+			for (const discovery of pendingDiscoveries.slice(pendingBeforeStop)) {
+				discovery.complete([other, local]);
+			}
+			await stopped;
+			remoteService.fireConnectionChange();
+			const expected = { remembered: undefined, suppressed: false, published: true, wired: true, disconnected: [] };
+			assert.deepStrictEqual([afterStale, afterFresh, snapshot()], [expected, expected, expected]);
+		});
+	}
 
 	for (const web of [false, true]) {
 		test(`intentional disconnect ${web ? 'keeps the web tunnel selectable' : 'preserves native persistent removal'}`, async () => {

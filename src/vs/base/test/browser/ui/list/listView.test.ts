@@ -5,14 +5,107 @@
 
 import assert from 'assert';
 import { CachedListVirtualDelegate, IListRenderer, IListVirtualDelegate } from '../../../../browser/ui/list/list.js';
-import { ListView } from '../../../../browser/ui/list/listView.js';
+import { CheckBoxAccessibleState, ListView } from '../../../../browser/ui/list/listView.js';
 import { range } from '../../../../common/arrays.js';
+import { timeout } from '../../../../common/async.js';
+import { Emitter } from '../../../../common/event.js';
 import { DisposableStore, toDisposable } from '../../../../common/lifecycle.js';
+import { isLinux } from '../../../../common/platform.js';
 import { IRange } from '../../../../common/range.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 suite('ListView', function () {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('clears aria-checked when a row is recycled for a non-checkable item', () => {
+		const element = document.createElement('div');
+		const listView = store.add(new ListView<CheckBoxAccessibleState | undefined>(element, {
+			getHeight: () => 20,
+			getTemplateId: () => 'template'
+		}, [{
+			templateId: 'template',
+			renderTemplate() { },
+			renderElement() { },
+			disposeTemplate() { }
+		}], {
+			accessibilityProvider: {
+				getRole: checked => checked === undefined ? 'option' : 'checkbox',
+				isChecked: checked => checked
+			}
+		}));
+		listView.layout(20);
+		listView.splice(0, 0, [undefined]);
+		const row = listView.domElement(0)!;
+		const checkedStates: (CheckBoxAccessibleState | undefined)[] = [undefined, true, undefined, false, undefined, 'mixed', undefined];
+		const states = checkedStates.map(checked => {
+			listView.splice(0, 1, [checked]);
+			return {
+				reused: listView.domElement(0) === row,
+				checked: row.getAttribute('aria-checked')
+			};
+		});
+
+		assert.deepStrictEqual(states, [
+			{ reused: true, checked: null },
+			{ reused: true, checked: 'true' },
+			{ reused: true, checked: null },
+			{ reused: true, checked: 'false' },
+			{ reused: true, checked: null },
+			{ reused: true, checked: 'mixed' },
+			{ reused: true, checked: null }
+		]);
+	});
+
+	test('clears aria-checked and its listener when scrolling recycles a row', () => {
+		const element = document.createElement('div');
+		const onDidChange = store.add(new Emitter<void>());
+		let checked: CheckBoxAccessibleState = false;
+		const listView = store.add(new ListView<number>(element, {
+			getHeight: () => 20,
+			getTemplateId: () => 'template'
+		}, [{
+			templateId: 'template',
+			renderTemplate() { },
+			renderElement() { },
+			disposeTemplate() { }
+		}], {
+			accessibilityProvider: {
+				getRole: item => item === 0 ? 'checkbox' : 'option',
+				isChecked: item => item === 0 ? {
+					get value() { return checked; },
+					onDidChange: onDidChange.event
+				} : undefined
+			}
+		}));
+		listView.layout(20);
+		listView.splice(0, 0, [0, 1]);
+		const row = listView.domElement(0)!;
+		const states = [row.getAttribute('aria-checked')];
+		checked = true;
+		onDidChange.fire();
+		states.push(row.getAttribute('aria-checked'));
+
+		listView.scrollTop = 20;
+		const reused = listView.domElement(1) === row;
+		const listeningWhileRecycled = onDidChange.hasListeners();
+		checked = 'mixed';
+		onDidChange.fire();
+		states.push(row.getAttribute('aria-checked'));
+
+		listView.scrollTop = 0;
+		states.push(row.getAttribute('aria-checked'));
+		checked = false;
+		onDidChange.fire();
+		states.push(row.getAttribute('aria-checked'));
+		listView.dispose();
+
+		assert.deepStrictEqual({ states, reused, listeningWhileRecycled, listeningAfterDisposal: onDidChange.hasListeners() }, {
+			states: ['false', 'true', null, 'mixed', 'false'],
+			reused: true,
+			listeningWhileRecycled: false,
+			listeningAfterDisposal: false
+		});
+	});
 
 	for (const horizontalScrolling of [false, true]) {
 		for (const supportDynamicHeights of [false, true]) {
@@ -266,6 +359,42 @@ suite('ListView', function () {
 			{ phase: 'scroll', widthReads: expectedBatch, contentWidth: 0, rowWidths: ['', '', '', '', ''] },
 			{ phase: 'enable', widthReads: expectedBatch, contentWidth: 116, rowWidths: ['', '', '', '', ''] }
 		]);
+	});
+
+	test('tracks horizontal scroll offset for viewport-anchored content', function () {
+		const element = document.createElement('div');
+		element.style.height = '100px';
+		element.style.width = '100px';
+		document.body.appendChild(element);
+		store.add(toDisposable(() => element.remove()));
+
+		const delegate: IListVirtualDelegate<number> = {
+			getHeight() { return 20; },
+			getTemplateId() { return 'template'; }
+		};
+		const renderer: IListRenderer<number, HTMLElement> = {
+			templateId: 'template',
+			renderTemplate(container) {
+				Object.defineProperty(container, 'offsetWidth', { configurable: true, get: () => 300 });
+				return container;
+			},
+			renderElement() { },
+			disposeTemplate() { }
+		};
+		const listView = store.add(new ListView<number>(element, delegate, [renderer], { horizontalScrolling: true }));
+		listView.layout(100, 100);
+		listView.splice(0, 0, [1]);
+		listView.updateOptions({ horizontalScrolling: false });
+		listView.updateOptions({ horizontalScrolling: true });
+		listView.setScrollLeft(50);
+
+		assert.deepStrictEqual({
+			scrollLeft: listView.getScrollLeft(),
+			cssOffset: element.querySelector<HTMLElement>('.monaco-list')!.style.getPropertyValue('--list-scroll-left-offset')
+		}, {
+			scrollLeft: 50,
+			cssOffset: '50px'
+		});
 	});
 
 	test('batches dynamic height measurements', function () {
@@ -574,6 +703,64 @@ suite('ListView', function () {
 			row: list.domElement(0)?.textContent,
 		}, { scrollTop: 300, rowsTop: '-300px', row: 'b' });
 	});
+
+	for (const hide of ['display:none', 'detached'] as const) {
+		test(`measures rows only once a hidden list is shown again (${hide})`, () => {
+			const container = document.createElement('div');
+			document.body.appendChild(container);
+			store.add(toDisposable(() => container.remove()));
+			type Element = { readonly id: number; readonly height: number };
+			const delegate = new class extends CachedListVirtualDelegate<Element> {
+				protected estimateHeight() { return 100; }
+				getTemplateId() { return 'template'; }
+				hasDynamicHeight() { return true; }
+			};
+			let renders = 0;
+			const renderer: IListRenderer<Element, HTMLElement> = {
+				templateId: 'template',
+				renderTemplate(container) {
+					const content = document.createElement('div');
+					container.appendChild(content);
+					return content;
+				},
+				renderElement(element, _index, content) {
+					renders++;
+					content.style.height = `${element.height}px`;
+				},
+				disposeTemplate() { },
+			};
+			const list = store.add(new ListView<Element>(container, delegate, [renderer], { supportDynamicHeights: true }));
+			list.layout(1000, 800);
+			const update = (index: number, height: number) => {
+				list.withScrollAnchorAtBottom(() => list.splice(index, 1, [{ id: index, height }]));
+				list.scrollTop = list.scrollHeight;
+			};
+			list.withScrollAnchorAtBottom(() => list.splice(0, 0, range(1000).map(id => ({ id, height: 100 }))));
+			list.scrollTop = list.scrollHeight;
+
+			if (hide === 'display:none') {
+				container.style.display = 'none';
+			} else {
+				container.remove();
+			}
+			renders = 0;
+			update(999, 300);
+			const hidden = { renders, scrollHeight: list.scrollHeight };
+
+			if (hide === 'display:none') {
+				container.style.display = '';
+			} else {
+				document.body.appendChild(container);
+			}
+			list.withScrollAnchorAtBottom(() => list.layout(1000, 800));
+			const shown = { scrollHeight: list.scrollHeight, scrollTop: list.scrollTop, lastRowHeight: list.elementHeight(999) };
+
+			assert.deepStrictEqual({ hidden, shown }, {
+				hidden: { renders: 1, scrollHeight: 100000 },
+				shown: { scrollHeight: 100200, scrollTop: 99200, lastRowHeight: 300 },
+			});
+		});
+	}
 
 	test('reuses a bounded row pool while measuring appended rows', function () {
 		const container = document.createElement('div');
@@ -1075,52 +1262,301 @@ suite('ListView', function () {
 		assert.deepStrictEqual(elements.map(element => publishedHeights.get(element)), [undefined, 40, 100, 160]);
 	});
 
-	test('preserves offscreen rows when extending user selection with shift click', function () {
-		const element = document.createElement('div');
-		document.body.appendChild(element);
+	for (const { name, mouseDown } of [
+		{ name: 'extending user selection with shift click', mouseDown: { shiftKey: true } },
+		{ name: 'right-clicking to open a context menu', mouseDown: { button: 2 } },
+	]) {
+		test(`preserves offscreen rows when ${name}`, function () {
+			const element = document.createElement('div');
+			document.body.appendChild(element);
 
-		const delegate: IListVirtualDelegate<number> = {
-			getHeight() { return 20; },
-			getTemplateId() { return 'template'; }
-		};
-		const renderer: IListRenderer<number, HTMLElement> = {
-			templateId: 'template',
-			renderTemplate(container) { return container; },
-			renderElement(element, _index, container) { container.textContent = String(element); },
-			disposeTemplate() { }
-		};
+			const delegate: IListVirtualDelegate<number> = {
+				getHeight() { return 20; },
+				getTemplateId() { return 'template'; }
+			};
+			const renderer: IListRenderer<number, HTMLElement> = {
+				templateId: 'template',
+				renderTemplate(container) { return container; },
+				renderElement(element, _index, container) { container.textContent = String(element); },
+				disposeTemplate() { }
+			};
 
-		const listView = store.add(new ListView<number>(element, delegate, [renderer], { userSelection: true }));
-		const selection = document.getSelection()!;
-		store.add(toDisposable(() => {
+			const listView = store.add(new ListView<number>(element, delegate, [renderer], { userSelection: true }));
+			const selection = document.getSelection()!;
+			store.add(toDisposable(() => {
+				selection.removeAllRanges();
+				document.dispatchEvent(new Event('selectionchange'));
+				element.remove();
+			}));
+			listView.layout(60, 200);
+			listView.splice(0, 0, range(10));
+
+			const firstRow = listView.domElement(0)!;
+			const lastSelectedRow = listView.domElement(2)!;
+			firstRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+			firstRow.dispatchEvent(new Event('selectstart', { bubbles: true }));
+
+			const selectionRange = document.createRange();
+			selectionRange.setStart(firstRow.firstChild!, 0);
+			selectionRange.setEnd(lastSelectedRow.firstChild!, lastSelectedRow.textContent!.length);
 			selection.removeAllRanges();
+			selection.addRange(selectionRange);
 			document.dispatchEvent(new Event('selectionchange'));
-			element.remove();
-		}));
-		listView.layout(60, 200);
-		listView.splice(0, 0, range(10));
+			document.dispatchEvent(new MouseEvent('mouseup'));
 
-		const firstRow = listView.domElement(0)!;
-		const lastSelectedRow = listView.domElement(2)!;
-		firstRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-		firstRow.dispatchEvent(new Event('selectstart', { bubbles: true }));
+			listView.setScrollTop(100);
+			const extensionRow = listView.domElement(7)!;
+			extensionRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, ...mouseDown }));
+			extensionRow.dispatchEvent(new Event('selectstart', { bubbles: true }));
+			document.dispatchEvent(new MouseEvent('mousemove', { clientY: 30 }));
+			document.dispatchEvent(new MouseEvent('mouseup'));
 
-		const selectionRange = document.createRange();
-		selectionRange.setStart(firstRow.firstChild!, 0);
-		selectionRange.setEnd(lastSelectedRow.firstChild!, lastSelectedRow.textContent!.length);
-		selection.removeAllRanges();
-		selection.addRange(selectionRange);
-		document.dispatchEvent(new Event('selectionchange'));
-		document.dispatchEvent(new MouseEvent('mouseup'));
+			assert.strictEqual(listView.domElement(0), firstRow);
+		});
+	}
 
-		listView.setScrollTop(100);
-		const extensionRow = listView.domElement(7)!;
-		extensionRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, shiftKey: true }));
-		extensionRow.dispatchEvent(new Event('selectstart', { bubbles: true }));
-		document.dispatchEvent(new MouseEvent('mousemove', { clientY: 30 }));
-		document.dispatchEvent(new MouseEvent('mouseup'));
+	suite('user selection virtualization', () => {
+		const rowHeight = 20;
 
-		assert.strictEqual(listView.domElement(0), firstRow);
+		function createSelectableList(rowCount: number, onRender?: (value: number) => void) {
+			const element = document.createElement('div');
+			document.body.appendChild(element);
+			const delegate: IListVirtualDelegate<number> = {
+				getHeight() { return rowHeight; },
+				getTemplateId() { return 'template'; }
+			};
+			const renderer: IListRenderer<number, HTMLElement> = {
+				templateId: 'template',
+				renderTemplate(container) {
+					// Rows are unselectable by default, and `Selection.toString()` skips unselectable text.
+					container.style.userSelect = 'text';
+					container.style.setProperty('-webkit-user-select', 'text');
+					return container;
+				},
+				renderElement(value, _index, container) {
+					onRender?.(value);
+					container.textContent = String(value);
+				},
+				disposeTemplate() { }
+			};
+			const listView = store.add(new ListView<number>(element, delegate, [renderer], { userSelection: true }));
+			const selection = document.getSelection()!;
+			store.add(toDisposable(() => {
+				selection.removeAllRanges();
+				document.dispatchEvent(new Event('selectionchange'));
+				element.remove();
+			}));
+			listView.layout(60, 200);
+			listView.splice(0, 0, range(rowCount));
+
+			const selectRows = async (anchor: number, focus: number, waitForClipboard = true, onSelectionEnd?: () => void) => {
+				listView.setScrollTop(anchor * rowHeight);
+				const anchorRow = listView.domElement(anchor)!;
+				const getTextNode = (node: Node): Node => {
+					while (node.firstChild) {
+						node = node.firstChild;
+					}
+					return node;
+				};
+				const anchorText = getTextNode(anchorRow);
+				const forward = anchor <= focus;
+				const anchorTextLength = anchorText.textContent!.length;
+				anchorRow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+				selection.setBaseAndExtent(anchorText, forward ? 0 : anchorTextLength, anchorText, forward ? anchorTextLength : 0);
+				document.dispatchEvent(new Event('selectionchange'));
+
+				listView.setScrollTop(focus * rowHeight);
+				const focusRow = listView.domElement(focus)!;
+				const focusText = getTextNode(focusRow);
+				selection.extend(focusText, forward ? focusText.textContent!.length : 0);
+				document.dispatchEvent(new Event('selectionchange'));
+				document.dispatchEvent(new MouseEvent('mouseup'));
+				onSelectionEnd?.();
+				if (waitForClipboard) {
+					await timeout(0);
+				}
+			};
+			const renderedIndexes = () => [...element.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => Number(row.dataset.index));
+
+			return { listView, selection, selectRows, renderedIndexes };
+		}
+
+		test('renders only the selection edges and viewport when scrolled away', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
+			await selectRows(0, 1);
+
+			listView.setScrollTop(500 * rowHeight);
+
+			assert.deepStrictEqual(renderedIndexes(), [0, 1, 500, 501, 502]);
+		});
+
+		test('inserts viewport rows between the selection edges in DOM order', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
+			await selectRows(0, 900);
+
+			listView.setScrollTop(500 * rowHeight);
+
+			assert.deepStrictEqual({
+				rendered: renderedIndexes(),
+				viewportRowSelected: selection.containsNode(listView.domElement(501)!)
+			}, {
+				rendered: [0, 500, 501, 502, 900],
+				viewportRowSelected: true
+			});
+		});
+
+		test('renders the whole selection for a copy, then virtualizes again', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(30);
+			await selectRows(0, 26);
+			listView.setScrollTop(10 * rowHeight);
+
+			listView.domElement(10)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const copiedText = selection.toString().replace(/\s/g, '');
+			await timeout(0);
+
+			assert.deepStrictEqual({ copiedText, rendered: renderedIndexes() }, {
+				copiedText: range(27).join(''),
+				rendered: [0, 10, 11, 12, 26]
+			});
+		});
+
+		test('copies a selection when every selected row is offscreen', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
+			await selectRows(0, 26);
+			listView.setScrollTop(500 * rowHeight);
+
+			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const copiedText = selection.toString().replace(/\s/g, '');
+			const renderedDuringCopy = renderedIndexes();
+			await timeout(0);
+
+			assert.deepStrictEqual({ copiedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				copiedText: range(27).join(''),
+				renderedDuringCopy: [...range(27), 500, 501, 502],
+				renderedAfterCopy: [0, 26, 500, 501, 502]
+			});
+		});
+
+		test('copies a reversed selection through the last row', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
+			await selectRows(999, 970);
+			listView.setScrollTop(500 * rowHeight);
+
+			const selectedText = listView.getUserSelectionText().replace(/\s/g, '');
+			let renderedDuringCopy: number[] = [];
+			listView.domNode.addEventListener('copy', () => renderedDuringCopy = renderedIndexes(), { once: true });
+			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			await timeout(0);
+
+			assert.deepStrictEqual({ selectedText, renderedDuringCopy, renderedAfterCopy: renderedIndexes() }, {
+				selectedText: Array.from({ length: 30 }, (_, index) => String(index + 970)).join(''),
+				renderedDuringCopy: [500, 501, 502, ...range(970, 1000)],
+				renderedAfterCopy: [500, 501, 502, 970, 999]
+			});
+		});
+
+		test('copies a single offscreen row selection', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(100);
+			await selectRows(25, 25);
+			listView.setScrollTop(50 * rowHeight);
+
+			listView.domElement(50)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const copiedText = selection.toString();
+			await timeout(0);
+
+			assert.deepStrictEqual({ copiedText, rendered: renderedIndexes() }, {
+				copiedText: '25',
+				rendered: [25, 50, 51, 52]
+			});
+		});
+
+		test('does not render unselected rows for a copy', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(1000);
+			await selectRows(0, 3);
+			listView.setScrollTop(500 * rowHeight);
+
+			listView.domElement(500)!.dispatchEvent(new ClipboardEvent('copy', { bubbles: true }));
+			const duringCopy = renderedIndexes();
+			await timeout(0);
+
+			assert.deepStrictEqual({ duringCopy, afterCopy: renderedIndexes() }, {
+				duringCopy: [0, 1, 2, 3, 500, 501, 502],
+				afterCopy: [0, 3, 500, 501, 502]
+			});
+		});
+
+		test('reads the whole selection without leaving its rows rendered', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(30);
+			await selectRows(0, 26);
+			listView.setScrollTop(10 * rowHeight);
+
+			const selectedText = listView.getUserSelectionText().replace(/\s/g, '');
+
+			assert.deepStrictEqual({ selectedText, rendered: renderedIndexes() }, {
+				selectedText: range(27).join(''),
+				rendered: [0, 10, 11, 12, 26]
+			});
+		});
+
+		test('releases selected rows when rendering them throws', async () => {
+			let failingValue: number | undefined;
+			const { listView, selectRows, renderedIndexes } = createSelectableList(30, value => {
+				if (value === failingValue) {
+					throw new Error('render failed');
+				}
+			});
+			await selectRows(0, 26);
+			listView.setScrollTop(10 * rowHeight);
+
+			failingValue = 5;
+			assert.throws(() => listView.getUserSelectionText(), /render failed/);
+			failingValue = undefined;
+
+			assert.deepStrictEqual(renderedIndexes(), [0, 10, 11, 12, 26]);
+		});
+
+		test('tracks the selection edges across splices', async () => {
+			const { listView, selectRows, renderedIndexes } = createSelectableList(100);
+			await selectRows(10, 11);
+			listView.setScrollTop(50 * rowHeight);
+
+			listView.splice(0, 5);
+			const afterShift = {
+				rendered: renderedIndexes(),
+				edgeText: listView.domElement(5)!.textContent,
+				selectedText: listView.getUserSelectionText().replace(/\s/g, '')
+			};
+			listView.splice(5, 1);
+
+			assert.deepStrictEqual({ afterShift, afterEdgeDeleted: renderedIndexes() }, {
+				afterShift: { rendered: [5, 6, 50, 51, 52], edgeText: '10', selectedText: '1011' },
+				afterEdgeDeleted: [50, 51, 52]
+			});
+		});
+
+		test('renders the full Linux selection for the primary clipboard when selection ends', async () => {
+			const { listView, selection, selectRows, renderedIndexes } = createSelectableList(1000);
+			let primaryClipboardText = '';
+			let copyEvents = 0;
+			listView.domNode.addEventListener('copy', () => copyEvents++);
+			await selectRows(0, 26, false, () => primaryClipboardText = selection.toString().replace(/\s/g, ''));
+			listView.setScrollTop(500 * rowHeight);
+			const stateAtSelectionEnd = {
+				text: primaryClipboardText,
+				copyEvents,
+				rendered: renderedIndexes()
+			};
+			await timeout(0);
+
+			assert.deepStrictEqual({ stateAtSelectionEnd, renderedAfterSelection: renderedIndexes() }, {
+				stateAtSelectionEnd: {
+					text: isLinux ? range(27).join('') : '026',
+					copyEvents: 0,
+					rendered: isLinux ? [...range(27), 500, 501, 502] : [0, 26, 500, 501, 502]
+				},
+				renderedAfterSelection: [0, 26, 500, 501, 502]
+			});
+		});
 	});
 
 	test('does not throw when laid out with a collapsed viewport and zero-height dynamic items', function () {

@@ -39,7 +39,7 @@ export default defineThemedFixtureGroup({
 	KeyboardFocusedToggle: defineComponentFixture({
 		labels: { kind: 'screenshot', blocksCi: true },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
-		expectedVisualDescriptions: ['The checked toggle replaces its solid active border with a dashed keyboard-focus border, without an additional outline.'],
+		expectedVisualDescriptions: ['The checked toggle keeps its active fill and border, with a dashed keyboard-focus ring drawn outside it after a narrow gap.'],
 		render: renderKeyboardFocusedToggle,
 	}),
 

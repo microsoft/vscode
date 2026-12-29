@@ -30,6 +30,18 @@ function mode2ScriptKind(mode: string): ScriptKind | undefined {
 	return undefined;
 }
 
+/**
+ * In agent-managed workspaces only visible documents are synced, plus already synced documents with unsaved changes.
+ */
+export function shouldSyncDocument<T>(
+	resource: vscode.Uri,
+	isAgentManaged: boolean,
+	visibleDocuments: ResourceMap<T>,
+	isSyncedAndDirty: boolean
+): boolean {
+	return !isAgentManaged || isSyncedAndDirty || visibleDocuments.has(resource);
+}
+
 const enum BufferState { Initial, Open, Closed }
 
 const enum BufferOperationType { Close, Open, Change }
@@ -116,7 +128,7 @@ class BufferSynchronizer {
 		this.flush();
 	}
 
-	private flush() {
+	public flush() {
 		if (this._pending.size > 0) {
 			const closedFiles: string[] = [];
 			const openFiles: Proto.OpenRequestArgs[] = [];
@@ -465,6 +477,7 @@ export default class BufferSyncSupport extends Disposable {
 
 	private readonly modeIds: Set<string>;
 	private readonly syncedBuffers: SyncedBufferMap;
+	private readonly visibleDocuments: ResourceMap<vscode.TextDocument>;
 	private readonly pendingDiagnostics: PendingDiagnostics;
 	private readonly diagnosticDelayer: Delayer<any>;
 	private pendingGetErr: GetErrRequest | undefined;
@@ -490,6 +503,7 @@ export default class BufferSyncSupport extends Disposable {
 
 		const pathNormalizer = (path: vscode.Uri) => this.client.toTsFilePath(path);
 		this.syncedBuffers = new SyncedBufferMap(pathNormalizer, { onCaseInsensitiveFileSystem });
+		this.visibleDocuments = new ResourceMap<vscode.TextDocument>(pathNormalizer, { onCaseInsensitiveFileSystem });
 		this.pendingDiagnostics = new PendingDiagnostics(pathNormalizer, { onCaseInsensitiveFileSystem });
 		this.synchronizer = new BufferSynchronizer(client, pathNormalizer, onCaseInsensitiveFileSystem);
 
@@ -533,6 +547,24 @@ export default class BufferSyncSupport extends Disposable {
 		vscode.workspace.onDidCloseTextDocument(this.onDidCloseTextDocument, this, this._disposables);
 		vscode.workspace.onDidChangeTextDocument(this.onDidChangeTextDocument, this, this._disposables);
 		vscode.window.onDidChangeVisibleTextEditors(e => {
+			if (vscode.workspace.isAgentManaged) {
+				this.updateVisibleDocuments(e);
+				let didClose = false;
+				for (const buffer of this.syncedBuffers.allBuffers) {
+					if (!this.shouldSyncResource(buffer.resource)) {
+						this.closeResource(buffer.resource);
+						didClose = true;
+					}
+				}
+				for (const { document } of e) {
+					this.openTextDocument(document);
+				}
+				if (didClose) {
+					// Send the closes with the new opens in one request, so tsserver keeps a shared project loaded.
+					this.synchronizer.flush();
+				}
+			}
+
 			for (const { document } of e) {
 				const syncedBuffer = this.syncedBuffers.get(document.uri);
 				if (syncedBuffer) {
@@ -540,7 +572,12 @@ export default class BufferSyncSupport extends Disposable {
 				}
 			}
 		}, this, this._disposables);
-		vscode.workspace.textDocuments.forEach(this.openTextDocument, this);
+		if (vscode.workspace.isAgentManaged) {
+			this.updateVisibleDocuments(vscode.window.visibleTextEditors);
+			vscode.window.visibleTextEditors.forEach(editor => this.openTextDocument(editor.document));
+		} else {
+			vscode.workspace.textDocuments.forEach(this.openTextDocument, this);
+		}
 	}
 
 	public handles(resource: vscode.Uri): boolean {
@@ -548,11 +585,18 @@ export default class BufferSyncSupport extends Disposable {
 	}
 
 	public ensureHasBuffer(resource: vscode.Uri): boolean {
+		if (!this.shouldSyncResource(resource)) {
+			this.closeResource(resource);
+			return false;
+		}
+
 		if (this.syncedBuffers.has(resource)) {
 			return true;
 		}
 
-		const existingDocument = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === resource.toString());
+		const existingDocument = vscode.workspace.isAgentManaged
+			? this.visibleDocuments.get(resource)
+			: vscode.workspace.textDocuments.find(doc => doc.uri.toString() === resource.toString());
 		if (existingDocument) {
 			return this.openTextDocument(existingDocument);
 		}
@@ -586,8 +630,15 @@ export default class BufferSyncSupport extends Disposable {
 
 	public reinitialize(): void {
 		this.reset();
+		if (vscode.workspace.isAgentManaged) {
+			this.updateVisibleDocuments(vscode.window.visibleTextEditors);
+		}
 		for (const buffer of this.syncedBuffers.allBuffers) {
-			buffer.open();
+			if (this.shouldSyncResource(buffer.resource)) {
+				buffer.open();
+			} else {
+				this.closeResource(buffer.resource);
+			}
 		}
 	}
 
@@ -596,6 +647,9 @@ export default class BufferSyncSupport extends Disposable {
 			return false;
 		}
 		const resource = document.uri;
+		if (!this.shouldSyncResource(resource)) {
+			return false;
+		}
 		const filepath = this.client.toTsFilePath(resource);
 		if (!filepath) {
 			return false;
@@ -610,6 +664,18 @@ export default class BufferSyncSupport extends Disposable {
 		syncedBuffer.open();
 		this.requestDiagnostic(syncedBuffer);
 		return true;
+	}
+
+	private shouldSyncResource(resource: vscode.Uri): boolean {
+		const isSyncedAndDirty = !!this.syncedBuffers.get(resource)?.document.isDirty;
+		return shouldSyncDocument(resource, vscode.workspace.isAgentManaged, this.visibleDocuments, isSyncedAndDirty);
+	}
+
+	private updateVisibleDocuments(editors: readonly vscode.TextEditor[]): void {
+		this.visibleDocuments.clear();
+		for (const { document } of editors) {
+			this.visibleDocuments.set(document.uri, document);
+		}
 	}
 
 	public closeResource(resource: vscode.Uri): void {
@@ -657,6 +723,13 @@ export default class BufferSyncSupport extends Disposable {
 	private onDidChangeTextDocument(e: vscode.TextDocumentChangeEvent): void {
 		const syncedBuffer = this.syncedBuffers.get(e.document.uri);
 		if (!syncedBuffer) {
+			return;
+		}
+
+		// A hidden document kept only for its unsaved changes is closed once it is saved or reverted.
+		if (!this.shouldSyncResource(syncedBuffer.resource)) {
+			this.closeResource(syncedBuffer.resource);
+			this.synchronizer.flush();
 			return;
 		}
 

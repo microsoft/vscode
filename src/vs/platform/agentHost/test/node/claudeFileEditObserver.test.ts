@@ -30,9 +30,10 @@ import { ClaudeFileEditObserver } from '../../node/claude/claudeFileEditObserver
 import { ClaudeMapperState } from '../../node/claude/claudeMapSessionEvents.js';
 import { IEditSurvivalReporterFactory, NullEditSurvivalReporterFactory } from '../../node/shared/editSurvivalReporter.js';
 import { IEditArcReporterLaunchParams, IEditArcReporterService } from '../../node/shared/editArcReporter.js';
-import { createSessionDataService, createZeroDiffComputeService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
+import { createSessionDataService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../node/agentHostFileEditCoordinator.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
+import { InProcessDiffComputeService } from './inProcessDiffComputeService.js';
 
 interface IObserverHarness {
 	readonly observer: ClaudeFileEditObserver;
@@ -56,7 +57,7 @@ function createObserver(disposables: Pick<import('../../../../base/common/lifecy
 		[IFileService, fileService],
 		[IAgentHostFileEditCoordinator, fileEditCoordinator],
 		[ISessionDataService, createSessionDataService(db)],
-		[IDiffComputeService, createZeroDiffComputeService()],
+		[IDiffComputeService, new InProcessDiffComputeService()],
 		[IAgentEditAttributionService, new NullAgentEditAttributionService()],
 		[IEditSurvivalReporterFactory, new NullEditSurvivalReporterFactory()],
 		[IEditArcReporterService, {
@@ -69,7 +70,8 @@ function createObserver(disposables: Pick<import('../../../../base/common/lifecy
 	const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
 	const observer = disposables.add(instantiationService.createInstance(
 		ClaudeFileEditObserver,
-		'claude:/sess-1',
+		URI.parse('claude:/sess-1'),
+		URI.parse('ahp-chat:/conversation'),
 		owner,
 		dbRef,
 	));
@@ -80,13 +82,29 @@ function assistantMessage(content: unknown): Extract<SDKMessage, { type: 'assist
 	return { type: 'assistant', message: { content } } as Extract<SDKMessage, { type: 'assistant' }>;
 }
 
-function userMessage(content: unknown): Extract<SDKMessage, { type: 'user' }> {
-	return { type: 'user', message: { content } } as Extract<SDKMessage, { type: 'user' }>;
+function userMessage(content: unknown, parentToolUseId: string | null = null): Extract<SDKMessage, { type: 'user' }> {
+	return { type: 'user', message: { content }, parent_tool_use_id: parentToolUseId } as Extract<SDKMessage, { type: 'user' }>;
 }
 
 suite('ClaudeFileEditObserver', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('replace_all preserves short unchanged gaps in the ARC edit', async () => {
+		const { observer, fileService, mapperState, arcReports } = createObserver(disposables);
+		const file = URI.file('/work/repeated.txt');
+		await fileService.writeFile(file, VSBuffer.fromString('a a a a'));
+		observer.observeAssistant(assistantMessage([
+			{ type: 'tool_use', id: 'replace-all', name: 'Edit', input: { file_path: file.fsPath, old_string: 'a', new_string: 'b', replace_all: true } },
+		]));
+		await fileService.writeFile(file, VSBuffer.fromString('b b b b'));
+		await observer.observeUser(userMessage([
+			{ type: 'tool_result', tool_use_id: 'replace-all', content: 'ok' },
+		]), 'turn-1', mapperState);
+		assert.deepStrictEqual(arcReports.map(report => report.initialEdit), [{
+			replacements: [0, 2, 4, 6].map(start => ({ start, endExclusive: start + 1, text: 'b' })),
+		}]);
+	});
 
 	test('attributes edits to the live owner after the chat moves', async () => {
 		const owner = disposables.add(new TestChatOwnerRef(URI.parse('claude:/original')));
@@ -172,14 +190,15 @@ suite('ClaudeFileEditObserver', () => {
 	test('reports whether the edit was made by a subagent chat', async () => {
 		const { observer, fileService, mapperState, arcReports } = createObserver(disposables);
 		await fileService.writeFile(URI.file('/work/s.txt'), VSBuffer.fromString('before'));
+		const chatUri = 'ahp-chat:/00000000-0000-4000-8000-000000000001';
 		for (const [toolUseId, isSubagent] of [['tu-root', false], ['tu-sub', true]] as const) {
 			observer.observeAssistant(assistantMessage([
 				{ type: 'tool_use', id: toolUseId, name: 'Write', input: { file_path: '/work/s.txt', content: 'after' } },
-			]));
+			]), undefined, undefined, { uri: chatUri, turnId: 'turn-1' });
 			await fileService.writeFile(URI.file('/work/s.txt'), VSBuffer.fromString('after-' + toolUseId));
 			await observer.observeUser(userMessage([
 				{ type: 'tool_result', tool_use_id: toolUseId, content: 'ok' },
-			]), 'turn-1', mapperState, { uri: 'ahp-chat:/00000000-0000-4000-8000-000000000001', isSubagent });
+			], isSubagent ? 'task' : null), 'turn-1', mapperState, chatUri);
 		}
 		assert.deepStrictEqual(arcReports.map(r => r.isSubagent), [false, true]);
 	});

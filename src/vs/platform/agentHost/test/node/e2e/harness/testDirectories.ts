@@ -28,10 +28,8 @@ export function createTestDirectory(prefix: string, canonicalize: (directory: st
 }
 
 /**
- * Prepares `workspace` for Codex chats that start concurrently in it on Linux (see "Codex Linux startup races in shared
- * empty workspaces" in KNOWN_ISSUES.md): each Codex sandbox setup mounts a temporary placeholder at a missing protected
- * metadata directory and removes it on exit, so a setup running meanwhile can bind it and fail. Created by the fixture
- * beforehand, the directories survive that cleanup. No-op for other providers and platforms.
+ * Gives an empty Linux Codex fixture its own protected directories so concurrent sandbox setups cannot race over
+ * temporary placeholders. See "Codex Linux startup races in empty workspaces" in KNOWN_ISSUES.md.
  */
 export function ownCodexProtectedDirectories(workspace: string, provider: string, isLinux: boolean): void {
 	if (provider !== 'codex' || !isLinux) {

@@ -5,19 +5,24 @@
 
 import { Sequencer } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
+import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, derivedObservableWithCache } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithCache, IObservable, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { MicrotaskDelay } from '../../../../../base/common/symbols.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
-import { HasDockedDetailsContext } from '../../../../common/contextkeys.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { CHANGES_VIEW_CONTAINER_ID } from '../../../changes/common/changes.js';
-import { IChangesViewService } from '../../../changes/common/changesViewService.js';
-import { IGitHubService } from '../../../github/browser/githubService.js';
-import { SESSIONS_FILES_CONTAINER_ID } from '../../../files/browser/files.contribution.js';
+import { HasDockedDetailsContext } from '../../../../common/agentsWindowContextKeys.js';
+import { CHANGES_VIEW_CONTAINER_ID } from '../../../../../workbench/contrib/sessions/common/changes.js';
+import { IChangesViewService } from '../../../../../workbench/contrib/sessions/common/changesViewService.js';
+import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestCIModel.js';
+import { getChangesViewChecksObs } from '../../../../../workbench/contrib/sessionChanges/browser/checksViewModel.js';
+import { SESSIONS_FILES_CONTAINER_ID } from '../../../../../workbench/contrib/files/common/files.js';
+import { getMainWindowHost, ISessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 
 export const enum DetailPanelTarget {
 	Hidden,
@@ -49,8 +54,11 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 		return this._changesViewService.activeSessionChangesObs.read(reader).length > 0;
 	});
 
+	private readonly _checks: IObservable<GitHubPullRequestCIModel | undefined>;
+
 	readonly hasChangesDetails = derived(this, reader => this._hasChanges.read(reader)
-		|| (this._gitHubService.activeSessionPullRequestCIObs.read(reader)?.checks.read(reader).length ?? 0) > 0);
+		|| (this._checks.read(reader)?.checks.read(reader).length ?? 0) > 0);
+	readonly detailsRevealed: IObservable<void>;
 
 	get hiddenTransiently(): boolean { return this._transientHide !== undefined; }
 	get hiddenByEditor(): boolean { return this._transientHide === 'editor'; }
@@ -64,12 +72,22 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 	constructor(
 		@IAgentWorkbenchLayoutService private readonly _layoutService: IAgentWorkbenchLayoutService,
 		@IViewsService private readonly _viewsService: IViewsService,
-		@ISessionsService sessionsService: ISessionsService,
+		@ISessionHostService sessionHostService: ISessionHostService,
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IChangesViewService private readonly _changesViewService: IChangesViewService,
-		@IGitHubService private readonly _gitHubService: IGitHubService,
+		@IGitHubService gitHubService: IGitHubService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
+		// A reveal can precede hiding Editor in the same synchronous layout transition.
+		this.detailsRevealed = observableSignalFromEvent(this, Event.debounce(
+			Event.filter(this._layoutService.onDidChangePartVisibility, event => event.partId === Parts.AUXILIARYBAR_PART && event.visible),
+			(_, event) => event,
+			MicrotaskDelay,
+			false, false, undefined, this._store,
+		));
+		const mainWindowHost = getMainWindowHost(sessionHostService);
+		this._checks = getChangesViewChecksObs(gitHubService, configurationService, mainWindowHost.session, _changesViewService.activeSessionRepositoryObs);
 		this._hasDockedDetailsContext = HasDockedDetailsContext.bindTo(contextKeyService);
 		this._register(this._layoutService.onDidChangePartVisibility(event => {
 			if (event.partId === Parts.AUXILIARYBAR_PART && event.source !== 'resize') {
@@ -80,8 +98,8 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 			}
 		}));
 		this._register(autorun(reader => {
-			const activeSession = sessionsService.activeSession.read(reader);
-			const activeChat = activeSession?.activeChat.read(reader);
+			const activeSession = mainWindowHost.session.read(reader);
+			const activeChat = mainWindowHost.chat.read(reader);
 			if (!activeSession || (!(activeSession.isQuickChat?.read(reader) ?? false) && !activeChat?.workspace.read(reader))) {
 				this.sync(DetailPanelTarget.Preserve);
 			}
@@ -93,12 +111,17 @@ export class DesktopDetailPanelCoordinator extends Disposable {
 	}
 
 	setHiddenTransiently(hidden: boolean, byEditor = false): void {
+		const returnFocusToEditor = hidden && byEditor && this._layoutService.hasFocus(Parts.AUXILIARYBAR_PART)
+			&& this._layoutService.isVisible(Parts.EDITOR_PART, mainWindow);
 		this._transientHide = hidden ? (byEditor ? 'editor' : 'layout') : undefined;
 		this._changingVisibility = true;
 		try {
 			this._layoutService.setAuxiliaryBarHiddenForResize(hidden);
 		} finally {
 			this._changingVisibility = false;
+		}
+		if (returnFocusToEditor) {
+			this._layoutService.focusPart(Parts.EDITOR_PART, mainWindow);
 		}
 	}
 

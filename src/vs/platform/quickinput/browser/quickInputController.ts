@@ -12,7 +12,7 @@ import { ProgressBar } from '../../../base/browser/ui/progressbar/progressbar.js
 import { disposableTimeout, Sequencer } from '../../../base/common/async.js';
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../base/common/event.js';
-import { Disposable, DisposableStore, IDisposable, MutableDisposable, dispose } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable, dispose, toDisposable } from '../../../base/common/lifecycle.js';
 import Severity from '../../../base/common/severity.js';
 import { isString } from '../../../base/common/types.js';
 import { isModifierKey } from '../../../base/common/keyCodes.js';
@@ -40,6 +40,8 @@ import { QuickInputTreeController } from './tree/quickInputTreeController.js';
 import { QuickTree } from './tree/quickTree.js';
 import { AnchorAlignment, AnchorPosition, IRect, layout2d } from '../../../base/common/layout.js';
 import { getAnchorRect, IAnchor } from '../../../base/browser/ui/contextview/contextview.js';
+import { Orientation, Sash } from '../../../base/browser/ui/sash/sash.js';
+import { clamp } from '../../../base/common/numbers.js';
 
 const $ = dom.$;
 
@@ -54,6 +56,19 @@ const QUICK_INPUT_MOTION_ANCESTOR_CLASSES = ['modern-ui', 'monaco-enable-motion'
 type QuickInputViewState = {
 	readonly top?: number;
 	readonly left?: number;
+	/** The width the user resized the quick input to, in pixels. */
+	readonly width?: number;
+};
+
+/** The view state for what the user customized, or `undefined` when nothing is. */
+function toViewState(top: number | undefined, left: number | undefined, width: number | undefined): QuickInputViewState | undefined {
+	return top === undefined && left === undefined && width === undefined ? undefined : { top, left, width };
+}
+
+/** Where the left and right edges of the quick input are, without its border, in the container of the quick input. */
+type QuickInputEdges = {
+	readonly left: number;
+	readonly right: number;
 };
 
 type QuickInputOverlayLayoutCorrection = {
@@ -67,6 +82,7 @@ type QuickInputOverlayLayoutCorrection = {
 
 export class QuickInputController extends Disposable {
 	private static readonly MAX_WIDTH = 600; // Max total width of quick input widget
+	private static readonly MIN_CUSTOM_WIDTH = 300; // Min width the user can resize the quick input widget to
 
 	private idPrefix: string;
 	private ui: QuickInputUI | undefined;
@@ -100,6 +116,8 @@ export class QuickInputController extends Disposable {
 	private viewState: QuickInputViewState | undefined;
 	private dndController: QuickInputDragAndDropController | undefined;
 	private readonly closeAnimation = this._register(new MutableDisposable<IDisposable>());
+	private readonly anchorResizeObserver = this._register(new MutableDisposable<IDisposable>());
+	private readonly anchorRects = new WeakMap<HTMLElement, IRect>();
 
 	private readonly _alignment = observableValue<QuickInputAlignment>(this, 'top');
 	readonly alignment: IObservable<QuickInputAlignment> = this._alignment;
@@ -126,6 +144,13 @@ export class QuickInputController extends Disposable {
 		this._container = options.container;
 		this.styles = options.styles;
 		this._register(Event.runAndSubscribe(dom.onDidRegisterWindow, ({ window, disposables }) => this.registerKeyModsListeners(window, disposables), { window: mainWindow, disposables: this._store }));
+		// It is created as it is first used: windows registered before then, such as an auxiliary window opened earlier, need
+		// their modifier keys tracked too, else accepting there never sees them (Alt+Enter to the side accepts as Enter).
+		for (const { window, disposables } of dom.getWindows()) {
+			if (window !== mainWindow) {
+				this.registerKeyModsListeners(window, disposables);
+			}
+		}
 		this._register(dom.onWillUnregisterWindow(window => {
 			if (this.ui && dom.getWindow(this.ui.container) === window) {
 				// The window this quick input is contained in is about to
@@ -166,6 +191,7 @@ export class QuickInputController extends Disposable {
 		}
 
 		const container = dom.append(this._container, $('.quick-input-widget.show-file-icons'));
+		this._register(toDisposable(() => container.remove()));
 		container.tabIndex = -1;
 		container.style.display = 'none';
 		this._register(dom.addDisposableListener(container, 'animationend', (e: AnimationEvent) => {
@@ -263,7 +289,7 @@ export class QuickInputController extends Disposable {
 
 		// List
 		const listId = this.idPrefix + 'list';
-		const list = this._register(this.instantiationService.createInstance(QuickInputList, container, this.options.hoverDelegate, this.options.linkOpenerDelegate, listId, this.styles));
+		const list = this._register(this.instantiationService.createInstance(QuickInputList, container, this.options.hoverDelegate, this.options.linkOpenerDelegate, listId, this.styles, this.options.minimumItemHeight));
 		// The item hover is positioned relative to the viewport, which requires that the
 		// widget is not a containing block for it when it is measured
 		this._register(list.onWillShowItemHover(() => this.settleOpenAnimation(container)));
@@ -312,7 +338,8 @@ export class QuickInputController extends Disposable {
 			QuickInputTreeController,
 			container,
 			this.options.hoverDelegate,
-			this.styles
+			this.styles,
+			this.options.minimumItemHeight
 		));
 		this._register(tree.tree.onDidChangeFocus(() => {
 			if (inputBox.hasFocus()) {
@@ -423,8 +450,8 @@ export class QuickInputController extends Disposable {
 					left: dndViewState.left
 				};
 			} else {
-				// Reset position/size
-				this.viewState = undefined;
+				// Reset position
+				this.viewState = toViewState(undefined, undefined, this.viewState?.width);
 			}
 
 			this.updateLayout();
@@ -439,6 +466,12 @@ export class QuickInputController extends Disposable {
 		this._register(autorun(reader => {
 			this._alignment.set(this.dndController!.alignment.read(reader), undefined);
 		}));
+
+		// Resize support
+		const resizeController = this._register(new QuickInputResizeController(container));
+		this._register(resizeController.onDidResize(edges => this.resize(edges)));
+		this._register(resizeController.onDidEndResize(() => this.saveViewState(this.viewState)));
+		this._register(resizeController.onDidReset(() => this.resetWidth()));
 
 		this.ui = {
 			container,
@@ -712,8 +745,8 @@ export class QuickInputController extends Disposable {
 	}
 
 	setAlignment(alignment: 'top' | 'center' | { top: number; left: number }): void {
-		if (this.controller?.anchor) {
-			return; // anchored inputs own their own positioning
+		if (this.controller?.anchor || this.options.dockToBottom) {
+			return; // anchored and docked inputs own their own positioning
 		}
 		this.dndController?.setAlignment(alignment);
 	}
@@ -792,14 +825,16 @@ export class QuickInputController extends Disposable {
 		backButton.tooltip = backKeybindingLabel ? localize('quickInput.backWithKeybinding', "Back ({0})", backKeybindingLabel) : localize('quickInput.back', "Back");
 
 		this.overlayLayoutCorrection = undefined;
-		ui.container.classList.toggle(QUICK_INPUT_OVERLAY_CLASS, controller.anchorPosition === 'overlay');
+		const docked = !!this.options.dockToBottom;
+		ui.container.classList.toggle(QUICK_INPUT_OVERLAY_CLASS, !docked && controller.anchorPosition === 'overlay');
 		ui.container.style.display = '';
 		this.updateLayout();
-		this.dndController?.setEnabled(!controller.anchor);
+		this.observeAnchorResize(controller.anchor);
+		this.dndController?.setEnabled(!controller.anchor && !docked);
 		this.dndController?.layoutContainer();
-		if (controller.anchor) {
-			// Anchored quick inputs are positioned near a specific element, not
-			// at the default top location, so report them as custom-positioned.
+		if (controller.anchor || docked) {
+			// Anchored and docked quick inputs are not at the default top
+			// location, so report them as custom-positioned.
 			this._alignment.set('custom', undefined);
 		} else {
 			// Re-sync from DnD in case a previous anchored input left us stale.
@@ -808,6 +843,21 @@ export class QuickInputController extends Disposable {
 		this.onShowEmitter.fire();
 		ui.inputBox.setFocus();
 		this.quickInputTypeContext.set(controller.type);
+	}
+
+	/** Keeps an element-anchored input aligned when the anchor is resized after the input is shown. */
+	private observeAnchorResize(anchor: IQuickInput['anchor']): void {
+		this.anchorResizeObserver.clear();
+		if (!dom.isHTMLElement(anchor)) {
+			return;
+		}
+		const store = new DisposableStore();
+		const observer = store.add(new dom.DisposableResizeObserver('QuickInputController.anchor', () => {
+			this.overlayLayoutCorrection = undefined;
+			this.updateLayout();
+		}, dom.getWindow(anchor)));
+		store.add(observer.observe(anchor));
+		this.anchorResizeObserver.value = store;
 	}
 
 	isVisible(): boolean {
@@ -870,6 +920,7 @@ export class QuickInputController extends Disposable {
 			return;
 		}
 		controller.willHide(reason);
+		this.anchorResizeObserver.clear();
 
 		const container = this.ui?.container;
 		// The active element of the container's own root: not the deep active element,
@@ -1013,7 +1064,21 @@ export class QuickInputController extends Disposable {
 			let overlayAnchor: IRect | undefined;
 
 			// Position
-			if (this.controller?.anchor) {
+			if (this.options.dockToBottom) {
+				// The container already excludes an on-screen keyboard, so the bottom edge stays visible.
+				width = this.dimension!.width;
+				listHeight = this.dimension!.height * 0.6;
+				style.left = '0';
+				style.right = '0';
+				style.top = 'initial';
+				style.bottom = '0';
+				style.width = `${width}px`;
+				style.height = '';
+				if (this.controller?.type === QuickInputType.QuickWidget) {
+					this.ui.widget.style.maxHeight = `${listHeight}px`;
+					this.ui.widget.style.overflowY = 'auto';
+				}
+			} else if (this.controller?.anchor) {
 				const target = this.controller.anchor as HTMLElement | IAnchor;
 				const isElement = dom.isHTMLElement(target);
 				const anchorWindow = isElement ? dom.getWindow(target) : dom.getActiveWindow();
@@ -1021,6 +1086,14 @@ export class QuickInputController extends Disposable {
 				const verticalPadding = 6 + 26 + 16; // Accounts for input box and padding
 
 				let anchor = getAnchorRect(target);
+				if (isElement) {
+					if (target.isConnected) {
+						this.anchorRects.set(target, anchor);
+					} else {
+						// A virtualized row may replace the invoking control while its picker remains open.
+						anchor = this.anchorRects.get(target) ?? anchor;
+					}
+				}
 				let preferredAnchorPosition = AnchorPosition.ABOVE;
 				let listHeightRatio = 0.2;
 				let maxListHeight = 200;
@@ -1065,11 +1138,7 @@ export class QuickInputController extends Disposable {
 				style.width = `${width}px`;
 				style.height = '';
 			} else {
-				style.top = `${this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset}px`;
-				style.left = `${Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
-				style.right = '';
-				style.bottom = '';
-				style.height = '';
+				this.layoutFreely(width);
 			}
 
 			if (overlayAnchor) {
@@ -1079,6 +1148,69 @@ export class QuickInputController extends Disposable {
 			this.ui.list.layout(listHeight);
 			this.ui.tree.layout(listHeight);
 		}
+	}
+
+	/** Lays out a quick input that is neither docked nor anchored, at the position and width the user chose. */
+	private layoutFreely(defaultWidth: number): void {
+		const style = this.ui!.container.style;
+		const { top, center } = this.getFreePosition();
+		const { left, width } = this.viewState?.width === undefined
+			? { left: center - (defaultWidth / 2), width: defaultWidth }
+			: this.fitWidth(this.viewState.width);
+		style.top = `${top}px`;
+		style.left = `${Math.round(left)}px`;
+		style.right = '';
+		style.bottom = '';
+		style.width = `${width}px`;
+		style.height = '';
+	}
+
+	/** The top and the horizontal center, in pixels, of a quick input that is neither docked nor anchored. */
+	private getFreePosition(): { readonly top: number; readonly center: number } {
+		return {
+			top: this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset!,
+			center: this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */),
+		};
+	}
+
+	/**
+	 * The left and right ends of the room that the window has, next to its controls, for a quick input that is neither docked
+	 * nor anchored. The room is for the quick input without its border, as its width is.
+	 */
+	private getFreeBounds(): QuickInputEdges {
+		const insets = this.dndController!.getWindowControlsInsets(this.getFreePosition().top);
+		const border = this.ui!.container.offsetWidth - this.ui!.container.clientWidth;
+		return { left: insets.left, right: Math.max(insets.left, this.dimension!.width - insets.right - border) };
+	}
+
+	/**
+	 * The width and the left edge of a quick input that the user resized. The width comes first: it is the one asked for, down
+	 * to a minimum and up to the room that the window has. The quick input then stays centered where it is as far as that width
+	 * allows, and moves aside the rest of the way.
+	 */
+	private fitWidth(width: number): { readonly left: number; readonly width: number } {
+		const bounds = this.getFreeBounds();
+		const room = bounds.right - bounds.left;
+		const fitted = clamp(width, Math.min(QuickInputController.MIN_CUSTOM_WIDTH, room), room);
+		return { left: clamp(this.getFreePosition().center - (fitted / 2), bounds.left, bounds.right - fitted), width: fitted };
+	}
+
+	/** Gives the quick input the width between the edges that the user drags it to, as far as the window has the room for them. */
+	private resize({ left, right }: QuickInputEdges): void {
+		const bounds = this.getFreeBounds();
+		const width = Math.round(clamp(right, bounds.left, bounds.right) - clamp(left, bounds.left, bounds.right));
+		this.viewState = toViewState(this.viewState?.top, this.viewState?.left, this.fitWidth(width).width);
+		this.updateLayout();
+	}
+
+	/** Gives the quick input its default width again. */
+	private resetWidth(): void {
+		this.viewState = toViewState(this.viewState?.top, this.viewState?.left, undefined);
+		this.updateLayout();
+		// The default width is laid out around the center as it is. Where that no longer fits a quick input that
+		// was moved, bring it back into the window, as when it is shown.
+		this.dndController!.layoutContainer();
+		this.saveViewState(this.viewState);
 	}
 
 	private alignOverlayInput(anchor: IRect): void {
@@ -1173,7 +1305,7 @@ export class QuickInputController extends Disposable {
 	private loadViewState(): QuickInputViewState | undefined {
 		try {
 			const data = JSON.parse(this.storageService.get(VIEWSTATE_STORAGE_KEY, StorageScope.APPLICATION, '{}'));
-			if (data.top !== undefined || data.left !== undefined) {
+			if (data.top !== undefined || data.left !== undefined || data.width !== undefined) {
 				return data;
 			}
 		} catch { }
@@ -1231,7 +1363,7 @@ class QuickInputDragAndDropController extends Disposable {
 		this._controlsOnRight = customWindowControls && (platform === Platform.Windows || platform === Platform.Linux);
 		this._registerLayoutListener();
 		this.registerMouseListeners();
-		this.dndViewState.set({ ...initialViewState, done: true }, undefined);
+		this.dndViewState.set({ top: initialViewState?.top, left: initialViewState?.left, done: true }, undefined);
 		// Initialize alignment from restored state. The exact snap alignment will
 		// be refined in layoutContainer() once pixel dimensions are available.
 		if (initialViewState?.top !== undefined && initialViewState?.left !== undefined) {
@@ -1363,6 +1495,15 @@ class QuickInputDragAndDropController extends Disposable {
 		}));
 	}
 
+	/** The space the window controls take at the left and right of a quick input whose top is at `top`. */
+	getWindowControlsInsets(top: number): { readonly left: number; readonly right: number } {
+		if (top >= this._layoutService.activeContainerOffset.top) {
+			return { left: 0, right: 0 };
+		}
+		const zoomFactor = getZoomFactor(dom.getActiveWindow());
+		return { left: this._controlsOnLeft ? 80 / zoomFactor : 0, right: this._controlsOnRight ? 140 / zoomFactor : 0 };
+	}
+
 	private _layout(topCoordinate: number, leftCoordinate: number) {
 		const snapCoordinateYTop = this._getTopSnapValue();
 		const snapCoordinateY = this._getCenterYSnapValue();
@@ -1370,13 +1511,8 @@ class QuickInputDragAndDropController extends Disposable {
 		// Make sure the quick input is not moved outside the container
 		topCoordinate = Math.max(0, Math.min(topCoordinate, this._container.clientHeight - this._quickInputContainer.clientHeight));
 
-		if (topCoordinate < this._layoutService.activeContainerOffset.top) {
-			if (this._controlsOnLeft) {
-				leftCoordinate = Math.max(leftCoordinate, 80 / getZoomFactor(dom.getActiveWindow()));
-			} else if (this._controlsOnRight) {
-				leftCoordinate = Math.min(leftCoordinate, this._container.clientWidth - this._quickInputContainer.clientWidth - (140 / getZoomFactor(dom.getActiveWindow())));
-			}
-		}
+		const insets = this.getWindowControlsInsets(topCoordinate);
+		leftCoordinate = clamp(leftCoordinate, insets.left, this._container.clientWidth - this._quickInputContainer.clientWidth - insets.right);
 
 		const snappingToTop = Math.abs(topCoordinate - snapCoordinateYTop) < this._snapThreshold;
 		topCoordinate = snappingToTop ? snapCoordinateYTop : topCoordinate;
@@ -1417,5 +1553,43 @@ class QuickInputDragAndDropController extends Disposable {
 
 	private _getCenterXSnapValue() {
 		return Math.round(this._container.clientWidth / 2) - Math.round(this._quickInputContainer.clientWidth / 2);
+	}
+}
+
+/**
+ * Lets the user resize the quick input by dragging its left or right edge, or reset its width by double-clicking one.
+ * The edges are hidden in a quick input that cannot be moved (see `.no-drag` in quickInput.css), which has a size of its own.
+ */
+class QuickInputResizeController extends Disposable {
+	private readonly _onDidResize = this._register(new Emitter<QuickInputEdges>());
+	/** Fires with where the user drags the edges to: the dragged edge follows the pointer, and the other edge mirrors it. */
+	readonly onDidResize = this._onDidResize.event;
+
+	private readonly _onDidEndResize = this._register(new Emitter<void>());
+	readonly onDidEndResize = this._onDidEndResize.event;
+
+	private readonly _onDidReset = this._register(new Emitter<void>());
+	readonly onDidReset = this._onDidReset.event;
+
+	constructor(quickInputContainer: HTMLElement) {
+		super();
+		this._createEdge(quickInputContainer, 'left');
+		this._createEdge(quickInputContainer, 'right');
+	}
+
+	private _createEdge(quickInputContainer: HTMLElement, side: 'left' | 'right'): void {
+		// A zero-width strip that CSS pins to the edge, so the sash follows the edge without being laid out again
+		const edge = dom.append(quickInputContainer, $(`.quick-input-resize-edge.${side}`));
+		const sash = this._register(new Sash(edge, { getVerticalSashLeft: () => 0 }, { orientation: Orientation.VERTICAL }));
+		sash.layout();
+
+		let start: QuickInputEdges = { left: 0, right: 0 };
+		this._register(sash.onDidStart(() => start = { left: quickInputContainer.offsetLeft, right: quickInputContainer.offsetLeft + quickInputContainer.clientWidth }));
+		this._register(sash.onDidChange(e => {
+			const outwards = (side === 'left' ? -1 : 1) * (e.currentX - e.startX);
+			this._onDidResize.fire({ left: start.left - outwards, right: start.right + outwards });
+		}));
+		this._register(sash.onDidEnd(() => this._onDidEndResize.fire()));
+		this._register(sash.onDidReset(() => this._onDidReset.fire()));
 	}
 }

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ActionListItemKind, ActionListWidget, IActionListDelegate, IActionListItem } from '../../../../../platform/actionWidget/browser/actionList.js';
@@ -91,6 +92,7 @@ function buildItems(options: PermissionPickerListFixtureOptions): IActionListIte
 		}),
 	];
 	if (options.showStandaloneSandboxToggle) {
+		const checked = observableValue('sandboxToggle.checked', sandboxOn);
 		items.splice(3, 0,
 			{
 				label: '',
@@ -107,8 +109,9 @@ function buildItems(options: PermissionPickerListFixtureOptions): IActionListIte
 				checked: false,
 				standaloneToggle: {
 					label: localize('permissions.sandbox.toggle', "Sandboxing for terminal"),
-					checked: sandboxOn,
-					onChange: () => { },
+					checkedObservable: checked,
+					get checked() { return checked.get(); },
+					onChange: value => checked.set(value, undefined),
 				},
 			})
 		);

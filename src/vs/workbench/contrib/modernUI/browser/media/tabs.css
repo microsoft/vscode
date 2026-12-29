@@ -79,6 +79,10 @@
 	background-image: linear-gradient(var(--vscode-editorGroupHeader-tabsBackground), var(--vscode-editorGroupHeader-tabsBackground));
 }
 
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs) .modern-ui-editor-tab-strip {
+	background-image: linear-gradient(var(--vscode-editorGroupHeader-tabsBackground), var(--vscode-editorGroupHeader-tabsBackground));
+}
+
 /* Compact tab height: 20px tab + 4px top + 4px bottom padding = 28px total.
  * 20px is the minimum to fit the tab action icons (16px codicon + 2px padding on each side). */
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs.compact-height {
@@ -125,6 +129,21 @@
 
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping.has-add-tab .tabs-container > .tab.last-tab {
 	margin-inline-end: var(--modern-ui-tab-terminal-gutter);
+}
+
+.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping.has-add-tab.add-tab-follows-last-tab .tabs-container > .tab.last-tab {
+	/* Reserves the space of the add tab button, which overlaps it, so that the button wraps with the last tab and never forms a row of its own */
+	margin-inline-end: calc(var(--modern-ui-tab-terminal-gutter) * 2 + var(--last-tab-add-tab-width) + var(--last-tab-margin-right));
+}
+
+.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping.has-add-tab.add-tab-follows-last-tab .tabs-container > .tabs-bar-add-tab {
+	margin-inline-start: calc(-1 * (var(--modern-ui-tab-terminal-gutter) + var(--last-tab-add-tab-width) + var(--last-tab-margin-right)));
+}
+
+/* An add tab button on a row of its own aligns with the leading tab of the row above, by the inset the tabs control computes. */
+.modern-ui-tabs.monaco-workbench .part.editor:not(.modal-editor-part) > .content .editor-group-container > .title.tabs > .tabs-and-actions-container.wrapping:not(.connected-tab-upper-bar) .tabs-container > .tabs-bar-add-tab.controls-only-row .action-label {
+	margin-inline-start: var(--modern-ui-editor-tab-left-inset);
+	margin-inline-end: calc(var(--vscode-spacing-size80) - var(--modern-ui-editor-tab-left-inset));
 }
 
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.wrapping .tabs-container > .tab {
@@ -259,11 +278,16 @@
 }
 
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container.wrapping .tabs-container > .tab.sizing-fit:not(.sticky-compact) {
-	max-width: 100%;
+	max-width: min(100%, var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%));
 }
 
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container.wrapping .tabs-container > .tab.sizing-fit.last-tab:not(.sticky-compact) {
-	max-width: max(80px, calc(100% - var(--last-tab-margin-right) - var(--last-tab-add-tab-width) - var(--modern-ui-tab-terminal-gutter)));
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%), max(80px, calc(100% - var(--last-tab-margin-right) - var(--last-tab-add-tab-width) - var(--modern-ui-tab-terminal-gutter))));
+}
+
+/* The last tab also reserves the space of the add tab button, see its margin */
+.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title.tabs > .tabs-and-actions-container.wrapping.has-add-tab.add-tab-follows-last-tab .tabs-container > .tab.sizing-fit.last-tab:not(.sticky-compact) {
+	max-width: min(var(--tab-sizing-fit-max-width), var(--tab-sizing-fit-available-width, 100%), max(80px, calc(100% - var(--last-tab-margin-right) - var(--last-tab-add-tab-width) - var(--modern-ui-tab-terminal-gutter) * 2)));
 }
 
 .modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.sizing-fit:not(.sticky-compact) > .tab-label,
@@ -353,6 +377,11 @@
 	z-index: 9;
 }
 
+/* The sticky add tab button would cover the drop indicator after the last tab. */
+.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title > .tabs-and-actions-container.has-add-tab:not(.wrapping) .tabs-container > .tab.last-tab.drop-target-left {
+	z-index: 10;
+}
+
 /* Keep 24px fills inside 32px hit targets while avoiding an 8px double gutter
  * between separate pinned and unpinned rows. */
 .modern-ui-tabs.monaco-workbench .part.editor .title.two-tab-bars > .tabs-and-actions-container:first-child .tabs-container > .tab {
@@ -369,6 +398,20 @@
 
 .modern-ui-tabs.monaco-workbench:is(.hc-black, .hc-light) .part.editor > .content .editor-group-container > .title .tabs-container > .tab:not(.last-in-row) + .tab > .tab-divider {
 	display: none;
+}
+
+.modern-ui-tabs.monaco-workbench:not(.modern-ui-connected-editor-tabs):not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab + .modern-ui-editor-tab::before,
+.modern-ui-tabs.modern-ui-connected-editor-tabs.monaco-workbench:not(:is(.hc-black, .hc-light)) .modern-ui-editor-tab:not(.active) + .modern-ui-editor-tab:not(.active)::before {
+	content: '';
+	position: absolute;
+	top: 50%;
+	inset-inline-start: 0;
+	z-index: 9;
+	width: var(--vscode-strokeThickness);
+	height: var(--vscode-spacing-size160);
+	background-color: var(--vscode-tab-divider, transparent);
+	transform: translateY(-50%);
+	pointer-events: none;
 }
 
 /* Tab fills retain the theme's transparency. The action overlay uses a separately flattened
@@ -757,6 +800,16 @@
 	top: 0;
 }
 
+/* That scrollbar shares the top edge of a part's card with the card's grabber: each makes way while the pointer is over the other. */
+.modern-ui-tabs .part-grid-card.part-grid-pointer-over-top-strip > .part-grid-drag-handle {
+	opacity: 0;
+}
+
+.modern-ui-tabs .part-grid-card.part-grid-pointer-over-grabber .part.editor .tabs-and-actions-container > .monaco-scrollable-element > .scrollbar.horizontal {
+	opacity: 0;
+	transition: none;
+}
+
 .modern-ui-tabs .part.editor .tabs-and-actions-container > .monaco-scrollable-element > .scrollbar.horizontal > .slider {
 	border-radius: var(--vscode-cornerRadius-circle);
 }
@@ -780,7 +833,8 @@
 	pointer-events: none;
 }
 
-.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.drop-target-left:not(.last-in-row):not(:last-child)::after {
+/* Between two tabs, the indicator of the tab after it shows; the add tab button can follow the last tab. */
+.modern-ui-tabs.monaco-workbench .part.editor > .content .editor-group-container > .title .tabs-container > .tab.drop-target-left:not(.last-in-row):not(.last-tab)::after {
 	display: none;
 }
 
@@ -877,12 +931,13 @@
 	background-color: var(--modern-ui-tab-active-background) !important;
 }
 
-.modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .action-label {
+.modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon).checked > .action-label,
+.modern-ui-tabs.agent-sessions-workbench:not(.phone-layout):not(:is(.hc-black, .hc-light)) .part.panel.bottom.panel-labels > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.icon):not(.checked):not(:hover):not(:focus) > .action-label {
 	color: var(--vscode-modernTab-activeForeground) !important;
 }
 
 .modern-ui-tabs.monaco-workbench:not(.hc-black):not(.hc-light) .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container:not(.dragged-over):not(.dragged-over-head):not(.dragged-over-tail) > .composite-bar > .monaco-action-bar .action-item.icon.checked:not(:active) > .active-item-indicator {
-	background-color: var(--vscode-modernTab-activeBackground) !important;
+	background-color: var(--modern-ui-tab-active-background) !important;
 }
 
 .modern-ui-tabs .pane-composite-part > :is(.title, .header-or-footer) > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.icon.checked > .action-label.codicon {
@@ -1007,8 +1062,10 @@
 
 :is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item,
 :is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item,
-:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator,
-:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator {
+:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.checked) .active-item-indicator,
+:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item:not(.checked) .active-item-indicator,
+:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator,
+:is(.hc-black, .hc-light).modern-ui-tabs.monaco-workbench:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator {
 	background-color: transparent !important;
 }
 
@@ -1019,8 +1076,8 @@
 	outline: none !important;
 }
 
-:is(.hc-black, .hc-light).modern-ui-tabs .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator:before,
-:is(.hc-black, .hc-light).modern-ui-tabs .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator:before {
+:is(.hc-black, .hc-light).modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator:before,
+:is(.hc-black, .hc-light).modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item .active-item-indicator:before {
 	display: none !important;
 }
 
@@ -1029,8 +1086,8 @@
 	outline: none !important;
 }
 
-:is(.hc-black, .hc-light).modern-ui-tabs .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) > .active-item-indicator,
-:is(.hc-black, .hc-light).modern-ui-tabs .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) > .active-item-indicator {
+:is(.hc-black, .hc-light).modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) > .active-item-indicator,
+:is(.hc-black, .hc-light).modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) > .active-item-indicator {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
 	outline-offset: calc(-1 * var(--vscode-strokeThickness));
 }
@@ -1051,8 +1108,8 @@
  * Drop the checked underline in favour of the rounded background while retaining
  * the base keyboard-focus indicator.
  */
-.modern-ui-tabs .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) .active-item-indicator:before,
-.modern-ui-tabs .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) .active-item-indicator:before {
+.modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .title > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) .active-item-indicator:before,
+.modern-ui-tabs:where(:not(.modern-ui.modern-ui-connected-editor-tabs:not(.agent-sessions-workbench))) .pane-composite-part > .header-or-footer > .composite-bar-container > .composite-bar > .monaco-action-bar .action-item.checked:not(:focus) .active-item-indicator:before {
 	border-top-color: transparent !important;
 	border-top-width: 0 !important;
 	border-bottom-color: transparent !important;

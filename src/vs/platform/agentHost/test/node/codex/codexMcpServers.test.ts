@@ -7,8 +7,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { McpServerStatus, type McpServerState } from '../../../common/state/protocol/channels-session/state.js';
 import { buildCodexMcpReadResult, CodexMcpInventory, codexMcpListToInventory, codexMcpServersFromConfig, codexMcpStatusToEntry, codexMcpToolsChanged, codexStartupErrorNeedsAuth, codexToolMapToArray, injectCodexMcpAuthTokens, inventoryToSdkServers, normalizeCodexMcpResourceUrl, toCodexMcpServerJson, translateCodexMcpStartupState, type ICodexMcpServerEntry } from '../../../node/codex/codexMcpServers.js';
-import type { McpServerStatus as CodexMcpServerStatus } from '../../../node/codex/protocol/generated/v2/McpServerStatus.js';
-import type { Tool } from '../../../node/codex/protocol/generated/Tool.js';
+import type { McpServerStatus as CodexMcpServerStatus, Tool } from '../../../node/codex/protocol/generated/codexProtocol.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { McpServerType } from '../../../../mcp/common/mcpPlatformTypes.js';
 
@@ -25,6 +24,7 @@ suite('codexMcpServers', () => {
 		serverInfo: null,
 		httpOrigin: null,
 		serverCapabilities: null,
+		toolListMeta: null,
 		toolsError: null,
 		tools: Object.fromEntries(tools.map(t => [t.name, t])),
 		resources: [{ name: `${name}-res`, uri: `mem://${name}/r` }],

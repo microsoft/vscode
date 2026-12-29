@@ -24,7 +24,7 @@ import { ToolDataSource, type CountTokensCallback, type IPreparedToolInvocation,
 import { BrowserViewSharingState, IBrowserViewWorkbenchService } from '../../common/browserView.js';
 import { BrowserEditorInput } from '../../common/browserEditorInput.js';
 import { BrowserChatToolReferenceName } from '../../../../../platform/browserView/common/browserChatToolReferenceNames.js';
-import { createBrowserPageLink, errorResult, findExistingPagesByHost, getBrowserNetworkPolicyError, getExistingPagesResult, getExternalTunnelNetworkPolicyError, getSessionId, localNetworkFallbackNotice, remoteUrlRewriteNotice, rewriteRemoteLocalhostUrl } from './browserToolHelpers.js';
+import { createBrowserPageLink, errorResult, findExistingPagesByHost, getBrowserNetworkPolicyError, getExistingPagesResult, getExternalTunnelNetworkPolicyError, getChatResource, getSessionId, localNetworkFallbackNotice, remoteUrlRewriteNotice, rewriteRemoteLocalhostUrl } from './browserToolHelpers.js';
 import { IRemoteExplorerService } from '../../../../services/remote/common/remoteExplorerService.js';
 import { getAgentBrowserViewCreationDefaults } from '../../../../../platform/browserView/common/browserView.js';
 import { ISandboxNetworkRestrictions } from '../../../../../platform/sandbox/common/sandboxSettingsResolutionHelper.js';
@@ -120,7 +120,7 @@ export class OpenBrowserTool implements IToolImpl {
 	async invoke(invocation: IToolInvocation, _countTokens: CountTokensCallback, _progress: ToolProgress, token: CancellationToken): Promise<IToolResult> {
 		const params = invocation.parameters as IOpenBrowserToolParams;
 		const sessionId = getSessionId(invocation);
-		const activeSessionId = invocation.context?.sessionResource.toString();
+		const activeSessionId = getChatResource(invocation)?.toString();
 		const restrictions = invocation.context?.sandboxNetworkRestrictions;
 		if (restrictions?.sandboxEnabled) {
 			if (!params.url) {
@@ -225,8 +225,9 @@ export class OpenBrowserTool implements IToolImpl {
 			return undefined; // No chat context — skip prompt, proceed to open
 		}
 
-		// In autopilot/auto-reply, don't block — just open the new page
-		if (request.modeInfo?.permissionLevel === ChatPermissionLevel.Autopilot || this.configService.getValue<boolean>(ChatConfiguration.AutoReply)) {
+		// In autopilot/auto-reply, don't block — just open the new page. The same applies to subagents:
+		// the carousel is appended to the parent request, so the user would not see it in the subagent view.
+		if (invocation.subAgentInvocationId || request.modeInfo?.permissionLevel === ChatPermissionLevel.Autopilot || this.configService.getValue<boolean>(ChatConfiguration.AutoReply)) {
 			return undefined;
 		}
 
@@ -358,7 +359,7 @@ export class OpenBrowserTool implements IToolImpl {
 			sharedModel = result;
 		}
 
-		const summary = await this.playwrightService.getSummary(sessionId, sharedModel.id);
+		const summary = await this.playwrightService.waitForPageAndGetSummary(sessionId, sharedModel.id, sharedModel.url, OPEN_PAGE_READY_TIMEOUT_MS);
 		return this._pageResult(sharedModel.id, summary, localize('browser.open.sharedResult', "User shared {0}", createBrowserPageLink(sharedModel.id)));
 	}
 

@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { registerAction2 } from '../../../../platform/actions/common/actions.js';
+import './chatDefaultPresentation.contribution.js';
+import './levelUp/levelUp.contribution.js';
+import './planAwareness/chatPlanAwareness.contribution.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ExportAgentHostDebugLogsAction } from './actions/exportAgentHostDebugLogsAction.js';
 import { ForkConversationAction } from './actions/chatForkActions.js';

@@ -1,0 +1,188 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+#viewerContainer {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	outline: none;
+	/* Keep the layers of pdf.js, such as links with their z-index, below the toolbar and the find widget */
+	isolation: isolate;
+	background-color: var(--vscode-editor-background);
+	/* Outline the pages instead of the wide transparent border of pdf.js, so that they stand out in light themes */
+	--page-border: 0 solid transparent;
+	--page-margin: 8px auto;
+}
+
+.pdfViewer .page {
+	box-shadow: 0 0 0 1px var(--vscode-widget-border, transparent), 0 1px 6px var(--vscode-widget-shadow, transparent);
+}
+
+.textLayer .highlight {
+	--highlight-bg-color: var(--vscode-editor-findMatchHighlightBackground);
+	--highlight-selected-bg-color: var(--vscode-editor-findMatchBackground);
+	outline: 1px dotted var(--vscode-editor-findMatchHighlightBorder, transparent);
+}
+
+/* The find colors of some themes are opaque: blend them with the page so that they don't cover its text */
+body:not(.vscode-high-contrast) .textLayer {
+	mix-blend-mode: multiply;
+}
+
+.textLayer .highlight.selected {
+	outline: 1px solid var(--vscode-editor-findMatchBorder, transparent);
+}
+
+#message {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 20px;
+	text-align: center;
+	background-color: var(--vscode-editor-background);
+}
+
+#message:empty,
+#pageError:empty {
+	display: none;
+}
+
+#toolbar {
+	position: absolute;
+	inset: auto 8px 16px;
+	max-width: max-content;
+	margin: auto;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px;
+	white-space: nowrap;
+	border: 1px solid var(--vscode-editorWidget-border);
+	border-radius: var(--vscode-cornerRadius-medium);
+	color: var(--vscode-editorWidget-foreground);
+	background-color: var(--vscode-editorWidget-background);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+/* Like in browsers, it shows for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
+#toolbar:is([inert], :not(.visible, :hover, :focus-within)) {
+	opacity: 0;
+	pointer-events: none;
+}
+
+#toolbar :is(input, select) {
+	min-width: 2ch;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+}
+
+#toolbar button {
+	color: var(--vscode-icon-foreground);
+	background: none;
+	border: var(--vscode-strokeThickness) dashed transparent;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+#toolbar button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-color: var(--vscode-contrastActiveBorder, transparent);
+}
+
+/* Like the find widget of the editor, and hidden by the hidden attribute otherwise */
+#findWidget:not([hidden]) {
+	position: absolute;
+	top: 4px;
+	right: 28px;
+	max-width: calc(100% - 36px);
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 34px;
+	box-sizing: border-box;
+	padding: 0 4px 0 6px;
+	color: var(--vscode-editorWidget-foreground);
+	background-color: var(--vscode-editorWidget-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
+	box-shadow: 0 0 8px 2px var(--vscode-widget-shadow, transparent);
+}
+
+#findInput {
+	width: 200px;
+	min-width: 60px;
+	height: 24px;
+	box-sizing: border-box;
+	padding: 0 6px;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: var(--vscode-strokeThickness) solid var(--vscode-input-border, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+#findInput::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+
+#findCount {
+	/* Like the editor's, unless the editor is too narrow for it next to the rest of the widget (186px) */
+	min-width: min(69px, 100vw - 186px);
+	padding-left: 4px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	user-select: none;
+}
+
+#findCount.no-results {
+	color: var(--vscode-errorForeground);
+}
+
+#findWidget button {
+	flex: none;
+	display: grid;
+	place-items: center;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	color: var(--vscode-icon-foreground);
+	background: none;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	cursor: pointer;
+}
+
+#findWidget button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
+}
+
+/* After the hover rules, which they override */
+#toolbar :focus-visible,
+#findWidget :is(input, button):focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+#pageError {
+	position: absolute;
+	bottom: calc(100% + 6px);
+	padding: 4px 8px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	color: var(--vscode-inputValidation-errorForeground);
+	background-color: var(--vscode-inputValidation-errorBackground);
+	border: 1px solid var(--vscode-inputValidation-errorBorder);
+}
+
+/* Announces the count: screen readers miss a live region that shows already filled, as when Find Next shows Find */
+#findStatus {
+	clip-path: inset(50%);
+	user-select: none;
+}

@@ -3,8 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, IDisposable, ReferenceCollection } from '../../../../../../base/common/lifecycle.js';
-import { ChatTreeItem, IChatCodeBlockInfo, IChatListItemRendererOptions } from '../../chat.js';
+import { addDisposableListener, EventHelper, EventType } from '../../../../../../base/browser/dom.js';
+import { hasModifierKeys, StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
+import { DomScrollableElement } from '../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
+import { KeyCode } from '../../../../../../base/common/keyCodes.js';
+import { combinedDisposable, Disposable, IDisposable, ReferenceCollection } from '../../../../../../base/common/lifecycle.js';
+import { ChatTreeItem, IChatCodeBlockInfo, IChatListItemRendererOptions, IChatWidgetService } from '../../chat.js';
 import { IChatRendererContent, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { DiffEditorPool, EditorPool } from './chatContentCodePools.js';
 import { IObservable } from '../../../../../../base/common/observable.js';
@@ -29,11 +33,10 @@ export interface IChatContentPart extends IDisposable {
 	codeblocks?: IChatCodeBlockInfo[];
 
 	/**
-	 * Returns true if the other content is equivalent to what is already rendered in this content part.
-	 * Returns false if a rerender is needed.
-	 * followingContent is all the content that will be rendered after this content part (to support progress messages' behavior).
+	 * Whether this part can be reused for `content[contentIndex]`. Share the full array and the
+	 * last non-progress index so lookahead does not copy or scan the remaining parts for each comparison.
 	 */
-	hasSameContent(other: IChatRendererContent, followingContent: IChatRendererContent[], element: ChatTreeItem): boolean;
+	hasSameContent(other: IChatRendererContent, content: readonly IChatRendererContent[], element: ChatTreeItem, contentIndex: number, lastNonProgressIndex: number): boolean;
 
 	/**
 	 * Called when the content part is mounted to the DOM after being detached
@@ -68,16 +71,60 @@ export interface IChatContentPartDiffSource {
 	readonly diffData: IChatContentPartDiffData | undefined;
 }
 
+/**
+ * Focuses the chat input once an input request of `context`'s chat is done: of the widget its renderer tells, such as the one
+ * whose list renders it, else of a widget that shows the chat.
+ */
+export function focusChatInput(context: IChatContentPartRenderContext, chatWidgetService: IChatWidgetService): void {
+	if (context.focusInput) {
+		context.focusInput();
+	} else {
+		chatWidgetService.getWidgetBySessionResource(context.element.sessionResource)?.focusInput();
+	}
+}
+
+/** Scrolls the focused viewport without handling keystrokes from controls inside it. */
+export function registerChatContentKeyboardScrolling(scrollable: DomScrollableElement, content: HTMLElement): IDisposable {
+	const viewport = scrollable.getDomNode();
+	const lineHeight = 20;
+	return combinedDisposable(
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		addDisposableListener(content, EventType.SCROLL, () => scrollable.setScrollPosition({ scrollTop: content.scrollTop })),
+		addDisposableListener(viewport, EventType.KEY_DOWN, (event: KeyboardEvent) => {
+			if (event.target !== viewport || viewport.tabIndex !== 0 || hasModifierKeys(event)) {
+				return;
+			}
+			const { height, scrollHeight } = scrollable.getScrollDimensions();
+			const { scrollTop } = content;
+			let nextScrollTop: number;
+			switch (new StandardKeyboardEvent(event).keyCode) {
+				case KeyCode.UpArrow: nextScrollTop = scrollTop - lineHeight; break;
+				case KeyCode.DownArrow: nextScrollTop = scrollTop + lineHeight; break;
+				case KeyCode.PageUp: nextScrollTop = scrollTop - Math.max(height - lineHeight, lineHeight); break;
+				case KeyCode.PageDown: nextScrollTop = scrollTop + Math.max(height - lineHeight, lineHeight); break;
+				case KeyCode.Home: nextScrollTop = 0; break;
+				case KeyCode.End: nextScrollTop = scrollHeight; break;
+				default: return;
+			}
+			EventHelper.stop(event, true);
+			scrollable.setScrollPosition({ scrollTop: nextScrollTop });
+		})
+	);
+}
+
 export interface IChatContentPartRenderContext {
 	readonly element: IChatRequestViewModel | IChatResponseViewModel;
 	readonly readOnly?: boolean;
 	readonly renderInputRequests?: boolean;
+	/** Focuses the input of the widget the user is in, such as the one whose list renders it ({@link focusChatInput}). */
+	readonly focusInput?: () => void;
 	readonly elementIndex: number;
 	readonly container: HTMLElement;
 	/** Lazily provides an anchor that clips content overlays below floating list UI such as the sticky header. */
 	readonly getOverlayClippingContainer?: () => HTMLElement;
 	readonly content: ReadonlyArray<IChatRendererContent>;
 	readonly contentIndex: number;
+	readonly lastNonProgressIndex?: number;
 	/** Whether the response-level progress indicator owns progress animation for this render. */
 	readonly suppressProgressShimmer?: boolean;
 	readonly progressMessageAction?: IChatListItemRendererOptions['progressMessageAction'];

@@ -4,12 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { IObservable } from '../../../../../../../base/common/observable.js';
+import { IDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { RawContextKey } from '../../../../../../../platform/contextkey/common/contextkey.js';
+import { ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
+import { isAutoModel, isHydraFusionModel } from '../../../languageModels/modelPickerPresentation.js';
 
 export const ModelComparisonAvailableContext = new RawContextKey<boolean>('chatModelComparisonAvailable', false);
 export const ModelComparisonPickerFocusedContext = new RawContextKey<boolean>('chatModelComparisonPickerFocused', false);
 
-/** Comparison selection controller rendered by the shared tabbed model picker. */
+/** Whether a comparison can run `model`: a routing model only when it is Copilot Fusion. */
+export function isModelComparisonSupported(model: ILanguageModelChatMetadataAndIdentifier): boolean {
+	return !!model.metadata.autoModelFusion || !isAutoModel(model) && !isHydraFusionModel(model);
+}
+
+/** Comparison selection controller, which {@link ModelPickerComparisonMode} shows in the model picker. */
 export interface IModelPickerComparison {
 	readonly available: IObservable<boolean>;
 	/** Composer label for the committed selection, independent of the open setup draft. */
@@ -19,6 +27,8 @@ export interface IModelPickerComparison {
 	readonly description?: IObservable<string>;
 	readonly startCommandId?: string;
 	readonly showPickerHint?: IObservable<boolean>;
+	/** Attaches comparison-specific guidance to the rendered toggle. */
+	renderToggle?(button: HTMLElement): IDisposable;
 	start(): void;
 	cancel(): void;
 	reset(): void;

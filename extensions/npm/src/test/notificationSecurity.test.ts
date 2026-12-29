@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import * as sinon from 'sinon';
 import { ExtensionContext, Memento, Uri, window } from 'vscode';
 import * as preferredPackageManager from '../preferred-pm';

@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { ExtensionContext, extensions, Uri } from 'vscode';
 
 suite('vscode API - globalState / workspaceState', () => {
