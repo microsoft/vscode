@@ -112,6 +112,28 @@ suite('git', () => {
 			assert.match(result.stdout, /^git version /);
 		});
 
+		test('revParse dereferences symbolic refs instead of returning raw ref text', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-revparse-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'RevParse Tester']);
+				await git.exec(directory, ['config', 'user.email', 'revparse@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
+				const expected = (await git.exec(directory, ['rev-parse', 'HEAD'])).stdout.trim();
+				await git.exec(directory, ['symbolic-ref', 'refs/heads/alias', 'refs/heads/main']);
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+
+				assert.strictEqual(await repository.revParse('HEAD'), expected);
+				assert.strictEqual(await repository.revParse('refs/heads/alias'), expected);
+				assert.strictEqual(await repository.revParse('refs/heads/main'), expected);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
 		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
 			try {
