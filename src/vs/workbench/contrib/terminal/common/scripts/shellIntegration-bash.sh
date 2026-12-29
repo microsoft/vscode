@@ -474,6 +474,12 @@ __vsc_prompt_cmd_original() {
 	for cmd in "${__vsc_original_prompt_command[@]}"; do
 		eval "${cmd:-}"
 	done
+	# Kali's prompt replaces itself with echo on the first run. Wrap the
+	# replacement unless it already includes our hook, which would recurse.
+	if [[ "${PROMPT_COMMAND:-}" != *__vsc_prompt_cmd_original* ]]; then
+		__vsc_original_prompt_command="${PROMPT_COMMAND:-}"
+		PROMPT_COMMAND=__vsc_prompt_cmd_original
+	fi
 	__vsc_precmd
 }
 
