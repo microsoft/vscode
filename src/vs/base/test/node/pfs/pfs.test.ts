@@ -583,6 +583,28 @@ flakySuite('PFS', function () {
 		}
 	});
 
+	test('realcase preserves exact casing when multiple case-colliding entries exist', async () => {
+		if (process.platform !== 'win32' && process.platform !== 'darwin') {
+			return;
+		}
+		const dir = await fs.promises.realpath(testDir);
+		const originalReaddir = fs.promises.readdir;
+		let entries = ['Foo.ts', 'foo.ts'];
+		fs.promises.readdir = (async (p: fs.PathLike, options?: unknown) => {
+			if (p === dir && !options) {
+				return entries;
+			}
+			return originalReaddir(p, options as never);
+		}) as typeof fs.promises.readdir;
+		try {
+			assert.strictEqual(await realcase(join(dir, 'Foo.ts')), join(dir, 'Foo.ts'));
+			entries = ['Foo.ts', 'FOO.ts'];
+			assert.strictEqual(await realcase(join(dir, 'Foo.ts')), join(dir, 'Foo.ts'));
+		} finally {
+			fs.promises.readdir = originalReaddir;
+		}
+	});
+
 	test('realpath', async () => {
 		const realpathVal = await Promises.realpath(testDir);
 		assert.ok(realpathVal);
