@@ -9,7 +9,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { LogOutputChannel, window } from 'vscode';
+import { CancellationToken, LogOutputChannel, window } from 'vscode';
 import { getGitErrorHint, isGitHubFileSizeLimitError } from '../notification';
 import { fromNow, isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
@@ -110,6 +110,21 @@ suite('git', () => {
 			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
 			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
 			assert.match(result.stdout, /^git version /);
+		});
+
+		test('disposes cancellation listener when command finishes', async () => {
+			let activeListeners = 0;
+			const cancellationToken = {
+				isCancellationRequested: false,
+				onCancellationRequested: () => {
+					activeListeners++;
+					return { dispose: () => { activeListeners--; } };
+				}
+			} satisfies CancellationToken;
+
+			const result = await git.exec2(['--version'], { cancellationToken });
+			assert.match(result.stdout, /^git version /);
+			assert.strictEqual(activeListeners, 0);
 		});
 
 		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {

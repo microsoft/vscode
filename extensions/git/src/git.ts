@@ -272,7 +272,7 @@ async function exec(child: cp.ChildProcess, cancellationToken?: CancellationToke
 
 	if (cancellationToken) {
 		const cancellationPromise = new Promise<[number, Buffer, string]>((_, e) => {
-			onceEvent(cancellationToken.onCancellationRequested)(() => {
+			disposables.push(onceEvent(cancellationToken.onCancellationRequested)(() => {
 				try {
 					child.kill();
 				} catch (err) {
@@ -280,7 +280,7 @@ async function exec(child: cp.ChildProcess, cancellationToken?: CancellationToke
 				}
 
 				e(new CancellationError());
-			});
+			}));
 		});
 
 		result = Promise.race([result, cancellationPromise]);
