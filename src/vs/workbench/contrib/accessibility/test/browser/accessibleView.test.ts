@@ -304,6 +304,37 @@ suite('AccessibleView', () => {
 		assert.deepStrictEqual(counts, [1, 2, 2, 3, 3]);
 	});
 
+	test('does not wrap a provider again each time it is restored from help', async () => {
+		const contextViewService = new RenderingContextViewService();
+		const instantiationService = workbenchInstantiationService({}, disposables);
+		instantiationService.stub(IContextViewService, contextViewService);
+		instantiationService.stub(IUserInteractionService, new MockUserInteractionService());
+		const accessibleView = disposables.add(instantiationService.createInstance(AccessibleView));
+		const modelService = instantiationService.get(IModelService);
+		disposables.add(toDisposable(() => modelService.getModels().forEach(model => model.dispose())));
+		const getCurrentProvider = () => (accessibleView as unknown as { _currentProvider: AccesibleViewContentProvider })._currentProvider;
+
+		accessibleView.show(disposables.add(new AccessibleContentProvider(
+			AccessibleViewProviderId.Editor,
+			{ type: AccessibleViewType.View },
+			function provideContent() { return 'content'; },
+			() => { },
+			'test.verbosity',
+		)));
+		const names: string[] = [];
+		for (let i = 0; i < 3; i++) {
+			accessibleView.showAccessibleViewHelp();
+			await timeout(0);
+			disposables.add(getCurrentProvider()).onClose();
+			await timeout(0);
+			names.push(disposables.add(getCurrentProvider()).provideContent.name);
+		}
+		contextViewService.hideContextView();
+
+		// Binding a bound function again adds another 'bound' to its name
+		assert.deepStrictEqual(names, ['bound provideContent', 'bound provideContent', 'bound provideContent']);
+	});
+
 	test('releases the listeners of every render when the view hides', async () => {
 		const contextViewService = new RenderingContextViewService();
 		const instantiationService = workbenchInstantiationService({}, disposables);

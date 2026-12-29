@@ -105,6 +105,8 @@ export class AccessibleView extends Disposable {
 	private _currentContent: string | undefined;
 
 	private _lastProvider: AccesibleViewContentProvider | undefined;
+	/** The original providers of the providers that were created by {@link _updateLastProvider}. */
+	private readonly _originalProviders = new WeakMap<AccesibleViewContentProvider, AccesibleViewContentProvider>();
 	private _lastProviderPosition: Map<string, Position> = new Map();
 
 	private _viewContainer: HTMLElement | undefined;
@@ -847,10 +849,12 @@ export class AccessibleView extends Disposable {
 	}
 
 	private _updateLastProvider(transferDisposal = false): AccesibleViewContentProvider | undefined {
-		const provider = this._currentProvider;
-		if (!provider) {
+		const currentProvider = this._currentProvider;
+		if (!currentProvider) {
 			return;
 		}
+		// Bind to the original provider, so that the providers created before it are not kept in memory
+		const provider = this._originalProviders.get(currentProvider) ?? currentProvider;
 		const lastProvider = isIAccessibleViewContentProvider(provider) ? new AccessibleContentProvider(
 			provider.id,
 			provider.options,
@@ -876,9 +880,10 @@ export class AccessibleView extends Disposable {
 			provider.actions,
 			provider.onDidChangeContent?.bind(provider),
 		);
-		if (transferDisposal && provider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
-			lastProvider.onDispose = provider.onDispose?.bind(provider);
-			provider.onDispose = undefined;
+		this._originalProviders.set(lastProvider, provider);
+		if (transferDisposal && currentProvider instanceof AccessibleContentProvider && lastProvider instanceof AccessibleContentProvider) {
+			lastProvider.onDispose = currentProvider === provider ? currentProvider.onDispose?.bind(provider) : currentProvider.onDispose;
+			currentProvider.onDispose = undefined;
 		}
 		return lastProvider;
 	}
