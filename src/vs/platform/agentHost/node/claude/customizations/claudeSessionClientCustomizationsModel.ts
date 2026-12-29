@@ -4,13 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../../base/common/event.js';
+import { Lazy } from '../../../../../base/common/lazy.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { equals as arraysEqual } from '../../../../../base/common/arrays.js';
 import { equals as objectsEqual } from '../../../../../base/common/objects.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { autorun, IObservable, ISettableObservable, observableValueOpts } from '../../../../../base/common/observable.js';
 import type { ISyncedCustomization } from '../../../common/agentPluginManager.js';
-import type { ClientPluginCustomization } from '../../../common/state/sessionState.js';
+import type { ClientPluginCustomization, Customization, CustomizationEnablement } from '../../../common/state/protocol/channels-session/state.js';
+import type { IAgentHostCustomizationEnablementService } from '../../agentHostCustomizationEnablementService.js';
+import { resolveCustomizationEnablement, type IResolvedCustomizationEnablement } from '../../shared/customizationEnablementGate.js';
 
 /**
  * Per-session **client-pushed** customization snapshot. Server-side
@@ -22,25 +25,22 @@ export interface ISessionCustomizationsState {
 
 const INITIAL_STATE: ISessionCustomizationsState = { synced: [] };
 
+interface IClientEnablementInputs {
+	readonly plugins: ReadonlyMap<string, ClientPluginCustomization>;
+	readonly children: ReadonlyMap<string, Readonly<Record<string, readonly CustomizationEnablement[]>>>;
+}
+
 /**
- * Pure observable state holder for the **client-pushed**
- * {@link ISyncedCustomization} list.
+ * Owns client-pushed synced items and their client-authored enablement inputs.
  *
- * Server-side (SDK-discovered) customizations are NOT in scope here
- * — they're fetched on demand from the live `Query` in
- * `getSessionCustomizations` and never written into this
- * model.
- *
- * `state` dedupes structurally-equivalent writes: a re-send of the
- * same synced snapshot does NOT fire downstream
- * subscribers. Knows nothing about diffing or the SDK — pair with
- * {@link SessionClientCustomizationsDiff} to track "has the client-pushed
- * snapshot changed since the last successful SDK plugin reload".
+ * The observable synced list dedupes equivalent writes independently of enablement precedence.
  */
 export class SessionClientCustomizationsModel {
 
 	/** Per-client synced customizations, keyed by `clientId`, merged into `state.synced`. */
 	private readonly _byClient = new Map<string, readonly ISyncedCustomization[]>();
+	private readonly _enablementByClient = new Map<string, readonly ClientPluginCustomization[]>();
+	private _enablementInputs = this._createEnablementInputs();
 
 	private readonly _state: ISettableObservable<ISessionCustomizationsState> = observableValueOpts(
 		{ owner: this, equalsFn: stateEqual },
@@ -69,17 +69,47 @@ export class SessionClientCustomizationsModel {
 	}
 
 	/** Replace a single client's pushed customization snapshot for this session. */
-	setSyncedCustomizations(clientId: string, synced: readonly ISyncedCustomization[]): void {
+	setSyncedCustomizations(clientId: string, synced: readonly ISyncedCustomization[], customizations: readonly ClientPluginCustomization[]): void {
 		this._byClient.set(clientId, synced);
 		this._state.set({ synced: this._mergedSynced() }, undefined);
+		// Unlike synced items, enablement gives the most recently written client snapshot precedence.
+		this._enablementByClient.delete(clientId);
+		this._enablementByClient.set(clientId, customizations);
+		this._enablementInputs = this._createEnablementInputs();
 	}
 
 	/** Remove a client's pushed customizations from this session. */
 	removeClient(clientId: string): void {
-		if (!this._byClient.delete(clientId)) {
-			return;
+		if (this._byClient.delete(clientId)) {
+			this._state.set({ synced: this._mergedSynced() }, undefined);
 		}
-		this._state.set({ synced: this._mergedSynced() }, undefined);
+		if (this._enablementByClient.delete(clientId)) {
+			this._enablementInputs = this._createEnablementInputs();
+		}
+	}
+
+	/** Resolve caller-supplied candidates with the current client enablement, without storing the verdict. */
+	resolveEnablement(service: IAgentHostCustomizationEnablementService, owner: URI, candidates: readonly Customization[]): IResolvedCustomizationEnablement {
+		const { plugins, children } = this._enablementInputs.value;
+		return resolveCustomizationEnablement(service, owner, candidates, children, plugins);
+	}
+
+	private _createEnablementInputs(): Lazy<IClientEnablementInputs> {
+		return new Lazy(() => {
+			const plugins = new Map<string, ClientPluginCustomization>();
+			const children = new Map<string, Readonly<Record<string, readonly CustomizationEnablement[]>>>();
+			for (const customizations of this._enablementByClient.values()) {
+				for (const customization of customizations) {
+					const uri = customization.uri.toString();
+					plugins.set(uri, customization);
+					// An omitted child record does not override an earlier client's record.
+					if (customization.childEnablement !== undefined) {
+						children.set(uri, customization.childEnablement);
+					}
+				}
+			}
+			return { plugins, children };
+		});
 	}
 }
 
