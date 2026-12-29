@@ -4,14 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
+import * as sinon from 'sinon';
 import { CancellationTokenSource, CompletionTriggerKind, Selection } from 'vscode';
 import { DefaultCompletionItemProvider } from '../defaultCompletionProvider';
+import * as parseDocument from '../parseDocument';
 import { closeAllEditors, withRandomFileEditor } from './testUtils';
 
 const completionProvider = new DefaultCompletionItemProvider();
 
 suite('Tests for completion in CSS embedded in HTML', () => {
-	teardown(closeAllEditors);
+	teardown(async () => {
+		sinon.restore();
+		await closeAllEditors();
+	});
 
 	test('style attribute & attribute value in html', async () => {
 		await testCompletionProvider('html', '<div style="|"', [{ label: 'padding: ;' }]);
@@ -75,6 +80,33 @@ suite('Tests for completion in CSS embedded in HTML', () => {
 	test('microsoft/vscode-emmet-helper#90', async () => {
 		await testCompletionProvider('html', 'dialog', [
 			{ label: '<dialog></dialog>', documentation: '<dialog>|</dialog>' }
+		]);
+	});
+
+	// https://github.com/microsoft/vscode/issues/350736
+	test('microsoft/vscode#350736, skips getRootNode when no valid abbreviation is at cursor', async () => {
+		const getRootNodeSpy = sinon.spy(parseDocument, 'getRootNode');
+
+		await testCompletionProvider('html', '<div>   |</div>', undefined);
+		assert.strictEqual(getRootNodeSpy.callCount, 0, 'getRootNode should not run on whitespace');
+
+		await testCompletionProvider('html', '<div></div>|', undefined);
+		assert.strictEqual(getRootNodeSpy.callCount, 0, 'getRootNode should not run after closing tag');
+	});
+
+	// https://github.com/microsoft/vscode/issues/350736
+	test('microsoft/vscode#350736, preserves CSS-only abbreviations in style tags and attributes', async () => {
+		await testCompletionProvider('html', '<style>a { pos:a| }</style>', [
+			{ label: 'position: absolute;' }
+		]);
+		await testCompletionProvider('html', '<style>a { m10| }</style>', [
+			{ label: 'margin: 10px;' }
+		]);
+		await testCompletionProvider('html', '<div style="pos:a|"></div>', [
+			{ label: 'position: absolute;' }
+		]);
+		await testCompletionProvider('html', '<div style="m10|"></div>', [
+			{ label: 'margin: 10px;' }
 		]);
 	});
 });
