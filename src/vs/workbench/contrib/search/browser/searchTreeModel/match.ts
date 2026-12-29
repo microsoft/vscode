@@ -6,16 +6,50 @@
 import { memoize } from '../../../../../base/common/decorators.js';
 import { lcut } from '../../../../../base/common/strings.js';
 import { ISearchRange, ITextSearchMatch, OneLineRange } from '../../../../services/search/common/search.js';
-import { ReplacePattern } from '../../../../services/search/common/replace.js';
 import { ISearchTreeMatch, ISearchTreeFileMatch, MATCH_PREFIX } from './searchTreeCommon.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 
 export function textSearchResultToMatches(rawMatch: ITextSearchMatch, fileMatch: ISearchTreeFileMatch, isAiContributed: boolean): ISearchTreeMatch[] {
 	const previewLines = rawMatch.previewText.split('\n');
+	const replaceContext = new ReplaceContext(rawMatch, previewLines);
 	return rawMatch.rangeLocations.map((rangeLocation) => {
 		const previewRange: ISearchRange = rangeLocation.preview;
-		return new MatchImpl(fileMatch, previewLines, previewRange, rangeLocation.source, isAiContributed);
+		return new MatchImpl(fileMatch, previewLines, previewRange, rangeLocation.source, isAiContributed, replaceContext);
 	});
+}
+
+/**
+ * The preview text that the matches of one result are replaced in, computed once for all of them.
+ */
+export class ReplaceContext {
+
+	/**
+	 * Whether parts of the line were left out of the preview, which moves the matches after them.
+	 */
+	readonly isElided: boolean;
+
+	constructor(rawMatch: ITextSearchMatch, private readonly _previewLines: string[]) {
+		this.isElided = rawMatch.rangeLocations.some(({ preview, source }) => preview.startColumn !== source.startColumn);
+	}
+
+	@memoize
+	get text(): string {
+		return this._previewLines.join('\n');
+	}
+
+	@memoize
+	private get _lineOffsets(): number[] {
+		let offset = 0;
+		return this._previewLines.map(line => {
+			const lineOffset = offset;
+			offset += line.length + 1;
+			return lineOffset;
+		});
+	}
+
+	getOffset(range: ISearchRange): number {
+		return this._lineOffsets[range.startLineNumber] + range.startColumn;
+	}
 }
 
 export class MatchImpl implements ISearchTreeMatch {
@@ -28,7 +62,7 @@ export class MatchImpl implements ISearchTreeMatch {
 	// For replace
 	private _fullPreviewRange: ISearchRange;
 
-	constructor(protected _parent: ISearchTreeFileMatch, private _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, private readonly _isReadonly: boolean = false) {
+	constructor(protected _parent: ISearchTreeFileMatch, private _fullPreviewLines: string[], _fullPreviewRange: ISearchRange, _documentRange: ISearchRange, private readonly _isReadonly: boolean = false, private readonly _replaceContext?: ReplaceContext) {
 		this._oneLinePreviewText = _fullPreviewLines[_fullPreviewRange.startLineNumber];
 		const adjustedEndCol = _fullPreviewRange.startLineNumber === _fullPreviewRange.endLineNumber ?
 			_fullPreviewRange.endColumn :
@@ -87,13 +121,20 @@ export class MatchImpl implements ISearchTreeMatch {
 			throw new Error('searchModel.replacePattern must be set before accessing replaceString');
 		}
 
-		const fullMatchText = this.fullMatchText();
-		const replaceStringInContext = this.replaceStringInContext(searchModel.replacePattern, fullMatchText, searchModel.preserveCase);
-		if (replaceStringInContext !== null) {
-			return replaceStringInContext;
+		if (!searchModel.replacePattern.hasParameters && !searchModel.preserveCase) {
+			return searchModel.replacePattern.pattern;
 		}
 
-		let replaceString = searchModel.replacePattern.getReplaceString(fullMatchText, searchModel.preserveCase);
+		const fullMatchText = this.fullMatchText();
+		const replaceInContext = () => this._replaceContext
+			? searchModel.replacePattern!.getReplaceStringAt(this._replaceContext.text, this._replaceContext.getOffset(this._fullPreviewRange), fullMatchText.length, searchModel.preserveCase)
+			: null;
+		const replaceOnItsOwn = () => searchModel.replacePattern!.getReplaceString(fullMatchText, searchModel.preserveCase);
+
+		// An elided preview is not the text of the file, so only use it when the match needs its surroundings
+		let replaceString = this._replaceContext?.isElided
+			? replaceOnItsOwn() ?? replaceInContext()
+			: replaceInContext() ?? replaceOnItsOwn();
 		if (replaceString !== null) {
 			return replaceString;
 		}
@@ -125,27 +166,6 @@ export class MatchImpl implements ISearchTreeMatch {
 
 		// Match string is still not matching. Could be unsupported matches (multi-line).
 		return searchModel.replacePattern.pattern;
-	}
-
-	/**
-	 * Computes the replace string by matching at the position of this match in the preview text.
-	 */
-	private replaceStringInContext(replacePattern: ReplacePattern, fullMatchText: string, preserveCase: boolean): string | null {
-		const { startLineNumber, startColumn } = this._fullPreviewRange;
-		const text = this.fullMatchText(true);
-		let offset = startColumn;
-		for (let i = 0; i < startLineNumber; i++) {
-			offset += this._fullPreviewLines[i].length + 1;
-		}
-
-		const replaceString = replacePattern.getReplaceStringAt(text, offset, fullMatchText.length, preserveCase);
-		if (replaceString !== null || !text.includes('\r\n')) {
-			return replaceString;
-		}
-
-		// Search/find normalize line endings - check whether \r prevents regex from matching
-		const withoutCR = (value: string) => value.replace(/\r\n/g, '\n');
-		return replacePattern.getReplaceStringAt(withoutCR(text), withoutCR(text.substring(0, offset)).length, withoutCR(fullMatchText).length, preserveCase);
 	}
 
 	fullMatchText(includeSurrounding = false): string {

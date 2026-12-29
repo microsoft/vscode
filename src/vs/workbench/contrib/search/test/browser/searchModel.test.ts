@@ -806,11 +806,23 @@ suite('SearchModel', () => {
 				new TextSearchMatch('#a #b', [new OneLineRange(1, 0, 1), new OneLineRange(1, 3, 4)])),
 			multilineCRLF: await getReplaceStrings('(?<=\\.)(\\w+)\\n', '<$1>',
 				new TextSearchMatch('a.x\r\nb.y\r\nc', [new SearchRange(1, 2, 2, 0), new SearchRange(2, 2, 3, 0)])),
+			lineEndInCRLF: await getReplaceStrings('(foo)(?=\\r$)|(foo)|\\nbar', '[$1|$2]',
+				new TextSearchMatch('foo\r\nbar', [new SearchRange(1, 0, 1, 3)])),
+			endOfFile: await getReplaceStrings('a\\n(?:(foo)(?=\\n)|(foo))', '[$1|$2]',
+				new TextSearchMatch('a\nfoo', [new SearchRange(1, 0, 2, 3)])),
+			elided: await getReplaceStrings('(foo)(?!.*\\d)|(foo)', '$1!',
+				new TextSearchMatch('foo' + ' '.repeat(3000) + 'foo\n', [new OneLineRange(1, 0, 3), new OneLineRange(1, 3003, 3006)], { matchLines: 1, charsPerLine: 1000 })),
+			elidedLookbehind: await getReplaceStrings('(?<=\\.)(\\w+)', 'get_$1',
+				new TextSearchMatch('a.x' + ' '.repeat(3000) + 'b.y\n', [new OneLineRange(1, 2, 3), new OneLineRange(1, 3005, 3006)], { matchLines: 1, charsPerLine: 1000 })),
 		}, {
 			lookbehind: ['get_name', 'get_email'],
 			lookahead: ['_foo', '_bar'],
 			lineStart: ['[#|]', '[|#]'],
 			multilineCRLF: ['<x>', '<y>'],
+			lineEndInCRLF: ['[|foo]'],
+			endOfFile: ['[|foo]'],
+			elided: ['foo!', 'foo!'],
+			elidedLookbehind: ['get_x', 'get_y'],
 		});
 	});
 

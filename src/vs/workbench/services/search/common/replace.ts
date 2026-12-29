@@ -9,6 +9,25 @@ import { IPatternInfo } from './search.js';
 import { CharCode } from '../../../../base/common/charCode.js';
 import { buildReplaceStringWithCasePreserved } from '../../../../base/common/search.js';
 
+/**
+ * Changes a regex source to handle CRLF like search does: `\n` also matches CRLF, and `^` and `$` do not match inside it.
+ */
+function treatCRLFAsLineEnding(source: string): string {
+	// Escapes, group names and character classes are matched to skip them
+	return source.replace(/\\k<[^>]*>|\(\?<[^=!>][^>]*>|\\[^]|\[(?:\\[^]|[^\]\\])*\]|[\n^$]/g, token => {
+		switch (token) {
+			case '\n':
+			case '\\n':
+				return '(?:\\r?\\n)';
+			case '^':
+			case '$':
+				return `(?:${token}(?<!\\r(?=\\n)))`;
+			default:
+				return token;
+		}
+	});
+}
+
 export class ReplacePattern {
 
 	private _replacePattern: string;
@@ -42,7 +61,7 @@ export class ReplacePattern {
 		}
 
 		// Used on text that can span lines. Always multiline, because search matches ^ and $ at line boundaries.
-		this._stickyRegExp = new RegExp(this._regExp.source, [...new Set(this._regExp.flags + 'my')].join(''));
+		this._stickyRegExp = new RegExp(treatCRLFAsLineEnding(this._regExp.source), [...new Set(this._regExp.flags + 'my')].join(''));
 		this._caseOpsRegExp = new RegExp(/([\s\S]*?)((?:\\[uUlL])+?|)(\$[0-9]+)([\s\S]*?)/g);
 	}
 
