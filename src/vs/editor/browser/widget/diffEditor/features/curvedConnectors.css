@@ -1,0 +1,194 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.curved-connectors {
+	position: relative;
+	height: 100%;
+	flex-shrink: 0;
+	overflow: hidden;
+	background: var(--vscode-editor-background);
+
+	> svg {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+
+	path {
+		fill: currentColor;
+		fill-opacity: 0.17;
+		stroke: currentColor;
+		stroke-opacity: 0.46;
+		stroke-width: 1px;
+	}
+
+	> .connector-actions {
+		position: absolute;
+		left: 50%;
+		transform: translate(-50%, -50%);
+	}
+
+	/* A pair of theme chevrons shares a single native button and hit target. */
+	:is(.codicon-arrow-right, .codicon-chevron-right, .codicon-chevron-left) {
+		--diff-connector-chevron: var(--vscode-icon-chevron-right-content);
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+
+		&.codicon-chevron-left {
+			--diff-connector-chevron: var(--vscode-icon-chevron-left-content);
+		}
+
+		&::before, &::after {
+			position: absolute;
+			content: var(--diff-connector-chevron);
+			transform: translateX(-2.5px);
+		}
+
+		&::after {
+			transform: translateX(2.5px);
+		}
+	}
+}
+
+.hc-black .curved-connectors path,
+.hc-light .curved-connectors path {
+	stroke: var(--vscode-contrastBorder, currentColor);
+	stroke-opacity: 1;
+}
+
+.monaco-diff-editor.side-by-side > .curved-connectors {
+	position: absolute;
+	top: 0;
+
+	.removed {
+		stop-color: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+	}
+
+	.added {
+		stop-color: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+	}
+
+	.insert {
+		color: var(--vscode-editorGutter-addedBackground);
+		fill: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground));
+		fill-opacity: 1;
+	}
+
+	.delete {
+		color: var(--vscode-editorGutter-deletedBackground);
+		fill: var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground));
+		fill-opacity: 1;
+	}
+
+	.modify {
+		fill: var(--diff-connector-fill);
+		fill-opacity: 1;
+		stroke: var(--diff-connector-fill);
+		stroke-opacity: 1;
+	}
+
+	> .connector-actions {
+		pointer-events: none;
+		width: 100%;
+	}
+
+	/* The actual line numbers stay in their native editors, selectable between
+	   the two controls. Clip vertically at the viewport, including tall hunks. */
+	&.controls-margins {
+		z-index: 2;
+		overflow: visible;
+		clip-path: inset(0 calc(-1 * var(--diff-connector-right)) 0 calc(-1 * var(--diff-connector-left)));
+
+		> .connector-actions {
+			left: calc(-1 * var(--diff-connector-left));
+			right: calc(-1 * var(--diff-connector-right));
+			width: auto;
+			transform: translateY(-50%);
+		}
+	}
+
+	.revertButton {
+		display: flex;
+		width: 22px;
+		height: 20px;
+		justify-content: center;
+		pointer-events: auto;
+		cursor: pointer;
+	}
+
+	.gutterItem {
+		opacity: 1;
+
+		.background {
+			display: none;
+		}
+
+		.buttons {
+			top: 50%;
+			transform: translateY(-50%);
+
+			.monaco-toolbar,
+			.monaco-toolbar .monaco-action-bar .actions-container {
+				background: transparent;
+				width: 100%;
+
+				.action-item {
+					pointer-events: auto;
+
+					&:has(.codicon-plus) {
+						margin-left: auto;
+						transform: translateY(var(--diff-connector-action-offset));
+					}
+
+					.action-label {
+						color: var(--vscode-editor-foreground);
+						padding: 2px 3px;
+					}
+				}
+			}
+		}
+	}
+}
+
+.monaco-diff-editor.side-by-side.with-curved-connectors {
+	> .moved-blocks-lines {
+		z-index: 3;
+	}
+
+	> .editor.modified,
+	> .editor.original {
+		box-shadow: none;
+		border: none;
+	}
+
+	.gutter-insert {
+		background-color: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground)));
+	}
+
+	.gutter-delete {
+		background-color: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground)));
+	}
+
+	/* Keep insertion markers distinct from the interactive Git stage action. */
+	&:has(> .curved-connectors .codicon-plus) > .editor.modified .insert-sign::before {
+		content: '';
+		position: absolute;
+		right: 0;
+		height: 100%;
+		border-right: 2px solid var(--vscode-editorGutter-addedBackground);
+	}
+
+	.diff-insert-boundary {
+		border-top: 1px solid color-mix(in srgb, var(--vscode-editorGutter-addedBackground) 60%, transparent);
+	}
+
+	.diff-delete-boundary {
+		border-top: 1px solid color-mix(in srgb, var(--vscode-editorGutter-deletedBackground) 60%, transparent);
+	}
+}

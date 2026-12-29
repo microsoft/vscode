@@ -4123,6 +4123,14 @@ declare namespace monaco.editor {
 		 */
 		accessibilityVerbose?: boolean;
 		experimental?: {
+			/** Connect side-by-side changes without vertically padding either editor. */
+			curvedConnectors?: boolean;
+			/** Align changes with whitespace instead of drawing curved connectors. */
+			alignChanges?: boolean;
+			/** Synchronize scrolling when showing curved connectors. */
+			synchronizeScrolling?: boolean;
+			/** Show the original line numbers next to the curved connectors. */
+			leftLineNumbersOnRight?: boolean;
 			/**
 			 * Defaults to false.
 			 */

@@ -14,6 +14,7 @@ import { ContextKeyService } from '../../../../platform/contextkey/browser/conte
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { emptyProgressRunner, IEditorProgressService } from '../../../../platform/progress/common/progress.js';
+import { MouseTargetType } from '../../../browser/editorBrowser.js';
 import { IDiffProviderFactoryService } from '../../../browser/widget/diffEditor/diffProviderFactoryService.js';
 import { DiffEditorOptions } from '../../../browser/widget/diffEditor/diffEditorOptions.js';
 import { DiffEditorWidget } from '../../../browser/widget/diffEditor/diffEditorWidget.js';
@@ -60,6 +61,145 @@ suite('DiffEditorWidget2', () => {
 		const initial = readBothSides();
 		widget.updateOptions({ ignoreTrimWhitespace: true });
 		assert.deepStrictEqual({ initial, updated: readBothSides() }, { initial: [true, true], updated: [false, false] });
+	});
+
+	function createSideBySideDiff(originalText: string, modifiedText: string) {
+		const instantiationService = createDiffEditorServices();
+		const container = document.createElement('div');
+		document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const original = disposables.add(instantiateTextModel(instantiationService, originalText));
+		const modified = disposables.add(instantiateTextModel(instantiationService, modifiedText));
+		const widget = disposables.add(instantiationService.createInstance(DiffEditorWidget, container, {
+			renderGutterMenu: false,
+			useInlineViewWhenSpaceIsLimited: false,
+			lineHeight: 20
+		}, {
+			originalEditor: { contributions: [] },
+			modifiedEditor: { contributions: [] }
+		}));
+		const model = disposables.add(RefCounted.create(widget.createViewModel({ original, modified })));
+		widget.layout(new Dimension(900, 400));
+		widget.setDiffModel(model);
+		const frame = () => new Promise<void>(resolve => container.ownerDocument.defaultView!.requestAnimationFrame(() => resolve()));
+		const left = widget.getOriginalEditor();
+		const right = widget.getModifiedEditor();
+		return { widget, container, left, right, modified, frame };
+	}
+
+	test('independent scrolling applies only to unaligned curved diffs', async () => {
+		const content = Array.from({ length: 100 }, (_, i) => `line ${i}`).join('\n');
+		const { widget, container, left, right, frame } = createSideBySideDiff(content, 'inserted\n' + content);
+		widget.updateOptions({ experimental: { curvedConnectors: true } });
+		try {
+			await widget.waitForDiff();
+			await frame();
+			right.setScrollTop(420);
+			assert.strictEqual(left.getScrollTop(), 400);
+			widget.updateOptions({ experimental: { synchronizeScrolling: false } });
+			right.setScrollTop(820);
+			assert.strictEqual(left.getScrollTop(), 400);
+			left.setScrollTop(100);
+			assert.strictEqual(right.getScrollTop(), 820);
+
+			widget.updateOptions({ experimental: { alignChanges: true } });
+			await frame();
+			assert.strictEqual(container.querySelector('.curved-connectors'), null);
+			left.setScrollTop(500);
+			assert.strictEqual(right.getScrollTop(), 500);
+			widget.updateOptions({ experimental: { alignChanges: false } });
+			await frame();
+			assert.ok(container.querySelector('.curved-connectors'));
+			const previous = left.getScrollTop();
+			right.setScrollTop(1000);
+			assert.strictEqual(left.getScrollTop(), previous);
+			widget.updateOptions({ experimental: { synchronizeScrolling: true } });
+			await frame();
+			assert.strictEqual(left.getScrollTop(), 980);
+			widget.updateOptions({ experimental: { curvedConnectors: false, synchronizeScrolling: false } });
+			await frame();
+			right.setScrollTop(600);
+			assert.strictEqual(left.getScrollTop(), 600);
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
+	test('independent scrolling only renders controls for visible endpoints', async () => {
+		const lines = (side: string) => Array.from({ length: 200 }, (_, i) => `${i} ${side}\nunchanged ${i}\ncontext ${i}`).join('\n');
+		const { widget, container, left, right, frame } = createSideBySideDiff(lines('old'), lines('new'));
+		widget.updateOptions({ experimental: { curvedConnectors: true, synchronizeScrolling: false } });
+		try {
+			await widget.waitForDiff();
+			right.setScrollTop(right.getTopForLineNumber(550));
+			await frame();
+			assert.strictEqual(left.getScrollTop(), 0);
+			const count = container.querySelectorAll('.curved-connectors path').length;
+			assert.ok(count > 7 && count <= 16, `Expected two viewports of changes, got ${count}`);
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
+	test('curved connectors preserve both editors, native changes and view zones across live toggles', async () => {
+		const { widget, container, left, right, modified, frame } = createSideBySideDiff(
+			'one\ntwo\nthree\nfour\nfive', 'one\nadded\nalso added\ntwo\nthree\nfive',
+		);
+		try {
+			await widget.waitForDiff();
+			assert.strictEqual(container.querySelector('.curved-connectors'), null);
+			const changes = widget.getLineChanges();
+			const initial = left.getTopForLineNumber(2);
+			const originalNumbersLeft = left.getLayoutInfo().lineNumbersLeft;
+			widget.updateOptions({ experimental: { curvedConnectors: true } });
+			await frame();
+			assert.strictEqual(left.getTopForLineNumber(2), 20);
+			assert.strictEqual(right.getTopForLineNumber(4), 60);
+			assert.ok(initial > left.getTopForLineNumber(2));
+			assert.strictEqual(container.querySelectorAll('.curved-connectors path').length, 2);
+			assert.strictEqual(container.querySelectorAll('.curved-connectors .revertButton').length, 2);
+			assert.ok(container.querySelector('.curved-connectors .insert')!.getAttribute('d')!.startsWith('M0 20 '));
+			assert.ok(container.querySelector('.curved-connectors .delete'));
+			assert.deepStrictEqual(widget.getLineChanges(), changes);
+			const layout = left.getLayoutInfo();
+			assert.ok(layout.lineNumbersLeft > layout.contentLeft + layout.contentWidth);
+			assert.ok(layout.lineNumbersLeft + layout.lineNumbersWidth <= layout.width);
+			assert.ok(right.getLayoutInfo().lineNumbersLeft < right.getLayoutInfo().contentLeft);
+			left.render(true);
+			const number = left.getDomNode()!.querySelector('.line-numbers')!.getBoundingClientRect();
+			assert.strictEqual(left.getTargetAtClientPoint(number.right - 10, number.top + 8)?.type, MouseTargetType.GUTTER_LINE_NUMBERS);
+			widget.updateOptions({ experimental: { leftLineNumbersOnRight: false } });
+			assert.strictEqual(left.getLayoutInfo().lineNumbersLeft, originalNumbersLeft);
+			assert.ok(container.querySelector('.curved-connectors'));
+			widget.updateOptions({ experimental: { leftLineNumbersOnRight: true } });
+
+			const zone = document.createElement('div');
+			left.changeViewZones(a => a.addZone({ afterLineNumber: 2, heightInPx: 37, domNode: zone }));
+			await frame();
+			assert.strictEqual(left.getTopForLineNumber(4), 97);
+			assert.ok(container.querySelector('.curved-connectors .delete')!.getAttribute('d')!.startsWith('M0 97 '));
+			widget.updateOptions({ renderSideBySide: false });
+			assert.strictEqual(container.querySelector('.curved-connectors'), null);
+			assert.ok(left.getLayoutInfo().lineNumbersLeft <= left.getLayoutInfo().contentLeft);
+			widget.updateOptions({ renderSideBySide: true, experimental: { curvedConnectors: false } });
+			await frame();
+			assert.strictEqual(left, widget.getOriginalEditor());
+			assert.strictEqual(right, widget.getModifiedEditor());
+			assert.strictEqual(container.querySelector('.curved-connectors'), null);
+			assert.strictEqual(left.getTopForLineNumber(2), initial);
+			assert.strictEqual(left.getLayoutInfo().lineNumbersLeft, originalNumbersLeft);
+			assert.ok(zone.isConnected);
+			widget.updateOptions({ experimental: { curvedConnectors: true } });
+			await frame();
+			left.focus();
+			container.querySelector<HTMLElement>('.curved-connectors .revertButton')!.click();
+			assert.ok(right.hasTextFocus());
+			assert.strictEqual(modified.getValue(), 'one\ntwo\nthree\nfive');
+			await modified.undo();
+			assert.strictEqual(modified.getValue(), 'one\nadded\nalso added\ntwo\nthree\nfive');
+		} finally {
+			widget.setDiffModel(null);
+		}
 	});
 
 	for (const renderSideBySide of [true, false]) {

@@ -12,7 +12,8 @@ import * as viewEvents from '../../../common/viewEvents.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 
 /**
- * Margin is a vertical strip located on the left of the editor's content area.
+ * The margin normally sits to the left of the editor's content area. In a
+ * comparison pane it can extend behind the content to the opposite edge.
  * It is used for various features such as line numbers, folding markers, and
  * decorations that provide additional information about the lines of code.
  */
@@ -23,7 +24,7 @@ export class Margin extends ViewPart {
 
 	private readonly _domNode: FastDomNode<HTMLElement>;
 	private _canUseLayerHinting: boolean;
-	private _contentLeft: number;
+	private _width: number;
 	private _glyphMarginLeft: number;
 	private _glyphMarginWidth: number;
 	private _glyphMarginBackgroundDomNode: FastDomNode<HTMLElement>;
@@ -34,7 +35,7 @@ export class Margin extends ViewPart {
 		const layoutInfo = options.get(EditorOption.layoutInfo);
 
 		this._canUseLayerHinting = !options.get(EditorOption.disableLayerHinting);
-		this._contentLeft = layoutInfo.contentLeft;
+		this._width = layoutInfo.lineNumbersLeft > layoutInfo.contentLeft ? layoutInfo.width : layoutInfo.contentLeft;
 		this._glyphMarginLeft = layoutInfo.glyphMarginLeft;
 		this._glyphMarginWidth = layoutInfo.glyphMarginWidth;
 
@@ -62,7 +63,7 @@ export class Margin extends ViewPart {
 		const layoutInfo = options.get(EditorOption.layoutInfo);
 
 		this._canUseLayerHinting = !options.get(EditorOption.disableLayerHinting);
-		this._contentLeft = layoutInfo.contentLeft;
+		this._width = layoutInfo.lineNumbersLeft > layoutInfo.contentLeft ? layoutInfo.width : layoutInfo.contentLeft;
 		this._glyphMarginLeft = layoutInfo.glyphMarginLeft;
 		this._glyphMarginWidth = layoutInfo.glyphMarginWidth;
 
@@ -86,7 +87,7 @@ export class Margin extends ViewPart {
 
 		const height = Math.min(ctx.scrollHeight, 1000000);
 		this._domNode.setHeight(height);
-		this._domNode.setWidth(this._contentLeft);
+		this._domNode.setWidth(this._width);
 
 		this._glyphMarginBackgroundDomNode.setLeft(this._glyphMarginLeft);
 		this._glyphMarginBackgroundDomNode.setWidth(this._glyphMarginWidth);

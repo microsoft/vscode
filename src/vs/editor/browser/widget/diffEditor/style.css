@@ -460,7 +460,8 @@
 	background-size: 8px 8px;
 }
 
-.monaco-diff-editor .gutter {
+.monaco-diff-editor .gutter,
+.monaco-diff-editor > .curved-connectors {
 	position: relative;
 	overflow: hidden;
 	flex-shrink: 0;

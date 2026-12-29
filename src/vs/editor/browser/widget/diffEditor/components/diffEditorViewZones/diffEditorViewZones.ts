@@ -136,6 +136,9 @@ export class DiffEditorViewZones extends Disposable {
 		const alignmentViewZonesDisposables = this._register(new DisposableStore());
 		this.viewZones = derived<{ orig: IObservableViewZone[]; mod: IObservableViewZone[] }>(this, (reader) => {
 			alignmentViewZonesDisposables.clear();
+			if (this._options.curvedConnectors.read(reader)) {
+				return { orig: [], mod: [] };
+			}
 
 			const alignmentsVal = alignments.read(reader) || [];
 
@@ -376,14 +379,14 @@ export class DiffEditorViewZones extends Disposable {
 
 		let ignoreChange = false;
 		this._register(this._editors.original.onDidScrollChange(e => {
-			if (e.scrollLeftChanged && !ignoreChange) {
+			if (e.scrollLeftChanged && !ignoreChange && this._options.synchronizeScrolling.get()) {
 				ignoreChange = true;
 				this._editors.modified.setScrollLeft(e.scrollLeft);
 				ignoreChange = false;
 			}
 		}));
 		this._register(this._editors.modified.onDidScrollChange(e => {
-			if (e.scrollLeftChanged && !ignoreChange) {
+			if (e.scrollLeftChanged && !ignoreChange && this._options.synchronizeScrolling.get()) {
 				ignoreChange = true;
 				this._editors.original.setScrollLeft(e.scrollLeft);
 				ignoreChange = false;
@@ -403,6 +406,7 @@ export class DiffEditorViewZones extends Disposable {
 
 		this._register(autorun(reader => {
 			/** @description update scroll modified */
+			if (this._options.curvedConnectors.read(reader)) { return; }
 			const newScrollTopModified = this._originalScrollTop.read(reader)
 				- (this._originalScrollOffsetAnimated.read(undefined) - this._modifiedScrollOffsetAnimated.read(reader))
 				- (this._originalTopPadding.read(undefined) - this._modifiedTopPadding.read(reader));
@@ -413,6 +417,7 @@ export class DiffEditorViewZones extends Disposable {
 
 		this._register(autorun(reader => {
 			/** @description update scroll original */
+			if (this._options.curvedConnectors.read(reader)) { return; }
 			const newScrollTopOriginal = this._modifiedScrollTop.read(reader)
 				- (this._modifiedScrollOffsetAnimated.read(undefined) - this._originalScrollOffsetAnimated.read(reader))
 				- (this._modifiedTopPadding.read(undefined) - this._originalTopPadding.read(reader));

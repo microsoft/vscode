@@ -1472,6 +1472,10 @@ export class CodeEditorWidget extends Disposable implements editorBrowser.ICodeE
 		}
 	}
 
+	public setLineNumbersOnRight(onRight: boolean, inset = 0): void {
+		this._configuration.setLineNumbersOnRight(onRight, inset);
+	}
+
 	public getLayoutInfo(): EditorLayoutInfo {
 		const options = this._configuration.options;
 		const layoutInfo = options.get(EditorOption.layoutInfo);

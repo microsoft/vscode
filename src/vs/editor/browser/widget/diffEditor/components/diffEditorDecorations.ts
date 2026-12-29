@@ -10,9 +10,12 @@ import { allowsTrueInlineDiffRendering } from './diffEditorViewZones/diffEditorV
 import { DiffEditorOptions } from '../diffEditorOptions.js';
 import { DiffEditorViewModel } from '../diffEditorViewModel.js';
 import { DiffEditorWidget } from '../diffEditorWidget.js';
+import { connectorPadding } from '../features/curvedConnectors.js';
 import { MovedBlocksLinesFeature } from '../features/movedBlocksLinesFeature.js';
 import { diffAddDecoration, diffAddDecorationEmpty, diffDeleteDecoration, diffDeleteDecorationEmpty, diffLineAddDecorationBackground, diffLineAddDecorationBackgroundWithIndicator, diffLineDeleteDecorationBackground, diffLineDeleteDecorationBackgroundWithIndicator, diffWholeLineAddDecoration, diffWholeLineDeleteDecoration } from '../registrations.contribution.js';
 import { applyObservableDecorations } from '../utils.js';
+import { EditorLayoutInfo } from '../../../../common/config/editorOptions.js';
+import { Range } from '../../../../common/core/range.js';
 import { IModelDeltaDecoration } from '../../../../common/model.js';
 
 export class DiffEditorDecorations extends Disposable {
@@ -31,13 +34,14 @@ export class DiffEditorDecorations extends Disposable {
 	private readonly _decorations = derived(this, (reader) => {
 		const diffModel = this._diffModel.read(reader);
 		const diff = diffModel?.diff.read(reader);
-		if (!diff) {
+		if (!diffModel || !diff) {
 			return null;
 		}
 
-		const movedTextToCompare = this._diffModel.read(reader)!.movedTextToCompare.read(reader);
+		const movedTextToCompare = diffModel.movedTextToCompare.read(reader);
 		const renderIndicators = this._options.renderIndicators.read(reader);
 		const showEmptyDecorations = this._options.showEmptyDecorations.read(reader);
+		const curved = this._options.curvedConnectors.read(reader);
 
 		const originalDecorations: IModelDeltaDecoration[] = [];
 		const modifiedDecorations: IModelDeltaDecoration[] = [];
@@ -45,9 +49,13 @@ export class DiffEditorDecorations extends Disposable {
 			for (const m of diff.mappings) {
 				if (!m.lineRangeMapping.original.isEmpty) {
 					originalDecorations.push({ range: m.lineRangeMapping.original.toInclusiveRange()!, options: renderIndicators ? diffLineDeleteDecorationBackgroundWithIndicator : diffLineDeleteDecorationBackground });
+				} else if (curved) {
+					originalDecorations.push(boundaryDecoration(m.lineRangeMapping.original.startLineNumber, diffModel.model.original.getLineCount(), 'diff-insert-boundary', this._editors.originalObs.layoutInfo.read(reader)));
 				}
 				if (!m.lineRangeMapping.modified.isEmpty) {
 					modifiedDecorations.push({ range: m.lineRangeMapping.modified.toInclusiveRange()!, options: renderIndicators ? diffLineAddDecorationBackgroundWithIndicator : diffLineAddDecorationBackground });
+				} else if (curved) {
+					modifiedDecorations.push(boundaryDecoration(m.lineRangeMapping.modified.startLineNumber, diffModel.model.modified.getLineCount(), 'diff-delete-boundary', this._editors.modifiedObs.layoutInfo.read(reader)));
 				}
 
 				if (m.lineRangeMapping.modified.isEmpty || m.lineRangeMapping.original.isEmpty) {
@@ -126,4 +134,15 @@ export class DiffEditorDecorations extends Disposable {
 
 		return { originalDecorations, modifiedDecorations };
 	});
+}
+
+function boundaryDecoration(line: number, lineCount: number, blockClassName: string, layout: EditorLayoutInfo): IModelDeltaDecoration {
+	const at = Math.min(line, lineCount);
+	return {
+		range: new Range(at, 1, at, 1),
+		options: {
+			description: 'diff-boundary', blockClassName, blockIsAfterEnd: line > lineCount,
+			blockPadding: connectorPadding(layout)
+		}
+	};
 }

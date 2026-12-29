@@ -69,6 +69,10 @@ export interface IEditorConfiguration extends IDisposable {
 	 */
 	setModelLineCount(modelLineCount: number): void;
 	/**
+	 * Place the line numbers against the inner edge of a comparison pane.
+	 */
+	setLineNumbersOnRight(onRight: boolean, inset?: number): void;
+	/**
 	 * Set the current view model line count.
 	 */
 	setViewLineCount(viewLineCount: number): void;

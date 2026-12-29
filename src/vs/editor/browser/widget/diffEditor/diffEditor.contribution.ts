@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Codicon } from '../../../../base/common/codicons.js';
-import { AccessibleDiffViewerNext, AccessibleDiffViewerPrev, CollapseAllUnchangedRegions, ExitCompareMove, RevertHunkOrSelection, ShowAllUnchangedRegions, SwitchSide, ToggleCollapseUnchangedRegions, ToggleShowMovedCodeBlocks, ToggleUseInlineViewWhenSpaceIsLimited } from './commands.js';
+import { AccessibleDiffViewerNext, AccessibleDiffViewerPrev, CollapseAllUnchangedRegions, ExitCompareMove, RevertHunkOrSelection, ShowAllUnchangedRegions, SwitchSide, ToggleAlignChanges, ToggleCollapseUnchangedRegions, ToggleCurvedConnectors, ToggleShowMovedCodeBlocks, ToggleSynchronizeScrolling, ToggleUseInlineViewWhenSpaceIsLimited } from './commands.js';
 import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { localize } from '../../../../nls.js';
 import { MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
@@ -13,6 +13,9 @@ import { ContextKeyEqualsExpr, ContextKeyExpr } from '../../../../platform/conte
 import './registrations.contribution.js';
 
 registerAction2(ToggleCollapseUnchangedRegions);
+registerAction2(ToggleCurvedConnectors);
+registerAction2(ToggleAlignChanges);
+registerAction2(ToggleSynchronizeScrolling);
 registerAction2(ToggleShowMovedCodeBlocks);
 registerAction2(ToggleUseInlineViewWhenSpaceIsLimited);
 

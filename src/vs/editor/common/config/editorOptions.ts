@@ -1011,6 +1011,18 @@ export interface IDiffEditorBaseOptions {
 	accessibilityVerbose?: boolean;
 
 	experimental?: {
+		/** Connect side-by-side changes without vertically padding either editor. */
+		curvedConnectors?: boolean;
+
+		/** Align changes with whitespace instead of drawing curved connectors. */
+		alignChanges?: boolean;
+
+		/** Synchronize scrolling when showing curved connectors. */
+		synchronizeScrolling?: boolean;
+
+		/** Show the original line numbers next to the curved connectors. */
+		leftLineNumbersOnRight?: boolean;
+
 		/**
 		 * Defaults to false.
 		 */
@@ -1093,6 +1105,7 @@ export interface IEnvironmentalOptions {
 	readonly isDominatedByLongLines: boolean;
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
+	readonly rightLineNumbersInset?: number;
 	readonly emptySelectionClipboard: boolean;
 	readonly pixelRatio: number;
 	readonly tabFocusMode: boolean;
@@ -2747,6 +2760,7 @@ export interface EditorLayoutInfoComputerEnv {
 	readonly lineHeight: number;
 	readonly viewLineCount: number;
 	readonly lineNumbersDigitCount: number;
+	readonly rightLineNumbersInset?: number;
 	readonly typicalHalfwidthCharacterWidth: number;
 	readonly maxDigitWidth: number;
 	readonly pixelRatio: number;
@@ -2853,6 +2867,7 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			lineHeight: env.fontInfo.lineHeight,
 			viewLineCount: env.viewLineCount,
 			lineNumbersDigitCount: env.lineNumbersDigitCount,
+			rightLineNumbersInset: env.rightLineNumbersInset,
 			typicalHalfwidthCharacterWidth: env.fontInfo.typicalHalfwidthCharacterWidth,
 			maxDigitWidth: env.fontInfo.maxDigitWidth,
 			pixelRatio: env.pixelRatio,
@@ -3120,12 +3135,18 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			glyphMarginWidth = lineHeight * env.glyphMarginDecorationLaneCount;
 		}
 
+		// In comparison panes only the number column changes sides. Keep glyphs
+		// and folding controls in place, and reserve room for any actions.
+		const numbersOnRight = env.rightLineNumbersInset !== undefined && showLineNumbers && !minimap.enabled;
+		const numberPadding = numbersOnRight ? 7 : 0;
+
 		let glyphMarginLeft = 0;
 		let lineNumbersLeft = glyphMarginLeft + glyphMarginWidth;
-		let decorationsLeft = lineNumbersLeft + lineNumbersWidth;
+		let decorationsLeft = lineNumbersLeft + (numbersOnRight ? 0 : lineNumbersWidth);
 		let contentLeft = decorationsLeft + lineDecorationsWidth;
 
-		const remainingWidth = outerWidth - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth;
+		const remainingWidth = outerWidth - glyphMarginWidth - lineNumbersWidth - lineDecorationsWidth
+			- (numbersOnRight ? env.rightLineNumbersInset! + 2 * numberPadding : 0);
 
 		let isWordWrapMinified = false;
 		let isViewportWrapping = false;
@@ -3165,6 +3186,9 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			contentLeft += minimapLayout.minimapWidth;
 		}
 		const contentWidth = remainingWidth - minimapLayout.minimapWidth;
+		if (numbersOnRight) {
+			lineNumbersLeft = Math.max(contentLeft, outerWidth - lineNumbersWidth - numberPadding);
+		}
 
 		// (leaving 2px for the cursor to have space after the last character)
 		const viewportColumn = Math.max(1, Math.floor((contentWidth - verticalScrollbarWidth - 2) / typicalHalfwidthCharacterWidth));

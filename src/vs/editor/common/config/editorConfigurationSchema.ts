@@ -356,6 +356,30 @@ const editorConfiguration: IConfigurationNode = {
 			markdownDescription: nls.localize('hideUnchangedRegions.contextLineCount', "Controls how many lines are used as context when comparing unchanged regions."),
 			minimum: 1,
 		},
+		'diffEditor.experimental.curvedConnectors': {
+			type: 'boolean',
+			default: diffEditorDefaultOptions.experimental.curvedConnectors,
+			description: nls.localize('curvedConnectors', "Show curved connectors between changes in the side-by-side diff editor and enable alignment and scrolling options in the editor menu."),
+			tags: ['experimental'],
+		},
+		'diffEditor.experimental.alignChanges': {
+			type: 'boolean',
+			default: diffEditorDefaultOptions.experimental.alignChanges,
+			markdownDescription: nls.localize('alignChanges', "Align changes with blank space when `#diffEditor.experimental.curvedConnectors#` is enabled. Aligned editors always scroll together."),
+			tags: ['experimental'],
+		},
+		'diffEditor.experimental.synchronizeScrolling': {
+			type: 'boolean',
+			default: diffEditorDefaultOptions.experimental.synchronizeScrolling,
+			markdownDescription: nls.localize('synchronizeScrolling', "Scroll corresponding lines together when the diff editor shows curved connectors. Requires `#diffEditor.experimental.curvedConnectors#`."),
+			tags: ['experimental'],
+		},
+		'diffEditor.experimental.leftLineNumbersOnRight': {
+			type: 'boolean',
+			default: diffEditorDefaultOptions.experimental.leftLineNumbersOnRight,
+			description: nls.localize('leftLineNumbersOnRight', "Show the original line numbers next to the curves when curved diff connectors are enabled."),
+			tags: ['experimental'],
+		},
 		'diffEditor.experimental.showMoves': {
 			type: 'boolean',
 			default: diffEditorDefaultOptions.experimental.showMoves,

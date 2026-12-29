@@ -407,7 +407,8 @@ abstract class BareHitTestRequest {
 
 		this.mouseVerticalOffset = Math.max(0, ctx.getCurrentScrollTop() + this.relativePos.y);
 		this.mouseContentHorizontalOffset = ctx.getCurrentScrollLeft() + this.relativePos.x - ctx.layoutInfo.contentLeft;
-		this.isInMarginArea = (this.relativePos.x < ctx.layoutInfo.contentLeft && this.relativePos.x >= ctx.layoutInfo.glyphMarginLeft);
+		this.isInMarginArea = (this.relativePos.x < ctx.layoutInfo.contentLeft && this.relativePos.x >= ctx.layoutInfo.glyphMarginLeft)
+			|| (this.relativePos.x >= ctx.layoutInfo.lineNumbersLeft && this.relativePos.x < ctx.layoutInfo.lineNumbersLeft + ctx.layoutInfo.lineNumbersWidth);
 		this.isInContentArea = !this.isInMarginArea;
 		this.mouseColumn = Math.max(0, MouseTargetFactory._getMouseColumn(this.mouseContentHorizontalOffset, ctx.typicalHalfwidthCharacterWidth));
 	}
@@ -714,13 +715,10 @@ export class MouseTargetFactory {
 				detail.glyphMarginLane = lanes[Math.floor(offset / ctx.lineHeight)];
 				return request.fulfillMargin(MouseTargetType.GUTTER_GLYPH_MARGIN, pos, res.range, detail);
 			}
-			offset -= ctx.layoutInfo.glyphMarginWidth;
-
-			if (offset <= ctx.layoutInfo.lineNumbersWidth) {
+			if (detail.offsetX >= ctx.layoutInfo.lineNumbersLeft && detail.offsetX <= ctx.layoutInfo.lineNumbersLeft + ctx.layoutInfo.lineNumbersWidth) {
 				// On the line numbers
 				return request.fulfillMargin(MouseTargetType.GUTTER_LINE_NUMBERS, pos, res.range, detail);
 			}
-			offset -= ctx.layoutInfo.lineNumbersWidth;
 
 			// On the line decorations
 			if (!res.isAfterLines && !request.target.classList.contains('cldr')) {

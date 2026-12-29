@@ -42,6 +42,7 @@ import { DiffEditorViewZones } from './components/diffEditorViewZones/diffEditor
 import { DelegatingEditor } from './delegatingEditorImpl.js';
 import { DiffEditorOptions, DiffEditorVariant } from './diffEditorOptions.js';
 import { DiffEditorViewModel, DiffMapping, DiffState } from './diffEditorViewModel.js';
+import { CurvedConnectors } from './features/curvedConnectors.js';
 import { DiffEditorGutter } from './features/gutterFeature.js';
 import { HideUnchangedRegionsFeature } from './features/hideUnchangedRegionsFeature.js';
 import { MovedBlocksLinesFeature } from './features/movedBlocksLinesFeature.js';
@@ -49,6 +50,7 @@ import { OverviewRulerFeature } from './features/overviewRulerFeature.js';
 import { RevertButtonsFeature } from './features/revertButtonsFeature.js';
 import './style.css';
 import { CSSStyle, ObservableElementSizeObserver, RefCounted, applyStyle, applyViewZones, translatePosition } from './utils.js';
+import { MappedEditorScrolling } from './utils/mappedScrolling.js';
 
 export interface IDiffCodeEditorWidgetOptions {
 	/** Controls the presentation of unchanged-region disclosures. */
@@ -95,6 +97,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 	private readonly _movedBlocksLinesPart;
 
 	private readonly _gutter: IObservable<DiffEditorGutter | undefined>;
+	private readonly _connectors;
 
 	public get collapseUnchangedRegions() { return this._options.hideUnchangedRegions.get(); }
 
@@ -164,11 +167,17 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			if (sideBySide) {
 				const sashLeft = sash.sashLeft.read(reader);
 				const movedBlocksLinesWidth = this._movedBlocksLinesPart.read(reader)?.width.read(reader) ?? 0;
+				const connectors = this._connectors.read(reader);
+				const centerWidth = connectors?.layout.width ?? gutterWidth;
 
 				originalLeft = 0;
-				originalWidth = sashLeft - gutterWidth - movedBlocksLinesWidth;
+				originalWidth = sashLeft - centerWidth - movedBlocksLinesWidth;
 
 				gutterLeft = sashLeft - gutterWidth;
+				if (connectors) {
+					connectors.element.style.left = originalWidth + 'px';
+					connectors.element.style.width = (centerWidth + movedBlocksLinesWidth) + 'px';
+				}
 
 				modifiedLeft = sashLeft;
 				modifiedWidth = fullWidth - modifiedLeft - overviewRulerPartWidth;
@@ -446,6 +455,48 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 				: undefined;
 		});
 
+		const revertButtons = derivedDisposable(this, reader => new (readHotReloadableExport(RevertButtonsFeature, reader))(this._editors, this._diffModel, this._options, this))
+			.recomputeInitiallyAndOnChange(this._store);
+
+		this._connectors = derived(this, reader => {
+			const enabled = this._options.curvedConnectors.read(reader);
+			this.elements.root.classList.toggle('with-curved-connectors', enabled);
+			if (!enabled) { return undefined; }
+
+			const { original, modified } = this._editors;
+			const gutter = this._gutter.read(reader);
+			const buttons = revertButtons.read(reader);
+			const mappings = this._diffValue.map(diff => diff?.mappings.map(m => m.lineRangeMapping) ?? []);
+			reader.store.add(autorun(reader => {
+				if (this._options.synchronizeScrolling.read(reader)) {
+					reader.store.add(new MappedEditorScrolling(original.hasTextFocus() ? original : modified, [{ original, modified, mappings }]));
+				}
+			}));
+			const useMargins = this._options.leftLineNumbersOnRight.read(reader);
+			const connectors = reader.store.add(new CurvedConnectors(original, modified, useMargins
+				? { width: 40, controls: 'margins' }
+				: { width: 78, controls: 'both' }, mappings, (change, path, actions, store) => {
+				path.classList.add(change.original.isEmpty ? 'insert' : change.modified.isEmpty ? 'delete' : 'modify');
+				if (gutter) {
+					gutter.createConnectorToolbar(change, actions, store);
+				} else {
+					buttons.createConnectorButton(change, actions, store);
+				}
+			}));
+			connectors.useDiffColors();
+			if (useMargins) {
+				reader.store.add(autorun(reader => {
+					const left = this._editors.originalObs.layoutInfo.read(reader);
+					const right = this._editors.modifiedObs.layoutInfo.read(reader);
+					connectors.element.style.setProperty('--diff-connector-left', (left.width - left.contentLeft - left.contentWidth) + 'px');
+					connectors.element.style.setProperty('--diff-connector-right', (right.decorationsLeft + DiffEditorEditors.stageActionInset + DiffEditorEditors.connectorActionWidth) + 'px');
+				}));
+			}
+			this.elements.root.prepend(connectors.element);
+			reader.store.add(applyStyle(connectors.element, { visibility }));
+			return connectors;
+		}).recomputeInitiallyAndOnChange(this._store);
+
 		this._register(recomputeInitiallyAndOnChange(this._layoutInfo));
 
 		derivedDisposable(this, reader => /** @description MovedBlocksLinesPart */
@@ -455,6 +506,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 				this._layoutInfo.map(i => i.originalEditor),
 				this._layoutInfo.map(i => i.modifiedEditor),
 				this._editors,
+				this._connectors.map(c => c?.layout.width ?? 0),
 			)
 		).recomputeInitiallyAndOnChange(this._store, value => {
 			// This is to break the layout info <-> moved blocks lines part dependency cycle.
@@ -475,10 +527,6 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 				const r = this._editorProgressService.show(true, 1000);
 				store.add(toDisposable(() => r.done()));
 			}
-		}));
-
-		this._register(autorunWithStore((reader, store) => {
-			store.add(new (readHotReloadableExport(RevertButtonsFeature, reader))(this._editors, this._diffModel, this._options, this));
 		}));
 
 		this._register(autorunWithStore((reader, store) => {
@@ -699,14 +747,12 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 		const model = this._diffModel.get();
 		if (!model || !model.isDiffUpToDate.get()) { return; }
 
-		this._editors.modified.pushUndoStop();
-		this._editors.modified.executeEdits('diffEditor', [
+		this._applyRevert([
 			{
 				range: diff.modified.toExclusiveRange(),
 				text: model.model.original.getValueInRange(diff.original.toExclusiveRange())
 			}
 		]);
-		this._editors.modified.pushUndoStop();
 	}
 
 	revertRangeMappings(diffs: RangeMapping[]): void {
@@ -718,9 +764,19 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			text: model.model.original.getValueInRange(c.originalRange)
 		}));
 
-		this._editors.modified.pushUndoStop();
-		this._editors.modified.executeEdits('diffEditor', changes);
-		this._editors.modified.pushUndoStop();
+		this._applyRevert(changes);
+	}
+
+	private _applyRevert(changes: IIdentifiedSingleEditOperation[]): void {
+		const editor = this._editors.modified;
+		// A connector can be invoked with focus still inside the read-only
+		// original. Undo needs to go to the pane that received the edit.
+		if (this._options.curvedConnectors.get()) {
+			editor.focus();
+		}
+		editor.pushUndoStop();
+		editor.executeEdits('diffEditor', changes);
+		editor.pushUndoStop();
 	}
 
 	revertFocusedRangeMappings() {

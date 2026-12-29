@@ -8,7 +8,7 @@ import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { ActionsOrientation } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { IBoundarySashes } from '../../../../../base/browser/ui/sash/sash.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { IObservable, autorun, autorunWithStore, derived, derivedDisposable, derivedWithSetter, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
@@ -59,8 +59,8 @@ export class DiffEditorGutter extends Disposable {
 		this._menu = this._register(this._menuService.createMenu(MenuId.DiffEditorHunkToolbar, this._contextKeyService));
 		this._actions = observableFromEvent(this, this._menu.onDidChange, () => this._menu.getActions());
 		this._hasActions = this._actions.map(a => a.length > 0);
-		this._showSash = derived(this, reader => this._options.renderSideBySide.read(reader) && this._hasActions.read(reader));
-		this.width = derived(this, reader => this._hasActions.read(reader) ? width : 0);
+		this._showSash = derived(this, reader => this._options.renderSideBySide.read(reader) && this._hasActions.read(reader) && !this._options.curvedConnectors.read(reader));
+		this.width = derived(this, reader => this._hasActions.read(reader) && !this._options.curvedConnectors.read(reader) ? width : 0);
 		this.elements = h('div.gutter@gutter', { style: { position: 'absolute', height: '100%', width: width + 'px' } }, []);
 		this._currentDiff = derived(this, (reader) => {
 			const model = this._diffModel.read(reader);
@@ -105,7 +105,7 @@ export class DiffEditorGutter extends Disposable {
 			this._editors.modified.focus();
 		}));
 
-		this._register(applyStyle(this.elements.root, { display: this._hasActions.map(a => a ? 'block' : 'none') }));
+		this._register(applyStyle(this.elements.root, { display: this.width.map(w => w ? 'block' : 'none') }));
 
 		derivedDisposable(this, reader => {
 			const showSash = this._showSash.read(reader);
@@ -157,9 +157,9 @@ export class DiffEditorGutter extends Disposable {
 		});
 
 		this._register(new EditorGutter<DiffGutterItem>(this._editors.modified, this.elements.root, {
-			getIntersectingGutterItems: (range, reader) => gutterItems.read(reader),
+			getIntersectingGutterItems: (range, reader) => this._options.curvedConnectors.read(reader) ? emptyArr : gutterItems.read(reader),
 			createView: (item, target) => {
-				return this._instantiationService.createInstance(DiffToolBar, item, target, this);
+				return this._instantiationService.createInstance(DiffToolBar, item, target, this, false);
 			},
 		}));
 
@@ -168,6 +168,27 @@ export class DiffEditorGutter extends Disposable {
 				this._editors.modified.delegateScrollFromMouseWheelEvent(e);
 			}
 		}, { passive: false }));
+	}
+
+	/** Use the native hunk or selection menu at the endpoints of each band. */
+	public createConnectorToolbar(change: DetailedLineRangeMapping, target: HTMLElement, store: DisposableStore): void {
+		store.add(autorun(reader => {
+			const model = this._diffModel.read(reader);
+			if (!model || !this._hasActions.read(reader)) { return; }
+			const selection = this._selectedDiffs.read(reader);
+			const selected = selection.length > 0;
+			if (selected && selection[0].mapping.lineRangeMapping !== change) { return; }
+			const mapping = selected ? DetailedLineRangeMapping.fromRangeMappings(selection.flatMap(s => s.rangeMappings)) : change.withInnerChangesFromLineRanges();
+			const item = derived(reader => new DiffGutterItem(
+				mapping,
+				selected || this._currentDiff.read(reader)?.lineRangeMapping === change,
+				selected ? MenuId.DiffEditorSelectionToolbar : MenuId.DiffEditorHunkToolbar,
+				undefined,
+				model.model.original.uri,
+				model.model.modified.uri,
+			));
+			reader.store.add(this._instantiationService.createInstance(DiffToolBar, item, target, this, true));
+		}));
 	}
 
 	public computeStagedValue(mapping: DetailedLineRangeMapping): string {
@@ -216,6 +237,7 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 		private readonly _item: IObservable<DiffGutterItem>,
 		target: HTMLElement,
 		gutter: DiffEditorGutter,
+		inConnector: boolean,
 		@IInstantiationService instantiationService: IInstantiationService
 	) {
 		super();
@@ -253,12 +275,12 @@ class DiffToolBar extends Disposable implements IGutterItemView {
 			this._elements.buttons.replaceChildren();
 			this._buttonsHeight = undefined;
 			const i = store.add(instantiationService.createInstance(MenuWorkbenchToolBar, this._elements.buttons, this._menuId.read(reader), {
-				orientation: ActionsOrientation.VERTICAL,
+				orientation: inConnector ? ActionsOrientation.HORIZONTAL : ActionsOrientation.VERTICAL,
 				hoverDelegate,
 				toolbarOptions: {
 					primaryGroup: g => g.startsWith('primary'),
 				},
-				overflowBehavior: { maxItems: this._isSmall.read(reader) ? 1 : 3 },
+				overflowBehavior: { maxItems: !inConnector && this._isSmall.read(reader) ? 1 : 3 },
 				hiddenItemStrategy: HiddenItemStrategy.Ignore,
 				actionRunner: store.add(new ActionRunnerWithContext(() => {
 					const item = this._item.read(undefined);

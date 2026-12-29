@@ -80,6 +80,69 @@ export class ToggleUseInlineViewWhenSpaceIsLimited extends Action2 {
 
 const diffEditorCategory: ILocalizedString = localize2('diffEditor', "Diff Editor");
 
+const curvedConnectors = 'diffEditor.experimental.curvedConnectors';
+const alignChanges = 'diffEditor.experimental.alignChanges';
+const synchronizeScrolling = 'diffEditor.experimental.synchronizeScrolling';
+const showConnectorOptions = ContextKeyExpr.and(
+	ContextKeyExpr.has('isInDiffEditor'),
+	EditorContextKeys.diffEditorInlineMode.toNegated(),
+	EditorContextKeys.comparingMovedCode.toNegated(),
+	ContextKeyExpr.has(`config.${curvedConnectors}`),
+);
+
+function toggleSetting(accessor: ServicesAccessor, key: string): Promise<void> {
+	const configuration = accessor.get(IConfigurationService);
+	return configuration.updateValue(key, !configuration.getValue<boolean>(key));
+}
+
+export class ToggleCurvedConnectors extends Action2 {
+	constructor() {
+		super({
+			id: 'diffEditor.toggleCurvedConnectors',
+			title: localize2('toggleCurvedConnectors', "Toggle Curved Connectors"),
+			category: diffEditorCategory,
+			f1: true,
+			toggled: ContextKeyExpr.has(`config.${curvedConnectors}`),
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return toggleSetting(accessor, curvedConnectors);
+	}
+}
+
+export class ToggleAlignChanges extends Action2 {
+	constructor() {
+		super({
+			id: 'diffEditor.toggleAlignChanges',
+			title: localize2('alignChanges', "Align Changes in Side-by-Side Diff"),
+			toggled: ContextKeyExpr.has(`config.${alignChanges}`),
+			menu: { id: MenuId.EditorTitle, group: '1_diff', order: 11, when: showConnectorOptions },
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return toggleSetting(accessor, alignChanges);
+	}
+}
+
+export class ToggleSynchronizeScrolling extends Action2 {
+	constructor() {
+		const aligned = ContextKeyExpr.has(`config.${alignChanges}`);
+		super({
+			id: 'diffEditor.toggleSynchronizeScrolling',
+			title: localize2('synchronizeScrolling', "Synchronize Scrolling"),
+			toggled: ContextKeyExpr.or(aligned, ContextKeyExpr.has(`config.${synchronizeScrolling}`)),
+			precondition: aligned.negate(),
+			menu: { id: MenuId.EditorTitle, group: '1_diff', order: 12, when: showConnectorOptions },
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		return toggleSetting(accessor, synchronizeScrolling);
+	}
+}
+
 export class SwitchSide extends EditorAction2 {
 	constructor() {
 		super({

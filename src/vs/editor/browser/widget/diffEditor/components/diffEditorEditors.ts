@@ -22,6 +22,8 @@ import { DiffEditorOptions } from '../diffEditorOptions.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 
 export class DiffEditorEditors extends Disposable {
+	public static readonly connectorActionWidth = 22;
+	public static readonly stageActionInset = 5;
 	public readonly original;
 	public readonly modified;
 
@@ -94,9 +96,11 @@ export class DiffEditorEditors extends Disposable {
 			_options.editorOptions.read(reader);
 
 			this._options.renderSideBySide.read(reader);
+			this._options.curvedConnectors.read(reader);
 
 			this.modified.updateOptions(this._adjustOptionsForRightHandSide(reader, changeSummary));
 			this.original.updateOptions(this._adjustOptionsForLeftHandSide(reader, changeSummary));
+			this.original.setLineNumbersOnRight(this._options.leftLineNumbersOnRight.read(reader), DiffEditorEditors.connectorActionWidth);
 		}));
 	}
 
@@ -172,6 +176,10 @@ export class DiffEditorEditors extends Disposable {
 		result.ariaLabel = this._updateAriaLabel(result.ariaLabel);
 		result.wordWrapOverride1 = this._options.diffWordWrap.get();
 		result.revealHorizontalRightPadding = EditorOptions.revealHorizontalRightPadding.defaultValue + OverviewRulerFeature.ENTIRE_DIFF_OVERVIEW_WIDTH;
+		const decorationsWidth = this._options.editorOptions.get().lineDecorationsWidth;
+		result.lineDecorationsWidth = this._options.leftLineNumbersOnRight.get()
+			? Math.max(DiffEditorEditors.connectorActionWidth + DiffEditorEditors.stageActionInset, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
+			: decorationsWidth;
 		result.scrollbar!.verticalHasArrows = false;
 		result.extraEditorClassName = 'modified-in-monaco-diff-editor';
 		return result;
@@ -193,7 +201,7 @@ export class DiffEditorEditors extends Disposable {
 
 		// Clone scrollbar options before changing them
 		clonedOptions.scrollbar = { ...(clonedOptions.scrollbar || {}) };
-		clonedOptions.folding = false;
+		clonedOptions.folding = this._options.curvedConnectors.get() && (this._options.editorOptions.get().folding ?? true);
 		clonedOptions.codeLens = this._options.diffCodeLens.get();
 		clonedOptions.fixedOverflowWidgets = true;
 

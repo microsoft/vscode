@@ -6,7 +6,7 @@
 import { addDisposableListener, h, EventType } from '../../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
-import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, autorunWithStore, derived } from '../../../../../base/common/observable.js';
 import { IGlyphMarginWidget, IGlyphMarginWidgetPosition } from '../../../editorBrowser.js';
 import { DiffEditorEditors } from '../components/diffEditorEditors.js';
@@ -31,7 +31,7 @@ export class RevertButtonsFeature extends Disposable {
 		super();
 
 		this._register(autorunWithStore((reader, store) => {
-			if (!this._options.shouldRenderOldRevertArrows.read(reader)) { return; }
+			if (!this._options.shouldRenderOldRevertArrows.read(reader) || this._options.curvedConnectors.read(reader)) { return; }
 			const model = this._diffModel.read(reader);
 			const diff = model?.diff.read(reader);
 			if (!model || !diff) { return; }
@@ -75,6 +75,22 @@ export class RevertButtonsFeature extends Disposable {
 					this._editors.modified.removeGlyphMarginWidget(w);
 				}
 			}));
+		}));
+	}
+
+	public createConnectorButton(change: LineRangeMapping, target: HTMLElement, store: DisposableStore): void {
+		store.add(autorunWithStore((reader, store) => {
+			if (!this._options.shouldRenderOldRevertArrows.read(reader)) { return; }
+			const selection = this._selectedDiffs.read(reader);
+			const selected = selection.findIndex(s => s.mapping.lineRangeMapping === change);
+			if (selected > 0) { return; }
+			const button = store.add(new RevertButton(
+				change.modified.startLineNumber, this._widget,
+				selected === 0 ? selection.flatMap(s => s.rangeMappings) : change,
+				selected === 0,
+			));
+			target.appendChild(button.getDomNode());
+			store.add(toDisposable(() => button.getDomNode().remove()));
 		}));
 	}
 
