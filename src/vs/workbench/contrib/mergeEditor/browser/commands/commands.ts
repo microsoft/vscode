@@ -30,6 +30,18 @@ import { KeybindingWeight } from '../../../../../platform/keybinding/common/keyb
 
 const curvedMerge = ContextKeyExpr.has(`config.${MergeEditorCurvedConnectors}`);
 
+MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
+	command: {
+		id: 'diffEditor.toggleCollapseUnchangedRegions',
+		title: localize2('toggleCollapseUnchangedRegions', "Toggle Collapse Unchanged Regions"),
+		icon: Codicon.map,
+		toggled: ContextKeyExpr.has('config.diffEditor.hideUnchangedRegions.enabled'),
+	},
+	when: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge),
+	group: 'navigation',
+	order: 22,
+});
+
 abstract class MergeEditorAction extends Action2 {
 	constructor(desc: Readonly<IAction2Options>) {
 		super(desc);

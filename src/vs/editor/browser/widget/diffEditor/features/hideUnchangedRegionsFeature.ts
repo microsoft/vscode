@@ -158,7 +158,7 @@ export class HideUnchangedRegionsFeature extends Disposable {
 							!sideBySide,
 							modifiedOutlineSource,
 							l => this._diffModel.get()!.ensureModifiedLineIsVisible(l, RevealPreference.FromBottom, undefined),
-							this._options,
+							this._options.hideUnchangedRegionsRevealLineCount,
 							this._runWithOriginalEditorScrollAnchor,
 							compactControl,
 						));
@@ -175,7 +175,7 @@ export class HideUnchangedRegionsFeature extends Disposable {
 							false,
 							modifiedOutlineSource,
 							l => this._diffModel.get()!.ensureModifiedLineIsVisible(l, RevealPreference.FromBottom, undefined),
-							this._options,
+							this._options.hideUnchangedRegionsRevealLineCount,
 							this._runWithModifiedEditorScrollAnchor,
 							compactControl,
 						));
@@ -309,7 +309,7 @@ class CompactCollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 	}
 }
 
-class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
+export class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 	private readonly _nodes = h('div.diff-hidden-lines', [
 		h('div.top@top', { title: localize('diff.hiddenLines.top', 'Click or drag to show more above') }),
 		h('div.center@content', { style: { display: 'flex' } }, [
@@ -333,7 +333,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 		private readonly _hide: boolean,
 		private readonly _modifiedOutlineSource: IDiffEditorBreadcrumbsSource,
 		private readonly _revealModifiedHiddenLine: (lineNumber: number) => void,
-		private readonly _options: DiffEditorOptions,
+		private readonly _revealLineCount: IObservable<number>,
 		private readonly _runWithScrollAnchor: ((anchorLineNumber: number, update: () => void) => void) | undefined,
 		private readonly _compactControl: boolean,
 		@IHoverService private readonly _hoverService: IHoverService,
@@ -438,7 +438,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 					if (this._compactControl && this._isFullyRevealed()) {
 						this._unchangedRegion.collapseAll(undefined);
 					} else {
-						this._unchangedRegion.showMoreAbove(this._options.hideUnchangedRegionsRevealLineCount.get(), undefined);
+						this._unchangedRegion.showMoreAbove(this._revealLineCount.get(), undefined);
 					}
 				}
 				this._nodes.top.classList.toggle('dragging', false);
@@ -482,7 +482,7 @@ class CollapsedCodeOverlayWidget extends ViewZoneOverlayWidget {
 					if (this._compactControl && this._isFullyRevealed()) {
 						this._unchangedRegion.collapseAll(undefined);
 					} else {
-						this._runWithLowerScrollAnchor(() => this._unchangedRegion.showMoreBelow(this._options.hideUnchangedRegionsRevealLineCount.get(), undefined));
+						this._runWithLowerScrollAnchor(() => this._unchangedRegion.showMoreBelow(this._revealLineCount.get(), undefined));
 					}
 				}
 				this._nodes.bottom.classList.toggle('dragging', false);

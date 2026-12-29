@@ -44,6 +44,7 @@ import { MergeEditorModel } from '../model/mergeEditorModel.js';
 import { deepMerge, PersistentStore } from '../utils.js';
 import { BaseCodeEditorView } from './editors/baseCodeEditorView.js';
 import { MergeEditorConnectors } from './mergeEditorConnectors.js';
+import { MergeEditorUnchangedRegions } from './mergeEditorUnchangedRegions.js';
 import { ScrollSynchronizer } from './scrollSynchronizer.js';
 import { MergeEditorViewModel } from './viewModel.js';
 import { ViewZoneComputer } from './viewZones.js';
@@ -203,6 +204,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.applyLayout(this._layoutMode.value);
 			if (viewModel) {
 				reader.store.add(this.instantiationService.createInstance(MergeEditorConnectors, viewModel));
+				reader.store.add(this.instantiationService.createInstance(MergeEditorUnchangedRegions, viewModel));
 				if (line && reveal) {
 					result.revealLineInCenter(line, ScrollType.Immediate);
 				}

@@ -8,10 +8,50 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { TextLength } from '../../../../../editor/common/core/text/textLength.js';
-import { DocumentRangeMap, RangeMapping } from '../../browser/model/mapping.js';
+import { MergeEditorLineRange } from '../../browser/model/lineRange.js';
+import { DocumentRangeMap, LineRangeMapping, RangeMapping } from '../../browser/model/mapping.js';
+import { computeMergeUnchangedRegions } from '../../browser/view/mergeEditorUnchangedRegions.js';
 
 suite('merge editor mapping', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
+
+	suite('unchanged regions', () => {
+		function mapping(start: number, length: number, outputStart: number, outputLength: number): LineRangeMapping {
+			return new LineRangeMapping(MergeEditorLineRange.fromLength(start, length), MergeEditorLineRange.fromLength(outputStart, outputLength));
+		}
+
+		test('projects common gaps around overlapping changes, boundary insertions and result-only edits', () => {
+			const regions = computeMergeUnchangedRegions(42,
+				[mapping(1, 0, 1, 2), mapping(14, 3, 16, 0)],
+				[mapping(9, 3, 9, 6), mapping(43, 0, 46, 2)],
+				[mapping(10, 3, 10, 1), mapping(25, 1, 23, 2)], 2, 3);
+			assert.deepStrictEqual(regions.map(({ region, input1, input2 }) =>
+				[region.originalLineNumber, input1, input2, region.modifiedLineNumber, region.lineCount]), [
+				[3, 5, 3, 3, 4],
+				[19, 18, 22, 17, 4],
+				[28, 27, 31, 27, 13],
+			]);
+		});
+
+		test('preserves revealed lines when accepting earlier changes or typing inside a gap', () => {
+			const left = [mapping(9, 1, 9, 4)];
+			const right = [mapping(45, 1, 45, 1)];
+			const initial = computeMergeUnchangedRegions(55, left, right, [], 2, 3);
+			assert.deepStrictEqual(initial.map(r => r.region.lineCount), [6, 31, 8]);
+			initial[1].region.setState(3, 2, undefined);
+			const accepted = computeMergeUnchangedRegions(55, left, right, left, 2, 3, initial);
+			assert.strictEqual(accepted[0], initial[0]);
+			assert.strictEqual(accepted[1].region.getHiddenModifiedRange(undefined).toString(), '[18,44)');
+			accepted[1].region.showAll(undefined);
+			const edited = computeMergeUnchangedRegions(55, left, right, [...left, mapping(27, 1, 30, 1)], 2, 3, accepted);
+			assert.deepStrictEqual(edited.map(r => r.region.getHiddenModifiedRange(undefined).length), [6, 0, 0, 8]);
+		});
+
+		test('keeps identical files and short gaps visible', () => {
+			assert.deepStrictEqual(computeMergeUnchangedRegions(40, [], [], [], 3, 3), []);
+			assert.deepStrictEqual(computeMergeUnchangedRegions(20, [mapping(6, 1, 6, 1)], [], [mapping(15, 1, 15, 1)], 3, 3), []);
+		});
+	});
 
 	suite('DocumentRangeMap', () => {
 		const documentMap = createDocumentRangeMap([

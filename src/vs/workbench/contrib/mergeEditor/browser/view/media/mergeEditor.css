@@ -314,6 +314,16 @@
 		display: none;
 	}
 
+	/* A comparison pane can have its line numbers flush with either edge. */
+	.diff-hidden-lines-disclosure .center {
+		margin-inline: 0;
+		width: 100%;
+	}
+
+	.diff-hidden-lines-disclosure .line-number-control {
+		transform: none;
+	}
+
 	.unresolved {
 		--merge-editor-state-color: var(--vscode-mergeEditor-conflict-unhandledFocused-border);
 	}
