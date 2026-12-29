@@ -4,18 +4,22 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hasKey } from '../../../../base/common/types.js';
-import { ActionType, type ChatErrorAction } from './protocol/actions.js';
-import { ResponsePartKind, TurnState, type ChatState, type ErrorInfo, type Turn } from './protocol/state.js';
+import { ActionType, type ChatErrorAction, type ResourceWatchChangedAction } from './protocol/actions.js';
+import { ResponsePartKind, TurnState, type ChatState, type ErrorInfo, type ResourceChange, type Turn } from './protocol/state.js';
 import type { ActionEnvelope, WireStateAction } from './sessionActions.js';
 
 interface ILegacyChatErrorAction extends Omit<ChatErrorAction, 'part'> {
 	readonly error: ErrorInfo;
 }
 
+interface ILegacyResourceWatchChangedAction extends Omit<ResourceWatchChangedAction, 'changes'> {
+	readonly changes: ResourceChange[];
+}
+
 type CompatibleTurn = Turn | (Turn & { readonly error: ErrorInfo });
 
 type CompatibleActionEnvelope = Omit<ActionEnvelope, 'action'> & {
-	readonly action: WireStateAction | ILegacyChatErrorAction;
+	readonly action: WireStateAction | ILegacyChatErrorAction | ILegacyResourceWatchChangedAction;
 };
 
 /**
@@ -58,8 +62,7 @@ export function normalizeLegacyChatStateErrors(state: ChatState): ChatState {
 }
 
 /**
- * Normalizes legacy error payloads before a server action reaches reducers or
- * action observers.
+ * Normalizes legacy payloads before a server action reaches reducers or action observers.
  */
 export function normalizeLegacyActionEnvelope(envelope: CompatibleActionEnvelope): ActionEnvelope {
 	const action = envelope.action;
@@ -81,6 +84,10 @@ export function normalizeLegacyActionEnvelope(envelope: CompatibleActionEnvelope
 			return turns.some((turn, index) => turn !== action.turns[index])
 				? { ...envelope, action: { ...action, turns } }
 				: { ...envelope, action };
+		}
+		case ActionType.ResourceWatchChanged: {
+			const changes = Array.isArray(action.changes) ? { items: action.changes } : action.changes;
+			return { ...envelope, action: { ...action, changes } };
 		}
 		default:
 			return { ...envelope, action };

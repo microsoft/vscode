@@ -5787,8 +5787,27 @@ have to be updated for changes to the rules above, or to support more deeply nes
 		font-size: var(--vscode-chat-font-size-body-xs);
 	}
 
+	.value .rendered-markdown .suggested-request-header > .codicon {
+		top: 0;
+		font-size: var(--vscode-codiconFontSize-compact);
+	}
+
+	/* Rendered Markdown shrinks icons to the text size, which leaves them off-center in the toolbar's 16px icon boxes. */
+	.value .rendered-markdown .suggested-request-actions .action-label.codicon {
+		font-size: var(--vscode-codiconFontSize);
+	}
+
 	.suggested-request-actions {
 		margin-inline-start: auto;
+
+		/* The toolbar is a list inside rendered Markdown: undo the Markdown list indent and item margins. */
+		.actions-container {
+			padding: 0;
+		}
+
+		.action-item {
+			margin: 0;
+		}
 	}
 
 	.suggested-request-warning {

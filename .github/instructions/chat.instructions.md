@@ -20,6 +20,10 @@ When surfacing a UI AI feature, ensure the feature hides when `chat.disableAIFea
 
 This ensures consistency when implementing AI-powered UI functionality across the codebase.
 
+## Choosing a Language Model
+
+- To let the user choose a model outside a chat input, use `LanguageModelSelectBox`, or `LanguageModelPicker.show()` from a control of your own. Don't build another list of models, or separate fields for a model's effort and context. See the [language model select box specification](../../src/vs/workbench/contrib/chat/browser/languageModels/language-model-select-box.design.md) for how a host stores the choice and its settings.
+
 ## Rendering Agent-Provided Markdown
 
 - Determine content provenance before rendering markdown. Content authored by an agent must be treated as untrusted; localized VS Code text, tool implementation messages, extension metadata, and other internally authored content do not automatically require the same restrictions.

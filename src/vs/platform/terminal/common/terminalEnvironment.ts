@@ -81,10 +81,10 @@ export function escapeNonWindowsPath(path: string, shellType?: TerminalShellType
 }
 
 /**
- * Collapses the user's home directory into `~` if it exists within the path, this gives a shorter
- * path that is more suitable within the context of a terminal.
+ * Collapses the user's home directory to `~` using the terminal OS for case comparison.
+ * The separator controls only the displayed path.
  */
-export function collapseTildePath(path: string | undefined, userHome: string | undefined, separator: string): string {
+export function collapseTildePath(path: string | undefined, userHome: string | undefined, os: OperatingSystem, separator = os === OperatingSystem.Windows ? '\\' : '/'): string {
 	if (!path) {
 		return '';
 	}
@@ -105,8 +105,12 @@ export function collapseTildePath(path: string | undefined, userHome: string | u
 	if (formattedPath.match(/^\/[a-zA-Z]:/)) {
 		formattedPath = formattedPath.slice(1);
 	}
-	const normalizedPath = formattedPath.replace(/\\/g, '/').toLowerCase();
-	const normalizedUserHome = userHome.replace(/\\/g, '/').toLowerCase();
+	let normalizedPath = formattedPath.replace(/\\/g, '/');
+	let normalizedUserHome = userHome.replace(/\\/g, '/');
+	if (os !== OperatingSystem.Linux) {
+		normalizedPath = normalizedPath.toLowerCase();
+		normalizedUserHome = normalizedUserHome.toLowerCase();
+	}
 	if (normalizedPath === normalizedUserHome || normalizedPath === `${normalizedUserHome}/`) {
 		return '~';
 	}

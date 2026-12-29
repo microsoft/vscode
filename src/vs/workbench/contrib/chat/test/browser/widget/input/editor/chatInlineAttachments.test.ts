@@ -504,6 +504,19 @@ suite('ChatInlineAttachments', () => {
 		assert.deepStrictEqual({ beforeActivation, active, caretAway: showsActions() }, { beforeActivation: false, active: true, caretAway: false });
 	});
 
+	test('clicking an image pill leaves focus in the preview it opens', async () => {
+		const input = createInput('', true, true);
+		input.attachments.addContext({ kind: 'image', id: 'preview-image', name: 'Pasted Image', value: new Uint8Array([1]) });
+		await settle();
+		const pill = input.editor.getDomNode()!.querySelector<HTMLElement>('.chat-inline-attachment .chat-attached-context-attachment')!;
+		const preview = dom.append(pill.ownerDocument.body, dom.$('button'));
+		store.add(toDisposable(() => preview.remove()));
+		store.add(dom.addDisposableListener(pill, 'click', () => preview.focus(), true));
+		input.editor.focus();
+		pill.click();
+		assert.strictEqual(pill.ownerDocument.activeElement, preview);
+	});
+
 	test('a pasted image can be opened from the caret when its widget offers image preview', async () => {
 		const input = createInput('', true, true, false, undefined, undefined, true);
 		input.attachments.addContext({ kind: 'image', id: 'preview-image', name: 'Pasted Image', value: new Uint8Array([1]) });

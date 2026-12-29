@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { isCancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../../../base/common/errors.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -77,6 +77,7 @@ suite('PluginInstallService', () => {
 		/** Whether the terminal resolves the command completion at all */
 		terminalCompletes: boolean;
 		pullRepositoryCalls: { marketplace: IMarketplaceReference; options?: IPullRepositoryOptions }[];
+		onPullRepository?: () => Promise<boolean>;
 		updatePluginSourceCalls: { plugin: IMarketplacePlugin; options?: IPullRepositoryOptions }[];
 		updatePluginSourceResult: boolean;
 		onUpdatePluginSource?: () => Promise<boolean>;
@@ -318,6 +319,7 @@ suite('PluginInstallService', () => {
 			},
 			pullRepository: async (marketplace: IMarketplaceReference, options?: IPullRepositoryOptions) => {
 				state.pullRepositoryCalls.push({ marketplace, options });
+				return state.onPullRepository ? state.onPullRepository() : false;
 			},
 			getPluginSourceInstallUri: (descriptor: IPluginSourceDescriptor) => {
 				const key = descriptor.kind;
@@ -1326,6 +1328,38 @@ suite('PluginInstallService', () => {
 			});
 			return { pluginUri: URI.file(`/plugins/${name}`), plugin };
 		}
+
+		test('cancelling one marketplace pull does not mark plugins as up to date', async () => {
+			const installed = installedPlugin('first', 'microsoft/first');
+			const { service, state } = createService({
+				installedPlugins: [installed],
+				onPullRepository: async () => { throw new CancellationError(); },
+			});
+
+			const result = await service.updateAllPlugins({}, CancellationToken.None);
+
+			assert.deepStrictEqual({ result, cleared: state.clearUpdatesAvailableCalls }, {
+				result: { updatedNames: [], failedNames: [installed.plugin.marketplaceReference.displayLabel] },
+				cleared: 0,
+			});
+		});
+
+		test('cancelling the whole automatic update stops after the pull without reporting failure', async () => {
+			const cancellation = store.add(new CancellationTokenSource());
+			const { service, state } = createService({
+				installedPlugins: [installedPlugin('first', 'microsoft/first')],
+				onPullRepository: async () => {
+					cancellation.cancel();
+					throw new CancellationError();
+				},
+			});
+
+			const result = await service.updateAllPlugins({ silent: true, automatic: true }, cancellation.token);
+
+			assert.deepStrictEqual({ result, fetched: state.fetchMarketplaceCalls, notifications: state.notifications }, {
+				result: { updatedNames: [], failedNames: [] }, fetched: [], notifications: [],
+			});
+		});
 
 		test('updates only the targeted marketplace', async () => {
 			const first = installedPlugin('first', 'microsoft/first');

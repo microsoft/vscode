@@ -24,6 +24,7 @@ Keep the lookup proportional: a focused styling fix needs the affected component
 | --- | --- |
 | Choose a dialog, management modal, picker, or editor | [Modal usage](patterns/modal.design.md#usage), [surface services and hosting](foundations/elevation.design.md#use-the-owning-component-or-service), and the [Dialog specification](../../../src/vs/base/browser/ui/dialog/dialog.design.md) |
 | Add buttons, toolbars, or menus | [Buttons and actions](../../instructions/best-practices.instructions.md#buttons--actions), the [Menu specification](../../../src/vs/base/browser/ui/menu/menu.design.md), and [context-menu guidance](../context-menus/SKILL.md) |
+| Let the user choose a language model, or its effort and context | [Language model select box specification](../../../src/vs/workbench/contrib/chat/browser/languageModels/language-model-select-box.design.md) |
 | Build list or tree rows with icons and descriptions | [Workbench trees](../../instructions/tree-widgets.instructions.md), the [IconLabel and ResourceLabel guidance](../../../src/vs/base/browser/ui/iconLabel/icon-label.design.md), and [spacing](foundations/spacing.design.md) |
 | Add scrolling or fix clipping and overflow | [Scrollable content](../ux-css-layout/SKILL.md#7-scrollable-content) and [keyboard-accessible scroll regions](../accessibility/SKILL.md#scrollable-regions) |
 | Style hover, focus, selection, or disabled states | [Theming and interaction states](../ux-theming/SKILL.md) and [hover guidance](../hover/SKILL.md) |
