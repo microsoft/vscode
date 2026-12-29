@@ -24,6 +24,7 @@ export interface IEditorConfiguration extends IDisposable {
 	 * Is this a simple widget (not a real code editor)?
 	 */
 	readonly isSimpleWidget: boolean;
+	readonly nativeAutocorrect: boolean;
 	/**
 	 * The context menu id for the editor.
 	 */
