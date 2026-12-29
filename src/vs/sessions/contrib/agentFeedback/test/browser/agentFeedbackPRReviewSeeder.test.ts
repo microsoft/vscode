@@ -70,10 +70,16 @@ suite('AgentFeedbackPRReviewSeederContribution', () => {
 				onDidChangeFeedback.fire({ sessionResource, feedbackItems });
 				return feedback;
 			}
-			override removeFeedback(_sessionResource: URI, feedbackId: string): void {
-				const idx = feedbackItems.findIndex(i => i.id === feedbackId);
-				if (idx >= 0) {
-					feedbackItems.splice(idx, 1);
+						override removeFeedbacks(_sessionResource: URI, feedbackIds: readonly string[]): void {
+				let changed = false;
+				for (const feedbackId of feedbackIds) {
+					const idx = feedbackItems.findIndex(i => i.id === feedbackId);
+					if (idx >= 0) {
+						feedbackItems.splice(idx, 1);
+						changed = true;
+					}
+				}
+				if (changed) {
 					onDidChangeFeedback.fire({ sessionResource: session, feedbackItems });
 				}
 			}
