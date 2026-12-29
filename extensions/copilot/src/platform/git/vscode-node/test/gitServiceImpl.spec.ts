@@ -23,6 +23,7 @@ vi.mock('vscode', async importOriginal => ({
 suite('GitServiceImpl', () => {
 	const folder = '/home/user/.rustup/toolchains/stable/share/doc/rust/html/core/arch/aarch64';
 	let onDidOpenRepository: Emitter<Repository>;
+	let onDidCloseRepository: Emitter<Repository>;
 	let getRepositoryRoot: ReturnType<typeof vi.fn<(uri: Uri) => Promise<Uri | null>>>;
 	let gitService: GitServiceImpl;
 	let now: number;
@@ -44,12 +45,13 @@ suite('GitServiceImpl', () => {
 		vi.spyOn(Date, 'now').mockImplementation(() => now);
 		stat.mockImplementation(async (uri: Uri) => ({ type: uri.path.endsWith('.html') ? FileType.File : FileType.Directory }));
 		onDidOpenRepository = new Emitter<Repository>();
+		onDidCloseRepository = new Emitter<Repository>();
 		getRepositoryRoot = vi.fn(async () => null);
 		const gitAPI = {
 			state: 'initialized',
 			onDidChangeState: Event.None,
 			onDidOpenRepository: onDidOpenRepository.event,
-			onDidCloseRepository: Event.None,
+			onDidCloseRepository: onDidCloseRepository.event,
 			repositories: [],
 			getRepository: () => null,
 			getRepositoryRoot,
@@ -66,6 +68,7 @@ suite('GitServiceImpl', () => {
 	afterEach(() => {
 		gitService.dispose();
 		onDidOpenRepository.dispose();
+		onDidCloseRepository.dispose();
 		vi.restoreAllMocks();
 	});
 
@@ -105,5 +108,33 @@ suite('GitServiceImpl', () => {
 		await gitService.getRepositoryFetchUrls(fileIn(folder, 'fn.b.html'));
 
 		expect(getRepositoryRoot).toHaveBeenCalledTimes(2);
+	});
+
+	test('a closed repository is no longer observed', async () => {
+		// Like in the Git extension, each event has its own object for the same repository.
+		const createRepository = (root: string, head: { name: string } | undefined) => {
+			const onDidChange = new Emitter<void>();
+			const create = () => ({
+				rootUri: Uri.file(root),
+				state: { HEAD: head, onDidChange: onDidChange.event, remotes: [], worktrees: [] },
+				ui: { selected: false, onDidChange: onDidChange.event },
+			} as unknown as Repository);
+			return { onDidChange, create };
+		};
+		const opened: string[] = [];
+		const listener = gitService.onDidOpenRepository(repository => opened.push(repository.rootUri.path));
+		const initialized = createRepository('/home/user/a', { name: 'main' });
+		const uninitialized = createRepository('/home/user/b', undefined);
+		const hasListeners = () => [initialized, uninitialized].map(repository => repository.onDidChange.hasListeners());
+
+		onDidOpenRepository.fire(initialized.create());
+		onDidOpenRepository.fire(uninitialized.create());
+		await vi.waitFor(() => expect(opened).toEqual(['/home/user/a']));
+		const whileOpen = hasListeners();
+		onDidCloseRepository.fire(initialized.create());
+		onDidCloseRepository.fire(uninitialized.create());
+
+		expect({ whileOpen, afterClose: hasListeners() }).toEqual({ whileOpen: [true, true], afterClose: [false, false] });
+		listener.dispose();
 	});
 });

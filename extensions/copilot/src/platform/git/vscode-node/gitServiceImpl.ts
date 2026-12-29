@@ -14,7 +14,7 @@ import { raceTimeout, Sequencer } from '../../../util/vs/base/common/async';
 import { CachedFunction } from '../../../util/vs/base/common/cache';
 import { CancellationToken, cancelOnDispose } from '../../../util/vs/base/common/cancellation';
 import { Emitter, Event } from '../../../util/vs/base/common/event';
-import { Disposable } from '../../../util/vs/base/common/lifecycle';
+import { Disposable, DisposableMap, DisposableStore } from '../../../util/vs/base/common/lifecycle';
 import { LRUCache } from '../../../util/vs/base/common/map';
 import { autorun, IObservable, observableFromEvent, observableSignalFromEvent, observableValue, waitForState } from '../../../util/vs/base/common/observableInternal';
 import * as path from '../../../util/vs/base/common/path';
@@ -51,6 +51,10 @@ export class GitServiceImpl extends Disposable implements IGitService {
 	readonly activeRepository = observableValue<RepoContext | undefined>(this, undefined);
 
 	private readonly _getRepositorySequencer = new Sequencer();
+
+	// Resources of the opened repositories. The Git extension hands out a new object for each event, so
+	// the root of the repository is the key.
+	private readonly _repositoryStores = this._register(new DisposableMap<string, DisposableStore>());
 
 	private _onDidOpenRepository = new Emitter<RepoContext>();
 	readonly onDidOpenRepository: Event<RepoContext> = this._onDidOpenRepository.event;
@@ -583,11 +587,23 @@ export class GitServiceImpl extends Disposable implements IGitService {
 	private async doOpenRepository(repository: Repository): Promise<void> {
 		this.logService.trace(`[GitServiceImpl][doOpenRepository] Repository: ${repository.rootUri.toString()}`);
 
+		const store = new DisposableStore();
+		this._repositoryStores.set(repository.rootUri.toString(), store);
+
 		// The `gitAPI.onDidOpenRepository` event is fired before `git status` completes and the repository
 		// state is initialized. `IGitService.onDidOpenRepository` will only fire after the repository state
 		// is initialized.
 		const HEAD = observableFromEvent(this, repository.state.onDidChange as Event<void>, () => repository.state.HEAD);
-		await waitForState(HEAD, state => state !== undefined, undefined, cancelOnDispose(this._store));
+		try {
+			await waitForState(HEAD, state => state !== undefined, undefined, cancelOnDispose(store));
+		} catch (error) {
+			if (!store.isDisposed) {
+				throw error;
+			}
+		}
+		if (store.isDisposed) {
+			return; // closed in the meantime
+		}
 
 		this.logService.trace(`[GitServiceImpl][doOpenRepository] Repository initialized: ${JSON.stringify(HEAD.get())}`);
 
@@ -597,7 +613,7 @@ export class GitServiceImpl extends Disposable implements IGitService {
 
 		const onDidChangeStateSignal = observableSignalFromEvent(this, repository.state.onDidChange as Event<void>);
 
-		this._register(autorun(reader => {
+		store.add(autorun(reader => {
 			onDidChangeStateSignal.read(reader);
 			const selected = selectedObs.read(reader);
 
@@ -621,6 +637,7 @@ export class GitServiceImpl extends Disposable implements IGitService {
 
 	private doCloseRepository(repository: Repository): void {
 		this.logService.trace(`[GitServiceImpl][doCloseRepository] Repository: ${repository.rootUri.toString()}`);
+		this._repositoryStores.deleteAndDispose(repository.rootUri.toString());
 
 		const repositoryContext = GitServiceImpl.repoToRepoContext(repository);
 		if (repositoryContext) {
