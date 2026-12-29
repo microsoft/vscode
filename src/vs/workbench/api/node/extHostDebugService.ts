@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import { createCancelablePromise, disposableTimeout, firstParallel, RunOnceScheduler, timeout } from '../../../base/common/async.js';
+import { Event } from '../../../base/common/event.js';
 import { DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import * as platform from '../../../base/common/platform.js';
 import * as nls from '../../../nls.js';
@@ -85,6 +86,11 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 					this._integratedTerminalInstances.onTerminalClosed(terminal);
 				}));
 			}
+
+			// The session can already end while its terminal is created
+			const sessionTerminated = Event.toPromise(Event.filter(this.onDidTerminateDebugSession, s => s.id === sessionId));
+			let isSessionTerminated = false;
+			sessionTerminated.then(() => isSessionTerminated = true);
 
 			const configProvider = await this._configurationService.getConfigProvider();
 			const shell = this._terminalService.getDefaultShell(true);
@@ -199,12 +205,10 @@ export class ExtHostDebugService extends ExtHostDebugServiceBase {
 			}
 
 			// Mark terminal as unused when its session ends, see #112055
-			const sessionListener = this.onDidTerminateDebugSession(s => {
-				if (s.id === sessionId) {
-					this._integratedTerminalInstances.free(terminal);
-					sessionListener.dispose();
-				}
-			});
+			// If it ended before the command was sent, nobody stops the command, so only reuse the terminal once the command finished
+			if (!isSessionTerminated) {
+				sessionTerminated.then(() => this._integratedTerminalInstances.free(terminal));
+			}
 
 			return shellProcessId;
 
