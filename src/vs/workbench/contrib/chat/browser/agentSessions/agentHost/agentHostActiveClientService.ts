@@ -18,6 +18,7 @@ import { isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../
 import type { AgentCustomization, SessionActiveClient, ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import type { ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
+import { CLIENT_TOOL_SEARCH_TOOL_ID } from '../../../../../../platform/agentHost/common/toolSearchConstants.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
@@ -538,7 +539,7 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 				// This recomputes whenever tools, tool sets or their members change, so the full reference names are
 				// computed once per recompute rather than once per tool.
 				const getAgentFileToolReferenceName = createAgentFileToolReferenceNameResolver(this._toolsService);
-				return coalesce(tools.filter(tool => tool.source.type !== 'mcp' && tool.id !== RenameToolId && (isCopilotSession || !tool.tags?.includes(COPILOT_AGENT_HOST_ONLY_TOOL_TAG)) && (enabledToolIds.has(tool.id) || tool === semanticSearchTool)).map(tool => {
+				return coalesce(tools.filter(tool => tool.source.type !== 'mcp' && tool.id !== RenameToolId && (isCopilotSession || !tool.tags?.includes(COPILOT_AGENT_HOST_ONLY_TOOL_TAG)) && (tool.id === CLIENT_TOOL_SEARCH_TOOL_ID ? isCopilotSession : enabledToolIds.has(tool.id) || tool === semanticSearchTool)).map(tool => {
 					if (!isCopilotSession) {
 						return toolDataToDefinition(tool, getAgentFileToolReferenceName(tool));
 					}

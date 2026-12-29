@@ -338,7 +338,7 @@ class RepositoryNoticeRenderer implements ICompressibleTreeRenderer<ISCMReposito
 	}
 }
 
-class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
+export class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	constructor(private readonly instantiationService: IInstantiationService) { }
 
 	getDragURI(element: TreeElement): string | null {
@@ -373,7 +373,11 @@ class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	}
 
 	onDragOver(data: IDragAndDropData, targetElement: TreeElement | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): boolean | ITreeDragOverReaction {
-		return true;
+		// The input editor handles drops itself. Accepting
+		// here would force the `move` drop effect, and the
+		// browser then rejects drops from sources that only
+		// allow `copy`.
+		return !targetElement || !isSCMInput(targetElement);
 	}
 
 	drop(data: IDragAndDropData, targetElement: TreeElement | undefined, targetIndex: number | undefined, targetSector: ListViewTargetSector | undefined, originalEvent: DragEvent): void { }
@@ -2360,7 +2364,8 @@ export class SCMViewPane extends ViewPane {
 						await this.tree.updateChildren(undefined);
 					}
 
-					if (focusedInput) {
+					// Recycling the input row can leave focus on the body. Respect any new focus target.
+					if (focusedInput && isActiveElement(this.treeContainer.ownerDocument.body)) {
 						this.inputRenderer.getRenderedInputWidget(focusedInput)?.focus();
 					}
 

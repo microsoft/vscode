@@ -12,6 +12,8 @@ The platform packaging jobs (Linux, macOS, Windows, Alpine) each include the sha
 - template: ../../common/agent-sdk-produce.yml@self
   parameters:
     vscodePlatform: linux
+    VSCODE_PRIVILEGED_CONNECTIONS: ${{ parameters.VSCODE_PRIVILEGED_CONNECTIONS }}
+    VSCODE_PUBLISH: ${{ parameters.VSCODE_PUBLISH }}
 ```
 
 The template runs `node build/agent-sdk/produce.ts --vscode-platform=<x>
@@ -21,7 +23,7 @@ arch, sdk)` via `getSdkTargetForBuild`, runs `buildOne` for each in parallel, an
 
 ### Publish vs test runs
 
-`produce.ts` reads the pipeline variable `VSCODE_PUBLISH` from env (Azure auto-injects all non-secret pipeline variables) to decide whether to hit the CDN:
+The product pipeline passes its effective `VSCODE_PUBLISH` value as a boolean template parameter because nested templates cannot read the pipeline variable during expansion. The template includes CDN credentials only when both `VSCODE_PRIVILEGED_CONNECTIONS` and `VSCODE_PUBLISH` are true. At runtime, `produce.ts` reads the same decision from the `VSCODE_PUBLISH` environment variable:
 
 - **`VSCODE_PUBLISH=true` (real release builds)** — the AzureCLI@2 step inside the template fetches CDN credentials, `produce.ts` calls `uploadOne` for every tarball (HEAD-then-decide idempotent), writes the per-target archive hashes to the results JSON, and emits `##vso[task.setvariable variable=AGENT_SDK_RESULTS_FILE]<path>`. The downstream gulp packaging step then stamps `product.agentSdks` via `readAgentSdkResults()`.
 

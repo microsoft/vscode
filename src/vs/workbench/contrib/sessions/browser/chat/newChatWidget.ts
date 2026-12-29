@@ -108,7 +108,7 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { getSessionComparisonWorkspaceError, ISessionComparisonHarness, ISessionComparisonService } from '../../common/sessionComparison.js';
 import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../common/sessionComparisonConstants.js';
 import { SessionComparisonModelSelection } from './sessionComparisonModelSelection.js';
-import { isModelComparisonSupported } from '../../../chat/browser/widget/input/modelPicker/modelPickerPresentation.js';
+import { isModelComparisonSupported } from '../../../chat/browser/widget/input/modelPicker/modelPickerComparison.js';
 import { IAgentsWindowDraft } from '../../../../../platform/window/common/window.js';
 import { reviveChatDraft } from '../../../chat/common/attachments/chatDraft.js';
 import { NewChatMigrationNotice } from './newChatMigrationNotice.js';

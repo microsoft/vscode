@@ -14,6 +14,9 @@ import { ThemeIcon } from '../../../base/common/themables.js';
 
 export interface IEditorCloseHandler {
 
+	/** Only another group holding the same input instance can preserve the changes managed by this handler. */
+	readonly isInputSpecific?: boolean;
+
 	/**
 	 * If `true`, will call into the `confirm` method to ask for confirmation
 	 * before closing the editor.

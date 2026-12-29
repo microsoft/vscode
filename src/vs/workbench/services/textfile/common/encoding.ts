@@ -124,19 +124,25 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 
 		const bufferedChunks: VSBuffer[] = [];
 		let bytesBuffered = 0;
+		let sampleLength: number | undefined;
+		let detecting = false;
+		let ended = false;
 
 		let decoder: IDecoderStream | undefined = undefined;
 
 		const cts = new CancellationTokenSource();
 
 		const createDecoder = async () => {
+			detecting = true;
 			try {
 
 				// detect encoding from buffer
-				const detected = await detectEncodingFromBuffer({
-					buffer: VSBuffer.concat(bufferedChunks),
-					bytesRead: bytesBuffered
-				}, options.guessEncoding, options.candidateGuessEncodings);
+				const buffer = VSBuffer.concat(bufferedChunks);
+				sampleLength ??= Math.min(bytesBuffered, AUTO_ENCODING_GUESS_MAX_BYTES);
+				const detected = await detectEncoding({ buffer, bytesRead: bytesBuffered }, options.guessEncoding, options.candidateGuessEncodings, sampleLength);
+				if (detected.encoding === undefined && !ended) {
+					return; // Wait for the rest of the character or EOF before choosing the fallback.
+				}
 
 				// throw early if the source seems binary and
 				// we are instructed to only accept text
@@ -145,12 +151,15 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 				}
 
 				// ensure to respect overwrite of encoding
-				detected.encoding = await options.overwriteEncoding(detected.encoding);
+				const encoding = await options.overwriteEncoding(detected.encoding ?? null);
 
 				// decode and write buffered content
-				decoder = await DecoderStream.create(detected.encoding);
-				const decoded = decoder.write(VSBuffer.concat(bufferedChunks).buffer);
+				decoder = await DecoderStream.create(encoding);
+				const decoded = decoder.write(buffer.buffer);
 				target.write(decoded);
+				if (ended) {
+					target.end(decoder.end());
+				}
 
 				bufferedChunks.length = 0;
 				bytesBuffered = 0;
@@ -158,7 +167,7 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 				// signal to the outside our detected encoding and final decoder stream
 				resolve({
 					stream: target,
-					detected
+					detected: { encoding, seemsBinary: detected.seemsBinary }
 				});
 			} catch (error) {
 
@@ -167,6 +176,8 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 				target.destroy();
 
 				reject(error);
+			} finally {
+				detecting = false;
 			}
 		};
 
@@ -191,24 +202,21 @@ export function toDecodeStream(source: VSBufferReadableStream, options: IDecodeS
 
 						await createDecoder();
 
-						// resume stream now that decoder is ready but
-						// outside of this stack to reduce recursion
-						setTimeout(() => source.resume());
+						// The await already unwound the data listener. A timer would put buffered input behind unrelated work.
+						if (!ended) {
+							source.resume();
+						}
 					}
 				}
 			},
 			onError: error => target.error(error), // simply forward to target
-			onEnd: async () => {
-
-				// we were still waiting for data to do the encoding
-				// detection. thus, wrap up starting the stream even
-				// without all the data to get things going
-				if (!decoder) {
-					await createDecoder();
+			onEnd: () => {
+				ended = true;
+				if (decoder) {
+					target.end(decoder.end());
+				} else if (!detecting) {
+					createDecoder();
 				}
-
-				// end the target with the remainders of the decoder
-				target.end(decoder?.end());
 			}
 		}, cts.token);
 	});
@@ -315,15 +323,16 @@ export function detectEncodingByBOMFromBuffer(buffer: VSBuffer | null, bytesRead
 // - UTF-16: we have our own detection logic for UTF-16
 // - UTF-32: we do not support this encoding in VSCode
 const IGNORE_ENCODINGS = ['ascii', 'utf-16', 'utf-32'];
+const GB18030_FOUR_BYTE_SEQUENCE = /[\x81-\xFE][0-9][\x81-\xFE][0-9]/;
 
 /**
- * Guesses the encoding from buffer.
+ * Returns undefined if a split character needs more data, or null if there is no guess.
  */
-async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings?: string[]): Promise<string | null> {
+async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings: string[] | undefined, sampleLength: number): Promise<string | null | undefined> {
 	const jschardet = await importAMDNodeModule<typeof import('jschardet')>('jschardet', 'dist/jschardet.min.js');
 
 	// ensure to limit buffer for guessing due to https://github.com/aadsm/jschardet/issues/53
-	const limitedBuffer = buffer.slice(0, AUTO_ENCODING_GUESS_MAX_BYTES);
+	const limitedBuffer = buffer.slice(0, sampleLength);
 
 	// before guessing jschardet calls toString('binary') on input if it is a Buffer,
 	// since we are using it inside browser environment as well we do conversion ourselves
@@ -340,7 +349,29 @@ async function guessEncodingByBuffer(buffer: VSBuffer, candidateGuessEncodings?:
 	}
 
 	if (!guessed?.encoding) {
-		return candidates.length > 0 ? guessEncodingByCandidates(limitedBuffer, candidates.map(candidate => candidate.encoding)) : null;
+		if (candidates.length > 0) {
+			return guessEncodingByCandidates(limitedBuffer, candidates.map(candidate => candidate.encoding));
+		}
+
+		// Rare characters can fall below jschardet's confidence threshold despite GB18030's distinctive four-byte sequences.
+		if (!GB18030_FOUR_BYTE_SEQUENCE.test(binaryString)) {
+			return null;
+		}
+
+		const [match] = await decodeLosslessly(limitedBuffer, ['gb18030'], true);
+		if (!match || match.bytesDecoded === limitedBuffer.byteLength) {
+			return match?.encoding ?? null;
+		}
+
+		// Only look past the sample to finish the split character. A digit after the lead byte indicates four bytes.
+		const tail = buffer.slice(match.bytesDecoded, match.bytesDecoded + 4);
+		const length = tail.byteLength > 1 && tail.readUInt8(1) >= 0x30 && tail.readUInt8(1) <= 0x39 ? 4 : 2;
+		if (tail.byteLength < length) {
+			return undefined;
+		}
+
+		const [completion] = await decodeLosslessly(tail.slice(0, length), ['gb18030'], false);
+		return completion?.encoding ?? null;
 	}
 
 	const enc = guessed.encoding.toLowerCase();
@@ -384,18 +415,18 @@ async function guessEncodingByCandidates(buffer: VSBuffer, candidates: string[])
  * Returns the encodings that decode the buffer losslessly, in the given order.
  * With `allowIncompleteEnd`, the buffer may end in the middle of a character.
  */
-async function decodeLosslessly(buffer: VSBuffer, encodings: string[], allowIncompleteEnd: boolean): Promise<{ encoding: string; decoded: string }[]> {
+async function decodeLosslessly(buffer: VSBuffer, encodings: string[], allowIncompleteEnd: boolean): Promise<{ encoding: string; decoded: string; bytesDecoded: number }[]> {
 	const iconv = await importAMDNodeModule<typeof import('@vscode/iconv-lite-umd')>('@vscode/iconv-lite-umd', 'lib/iconv-lite-umd.js');
 	const maxIncompleteBytes = allowIncompleteEnd ? 3 : 0; // GB18030 characters have up to 4 bytes
 
-	const results: { encoding: string; decoded: string }[] = [];
+	const results: { encoding: string; decoded: string; bytesDecoded: number }[] = [];
 	for (const encoding of encodings) {
 		// without calling `end()`, the decoder holds back an incomplete character
 		const decoded = iconv.getDecoder(encoding).write(buffer.buffer);
 		const encoded = VSBuffer.wrap(iconv.encode(decoded, encoding));
 		const incompleteBytes = buffer.byteLength - encoded.byteLength;
 		if (incompleteBytes >= 0 && incompleteBytes <= maxIncompleteBytes && encoded.equals(buffer.slice(0, encoded.byteLength))) {
-			results.push({ encoding, decoded });
+			results.push({ encoding, decoded, bytesDecoded: encoded.byteLength });
 		}
 	}
 
@@ -487,7 +518,12 @@ export interface IReadResult {
 
 export function detectEncodingFromBuffer(readResult: IReadResult, autoGuessEncoding?: false, candidateGuessEncodings?: string[]): IDetectedEncodingResult;
 export function detectEncodingFromBuffer(readResult: IReadResult, autoGuessEncoding?: boolean, candidateGuessEncodings?: string[]): Promise<IDetectedEncodingResult>;
-export function detectEncodingFromBuffer({ buffer, bytesRead }: IReadResult, autoGuessEncoding?: boolean, candidateGuessEncodings?: string[]): Promise<IDetectedEncodingResult> | IDetectedEncodingResult {
+export function detectEncodingFromBuffer(readResult: IReadResult, autoGuessEncoding?: boolean, candidateGuessEncodings?: string[]): Promise<IDetectedEncodingResult> | IDetectedEncodingResult {
+	const result = detectEncoding(readResult, autoGuessEncoding, candidateGuessEncodings);
+	return result instanceof Promise ? result.then(({ encoding, seemsBinary }) => ({ encoding: encoding ?? null, seemsBinary })) : result;
+}
+
+function detectEncoding({ buffer, bytesRead }: IReadResult, autoGuessEncoding?: boolean, candidateGuessEncodings?: string[], sampleLength = AUTO_ENCODING_GUESS_MAX_BYTES): Promise<{ encoding: string | null | undefined; seemsBinary: boolean }> | IDetectedEncodingResult {
 
 	// Always first check for BOM to find out about encoding
 	let encoding = detectEncodingByBOMFromBuffer(buffer, bytesRead);
@@ -544,7 +580,7 @@ export function detectEncodingFromBuffer({ buffer, bytesRead }: IReadResult, aut
 
 	// Auto guess encoding if configured
 	if (autoGuessEncoding && !seemsBinary && !encoding && buffer) {
-		return guessEncodingByBuffer(buffer.slice(0, bytesRead), candidateGuessEncodings).then(guessedEncoding => {
+		return guessEncodingByBuffer(buffer.slice(0, bytesRead), candidateGuessEncodings, sampleLength).then(guessedEncoding => {
 			return {
 				seemsBinary: false,
 				encoding: guessedEncoding
