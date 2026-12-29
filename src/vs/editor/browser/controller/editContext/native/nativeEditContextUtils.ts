@@ -57,12 +57,11 @@ export class FocusTracker extends Disposable {
 	}
 
 	private _handleFocusedChanged(focused: boolean): void {
-		if (this._isFocused === focused) {
-			return;
-		}
 		if (focused) {
 			// Without OS focus, the browser dispatches no blur event to the previously
-			// focused element, so trackers that still claim focus need to re-check
+			// focused element, so trackers that still claim focus need to re-check.
+			// This runs even when this tracker already claims focus, because another
+			// tracker can take focus while this one is paused.
 			for (const other of FocusTracker._instances) {
 				if (other !== this && other._isFocused && !other._isPaused) {
 					other.refreshFocusState();
@@ -71,9 +70,9 @@ export class FocusTracker extends Disposable {
 			// A focus change callback above can move focus again
 			const shadowRoot = getShadowRoot(this._domNode);
 			focused = this._domNode === (shadowRoot ? shadowRoot.activeElement : this._domNode.ownerDocument.activeElement);
-			if (this._isFocused === focused) {
-				return;
-			}
+		}
+		if (this._isFocused === focused) {
+			return;
 		}
 		this._isFocused = focused;
 		this._onFocusChange(this._isFocused);
