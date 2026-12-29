@@ -68,4 +68,62 @@ suite('git model repository matching', () => {
 		assert.strictEqual(match(Uri.file('/real/repo/file.ts')), mainRepo);
 		assert.strictEqual(match(Uri.file('/real/repo/vendor/sub/inner.ts')), subRepo);
 	});
+
+	test('sorts matching repositories by matched root length instead of alias root length', () => {
+		const parentRepo = {
+			root: Uri.file('/very/long/alias/to/repo').fsPath,
+			rootRealPath: Uri.file('/real/repo').fsPath,
+			submodules: []
+		};
+		const nestedRepo = {
+			root: Uri.file('/real/repo/nested').fsPath,
+			rootRealPath: undefined,
+			submodules: []
+		};
+		const model = {
+			openRepositories: [
+				{ repository: parentRepo },
+				{ repository: nestedRepo }
+			],
+			getOpenRepository(this: any, hint: Uri) {
+				return (Model.prototype as any).getOpenRepository.call(this, hint);
+			}
+		};
+
+		const match = (uri: Uri) => Model.prototype.getRepository.call(model, uri);
+		assert.strictEqual(match(Uri.file('/real/repo/nested/file.ts')), nestedRepo);
+		assert.strictEqual(match(Uri.file('/real/repo/file.ts')), parentRepo);
+		assert.strictEqual(match(Uri.file('/very/long/alias/to/repo/file.ts')), parentRepo);
+	});
+
+	test('retains disjoint alias roots for resource matching', () => {
+		const repo = {
+			root: Uri.file('/real/repo').fsPath,
+			rootRealPath: undefined,
+			submodules: []
+		};
+		const aliases = new WeakMap<object, string[]>();
+		const model = {
+			openRepositories: [{ repository: repo }],
+			_repositoryAliases: aliases,
+			recordRepositoryAlias(this: any, target: object, aliasPath: string) {
+				return (Model.prototype as any).recordRepositoryAlias.call(this, target, aliasPath);
+			},
+			getOpenRepository(this: any, hint: Uri) {
+				return (Model.prototype as any).getOpenRepository.call(this, hint);
+			}
+		};
+
+		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias/repo');
+		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias-sub');
+		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/real/repo/src');
+
+		const match = (uri: Uri) => Model.prototype.getRepository.call(model, uri);
+		assert.strictEqual(match(Uri.file('/alias/repo/file.ts')), repo);
+		assert.strictEqual(match(Uri.file('/alias-sub/file.ts')), repo);
+		assert.deepStrictEqual(aliases.get(repo), [
+			Uri.file('/alias/repo').fsPath,
+			Uri.file('/alias-sub').fsPath
+		]);
+	});
 });
