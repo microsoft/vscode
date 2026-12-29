@@ -112,6 +112,35 @@ suite('git', () => {
 			assert.match(result.stdout, /^git version /);
 		});
 
+		test('addRemote treats leading-dash url as positional argument', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-remote-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+
+				await repository.addRemote('origin', '--option-test');
+				const url = await git.exec(directory, ['config', '--get', 'remote.origin.url']);
+				assert.strictEqual(url.stdout.trim(), '--option-test');
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('cherryPick rejects empty or leading-dash commit hashes', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-cherrypick-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+
+				await assert.rejects(() => repository.cherryPick('-n'), /Expected a commit hash/);
+				await assert.rejects(() => repository.cherryPick(''), /Expected a commit hash/);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
 		test('clones a local path with spaces and preserves a literal %20 in the folder name', async () => {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-clone-'));
 			try {
