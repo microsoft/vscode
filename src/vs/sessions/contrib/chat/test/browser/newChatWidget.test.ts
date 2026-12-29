@@ -225,6 +225,8 @@ const prepareSessionTypeSelection = Reflect.get(NewChatWidget.prototype, '_prepa
 			setSelectedWorkspace(folderUri: URI, options: { fireEvent: false; providerId: string }): void;
 		};
 		readonly commandService: { executeCommand<T>(commandId: string, ...args: unknown[]): Promise<T | undefined> };
+		readonly notificationService: Pick<INotificationService, 'error'>;
+		readonly defaultAccountService: Pick<IDefaultAccountService, 'resolveGitHubUrl'>;
 		readonly logService: { error(message: string): void };
 		_isPreferredServable(folderUri: URI, pick: IPreferredSessionType): boolean;
 	},
@@ -5710,46 +5712,46 @@ suite('NewChatWidget', () => {
 		const calls: { commandId: string; args: unknown[] }[] = [];
 		const selections: { folderUri: string; providerId: string }[] = [];
 		const pick = { providerId: 'local-agent-host', sessionTypeId: 'claude' };
+		const results = [];
 
-		const prepared = await prepareSessionTypeSelection.call({
-			_workspacePicker: {
-				selectedFolderUri: repository,
-				selectedResolved: {
-					workspace: upcastPartial<ISessionWorkspace>({
-						group: SESSION_WORKSPACE_GROUP_GITHUB,
-					}),
+		for (const host of ['https://github.com', 'https://tenant.ghe.com', undefined]) {
+			calls.length = selections.length = 0;
+			const errors: string[] = [];
+			const prepared = await prepareSessionTypeSelection.call({
+				_workspacePicker: {
+					selectedFolderUri: repository,
+					selectedResolved: {
+						workspace: upcastPartial<ISessionWorkspace>({
+							group: SESSION_WORKSPACE_GROUP_GITHUB,
+						}),
+					},
+					setSelectedWorkspace: (folderUri, options) => selections.push({ folderUri: folderUri.toString(), providerId: options.providerId }),
 				},
-				setSelectedWorkspace: (folderUri, options) => selections.push({ folderUri: folderUri.toString(), providerId: options.providerId }),
-			},
-			commandService: {
-				executeCommand: async <T>(commandId: string, ...args: unknown[]) => {
-					calls.push({ commandId, args });
-					return localRepository.fsPath as T;
+				commandService: {
+					executeCommand: async <T>(commandId: string, ...args: unknown[]) => {
+						calls.push({ commandId, args });
+						return localRepository.fsPath as T;
+					},
 				},
-			},
-			logService: { error: () => { } },
-			_isPreferredServable: folderUri => folderUri.scheme === 'file',
-		}, pick);
+				notificationService: { error: message => errors.push(String(message)) },
+				defaultAccountService: { resolveGitHubUrl: path => host && `${host}/${path}` },
+				logService: { error: () => { } },
+				_isPreferredServable: folderUri => folderUri.scheme === 'file',
+			}, pick);
+			results.push({ prepared, cloned: calls.map(call => [call.commandId, ...call.args]), selections: [...selections], errors });
+		}
 
-		assert.deepStrictEqual({
-			prepared,
-			calls,
-			selections,
-		}, {
+		const cloned = (host: string) => ({
 			prepared: true,
-			calls: [{
-				commandId: 'git.clone',
-				args: [
-					'https://github.com/microsoft/vscode.git',
-					undefined,
-					{ postCloneAction: 'none', returnRepositoryPath: true },
-				],
-			}],
-			selections: [{
-				folderUri: localRepository.toString(),
-				providerId: 'local-agent-host',
-			}],
+			cloned: [['git.clone', `${host}/microsoft/vscode.git`, undefined, { postCloneAction: 'none', returnRepositoryPath: true }]],
+			selections: [{ folderUri: localRepository.toString(), providerId: 'local-agent-host' }],
+			errors: [],
 		});
+		assert.deepStrictEqual(results, [
+			cloned('https://github.com'),
+			cloned('https://tenant.ghe.com'),
+			{ prepared: false, cloned: [], selections: [], errors: ['The GitHub Enterprise URL is unavailable. Sign in and try again.'] },
+		]);
 	});
 
 	test('creates the cloned repository draft with the explicitly selected harness', async () => {

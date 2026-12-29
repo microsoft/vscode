@@ -17,6 +17,7 @@ import { IRemoteAgentHostService } from '../../../../../platform/agentHost/commo
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -86,6 +87,7 @@ export class WebWorkspacePicker extends WorkspacePicker {
 		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
 		@ILabelService labelService: ILabelService,
 		@IProductService productService: IProductService,
+		@IDefaultAccountService defaultAccountService: IDefaultAccountService,
 	) {
 		super(
 			{
@@ -118,6 +120,7 @@ export class WebWorkspacePicker extends WorkspacePicker {
 			sessionWorkspacesService,
 			labelService,
 			productService,
+			defaultAccountService,
 		);
 
 		// When the scoped host changes, if the current selection no longer

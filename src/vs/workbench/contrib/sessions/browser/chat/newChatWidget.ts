@@ -117,6 +117,7 @@ import { NewChatConnectorRecommendations } from './newChatConnectorRecommendatio
 import { FOCUS_NEW_SESSION_ENVIRONMENT_PICKER_WHEN, FOCUS_NEW_SESSION_HARNESS_PICKER_WHEN, FOCUS_NEW_SESSION_WORKSPACE_PICKER_WHEN } from './newChatPickerKeybinding.js';
 import { WelcomeName } from './welcomeName.js';
 import { NewSessionWelcomeGraphic } from './newSessionWelcomeGraphic.js';
+import { cloneGitHubRepository } from '../cloneRepository.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/accessibilityConfiguration.js';
@@ -1356,29 +1357,16 @@ export class NewChatWidget extends Disposable {
 		if (!owner || !repository) {
 			return false;
 		}
-		try {
-			const repositoryPath = await this.commandService.executeCommand<string>(
-				'git.clone',
-				`https://github.com/${owner}/${repository}.git`,
-				undefined,
-				{ postCloneAction: 'none', returnRepositoryPath: true },
-			);
-			if (!repositoryPath || repositoryPath.endsWith('.code-workspace')) {
-				return false;
-			}
-			const localFolderUri = URI.file(repositoryPath);
-			if (!this._isPreferredServable(localFolderUri, pick)) {
-				this.logService.error(`Selected session type '${pick.sessionTypeId}' cannot use cloned repository '${localFolderUri.toString()}'`);
-				return false;
-			}
-			this._workspacePicker.setSelectedWorkspace(localFolderUri, { fireEvent: false, providerId: pick.providerId });
-			return true;
-		} catch (error) {
-			if (!isCancellationError(error)) {
-				onUnexpectedError(error);
-			}
+		const localFolderUri = await cloneGitHubRepository(this.commandService, this.notificationService, this.defaultAccountService, `${owner}/${repository}`);
+		if (!localFolderUri) {
 			return false;
 		}
+		if (!this._isPreferredServable(localFolderUri, pick)) {
+			this.logService.error(`Selected session type '${pick.sessionTypeId}' cannot use cloned repository '${localFolderUri.toString()}'`);
+			return false;
+		}
+		this._workspacePicker.setSelectedWorkspace(localFolderUri, { fireEvent: false, providerId: pick.providerId });
+		return true;
 	}
 
 	private _updateWelcomeMessage(container: HTMLElement, title: HTMLElement, visible: boolean, phrases: readonly string[], phraseIndex: number): string | undefined {
