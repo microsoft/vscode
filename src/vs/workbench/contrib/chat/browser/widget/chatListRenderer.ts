@@ -1182,9 +1182,17 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	public updateOptions(options: IChatListItemRendererOptions): void {
 		const wasReadOnly = this.rendererOptions.readOnly;
 		const renderedInputRequests = this.rendererOptions.renderInputRequests;
+		const pendingRequestPadding = this.rendererOptions.pendingRequestExtraHorizontalPadding;
 		this.rendererOptions = { ...this.rendererOptions, ...options };
 		if (wasReadOnly !== this.rendererOptions.readOnly || renderedInputRequests !== this.rendererOptions.renderInputRequests) {
 			this.observeToolConfirmations();
+		}
+		if (pendingRequestPadding !== this.rendererOptions.pendingRequestExtraHorizontalPadding) {
+			for (const editor of this._editorPool.inUse()) {
+				if (this.isPaddedPendingRequest(editor.chatItem)) {
+					editor.layout(this.getCodeBlockLayoutWidth(editor.chatItem));
+				}
+			}
 		}
 		this.updateStickyProgressContent();
 	}
@@ -1748,7 +1756,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		if (newWidth !== this._currentLayoutWidth.get()) {
 			this._currentLayoutWidth.set(newWidth, undefined);
 			for (const editor of this._editorPool.inUse()) {
-				editor.layout(newWidth);
+				editor.layout(this.getCodeBlockLayoutWidth(editor.chatItem));
 			}
 			for (const toolEditor of this._toolEditorPool.inUse()) {
 				toolEditor.layout(newWidth);
@@ -1761,6 +1769,16 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 			// Refresh before the tree observes the invalidated ranges and renders estimated sticky rows.
 			this.measureStickyScrollSourceRanges();
 		}
+	}
+
+	/** Whether the row of an item has the extra padding of queued and steering messages, which system notices don't get. */
+	private isPaddedPendingRequest(item: IChatRequestViewModel | IChatResponseViewModel | undefined): boolean {
+		return isRequestVM(item) && !!item.pendingKind && !item.isSystemInitiated;
+	}
+
+	private getCodeBlockLayoutWidth(item: IChatRequestViewModel | IChatResponseViewModel | undefined): number {
+		const extraPadding = this.isPaddedPendingRequest(item) ? this.rendererOptions.pendingRequestExtraHorizontalPadding ?? 0 : 0;
+		return this._currentLayoutWidth.get() - extraPadding;
 	}
 
 	/**
@@ -6679,7 +6697,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		}
 		const fillInIncompleteTokens = isResponseVM(element) && (!element.isComplete || element.isCanceled || element.errorDetails?.responseIsFiltered || element.errorDetails?.responseIsIncomplete || !!element.renderData);
 		const codeBlockStartIndex = context.codeBlockStartIndex;
-		const markdownPart = templateData.instantiationService.createInstance(ChatMarkdownContentPart, markdown, context, this._editorPool, fillInIncompleteTokens, codeBlockStartIndex, this.chatContentMarkdownRenderer, undefined, () => this._currentLayoutWidth.get(), {
+		const markdownPart = templateData.instantiationService.createInstance(ChatMarkdownContentPart, markdown, context, this._editorPool, fillInIncompleteTokens, codeBlockStartIndex, this.chatContentMarkdownRenderer, undefined, () => this.getCodeBlockLayoutWidth(element), {
 			codeBlockRenderOptions: this.rendererOptions.codeBlockRenderOptions,
 			renderHtmlPreviews: templateData.renderedHtmlPreviews,
 			nativeComponents: templateData.renderedNativeComponents,

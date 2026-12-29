@@ -298,10 +298,13 @@ await joinSession({
 				confirmations.push({ toolName: signal.state.toolName, displayName: signal.state.displayName, confirmationTitle: signal.state.confirmationTitle, invocationMessage: signal.state.invocationMessage });
 			}
 		}));
+		toolCallsByPrompt.set('FIND_LOOKUP_TOOLS', [{ name: 'tool_search_tool', arguments: { query: 'lazy_lookup eager_lookup' } }]);
 		toolCallsByPrompt.set('LOOK_UP_ITEMS', [
 			{ name: 'lazy_lookup', arguments: { item: 'gear' } },
 			{ name: 'eager_lookup', arguments: { item: 'order-7' } },
 		]);
+		await send('FIND_LOOKUP_TOOLS');
+		toolResults.length = 0;
 		await send('LOOK_UP_ITEMS');
 
 		// The eager tool can start while the lazily started extension is still starting.

@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
+import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { PolicyName } from '../../../../../base/common/policy.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AbstractPolicyService, PolicyValue, PolicyValueSource } from '../../../../../platform/policy/common/policy.js';
@@ -76,28 +77,43 @@ const EMPTY_EVENT = {
 	...Object.fromEntries(Object.keys(POLICY_SOURCE_FIELDS).map(field => [field, 'none'])),
 };
 
+interface TelemetryEvent {
+	readonly name: string;
+	readonly data: unknown;
+}
+
 suite('PolicyTelemetryContribution', () => {
 
-	const store = ensureNoDisposablesAreLeakedInTestSuite();
+	ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
 
-	function createContribution(policyService: TestPolicyService): { events: { name: string; data: unknown }[]; clock: sinon.SinonFakeTimers } {
-		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-		const events: { name: string; data: unknown }[] = [];
+	/**
+	 * Returns the events the contribution sends while `run` advances the clock. Restores the real clock before the test returns,
+	 * because Mocha then yields to timers that other suites left behind.
+	 */
+	function collectEvents(policyService: TestPolicyService, run = (clock: sinon.SinonFakeTimers) => { clock.tick(500); }): TelemetryEvent[] {
+		const events: TelemetryEvent[] = [];
 		const telemetryService = {
 			publicLog2: (name: string, data: unknown) => { events.push({ name, data }); },
 		};
-		store.add(policyService);
-		store.add(new PolicyTelemetryContribution(
-			policyService,
-			telemetryService as never,
-		));
-		return { events, clock };
+		const store = new DisposableStore();
+		const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			store.add(policyService);
+			store.add(new PolicyTelemetryContribution(
+				policyService,
+				telemetryService as never,
+			));
+			run(clock);
+		} finally {
+			store.dispose();
+			clock.restore();
+		}
+		return events;
 	}
 
 	test('emits an empty applied event at startup when no policies are set', () => {
-		const { events, clock } = createContribution(new TestPolicyService());
-		clock.tick(500);
+		const events = collectEvents(new TestPolicyService());
 
 		assert.deepStrictEqual(events, [{ name: 'policy.applied', data: EMPTY_EVENT }]);
 	});
@@ -113,8 +129,7 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('TelemetryLevel', 'all');
 		policyService.setPolicy('EnableFeedback', false);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService);
 
 		assert.deepStrictEqual(events[0].data, {
 			...EMPTY_EVENT,
@@ -141,8 +156,7 @@ suite('PolicyTelemetryContribution', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('TelemetryLevel', 1);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService);
 
 		assert.deepStrictEqual(events[0].data, {
 			...EMPTY_EVENT,
@@ -156,8 +170,7 @@ suite('PolicyTelemetryContribution', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('OtherPolicy', true);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService);
 
 		assert.deepStrictEqual(events[0].data, {
 			...EMPTY_EVENT,
@@ -176,8 +189,7 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('AccountGatePolicy', false, PolicyValueSource.AccountGate);
 		policyService.setPolicy('UnknownSourcePolicy', true, undefined);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService);
 
 		assert.deepStrictEqual(events[0].data, {
 			...EMPTY_EVENT,
@@ -193,26 +205,25 @@ suite('PolicyTelemetryContribution', () => {
 
 	test('maps each tracked policy to its own source field', () => {
 		const policyService = new TestPolicyService();
-		const { events, clock } = createContribution(policyService);
-		const expected: typeof events = [];
-
-		for (const [field, name] of Object.entries(POLICY_SOURCE_FIELDS)) {
-			policyService.setPolicy(name, false, PolicyValueSource.Device);
-			policyService.fireChange();
-			clock.tick(500);
-			expected.push({
-				name: 'policy.applied',
-				data: {
-					...EMPTY_EVENT,
-					devicePolicyCount: 1,
-					enabledPluginsSet: name === 'ChatEnabledPlugins',
-					extraMarketplacesSet: name === 'ChatExtraMarketplaces',
-					otelSet: name === 'CopilotOtelEnabled',
-					[field]: PolicyValueSource.Device,
-				},
-			});
-			policyService.removePolicy(name);
-		}
+		const events = collectEvents(policyService, clock => {
+			for (const name of Object.values(POLICY_SOURCE_FIELDS)) {
+				policyService.setPolicy(name, false, PolicyValueSource.Device);
+				policyService.fireChange();
+				clock.tick(500);
+				policyService.removePolicy(name);
+			}
+		});
+		const expected = Object.entries(POLICY_SOURCE_FIELDS).map(([field, name]) => ({
+			name: 'policy.applied',
+			data: {
+				...EMPTY_EVENT,
+				devicePolicyCount: 1,
+				enabledPluginsSet: name === 'ChatEnabledPlugins',
+				extraMarketplacesSet: name === 'ChatExtraMarketplaces',
+				otelSet: name === 'CopilotOtelEnabled',
+				[field]: PolicyValueSource.Device,
+			},
+		}));
 
 		assert.deepStrictEqual(events, expected);
 	});
@@ -236,8 +247,7 @@ suite('PolicyTelemetryContribution', () => {
 				sinon.stub(policyService, 'getPolicyValueSource').returns(undefined);
 			}
 
-			const { events, clock } = createContribution(policyService);
-			clock.tick(500);
+			const events = collectEvents(policyService);
 
 			assert.deepStrictEqual(events, [{
 				name: 'policy.applied',
@@ -260,8 +270,7 @@ suite('PolicyTelemetryContribution', () => {
 		policyService.setPolicy('ChatAgentAllowedNetworkDomains', '["sensitive.example"]', PolicyValueSource.NativeMdm);
 		policyService.setPolicy('ChatMCP', 'all', PolicyValueSource.Device);
 
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService);
 
 		assert.deepStrictEqual(events, [{
 			name: 'policy.applied',
@@ -282,20 +291,21 @@ suite('PolicyTelemetryContribution', () => {
 		const policyService = new TestPolicyService();
 		policyService.setPolicy('ChatHooks', false, PolicyValueSource.Device);
 		policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.ServerManagedSettings);
-		const { events, clock } = createContribution(policyService);
-		clock.tick(500);
+		const events = collectEvents(policyService, clock => {
+			clock.tick(500);
 
-		policyService.setPolicy('ChatHooks', false, PolicyValueSource.ServerManagedSettings);
-		policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.Device);
-		policyService.fireChange();
-		clock.tick(500);
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.setPolicy('ChatHooks', false, PolicyValueSource.ServerManagedSettings);
+			policyService.setPolicy('ChatMCP', 'none', PolicyValueSource.Device);
+			policyService.fireChange();
+			clock.tick(500);
+			policyService.fireChange();
+			clock.tick(500);
 
-		policyService.removePolicy('ChatHooks');
-		policyService.removePolicy('ChatMCP');
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.removePolicy('ChatHooks');
+			policyService.removePolicy('ChatMCP');
+			policyService.fireChange();
+			clock.tick(500);
+		});
 
 		assert.deepStrictEqual(events, [
 			{
@@ -324,17 +334,17 @@ suite('PolicyTelemetryContribution', () => {
 
 	test('coalesces startup changes and re-emits only when the resolved policy state changes', () => {
 		const policyService = new TestPolicyService();
-		const { events, clock } = createContribution(policyService);
+		const events = collectEvents(policyService, clock => {
+			policyService.setPolicy('TelemetryLevel', 'off');
+			policyService.fireChange();
+			clock.tick(500);
 
-		policyService.setPolicy('TelemetryLevel', 'off');
-		policyService.fireChange();
-		clock.tick(500);
-
-		policyService.setPolicy('TelemetryLevel', 'all');
-		policyService.fireChange();
-		clock.tick(500);
-		policyService.fireChange();
-		clock.tick(500);
+			policyService.setPolicy('TelemetryLevel', 'all');
+			policyService.fireChange();
+			clock.tick(500);
+			policyService.fireChange();
+			clock.tick(500);
+		});
 
 		assert.deepStrictEqual(events, [
 			{

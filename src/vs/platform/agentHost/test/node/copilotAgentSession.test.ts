@@ -160,8 +160,9 @@ import { type IAgentServerToolDefinition, IAgentServerToolHost, type IServerTool
 import { ArtifactServerToolName, SessionServerToolName } from '../../common/serverToolNames.js';
 import { readSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { AgentServerToolHost } from '../../node/shared/agentServerToolHost.js';
-import { artifactServerToolDefinitions, createArtifactServerToolGroup } from '../../node/shared/artifactServerTools.js';
+import { createArtifactServerToolGroup } from '../../node/shared/artifactServerTools.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { AgentHostToolSearchService, IAgentHostToolSearchService } from '../../node/shared/agentHostToolSearchService.js';
 import { ICopilotApiService, type ICopilotApiServiceRequestOptions, type IRestrictedTelemetryContext } from '../../node/shared/copilotApiService.js';
 import { IAgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
 import type { IAgentHostRestrictedTelemetry, IAgentHostRestrictedTelemetryContext, IAgentHostInternalTelemetryContext, TelemetryMeasurements, TelemetryProps } from '../../node/agentHostRestrictedTelemetry.js';
@@ -1166,6 +1167,7 @@ class TestCopilotApiService implements ICopilotApiService {
 	messages(): AsyncGenerator<Anthropic.MessageStreamEvent> | Promise<Anthropic.Message> { throw new Error('not used'); }
 	async countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used'); }
 	async models(): Promise<CCAModel[]> { return []; }
+	async embeddings(_githubToken: string, _inputs: readonly string[]): Promise<readonly (readonly number[])[]> { throw new Error('not used'); }
 	async responses(): Promise<Response> { throw new Error('not used'); }
 	async resolveRestrictedTelemetryContext() {
 		if (this.restrictedTelemetryContextError) {
@@ -1764,6 +1766,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	}
 	copilotApiService.restrictedTelemetryContextError = options?.restrictedTelemetryContextError;
 	services.set(ICopilotApiService, copilotApiService);
+	services.set(IAgentHostToolSearchService, disposables.add(new AgentHostToolSearchService(copilotApiService, storageService, logService)));
 	const storedFileContents = new Map(Object.entries(options?.fileContents ?? {}));
 	const fileWriteOptions = new Map<string, IWriteFileOptions | undefined>();
 	let shellInitWriteFailures = options?.shellInitWriteFailures ?? 0;
@@ -5239,10 +5242,14 @@ suite('CopilotAgentSession', () => {
 	});
 
 	test('lists live extensions', async () => {
+		const modulePath = join(tmpdir(), '.github', 'extensions', 'preview', 'extension.mjs');
 		const { session } = await createAgentSession(disposables, {
 			configureMockSession: mock => {
 				mock.extensions.push(
-					{ id: 'project:preview', name: 'Preview extension', source: 'project', status: 'running' },
+					{ id: 'project:preview', name: 'Preview extension', source: 'project', status: 'running', modulePath },
+					{ id: 'project:missing', name: 'Missing path extension', source: 'project', status: 'dormant' },
+					{ id: 'project:relative', name: 'Relative path extension', source: 'project', status: 'running', modulePath: join('extensions', 'relative', 'extension.mjs') },
+					{ id: 'plugin:preview', name: 'Plugin extension', source: 'plugin', status: 'running', modulePath },
 					{ id: 'user:future', name: 'Future extension', source: 'user', status: 'paused' as never },
 					{ id: 'session:preview', name: 'Session extension', source: 'session', status: 'running' },
 					{ id: 'future:preview', name: 'Unsupported extension', source: 'future' as never, status: 'running' },
@@ -5257,6 +5264,22 @@ suite('CopilotAgentSession', () => {
 			id: 'project:preview',
 			name: 'Preview extension',
 			source: 'project',
+			status: 'running',
+			resource: URI.file(modulePath),
+		}, {
+			id: 'project:missing',
+			name: 'Missing path extension',
+			source: 'project',
+			status: 'dormant',
+		}, {
+			id: 'project:relative',
+			name: 'Relative path extension',
+			source: 'project',
+			status: 'running',
+		}, {
+			id: 'plugin:preview',
+			name: 'Plugin extension',
+			source: 'plugin',
 			status: 'running',
 		}, {
 			id: 'user:future',
@@ -30619,7 +30642,7 @@ Use the attached image as context.
 			}))));
 		});
 
-		test('tool-search approval telemetry classifies the override as a client tool', async () => {
+		test('tool-search approval telemetry classifies the override as a host tool', async () => {
 			const telemetryService = new CapturingTelemetryService();
 			const { runtime, mockSession } = await createAgentSession(disposables, {
 				telemetryService,
@@ -30651,7 +30674,7 @@ Use the attached image as context.
 					return { toolId: data.toolId, toolSourceKind: data.toolSourceKind };
 				}), [{
 					toolId: RUNTIME_TOOL_SEARCH_TOOL_NAME,
-					toolSourceKind: 'client',
+					toolSourceKind: 'internal',
 				}]);
 		});
 
@@ -34374,49 +34397,62 @@ Use the attached image as context.
 			});
 		});
 
-		for (const toolName of [SEMANTIC_SEARCH_TOOL_NAME, CLIENT_TOOL_SEARCH_REFERENCE_NAME]) {
-			test(`client tool replacement releases ${toolName} handlers without a permission callback`, async () => {
-				const activeClientToolSet = activeClientToolSetWith('client');
-				const { session, runtime, mockSession, signals, onProgress } = await createAgentSession(disposables, { clientSnapshot: snapshot, activeClientToolSet });
-				runtime.createClientSdkTools(true);
-				runtime.configureClientTools!(clientToolConfiguration(true));
-				const definitions = [...snapshot.tools, { name: toolName }];
-				activeClientToolSet.set('client', definitions);
-				const gate = new DeferredPromise<void>();
-				mockSession.setToolsGate = gate.p;
-				disposables.add(onProgress(signal => {
-					if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'held-search') {
-						session.handleClientToolCallComplete('held-search', {
-							success: true, pastTenseMessage: 'Searched',
-							content: [{ type: ToolResultContentType.Text, text: '[]' }],
-						});
-					}
-				}));
-				const updating = session.updateClientTools(definitions);
-				const sdkName = toolName === CLIENT_TOOL_SEARCH_REFERENCE_NAME ? RUNTIME_TOOL_SEARCH_TOOL_NAME : toolName;
-				const tool = mockSession.setToolsCalls[0].find(tool => tool.name === sdkName)!;
-				mockSession.fire('assistant.tool_call_delta', { toolCallId: 'held-search', toolName: sdkName, inputDelta: '{"query":"test"}' });
-				mockSession.fire('tool.execution_start', { toolCallId: 'held-search', toolName: sdkName, arguments: { query: 'test' } });
-				const result = invokeClientToolHandler(tool, 'held-search', { query: 'test' });
-				const beforeAcceptance = getActions(signals);
-				gate.complete();
-				await updating;
-				const completed = await result;
-				assert.deepStrictEqual({
-					beforeAcceptance,
-					result: completed.resultType,
-					lifecycle: getActions(signals).flatMap(action =>
-						action.type === ActionType.ChatToolCallStart || action.type === ActionType.ChatToolCallReady ? [[action.type, action.contributor]] : []),
-				}, {
-					beforeAcceptance: [],
-					result: 'success',
-					lifecycle: [
-						[ActionType.ChatToolCallStart, { kind: ToolCallContributorKind.Client, clientId: 'client' }],
-						[ActionType.ChatToolCallReady, { kind: ToolCallContributorKind.Client, clientId: 'client' }],
-					],
-				});
+		test('client tool replacement releases semantic search handlers without a permission callback', async () => {
+			const activeClientToolSet = activeClientToolSetWith('client');
+			const { session, runtime, mockSession, signals, onProgress } = await createAgentSession(disposables, { clientSnapshot: snapshot, activeClientToolSet });
+			runtime.createClientSdkTools(true);
+			runtime.configureClientTools!(clientToolConfiguration(true));
+			const definitions = [...snapshot.tools, { name: SEMANTIC_SEARCH_TOOL_NAME }];
+			activeClientToolSet.set('client', definitions);
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			disposables.add(onProgress(signal => {
+				if (signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === 'held-search') {
+					session.handleClientToolCallComplete('held-search', {
+						success: true, pastTenseMessage: 'Searched',
+						content: [{ type: ToolResultContentType.Text, text: '[]' }],
+					});
+				}
+			}));
+			const updating = session.updateClientTools(definitions);
+			const tool = mockSession.setToolsCalls[0].find(tool => tool.name === SEMANTIC_SEARCH_TOOL_NAME)!;
+			mockSession.fire('assistant.tool_call_delta', { toolCallId: 'held-search', toolName: SEMANTIC_SEARCH_TOOL_NAME, inputDelta: '{"query":"test"}' });
+			mockSession.fire('tool.execution_start', { toolCallId: 'held-search', toolName: SEMANTIC_SEARCH_TOOL_NAME, arguments: { query: 'test' } });
+			const result = invokeClientToolHandler(tool, 'held-search', { query: 'test' });
+			const beforeAcceptance = getActions(signals);
+			gate.complete();
+			await updating;
+			const completed = await result;
+			assert.deepStrictEqual({
+				beforeAcceptance,
+				result: completed.resultType,
+				lifecycle: getActions(signals).flatMap(action =>
+					action.type === ActionType.ChatToolCallStart || action.type === ActionType.ChatToolCallReady ? [[action.type, action.contributor]] : []),
+			}, {
+				beforeAcceptance: [],
+				result: 'success',
+				lifecycle: [
+					[ActionType.ChatToolCallStart, { kind: ToolCallContributorKind.Client, clientId: 'client' }],
+					[ActionType.ChatToolCallReady, { kind: ToolCallContributorKind.Client, clientId: 'client' }],
+				],
 			});
-		}
+		});
+
+		test('tool search is not held by a client tool replacement', async () => {
+			const { session, runtime, mockSession } = await createAgentSession(disposables, { clientSnapshot: snapshot });
+			runtime.createClientSdkTools(true);
+			runtime.configureClientTools!(clientToolConfiguration(true));
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			const updating = session.updateClientTools([...snapshot.tools, { name: 'added' }]);
+			const search = runtime.createToolSearchTool!();
+			const result = await invokeClientToolHandler(search, 'search-during-replacement', { query: 'numbers' }, [
+				{ name: 'everything-get-sum', description: 'Adds numbers', deferLoading: true },
+			]);
+			gate.complete();
+			await updating;
+			assert.deepStrictEqual(result.toolReferences, ['everything-get-sum']);
+		});
 
 		for (const activity of ['turn', 'subagent'] as const) {
 			test(`client tool removal and rename apply during an active ${activity} without aborting or disconnecting`, async () => {
@@ -34508,15 +34544,14 @@ Use the attached image as context.
 				mockSession.fire('tool.execution_start', { toolCallId: 'before-replacement', toolName, arguments: {} });
 				await session.updateClientTools([...definitions, { name: 'added' }]);
 				mockSession.fire('tool.execution_start', { toolCallId: 'after-replacement', toolName, arguments: {} });
-				const contributor = toolSearchActive ? { kind: ToolCallContributorKind.Client, clientId: 'client' } : undefined;
 				assert.deepStrictEqual({
 					toolsAtLaunch,
 					replacementTools: mockSession.setToolsCalls[0].map(tool => tool.name),
 					contributors: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallStart ? [action.contributor] : []),
 				}, {
-					toolsAtLaunch: ['my_tool', ...(toolSearchActive ? [RUNTIME_TOOL_SEARCH_TOOL_NAME] : [])],
-					replacementTools: ['my_tool', ...(toolSearchActive ? [RUNTIME_TOOL_SEARCH_TOOL_NAME] : []), 'added'],
-					contributors: [contributor, contributor],
+					toolsAtLaunch: ['my_tool'],
+					replacementTools: ['my_tool', 'added'],
+					contributors: [undefined, undefined],
 				});
 			});
 		}
@@ -34543,7 +34578,6 @@ Use the attached image as context.
 			await session.updateClientTools([...definitions].reverse());
 			await session.updateClientTools([...definitions, { name: SEMANTIC_SEARCH_TOOL_NAME }]);
 			assert.deepStrictEqual(mockSession.setToolsCalls.map(tools => tools.map(({ name, defer, overridesBuiltInTool, skipPermission }) => ({ name, defer, overridesBuiltInTool, skipPermission }))), [[
-				{ name: RUNTIME_TOOL_SEARCH_TOOL_NAME, defer: 'never', overridesBuiltInTool: true, skipPermission: true },
 				{ name: 'runTests', defer: 'auto', overridesBuiltInTool: undefined, skipPermission: undefined },
 				{ name: 'other', defer: 'auto', overridesBuiltInTool: undefined, skipPermission: undefined },
 				{ name: SEMANTIC_SEARCH_TOOL_NAME, defer: 'auto', overridesBuiltInTool: true, skipPermission: true },
@@ -35160,7 +35194,7 @@ Use the attached image as context.
 			});
 		});
 
-		async function createToolSearchSession(autoApprove: boolean) {
+		async function createToolSearchSession(autoApprove: boolean, githubToken?: string) {
 			const toolSearchSnapshot: IActiveClientSnapshot = {
 				discoveredAgents: [],
 				additionalRootInstructions: [],
@@ -35174,6 +35208,7 @@ Use the attached image as context.
 				clientSnapshot: toolSearchSnapshot,
 				activeClientToolSet,
 				modelId: 'claude-opus-4.8',
+				githubToken,
 				...(autoApprove ? { configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' } } : {}),
 			});
 			if (autoApprove) {
@@ -35228,82 +35263,48 @@ Use the attached image as context.
 			return { ...created, configuration };
 		}
 
-		async function runToolSearch(clientResultText: string, availableTools: CurrentToolMetadata[], query = 'search tools', success = true): Promise<ToolResultObject> {
-			const { session, runtime, mockSession } = await createToolSearchSession(false);
-			const [override] = runtime.createClientSdkTools(true);
-			const toolCallId = 'tc-tool-search-result';
-			const args = query ? { query } : {};
+		test('tool search runs on the host with the session token and loads only deferred tools', async () => {
+			const { runtime, mockSession, signals, copilotApiService } = await createToolSearchSession(false, 'gh-token');
+			const embedded: { readonly token: string; readonly inputs: readonly string[] }[] = [];
+			copilotApiService.embeddings = async (token, inputs) => {
+				embedded.push({ token, inputs });
+				return inputs.map(() => [1, 1, 1, 1, 1, 1, 1, 1]);
+			};
+			const override = runtime.createToolSearchTool!();
+			const args = { query: 'add numbers' };
 
-			mockSession.fire('tool.execution_start', {
-				toolCallId,
-				toolName: 'tool_search_tool',
-				arguments: args,
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-
-			const handlerPromise = invokeClientToolHandler(override, toolCallId, args, availableTools);
-			session.handleClientToolCallComplete(toolCallId, {
-				success,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: clientResultText }],
-				...(success ? {} : { error: { message: 'Tool search failed' } }),
-			});
-			return handlerPromise;
-		}
-
-		test('tool-search override routes to the client and injects deferred candidates', async () => {
-			const { session, runtime, mockSession, signals, waitForSignal } = await createToolSearchSession(false);
-
-			const [override] = runtime.createClientSdkTools(true);
-			assert.strictEqual(override.name, 'tool_search_tool');
-			assert.strictEqual(override.overridesBuiltInTool, true);
-			assert.strictEqual(override.defer, 'never');
-			assert.strictEqual(override.skipPermission, true);
-
-			mockSession.fire('tool.execution_start', {
-				toolCallId: 'tc-tool-search',
-				toolName: 'tool_search_tool',
-				arguments: { query: 'add numbers' },
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-
-			const start = signals.find(s => isAction(s, ActionType.ChatToolCallStart));
-			assert.ok(start && isAction(start, ActionType.ChatToolCallStart));
-			assert.deepStrictEqual((start.action as ChatToolCallStartAction).contributor, { kind: ToolCallContributorKind.Client, clientId: 'tool-search-client' });
-			assert.strictEqual(signals.filter(s => isAction(s, ActionType.ChatToolCallReady)).length, 0);
-
-			const handlerPromise = invokeClientToolHandler(override, 'tc-tool-search', { query: 'add numbers' }, [
-				{ name: 'everything-get-sum', description: 'Adds numbers', deferLoading: true },
+			mockSession.fire('tool.execution_start', { toolCallId: 'tc-tool-search', toolName: 'tool_search_tool', arguments: args } as SessionEventPayload<'tool.execution_start'>['data']);
+			const result = await invokeClientToolHandler(override, 'tc-tool-search', args, [
+				{ name: 'everything-get-sum', namespacedName: 'everything/get-sum', description: 'Adds numbers', deferLoading: true },
 				{ name: 'read_file', description: 'Reads a file', deferLoading: false },
 			]);
 
-			const readySignal = await waitForSignal(s => isAction(s, ActionType.ChatToolCallReady));
-			assert.ok(isAction(readySignal, ActionType.ChatToolCallReady));
-			const ready = readySignal.action as ChatToolCallReadyAction;
 			assert.deepStrictEqual({
-				readyCount: signals.filter(s => isAction(s, ActionType.ChatToolCallReady)).length,
-				confirmed: ready.confirmed,
-				meta: ready._meta,
+				override: { name: override.name, overridesBuiltInTool: override.overridesBuiltInTool, defer: override.defer, skipPermission: override.skipPermission },
+				lifecycle: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallStart || action.type === ActionType.ChatToolCallReady
+					? [{ type: action.type, contributor: action.contributor }] : []),
+				embedded,
+				result: { resultType: result.resultType, textResultForLlm: result.textResultForLlm, toolReferences: result.toolReferences },
 			}, {
-				readyCount: 1,
-				confirmed: ToolCallConfirmationReason.NotNeeded,
-				meta: {
-					toolSearchCandidates: [{ name: 'everything-get-sum', description: 'Adds numbers' }],
-				},
+				override: { name: 'tool_search_tool', overridesBuiltInTool: true, defer: 'never', skipPermission: true },
+				lifecycle: [
+					{ type: ActionType.ChatToolCallStart, contributor: undefined },
+					{ type: ActionType.ChatToolCallReady, contributor: undefined },
+				],
+				embedded: [
+					{ token: 'gh-token', inputs: ['add numbers'] },
+					{ token: 'gh-token', inputs: ['everything-get-sum\n\nAdds numbers'] },
+				],
+				result: { resultType: 'success', textResultForLlm: '["everything-get-sum"]', toolReferences: ['everything-get-sum'] },
 			});
+		});
 
-			session.handleClientToolCallComplete('tc-tool-search', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: '["everything-get-sum"]' }],
-			});
-
-			const result = await handlerPromise;
-			assert.strictEqual(result.resultType, 'success');
-			assert.deepStrictEqual({
-				textResultForLlm: result.textResultForLlm,
-				toolReferences: result.toolReferences,
-			}, {
-				textResultForLlm: '["everything-get-sum"]',
-				toolReferences: ['everything-get-sum'],
+		test('tool search reports a missing query as a failure', async () => {
+			const { runtime } = await createToolSearchSession(false);
+			const override = runtime.createToolSearchTool!();
+			const result = await invokeClientToolHandler(override, 'tc-tool-search', {}, []);
+			assert.deepStrictEqual({ resultType: result.resultType, textResultForLlm: result.textResultForLlm, toolReferences: result.toolReferences }, {
+				resultType: 'failure', textResultForLlm: 'Error: query parameter is required', toolReferences: [],
 			});
 		});
 
@@ -35312,7 +35313,7 @@ Use the attached image as context.
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
 
-			const [toolSearch, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 			mockSession.mcpListToolsResult = {
 				tools: [{ name: 'current_search', description: 'Search current documentation' }],
@@ -35347,7 +35348,7 @@ Use the attached image as context.
 			const persisted = JSON.stringify(storageService.get<unknown>('copilotMcpToolRoutingCache'));
 
 			assert.deepStrictEqual({
-				registeredTools: [toolSearch.name, proxy.name],
+				registeredTools: runtime.createClientSdkTools(true).map(tool => tool.name),
 				proxy: {
 					defer: proxy.defer,
 					requiresPermission: proxy.skipPermission !== true,
@@ -35364,7 +35365,7 @@ Use the attached image as context.
 				changedConfigurationMissesCache: cache.get({ serverName: 'docs', configuration: changedConfiguration }) === undefined,
 				persistedContainsSecret: persisted.includes('secret-token'),
 			}, {
-				registeredTools: ['tool_search_tool', proxy.name],
+				registeredTools: [proxy.name],
 				proxy: {
 					defer: 'auto',
 					requiresPermission: true,
@@ -35417,7 +35418,8 @@ Use the attached image as context.
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
 			runtime.configureClientTools!(clientToolConfiguration(true));
-			const [search, proxy] = runtime.createClientSdkTools(true);
+			const search = runtime.createToolSearchTool!();
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy.description);
 			session.resetTurnState('proxy-only');
 			mockSession.fire('tool.execution_start', { toolCallId: 'search-proxy', toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME, arguments: { query: 'docs' } });
@@ -35470,7 +35472,7 @@ Use the attached image as context.
 				const { session, runtime, mockSession, configuration } = await createMcpRoutingSession(false, routing, true, telemetryService);
 				const tools = runtime.createClientSdkTools(true);
 				session.resetTurnState('cancel-tool');
-				mockSession.fire('tool.execution_start', { toolCallId: 'cancelled-tool', toolName: routing ? tools[1].name : 'mcp_docs_search', ...(routing ? {} : { mcpServerName: 'docs' }) });
+				mockSession.fire('tool.execution_start', { toolCallId: 'cancelled-tool', toolName: routing ? tools[0].name : 'mcp_docs_search', ...(routing ? {} : { mcpServerName: 'docs' }) });
 				const authentication = runtime.handleMcpAuthRequest({ requestId: 'cancel-tool-auth', serverName: 'docs', serverUrl: configuration.url, reason: 'upscope' }, { sessionId: 'test-session-1' });
 				await timeout(0);
 				session.handleClientToolCallComplete('cancelled-tool', { success: false, pastTenseMessage: 'Cancelled', error: { code: 'cancelled', message: 'Authentication cancelled' } });
@@ -35562,10 +35564,10 @@ Use the attached image as context.
 		test('configured MCP server adds a cautious routing proxy without cached tool metadata', async () => {
 			const { runtime } = await createMcpRoutingSession();
 
-			const [toolSearch, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 			assert.deepStrictEqual({
-				registeredTools: [toolSearch.name, proxy.name],
+				registeredTools: runtime.createClientSdkTools(true).map(tool => tool.name),
 				defer: proxy.defer,
 				requiresPermission: proxy.skipPermission !== true,
 				hasServerName: proxy.description?.includes('"docs"') ?? false,
@@ -35574,7 +35576,7 @@ Use the attached image as context.
 				usesNameForRouting: proxy.description?.includes('use the server name to judge relevance') ?? false,
 				discouragesSpeculativeUse: proxy.description?.includes('do not call it speculatively') ?? false,
 			}, {
-				registeredTools: ['tool_search_tool', proxy.name],
+				registeredTools: [proxy.name],
 				defer: 'auto',
 				requiresPermission: true,
 				hasServerName: true,
@@ -35587,7 +35589,7 @@ Use the attached image as context.
 
 		test('live client tool replacement preserves MCP proxies and reserves their SDK names', async () => {
 			const { session, runtime, mockSession } = await createMcpRoutingSession();
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			runtime.configureClientTools!(clientToolConfiguration(true));
 			const original = session.appliedSnapshot.tools;
 			session.resetTurnState('active-mcp-routing');
@@ -35599,7 +35601,6 @@ Use the attached image as context.
 			]);
 			await session.updateClientTools([...original, { name: 'added' }]);
 			const expected = [
-				{ name: RUNTIME_TOOL_SEARCH_TOOL_NAME, defer: 'never' },
 				{ name: 'added', defer: 'auto' },
 				{ name: proxy.name, defer: 'auto' },
 			];
@@ -35618,7 +35619,7 @@ Use the attached image as context.
 			const activeClientToolSet = new ActiveClientToolSet();
 			activeClientToolSet.set('tool-search-client', globalMcpRoutingSnapshot.tools);
 			let dormantEnabled = true;
-			const { session, mockSession, signals, waitForSignal } = await createAgentSession(disposables, {
+			const { session, runtime, mockSession, signals, waitForSignal } = await createAgentSession(disposables, {
 				clientSnapshot: globalMcpRoutingSnapshot,
 				activeClientToolSet,
 				rootValues: { [AgentHostMcpToolRoutingEnabledConfigKey]: true },
@@ -35651,23 +35652,15 @@ Use the attached image as context.
 				&& signal.action.type === ActionType.SessionMetaChanged
 				&& readMcpRoutingServers(signal.action, session.chatChannelUri.toString()).includes('box'));
 			const tools = mockSession.setToolsCalls.at(-1)!;
-			const search = tools.find(tool => tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME)!;
+			const search = runtime.createToolSearchTool!();
 			const dormant = tools.find(tool => tool.name.startsWith('mcp_route_dormant_'))!;
 			const findDormant = async (toolCallId: string) => {
 				session.resetTurnState(toolCallId);
 				mockSession.fire('tool.execution_start', { toolCallId, toolName: search.name, arguments: { query: 'dormant' } });
-				const resultPromise = invokeClientToolHandler(search, toolCallId, { query: 'dormant' }, [{
+				const result = await invokeClientToolHandler(search, toolCallId, { query: 'dormant' }, [{
 					name: dormant.name, description: dormant.description ?? '', deferLoading: true,
 				}]);
-				await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady)
-					&& signal.action.type === ActionType.ChatToolCallReady && signal.action.toolCallId === toolCallId);
-				session.handleClientToolCallComplete(toolCallId, {
-					success: true, pastTenseMessage: 'Searched tools',
-					content: [{ type: ToolResultContentType.Text, text: JSON.stringify([dormant.name]) }],
-				});
-				const result = await resultPromise;
-				const ready = getActions(signals).find((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady && action.toolCallId === toolCallId)!;
-				return { candidates: readToolCallMeta(ready).toolSearchCandidates, references: result.toolReferences };
+				return result.toolReferences;
 			};
 			const enabledSearch = await findDormant('find-dormant');
 			dormantEnabled = false;
@@ -35685,8 +35678,8 @@ Use the attached image as context.
 				routedServers: ['box', 'builtin', 'dormant', 'managed'],
 				proxies: Array.from({ length: 4 }, () => ({ defer: 'auto', noCachedMetadata: true })),
 				starts: [], materializingInventory: 0, toolDiscovery: [], projectedServers: {},
-				enabledSearch: { candidates: [{ name: dormant.name, description: dormant.description }], references: [dormant.name] },
-				disabledSearch: { candidates: [], references: [] },
+				enabledSearch: [dormant.name],
+				disabledSearch: [],
 			});
 		});
 
@@ -35767,7 +35760,7 @@ Use the attached image as context.
 				starts: mockSession.mcpStartServerCalls,
 			}, {
 				disabled: 'failure', removed: 'failure',
-				tools: [RUNTIME_TOOL_SEARCH_TOOL_NAME], routedServers: [], starts: [],
+				tools: [], routedServers: [], starts: [],
 			});
 		});
 
@@ -35851,8 +35844,8 @@ Use the attached image as context.
 			}, {
 				appliedClientTools: ['toolSearch', 'added'],
 				replacements: [
-					[RUNTIME_TOOL_SEARCH_TOOL_NAME, 'added'],
-					[RUNTIME_TOOL_SEARCH_TOOL_NAME, 'added', 'box-routing-tool'],
+					['added'],
+					['added', 'box-routing-tool'],
 				],
 			});
 		});
@@ -35911,29 +35904,21 @@ Use the attached image as context.
 
 		test('MCP routing registers searchable deferred Connector proxies after asynchronous launch discovery', async () => {
 			const reconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
-			const { session, mockSession, signals, waitForSignal } = await createConnectorRoutingSession({ reconcile: reconcile.p });
+			const { session, runtime, mockSession, signals } = await createConnectorRoutingSession({ reconcile: reconcile.p });
 			const beforeConnectorDiscovery = mockSession.setToolsCalls.at(-1)?.filter(tool => tool.name.startsWith('mcp_route_')).map(tool => tool.description?.includes('"connector-workiq"'));
 			await reconcile.complete(workIqConnectors);
 			await session.refreshConnectors();
-			const [search, proxy] = mockSession.setToolsCalls.at(-1)!;
+			const search = runtime.createToolSearchTool!();
+			const [proxy] = mockSession.setToolsCalls.at(-1)!;
 			session.resetTurnState('connector-tool-search');
 			mockSession.fire('tool.execution_start', { toolCallId: 'find-workiq', toolName: search.name, arguments: { query: 'Work IQ Connector' } });
-			const resultPromise = invokeClientToolHandler(search, 'find-workiq', { query: 'Work IQ Connector' }, [{
+			const result = await invokeClientToolHandler(search, 'find-workiq', { query: 'Work IQ Connector' }, [{
 				name: proxy.name, description: proxy.description!, deferLoading: true,
 			}]);
-			const readySignal = await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady));
-			assert.ok(isAction(readySignal, ActionType.ChatToolCallReady));
-			session.handleClientToolCallComplete('find-workiq', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: JSON.stringify([proxy.name]) }],
-			});
-			const result = await resultPromise;
 			assert.deepStrictEqual({
 				nameIsRecognizable: proxy.name.startsWith('mcp_route_work_iq_connector_'),
 				descriptionNamesConnector: proxy.description?.includes('"Work IQ (Connector)"'),
 				defer: proxy.defer,
-				candidates: readToolCallMeta(readySignal.action as ChatToolCallReadyAction).toolSearchCandidates,
 				references: result.toolReferences,
 				routedServers: getActions(signals).flatMap(action => action.type === ActionType.SessionMetaChanged ? [...readMcpRoutingServers(action, session.chatChannelUri.toString())] : []),
 				authPrompts: getActions(signals).filter(action => action.type === ActionType.ChatToolCallAuthRequired),
@@ -35944,7 +35929,6 @@ Use the attached image as context.
 				nameIsRecognizable: true,
 				descriptionNamesConnector: true,
 				defer: 'auto',
-				candidates: [{ name: proxy.name, description: proxy.description }],
 				references: [proxy.name],
 				routedServers: ['connector-workiq', 'connector-workiq'],
 				authPrompts: [],
@@ -35972,7 +35956,7 @@ Use the attached image as context.
 					mockSession.mcpListResult = { servers: [{ name: 'connector-workiq', status: 'pending', source: 'managed' }] };
 					mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-workiq', status: 'pending' });
 				}
-				const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+				const [proxy] = mockSession.setToolsCalls.at(-1)!;
 				session.resetTurnState('connector-route');
 				mockSession.fire('tool.execution_start', { toolCallId: 'connect-workiq', toolName: proxy.name, arguments: {} });
 				const activation = invokeClientToolHandler(proxy, 'connect-workiq');
@@ -36016,19 +36000,19 @@ Use the attached image as context.
 			const update = session.updateClientTools([...globalMcpRoutingSnapshot.tools, { name: 'added' }]);
 			await reconcile.complete(workIqConnectors);
 			await update;
-			const initialProxyName = mockSession.setToolsCalls[0][1].name;
+			const initialProxyName = mockSession.setToolsCalls[0][0].name;
 			const proxyName = mockSession.setToolsCalls.at(-1)!.at(-1)!.name;
 			assert.deepStrictEqual(mockSession.setToolsCalls.map(tools => tools.map(tool => tool.name)), [
-				[RUNTIME_TOOL_SEARCH_TOOL_NAME, initialProxyName],
-				[RUNTIME_TOOL_SEARCH_TOOL_NAME, proxyName],
-				[RUNTIME_TOOL_SEARCH_TOOL_NAME, 'added', proxyName],
+				[initialProxyName],
+				[proxyName],
+				['added', proxyName],
 			]);
 		});
 
 		test('MCP routing retries failed Connector tool registration without advertising an unaccepted proxy', async () => {
 			const reconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
 			const { session, mockSession, signals } = await createConnectorRoutingSession({ reconcile: reconcile.p });
-			const initialProxyName = mockSession.setToolsCalls.at(-1)![1].name;
+			const initialProxyName = mockSession.setToolsCalls.at(-1)![0].name;
 			const initialAdvertisements = getActions(signals).filter(action => action.type === ActionType.SessionMetaChanged);
 			mockSession.setToolsError = new Error('SDK rejected the replacement tools');
 			await reconcile.complete(workIqConnectors);
@@ -36037,21 +36021,21 @@ Use the attached image as context.
 			mockSession.setToolsError = undefined;
 			session.markConnectorConfigurationChanged();
 			await session.refreshConnectors();
-			const proxyName = mockSession.setToolsCalls.at(-1)![1].name;
+			const proxyName = mockSession.setToolsCalls.at(-1)![0].name;
 			assert.deepStrictEqual({
 				advertisedAfterFailure,
 				replacements: mockSession.setToolsCalls.map(tools => tools.map(tool => tool.name)),
 				advertisedAfterRetry: getActions(signals).flatMap(action => action.type === ActionType.SessionMetaChanged ? [...readMcpRoutingServers(action, session.chatChannelUri.toString())] : []),
 			}, {
 				advertisedAfterFailure: initialAdvertisements,
-				replacements: [[RUNTIME_TOOL_SEARCH_TOOL_NAME, initialProxyName], [RUNTIME_TOOL_SEARCH_TOOL_NAME, proxyName], [RUNTIME_TOOL_SEARCH_TOOL_NAME, proxyName]],
+				replacements: [[initialProxyName], [proxyName], [proxyName]],
 				advertisedAfterRetry: ['connector-workiq', 'connector-workiq'],
 			});
 		});
 
 		test('MCP routing discovers current Connector tools after account authorization without sharing account metadata in the cache', async () => {
 			const { session, mockSession, waitForSignal, storageService } = await createConnectorRoutingSession();
-			const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+			const [proxy] = mockSession.setToolsCalls.at(-1)!;
 			session.resetTurnState('connector-authorize');
 			mockSession.fire('tool.execution_start', { toolCallId: 'authorize-workiq', toolName: proxy.name, arguments: {} });
 			const activation = invokeClientToolHandler(proxy, 'authorize-workiq');
@@ -36080,7 +36064,7 @@ Use the attached image as context.
 
 		test('MCP routing pauses a tool call for a Connector whose connection must be restored and retries after it is reconnected', async () => {
 			const { session, mockSession, waitForSignal } = await createConnectorRoutingSession();
-			const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+			const [proxy] = mockSession.setToolsCalls.at(-1)!;
 			const server = { name: 'connector-workiq', source: 'managed', url: 'https://connectors.example.com/workiq/mcp' } as const;
 			mockSession.connectorStatus = { ...mockSession.connectorStatus, authorizationRequirement: undefined };
 			mockSession.mcpListResult = { servers: [{ ...server, status: 'failed', error: 'JSON-RPC error: 1001: Connector connection requires reauthorization({"com.github/copilot-connector-errors":{"action":"reconnect","reason":"connection_broken","retryable":false}})' }] };
@@ -36107,7 +36091,7 @@ Use the attached image as context.
 
 		test('MCP routing removes Connector proxies on catalog refresh and rejects stale activation', async () => {
 			const { session, mockSession, signals } = await createConnectorRoutingSession();
-			const [, proxy] = mockSession.setToolsCalls.at(-1)!;
+			const [proxy] = mockSession.setToolsCalls.at(-1)!;
 			mockSession.connectorStatus = { ...mockSession.connectorStatus, runtimeServers: [] };
 			mockSession.mcpListResult = { servers: [] };
 			session.markConnectorConfigurationChanged();
@@ -36120,7 +36104,7 @@ Use the attached image as context.
 				resultType: result.resultType,
 				starts: mockSession.mcpStartServerCalls,
 			}, {
-				tools: [RUNTIME_TOOL_SEARCH_TOOL_NAME],
+				tools: [],
 				routedServers: [],
 				resultType: 'failure',
 				starts: [],
@@ -36130,7 +36114,7 @@ Use the attached image as context.
 		test('MCP routing does not activate disabled Connectors or register their proxies when routing is off', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const disabled = await createConnectorRoutingSession({ serverEnabled: false, telemetryService });
-			const [, proxy] = disabled.mockSession.setToolsCalls.at(-1)!;
+			const [proxy] = disabled.mockSession.setToolsCalls.at(-1)!;
 			disabled.session.resetTurnState('disabled-connector');
 			const result = await invokeClientToolHandler(proxy, 'disabled-workiq');
 			const routingOff = await createConnectorRoutingSession({ routingEnabled: false });
@@ -36147,7 +36131,7 @@ Use the attached image as context.
 				starts: [],
 				failure: [{ category: 'serverUnavailable', serverKind: 'connector', server: 'workiqmcp' }],
 				routingOffReplacements: [],
-				routingOffTools: [RUNTIME_TOOL_SEARCH_TOOL_NAME],
+				routingOffTools: [],
 			});
 		});
 
@@ -36189,7 +36173,7 @@ Use the attached image as context.
 					mock.mcpListResult = { servers: [{ name: 'Atlassian', status: 'stopped', source: 'user' }] };
 				},
 			});
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-global-mcp-route');
 			const resultPromise = invokeClientToolHandler(proxy, 'global-route');
 			await timeout(0);
@@ -36287,7 +36271,7 @@ Use the attached image as context.
 
 		test('MCP routing waits for an already-starting server to load tools without starting it again', async () => {
 			const { session, runtime, mockSession } = await createMcpRoutingSession();
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-starting-mcp-route');
 			mockSession.mcpListResult = { servers: [{ name: 'docs', status: 'pending' }] };
 			mockSession.fire('session.mcp_server_status_changed', { serverName: 'docs', status: 'pending' });
@@ -36319,7 +36303,7 @@ Use the attached image as context.
 
 		test('MCP routing reuses a ready server without starting it again', async () => {
 			const { session, runtime, mockSession } = await createMcpRoutingSession(true);
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-ready-mcp-route');
 			const result = await invokeClientToolHandler(proxy, 'ready-route');
 			assert.deepStrictEqual({
@@ -36334,18 +36318,18 @@ Use the attached image as context.
 		test('MCP routing failure telemetry classifies activation and discovery without exposing details', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const disabled = await createMcpRoutingSession(false, true, false, telemetryService, 'workiqmcp');
-			const [, disabledProxy] = disabled.runtime.createClientSdkTools(true);
+			const [disabledProxy] = disabled.runtime.createClientSdkTools(true);
 			disabled.session.resetTurnState('disabled-turn');
 			const unavailable = await invokeClientToolHandler(disabledProxy, 'unavailable');
 
 			const activation = await createMcpRoutingSession(false, true, true, telemetryService);
-			const [, activationProxy] = activation.runtime.createClientSdkTools(true);
+			const [activationProxy] = activation.runtime.createClientSdkTools(true);
 			activation.session.resetTurnState('activation-turn');
 			activation.mockSession.mcpStartServerError = new Error('private-error secret-token https://private.example');
 			const failedActivation = await invokeClientToolHandler(activationProxy, 'activation');
 
 			const discovery = await createMcpRoutingSession(true, true, true, telemetryService);
-			const [, discoveryProxy] = discovery.runtime.createClientSdkTools(true);
+			const [discoveryProxy] = discovery.runtime.createClientSdkTools(true);
 			discovery.session.resetTurnState('discovery-turn');
 			discovery.mockSession.mcpListToolsError = new Error('private-error secret-token https://private.example');
 			const failedDiscovery = await invokeClientToolHandler(discoveryProxy, 'discovery');
@@ -36371,7 +36355,7 @@ Use the attached image as context.
 				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 				const { session, runtime, mockSession } = await createMcpRoutingSession(true, true, true, telemetryService);
 				mockSession.mcpListToolsResult = { tools: [{ name: 'current_search' }] };
-				const [, proxy] = runtime.createClientSdkTools(true);
+				const [proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-repeat-mcp-route');
 				const results = [await invokeClientToolHandler(proxy, 'first-route'), await invokeClientToolHandler(proxy, 'second-route')];
 				if (reconnectBeforeThirdCall) {
@@ -36401,7 +36385,7 @@ Use the attached image as context.
 
 		test('MCP routing shares activation between concurrent tool calls', async () => {
 			const { session, runtime, mockSession } = await createMcpRoutingSession();
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-concurrent-mcp-route');
 			const first = invokeClientToolHandler(proxy, 'first-route');
 			const second = invokeClientToolHandler(proxy, 'second-route');
@@ -36422,7 +36406,7 @@ Use the attached image as context.
 		test('MCP routing failure telemetry attributes a shared activation failure to each call', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('concurrent-turn');
 			mockSession.mcpStartServerError = new Error('private-error');
 			const results = await Promise.all([invokeClientToolHandler(proxy, 'first'), invokeClientToolHandler(proxy, 'second')]);
@@ -36445,7 +36429,7 @@ Use the attached image as context.
 		test('MCP routing failure telemetry retains the originating turn after a new turn starts', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			const started = new DeferredPromise<void>();
 			const release = new DeferredPromise<void>();
 			mockSession.mcpStartServerHandler = async () => {
@@ -36474,7 +36458,7 @@ Use the attached image as context.
 			test(`MCP routing reports ${status} while awaiting activation`, async () => {
 				const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 				const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
-				const [, proxy] = runtime.createClientSdkTools(true);
+				const [proxy] = runtime.createClientSdkTools(true);
 				session.resetTurnState('turn-failed-mcp-route');
 				const resultPromise = invokeClientToolHandler(proxy, 'failed-route');
 				await timeout(0);
@@ -36497,7 +36481,7 @@ Use the attached image as context.
 		test('MCP routing activation can be cancelled while waiting for tools', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			session.resetTurnState('turn-cancelled-mcp-route');
 			const resultPromise = invokeClientToolHandler(proxy, 'cancelled-route');
 			await timeout(0);
@@ -36518,7 +36502,7 @@ Use the attached image as context.
 		test('MCP routing failure telemetry reports abort races once per invocation', async () => {
 			const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 			const { session, runtime, mockSession } = await createMcpRoutingSession(false, true, true, telemetryService);
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			const startGate = new DeferredPromise<void>();
 			mockSession.mcpStartServerHandler = async () => { await startGate.p; };
 			session.resetTurnState('abort-turn');
@@ -36548,7 +36532,7 @@ Use the attached image as context.
 				test(`MCP routing settles ${outcome} ${timing} without aborting the turn`, async () => {
 					const telemetryService = new PlatformCapturingTelemetryService<Record<string, unknown>>();
 					const { session, runtime, mockSession, configuration } = await createMcpRoutingSession(false, true, true, telemetryService);
-					const [, proxy] = runtime.createClientSdkTools(true);
+					const [proxy] = runtime.createClientSdkTools(true);
 					const toolCallId = 'cancelled-auth-route';
 					session.resetTurnState('turn-cancelled-auth-route');
 					let authentication: ReturnType<typeof runtime.handleMcpAuthRequest> | undefined;
@@ -36615,7 +36599,7 @@ Use the attached image as context.
 
 		test('routing proxy permission is auto-approved before authentication', async () => {
 			const { runtime, signals } = await createMcpRoutingSession();
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 
 			const result = await runtime.handlePermissionRequest({
@@ -36635,7 +36619,7 @@ Use the attached image as context.
 
 		test('routing proxy adopts authentication requested before the tool call', async () => {
 			const { session, runtime, mockSession, signals, configuration } = await createMcpRoutingSession();
-			const [, proxy] = runtime.createClientSdkTools(true);
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 			session.resetTurnState('turn-mcp-route');
 			const authPromise = runtime.handleMcpAuthRequest({
@@ -36704,16 +36688,17 @@ Use the attached image as context.
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
 
-			assert.deepStrictEqual(runtime.createClientSdkTools(true).map(tool => tool.name), ['tool_search_tool']);
+			assert.deepStrictEqual(runtime.createClientSdkTools(true).map(tool => tool.name), []);
 		});
 
 		test('cached MCP routing proxy is hidden when the server is disabled for the session', async () => {
-			const { session, runtime, mockSession, storageService, configuration, waitForSignal, signals } = await createMcpRoutingSession(true, true, false);
+			const { session, runtime, mockSession, storageService, configuration, waitForSignal } = await createMcpRoutingSession(true, true, false);
 			await waitForSignal(signal => isAction(signal, ActionType.SessionCustomizationUpdated));
 			await session.send('check disabled tools');
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
-			const [toolSearch, proxy] = runtime.createClientSdkTools(true);
+			const toolSearch = runtime.createToolSearchTool!();
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 			const availableTools: CurrentToolMetadata[] = [
 				{ name: proxy.name, description: proxy.description ?? '', deferLoading: true },
@@ -36724,32 +36709,18 @@ Use the attached image as context.
 				toolName: toolSearch.name,
 				arguments: { query: 'documentation' },
 			} as SessionEventPayload<'tool.execution_start'>['data']);
-			const handlerPromise = invokeClientToolHandler(toolSearch, 'disabled-mcp-search', { query: 'documentation' }, availableTools);
-			await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady));
-			session.handleClientToolCallComplete('disabled-mcp-search', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: JSON.stringify([proxy.name]) }],
-			});
-			const result = await handlerPromise;
-			const readyAction = getActions(signals).find((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady && action.toolCallId === 'disabled-mcp-search');
-			assert.ok(readyAction);
+			const result = await invokeClientToolHandler(toolSearch, 'disabled-mcp-search', { query: 'documentation' }, availableTools);
 
-			assert.deepStrictEqual({
-				candidates: readToolCallMeta(readyAction).toolSearchCandidates,
-				toolReferences: result.toolReferences,
-			}, {
-				candidates: [],
-				toolReferences: [],
-			});
+			assert.deepStrictEqual(result.toolReferences, []);
 		});
 
 		test('cached MCP routing proxy is hidden from tool search when live server tools are available', async () => {
-			const { session, runtime, mockSession, signals, waitForSignal, storageService, configuration } = await createMcpRoutingSession(true);
+			const { session, runtime, mockSession, waitForSignal, storageService, configuration } = await createMcpRoutingSession(true);
 			await waitForSignal(signal => isAction(signal, ActionType.SessionCustomizationUpdated));
 			const cache = new CopilotMcpToolRoutingCache(storageService, new NullLogService());
 			cache.store({ serverName: 'docs', configuration }, [{ name: 'stale_search', description: 'Search old documentation' }]);
-			const [toolSearch, proxy] = runtime.createClientSdkTools(true);
+			const toolSearch = runtime.createToolSearchTool!();
+			const [proxy] = runtime.createClientSdkTools(true);
 			assert.ok(proxy);
 			const availableTools: CurrentToolMetadata[] = [
 				{ name: proxy.name, description: proxy.description ?? '', deferLoading: true },
@@ -36761,163 +36732,27 @@ Use the attached image as context.
 				toolName: toolSearch.name,
 				arguments: { query: 'documentation' },
 			} as SessionEventPayload<'tool.execution_start'>['data']);
-			const handlerPromise = invokeClientToolHandler(toolSearch, 'live-mcp-search', { query: 'documentation' }, availableTools);
-			await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady));
-			session.handleClientToolCallComplete('live-mcp-search', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: JSON.stringify([proxy.name, 'current_search']) }],
-			});
-			const result = await handlerPromise;
-			const readyAction = getActions(signals).find((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady && action.toolCallId === 'live-mcp-search');
-			assert.ok(readyAction);
+			const result = await invokeClientToolHandler(toolSearch, 'live-mcp-search', { query: 'documentation' }, availableTools);
 
-			assert.deepStrictEqual({
-				candidates: readToolCallMeta(readyAction).toolSearchCandidates,
-				toolReferences: result.toolReferences,
-			}, {
-				candidates: [{ name: 'current_search', description: 'Search current documentation' }],
-				toolReferences: ['current_search'],
-			});
+			assert.deepStrictEqual(result.toolReferences, ['current_search']);
 		});
 
 		test('tool search inside a Fusion phase runs even though its start is staged', async () => {
-			const { session, runtime, mockSession, signals } = await createToolSearchSession(false);
+			const { session, runtime, mockSession } = await createToolSearchSession(false);
 			session.resetTurnState('fusion-turn');
 			mockSession.fire('assistant.fusion_phase_started', fusionTestData.started);
-			const [override] = runtime.createClientSdkTools(true);
+			const override = runtime.createToolSearchTool!();
 
-			const handlerPromise = invokeClientToolHandler(override, 'tc-phase-search', { query: 'add numbers' }, [
-				{ name: 'everything-get-sum', description: 'Adds numbers', deferLoading: true },
-			]);
-			const ready = getActions(signals).find((action): action is ChatToolCallReadyAction => action.type === ActionType.ChatToolCallReady && action.toolCallId === 'tc-phase-search');
-			session.handleClientToolCallComplete('tc-phase-search', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: '["everything-get-sum"]' }],
-			});
-			const result = await handlerPromise;
-
-			assert.deepStrictEqual({
-				resultType: result.resultType,
-				toolReferences: result.toolReferences,
-				candidates: ready && readToolCallMeta(ready).toolSearchCandidates,
-				parent: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatToolCallStart && signal.action.toolCallId === 'tc-phase-search' ? [signal.parentToolCallId] : [])[0],
-			}, {
-				resultType: 'success',
-				toolReferences: ['everything-get-sum'],
-				candidates: [{ name: 'everything-get-sum', description: 'Adds numbers' }],
-				parent: 'fusion:fusion-1:phase-1',
-			});
-		});
-
-		test('tool-search override aligns model-visible names with runtime references', async () => {
-			const cases: { clientResultText: string; availableTools: CurrentToolMetadata[]; expected: string[] }[] = [
-				{
-					clientResultText: '["github-pull-request_create_pull_request","github-pull-request_doSearch"]',
-					availableTools: [
-						{ name: 'create_pull_request', description: 'Create a pull request', deferLoading: true },
-						{ name: 'doSearch', description: 'Search GitHub', deferLoading: true },
-					],
-					expected: [],
-				},
-				{
-					clientResultText: '["github-pull-request/create_pull_request","github-pull-request/create_pull_request"]',
-					availableTools: [
-						{ name: 'create_pull_request', namespacedName: 'github-pull-request/create_pull_request', description: 'Create a pull request', deferLoading: true },
-					],
-					expected: ['create_pull_request'],
-				},
-			];
-
-			const results = [];
-			for (const testCase of cases) {
-				const result = await runToolSearch(testCase.clientResultText, testCase.availableTools);
-				results.push({
-					textResultForLlm: result.textResultForLlm,
-					toolReferences: result.toolReferences,
-				});
-			}
-			assert.deepStrictEqual(results, cases.map(testCase => ({
-				textResultForLlm: JSON.stringify(testCase.expected),
-				toolReferences: testCase.expected,
-			})));
-		});
-
-		test('tool-search override preserves non-list client result text', async () => {
-			const texts = ['Error: query parameter is required', '"create_pull_request"'];
-			const results = [];
-			for (const text of texts) {
-				const result = await runToolSearch(text, [], '');
-				results.push({
-					textResultForLlm: result.textResultForLlm,
-					toolReferences: result.toolReferences,
-				});
-			}
-			assert.deepStrictEqual(results, texts.map(text => ({
-				textResultForLlm: text,
-				toolReferences: [],
-			})));
-		});
-
-		test('tool-search override preserves failed client result text', async () => {
-			const result = await runToolSearch(
-				'["github-pull-request/create_pull_request"]',
-				[{ name: 'create_pull_request', namespacedName: 'github-pull-request/create_pull_request', description: 'Create a pull request', deferLoading: true }],
-				'create pull request',
-				false,
-			);
-			assert.deepStrictEqual({
-				resultType: result.resultType,
-				textResultForLlm: result.textResultForLlm,
-				toolReferences: result.toolReferences,
-			}, {
-				resultType: 'failure',
-				textResultForLlm: '["github-pull-request/create_pull_request"]',
-				toolReferences: ['create_pull_request'],
-			});
-		});
-
-		test('auto-approved tool search defers its only ready until candidates are available', async () => {
-			const { session, runtime, mockSession, signals, waitForSignal } = await createToolSearchSession(true);
-			const [override] = runtime.createClientSdkTools(true);
-
-			mockSession.fire('tool.execution_start', {
-				toolCallId: 'tc-tool-search',
-				toolName: 'tool_search_tool',
-				arguments: { query: 'add numbers' },
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-			assert.strictEqual(signals.filter(s => isAction(s, ActionType.ChatToolCallReady)).length, 0);
-
-			const handlerPromise = invokeClientToolHandler(override, 'tc-tool-search', { query: 'add numbers' }, [
+			const result = await invokeClientToolHandler(override, 'tc-phase-search', { query: 'add numbers' }, [
 				{ name: 'everything-get-sum', description: 'Adds numbers', deferLoading: true },
 			]);
 
-			const readySignal = await waitForSignal(s => isAction(s, ActionType.ChatToolCallReady));
-			assert.ok(isAction(readySignal, ActionType.ChatToolCallReady));
-			const ready = readySignal.action as ChatToolCallReadyAction;
-			assert.deepStrictEqual({
-				readyCount: signals.filter(s => isAction(s, ActionType.ChatToolCallReady)).length,
-				confirmed: ready.confirmed,
-				meta: ready._meta,
-			}, {
-				readyCount: 1,
-				confirmed: ToolCallConfirmationReason.NotNeeded,
-				meta: {
-					autoApproveBySetting: true,
-					toolSearchCandidates: [{ name: 'everything-get-sum', description: 'Adds numbers' }],
-				},
+			assert.deepStrictEqual({ resultType: result.resultType, toolReferences: result.toolReferences }, {
+				resultType: 'success', toolReferences: ['everything-get-sum'],
 			});
-
-			session.handleClientToolCallComplete('tc-tool-search', {
-				success: true,
-				pastTenseMessage: 'Searched tools',
-				content: [{ type: ToolResultContentType.Text, text: '["everything-get-sum"]' }],
-			});
-			await handlerPromise;
 		});
 
-		test('tool search loads host-runnable tools named in the query once its client disconnects', async () => {
+		test('tool search offers client tools only while a client can run them', async () => {
 			const toolSearchSnapshot: IActiveClientSnapshot = {
 				discoveredAgents: [],
 				additionalRootInstructions: [],
@@ -36935,7 +36770,7 @@ Use the attached image as context.
 				activeClientToolSet,
 				modelId: 'claude-opus-4.8',
 			});
-			const override = runtime.createClientSdkTools(true).find(tool => tool.name === 'tool_search_tool')!;
+			const override = runtime.createToolSearchTool!();
 			activeClientToolSet.delete('tool-search-client');
 			const availableTools = [
 				{ name: 'list_sessions', description: 'List agent sessions', deferLoading: true },
@@ -36960,10 +36795,16 @@ Use the attached image as context.
 				return { resultType: result.resultType, textResultForLlm: result.textResultForLlm, toolReferences: result.toolReferences };
 			};
 
-			const preamble = 'No client is connected, so tool search only matches exact tool names and client tools are unavailable.';
+			const preamble = 'No client is connected, so client tools are unavailable.';
+			const named = await search('tc-named', 'readAgentMergeCI rerunAgentMergeWorkflow screenshotPage');
+			const vague = await search('tc-vague', 'rerun the failed CI checks');
+			const unmatched = await search('tc-unmatched', 'quarterly revenue');
+			activeClientToolSet.set('client-without-search', [toolSearchSnapshot.tools[1]]);
 			assert.deepStrictEqual({
-				named: await search('tc-named', 'readAgentMergeCI rerunAgentMergeWorkflow screenshotPage'),
-				vague: await search('tc-vague', 'rerun the failed CI checks'),
+				named,
+				vague,
+				unmatched,
+				reconnected: await search('tc-reconnected', 'screenshotPage'),
 				completions: getActions(signals)
 					.filter((action): action is ChatToolCallCompleteAction => action.type === ActionType.ChatToolCallComplete)
 					.map(action => action.result.success),
@@ -36975,84 +36816,24 @@ Use the attached image as context.
 				},
 				vague: {
 					resultType: 'success',
-					textResultForLlm: `${preamble} No tool name matched. Search again with the exact name of one of these tools: list_sessions, readAgentMergeCI, rerunAgentMergeWorkflow.`,
+					textResultForLlm: `${preamble} Loaded: readAgentMergeCI, rerunAgentMergeWorkflow.`,
+					toolReferences: ['readAgentMergeCI', 'rerunAgentMergeWorkflow'],
+				},
+				unmatched: {
+					resultType: 'success',
+					textResultForLlm: `${preamble} No tool matched. Search again with the exact name of one of these tools: list_sessions, readAgentMergeCI, rerunAgentMergeWorkflow.`,
 					toolReferences: [],
 				},
-				completions: [true, true],
+				reconnected: {
+					resultType: 'success',
+					textResultForLlm: '["screenshotPage"]',
+					toolReferences: ['screenshotPage'],
+				},
+				completions: [true, true, true, true],
 			});
 		});
 
-		test('tool search keeps a disconnect failure and answers the next search on the host', async () => {
-			const toolSearchSnapshot: IActiveClientSnapshot = {
-				discoveredAgents: [],
-				additionalRootInstructions: [],
-				tools: [
-					{ name: 'toolSearch', description: 'Search tools', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
-					{ name: 'screenshotPage', description: 'Capture an image of the browser page', inputSchema: { type: 'object', properties: {} } },
-				],
-				plugins: [],
-				mcpServers: {},
-			};
-			const activeClientToolSet = new ActiveClientToolSet();
-			activeClientToolSet.set('tool-search-client', toolSearchSnapshot.tools);
-			const { session, runtime, mockSession, waitForSignal } = await createAgentSession(disposables, {
-				clientSnapshot: toolSearchSnapshot,
-				activeClientToolSet,
-				modelId: 'claude-opus-4.8',
-			});
-			const override = runtime.createClientSdkTools(true).find(tool => tool.name === 'tool_search_tool')!;
-			const availableTools = [
-				{ name: 'readAgentMergeCI', description: 'Read CI diagnostics', deferLoading: true },
-				{ name: 'screenshotPage', description: 'Capture an image of the browser page', deferLoading: true },
-			];
-			const query = 'readAgentMergeCI screenshotPage';
-			const start = (toolCallId: string) => mockSession.fire('tool.execution_start', {
-				toolCallId,
-				toolName: 'tool_search_tool',
-				arguments: { query },
-			} as SessionEventPayload<'tool.execution_start'>['data']);
-			const summarize = (result: ToolResultObject) => ({ resultType: result.resultType, textResultForLlm: result.textResultForLlm, toolReferences: result.toolReferences });
-
-			start('tc-routed');
-			const routed = invokeClientToolHandler(override, 'tc-routed', { query }, availableTools);
-			const ready = await waitForSignal(s => isAction(s, ActionType.ChatToolCallReady) && (s.action as ChatToolCallReadyAction).toolCallId === 'tc-routed');
-			assert.ok(isAction(ready, ActionType.ChatToolCallReady));
-			session.handleClientToolCallComplete('tc-routed', {
-				success: false,
-				pastTenseMessage: 'Search tools failed',
-				error: { message: 'Client tool-search-client disconnected before completing Search tools' },
-			});
-			activeClientToolSet.delete('tool-search-client');
-			const routedResult = await routed;
-			start('tc-next');
-			const nextResult = await invokeClientToolHandler(override, 'tc-next', { query }, availableTools);
-			activeClientToolSet.set('tool-search-client', [toolSearchSnapshot.tools[1]]);
-			start('tc-dropped');
-			const droppedResult = await invokeClientToolHandler(override, 'tc-dropped', { query }, availableTools);
-
-			const hostResult = {
-				resultType: 'success',
-				textResultForLlm: 'No client is connected, so tool search only matches exact tool names and client tools are unavailable. Loaded: readAgentMergeCI.',
-				toolReferences: ['readAgentMergeCI'],
-			};
-			assert.deepStrictEqual({
-				routedTo: (ready.action as ChatToolCallReadyAction).contributor,
-				routed: summarize(routedResult),
-				next: summarize(nextResult),
-				clientWithoutSearchTool: summarize(droppedResult),
-			}, {
-				routedTo: { kind: ToolCallContributorKind.Client, clientId: 'tool-search-client' },
-				routed: {
-					resultType: 'failure',
-					textResultForLlm: 'Client tool-search-client disconnected before completing Search tools',
-					toolReferences: [],
-				},
-				next: hostResult,
-				clientWithoutSearchTool: hostResult,
-			});
-		});
-
-		test('tool-search override follows the launch-time decision', async () => {
+		test('a forwarded tool search is never registered and client tools are deferred only while tool search is active', async () => {
 			const toolSearchSnapshot: IActiveClientSnapshot = {
 				discoveredAgents: [],
 				additionalRootInstructions: [],
@@ -37074,7 +36855,7 @@ Use the attached image as context.
 				active: withDefer(runtime.createClientSdkTools(true)),
 			}, {
 				inactive: [{ name: 'my_tool', defer: undefined }],
-				active: [{ name: 'tool_search_tool', defer: 'never' }, { name: 'my_tool', defer: 'auto' }],
+				active: [{ name: 'my_tool', defer: 'auto' }],
 			});
 		});
 
@@ -37520,54 +37301,52 @@ Use the attached image as context.
 			]);
 		});
 
-		for (const toolSearch of [false, true]) {
-			test(`client tool calls prefer a connected replacement during disconnect grace (tool search: ${toolSearch})`, async () => {
-				const tools = toolSearch ? [{ name: CLIENT_TOOL_SEARCH_REFERENCE_NAME }] : snapshot.tools;
-				const activeClientToolSet = new ActiveClientToolSet();
-				activeClientToolSet.set('old-client', tools);
-				const connectedClientIds = new Set(['old-client']);
-				const { session, runtime, mockSession, signals } = await createAgentSession(disposables, {
-					clientSnapshot: { ...snapshot, tools }, activeClientToolSet, connectedClientIds,
-					configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
-				});
-				await session.syncPermissionMode('turn-start');
-				const [tool] = runtime.createClientSdkTools(toolSearch);
-				session.resetTurnState('turn-1', 'old-client');
-				const toolName = toolSearch ? RUNTIME_TOOL_SEARCH_TOOL_NAME : 'my_tool';
-				mockSession.fire('tool.execution_start', { toolCallId: 'original', toolName, arguments: {} });
-				const originalResult = invokeClientToolHandler(tool, 'original');
-				connectedClientIds.clear();
-				mockSession.fire('tool.execution_start', { toolCallId: 'during-grace', toolName, arguments: {} });
-				activeClientToolSet.set('replacement', tools);
-				connectedClientIds.add('replacement');
-				mockSession.fire('tool.execution_start', { toolCallId: 'after-rejoin', toolName, arguments: {} });
-				const replacementResult = invokeClientToolHandler(tool, 'after-rejoin');
-				for (const toolCallId of ['original', 'after-rejoin']) {
-					session.handleClientToolCallComplete(toolCallId, {
-						success: true, pastTenseMessage: 'Completed', content: [],
-					});
-				}
-				await Promise.all([originalResult, replacementResult]);
-
-				assert.deepStrictEqual({
-					starts: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallStart
-						? [{ id: action.toolCallId, owner: action.contributor }] : []),
-					ready: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallReady
-						? [{ id: action.toolCallId, owner: action.contributor }] : []),
-				}, {
-					starts: [
-						{ id: 'original', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
-						{ id: 'during-grace', owner: toolSearch ? undefined : { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
-						{ id: 'after-rejoin', owner: { kind: ToolCallContributorKind.Client, clientId: 'replacement' } },
-					],
-					ready: [
-						{ id: 'original', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
-						{ id: 'during-grace', owner: toolSearch ? undefined : { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
-						{ id: 'after-rejoin', owner: { kind: ToolCallContributorKind.Client, clientId: 'replacement' } },
-					],
-				});
+		test('client tool calls prefer a connected replacement during disconnect grace', async () => {
+			const tools = snapshot.tools;
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('old-client', tools);
+			const connectedClientIds = new Set(['old-client']);
+			const { session, runtime, mockSession, signals } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools }, activeClientToolSet, connectedClientIds,
+				configValues: { [SessionConfigKey.AutoApprove]: 'autoApprove' },
 			});
-		}
+			await session.syncPermissionMode('turn-start');
+			const [tool] = runtime.createClientSdkTools(false);
+			session.resetTurnState('turn-1', 'old-client');
+			const toolName = 'my_tool';
+			mockSession.fire('tool.execution_start', { toolCallId: 'original', toolName, arguments: {} });
+			const originalResult = invokeClientToolHandler(tool, 'original');
+			connectedClientIds.clear();
+			mockSession.fire('tool.execution_start', { toolCallId: 'during-grace', toolName, arguments: {} });
+			activeClientToolSet.set('replacement', tools);
+			connectedClientIds.add('replacement');
+			mockSession.fire('tool.execution_start', { toolCallId: 'after-rejoin', toolName, arguments: {} });
+			const replacementResult = invokeClientToolHandler(tool, 'after-rejoin');
+			for (const toolCallId of ['original', 'after-rejoin']) {
+				session.handleClientToolCallComplete(toolCallId, {
+					success: true, pastTenseMessage: 'Completed', content: [],
+				});
+			}
+			await Promise.all([originalResult, replacementResult]);
+
+			assert.deepStrictEqual({
+				starts: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallStart
+					? [{ id: action.toolCallId, owner: action.contributor }] : []),
+				ready: getActions(signals).flatMap(action => action.type === ActionType.ChatToolCallReady
+					? [{ id: action.toolCallId, owner: action.contributor }] : []),
+			}, {
+				starts: [
+					{ id: 'original', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
+					{ id: 'during-grace', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
+					{ id: 'after-rejoin', owner: { kind: ToolCallContributorKind.Client, clientId: 'replacement' } },
+				],
+				ready: [
+					{ id: 'original', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
+					{ id: 'during-grace', owner: { kind: ToolCallContributorKind.Client, clientId: 'old-client' } },
+					{ id: 'after-rejoin', owner: { kind: ToolCallContributorKind.Client, clientId: 'replacement' } },
+				],
+			});
+		});
 
 		test('client tool start after steering prefers the steering sender', async () => {
 			const activeClientToolSet = new ActiveClientToolSet();
@@ -37960,11 +37739,12 @@ Use the attached image as context.
 				};
 				const activeClientToolSet = new ActiveClientToolSet();
 				activeClientToolSet.set('artifact-search-client', clientSnapshot.tools);
-				const { session, runtime, mockSession, waitForSignal } = await createAgentSession(disposables, {
+				const { runtime, mockSession } = await createAgentSession(disposables, {
 					serverToolHost, clientSnapshot, activeClientToolSet, resume,
 				});
 				stateManager.dispatchServerAction(buildDefaultChatUri(sessionUri), chatTurnStarted('artifact-tools', 'Manage the recorded artifacts', new Date(0).toISOString()));
-				const [search] = runtime.createClientSdkTools(true);
+				runtime.createClientSdkTools(true);
+				const search = runtime.createToolSearchTool!();
 				const tools = runtime.createServerSdkTools();
 				const definitions = serverToolHost.getDefinitionsForSession(sessionUri);
 				const add = tools.find(tool => tool.name === ArtifactServerToolName.AddArtifactOrReference);
@@ -37979,22 +37759,14 @@ Use the attached image as context.
 					toolName: RUNTIME_TOOL_SEARCH_TOOL_NAME,
 					arguments: { query: 'list or remove artifacts' },
 				} as SessionEventPayload<'tool.execution_start'>['data']);
-				const searchPromise = invokeClientToolHandler(search, toolCallId, { query: 'list or remove artifacts' }, tools.map(tool => ({
+				const searchResult = await invokeClientToolHandler(search, toolCallId, { query: 'list or remove artifacts' }, tools.map(tool => ({
 					name: tool.name,
 					description: tool.description ?? '',
 					deferLoading: tool.defer === 'auto',
 				})));
-				const readySignal = await waitForSignal(signal => isAction(signal, ActionType.ChatToolCallReady));
-				assert.ok(isAction(readySignal, ActionType.ChatToolCallReady));
-				const candidates = readToolCallMeta(readySignal.action as ChatToolCallReadyAction).toolSearchCandidates;
-				session.handleClientToolCallComplete(toolCallId, {
-					success: true,
-					pastTenseMessage: 'Searched tools',
-					content: [{ type: ToolResultContentType.Text, text: JSON.stringify([ArtifactServerToolName.ListArtifactsAndReferences, ArtifactServerToolName.RemoveArtifactOrReference]) }],
-				});
-				const searchResult = await searchPromise;
-				const list = tools.find(tool => tool.name === searchResult.toolReferences?.[0]);
-				const remove = tools.find(tool => tool.name === searchResult.toolReferences?.[1]);
+				const loaded = tools.filter(tool => searchResult.toolReferences?.includes(tool.name));
+				const list = loaded.find(tool => tool.name === ArtifactServerToolName.ListArtifactsAndReferences);
+				const remove = loaded.find(tool => tool.name === ArtifactServerToolName.RemoveArtifactOrReference);
 				assert.ok(list && remove);
 				const listed = await invokeClientToolHandler(list, 'tc-list-artifacts');
 				const removed = await invokeClientToolHandler(remove, 'tc-remove-artifact', { id });
@@ -38004,8 +37776,7 @@ Use the attached image as context.
 				assert.deepStrictEqual({
 					deferrals: tools.map(({ name, defer }) => ({ name, defer })),
 					inputSchemas: tools.map(tool => tool.parameters),
-					candidates,
-					searchResult,
+					searched: { resultType: searchResult.resultType, toolReferences: [...searchResult.toolReferences ?? []].sort() },
 					listed,
 					removed,
 					remaining: readSessionArtifacts(stateManager.getSessionState(sessionUri)?._meta),
@@ -38018,13 +37789,7 @@ Use the attached image as context.
 						{ name: ArtifactServerToolName.ListArtifactsAndReferences, defer: 'auto' },
 					],
 					inputSchemas: definitions.map(tool => tool.inputSchema),
-					candidates: artifactServerToolDefinitions.filter(tool => tool.deferLoading).map(({ name, description }) => ({ name, description })),
-					searchResult: {
-						resultType: 'success',
-						textResultForLlm: JSON.stringify([ArtifactServerToolName.ListArtifactsAndReferences, ArtifactServerToolName.RemoveArtifactOrReference]),
-						toolReferences: [ArtifactServerToolName.ListArtifactsAndReferences, ArtifactServerToolName.RemoveArtifactOrReference],
-						binaryResultsForLlm: undefined,
-					},
+					searched: { resultType: 'success', toolReferences: [ArtifactServerToolName.ListArtifactsAndReferences, ArtifactServerToolName.RemoveArtifactOrReference].sort() },
 					listed: { resultType: 'success', textResultForLlm: `${id} (file, artifact) Report — file:///repo/report.md` },
 					removed: { resultType: 'success', textResultForLlm: `Removed artifact: ${id}` },
 					remaining: [],

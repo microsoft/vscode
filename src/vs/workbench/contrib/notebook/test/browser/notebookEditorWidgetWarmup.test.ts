@@ -21,6 +21,7 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
 import { ISizeService } from '../../../../../platform/theme/common/sizeService.js';
+import { IEditorGroupsService, IModalEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ICommentService } from '../../../comments/browser/commentService.js';
 import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
@@ -285,6 +286,21 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 			cellTotalHeights: heights,
 		};
 	}
+
+	test('keeps the notebook and its overflow widgets above their modal when another window is active', () => {
+		const modal = new class extends mock<IModalEditorPart>() {
+			override readonly modalElement = DOM.$('div');
+		}();
+		const anchor = DOM.append(modal.modalElement, DOM.$('div'));
+		services.stub(IEditorGroupsService, 'getPart', () => modal);
+		widget.layout(new DOM.Dimension(800, 600), anchor);
+
+		const overlay = widget.getDomNode();
+		assert.deepStrictEqual({
+			modal: overlay.classList.contains('notebook-overlay-modal'),
+			overflow: widget.getOverflowContainerDomNode().style.zIndex,
+		}, { modal: true, overflow: overlay.style.zIndex });
+	});
 
 	test('attaches immediately without waiting for webview when viewport has no markdown cells', async () => {
 		const recorded = createFakeBackLayerWebView(disposables);

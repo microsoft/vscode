@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { isMacintosh, OperatingSystem } from '../../../../../base/common/platform.js';
+import { isMacintosh, OperatingSystem, OS } from '../../../../../base/common/platform.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { ITextModelContentProvider, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
@@ -95,7 +95,7 @@ export async function showRunRecentQuickPick(
 				if (label.length === 0 || commandMap.has(label)) {
 					continue;
 				}
-				let description = collapseTildePath(entry.cwd, instance.userHome, instance.os === OperatingSystem.Windows ? '\\' : '/');
+				let description = collapseTildePath(entry.cwd, instance.userHome, instance.os ?? OS);
 				if (entry.exitCode) {
 					// Since you cannot get the last command's exit code on pwsh, just whether it failed
 					// or not, -1 is treated specially as simply failed

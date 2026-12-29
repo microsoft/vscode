@@ -115,6 +115,9 @@ export class InstalledMcpServersDiscovery extends Disposable implements IMcpDisc
 				});
 			}
 
+			if (this._store.isDisposed) {
+				return;
+			}
 			for (const [id] of this.collections) {
 				if (!collections.has(id)) {
 					this.collections.deleteAndDispose(id);

@@ -146,6 +146,11 @@ export class CodeBlockPart extends Disposable {
 	private readonly _textModel!: ITextModel;
 
 	private currentCodeBlockData: ICodeBlockData | undefined;
+	/** The request or response that the code block belongs to. */
+	get chatItem(): ICodeBlockData['element'] | undefined {
+		return this.currentCodeBlockData?.element;
+	}
+
 	private currentScrollWidth = 0;
 	private lastLayoutWidth: number | undefined;
 	private _isHovered = false;

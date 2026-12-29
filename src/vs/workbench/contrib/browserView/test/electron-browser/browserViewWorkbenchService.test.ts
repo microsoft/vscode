@@ -273,7 +273,7 @@ suite('BrowserViewWorkbenchService', () => {
 			const group = upcastPartial<IEditorGroup>({ id: 1 });
 			const { service, events, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
 				activeGroup: group,
-				activeModalEditorPart: stage === 'group finder' ? upcastPartial<IModalEditorPart>({
+				getModalEditorPart: () => stage === 'group finder' ? upcastPartial<IModalEditorPart>({
 					groups: [],
 					close: () => {
 						void resolving.complete();
@@ -318,6 +318,7 @@ suite('BrowserViewWorkbenchService', () => {
 			const mainGroup = upcastPartial<IEditorGroup>({ id: 3, editors: [] });
 			const { service, events, configurationService, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
 				activeGroup: focusedGroup,
+				getModalEditorPart: () => undefined,
 				mainPart: upcastPartial<IEditorPart>({ activeGroup: mainGroup }),
 				getPart: () => upcastPartial<IEditorPart>({ activeGroup: owningGroup }),
 			}));
@@ -337,6 +338,32 @@ suite('BrowserViewWorkbenchService', () => {
 			assert.strictEqual(await opened.p, modalMode === 'all' ? mainGroup : owningGroup);
 		});
 	}
+
+	test('pins agent pages opened in the background for a chat that is not shown', async () => {
+		const group = upcastPartial<IEditorGroup>({ id: 1, editors: [] });
+		const { service, events, instantiationService } = createService(undefined, upcastPartial<IEditorGroupsService>({
+			activeGroup: group,
+			getModalEditorPart: () => undefined,
+			mainPart: upcastPartial<IEditorPart>({ activeGroup: group }),
+			getPart: () => upcastPartial<IEditorPart>({ activeGroup: group }),
+		}));
+		events.fire([{ type: 'snapshot', windowId: 1, views: [] }, []]);
+		// A detached node, like the widget of a chat that is not shown.
+		instantiationService.stub(IChatWidgetService, 'getWidgetBySessionResource', () => upcastPartial<IChatWidget>({ domNode: mainWindow.document.createElement('div') }));
+		const opened = new DeferredPromise<IEditorOptions | undefined>();
+		instantiationService.stub(IEditorService, 'openEditor', async (_editor: EditorInput, options?: IEditorOptions) => {
+			await opened.complete(options);
+			return undefined;
+		});
+
+		store.add(await service.createBrowserView({
+			owner: { type: 'agent', sessionId: 'chat:/owner' },
+			session: { scope: BrowserViewStorageScope.Global },
+		}, { background: true }));
+		const options = await opened.p;
+
+		assert.deepStrictEqual({ inactive: options?.inactive, pinned: options?.pinned }, { inactive: true, pinned: true });
+	});
 
 	for (const { name, savedUrl, requestedUrl } of [
 		{ name: 'uses the requested URL', savedUrl: 'http://localhost:3000/previous', requestedUrl: 'http://localhost:3000/requested' },
