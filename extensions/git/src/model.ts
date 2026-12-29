@@ -931,7 +931,8 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 			repository.worktrees
 				.slice(0, worktreesLimit)
 				.filter(w => {
-					if (this._closedRepositoriesManager.isRepositoryClosed(w.path)) {
+					const worktreeRoot = Uri.file(w.path).fsPath;
+					if (this._closedRepositoriesManager.isRepositoryClosed(worktreeRoot)) {
 						return false;
 					}
 					return !this.openRepositories.some(r =>
