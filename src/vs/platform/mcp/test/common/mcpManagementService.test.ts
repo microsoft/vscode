@@ -8,11 +8,11 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { Schemas } from '../../../../base/common/network.js';
-import { AbstractCommonMcpManagementService, AbstractMcpResourceManagementService, McpUserResourceManagementService } from '../../common/mcpManagementService.js';
+import { AbstractCommonMcpManagementService, AbstractMcpResourceManagementService, McpManagementService, McpUserResourceManagementService } from '../../common/mcpManagementService.js';
 import { GalleryMcpServerStatus, IAllowedMcpServersService, IGalleryMcpServer, IGalleryMcpServerConfiguration, IInstallableMcpServer, ILocalMcpServer, IMcpGalleryService, IMcpServerInput, InstallOptions, RegistryType, TransportType, UninstallOptions } from '../../common/mcpManagement.js';
 import { IMcpSandboxConfiguration, McpServerType, McpServerVariableType, IMcpServerConfiguration, IMcpServerVariable } from '../../common/mcpPlatformTypes.js';
 import { IMarkdownString, MarkdownString } from '../../../../base/common/htmlContent.js';
-import { Event } from '../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ConfigurationTarget } from '../../../configuration/common/configuration.js';
 import { FileService } from '../../../files/common/fileService.js';
@@ -22,6 +22,8 @@ import { McpResourceScannerService } from '../../common/mcpResourceScannerServic
 import { UriIdentityService } from '../../../uriIdentity/common/uriIdentityService.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { McpResourceFormat } from '../../common/mcpWorkspaceConfiguration.js';
+import { IInstantiationService } from '../../../instantiation/common/instantiation.js';
+import { DidChangeProfilesEvent, IUserDataProfile, IUserDataProfilesService } from '../../../userDataProfile/common/userDataProfile.js';
 
 class TestLogService extends NullLogService {
 	readonly errors: string[] = [];
@@ -1677,5 +1679,42 @@ suite('McpResourceManagementService - install policy enforcement', () => {
 		const local = await service.install(server);
 		assert.strictEqual(local.name, server.name);
 		assert.ok((await service.getInstalled()).some(s => s.name === server.name));
+	});
+});
+
+suite('McpManagementService - profiles', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('disposes the service of a removed profile unless another profile uses the same resource', async () => {
+		const disposed: string[] = [];
+		const createProfile = (id: string, path: string) => upcastPartial<IUserDataProfile>({ id, mcpResource: URI.from({ scheme: Schemas.inMemory, path }) });
+		const defaultProfile = createProfile('default', '/mcp.json');
+		const sharedProfile = createProfile('shared', '/mcp.json');
+		const ownProfile = createProfile('own', '/own/mcp.json');
+		const onDidChangeProfiles = disposables.add(new Emitter<DidChangeProfilesEvent>());
+		const service = disposables.add(new class extends McpManagementService {
+			protected override createMcpResourceManagementService(mcpResource: URI): McpUserResourceManagementService {
+				return upcastPartial<McpUserResourceManagementService>({
+					onInstallMcpServer: Event.None,
+					onDidInstallMcpServers: Event.None,
+					onDidUpdateMcpServers: Event.None,
+					onUninstallMcpServer: Event.None,
+					onDidUninstallMcpServer: Event.None,
+					getInstalled: async () => [],
+					dispose: () => disposed.push(mcpResource.path)
+				});
+			}
+		}(
+			upcastPartial<IAllowedMcpServersService>({ onDidChangeAllowedMcpServers: Event.None }),
+			new NullLogService(),
+			upcastPartial<IUserDataProfilesService>({ defaultProfile, onDidChangeProfiles: onDidChangeProfiles.event }),
+			upcastPartial<IInstantiationService>({})
+		));
+		await service.getInstalled(sharedProfile.mcpResource);
+		await service.getInstalled(ownProfile.mcpResource);
+
+		onDidChangeProfiles.fire({ added: [], removed: [sharedProfile, ownProfile], updated: [], all: [defaultProfile] });
+
+		assert.deepStrictEqual(disposed, ['/own/mcp.json']);
 	});
 });

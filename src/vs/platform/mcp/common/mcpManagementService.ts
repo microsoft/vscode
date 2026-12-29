@@ -11,6 +11,7 @@ import { IMarkdownString, MarkdownString } from '../../../base/common/htmlConten
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../base/common/map.js';
 import { equals } from '../../../base/common/objects.js';
+import { isEqual } from '../../../base/common/resources.js';
 import { isString } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
@@ -706,6 +707,15 @@ export class McpManagementService extends AbstractMcpManagementService implement
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
 	) {
 		super(allowedMcpServersService, logService);
+		this._register(this.userDataProfilesService.onDidChangeProfiles(({ removed, all }) => {
+			for (const { mcpResource } of removed) {
+				// A profile can use the MCP servers of the default profile
+				if (!all.some(profile => isEqual(profile.mcpResource, mcpResource))) {
+					this.mcpResourceManagementServices.get(mcpResource)?.dispose();
+					this.mcpResourceManagementServices.delete(mcpResource);
+				}
+			}
+		}));
 	}
 
 	private getMcpResourceManagementService(mcpResource: URI): McpUserResourceManagementService {
