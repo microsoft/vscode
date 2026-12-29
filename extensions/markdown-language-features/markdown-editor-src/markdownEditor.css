@@ -12,6 +12,8 @@ html, body {
 }
 
 body {
+	display: flex;
+	flex-direction: column;
 	overflow: hidden;
 }
 
@@ -31,7 +33,7 @@ body[data-vscode-theme-kind="vscode-high-contrast-light"] {
 
 #editor {
 	box-sizing: border-box;
-	height: 100%;
+	flex: 1;
 	width: 100%;
 	overflow: auto;
 	scrollbar-gutter: stable both-edges;

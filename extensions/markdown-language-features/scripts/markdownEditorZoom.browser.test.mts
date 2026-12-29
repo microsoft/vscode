@@ -14,6 +14,7 @@ const content = Array.from({ length: 60 }, (_, i) => `Paragraph ${i}. ${'Some wr
 
 async function openEditor(t: TestContext) {
 	const initialState = {
+		pasteCaretMessage: 'Place the caret before pasting.', pasteReadonlyMessage: 'Switch to editing mode before pasting.',
 		content, readonly: false, documentReadonly: false, readonlyMessage: '', lineBreak: '\n', renderWhitespace: false, highlightActiveBlock: true, insertActionsEnabled: false, zoomPercent: 100,
 		richLinksEnabled: false, linkPresentationRules: [], taskProgressLabels: { title: 'Tasks', summary: '{0}/{1}', language: 'en' },
 	};
@@ -41,7 +42,7 @@ async function openEditor(t: TestContext) {
 						await renderer.diagnosticsChanged({});
 						document.body.dataset.ready = 'true';
 					},
-					selectionChanged() {}, editorFocusChanged() {}, cancelCompletions() {}, setReadonly() {},
+					selectionChanged() {}, undoEditHint() {}, editorFocusChanged() {}, cancelCompletions() {}, setReadonly() {},
 					getDiagnostics() { return { version: host.version, items: [{ ...range, severity: 'warning', message: 'A diagnostic' }] }; },
 					completions() { return { items: Array.from({length: 20}, (_, i) => ({ id: String(i), label: 'Item ' + i })), incomplete: false }; },
 				});
@@ -143,4 +144,31 @@ it('keeps diagnostic hovers, comments and suggestions anchored to zoomed text', 
 	const widget = await page.locator('.md-suggest-widget').boundingBox();
 	assert.ok(widget && widget.y >= 0 && widget.y + widget.height <= 481, 'suggestions fit inside the viewport');
 	assert.deepEqual(errors, []);
+});
+
+it('keeps paste warnings outside the zoomed document and clears them on caret or mode changes', async t => {
+	const { page, setZoom, afterLayout, errors } = await openEditor(t);
+	await setZoom(150);
+	await afterLayout();
+	const first = page.locator('.md-paragraph').first();
+	await first.click();
+	const bounds = await first.boundingBox();
+	assert.ok(bounds);
+	await page.mouse.click(8, bounds.y + bounds.height / 2);
+	await page.keyboard.press('ControlOrMeta+v');
+	const warning = page.locator('.md-language-status:visible');
+	assert.equal(await warning.textContent(), 'Place the caret before pasting.');
+	const viewport = await page.locator('#editor').boundingBox();
+	const banner = await warning.boundingBox();
+	assert.ok(viewport && banner && banner.y >= viewport.y + viewport.height && banner.y + banner.height <= page.viewportSize()!.height);
+	await first.click();
+	assert.equal(await warning.count(), 0);
+
+	const toggle = page.locator('button.md-readonly-toggle');
+	await toggle.click();
+	await first.click();
+	await page.keyboard.press('ControlOrMeta+v');
+	assert.equal(await warning.textContent(), 'Switch to editing mode before pasting.');
+	await toggle.click();
+	assert.deepEqual([await warning.count(), await page.locator('body[data-edited]').count(), errors], [0, 0, []]);
 });

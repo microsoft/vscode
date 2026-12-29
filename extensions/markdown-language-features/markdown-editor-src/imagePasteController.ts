@@ -23,6 +23,7 @@ export class ImagePasteController extends Disposable implements IClipboardStrate
 		readonly view: EditorView,
 		readonly host: Pick<MarkdownEditorHost, 'pasteImages'>,
 		readonly versions: EditorTextVersions,
+		readonly onPasteBlocked: () => void,
 		readonly clipboard: Clipboard = navigator.clipboard,
 		readonly onWillPasteText?: (action: () => void) => void,
 	) {
@@ -90,7 +91,8 @@ export class ImagePasteController extends Disposable implements IClipboardStrate
 		const version = this.versions.current;
 		const interaction = this.#interaction;
 		if (this.editor.readonlyMode.get() || !selection) {
-			this.#showError('Switch to editing mode and place the caret before pasting.');
+			this.#status.hidden = true;
+			this.onPasteBlocked();
 			return;
 		}
 		let media: ClipboardMediaStore | undefined;

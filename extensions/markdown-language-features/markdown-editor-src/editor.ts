@@ -156,6 +156,7 @@ class Editor extends Disposable {
 	#documentReadonly: boolean;
 	#userReadonly: boolean;
 	readonly #readonlyMessage: string;
+	readonly #pasteWarning = document.createElement('div');
 	#syncingReadonly = false;
 	#readonlyFeedbackElement: HTMLElement | undefined;
 	#readonlyFeedbackTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -319,7 +320,7 @@ class Editor extends Disposable {
 			},
 		}));
 		applyTypography(initialState);
-		this.#createView(host, initialState.content, initialState.highlightActiveBlock, initialState.insertActionsEnabled, initialState.zoomPercent);
+		this.#createView(host, initialState);
 		// The host's edits map the selection precisely; comparing texts would move it past all text between separate changes.
 		this._register(content.onDidApplyHostEdits(({ edits, content: text }) => {
 			if (typeof text === 'string' && this.#initialText === undefined && text !== this.model.sourceText.get().value) {
@@ -435,6 +436,7 @@ class Editor extends Disposable {
 			return;
 		}
 		this.#hideReadonlyFeedback();
+		this.#pasteWarning.remove();
 		this.#readonlyFeedbackElement?.remove();
 		this.#readonlyFeedbackElement = undefined;
 		this.#readonlyAriaContainer?.remove();
@@ -455,6 +457,7 @@ class Editor extends Disposable {
 			return;
 		}
 		this.#documentReadonly = documentReadonly;
+		this.#pasteWarning.hidden = true;
 		this.#view?.showReadonlyToggle.set(!documentReadonly, undefined);
 		if (!documentReadonly) {
 			this.#hideReadonlyFeedback();
@@ -523,7 +526,7 @@ class Editor extends Disposable {
 		this.#readonlyFeedbackElement?.classList.remove('visible');
 	}
 
-	#createView(host: HTMLElement, content: string, highlightActiveBlock: boolean, insertActionsEnabled: boolean, zoomPercent: number): void {
+	#createView(host: HTMLElement, { content, highlightActiveBlock, insertActionsEnabled, zoomPercent, pasteCaretMessage, pasteReadonlyMessage }: InitialState): void {
 		const model = this.model;
 		const scriptNonce = document.querySelector<HTMLMetaElement>('meta[name="vscode-markdown-editor-script-nonce"]')?.content;
 		const iframeBootstrapUrl = new URL(location.href);
@@ -619,12 +622,29 @@ class Editor extends Disposable {
 		this.#completion = this._register(new CompletionController(model, view, this.#host, this.#versions));
 		this.#diagnostics = this._register(new DiagnosticsController(model, view, this.#host, this.#versions));
 
+		// Reserve space outside the scrollable document so even the last line stays visible.
+		this.#pasteWarning.className = 'md-language-status md-paste-warning';
+		this.#pasteWarning.setAttribute('role', 'status');
+		this.#pasteWarning.hidden = true;
+		host.after(this.#pasteWarning);
+		const onPasteBlocked = (): void => {
+			if (this.#documentReadonly) {
+				// Native menu paste can target a nested clipboard input and bypass the capture handlers.
+				if (this.#readonlyFeedbackTimeout === undefined) {
+					this.#showReadonlyFeedback();
+				}
+				return;
+			}
+			this.#pasteWarning.textContent = model.readonlyMode.get() ? pasteReadonlyMessage : pasteCaretMessage;
+			this.#pasteWarning.hidden = false;
+		};
+
 		// Wire history chords (undo/redo) to the extension so they run against the
 		// backing TextDocument's own undo stack. `record` is deliberately omitted:
 		// the TextDocument owns the history, and a second local stack would drift
 		// from the Edit menu, dirty state and hot exit.
 		this.#controller = this._register(new EditorController(model, view, {
-			clipboardStrategy: this.#imagePaste = this._register(new ImagePasteController(model, view, this.#host, this.#versions, navigator.clipboard, insert => {
+			clipboardStrategy: this.#imagePaste = this._register(new ImagePasteController(model, view, this.#host, this.#versions, onPasteBlocked, navigator.clipboard, insert => {
 				this.#pendingPaste = true;
 				try {
 					insert();
@@ -766,6 +786,9 @@ class Editor extends Disposable {
 		// Persist the cursor whenever it moves.
 		this._register(autorun((reader) => {
 			const sel = reader.readObservable(this.model.selection);
+			if (sel && !this.#pasteWarning.hidden && !model.readonlyMode.read(undefined)) {
+				this.#pasteWarning.hidden = true;
+			}
 			this.#patchViewState({ selection: sel ? { anchor: sel.anchor, active: sel.active } : undefined });
 			const currentText = this.model.sourceText.read(undefined).value;
 			if (currentText === previousText) {
@@ -788,6 +811,7 @@ class Editor extends Disposable {
 		let firstReadonly = true;
 		this._register(autorun((reader) => {
 			const isReadonly = reader.readObservable(this.model.readonlyMode);
+			this.#pasteWarning.hidden = true;
 			this.model.presentation.set(isReadonly ? 'reading' : 'editing', undefined);
 			if (this.#documentReadonly) {
 				if (!isReadonly) {
@@ -950,6 +974,8 @@ function isInitialState(value: unknown): value is InitialState {
 		&& isTaskProgressLabels(candidate.taskProgressLabels)
 		&& typeof candidate.readonly === 'boolean'
 		&& typeof candidate.readonlyMessage === 'string'
+		&& typeof candidate.pasteCaretMessage === 'string'
+		&& typeof candidate.pasteReadonlyMessage === 'string'
 		&& typeof candidate.documentReadonly === 'boolean'
 		&& typeof candidate.highlightActiveBlock === 'boolean'
 		&& typeof candidate.insertActionsEnabled === 'boolean'
