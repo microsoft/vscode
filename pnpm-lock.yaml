@@ -2146,9 +2146,6 @@ importers:
       minimist:
         specifier: ^1.2.8
         version: 1.2.8
-      node-fetch:
-        specifier: ^2.6.7
-        version: 2.6.7
       ssh2:
         specifier: ^1.16.0
         version: 1.17.0
@@ -2177,9 +2174,6 @@ importers:
       '@types/node':
         specifier: 24.x
         version: 24.12.4
-      '@types/node-fetch':
-        specifier: ^2.5.10
-        version: 2.5.10
       '@types/ssh2':
         specifier: ^1.15.4
         version: 1.15.5
@@ -5215,9 +5209,6 @@ packages:
   '@types/mocha@10.0.6':
     resolution: {integrity: sha512-dJvrYWxP/UcXm36Qn36fxhUKu8A/xMRXVT2cliFF1Z7UA9liG5Psj3ezNSZw+5puH2czDXRLcXQxf8JbJt0ejg==}
 
-  '@types/node-fetch@2.5.10':
-    resolution: {integrity: sha512-IpkX0AasN44hgEad0gEF/V6EgR5n69VEqPEgnmoM8GsIGro3PowbWs4tR6IhxUTyPLpOn+fiGG6nrQhcmoCuIQ==}
-
   '@types/node-forge@1.3.11':
     resolution: {integrity: sha512-FQx220y22OKNTqaByeBGqHWYz4cl94tpcxeFdvBo3wjG6XPBuZ0BNgNZRV5J5TFmmcsJ4IzsLkmGRiQbnYsBEQ==}
 
@@ -7717,10 +7708,6 @@ packages:
   foreground-child@3.3.1:
     resolution: {integrity: sha512-gIXjKqtFuWEgzFRJA9WCQeSJLZDjgJUOMCMzxtvFq/37KojM1BFGufqsCy0r4qSQmYLsZYMeyRqzIWOMup03sw==}
     engines: {node: '>=14'}
-
-  form-data@3.0.5:
-    resolution: {integrity: sha512-j23EibVLnp4zNXGW7LjryXYa2X6U/M96yoOX+ybZxwkYajdxRNEqYY3zhh7y0i6kfISKS2jr+EJq1YTUDEv5+w==}
-    engines: {node: '>= 6'}
 
   form-data@4.0.6:
     resolution: {integrity: sha512-vKatAh4SlVfgbv+YtmhiRjhEMJsYpsG1Y2rMQtR+SVSbytsSD1YGzDIcrAJmdFec88u/+VoGmxnl+80gL1tRCQ==}
@@ -15441,11 +15428,6 @@ snapshots:
 
   '@types/mocha@10.0.6': {}
 
-  '@types/node-fetch@2.5.10':
-    dependencies:
-      '@types/node': 24.12.4
-      form-data: 3.0.5
-
   '@types/node-forge@1.3.11':
     dependencies:
       '@types/node': 24.12.4
@@ -18323,14 +18305,6 @@ snapshots:
     dependencies:
       cross-spawn: 7.1.2
       signal-exit: 4.1.0
-
-  form-data@3.0.5:
-    dependencies:
-      asynckit: 0.4.0
-      combined-stream: 1.0.8
-      es-set-tostringtag: 2.1.0
-      hasown: 2.0.4
-      mime-types: 2.1.35
 
   form-data@4.0.6:
     dependencies:
