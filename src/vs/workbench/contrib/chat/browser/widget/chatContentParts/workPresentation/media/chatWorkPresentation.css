@@ -826,6 +826,11 @@ a.chat-wp-issue:hover {
 .chat-wp-annotator-tools .chat-wp-icon-button[aria-pressed="true"] {
 	background-color: var(--vscode-inputOption-activeBackground);
 	border-color: var(--vscode-inputOption-activeBorder, transparent);
+	color: var(--vscode-inputOption-activeForeground);
+}
+
+.chat-wp-annotator-tools .chat-wp-icon-button[aria-pressed="true"] .codicon {
+	color: inherit;
 }
 
 .chat-wp-annotator-separator {

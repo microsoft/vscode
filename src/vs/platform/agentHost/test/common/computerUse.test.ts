@@ -107,7 +107,7 @@ suite('Computer Use setup contract', () => {
 	test('reads availability defensively, only from schema version 1, and only from hosts that publish it', () => {
 		const rootState = (values: Record<string, unknown>) => ({ config: { schema: { type: 'object', properties: {} }, values } }) as unknown as RootState;
 		assert.deepStrictEqual({
-			states: ['off', 'on', 'blocked', 'notInstalled', 'unknown', 'OFF', 1, undefined].map(state => readComputerUseAvailability({ schemaVersion: 1, state })),
+			states: ['off', 'on', 'blocked', 'notInstalled', 'disabled', 'unknown', 'OFF', 1, undefined].map(state => readComputerUseAvailability({ schemaVersion: 1, state })),
 			otherVersion: readComputerUseAvailability({ schemaVersion: 2, state: 'off' }),
 			noVersion: readComputerUseAvailability({ state: 'off' }),
 			notAnObject: readComputerUseAvailability('off'),
@@ -117,7 +117,7 @@ suite('Computer Use setup contract', () => {
 			unsubscribed: readComputerUseAvailabilityFromRootState(undefined),
 			error: readComputerUseAvailabilityFromRootState(new Error('disconnected')),
 		}, {
-			states: ['off', 'on', 'blocked', 'notInstalled', undefined, undefined, undefined, undefined],
+			states: ['off', 'on', 'blocked', 'notInstalled', 'disabled', undefined, undefined, undefined, undefined],
 			otherVersion: undefined,
 			noVersion: undefined,
 			notAnObject: undefined,

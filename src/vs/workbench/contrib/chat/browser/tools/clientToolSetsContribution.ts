@@ -130,19 +130,16 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 			members: browserChatToolReferenceNames,
 		}));
 
-		this._register(this._registerDynamicToolSet(toolsService, {
-			id: 'vscode-general',
-			referenceName: 'vscodeGeneral',
-			icon: Codicon.vscode,
-			description: localize('clientToolSet.vscode.description', "VS Code"),
-			detail: localize('clientToolSet.vscode.detail', "Navigate code, manage extensions, and run built-in VS Code commands."),
-			members: [
-				...(workspaceService.isSessionsWindow ? [] : ['runTests', 'testFailure', 'rename', 'usages']),
-				'toolSearch',
-			],
-		}));
-
 		if (!workspaceService.isSessionsWindow) {
+			this._register(this._registerDynamicToolSet(toolsService, {
+				id: 'vscode-general',
+				referenceName: 'vscodeGeneral',
+				icon: Codicon.vscode,
+				description: localize('clientToolSet.vscode.description', "VS Code"),
+				detail: localize('clientToolSet.vscode.detail', "Navigate code, manage extensions, and run built-in VS Code commands."),
+				members: ['runTests', 'testFailure', 'rename', 'usages'],
+			}));
+
 			this._register(this._registerDynamicToolSet(toolsService, {
 				id: 'vscode-notebooks',
 				referenceName: 'vscodeNotebooks',

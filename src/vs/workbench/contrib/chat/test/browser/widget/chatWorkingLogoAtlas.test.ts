@@ -420,6 +420,8 @@ suite('ChatWorkingLogoAtlas', () => {
 		const createLogo = (name: string, existing: boolean, atlasPreparationDelay: number) => {
 			const createdAt = mainWindow.performance.now();
 			const logo = store.add(new ChatWorkingLogo(ChatProgressAnimation.Draw, 'stable', {
+				// The clock that this test measures with. The animation clock, which logos use otherwise, can lag behind it.
+				now: () => mainWindow.performance.now(),
 				atlasPreparationDelay,
 				hasAtlas: () => existing,
 				acquireAtlas: () => {

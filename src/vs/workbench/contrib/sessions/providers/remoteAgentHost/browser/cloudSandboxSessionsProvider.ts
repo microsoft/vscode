@@ -296,9 +296,6 @@ export class CloudSandboxSessionsProvider extends RemoteAgentHostSessionsProvide
 		}
 		const setArchived = this._taskArchiveHandlers.get(sessionKey);
 		if (!setArchived) {
-			if (!this.connection) {
-				throw new Error(localize('cloudSandbox.archiveUnavailable', "Connect to the environment to change this session's archive state."));
-			}
 			return isArchived ? super.archiveSession(sessionId) : super.unarchiveSession(sessionId);
 		}
 		await setArchived(isArchived);

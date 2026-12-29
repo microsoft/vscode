@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CollabAgentTool } from './protocol/generated/v2/CollabAgentTool.js';
+import type { CollabAgentTool } from './protocol/generated/codexProtocol.js';
 
 /** Tool names the host gives Codex's built-in thread items. */
 export const CodexItemToolName = {

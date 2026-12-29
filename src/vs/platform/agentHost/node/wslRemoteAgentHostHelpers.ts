@@ -8,7 +8,7 @@ import { join } from '../../../base/common/path.js';
 import { localize } from '../../../nls.js';
 import { TelemetryConfiguration } from '../../telemetry/common/telemetry.js';
 import { AgentHostTelemetryLevelEnvKey } from '../common/agentHostTelemetryEnv.js';
-import { WSL_MUSL_SERVER_LIBRARIES, type IWSLDistro } from '../common/wslRemoteAgentHost.js';
+import { formatWSLServerLibraryError, WSL_MUSL_SERVER_LIBRARIES, type IWSLDistro, type IWSLServerLibraryError } from '../common/wslRemoteAgentHost.js';
 import {
 	buildAgentHostBaseCommand,
 	buildCleanupOldCLIsCommand,
@@ -314,17 +314,7 @@ export function parseDistroProbe(output: string): IWSLDistroProbe {
 	};
 }
 
-/** A system library that the server's Node.js couldn't use, from the dynamic loader's error. */
-export interface IServerLibraryError {
-	/** `missing` when the library isn't installed, `outdated` when it lacks a symbol or symbol version. */
-	readonly kind: 'missing' | 'outdated';
-	/** `libstdc++`, `libgcc` or `glibc` when the error tells which library it is. */
-	readonly library: string | undefined;
-	/** The library file, symbol or symbol version that wasn't found, verbatim. */
-	readonly detail: string;
-}
-
-const serverLibraryErrorPatterns: readonly (readonly [RegExp, IServerLibraryError['kind']])[] = [
+const serverLibraryErrorPatterns: readonly (readonly [RegExp, IWSLServerLibraryError['kind']])[] = [
 	// glibc: `node: error while loading shared libraries: libstdc++.so.6: cannot open shared object file: No such file or directory`
 	[/error while loading shared libraries: (?<detail>[^\s:]+): cannot open shared object file: No such file or directory/, 'missing'],
 	// musl: `Error loading shared library libstdc++.so.6: No such file or directory (needed by node)`
@@ -341,7 +331,7 @@ const serverLibraryErrorPatterns: readonly (readonly [RegExp, IServerLibraryErro
  * Find the dynamic loader's error in the output of a server that couldn't
  * start, which tells that a system library it needs is missing or too old.
  */
-export function parseServerLibraryError(output: string): IServerLibraryError | undefined {
+export function parseServerLibraryError(output: string): IWSLServerLibraryError | undefined {
 	for (const [pattern, kind] of serverLibraryErrorPatterns) {
 		const groups = pattern.exec(output)?.groups;
 		if (groups) {
@@ -364,13 +354,8 @@ export function parseServerLibraryError(output: string): IServerLibraryError | u
  */
 export function getAgentHostResponseErrorMessage(distro: string, statusCode: number | undefined, body: string): string {
 	const libraryError = parseServerLibraryError(body);
-	if (libraryError?.kind === 'missing') {
-		return localize('wslServerLibraryMissing', "The VS Code server can't run in '{0}' because {1} is missing. Install the package that provides it in the distribution as root, then connect again.", distro, libraryError.detail);
-	}
 	if (libraryError) {
-		return libraryError.library
-			? localize('wslServerLibraryOutdated', "The VS Code server can't run in '{0}' because the distribution's {1} is too old ({2} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, libraryError.library, libraryError.detail)
-			: localize('wslServerLibrariesOutdated', "The VS Code server can't run in '{0}' because the distribution's system libraries are too old ({1} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, libraryError.detail);
+		return formatWSLServerLibraryError(distro, libraryError);
 	}
 	const output = body.trim();
 	return output

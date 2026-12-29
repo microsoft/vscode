@@ -30,7 +30,8 @@ import type { AutomaticTitleGenerationStrategy } from './agentHostSessionTitleCo
 import { multiplexProperties, type IAgentHostRestrictedTelemetry, type IAgentHostRestrictedTelemetryContext, type TelemetryMeasurements, type TelemetryProps } from './agentHostRestrictedTelemetry.js';
 import { AgentHostClientType } from '../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, type AgentHostPrewarmSkipReason, type CodexModelProvider, type AgentHostProviderSendStage, type AgentHostTurnFailureStage, type AgentHostTurnSendStage, type IAgentHostClientTelemetryContext, type IAgentProviderTurnTelemetryContext, type ICodexAccountTelemetryContext } from '../common/agentHostTelemetry.js';
-import { isAgentHostTelemetryService, toInitiatorAssignmentContextTelemetry } from './agentHostTelemetryService.js';
+import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
+import { toAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
 import { toCopilotTelemetryData } from './shared/copilotSkuTelemetry.js';
 import { getCodexAccountTelemetryData, type CodexAccountTelemetryClassification } from './codex/codexAccountTelemetry.js';
 import { groupAgentHostProviderTimings, sanitizeAgentHostProviderTiming, type AgentHostProviderTimingMeasurement, type AgentHostProviderTimingMeasurements, type IAgentHostProviderTiming } from '../common/agentHostProviderTiming.js';
@@ -1162,6 +1163,125 @@ type IAgentHostArtifactRemovedClassification = IAgentHostEventClassification & {
 	isGitHub: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the removed entry is a pull request or issue on GitHub.' };
 };
 
+/** How the host observed a pull request's state: watching it for a client that shows the session, watching it in the background for Agent Merge, or merging it itself. */
+export type AgentHostPullRequestStateSource = 'visibleWatch' | 'backgroundWatch' | 'mergeAction';
+
+export interface IAgentHostPullRequestStateChangedReport {
+	readonly provider: string | undefined;
+	readonly session: string;
+	readonly state: 'open' | 'closed' | 'merged';
+	/** The state the host last recorded for the same pull request, or `unknown` when it recorded none. */
+	readonly previousState: 'open' | 'closed' | 'merged' | 'unknown';
+	readonly source: AgentHostPullRequestStateSource;
+	/** How the session's chats recorded the pull request: as an artifact, only as a reference, or not at all. */
+	readonly recordedAs: 'artifact' | 'reference' | 'none';
+	readonly artifactIntegrationsEnabled: boolean;
+	readonly agentMergeEnabled: boolean;
+}
+
+type IAgentHostPullRequestStateChangedEvent = IAgentHostEventTelemetry & {
+	provider: string;
+	agentSessionId: string;
+	state: 'open' | 'closed' | 'merged';
+	previousState: 'open' | 'closed' | 'merged' | 'unknown';
+	source: AgentHostPullRequestStateSource;
+	recordedAs: 'artifact' | 'reference' | 'none';
+	artifactIntegrationsEnabled: boolean;
+	agentMergeEnabled: boolean;
+};
+
+type IAgentHostPullRequestStateChangedClassification = IAgentHostEventClassification & {
+	owner: 'benibenj';
+	comment: 'One event each time the host records a new state for the pull request of a session\'s own branch, whether or not artifact integrations are enabled, to measure how many session pull requests get merged or closed.';
+	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host provider of the session, or unknown.' };
+	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier, the same value as agentSessionId on the other agentHost events.' };
+	state: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The pull request state the host recorded: open, closed or merged.' };
+	previousState: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The state the host had recorded for the same pull request before, or unknown when this is the first state it recorded for it.' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the host observed the state: visibleWatch while a client shows the session\'s changes, backgroundWatch while Agent Merge runs without a client, or mergeAction when the host merged the pull request itself from Agent Merge\'s Merge.' };
+	recordedAs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the session\'s chats recorded the pull request when the state was recorded: artifact, reference, or none.' };
+	artifactIntegrationsEnabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether artifact integrations, which present a recorded pull request artifact with live state, actions and Autopilot, were enabled on the host.' };
+	agentMergeEnabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether Agent Merge was enabled for the folder of the pull request.' };
+};
+
+export interface IAgentHostArtifactRunSettledReport {
+	readonly provider: string | undefined;
+	readonly session: string;
+	readonly integration: string;
+	readonly action: string;
+	readonly option: string;
+	readonly source: 'manual' | 'automation';
+	readonly requestedBy: 'user' | 'agent' | 'none';
+	readonly outcome: 'completed' | 'skipped' | 'failed' | 'cancelled' | 'interrupted';
+	readonly dispatched: boolean;
+	readonly indeterminate: boolean;
+	readonly isRetry: boolean;
+	readonly durationMs: number;
+}
+
+type IAgentHostArtifactRunSettledEvent = IAgentHostEventTelemetry & {
+	provider: string;
+	agentSessionId: string;
+	integration: string;
+	action: string;
+	option: string;
+	source: 'manual' | 'automation';
+	requestedBy: 'user' | 'agent' | 'none';
+	outcome: 'completed' | 'skipped' | 'failed' | 'cancelled' | 'interrupted';
+	dispatched: boolean;
+	indeterminate: boolean;
+	isRetry: boolean;
+	durationMs: number;
+};
+
+type IAgentHostArtifactRunSettledClassification = IAgentHostEventClassification & {
+	owner: 'benibenj';
+	comment: 'One event per run of an artifact integration action on the agent host, when it first finishes, such as Merge or Fix Checks on a pull request artifact, whether a person, an agent or an Autopilot rule asked for it, to measure how the actions are used and how often they fail.';
+	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host provider of the session, or unknown.' };
+	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier, the same value as agentSessionId on the other agentHost events.' };
+	integration: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in integration that ran the action, such as github.pullRequest, or other.' };
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The action of a built-in integration, such as merge, markReady, fixCI, addressReviews, resolveConflicts or enqueue, or other.' };
+	option: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Autopilot rule that asked for an automation run, such as fixCI or merge; none for a manual run, or other.' };
+	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether a person or agent asked for the run (manual) or an Autopilot rule did (automation).' };
+	requestedBy: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Who asked for a manual run: user or agent; none for an automation run.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'How the run first ended: completed, skipped, failed, cancelled or interrupted. Each run is reported once, so a later reconciliation of an interrupted run is not reported.' };
+	dispatched: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run reached the point of changing the resource or sending its prompt.' };
+	indeterminate: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run first ended with an unknown outcome that needs reconciling.' };
+	isRetry: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run retried an earlier attempt of the same automation occurrence.' };
+	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Milliseconds from the run being requested to it ending.' };
+};
+
+export interface IAgentHostArtifactAutomationChangedReport {
+	readonly provider: string | undefined;
+	readonly session: string;
+	readonly integration: string;
+	readonly option: string;
+	readonly value: string;
+	readonly enabled: boolean;
+	readonly cause: 'user' | 'agent' | 'attemptLimit' | 'integration' | 'unknown';
+}
+
+type IAgentHostArtifactAutomationChangedEvent = IAgentHostEventTelemetry & {
+	provider: string;
+	agentSessionId: string;
+	integration: string;
+	option: string;
+	value: string;
+	enabled: boolean;
+	cause: 'user' | 'agent' | 'attemptLimit' | 'integration' | 'unknown';
+};
+
+type IAgentHostArtifactAutomationChangedClassification = IAgentHostEventClassification & {
+	owner: 'benibenj';
+	comment: 'One event each time an Autopilot rule of an artifact on the agent host is turned on, off or changed, to measure how Autopilot is used and how often it turns itself off.';
+	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host provider of the session, or unknown.' };
+	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier, the same value as agentSessionId on the other agentHost events.' };
+	integration: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in integration of the rule, such as github.pullRequest, or other.' };
+	option: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Autopilot rule of a built-in integration, such as addressReviews, fixCI, resolveConflicts, markReady or merge, or other.' };
+	value: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The rule\'s new value: on or off for a switch, or the mode of a built-in rule with modes, such as never, ifUnchanged or always for merge; other for other modes.' };
+	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the rule is on after the change.' };
+	cause: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What changed the rule: user, agent, attemptLimit (turned off after its attempts failed), integration (turned off by the integration, for example because the pull request changed or the rule changed), or unknown.' };
+};
+
 type IAgentHostLanguageModelToolInvokedEvent = LanguageModelToolInvokedEvent & IAgentHostEventTelemetry & {
 	mcpSourceKind?: McpServerSource;
 };
@@ -1644,7 +1764,7 @@ export function toInitiatorTelemetry(clientContext: IAgentHostClientTelemetryCon
 		...(clientContext?.hostLaunchKind !== undefined && clientContext.hostLaunchKind !== AgentHostLaunchKind.Unknown ? { hostLaunchKind: clientContext.hostLaunchKind } : {}),
 		...(clientContext?.machineId ? { initiatorMachineId: clientContext.machineId } : {}),
 		...(clientContext?.devDeviceId ? { initiatorDevDeviceId: clientContext.devDeviceId } : {}),
-		...toInitiatorAssignmentContextTelemetry(clientContext?.assignmentContext),
+		...toAssignmentContextTelemetry(clientContext?.assignmentContext),
 	};
 }
 
@@ -1969,7 +2089,7 @@ export class AgentHostTelemetryReporter {
 			initiatorTransportKind: clientContext.transportKind,
 			...(clientContext.machineId ? { initiatorMachineId: clientContext.machineId } : {}),
 			...(clientContext.devDeviceId ? { initiatorDevDeviceId: clientContext.devDeviceId } : {}),
-			...toInitiatorAssignmentContextTelemetry(clientContext.assignmentContext),
+			...toAssignmentContextTelemetry(clientContext.assignmentContext),
 			agentSessionId: AgentSession.id(sessionUri),
 			chatSessionId: getTelemetryChatSessionId(session),
 			turnId,
@@ -2015,7 +2135,7 @@ export class AgentHostTelemetryReporter {
 			transportKind: report.context.transportKind,
 			...(report.context.machineId ? { clientMachineId: report.context.machineId } : {}),
 			...(report.context.devDeviceId ? { clientDevDeviceId: report.context.devDeviceId } : {}),
-			...toInitiatorAssignmentContextTelemetry(report.context.assignmentContext),
+			...toAssignmentContextTelemetry(report.context.assignmentContext),
 			protocolVersion: report.protocolVersion,
 			isReconnect: report.isReconnect,
 			connectedClientCount: report.connectedClientCount,
@@ -2649,6 +2769,51 @@ export class AgentHostTelemetryReporter {
 	}
 
 	/** The account of the turn that changed the entry, else the provider's current account. */
+	pullRequestStateChanged(report: IAgentHostPullRequestStateChangedReport): void {
+		this._telemetryService.publicLog2<IAgentHostPullRequestStateChangedEvent, IAgentHostPullRequestStateChangedClassification>('agentHost.pullRequestStateChanged', {
+			...this._artifactCopilotTelemetry(report),
+			provider: report.provider ?? 'unknown',
+			agentSessionId: AgentSession.id(report.session),
+			state: report.state,
+			previousState: report.previousState,
+			source: report.source,
+			recordedAs: report.recordedAs,
+			artifactIntegrationsEnabled: report.artifactIntegrationsEnabled,
+			agentMergeEnabled: report.agentMergeEnabled,
+		});
+	}
+
+	artifactRunSettled(report: IAgentHostArtifactRunSettledReport): void {
+		this._telemetryService.publicLog2<IAgentHostArtifactRunSettledEvent, IAgentHostArtifactRunSettledClassification>('agentHost.artifactRunSettled', {
+			...this._artifactCopilotTelemetry(report),
+			provider: report.provider ?? 'unknown',
+			agentSessionId: AgentSession.id(report.session),
+			integration: report.integration,
+			action: report.action,
+			option: report.option,
+			source: report.source,
+			requestedBy: report.requestedBy,
+			outcome: report.outcome,
+			dispatched: report.dispatched,
+			indeterminate: report.indeterminate,
+			isRetry: report.isRetry,
+			durationMs: report.durationMs,
+		});
+	}
+
+	artifactAutomationChanged(report: IAgentHostArtifactAutomationChangedReport): void {
+		this._telemetryService.publicLog2<IAgentHostArtifactAutomationChangedEvent, IAgentHostArtifactAutomationChangedClassification>('agentHost.artifactAutomationChanged', {
+			...this._artifactCopilotTelemetry(report),
+			provider: report.provider ?? 'unknown',
+			agentSessionId: AgentSession.id(report.session),
+			integration: report.integration,
+			option: report.option,
+			value: report.value,
+			enabled: report.enabled,
+			cause: report.cause,
+		});
+	}
+
 	private _artifactCopilotTelemetry(report: IAgentHostTurnAttributedReport & { readonly provider: string | undefined }): IAgentHostCopilotSkuTelemetry {
 		return toCopilotTelemetryData(report.telemetryContext) ?? (report.provider ? this._copilotTelemetryContext(report.provider) : {});
 	}

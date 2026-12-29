@@ -20,7 +20,7 @@ import { localize } from '../../../nls.js';
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../platform/log/common/log.js';
-import { hasValidDiff, IAgentSession } from '../../contrib/chat/browser/agentSessions/agentSessionsModel.js';
+import { getNonEmptyAgentChangesSummary } from '../../contrib/chat/browser/agentSessions/agentSessionsModel.js';
 import { IAgentSessionsService } from '../../contrib/chat/browser/agentSessions/agentSessionsService.js';
 import { commitChatSession } from '../../contrib/chat/browser/chatSessions/chatSessionCommit.js';
 import { getInProgressSessionDescription } from '../../contrib/chat/browser/chatSessions/chatSessionDescription.js';
@@ -648,14 +648,11 @@ class MainThreadChatSessionItem implements IChatSessionItem {
 
 		// We can still get stats if there is no model or if fetching from model failed
 		if (detailOverrides && !this.changes) {
-			const diffs: IAgentSession['changes'] = {
+			this.changes = getNonEmptyAgentChangesSummary({
 				files: detailOverrides.stats?.fileCount || 0,
 				insertions: detailOverrides.stats?.added || 0,
 				deletions: detailOverrides.stats?.removed || 0
-			};
-			if (hasValidDiff(diffs)) {
-				this.changes = diffs;
-			}
+			});
 		}
 	}
 

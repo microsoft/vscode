@@ -104,7 +104,8 @@ export class DesktopMainEditorPart extends MainEditorPart {
 		return !!shownEditorId && group.editors.some(editor => editor instanceof DockedEditorInput && !(editor instanceof EmptyFileEditorInput) && editor.editorId === shownEditorId);
 	}
 
-	// Double-click balances Sessions against editor content while reserving Details.
+	// Double-clicking the boundary with the chat swaps the side pane's stops where it can, else balances the chat against
+	// editor content while reserving Details.
 	get preferredWidth(): number | undefined {
 		return this.agentWorkbenchLayoutService.getPreferredEditorPartWidth();
 	}

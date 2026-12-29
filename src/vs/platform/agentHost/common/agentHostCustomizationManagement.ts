@@ -23,6 +23,7 @@ export const InstallPluginExtensionMethod = 'vscode/installPlugin';
 export const ListPluginInstallationsExtensionMethod = 'vscode/listPluginInstallations';
 export const UninstallPluginExtensionMethod = 'vscode/uninstallPlugin';
 export const SetPluginEnabledExtensionMethod = 'vscode/setPluginEnabled';
+export const SetSessionMcpServerEnabledMethod = 'vscode/setSessionMcpServerEnabled';
 export const ListPluginMarketplacesExtensionMethod = 'vscode/listPluginMarketplaces';
 export const AddPluginMarketplaceExtensionMethod = 'vscode/addPluginMarketplace';
 export const BrowsePluginMarketplaceExtensionMethod = 'vscode/browsePluginMarketplace';
@@ -67,6 +68,7 @@ export const pluginManagementScopeValidator = vObj(scope);
 export const installPluginParamsValidator = vObj({ ...scope, source: nonEmptyString });
 export const uninstallPluginParamsValidator = vObj({ ...scope, name: nonEmptyString, marketplace: vString(), directSourceId: vOptionalProp(nonEmptyString) });
 export const setPluginEnabledParamsValidator = vObj({ ...scope, plugin: nonEmptyString, enabled: nullableBoolean, scope: vEnum('global', 'repository') });
+export const setSessionMcpServerEnabledParamsValidator = vObj({ session: nonEmptyString, id: nonEmptyString, enabled: vBoolean() });
 export const addPluginMarketplaceParamsValidator = vObj({ ...scope, source: nonEmptyString });
 export const browsePluginMarketplaceParamsValidator = vObj({ ...scope, name: nonEmptyString });
 export const removePluginMarketplaceParamsValidator = vObj({ ...scope, session: nonEmptyString, name: nonEmptyString, force: vOptionalProp(vBoolean()) });
@@ -95,9 +97,16 @@ export const pluginMarketplaceResultValidator = vObj({
 	managed: vBoolean(),
 	available: vBoolean(),
 	team: vOptionalProp(vBoolean()),
+	autoUpdate: vOptionalProp(vBoolean()),
+	autoUpdateManaged: vOptionalProp(vBoolean()),
 });
 export const pluginMarketplacesResultValidator = vArray(pluginMarketplaceResultValidator);
-export const pluginMarketplaceItemsResultValidator = vArray(vObj({ name: nonEmptyString, description: vOptionalProp(vString()) }));
+export const pluginMarketplaceItemsResultValidator = vArray(vObj({
+	name: nonEmptyString,
+	description: vOptionalProp(vString()),
+	managedDesiredEnabled: vOptionalProp(vBoolean()),
+	assignment: vOptionalProp(vObj({ state: nonEmptyString, reason: vOptionalProp(vString()) })),
+}));
 export const removePluginMarketplaceResultValidator = vObj({ removed: vBoolean(), dependentPlugins: vOptionalProp(vArray(vString())) });
 export const refreshPluginMarketplacesResultValidator = vArray(vObj({ name: nonEmptyString, success: vBoolean(), error: vOptionalProp(vString()) }));
 

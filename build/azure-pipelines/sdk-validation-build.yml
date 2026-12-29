@@ -264,20 +264,6 @@ extends:
               VSCODE_PRIVILEGED_CONNECTIONS: false
               VSCODE_CHECK_PACKAGE_DEPENDENCIES: true
 
-      - stage: LinuxARMHF
-        displayName: Linux ARMHF
-        dependsOn: []
-        pool:
-          name: 1es-ubuntu-22.04-x64
-          os: linux
-        jobs:
-          - template: build/azure-pipelines/linux/product-build-linux.yml@self
-            parameters:
-              NPM_ARCH: arm
-              VSCODE_ARCH: armhf
-              VSCODE_QUALITY: ${{ variables.VSCODE_QUALITY }}
-              VSCODE_PRIVILEGED_CONNECTIONS: false
-
       # The macOS compile jobs mix in the unsigned CLI and Copilot shim built by
       # the CLI jobs, and verify the architecture of every Mach-O binary.
       - stage: macOSX64

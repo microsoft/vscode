@@ -1226,6 +1226,7 @@ function setupCompletionServices(options: IInlineCompletionsProviderOptions): II
 		readonly machineId = editorSession.machineId;
 		readonly devDeviceId = editorSession.machineId;
 		readonly vscodeVersion = options.editorInfo.version;
+		readonly isUsageTelemetryEnabled = false;
 		readonly isActive = true;
 		readonly onDidChangeWindowState: vscode.Event<vscode.WindowState> = VsEvent.None;
 		readonly remoteName = editorSession.remoteName;

@@ -38,7 +38,7 @@ import { defaultButtonStyles } from '../../../../../../platform/theme/browser/de
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IConnectionDiagnosticsService } from './connectionDiagnostics.js';
 import { RemoteAgentHostCommandIds } from './remoteAgentHostCommandIds.js';
-import { getRemoteTroubleshootingGuide, IRemoteTroubleshootingGuide, RemoteTroubleshootingAction } from './remoteTroubleshooting.js';
+import { getRemoteTroubleshootingGuide, IRemoteTroubleshootingGuide, isConnectionPending, isRetryingAfterFailure, RemoteTroubleshootingAction } from './remoteTroubleshooting.js';
 import { ICustomizationRemote, IRemotesModel, IRemoteTroubleshootingInfo, RemoteKind } from './remotesModel.js';
 import { getConnectionLabel, getRemoteMetadataLabel, getRemoteTypeLabel, remoteAgentRunBehaviorDescription, renderConnectionStatus } from './remotesTable.js';
 
@@ -138,7 +138,7 @@ export class RemoteEnvironmentDetails extends Disposable {
 			this.renderTroubleshooting();
 			void this.loadTroubleshootingInfo();
 			const reload = this._register(new RunOnceScheduler(() => {
-				if (!this.busy) {
+				if (!this.busy && !isRetryingAfterFailure(this.remote, this.getConnectionError())) {
 					void this.loadTroubleshootingInfo();
 				}
 			}, 100));
@@ -307,14 +307,17 @@ export class RemoteEnvironmentDetails extends Disposable {
 
 	update(remote: ICustomizationRemote): void {
 		const previous = this.remote;
+		const previousError = this.getConnectionError();
 		this.remote = remote;
 		if (RemoteAgentHostConnectionStatus.isConnected(remote.connectionStatus) && !RemoteAgentHostConnectionStatus.isConnected(previous.connectionStatus)) {
 			this.taskError = undefined;
 		}
 		if (this.mode === 'troubleshoot' && !this.busy) {
-			if (remote.connectionStatus.kind !== previous.connectionStatus.kind || remote.lastConnectionError !== previous.lastConnectionError
+			const error = this.getConnectionError();
+			// A retry's steps would replace the failure the page explains, so they're read when the attempt ends.
+			if (!isRetryingAfterFailure(remote, error) && (remote.connectionStatus.kind !== previous.connectionStatus.kind || remote.lastConnectionError !== previous.lastConnectionError
 				|| remote.canUpdateServer !== previous.canUpdateServer
-				|| JSON.stringify([remote.metadata?.server, remote.metadata?.serverBuild]) !== JSON.stringify([previous.metadata?.server, previous.metadata?.serverBuild])) {
+				|| JSON.stringify([remote.metadata?.server, remote.metadata?.serverBuild]) !== JSON.stringify([previous.metadata?.server, previous.metadata?.serverBuild]))) {
 				// Connection steps, resolved facts and versions may have changed with the connection.
 				void this.loadTroubleshootingInfo();
 			}
@@ -322,6 +325,9 @@ export class RemoteEnvironmentDetails extends Disposable {
 				this.feedback.textContent = '';
 				this.renderTroubleshooting();
 				return;
+			}
+			if (error !== previousError) {
+				this.feedback.textContent = this.getConnectionFailure() ?? '';
 			}
 		}
 		this.updateIdentity();
@@ -340,7 +346,19 @@ export class RemoteEnvironmentDetails extends Disposable {
 	}
 
 	private getGuide(): IRemoteTroubleshootingGuide {
-		return getRemoteTroubleshootingGuide(this.remote, this.info ?? {}, this.taskError ?? this.remote.lastConnectionError);
+		return getRemoteTroubleshootingGuide(this.remote, this.info ?? {}, this.getConnectionError());
+	}
+
+	private getConnectionError(): string | undefined {
+		return this.taskError ?? this.remote.lastConnectionError;
+	}
+
+	/** The failure the page explains, also while a retry is in flight. */
+	private getConnectionFailure(): string | undefined {
+		const error = this.getConnectionError();
+		return error && !RemoteAgentHostConnectionStatus.isConnected(this.remote.connectionStatus) && !isConnectionPending(this.remote, error)
+			? localize('remotes.connectionFailureDetail', "Connection failed: {0}", sanitizeConnectionDiagnosticText(error))
+			: undefined;
 	}
 
 	/** Reads the facts that need configuration or other services; the page shows what it knows until they arrive. */
@@ -372,10 +390,10 @@ export class RemoteEnvironmentDetails extends Disposable {
 		const remote = this.remote;
 		const guide = this.guide = this.getGuide();
 		const connected = RemoteAgentHostConnectionStatus.isConnected(remote.connectionStatus);
-		const pending = RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus);
-		const error = this.taskError ?? remote.lastConnectionError;
-		if (!connected && !pending && error && !this.feedback.textContent) {
-			this.feedback.textContent = localize('remotes.connectionFailureDetail', "Connection failed: {0}", sanitizeConnectionDiagnosticText(error));
+		const error = this.getConnectionError();
+		const pending = isConnectionPending(remote, error);
+		if (!this.feedback.textContent) {
+			this.feedback.textContent = this.getConnectionFailure() ?? '';
 		}
 		this.updateIdentity();
 		this.body.appendChild(this.identityDetail);
@@ -591,7 +609,7 @@ export class RemoteEnvironmentDetails extends Disposable {
 		if (this._store.isDisposed) {
 			return undefined;
 		}
-		const error = this.taskError ?? this.remote.lastConnectionError;
+		const error = this.getConnectionError();
 		return error
 			? localize('remotes.reportWithError', "{0}\n\nLatest error for {1}:\n{2}", snapshot.text, sanitizeConnectionDiagnosticText(this.remote.name), sanitizeConnectionDiagnosticText(error))
 			: snapshot.text;

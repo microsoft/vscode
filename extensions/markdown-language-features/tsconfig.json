@@ -4,15 +4,17 @@
 		"rootDir": "./src",
 		"outDir": "./out",
 		"types": [
-			"node"
+			"node",
+			"mocha"
 		],
 		"skipLibCheck": true
 	},
 	"include": [
 		"src/**/*",
 		"../../src/vscode-dts/vscode.d.ts",
-		"../../src/vscode-dts/vscode.proposed.agentEditorComments.d.ts",
+		"../../src/vscode-dts/vscode.proposed.commentThreadsView.d.ts",
 		"../../src/vscode-dts/vscode.proposed.customEditorDiffs.d.ts",
+		"../../src/vscode-dts/vscode.proposed.customEditorInitialMode.d.ts",
 		"../../src/vscode-dts/vscode.proposed.customTextEditorNavigation.d.ts",
 		"../../src/vscode-dts/vscode.proposed.documentDiff.d.ts",
 		"../../src/vscode-dts/vscode.proposed.documentSyntaxHighlighting.d.ts",

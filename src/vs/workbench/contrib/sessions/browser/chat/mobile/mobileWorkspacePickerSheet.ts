@@ -92,8 +92,8 @@ export function buildMobileWorkspacePickerRows(
 		// picker. On the mobile sheet the surrounding window is already
 		// scoped to a single host via the host picker, so the host
 		// indication is redundant — render every workspace as a folder
-		// to match the inline folder search results below. A workspace of
-		// the Workspaces group keeps its own icon: it is not a folder.
+		// to match the inline folder search results below. A workspace
+		// row keeps its own icon: it is not a folder.
 		const isWorkspaceRow = !!data?.folderUri && !data.sessionWorkspaceUri;
 		const icon = isWorkspaceRow ? Codicon.folder : item.group?.icon;
 		rows.push({

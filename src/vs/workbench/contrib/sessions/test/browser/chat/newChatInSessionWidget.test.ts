@@ -27,7 +27,7 @@ import { IChatDraft } from '../../../../chat/common/attachments/chatDraft.js';
 import { SharedChatInputComposer } from '../../../browser/chat/sharedChatInputComposer.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { ITestSessionWithChat, withCreatedStatus } from '../sessionHostTestUtils.js';
-import { ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
 import { shownChatOf } from '../../../../../services/sessions/common/sessionPane.js';
 import { defaultNewSessionPresentation } from '../../../browser/chat/defaultNewSessionPresentation.js';
@@ -84,7 +84,7 @@ suite('NewChatInSessionWidget', () => {
 			new class extends mock<IFileService>() { }(),
 			new SessionsChatViewStateService(),
 			upcastPartial<ISessionHost>({}),
-			new class extends mock<ISessionWorkspacesService>() { }(),
+			new TestSessionWorkspacesService(),
 		));
 		store.add(autorun(reader => { Reflect.get(widget, '_workspaceSupport').read(reader); }));
 

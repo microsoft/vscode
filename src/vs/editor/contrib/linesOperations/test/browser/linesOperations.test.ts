@@ -663,6 +663,33 @@ suite('Editor Contrib - Line Operations', () => {
 				});
 		});
 
+		test('does not duplicate a line when another cursor is on the empty last line', function () {
+			withTestCodeEditor(
+				[
+					'alice',
+					'bob',
+					'charlie',
+					'',
+				], {}, (editor) => {
+					const model = editor.getModel()!;
+					const reverseLinesAction = new ReverseLinesAction();
+					editor.setSelections([new Selection(1, 1, 2, 4), new Selection(4, 1, 4, 1)]);
+
+					executeAction(reverseLinesAction, editor);
+					assert.deepStrictEqual(model.getLinesContent(), ['bob', 'alice', 'charlie', '']);
+				});
+		});
+
+		test('is a no-op on an empty document', function () {
+			withTestCodeEditor([''], {}, (editor) => {
+				const model = editor.getModel()!;
+				const reverseLinesAction = new ReverseLinesAction();
+
+				executeAction(reverseLinesAction, editor);
+				assert.deepStrictEqual(model.getLinesContent(), ['']);
+			});
+		});
+
 		test('preserves selected text when selections do not span lines', function () {
 			withTestCodeEditor(
 				[

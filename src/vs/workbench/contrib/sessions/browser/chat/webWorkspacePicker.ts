@@ -175,11 +175,19 @@ export class WebWorkspacePicker extends WorkspacePicker {
 			const repositories = surfaced.filter(action => action.providerId === host.sessionCreationProviderId && action.group === SESSION_WORKSPACE_GROUP_GITHUB);
 			if (repositories.length === 1) {
 				const action = repositories[0];
-				const recentFolders = items.flatMap(({ item, disabled }) => !disabled && item?.providerId === action.providerId && item.folderUri ? [item.folderUri] : []);
+				const pickedFolders = items.flatMap(({ item, disabled }) => !disabled && item?.providerId === action.providerId && item.folderUri ? [item.folderUri] : []);
 				trigger.setAttribute('aria-expanded', 'true');
 				const resetExpanded = token.onCancellationRequested(() => trigger.setAttribute('aria-expanded', 'false'));
 				try {
-					await this._dispatchPickerItem({ browseAction: action }, { recentFolders, token });
+					await this._dispatchPickerItem({ browseAction: action }, {
+						getRecentFolders: () => [
+							...pickedFolders,
+							...host.providerIds.flatMap(id => this.sessionsProvidersService.getProvider(id)?.getRecentSessionTargets?.() ?? [])
+								.filter(target => target.providerId === action.providerId && !this.recentWorkspacesService.isWorkspaceDismissed(target.folderUri))
+								.map(target => target.folderUri),
+						],
+						token,
+					});
 				} finally {
 					resetExpanded.dispose();
 					if (!token.isCancellationRequested) {

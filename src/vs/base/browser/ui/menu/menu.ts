@@ -1505,9 +1505,14 @@ export function cleanMnemonic(label: string): string {
 	return label.replace(regex, mnemonicInText ? '$2$3' : '').trim();
 }
 
-export function formatRule(c: ThemeIcon) {
+/**
+ * Styles a menu icon from the variables that the product icon theme defines on
+ * the document root. The variables also reach menus in a shadow DOM, which the
+ * theme's own `.codicon-*` rules do not.
+ */
+function formatIconRule(c: ThemeIcon): string {
 	const fontCharacter = getCodiconFontCharacters()[c.id];
-	return `.codicon-${c.id}:before { content: '\\${fontCharacter.toString(16)}'; }`;
+	return `.codicon-${c.id}:before { content: var(--vscode-icon-${c.id}-content, '\\${fontCharacter.toString(16)}'); font-family: var(--vscode-icon-${c.id}-font-family, codicon); }`;
 }
 
 export function getMenuWidgetCSS(style: IMenuStyles, isForShadowDom: boolean): string {
@@ -1525,8 +1530,8 @@ export function getMenuWidgetCSS(style: IMenuStyles, isForShadowDom: boolean): s
 	min-width: 160px;
 }
 
-${formatRule(Codicon.menuSelection)}
-${formatRule(Codicon.menuSubmenu)}
+${formatIconRule(Codicon.menuSelection)}
+${formatIconRule(Codicon.menuSubmenu)}
 
 .monaco-menu .monaco-action-bar {
 	text-align: right;

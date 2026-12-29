@@ -259,7 +259,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 	setFocusable(focusable: boolean): void {
 		this.focusable = focusable;
 		if (this.focusable) {
-			const firstEnabled = this.viewItems.find(vi => vi instanceof BaseActionViewItem && vi.isEnabled());
+			const firstEnabled = this.viewItems.find((vi, index) => vi instanceof BaseActionViewItem && vi.isEnabled() && !this.isItemInert(index));
 			if (firstEnabled instanceof BaseActionViewItem) {
 				firstEnabled.setFocusable(true);
 			}
@@ -270,6 +270,15 @@ export class ActionBar extends Disposable implements IActionRunner {
 				}
 			});
 		}
+	}
+
+	/**
+	 * Whether the item is marked inert, such as while something covers it. It can't take focus, so keyboard navigation
+	 * and the tab stop skip it.
+	 */
+	private isItemInert(index: number): boolean {
+		const element = this.actionsList.children[index];
+		return DOM.isHTMLElement(element) && element.inert;
 	}
 
 	private isTriggerKeyEvent(event: StandardKeyboardEvent): boolean {
@@ -396,7 +405,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 		// We need to allow for the first enabled item to be focused on using tab navigation #106441
 		if (this.focusable) {
 			let didFocus = false;
-			for (const item of this.viewItems) {
+			for (const [index, item] of this.viewItems.entries()) {
 				if (!(item instanceof BaseActionViewItem)) {
 					continue;
 				}
@@ -408,6 +417,8 @@ export class ActionBar extends Disposable implements IActionRunner {
 					focus = false; // never focus a separator
 				} else if (!item.isEnabled() && this.options.focusOnlyEnabledItems) {
 					focus = false; // never focus a disabled item
+				} else if (this.isItemInert(index)) {
+					focus = false; // never focus an item that can't take focus
 				} else {
 					focus = true;
 				}
@@ -488,7 +499,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 		}
 
 		if (selectFirst && typeof this.focusedItem === 'undefined') {
-			const firstEnabled = this.viewItems.findIndex(item => item.isEnabled());
+			const firstEnabled = this.viewItems.findIndex((item, index) => item.isEnabled() && !this.isItemInert(index));
 			// Focus the first enabled item
 			this.focusedItem = firstEnabled === -1 ? undefined : firstEnabled;
 			this.updateFocus(undefined, undefined, true);
@@ -529,7 +540,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 
 			this.focusedItem = (this.focusedItem + 1) % this.viewItems.length;
 			item = this.viewItems[this.focusedItem];
-		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID));
+		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID || this.isItemInert(this.focusedItem)));
 
 		this.updateFocus(undefined, undefined, forceFocus);
 		return true;
@@ -556,7 +567,7 @@ export class ActionBar extends Disposable implements IActionRunner {
 				this.focusedItem = this.viewItems.length - 1;
 			}
 			item = this.viewItems[this.focusedItem];
-		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID));
+		} while (this.focusedItem !== startIndex && ((this.options.focusOnlyEnabledItems && !item.isEnabled()) || item.action.id === Separator.ID || this.isItemInert(this.focusedItem)));
 
 
 		this.updateFocus(true);

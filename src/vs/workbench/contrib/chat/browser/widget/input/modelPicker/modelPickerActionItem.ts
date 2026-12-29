@@ -21,8 +21,8 @@ import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../c
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier } from '../../../../common/languageModels.js';
 import { IModelPickerComparison } from './modelPickerComparison.js';
 import { IChatInputPickerOptions } from '../chatInputPickerActionItem.js';
-import { getModelRouterWarning } from './modelPickerItemPrimitives.js';
-import { IModelConfigurationAccess } from './modelPickerModelConfig.js';
+import { getModelRouterWarning } from '../../../languageModels/modelPickerItemPrimitives.js';
+import { IModelConfigurationAccess } from '../../../languageModels/modelPickerModelConfig.js';
 import { IModelPickerOpenOptions, ModelPickerWidget } from './modelPickerWidget.js';
 import { IAgentModelPreferences } from '../../../../common/promptSyntax/languageProviders/promptModelResolver.js';
 
@@ -38,6 +38,7 @@ export interface IModelPickerPresentationOptions {
 }
 
 export interface IModelPickerDelegate {
+	readonly isSessionLoading?: IObservable<boolean>;
 	readonly comparison?: IModelPickerComparison;
 	/** Whether a committed comparison is currently being submitted. */
 	readonly comparisonBusy?: IObservable<boolean>;

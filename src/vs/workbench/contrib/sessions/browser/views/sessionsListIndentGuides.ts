@@ -27,6 +27,7 @@ export interface ISessionsListIndentGuidesTree<T> {
 	hasElement(element: T): boolean;
 	getNode(element: T | null): ITreeNode<T | null, unknown>;
 	getParentElement(element: T | null): T | null;
+	getSelection(): readonly (T | null)[];
 }
 
 interface IIndentGuidesTemplate<TTemplateData> {
@@ -56,6 +57,7 @@ interface IGuideCounts {
 const NO_GUIDES: IGuideCounts = { guides: 0, indented: 0 };
 
 const COLORED_GUIDE_CLASS = 'session-indent-guide-colored';
+const SELECTED_GUIDE_CLASS = 'session-indent-guide-selected';
 const GUIDE_COLOR_PROPERTY = '--session-indent-guide-color';
 
 function getGuideCounts({ depth, indent }: ISessionRowIndent): IGuideCounts {
@@ -84,10 +86,9 @@ function setRowProperty(row: HTMLElement, name: string, value: number): void {
  * tree. Rows can be added, removed or collapsed below a row without rendering
  * it again, so call {@link refresh} after the tree changes.
  *
- * A header with a color, such as a custom group, draws its guide in that
- * color beside every row below it. The tree recreates the guides of a row
- * when it collapses or its options change, without rendering the row again,
- * so call {@link refresh} then too.
+ * Colored headers draw a subdued guide, except for the closest header of the
+ * selected row. Call {@link refreshSelection} after selection changes, and
+ * {@link refresh} when the tree recreates guides without rendering the row again.
  */
 export class SessionsListIndentGuides<T> {
 
@@ -101,6 +102,7 @@ export class SessionsListIndentGuides<T> {
 		private readonly getRowIndent: (element: T) => ISessionRowIndent,
 		private readonly getTree: () => ISessionsListIndentGuidesTree<T>,
 		private readonly getHeaderGuideColor: (header: T) => string | undefined,
+		private readonly isGuideHeader: (element: T) => boolean,
 	) { }
 
 	getElement(row: HTMLElement): T | undefined {
@@ -118,7 +120,7 @@ export class SessionsListIndentGuides<T> {
 				if (template.row) {
 					const rendered = { element: node.element, indent: template.indent };
 					this.renderedRows.set(template.row, rendered);
-					this.updateRow(template.row, rendered);
+					this.updateRow(template.row, rendered, this.getSelectedHeader());
 				}
 				renderer.renderElement(node, index, template.templateData, details);
 			},
@@ -133,14 +135,35 @@ export class SessionsListIndentGuides<T> {
 		};
 	}
 
-	/** Updates the guides below the rendered rows, whose next rows may have changed without the rows being rendered again. */
+	/** Updates the geometry and color of guides on rows already rendered. */
 	refresh(): void {
+		const selectedHeader = this.getSelectedHeader();
 		for (const [row, rendered] of this.renderedRows) {
-			this.updateRow(row, rendered);
+			this.updateRow(row, rendered, selectedHeader);
 		}
 	}
 
-	private updateRow(row: HTMLElement, { element, indent }: IRenderedRow<T>): void {
+	/** Moves the full-opacity guide to the closest header of the selected row. */
+	refreshSelection(): void {
+		const selectedHeader = this.getSelectedHeader();
+		for (const { element, indent } of this.renderedRows.values()) {
+			if (indent) {
+				this.updateGuideColors(indent, element, selectedHeader);
+			}
+		}
+	}
+
+	private getSelectedHeader(): T | null {
+		const tree = this.getTree();
+		for (let element: T | null = tree.getSelection()[0] ?? null; element !== null && tree.hasElement(element); element = tree.getParentElement(element)) {
+			if (this.isGuideHeader(element)) {
+				return element;
+			}
+		}
+		return null;
+	}
+
+	private updateRow(row: HTMLElement, { element, indent }: IRenderedRow<T>, selectedHeader: T | null): void {
 		const guides = getGuideCounts(this.getRowIndent(element));
 		const next = this.getNextRowElement(element);
 		const nextGuides = next === undefined ? NO_GUIDES : getGuideCounts(this.getRowIndent(next));
@@ -149,54 +172,42 @@ export class SessionsListIndentGuides<T> {
 		setRowProperty(row, '--session-indent-guides-below', Math.min(guides.guides, nextGuides.guides));
 		setRowProperty(row, '--session-indent-guides-below-indented', Math.min(guides.indented, nextGuides.indented));
 		if (indent) {
-			this.updateGuideColors(indent, element);
+			this.updateGuideColors(indent, element, selectedHeader);
 		}
 	}
 
 	/**
-	 * Draws each guide of the row in the color of the header whose rows it runs
-	 * beside. The tree draws a row's guides one level apart from the left, and a
-	 * header's guide runs at the level of its icon, which its depth tells.
+	 * Keeps each guide with its tree owner, hiding ancestors flattened behind a
+	 * closer owner at the same presentation depth so color and activation agree.
 	 */
-	private updateGuideColors(indent: HTMLElement, element: T): void {
+	private updateGuideColors(indent: HTMLElement, element: T, selectedHeader: T | null): void {
 		const guides = indent.children;
 		if (!guides.length) {
 			return;
 		}
-		const colors = this.getGuideColors(element);
-		for (let level = 0; level < guides.length; level++) {
+		const tree = this.getTree();
+		if (!tree.hasElement(element)) {
+			return;
+		}
+		const levels = new Set<number>();
+		let header = tree.getParentElement(element);
+		for (let level = guides.length - 1; level >= 0 && header !== null; level--, header = tree.getParentElement(header)) {
 			const guide = guides[level];
 			if (!isHTMLElement(guide)) {
 				continue;
 			}
-			const color = colors.get(level);
+			const depth = getGuideCounts(this.getRowIndent(header)).indented;
+			guide.style.display = levels.has(depth) ? 'none' : '';
+			levels.add(depth);
+			const color = this.getHeaderGuideColor(header);
 			guide.classList.toggle(COLORED_GUIDE_CLASS, color !== undefined);
+			guide.classList.toggle(SELECTED_GUIDE_CLASS, color !== undefined && header === selectedHeader);
 			if (color === undefined) {
 				guide.style.removeProperty(GUIDE_COLOR_PROPERTY);
 			} else if (guide.style.getPropertyValue(GUIDE_COLOR_PROPERTY) !== color) {
 				guide.style.setProperty(GUIDE_COLOR_PROPERTY, color);
 			}
 		}
-	}
-
-	/** The colors of the headers above the row of `element`, by the level of their guides. */
-	private getGuideColors(element: T): ReadonlyMap<number, string> {
-		const colors = new Map<number, string>();
-		const tree = this.getTree();
-		if (!tree.hasElement(element)) {
-			return colors;
-		}
-		for (let header = tree.getParentElement(element); header !== null; header = tree.getParentElement(header)) {
-			const color = this.getHeaderGuideColor(header);
-			if (color === undefined) {
-				continue;
-			}
-			const level = this.getRowIndent(header).depth;
-			if (!colors.has(level)) {
-				colors.set(level, color);
-			}
-		}
-		return colors;
 	}
 
 	/** The element of the row that the list shows below the row of `element`, if any. */

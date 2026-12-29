@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { editorRuler, ghostTextForeground } from '../../../../../editor/common/core/editorColorRegistry.js';
 import { IExtensionResourceLoaderService } from '../../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
 import { editorBackground, editorFindMatch, editorFindMatchForeground, editorFindMatchHighlight, editorFindMatchHighlightBorder, editorFindMatchHighlightForeground, listHoverBackground, minimapFindMatch, overviewRulerFindMatchForeground, quickInputBackground, quickInputListFocusBackground, quickInputListFocusForeground, quickInputListFocusHighlightForeground, quickInputListFocusIconForeground } from '../../../../../platform/theme/common/colorRegistry.js';
+import { menuForeground, menuSelectionBackground, menuSelectionForeground } from '../../../../../platform/theme/common/colors/menuColors.js';
 import { ACTIVITY_BAR_BADGE_BACKGROUND, BANNER_BACKGROUND, BANNER_FOREGROUND, BANNER_ICON_FOREGROUND, EDITOR_GROUP_HEADER_CONNECTED_TABS_BACKGROUND, STATUS_BAR_ERROR_ITEM_BACKGROUND, STATUS_BAR_ERROR_ITEM_FOREGROUND, STATUS_BAR_ERROR_ITEM_HOVER_BACKGROUND, STATUS_BAR_ERROR_ITEM_HOVER_FOREGROUND, STATUS_BAR_ITEM_COMPACT_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_BACKGROUND, STATUS_BAR_REMOTE_ITEM_FOREGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_BACKGROUND, STATUS_BAR_REMOTE_ITEM_HOVER_FOREGROUND, TAB_BORDER, TAB_DIVIDER, TAB_INACTIVE_FOREGROUND } from '../../../../common/theme.js';
 import { ColorThemeData } from '../../../../services/themes/common/colorThemeData.js';
 import { resolveTabDividerBorderCustomization } from '../../../../services/themes/common/tabDividerColor.js';
@@ -35,6 +36,21 @@ suite('Default theme colors', () => {
 		return theme.tokenColors.findLast(rule => {
 			return Array.isArray(rule.scope) ? rule.scope.includes(scope) : rule.scope === scope;
 		})?.settings.foreground?.toLowerCase();
+	}
+
+	for (const { name, file, type } of [
+		{ name: 'Visual Studio Dark', file: 'dark_vs.json', type: 'vs-dark' },
+		{ name: 'Dark+', file: 'dark_plus.json', type: 'vs-dark' },
+		{ name: 'Dark Modern', file: 'dark_modern.json', type: 'vs-dark' },
+		{ name: 'Light Modern', file: 'light_modern.json', type: 'vs' },
+	] as const) {
+		test(`${name} retains its neutral menu selection colors`, async () => {
+			const theme = await loadDefaultTheme(file, type);
+			assert.deepStrictEqual(
+				[theme.getColor(menuSelectionBackground), theme.getColor(menuSelectionForeground)],
+				[theme.getColor(listHoverBackground), theme.getColor(menuForeground)],
+			);
+		});
 	}
 
 	test('Light Modern Quick Pick focus is distinct from idle and hovered rows with readable content', async () => {
@@ -99,6 +115,22 @@ suite('Default theme colors', () => {
 					quieterThanEnteredText: contrast < foreground.getContrastRatio(background),
 				};
 			}), surfaces.map(surface => ({ surface, readable: true, quieterThanEnteredText: true })));
+		});
+
+		test(`${name} input placeholders meet the contrast requirement`, async () => {
+			const theme = await loadDefaultTheme(file, selector);
+			const inputs = [
+				{ placeholder: 'input.placeholderForeground', background: 'input.background' },
+				{ placeholder: 'agentsChatInput.placeholderForeground', background: 'agentsChatInput.background' },
+			] as const;
+
+			assert.deepStrictEqual(inputs.map(({ placeholder, background }) => {
+				const inputBackground = theme.getColor(background)!;
+				return {
+					placeholder,
+					readable: theme.getColor(placeholder)!.makeOpaque(inputBackground).getContrastRatio(inputBackground) >= 4.5,
+				};
+			}), inputs.map(({ placeholder }) => ({ placeholder, readable: true })));
 		});
 
 		test(`${name} defines a distinct confetti palette visible on workbench surfaces`, async () => {

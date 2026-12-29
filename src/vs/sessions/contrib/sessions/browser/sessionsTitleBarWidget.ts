@@ -56,10 +56,13 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 
 /**
- * Internal command behind the command-center dropdown header's "Show All
+ * Internal command behind the blocked-sessions dropdown header's "Show All
  * Sessions" action.
  */
 const SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.showAllSessions';
+
+/** Internal command behind the command-center dropdown header's Search action. */
+const SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID = 'sessions.commandCenter.searchSessions';
 
 /** Internal command behind the blocked-sessions dropdown header's bulk-ignore action. */
 const IGNORE_ALL_INPUT_NEEDED_COMMAND_ID = 'sessions.blockedSessions.ignoreAllInputNeeded';
@@ -83,9 +86,9 @@ export function registerCommandCenterSessionsHeaderActions(): IDisposable {
 	return combinedDisposable(
 		MenuRegistry.appendMenuItem(Menus.CommandCenterSessionsHeader, {
 			command: {
-				id: SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
-				title: localize('showAllSessions', "Show All Sessions"),
-				icon: Codicon.listSelection,
+				id: SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID,
+				title: localize('searchCommandCenterSessions', "Search Sessions"),
+				icon: Codicon.search,
 			},
 			group: 'navigation',
 			order: 1,
@@ -140,6 +143,9 @@ export function registerBlockedSessionsHeaderCommands(): IDisposable {
 	return combinedDisposable(
 		CommandsRegistry.registerCommand(SHOW_ALL_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
 			context.showAllSessions();
+		}),
+		CommandsRegistry.registerCommand(SEARCH_SESSIONS_FROM_COMMAND_CENTER_COMMAND_ID, (_accessor, context: ICommandCenterSessionsHeaderActionContext) => {
+			context.search?.();
 		}),
 		CommandsRegistry.registerCommand(IGNORE_ALL_INPUT_NEEDED_COMMAND_ID, (_accessor, context: IBlockedSessionsHeaderActionContext) => {
 			context.ignoreAllSessions();

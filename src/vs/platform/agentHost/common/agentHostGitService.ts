@@ -242,6 +242,25 @@ export interface IRefQuery {
 	readonly sort?: 'alphabetically' | 'committerdate' | 'creatordate';
 }
 
+/** Commit identity and presentation details for a branch-creation source. */
+export interface IGitRefDetails {
+	readonly ref: string;
+	readonly name: string;
+	readonly kind: GitRefType;
+	readonly commit: string;
+	readonly author: string;
+	readonly subject: string;
+	readonly timestamp: number;
+}
+
+/** The checked-out branch of a repository that has no commits yet. */
+export interface IGitUnbornHeadDetails {
+	readonly ref: 'HEAD';
+	readonly name: string;
+	readonly kind: GitRefType.Head;
+	readonly unborn: true;
+}
+
 export type Branch = IBranch | IRemoteBranch;
 export type GitRef = IBranch | IRemoteBranch | ITag;
 
@@ -323,11 +342,12 @@ export interface IAgentHostGitService {
 	/** Returns an existing branch or detached commit; name-only reads omit upstream metadata and also accept unborn branches. */
 	getHEAD(workingDirectory: URI, options?: { readonly nameOnly?: boolean }): Promise<IBranch | IDetachedHead | undefined>;
 	/** With `throwOnError`, only a successful detached-HEAD lookup returns `undefined`. */
-	getCurrentBranchName?(workingDirectory: URI, options?: { readonly throwOnError?: boolean }): Promise<string | undefined>;
+	getCurrentBranchName(workingDirectory: URI, options?: { readonly throwOnError?: boolean }): Promise<string | undefined>;
 	getDefaultBranch(workingDirectory: URI): Promise<IDefaultBranch | undefined>;
 	getDefaultBranch2(workingDirectory: URI, remote?: string): Promise<Branch | undefined>;
 	getRefs(workingDirectory: URI, query?: IRefQuery): Promise<GitRef[]>;
 	getBranches(workingDirectory: URI, query?: IRefQuery): Promise<Branch[]>;
+	getBranchCreationSources(workingDirectory: URI): Promise<readonly (IGitRefDetails | IGitUnbornHeadDetails)[]>;
 	getBranch(workingDirectory: URI, name: string): Promise<Branch | undefined>;
 	/** Observes exact probe results or a known ancestor root; undefined is unresolved, false is a confirmed non-repository. */
 	hasGitRoot(workingDirectory: URI): IObservable<boolean | undefined>;
@@ -344,7 +364,7 @@ export interface IAgentHostGitService {
 	 * the root of a checkout, in name order, at most `limit`. Reads `folder` once, does not follow symbolic links, and
 	 * does not look deeper or inside the repositories it finds.
 	 */
-	findRepositories?(folder: URI, limit: number): Promise<readonly URI[]>;
+	findRepositories(folder: URI, limit: number): Promise<readonly URI[]>;
 	/** Reads roots and branches in one Git invocation, with unquoted, NUL-delimited paths. Throws if inventory fails. */
 	getWorktrees(workingDirectory: URI): Promise<IAgentHostGitWorktree[]>;
 	/**
@@ -442,6 +462,12 @@ export interface IAgentHostGitService {
 	fetch(workingDirectory: URI, branch: IRemoteBranch, options?: { readonly timeout?: number }): Promise<void>;
 
 	/**
+	 * Moves the local branch `branchName` to `target` when that only adds commits to it and no worktree has the branch
+	 * checked out, without changing any working tree. Resolves whether it moved.
+	 */
+	fastForwardBranch(repositoryRoot: URI, branchName: string, target: string): Promise<boolean>;
+
+	/**
 	 * Fetches the latest changes from the remote (`origin` unless
 	 * {@link IPullOptions.remote} overrides it) and integrates them into the
 	 * current branch. When {@link IPullOptions.rebase} is true, local commits
@@ -526,7 +552,7 @@ export interface IAgentHostGitService {
 	 * submodules that `.gitmodules` registers inside the repository count, so
 	 * `resource` can't select a repository outside of it.
 	 */
-	getSubmoduleRoot?(workingDirectory: URI, resource: URI): Promise<URI | undefined>;
+	getSubmoduleRoot(workingDirectory: URI, resource: URI): Promise<URI | undefined>;
 
 	/**
 	 * Resolves the commit-ish the **Branch Changes** baseline is measured from:
@@ -547,13 +573,13 @@ export interface IAgentHostGitService {
 	 * submodule. It is much cheaper than
 	 * computing the diff. `undefined` when it cannot be determined, in which case callers must compute the diff.
 	 */
-	getBranchDiffFingerprint?(workingDirectory: URI, baseBranch?: string): Promise<string | undefined>;
+	getBranchDiffFingerprint(workingDirectory: URI, baseBranch?: string): Promise<string | undefined>;
 	/**
 	 * Whether any of `resources`, which changed under the repository of `workingDirectory`, can affect what Git reports: it is
 	 * tracked, not ignored, or inside the `.git` directory. `false` when all of them are ignored, such as build output.
 	 * `undefined` when that cannot be determined, in which case callers must assume they matter.
 	 */
-	hasUnignoredPaths?(workingDirectory: URI, resources: readonly URI[]): Promise<boolean | undefined>;
+	hasUnignoredPaths(workingDirectory: URI, resources: readonly URI[]): Promise<boolean | undefined>;
 
 	/**
 	 * Reads a single git blob via `git show <ref>:<repoRelativePath>` from
@@ -608,10 +634,9 @@ export interface IAgentHostGitService {
 	 * Lists refs matching `pattern` (a `git for-each-ref` glob such as
 	 * `refs/sessions/<id>/*`) with their resolved commit OIDs. Returns an empty
 	 * array when none match. Set `throwOnError` to distinguish a failed lookup
-	 * from an empty result. Optional: implementations that don't support raw
-	 * ref enumeration may omit it.
+	 * from an empty result.
 	 */
-	listRefNamesWithOids?(repositoryRoot: URI, pattern: string, options?: { readonly throwOnError?: boolean }): Promise<Array<{ readonly ref: string; readonly oid: string }>>;
+	listRefNamesWithOids(repositoryRoot: URI, pattern: string, options?: { readonly throwOnError?: boolean }): Promise<Array<{ readonly ref: string; readonly oid: string }>>;
 
 	/**
 	 * Builds a new tree from `baseTreeOid` in which the single repo-relative

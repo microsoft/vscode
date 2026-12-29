@@ -317,6 +317,28 @@ suite('Artifact Integrations', () => {
 		});
 	}));
 
+	test('restoring forgets the automation of an artifact that its session no longer records', () => run(async store => {
+		const firstStore = store.add(new DisposableStore());
+		const first = fixture(firstStore);
+		const removed: ArtifactRecord = { ...artifact, id: 'removed', resource: 'https://example.test/removed' };
+		first.session.set({ ...first.session.get(), artifacts: [artifact, removed] }, undefined);
+		for (const record of [artifact, removed]) {
+			const reference = firstStore.add(await first.service.acquireArtifact('session', record.id));
+			await reference.object.configure('test', 0, { automatic: true });
+		}
+		await first.service.whenIdle();
+		firstStore.dispose();
+		await first.service.whenIdle();
+		const f = fixture(store, codeAction, first.storage);
+		await f.service.initialize();
+		await timeout(0);
+		await f.service.whenIdle();
+		assert.deepStrictEqual({
+			bindings: f.service.ledger.state.get().bindings.map(binding => binding.artifact.id),
+			automating: f.bindings.filter(binding => binding.automation).map(binding => binding.context.artifact.id),
+		}, { bindings: [artifact.id], automating: [artifact.id] });
+	}));
+
 	test('artifacts of a session share one acquisition of it, which loads once and is released with the last of them', () => run(async store => {
 		const f = fixture(store);
 		const second: ArtifactRecord = { ...artifact, id: 'second', resource: 'https://example.test/second' };

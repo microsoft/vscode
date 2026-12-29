@@ -250,7 +250,7 @@ export interface IWithAsyncTestCodeEditorAndInlineCompletionsModel {
 }
 
 export async function withAsyncTestCodeEditorAndInlineCompletionsModel<T>(
-	text: string,
+	text: string | ITextModel,
 	options: TestCodeEditorInstantiationOptions & { provider?: InlineCompletionsProvider; fakeClock?: boolean; logTimeTrace?: boolean },
 	callback: (args: IWithAsyncTestCodeEditorAndInlineCompletionsModel) => Promise<T>): Promise<T> {
 	const logs: ITraceLogEntry[] = [];

@@ -10,6 +10,8 @@ import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { TestAccessibilityService } from '../../../../platform/accessibility/test/common/testAccessibilityService.js';
+import { ContextKeyService } from '../../../../platform/contextkey/browser/contextKeyService.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
 import { emptyProgressRunner, IEditorProgressService } from '../../../../platform/progress/common/progress.js';
 import { IDiffProviderFactoryService } from '../../../browser/widget/diffEditor/diffProviderFactoryService.js';
@@ -21,6 +23,7 @@ import { RefCounted } from '../../../browser/widget/diffEditor/utils.js';
 import { CodeEditorWidget } from '../../../browser/widget/codeEditor/codeEditorWidget.js';
 import { LineRange } from '../../../common/core/ranges/lineRange.js';
 import { DetailedLineRangeMapping } from '../../../common/diff/rangeMapping.js';
+import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { instantiateTextModel } from '../../common/testTextModel.js';
 import { TestDiffProviderFactoryService } from '../diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices, instantiateTestCodeEditor } from '../testCodeEditor.js';
@@ -29,15 +32,39 @@ suite('DiffEditorWidget2', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	function createDiffEditorServices() {
+		const services = new ServiceCollection();
+		services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		services.set(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		return createCodeEditorServices(disposables, services);
+	}
+
+	test('both sides expose the effective whitespace toggle state of their diff editor', () => {
+		const instantiationService = createDiffEditorServices();
+		const contextKeys = disposables.add(instantiationService.createInstance(ContextKeyService));
+		instantiationService.stub(IContextKeyService, contextKeys);
+		const widget = disposables.add(instantiationService.createInstance(DiffEditorWidget, document.createElement('div'), {
+			ignoreTrimWhitespace: false,
+			renderGutterMenu: false
+		}, {
+			originalEditor: { contributions: [] },
+			modifiedEditor: { contributions: [] }
+		}));
+		const readBothSides = () => [widget.getOriginalEditor(), widget.getModifiedEditor()].map(editor =>
+			contextKeys.getContext(editor.getContainerDomNode()).getValue(EditorContextKeys.diffEditorShowWhitespaceDifferences.key)
+		);
+
+		const initial = readBothSides();
+		widget.updateOptions({ ignoreTrimWhitespace: true });
+		assert.deepStrictEqual({ initial, updated: readBothSides() }, { initial: [true, true], updated: [false, false] });
+	});
+
 	for (const renderSideBySide of [true, false]) {
 		test(`compact disclosures expand and collapse with a persistent keyboard target (side by side: ${renderSideBySide})`, async () => {
-			const services = new ServiceCollection();
-			services.set(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
-			services.set(IEditorProgressService, new class extends mock<IEditorProgressService>() {
-				override show() { return emptyProgressRunner; }
-			}());
-			services.set(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
-			const instantiationService = createCodeEditorServices(disposables, services);
+			const instantiationService = createDiffEditorServices();
 			const container = document.createElement('div');
 			document.body.appendChild(container);
 			disposables.add(toDisposable(() => container.remove()));

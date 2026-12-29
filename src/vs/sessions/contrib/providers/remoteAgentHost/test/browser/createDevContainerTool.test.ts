@@ -6,8 +6,10 @@
 import assert from 'assert';
 import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../../../base/common/event.js';
 import { createCommandUri, MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
+import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -15,19 +17,22 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/timeTrave
 import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../../platform/contextkey/browser/contextKeyService.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
-import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ChatContextKeys } from '../../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { ToolConfirmKind, ToolDeniedReason } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { ISessionsProvidersChangeEvent, ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEnvironmentCreateOptions, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, ICreatedDevContainerEnvironment, IDevContainerAgentHostService, IDevContainerEnvironmentCreateOptions, LocalDevContainerEnvironmentHost } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IChat, ISession } from '../../../../../../workbench/services/sessions/common/session.js';
 import { IRemoteSessionService } from '../../../../remoteSessions/common/remoteSessions.js';
 import { CreateDevContainerTool, ShowDevContainerEnvironmentLogCommandId } from '../../browser/createDevContainerTool.js';
 
 suite('CreateDevContainerTool', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const workspaceUri = URI.parse('vscode-agent-host://container/file/-/workspaces/dev-container');
 	/** The chat that invokes the tool, in a session of the provider named by its path. */
@@ -39,13 +44,14 @@ suite('CreateDevContainerTool', () => {
 	});
 	const asLink = (message: unknown) => message instanceof MarkdownString ? { value: message.value, isTrusted: message.isTrusted } : message;
 
-	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean; readonly wslc?: boolean; readonly createFailure?: Error } = {}) {
+	function setup(options: { readonly hosts?: readonly string[]; readonly handoff?: boolean; readonly wslc?: boolean; readonly appleContainer?: boolean; readonly createFailure?: Error } = {}) {
 		const configuration = new TestConfigurationService({
 			[RemoteAgentHostsEnabledSettingId]: true,
 			[DevContainerAgentHostEnabledSettingId]: true,
 			[DevContainerEnvironmentsEnabledSettingId]: true,
 			[DevContainerHandoffEnabledSettingId]: options.handoff ?? true,
 			[DevContainerWslcEnabledSettingId]: options.wslc ?? true,
+			[DevContainerAppleContainerEnabledSettingId]: options.appleContainer ?? false,
 		});
 		const container = upcastPartial<IAgentHostSessionsProvider>({
 			id: 'agenthost-container',
@@ -68,6 +74,7 @@ suite('CreateDevContainerTool', () => {
 		const events: { readonly eventName: string; readonly data: unknown }[] = [];
 		let rejections: readonly string[] = ['No usable agents have been advertised.'];
 		const environmentHosts = observableValue<ReadonlySet<string>>('hosts', new Set(options.hosts ?? [LocalDevContainerEnvironmentHost, 'ssh:build']));
+		const providersChanged = store.add(new Emitter<ISessionsProvidersChangeEvent>());
 		const devContainerService = upcastPartial<IDevContainerAgentHostService>({
 			environmentHosts,
 			createEnvironment: async (sourceAddress: string, createOptions: IDevContainerEnvironmentCreateOptions): Promise<ICreatedDevContainerEnvironment> => {
@@ -85,6 +92,7 @@ suite('CreateDevContainerTool', () => {
 		const tool = new CreateDevContainerTool(
 			devContainerService,
 			upcastPartial<ISessionsProvidersService>({
+				onDidChangeProviders: providersChanged.event,
 				getProviders: () => providers,
 				getProvider: <T extends ISessionsProvider>(id: string) => providers.find(provider => provider.id === id) as ISessionsProvider | undefined as T | undefined,
 			}),
@@ -107,7 +115,7 @@ suite('CreateDevContainerTool', () => {
 		);
 		const becomeReady = () => { rejections = []; };
 		const disconnect = (address: string) => environmentHosts.set(new Set([...environmentHosts.get()].filter(host => host !== address)), undefined);
-		return { tool, configuration, created, createdEngines, trusted, readinessChecks, events, becomeReady, disconnect };
+		return { tool, configuration, created, createdEngines, trusted, readinessChecks, events, becomeReady, disconnect, environmentHosts, providers, providersChanged };
 	}
 
 	async function prepare(tool: CreateDevContainerTool, parameters: unknown, originatingChatResource?: URI) {
@@ -124,6 +132,32 @@ suite('CreateDevContainerTool', () => {
 		await tool.prepareToolInvocation({ toolCallId: 'call', parameters, chatSessionResource: undefined, originatingChatResource }, CancellationToken.None);
 		return tool.invoke({ callId: 'call', toolId: tool.getToolData().id, parameters, originatingChatResource, context: undefined }, async () => 0, { report: step => report(step.message) }, CancellationToken.None);
 	}
+
+	test('is offered to agents only while this computer or a connected host can run Dev Containers, which becomes known after startup', () => {
+		const { tool, configuration, environmentHosts, providers, providersChanged } = setup({ hosts: [] });
+		const contextKeyService = store.add(new ContextKeyService(configuration));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		store.add(tool.bindHostAvailableContext(contextKeyService));
+		const offered = () => contextKeyService.contextMatchesRules(tool.getToolData().when);
+		const beforeDetection = offered();
+		environmentHosts.set(new Set([LocalDevContainerEnvironmentHost]), undefined);
+		const detectedHere = offered();
+		// A host counts once its provider is registered, as for the host IDs the tool accepts.
+		environmentHosts.set(new Set(['ssh:new']), undefined);
+		const withoutProvider = offered();
+		const provider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-new', label: 'New', remoteAddress: 'ssh:new' });
+		providers.push(provider);
+		providersChanged.fire({ added: [provider], removed: [] });
+		const connected = offered();
+		environmentHosts.set(new Set(), undefined);
+		assert.deepStrictEqual({ beforeDetection, detectedHere, withoutProvider, connected, noneLeft: offered() }, {
+			beforeDetection: false,
+			detectedHere: true,
+			withoutProvider: false,
+			connected: true,
+			noneLeft: false,
+		});
+	});
 
 	test('resolves this computer by default, remote hosts by their list_agent_hosts ID, and explains unavailable hosts', async () => {
 		const { tool } = setup();
@@ -143,11 +177,12 @@ suite('CreateDevContainerTool', () => {
 			local: 'Creating Dev Container on This Computer',
 			remote: 'Creating Dev Container on Build',
 			unavailable: { error: 'Dev Containers cannot be created on agenthost-other now. Available hosts: [{"id":"local","label":"This Computer"},{"id":"agenthost-build","label":"Build"}]' },
-			ambiguous: { error: 'Neither Docker nor WSL containers are available on this computer. Choose a host: [{"id":"agenthost-build","label":"Build"},{"id":"agenthost-other","label":"Other"}]' },
+			ambiguous: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"},{"id":"agenthost-other","label":"Other"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
 			// A remote host is only used when requested or when the session runs there.
-			onlyRemote: { error: 'Neither Docker nor WSL containers are available on this computer. Choose a host: [{"id":"agenthost-build","label":"Build"}]' },
-			noHosts: { error: 'No host can run Dev Containers. Start Docker or install WSL containers on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.' },
-			disabled: { error: 'Creating Dev Containers is disabled.' },
+			onlyRemote: { error: 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
+			// The tool is not offered without hosts, but a call can race with the last host disappearing.
+			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			disabled: { error: 'Creating Dev Containers is disabled in the settings. Do not call this tool again unless the user enables it.' },
 			invalid: { error: 'The input must be an object with optional host and engine strings.' },
 		});
 	});
@@ -270,7 +305,7 @@ suite('CreateDevContainerTool', () => {
 		}, {
 			configured: 'Create a Dev Container from the Ubuntu base image on This Computer? It keeps its files in a container volume until you delete it in Remote Environments.',
 			requested: 'Create a Dev Container from the Ubuntu base image on This Computer with WSL containers? It keeps its files in a container volume until you delete it in Remote Environments.',
-			invalid: { error: 'engine must be docker or wslc.' },
+			invalid: { error: 'engine must be docker, wslc or appleContainer.' },
 		});
 		await confirmAndInvoke(tool, {}, undefined);
 		await confirmAndInvoke(tool, { engine: 'wslc' }, undefined);
@@ -286,7 +321,7 @@ suite('CreateDevContainerTool', () => {
 		await configuration.setUserConfiguration(DevContainerWslcEnabledSettingId, false);
 		const confirmed = await tool.invoke({ callId: 'call', toolId: tool.getToolData().id, parameters, originatingChatResource: undefined, context: undefined }, async () => 0, { report: () => { } }, CancellationToken.None)
 			.then(() => 'created', error => ({ error: (error as Error).message }));
-		const disabled = { error: 'New Dev Containers cannot use WSL containers (wslc) while chat.agentHost.devContainer.wslc.enabled is disabled.' };
+		const disabled = { error: 'New Dev Containers cannot use WSL containers (wslc) while chat.agentHost.devContainer.wslc.enabled is disabled. Do not call this tool again with this engine; tell the user to enable chat.agentHost.devContainer.wslc.enabled or to choose another engine.' };
 		assert.deepStrictEqual({
 			confirmed,
 			requested: await prepare(tool, { engine: 'wslc' }),
@@ -298,8 +333,8 @@ suite('CreateDevContainerTool', () => {
 			confirmed: disabled,
 			requested: disabled,
 			docker: 'Creating Dev Container on This Computer',
-			onlyRemote: { error: 'Docker is not available on this computer. Choose a host: [{"id":"agenthost-build","label":"Build"}]' },
-			noHosts: { error: 'No host can run Dev Containers. Start Docker on this computer, or connect to an SSH, Tunnel, or WSL host that has Docker.' },
+			onlyRemote: { error: 'Docker is not available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker on this computer.' },
+			noHosts: { error: 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
 			created: [],
 		});
 	});
@@ -323,6 +358,53 @@ suite('CreateDevContainerTool', () => {
 			{ eventName, data: { status: 'failed', failureCategory: 'noHost', engineRequested: true, engine: undefined, hostKind: undefined, durationMs: undefined } },
 		]);
 	}));
+
+	test('reports calls whose confirmation the user declined once, with the host of the confirmation', async () => {
+		const { tool, events, created } = setup();
+		const decline = async (callId: string, parameters: Record<string, unknown>, ...reasons: ToolDeniedReason[]) => {
+			await tool.prepareToolInvocation({ toolCallId: callId, parameters, chatSessionResource: undefined, originatingChatResource: undefined }, CancellationToken.None);
+			for (const reason of reasons) {
+				tool.handleConfirmationDenied({ callId, toolId: tool.getToolData().id, parameters, context: undefined }, reason);
+			}
+		};
+		await decline('skipped', { host: 'agenthost-build', engine: 'docker' }, { type: ToolConfirmKind.Skipped, source: 'user' }, { type: ToolConfirmKind.Skipped, source: 'user' });
+		await decline('denied', { host: 'local' }, { type: ToolConfirmKind.Denied, source: 'user' });
+		// Not declined by the user: the request was cancelled, or a hook denied the call.
+		await decline('cancelled', {}, { type: ToolConfirmKind.Denied });
+		await decline('hook', {}, { type: ToolConfirmKind.Denied, source: 'hook' });
+		const eventName = 'vscodeAgents.devContainer/handoff';
+		assert.deepStrictEqual({ events, created }, {
+			events: [
+				{ eventName, data: { status: 'declined', failureCategory: undefined, engineRequested: true, engine: undefined, hostKind: 'ssh', durationMs: undefined } },
+				{ eventName, data: { status: 'declined', failureCategory: undefined, engineRequested: false, engine: undefined, hostKind: 'local', durationMs: undefined } },
+			],
+			created: [],
+		});
+	});
+
+	test('creates Dev Containers with Apple container only while new Dev Containers can use it, and suggests it for missing hosts on macOS', async () => {
+		const { tool, configuration, createdEngines, becomeReady } = setup();
+		becomeReady();
+		const parameters = { engine: 'appleContainer' };
+		const off = await prepare(tool, parameters);
+		await configuration.setUserConfiguration(DevContainerAppleContainerEnabledSettingId, true);
+		const on = await prepare(tool, parameters);
+		await confirmAndInvoke(tool, parameters, undefined);
+		assert.deepStrictEqual({
+			off,
+			on,
+			createdEngines,
+			onlyRemote: await prepare(setup({ hosts: ['ssh:build'], appleContainer: true }).tool, {}),
+			noHosts: await prepare(setup({ hosts: [], appleContainer: true }).tool, {}),
+		}, {
+			off: { error: 'New Dev Containers cannot use Apple container (appleContainer) while chat.agentHost.devContainer.appleContainer.enabled is disabled. Do not call this tool again with this engine; tell the user to enable chat.agentHost.devContainer.appleContainer.enabled or to choose another engine.' },
+			on: 'Creating Dev Container on This Computer',
+			createdEngines: [{ origin: 'agentTool', engine: 'appleContainer', promptForEngine: false }],
+			// Apple container only runs on macOS.
+			onlyRemote: { error: isMacintosh ? 'Neither Docker nor Apple container is available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or Apple container on this computer.' : 'Neither Docker nor WSL containers are available on this computer. Hosts that can run Dev Containers: [{"id":"agenthost-build","label":"Build"}]. Call this tool again only with `host` set to one of their IDs, or tell the user to install Docker or WSL containers on this computer.' },
+			noHosts: { error: isMacintosh ? 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or Apple container on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' : 'No host can run Dev Containers. Do not call this tool again until the user has fixed this: tell them to install Docker or WSL containers on this computer, or to connect to an SSH, Tunnel, or WSL host that has Docker.' },
+		});
+	});
 
 	test('guides the agent to continue with create_remote_session and not to retry blindly', () => {
 		const { tool } = setup();

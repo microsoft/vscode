@@ -6,7 +6,7 @@
 import { addDisposableListener, EventType } from '../../../../../base/browser/dom.js';
 import { IMouseWheelEvent, StandardWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../../base/common/observable.js';
+import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
@@ -24,6 +24,11 @@ import { PromptTimelineStickyHeader } from './promptTimelineStickyHeader.js';
 const HARD_WHEEL_DISTANCE = 20;
 /** Rolling window for the wheel-velocity accumulator; a pause longer than this resets it. */
 const WHEEL_WINDOW_MS = 120;
+/**
+ * How much wider than usual the left padding of queued and steering messages is beside the gutter rail, which makes
+ * room for their drag handle. Must match the `.pending-request` padding in promptTimeline.css.
+ */
+const GUTTER_PENDING_REQUEST_EXTRA_PADDING = 12;
 
 /**
  * Whether a widget can host the timeline at all: it needs a full chat transcript pinned under the top
@@ -82,6 +87,13 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 	/** Holds the model and every surface's wiring while at least one surface is enabled. */
 	private readonly _enablement = this._register(new DisposableStore());
 
+	private readonly _gutterHandle = observableValue<HTMLElement | undefined>(this, undefined);
+	/**
+	 * The resting handle of the rail while it sits in the transcript's left gutter, for overlays beside the transcript
+	 * to keep clear of. It is hidden while the transcript has too few prompts or too little width for it.
+	 */
+	readonly gutterHandle: IObservable<HTMLElement | undefined> = this._gutterHandle;
+
 	constructor(
 		private readonly widget: IChatWidget,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
@@ -112,6 +124,7 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		if (railStyle !== 'off' || stickyEnabled) {
 			this._createFeature(railStyle, stickyEnabled);
 		}
+		(this.widget as ChatWidget).setPendingRequestExtraHorizontalPadding(railStyle === 'gutter' ? GUTTER_PENDING_REQUEST_EXTRA_PADDING : 0);
 	}
 
 	/**
@@ -127,7 +140,7 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		// The host class provides the positioning context and layout variables both surfaces anchor to.
 		const host = this.widget.domNode;
 		host.classList.add('prompt-timeline-host');
-		this._enablement.add(toDisposable(() => host.classList.remove('prompt-timeline-host', 'prompt-timeline-with-rail', 'prompt-timeline-with-gutter')));
+		this._enablement.add(toDisposable(() => host.classList.remove('prompt-timeline-host', 'prompt-timeline-with-rail', 'prompt-timeline-with-gutter', 'prompt-timeline-with-gutter-handle')));
 
 		if (railStyle !== 'off') {
 			this._createRail(model, host, railStyle);
@@ -144,14 +157,22 @@ export class PromptTimelineWidgetContrib extends Disposable implements IChatWidg
 		this._enablement.add(observePromptTimelineHostWidth(this.widget as ChatWidget, host, rail));
 		// The ruler reserves room beside the transcript's right scrollbar. The gutter rail lives in the
 		// left gutter, which the Agents window's centered rows already leave room for; elsewhere the host
-		// is marked so the transcript widens that gutter.
+		// is marked so the transcript widens that gutter. The drag handle of queued messages makes room
+		// for the rail in every window.
 		if (railStyle === 'ruler') {
 			host.classList.add('prompt-timeline-with-rail');
-		} else if (!this.environmentService.isSessionsWindow) {
-			host.classList.add('prompt-timeline-with-gutter');
+		} else {
+			host.classList.add('prompt-timeline-with-gutter-handle');
+			if (!this.environmentService.isSessionsWindow) {
+				host.classList.add('prompt-timeline-with-gutter');
+			}
 		}
 		host.appendChild(rail.domNode);
 		this._enablement.add(toDisposable(() => rail.domNode.remove()));
+		if (rail instanceof PromptTimelineGutterRail) {
+			this._gutterHandle.set(rail.handle, undefined);
+			this._enablement.add(toDisposable(() => this._gutterHandle.set(undefined, undefined)));
+		}
 
 		this._enablement.add(rail.onDidSelect(requestId => model.reveal(requestId)));
 

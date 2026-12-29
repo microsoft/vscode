@@ -11,6 +11,8 @@ parameters:
   # builds of main and release/* branches pass true.
   - name: VSCODE_PRIVILEGED_CONNECTIONS
     type: boolean
+  - name: VSCODE_PUBLISH
+    type: boolean
 
 # Builds the agent SDK tarballs for ONE VS Code build, and (on real
 # publish runs) uploads them to the CDN, emits
@@ -70,7 +72,7 @@ steps:
 
   # The SDK validation pipeline (sdk-validation-build.yml) never publishes
   # and must not reference the vscode connection.
-  - ${{ if eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true) }}:
+  - ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
     - task: AzureCLI@2
       displayName: "Agent SDK: fetch CDN credentials"
       condition: and(succeeded(), eq(lower(variables['VSCODE_PUBLISH']), 'true'))
@@ -91,10 +93,11 @@ steps:
         exec { node build/agent-sdk/produce.ts --vscode-platform=${{ parameters.vscodePlatform }} --arch=$(VSCODE_ARCH) }
       env:
         AGENT_SDK_RESULTS_FILE: $(Build.SourcesDirectory)/.build/agent-sdk/${{ parameters.vscodePlatform }}-$(VSCODE_ARCH).json
-        AZURE_STORAGE_ACCOUNT: vscodeweb
-        AZURE_TENANT_ID: $(AZURE_TENANT_ID)
-        AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
-        AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
+        ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
+          AZURE_STORAGE_ACCOUNT: vscodeweb
+          AZURE_TENANT_ID: $(AZURE_TENANT_ID)
+          AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
+          AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
       displayName: "Agent SDK: build + upload"
 
   - ${{ if ne(parameters.vscodePlatform, 'win32') }}:
@@ -103,8 +106,9 @@ steps:
         node build/agent-sdk/produce.ts --vscode-platform=${{ parameters.vscodePlatform }} --arch=$(VSCODE_ARCH)
       env:
         AGENT_SDK_RESULTS_FILE: $(Build.SourcesDirectory)/.build/agent-sdk/${{ parameters.vscodePlatform }}-$(VSCODE_ARCH).json
-        AZURE_STORAGE_ACCOUNT: vscodeweb
-        AZURE_TENANT_ID: $(AZURE_TENANT_ID)
-        AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
-        AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
+        ${{ if and(eq(parameters.VSCODE_PRIVILEGED_CONNECTIONS, true), eq(parameters.VSCODE_PUBLISH, true)) }}:
+          AZURE_STORAGE_ACCOUNT: vscodeweb
+          AZURE_TENANT_ID: $(AZURE_TENANT_ID)
+          AZURE_CLIENT_ID: $(AZURE_CLIENT_ID)
+          AZURE_ID_TOKEN: $(AZURE_ID_TOKEN)
       displayName: "Agent SDK: build + upload"

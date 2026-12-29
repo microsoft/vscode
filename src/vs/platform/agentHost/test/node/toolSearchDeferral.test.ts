@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { NON_DEFERRED_CLIENT_TOOL_NAMES, searchToolsWithoutClient } from '../../node/copilot/toolSearchDeferral.js';
+import { describeToolSearchResult, NON_DEFERRED_CLIENT_TOOL_NAMES } from '../../node/copilot/toolSearchDeferral.js';
 import { CLIENT_TOOL_SEARCH_REFERENCE_NAME, RUNTIME_TOOL_SEARCH_TOOL_NAME } from '../../common/toolSearchConstants.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 
@@ -12,29 +12,23 @@ suite('toolSearchDeferral', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	suite('searchToolsWithoutClient', () => {
-		test('loads exactly named tools, otherwise lists the loadable names', () => {
-			const preamble = 'No client is connected, so tool search only matches exact tool names and client tools are unavailable.';
-			const candidates = [
-				{ name: 'list_sessions', description: 'List the agent sessions on this host.' },
-				{ name: 'readAgentMergeCI', description: 'Read CI diagnostics for failed required checks.' },
-				{ name: 'rerunAgentMergeWorkflow', description: 'Rerun a GitHub Actions workflow for a failed required check.' },
-			];
-			assert.deepStrictEqual(
-				[
-					searchToolsWithoutClient('readAgentMergeCI rerunAgentMergeWorkflow', candidates),
-					searchToolsWithoutClient('Use `RERUNAGENTMERGEWORKFLOW`, then list_sessions.', candidates),
-					searchToolsWithoutClient('rerun the failed workflow', candidates),
-					searchToolsWithoutClient('readAgentMergeCI', []),
-				],
-				[
-					{ toolNames: ['readAgentMergeCI', 'rerunAgentMergeWorkflow'], textResultForLlm: `${preamble} Loaded: readAgentMergeCI, rerunAgentMergeWorkflow.` },
-					{ toolNames: ['rerunAgentMergeWorkflow', 'list_sessions'], textResultForLlm: `${preamble} Loaded: rerunAgentMergeWorkflow, list_sessions.` },
-					{ toolNames: [], textResultForLlm: `${preamble} No tool name matched. Search again with the exact name of one of these tools: list_sessions, readAgentMergeCI, rerunAgentMergeWorkflow.` },
-					{ toolNames: [], textResultForLlm: `${preamble} No other deferred tools can be loaded.` },
-				],
-			);
-		});
+	test('describes matches, misses and missing client tools to the model', () => {
+		const candidates = [{ name: 'list_sessions', description: '' }, { name: 'readAgentMergeCI', description: '' }];
+		assert.deepStrictEqual([
+			describeToolSearchResult(['list_sessions'], candidates, false),
+			describeToolSearchResult([], candidates, false),
+			describeToolSearchResult([], [], false),
+			describeToolSearchResult(['list_sessions'], candidates, true),
+			describeToolSearchResult([], candidates, true),
+			describeToolSearchResult([], [], true),
+		], [
+			'["list_sessions"]',
+			'No tool matched. Search again with the exact name of one of these tools: list_sessions, readAgentMergeCI.',
+			'No other deferred tools can be loaded.',
+			'No client is connected, so client tools are unavailable. Loaded: list_sessions.',
+			'No client is connected, so client tools are unavailable. No tool matched. Search again with the exact name of one of these tools: list_sessions, readAgentMergeCI.',
+			'No client is connected, so client tools are unavailable. No other deferred tools can be loaded.',
+		]);
 	});
 
 	suite('constants', () => {

@@ -50,6 +50,7 @@ import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 let sessionCounter = 0;
 
@@ -66,7 +67,7 @@ function createProviderService(getAutonomousSessionConfig: NonNullable<IAgent['g
 	}();
 }
 
-const noopGitService = new class extends mock<IAgentHostGitService>() {
+const noopGitService = new class extends TestAgentHostGitService {
 	override async getCurrentBranchName(directory: URI): Promise<string | undefined> { return directory.toString() === OTHER_REPOSITORY ? 'feature-tools' : 'feature'; }
 	override async getRepositoryRoot(): Promise<URI | undefined> { return undefined; }
 }();
@@ -1870,7 +1871,7 @@ suite('AgentMergeController', () => {
 			createTestChatOwnershipService(stateManager),
 			configurationService,
 			gitStateService,
-			new class extends mock<IAgentHostGitService>() {
+			new class extends TestAgentHostGitService {
 				override async getCurrentBranchName(): Promise<string | undefined> { return undefined; }
 			}(),
 			createTestGitHubService(),
@@ -2082,7 +2083,7 @@ suite('AgentMergeController', () => {
 		const stateManager = disposables.add(new AgentHostStateManager(logService));
 		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
 		configurationService.updateRootConfig({ [AgentMergeConfigKey.Enabled]: true });
-		const gitService = new class extends mock<IAgentHostGitService>() {
+		const gitService = new class extends TestAgentHostGitService {
 			override async getCurrentBranchName(): Promise<string | undefined> { return 'feature'; }
 			override async getRepositoryRoot(): Promise<URI | undefined> { return undefined; }
 		}();
@@ -2166,7 +2167,7 @@ suite('AgentMergeController', () => {
 		const notices: { readonly chat: string; readonly kind: AgentSystemNotificationKind; readonly content: string }[] = [];
 		const refreshes = { count: 0 };
 		const snapshot = observableValue('pullRequestSnapshot', initialSnapshot);
-		const gitService = new class extends mock<IAgentHostGitService>() {
+		const gitService = new class extends TestAgentHostGitService {
 			override getCurrentBranchName(directory: URI): Promise<string | undefined> { return noopGitService.getCurrentBranchName(directory); }
 			override async getRepositoryRoot(): Promise<URI | undefined> { return undefined; }
 		}();
@@ -2454,7 +2455,7 @@ suite('AgentMergeController', () => {
 			createTestChatOwnershipService(stateManager),
 			configurationService,
 			gitStateService,
-			new class extends mock<IAgentHostGitService>() {
+			new class extends TestAgentHostGitService {
 				override async getCurrentBranchName(): Promise<string | undefined> { return branchName; }
 			}(),
 			createTestGitHubService(),

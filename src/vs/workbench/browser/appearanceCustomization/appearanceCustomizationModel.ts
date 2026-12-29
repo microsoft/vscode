@@ -15,14 +15,10 @@ export type AppearanceCustomizationControl = 'name' | 'color' | 'icon';
 
 export const enum AppearanceCustomizationSettings {
 	ENABLED = 'workbench.appearanceCustomization.enabled',
-	LAYOUT = 'workbench.appearanceCustomization.layout',
 }
 
 /** Whether session groups, sections and terminals offer the appearance items, see {@link AppearanceCustomizationSettings.ENABLED}. */
 export const AppearanceCustomizationEnabledContext = ContextKeyExpr.equals(`config.${AppearanceCustomizationSettings.ENABLED}`, true);
-
-/** Whether context menus offer one combined Appearance item or separate Change Color and Change Icon items. */
-export type AppearanceCustomizationLayout = 'combined' | 'separate';
 
 export interface IAppearanceCustomizationPatch {
 	readonly name?: string;
@@ -40,7 +36,6 @@ export interface IAppearanceCustomizationSummary {
 	readonly keyboardInteractionCount: number;
 	readonly usedIconFilter: boolean;
 	readonly usedCustomColor: boolean;
-	readonly layout: AppearanceCustomizationLayout;
 	readonly durationMs: number;
 }
 
@@ -99,7 +94,6 @@ export class AppearanceCustomizationModel {
 	private keyboardInteractions = 0;
 	usedIconFilter = false;
 	usedCustomColor = false;
-	layout: AppearanceCustomizationLayout = 'separate';
 	name: string | undefined;
 	icon: AppearanceCustomizationValue;
 	color: AppearanceCustomizationValue;
@@ -136,6 +130,18 @@ export class AppearanceCustomizationModel {
 		this.options.apply(changed);
 		Object.assign(this, changed);
 		this._onDidChange.fire();
+	}
+
+	/** Takes values the host changed itself, without applying them again. */
+	sync(appearance: { readonly icon: AppearanceCustomizationValue; readonly color: AppearanceCustomizationValue; readonly name?: string }): void {
+		if (appearance.icon !== this.icon || appearance.color !== this.color || (appearance.name !== undefined && appearance.name !== this.name)) {
+			this.icon = appearance.icon;
+			this.color = appearance.color;
+			if (appearance.name !== undefined) {
+				this.name = appearance.name;
+			}
+			this._onDidChange.fire();
+		}
 	}
 
 	isDefaultProperty(property: AppearanceCustomizationProperty): boolean {
@@ -184,7 +190,6 @@ export class AppearanceCustomizationModel {
 			keyboardInteractionCount: this.keyboardInteractions,
 			usedIconFilter: this.usedIconFilter,
 			usedCustomColor: this.usedCustomColor,
-			layout: this.layout,
 			durationMs: this.stopwatch.elapsed(),
 		};
 	}

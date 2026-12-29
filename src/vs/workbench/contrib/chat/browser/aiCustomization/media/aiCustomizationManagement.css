@@ -2409,8 +2409,22 @@ per-word capitalization does not survive translation. */
 	line-height: 1.4;
 }
 
-.plugin-marketplaces-widget .marketplace-list-item-actions {
+.plugin-marketplaces-widget .marketplace-list-item-actions,
+.plugin-marketplaces-widget .marketplace-list-item-auto-update {
 	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+}
+
+.plugin-marketplaces-widget .marketplace-list-item-auto-update > .codicon {
+	color: var(--vscode-descriptionForeground);
+}
+
+.plugin-marketplaces-widget .marketplace-list-item-auto-update-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body2);
+	white-space: nowrap;
 }
 
 .plugin-marketplaces-widget .marketplaces-message {

@@ -171,10 +171,6 @@ extends:
                   displayName: Debian 13 arm64
                   container: debian-13
                   arch: arm64
-                - name: debian_12_arm32
-                  displayName: Debian 12 arm32
-                  container: debian-12
-                  arch: arm
                 - name: debian_12_arm64
                   displayName: Debian 12 arm64
                   container: debian-12
@@ -195,18 +191,10 @@ extends:
                   displayName: Red Hat UBI 9 arm64
                   container: redhat
                   arch: arm64
-                - name: ubuntu_22_04_arm32
-                  displayName: Ubuntu 22.04 arm32
-                  container: ubuntu-22
-                  arch: arm
                 - name: ubuntu_22_04_arm64
                   displayName: Ubuntu 22.04 arm64
                   container: ubuntu-22
                   arch: arm64
-                - name: ubuntu_24_04_arm32
-                  displayName: Ubuntu 24.04 arm32
-                  container: ubuntu-24
-                  arch: arm
                 - name: ubuntu_24_04_arm64
                   displayName: Ubuntu 24.04 arm64
                   container: ubuntu-24

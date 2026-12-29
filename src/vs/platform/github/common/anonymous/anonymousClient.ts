@@ -7,6 +7,7 @@ import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { IApiRequestProvider } from '../client/request.js';
 import { ContentClient } from '../content/contentClient.js';
 import { CoreClient } from '../core/coreClient.js';
+import { OrganizationsClient } from '../core/organizationsClient.js';
 import { SearchClient } from '../core/searchClient.js';
 import { GistsClient } from '../gists/gistsClient.js';
 import { GitHubRequestError } from '../githubTypes.js';
@@ -16,6 +17,7 @@ export class AnonymousClient extends Disposable implements IGitHubAnonymousClien
 	readonly content: IGitHubAnonymousClient['content'];
 	readonly gist: IGitHubAnonymousClient['gist'];
 	readonly search: IGitHubAnonymousClient['search'];
+	readonly organizations: IGitHubAnonymousClient['organizations'];
 
 	constructor(provider: IApiRequestProvider, rawContent: IApiRequestProvider | undefined, lifetime: IDisposable) {
 		super();
@@ -30,5 +32,7 @@ export class AnonymousClient extends Disposable implements IGitHubAnonymousClien
 		});
 		const search = new SearchClient(core);
 		this.search = { issues: (query, cancellationToken, options) => search.issues(query, cancellationToken, options) };
+		const organizations = new OrganizationsClient(core);
+		this.organizations = { get: (org, cancellationToken, options) => organizations.get(org, cancellationToken, options) };
 	}
 }

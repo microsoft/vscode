@@ -958,4 +958,22 @@ suite('Agents Window workspace handoff', () => {
 			untrustedWithDraft: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
 		});
 	});
+
+	test('selects the editor window\'s folders rather than its workspace when the workspace file has the same folders in another order', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const client = URI.file('/work/client');
+		const server = URI.file('/work/server');
+		const select = async (known: readonly URI[]) => {
+			const harness = createHarness();
+			harness.openWorkspaceResult = async () => ({ uri: file, name: 'App', folders: known, owned: false });
+			await harness.openWorkspace({ file, folders: [client, server] });
+			const options = harness.selections[0]?.options;
+			return { workspaceConfig: options?.workspaceConfig?.uri.path, folders: options?.folders?.map(uri => uri.path) };
+		};
+
+		assert.deepStrictEqual({ same: await select([client, server]), reordered: await select([server, client]) }, {
+			same: { workspaceConfig: '/work/app.code-workspace', folders: undefined },
+			reordered: { workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+		});
+	});
 });

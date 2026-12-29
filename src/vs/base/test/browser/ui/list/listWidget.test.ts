@@ -55,6 +55,18 @@ suite('ListWidget', function () {
 		listWidget.focusPreviousPage();
 		await timeout(0);
 		assert.strictEqual(listWidget.getFocus()[0], 0, 'page down to previous page');
+
+		for (const [count, expectedDown, expectedUp] of [[2, 29, 10], [3, 39, 0]]) {
+			listWidget.scrollTop = 0;
+			listWidget.setFocus([9]);
+			await Promise.all(range(count).map(() => listWidget.focusNextPage()));
+			const afterPageDown = listWidget.getFocus()[0];
+
+			listWidget.scrollTop = 600;
+			listWidget.setFocus([30]);
+			await Promise.all(range(count).map(() => listWidget.focusPreviousPage()));
+			assert.deepStrictEqual({ afterPageDown, afterPageUp: listWidget.getFocus()[0] }, { afterPageDown: expectedDown, afterPageUp: expectedUp });
+		}
 	});
 
 	test('Page up and down with item taller than viewport #149502', async function () {
@@ -241,6 +253,23 @@ suite('ListWidget', function () {
 			'.monaco-list.test-list:not(.drop-target):not(.dragging) .monaco-list-row:is(:hover, .hovered):not(.selected):not(.focused) { background-color: red; }',
 			'.monaco-list.test-list:not(.drop-target):not(.dragging) .monaco-list-row:is(:hover, .hovered):not(.selected):not(.focused) { color:  white; }',
 			'.monaco-list.test-list .monaco-list-row:is(:hover, .hovered) { outline: 1px dashed blue; outline-offset: -1px; }',
+		]);
+	});
+
+	test('styles a drop-target row with the hover outline', function () {
+		const styleElement = document.createElement('style');
+		new DefaultStyleController(styleElement, 'test-list').style({
+			...unthemedListStyles,
+			listDropOverBackground: 'black',
+			listHoverOutline: 'blue',
+		});
+
+		const dropTargetRules = (styleElement.textContent ?? '').split('\n').filter(rule => rule.includes('.drop-target,') || rule.includes('.drop-target {')).map(rule => rule.trim());
+		assert.deepStrictEqual(dropTargetRules, [
+			'.monaco-list.test-list.drop-target,',
+			'.monaco-list.test-list .monaco-list-rows.drop-target,',
+			'.monaco-list.test-list .monaco-list-row.drop-target { background-color: black !important; color: inherit !important; }',
+			'.monaco-list.test-list .monaco-list-row.drop-target { outline: 1px dashed blue; outline-offset: -1px; }',
 		]);
 	});
 });

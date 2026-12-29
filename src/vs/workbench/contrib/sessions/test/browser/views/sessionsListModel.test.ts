@@ -153,7 +153,6 @@ suite('Sessions - SessionsListModel', () => {
 			pendingSessionMoves: new Map(),
 			showNavigationShortcuts: false,
 			showAutomations: false,
-			showCustomizations: false,
 			showsCanvasesSection: false,
 			canvasesSection: undefined,
 			pinnedCanvasSections: [],

@@ -1102,6 +1102,11 @@ export class ChatSessionsService extends Disposable implements IChatSessionsServ
 		return provider.provideChatInputCompletions(sessionResource, params, token);
 	}
 
+	async requestInputSuggestion(sessionResource: URI): Promise<boolean | undefined> {
+		const sessionType = getChatSessionType(sessionResource);
+		return this._contentProviders.get(this._resolveToPrimaryType(sessionType) || sessionType)?.requestInputSuggestion?.(sessionResource);
+	}
+
 	resolveChatResponseUri(sessionResource: URI, href: string, kind: 'link' | 'image'): string {
 		const sessionType = getChatSessionType(sessionResource);
 		const resolvedType = this._resolveToPrimaryType(sessionType) || sessionType;

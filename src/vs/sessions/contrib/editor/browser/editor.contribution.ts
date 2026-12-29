@@ -29,6 +29,7 @@ import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { IAgentWorkbenchLayoutService } from '../../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopLayoutContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { MAXIMIZE_EDITOR_AREA_COMMAND_ID, RESTORE_EDITOR_AREA_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { CustomViewVisibleContext, EditorMaximizedContext } from '../../../common/agentsWindowContextKeys.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -144,7 +145,7 @@ class DesktopAddTabContribution extends Disposable implements IWorkbenchContribu
 registerWorkbenchContribution2(DesktopAddTabContribution.ID, DesktopAddTabContribution, WorkbenchPhase.BlockStartup);
 
 class MaximizeMainEditorPartAction extends Action2 {
-	static readonly ID = 'workbench.action.agentSessions.maximizeMainEditorPart';
+	static readonly ID = MAXIMIZE_EDITOR_AREA_COMMAND_ID;
 
 	constructor() {
 		super({
@@ -189,7 +190,7 @@ class MaximizeMainEditorPartAction extends Action2 {
 registerAction2(MaximizeMainEditorPartAction);
 
 class RestoreMainEditorPartAction extends Action2 {
-	static readonly ID = 'workbench.action.agentSessions.restoreMainEditorPart';
+	static readonly ID = RESTORE_EDITOR_AREA_COMMAND_ID;
 
 	constructor() {
 		super({

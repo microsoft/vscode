@@ -109,6 +109,7 @@ function getIncludeExcludeDisplayValue(element: SettingsTreeSettingElement): IIn
 					data: key
 				},
 				sibling,
+				isDefault: !element.isConfigured || !Object.hasOwn(element.scopeValue ?? {}, key),
 				elementType: element.valueType,
 				source
 			};
@@ -1706,23 +1707,25 @@ abstract class SettingIncludeExcludeRenderer extends AbstractSettingRenderer imp
 		if (template.context) {
 			const newValue = { ...template.context.scopeValue };
 
-			// first delete the existing entry, if present
 			if (e.type !== 'add') {
-				if (e.originalItem.value.data.toString() in template.context.defaultValue) {
-					// delete a default by overriding it
-					newValue[e.originalItem.value.data.toString()] = false;
+				const key = e.originalItem.value.data.toString();
+				// Removing an override restores the default, but renaming it replaces the default.
+				const disableDefault = e.type === 'remove' ? e.originalItem.isDefault : Object.hasOwn(template.context.defaultValue, key);
+				if (disableDefault) {
+					newValue[key] = false;
 				} else {
-					delete newValue[e.originalItem.value.data.toString()];
+					delete newValue[key];
 				}
 			}
 
 			// then add the new or updated entry, if present
 			if (e.type === 'change' || e.type === 'add' || e.type === 'move') {
-				if (e.newItem.value.data.toString() in template.context.defaultValue && !e.newItem.sibling) {
+				const key = e.newItem.value.data.toString();
+				if (Object.hasOwn(template.context.defaultValue, key) && !e.newItem.sibling) {
 					// add a default by deleting its override
-					delete newValue[e.newItem.value.data.toString()];
+					delete newValue[key];
 				} else {
-					newValue[e.newItem.value.data.toString()] = e.newItem.sibling ? { when: e.newItem.sibling } : true;
+					newValue[key] = e.newItem.sibling ? { when: e.newItem.sibling } : true;
 				}
 			}
 
@@ -2636,7 +2639,7 @@ class SettingsTreeDelegate extends CachedListVirtualDelegate<SettingsTreeGroupCh
 	}
 }
 
-export class NonCollapsibleObjectTreeModel<T> extends ObjectTreeModel<T> {
+class NonCollapsibleObjectTreeModel<T> extends ObjectTreeModel<T> {
 	override isCollapsible(element: T): boolean {
 		return false;
 	}

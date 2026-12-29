@@ -16,6 +16,7 @@ import { ITerminalLogService } from '../../../../platform/terminal/common/termin
 import { TerminalLogService } from '../../../../platform/terminal/common/terminalLogService.js';
 import { registerTerminalPlatformConfiguration } from '../../../../platform/terminal/common/terminalPlatformConfiguration.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
+import { AppearanceEditor, AppearanceEditorInput } from '../../../browser/appearanceCustomization/appearanceEditor.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../../common/editor.js';
@@ -73,6 +74,10 @@ registerTerminalPlatformConfiguration();
 registerTerminalConfiguration(getFontSnippets);
 
 // Register editor/dnd contributions
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(AppearanceEditor, AppearanceEditor.ID, nls.localize('appearanceEditor', "Appearance Editor")),
+	[new SyncDescriptor(AppearanceEditorInput)],
+);
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(TerminalEditorInput.ID, TerminalInputSerializer);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(

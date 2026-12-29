@@ -219,7 +219,7 @@ type SidePanelToggleEvent = {
 type SidePanelToggleClassification = {
 	owner: 'sandy081';
 	comment: 'Tracks when the user toggles the Agents window side panel (editor area + auxiliary bar) open or closed.';
-	visible: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the side panel is now visible.' };
+	visible: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the side panel is now visible.' };
 };
 
 export function logSidePanelToggle(telemetryService: ITelemetryService, visible: boolean): void {
@@ -321,7 +321,7 @@ export type SessionWorkspaceActionKind = 'workspace' | 'group';
 export type SessionWorkspaceActionSource =
 	/** A sessions list header toolbar, row context menu, row double-click, or the list's own New Group. */
 	| 'sessionsList'
-	/** The New Session composer's workspace picker: a row's toolbar, a missing workspace's row, or Open Workspace from File... */
+	/** The New Session composer's workspace picker: a row's toolbar, a missing workspace's row, Open Workspace from File... or New Workspace... */
 	| 'picker'
 	/** The Workspace editor's Remove Workspace... for a missing workspace file. */
 	| 'workspaceEditor'

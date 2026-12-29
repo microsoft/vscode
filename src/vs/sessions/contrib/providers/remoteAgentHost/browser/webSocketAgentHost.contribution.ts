@@ -117,6 +117,7 @@ export class WebSocketAgentHostContribution extends EntryDrivenProviderContribut
 					this._remoteAgentHostService.reconnect(address, true);
 					await this._remoteAgentHostService.waitForConnection(address);
 				},
+				isUserDisconnected: () => readDisconnectedRemoteAgentHostAddresses(this._storageService).has(address),
 				disconnectOnDemand: async () => {
 					// Keeps the user's entry; marking it first keeps reconciliation from dialing it again.
 					setRemoteAgentHostDisconnected(this._storageService, address, true);
@@ -143,6 +144,7 @@ export class WebSocketAgentHostContribution extends EntryDrivenProviderContribut
 				this._remoteAgentHostService.reconnect(address, true);
 				await this._remoteAgentHostService.waitForConnection(address);
 			},
+			isUserDisconnected: () => this._extensionRemoteAgentHostsService.disconnectedAddresses.get().has(address),
 			disconnectOnDemand: async () => {
 				// Excluding the host from the connectable entries first keeps reconciliation from dialing it again.
 				this._extensionRemoteAgentHostsService.setDisconnected(address, true);

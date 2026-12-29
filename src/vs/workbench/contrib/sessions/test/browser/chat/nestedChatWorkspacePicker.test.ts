@@ -6,15 +6,15 @@
 import assert from 'assert';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
-import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { ISessionFolder, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISessionWorkspaceConfig } from '../../../../../services/sessions/common/session.js';
+import { IChat, ISession, ISessionFolder, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISessionWorkspaceConfig, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { INestedChatFolderInfo, INestedChatWorkspaceSupport } from '../../../common/sessionsProvider.js';
-import { getDefaultNestedChatFolder, getNestedChatFolderMark, getNestedChatFolderOptions, getNestedChatSessionWorkspace, NestedChatFolderChoice, toNestedChatWorkspace } from '../../../browser/chat/nestedChatWorkspacePicker.js';
+import { getDefaultNestedChatFolder, getNestedChatFolderMark, getNestedChatFolderOptions, getNestedChatFolders, getNestedChatSessionWorkspace, NestedChatFolderChoice, toNestedChatWorkspace } from '../../../browser/chat/nestedChatWorkspacePicker.js';
 
 suite('NestedChatWorkspacePicker', () => {
 
@@ -34,7 +34,7 @@ suite('NestedChatWorkspacePicker', () => {
 		return choice.kind === 'scratch' ? 'scratch' : choice.folder.path;
 	}
 
-	test('offers the session folder, recent folders, browsing and No Workspace per session and agent', () => {
+	test('offers the session folder, nested chats\' folders, recent folders, browsing and No Workspace per session and agent', () => {
 		const cases = {
 			workspaceSession: support(repo, true),
 			workspacelessSession: support(undefined, true),
@@ -42,14 +42,36 @@ suite('NestedChatWorkspacePicker', () => {
 			singleFolderWorkspacelessSession: support(undefined, false),
 		};
 		assert.deepStrictEqual(Object.fromEntries(Object.entries(cases).map(([name, value]) => {
-			const options = getNestedChatFolderOptions(value, { recentFolders: [URI.file('/recent'), repo, other], canOpenLocalFolder: true });
+			const options = getNestedChatFolderOptions(value, { chatFolders: [URI.file('/chat'), repo, URI.file('/chat')], recentFolders: [URI.file('/recent'), repo, other, URI.file('/chat')], canOpenLocalFolder: true });
 			return [name, { default: describe(getDefaultNestedChatFolder(value)), choices: options.choices.map(describe), browse: options.browseActions.length, openFolder: options.openFolder }];
 		})), {
-			workspaceSession: { default: '/repo', choices: ['/repo', '/recent', '/other', 'scratch'], browse: 1, openFolder: true },
-			workspacelessSession: { default: 'scratch', choices: ['/recent', '/repo', '/other', 'scratch'], browse: 1, openFolder: true },
+			workspaceSession: { default: '/repo', choices: ['/repo', '/chat', '/recent', '/other', 'scratch'], browse: 1, openFolder: true },
+			workspacelessSession: { default: 'scratch', choices: ['/chat', '/repo', '/recent', '/other', 'scratch'], browse: 1, openFolder: true },
 			singleFolderWorkspaceSession: { default: '/repo', choices: ['/repo'], browse: 0, openFolder: false },
 			singleFolderWorkspacelessSession: { default: 'scratch', choices: ['scratch'], browse: 0, openFolder: false },
 		});
+	});
+
+	test('offers the folders the session\'s sent, unarchived nested chats work in of their own', () => {
+		const chat = (name: string, status: SessionStatus, ownWorkingDirectories: readonly URI[] | undefined, isArchived = false) => upcastPartial<IChat>({
+			resource: URI.parse(`test:///session#${name}`),
+			status: constObservable(status),
+			isArchived: constObservable(isArchived),
+			...(ownWorkingDirectories ? { ownWorkingDirectories: constObservable(ownWorkingDirectories) } : {}),
+		});
+		const main = chat('', SessionStatus.Completed, [repo]);
+		const session = upcastPartial<ISession>({
+			mainChat: constObservable(main),
+			chats: constObservable([
+				main,
+				chat('worktree', SessionStatus.Completed, [URI.file('/worktree')]),
+				chat('inSessionFolder', SessionStatus.Completed, undefined),
+				chat('draft', SessionStatus.Untitled, [URI.file('/draft')]),
+				chat('archived', SessionStatus.Completed, [URI.file('/archived')], true),
+				chat('running', SessionStatus.InProgress, [other]),
+			]),
+		});
+		assert.deepStrictEqual(getNestedChatFolders(session).map(folder => folder.path), ['/worktree', '/other']);
 	});
 
 	test('marks only the session folder of a worktree session as the session\'s worktree', () => {
@@ -83,11 +105,7 @@ suite('NestedChatWorkspacePicker', () => {
 			{ root: other, workingDirectory: other, name: 'other', description: undefined },
 		];
 		const sessionWorkspace = (workspaceConfig: ISessionWorkspaceConfig | undefined, folders = sessionFolders) => upcastPartial<ISessionWorkspace>({ label: 'repo', folders, workspaceConfig });
-		const workspaces = (enabled: boolean, known: IRecentSessionWorkspace | undefined) => upcastPartial<ISessionWorkspacesService>({
-			enabled: constObservable(enabled),
-			workspaces: constObservable(known ? [known] : []),
-			getWorkspace: uri => known && isEqual(uri, known.uri) ? known : undefined,
-		});
+		const workspaces = (enabled: boolean, known: IRecentSessionWorkspace | undefined) => new TestSessionWorkspacesService(known ? [known] : [], enabled);
 		// Renamed, with another icon and a folder added after the session started, which the session does not have
 		const renamed: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [repo, other, URI.file('/added')], owned: true, icon: Codicon.rocket.id };
 		const present = (workspace: ISessionWorkspace | undefined, service: ISessionWorkspacesService) => {

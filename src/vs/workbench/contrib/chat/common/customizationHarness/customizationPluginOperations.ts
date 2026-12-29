@@ -22,6 +22,10 @@ export interface ICustomizationPlugin {
 	readonly scope: AICustomizationScope;
 	/** The marketplace the plugin was installed from, when it came from one. */
 	readonly marketplaceId?: string;
+	/** The plugin's name in the marketplace it was installed from. Set together with {@link marketplaceId}. */
+	readonly marketplacePlugin?: string;
+	/** The repository the plugin's source comes from. */
+	readonly repositoryUri?: URI;
 	/** Folder with the plugin's content, in the client's URI space, for listing and opening its customizations. */
 	readonly contentUri?: URI;
 	readonly enablement: ICustomizationEnablement;
@@ -92,9 +96,12 @@ export interface ICustomizationPluginOperations {
 	/**
 	 * Installs a plugin. The harness asks for any confirmation it requires,
 	 * such as trusting the source, and rejects with a cancellation error when
-	 * the user declines. The new plugin appears in {@link plugins}.
+	 * the user declines. The new plugin appears in {@link plugins}. Resolves
+	 * with the ID of the installed plugin when the harness knows it.
 	 */
-	install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void>;
+	install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<string | undefined>;
+	/** A localized message when `source` can't be installed as a `source` install. Absent when the harness doesn't validate sources up front. */
+	validateSource?(source: string): string | undefined;
 	/**
 	 * Updates one plugin, or every plugin with an update when no ID is given, and resolves with the labels of the
 	 * plugins that changed. Absent when the harness cannot update plugins.

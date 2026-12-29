@@ -90,6 +90,7 @@ interface IRemoteSessionSourceSettings {
 	/** Undefined when the chat's permissions could not be read; the target's default permissions apply then. */
 	readonly permission?: ISessionPermissionOption;
 	readonly mode?: string;
+	readonly sandboxEnabled?: boolean;
 }
 
 interface IRemoteSessionSettings {
@@ -546,7 +547,10 @@ export class RemoteSessionService implements IRemoteSessionService {
 				...(settings.mode ? { modeId: settings.mode } : {}),
 				// An empty draft configuration keeps the user's remembered or configured permissions and mode, which can
 				// be more permissive than the creating chat's, from seeding a setting this session leaves unset.
-				draftConfiguration: {},
+				// When the creating chat runs sandboxed, carry `sandboxEnabled: 'on'` so targets that support it stay sandboxed.
+				draftConfiguration: sourceSettings.sandboxEnabled
+					? { sessionTemplate: { config: { [SessionConfigKey.SandboxEnabled]: 'on' } } }
+					: {},
 				metadata,
 				onSessionCreated: async session => {
 					background = await this.backgroundChats.acquire(session.mainChat.get().resource, token);
@@ -624,9 +628,12 @@ export class RemoteSessionService implements IRemoteSessionService {
 				const config = provider.getSessionConfig(sessionId, source.chat.resource);
 				// The raw value, unlike the picker's mode property, also counts where the chat's schema offers unfamiliar modes.
 				const mode = config && (config.values[SessionConfigKey.Mode] ?? config.schema.properties[SessionConfigKey.Mode]?.default);
+				const sandboxEnabled = provider.getSessionSandboxEnabled?.(sessionId, source.chat.resource) === true
+					|| config?.values[SessionConfigKey.SandboxEnabled] === 'on';
 				return {
 					permission: provider.getPermissionOptionForSession?.(sessionId, source.chat.resource),
 					...(isString(mode) ? { mode } : {}),
+					...(sandboxEnabled ? { sandboxEnabled: true } : {}),
 				};
 			} finally {
 				lease.dispose();

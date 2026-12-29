@@ -62,6 +62,7 @@ export class MobileContextMenuService extends Disposable implements IContextMenu
 		}
 
 		this._showing = true;
+		resolved.onShow?.();
 		this._onDidShowContextMenu.fire();
 
 		showMobilePickerSheet(this.layoutService.mainContainer, localize('mobileContextMenu.title', "Actions"), items, {
@@ -81,6 +82,7 @@ export class MobileContextMenuService extends Disposable implements IContextMenu
 			}
 		}, error => {
 			this._showing = false;
+			resolved.onHide?.(true);
 			this._onDidHideContextMenu.fire();
 			onUnexpectedError(error);
 		});

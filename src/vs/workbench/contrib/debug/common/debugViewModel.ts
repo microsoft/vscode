@@ -6,7 +6,7 @@
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
-import { CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_FOCUSED_SESSION_IS_NO_DEBUG, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_LOADED_SCRIPTS_SUPPORTED, CONTEXT_MULTI_SESSION_DEBUG, CONTEXT_RESTART_FRAME_SUPPORTED, CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED, CONTEXT_SET_EXPRESSION_SUPPORTED, CONTEXT_SET_VARIABLE_SUPPORTED, CONTEXT_STEP_BACK_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_SUSPEND_DEBUGGEE_SUPPORTED, CONTEXT_TERMINATE_DEBUGGEE_SUPPORTED, CONTEXT_TERMINATE_THREADS_SUPPORTED, hasMultipleStackFrames, IDebugSession, IExpression, IExpressionContainer, IStackFrame, IThread, IViewModel } from './debug.js';
+import { CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED, CONTEXT_EXPRESSION_SELECTED, CONTEXT_FOCUSED_SESSION_IS_ATTACH, CONTEXT_FOCUSED_SESSION_IS_NO_DEBUG, CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, CONTEXT_JUMP_TO_CURSOR_SUPPORTED, CONTEXT_LOADED_SCRIPTS_SUPPORTED, CONTEXT_MULTI_SESSION_DEBUG, CONTEXT_RESTART_FRAME_SUPPORTED, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED, CONTEXT_SET_EXPRESSION_SUPPORTED, CONTEXT_SET_VARIABLE_SUPPORTED, CONTEXT_STEP_BACK_SUPPORTED, CONTEXT_STEP_INTO_TARGETS_SUPPORTED, CONTEXT_SUSPEND_DEBUGGEE_SUPPORTED, CONTEXT_TERMINATE_DEBUGGEE_SUPPORTED, CONTEXT_TERMINATE_THREADS_SUPPORTED, CONTEXT_VALUE_FORMAT_HEX, CONTEXT_VALUE_FORMATTING_SUPPORTED, hasMultipleStackFrames, IDebugSession, IExpression, IExpressionContainer, IStackFrame, IThread, IViewModel } from './debug.js';
 import { isSessionAttach } from './debugUtils.js';
 
 export class ViewModel extends Disposable implements IViewModel {
@@ -22,7 +22,7 @@ export class ViewModel extends Disposable implements IViewModel {
 	private readonly _onDidFocusStackFrame = this._register(new Emitter<{ stackFrame: IStackFrame | undefined; explicit: boolean; session: IDebugSession | undefined }>());
 	private readonly _onDidSelectExpression = this._register(new Emitter<{ expression: IExpression; settingWatch: boolean } | undefined>());
 	private readonly _onDidEvaluateLazyExpression = this._register(new Emitter<IExpressionContainer>());
-	private readonly _onWillUpdateViews = this._register(new Emitter<void>());
+	private readonly _onWillUpdateViews = this._register(new Emitter<boolean>());
 	private readonly _onDidChangeVisualization = this._register(new Emitter<{ original: IExpression; replacement: IExpression }>());
 	private readonly visualized = new WeakMap<IExpression, IExpression>();
 	private readonly preferredVisualizers = new Map</** cache key */ string, /* tree ID */ string>();
@@ -38,12 +38,15 @@ export class ViewModel extends Disposable implements IViewModel {
 	private setDataBreakpointAtByteSupported!: IContextKey<boolean>;
 	private setExpressionSupported!: IContextKey<boolean>;
 	private multiSessionDebug!: IContextKey<boolean>;
+	private sessionRequestIsAttach!: IContextKey<boolean>;
 	private terminateDebuggeeSupported!: IContextKey<boolean>;
 	private suspendDebuggeeSupported!: IContextKey<boolean>;
 	private terminateThreadsSupported!: IContextKey<boolean>;
 	private disassembleRequestSupported!: IContextKey<boolean>;
 	private focusedStackFrameHasInstructionPointerReference!: IContextKey<boolean>;
 	private threadHasMultipleStackFrames!: IContextKey<boolean>;
+	private valueFormattingSupported!: IContextKey<boolean>;
+	private valueFormatHex!: IContextKey<boolean>;
 
 	constructor(private contextKeyService: IContextKeyService) {
 		super();
@@ -60,12 +63,15 @@ export class ViewModel extends Disposable implements IViewModel {
 			this.setDataBreakpointAtByteSupported = CONTEXT_SET_DATA_BREAKPOINT_BYTES_SUPPORTED.bindTo(contextKeyService);
 			this.setExpressionSupported = CONTEXT_SET_EXPRESSION_SUPPORTED.bindTo(contextKeyService);
 			this.multiSessionDebug = CONTEXT_MULTI_SESSION_DEBUG.bindTo(contextKeyService);
+			this.sessionRequestIsAttach = CONTEXT_SESSION_REQUEST_IS_ATTACH.bindTo(contextKeyService);
 			this.terminateDebuggeeSupported = CONTEXT_TERMINATE_DEBUGGEE_SUPPORTED.bindTo(contextKeyService);
 			this.suspendDebuggeeSupported = CONTEXT_SUSPEND_DEBUGGEE_SUPPORTED.bindTo(contextKeyService);
 			this.terminateThreadsSupported = CONTEXT_TERMINATE_THREADS_SUPPORTED.bindTo(contextKeyService);
 			this.disassembleRequestSupported = CONTEXT_DISASSEMBLE_REQUEST_SUPPORTED.bindTo(contextKeyService);
 			this.focusedStackFrameHasInstructionPointerReference = CONTEXT_FOCUSED_STACK_FRAME_HAS_INSTRUCTION_POINTER_REFERENCE.bindTo(contextKeyService);
 			this.threadHasMultipleStackFrames = CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES.bindTo(contextKeyService);
+			this.valueFormattingSupported = CONTEXT_VALUE_FORMATTING_SUPPORTED.bindTo(contextKeyService);
+			this.valueFormatHex = CONTEXT_VALUE_FORMAT_HEX.bindTo(contextKeyService);
 		});
 	}
 
@@ -105,9 +111,11 @@ export class ViewModel extends Disposable implements IViewModel {
 			this.setDataBreakpointAtByteSupported.set(!!session?.capabilities.supportsDataBreakpointBytes);
 			this.setExpressionSupported.set(!!session?.capabilities.supportsSetExpression);
 			this.terminateDebuggeeSupported.set(!!session?.capabilities.supportTerminateDebuggee);
+			this.sessionRequestIsAttach.set(session?.configuration.request === 'attach');
 			this.suspendDebuggeeSupported.set(!!session?.capabilities.supportSuspendDebuggee);
 			this.terminateThreadsSupported.set(!!session?.capabilities.supportsTerminateThreadsRequest);
 			this.disassembleRequestSupported.set(!!session?.capabilities.supportsDisassembleRequest);
+			this.valueFormattingSupported.set(!!session?.capabilities.supportsValueFormattingOptions);
 			this.focusedStackFrameHasInstructionPointerReference.set(!!stackFrame?.instructionPointerReference);
 			this.updateFocusedThreadHasMultipleStackFrames();
 			const attach = !!session && isSessionAttach(session);
@@ -165,11 +173,20 @@ export class ViewModel extends Disposable implements IViewModel {
 		return this._onDidEvaluateLazyExpression.event;
 	}
 
-	updateViews(): void {
-		this._onWillUpdateViews.fire();
+	updateViews(invalidateAllScopes = false): void {
+		this._onWillUpdateViews.fire(invalidateAllScopes);
 	}
 
-	get onWillUpdateViews(): Event<void> {
+	get valueFormat(): DebugProtocol.ValueFormat | undefined {
+		return this.valueFormatHex.get() ? { hex: true } : undefined;
+	}
+
+	toggleHexValueFormat(): void {
+		this.valueFormatHex.set(!this.valueFormatHex.get());
+		this.updateViews(true);
+	}
+
+	get onWillUpdateViews(): Event<boolean> {
 		return this._onWillUpdateViews.event;
 	}
 

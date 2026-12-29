@@ -16,7 +16,7 @@ import { toAction } from '../../../../../../base/common/actions.js';
 import { DeferredPromise, retry, timeout } from '../../../../../../base/common/async.js';
 import { decodeBase64 } from '../../../../../../base/common/buffer.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
@@ -71,7 +71,7 @@ import { ChatWidget } from '../../../browser/widget/chatWidget.js';
 import { ChatRequestQueueKind, IChatService } from '../../../common/chatService/chatService.js';
 import { IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
 import { IChatSideChatService } from '../../../common/chatSideChatService.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity, ThinkingDisplayMode } from '../../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, ChatProgressAnimation, ChatProgressVerbosity } from '../../../common/constants.js';
 import { ChatModel, ChatRequestModel } from '../../../common/model/chatModel.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
 import { ChatViewModel, IChatScheduledRequestEditing, IChatScheduledRequestViewModel, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
@@ -202,9 +202,9 @@ suite('ChatListWidget', () => {
 				}));
 				store.add(registerPersistentChatResponseFooterCommand('test.persistentFooterAction'));
 			} else if (persistent === 'submenu') {
-				// Like Continue on Web in the Share menu, which shows as a dropdown with Copy.
+				// Like Continue on Web in the Share menu, which shows as a dropdown with Continue on Mobile.
 				const submenu = new MenuId('test.persistentFooterSubmenu');
-				for (const id of ['test.persistentFooterCopy', 'test.persistentFooterAction']) {
+				for (const id of ['test.persistentFooterAction', 'test.persistentFooterOther']) {
 					store.add(registerAction2(class extends Action2 {
 						constructor() {
 							super({ id, title: id, menu: { id: submenu, group: 'navigation' } });
@@ -794,6 +794,84 @@ suite('ChatListWidget', () => {
 		widget.setVisible(true);
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
+
+	test('code blocks of queued messages stay inside their bubble beside the prompt timeline gutter', async () => {
+		const { model, container, widget, disposables } = createWidget();
+		const session = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
+		disposables.add(toDisposable(() => session.remove()));
+		for (const size of [6, 16, 24]) {
+			session.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+		}
+		session.appendChild(container);
+		container.classList.add('interactive-list');
+		const layout = (width: number) => {
+			container.style.width = `${width}px`;
+			widget.layout(300, width);
+		};
+		const setGutter = (enabled: boolean) => {
+			session.classList.toggle('prompt-timeline-host', enabled);
+			session.classList.toggle('prompt-timeline-with-gutter', enabled);
+			session.classList.toggle('prompt-timeline-with-gutter-handle', enabled);
+			widget.updateRendererOptions({ pendingRequestExtraHorizontalPadding: enabled ? 12 : 0 });
+		};
+		const text = `\`\`\`ts\n${'const value = 1; '.repeat(20)}\n\`\`\``;
+		model.addPendingRequest(new ChatRequestModel({
+			session: model,
+			message: { text, parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 3, 4), text)] },
+			variableData: { variables: [] },
+			timestamp: 0,
+		}), ChatRequestQueueKind.Queued, {});
+		const measure = async () => {
+			await waitForStableLayout(widget);
+			const codeBlock = container.querySelector<HTMLElement>('.pending-request .interactive-result-code-block');
+			const editor = codeBlock?.querySelector<HTMLElement>('.monaco-editor');
+			const bubble = codeBlock?.closest<HTMLElement>('.rendered-markdown');
+			assert.ok(codeBlock && editor && bubble);
+			const bubbleRight = bubble.getBoundingClientRect().right - parseFloat(dom.getWindow(bubble).getComputedStyle(bubble).paddingRight);
+			return { width: editor.clientWidth, overflow: Math.round(editor.getBoundingClientRect().right - bubbleRight) };
+		};
+
+		setGutter(true);
+		widget.refresh();
+		layout(500);
+		const initial = await measure();
+		layout(400);
+		const resized = await measure();
+		setGutter(false);
+		const withoutGutter = await measure();
+		setGutter(true);
+		const withGutter = await measure();
+
+		assert.deepStrictEqual({ initial, resized, withoutGutter, withGutter }, {
+			initial: { width: 422, overflow: 0 },
+			resized: { width: 322, overflow: 0 },
+			withoutGutter: { width: 334, overflow: 0 },
+			withGutter: { width: 322, overflow: 0 },
+		});
+	});
+
+	test('renders a suggested request as a row of its own, not a pending request, and updates it when its contents change', async () => {
+		const { model, viewModel, container, widget, disposables } = createWidget();
+		const changed = disposables.add(new Emitter<URI>());
+		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', warning: 'Before warning', createdAt: 0 }];
+		viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
+		widget.layout(300, 500);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		const row = () => container.querySelector('.interactive-item-container.suggested-request');
+		assert.deepStrictEqual({
+			text: row()?.querySelector('.suggested-request-text')?.textContent, label: row()?.querySelector('.suggested-request-label')?.textContent,
+			pending: row()?.classList.contains('pending-request'), dividers: container.querySelectorAll('.pending-divider').length,
+			actionsInRow: !!row()?.querySelector('.suggested-request-header .suggested-request-actions'),
+		}, { text: 'Before text', label: 'Before label', pending: false, dividers: 0, actionsInRow: true });
+
+		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', warning: 'After warning' }];
+		changed.fire(model.sessionResource);
+		widget.refresh();
+		await waitForStableLayout(widget);
+		assert.deepStrictEqual([row()?.querySelector('.suggested-request-text')?.textContent, row()?.querySelector('.suggested-request-label')?.textContent, row()?.querySelector('.suggested-request-warning')?.getAttribute('aria-label')],
+			['After text', 'After label', 'After warning']);
+	});
 
 	for (const complete of [false, true]) {
 		test(`renders a newly opened large response once when measured preceding rows push it out of the initial viewport (complete=${complete})`, async () => {
@@ -3370,7 +3448,8 @@ suite('ChatListWidget', () => {
 	/** A transcript scrolled to the bottom, whose last response ends in a collapsed completed-response disclosure. */
 	async function createCompletedDisclosureAtBottom(options: IChatListWidgetOptions = {}) {
 		const { disposables, model, container, widget } = createWidget(options, configurationService => {
-			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Off);
+			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
+			configurationService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, ChatProgressVerbosity.Verbose);
 		});
 
 		// Enough completed turns for the transcript to overflow the viewport, each with enough
@@ -4576,7 +4655,6 @@ suite('ChatListWidget', () => {
 			const context = createWidget({ paddingBottom }, configurationService => {
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgress, ChatProgressAnimation.Draw);
 				configurationService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, ChatProgressVerbosity.Compact);
-				configurationService.setUserConfiguration(ChatConfiguration.ThinkingStyle, ThinkingDisplayMode.CollapsedPreview);
 				configurationService.setUserConfiguration(ChatConfiguration.CollapseCompletedResponses, false);
 				configurationService.setUserConfiguration(ChatConfiguration.IncrementalRendering, incrementalRendering);
 				configurationService.setUserConfiguration(ChatConfiguration.ExperimentalStickyScrollEnabled, stickyScroll);

@@ -8,6 +8,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -27,7 +28,8 @@ import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessio
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IRecentWorkspace, ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
 import { ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService, IWorkspaceRecency } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { WorkspacePicker } from '../../../../../workbench/contrib/sessions/browser/chat/sessionWorkspacePicker.js';
@@ -104,7 +106,8 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 	instantiationService.set(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 		override readonly onDidChangeRecentWorkspaces = Event.None;
 		override readonly historyLoadState = constObservable('loaded' as const);
-		override getRecentWorkspaces(): IRecentWorkspace[] { return [WEBSITE, DOCS].map(folder => ({ workspace: createFolderWorkspace(folder), providerId: provider.id, checked: false, source: 'agents' as const })); }
+		// Used before the workspaces
+		override getRecentWorkspaces(): IRecentWorkspace[] { return [WEBSITE, DOCS].map((folder, index) => ({ workspace: createFolderWorkspace(folder), providerId: provider.id, checked: false, source: 'agents' as const, lastUsed: 2 - index })); }
 		override getWorkspaceCatalog(): IRecentWorkspace[] { return this.getRecentWorkspaces(); }
 		override addRecentWorkspace(): void { }
 		override watchWorkspaceFile(): IDisposable { return Disposable.None; }
@@ -113,11 +116,9 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 		override isNoWorkspaceChecked(): boolean { return false; }
 		override checkNoWorkspace(): void { }
 	}());
-	instantiationService.set(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-		override readonly workspaces = constObservable(workspaces);
-		override getWorkspace(uri: URI) { return workspaces.find(candidate => candidate.uri.toString() === uri.toString()); }
-		override touchWorkspace(): void { }
-	}());
+	instantiationService.set(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, true, {
+		recencies: new ResourceMap<IWorkspaceRecency>(workspaces.map((workspace, index): [URI, IWorkspaceRecency] => [workspace.uri, { lastUsed: 10 - index }])),
+	}));
 	instantiationService.stub(IUriIdentityService, { extUri });
 	instantiationService.stub(IFileDialogService, {});
 	instantiationService.stub(IFileService, { onDidFilesChange: Event.None, onDidChangeFileSystemProviderRegistrations: Event.None, hasProvider: () => true, exists: async () => true, stat: async () => upcastPartial<IFileStatWithPartialMetadata>({ isDirectory: true }) });
@@ -179,7 +180,7 @@ async function renderPicker(context: ComponentFixtureContext, pick: boolean, ope
 export default defineThemedFixtureGroup({ path: 'sessions/chat/' }, {
 	WorkspacesGroup: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The open workspace picker starts with a Workspaces header. The Product workspace shows a rocket icon with its folder names vscode, vscode-docs and copilot, and the Archive workspace shows a warning icon with Workspace file missing. A separator follows, then the recent folders website and vscode-docs.'],
+		expectedVisualDescriptions: ['The open workspace picker lists the workspaces with the recent folders, most recently used first, without a header. The Product (Workspace) row shows a rocket icon with its folder names vscode, vscode-docs and copilot, and the Archive (Workspace) row shows a warning icon with Workspace file missing, followed by the recent folders website and vscode-docs.'],
 		render: context => renderPicker(context, false, true),
 	}),
 	WorkspaceChip: defineComponentFixture({
@@ -189,13 +190,13 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/' }, {
 	}),
 	WorkspaceFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['With the keyboard, the Product workspace row is focused, showing its Open in Editor Window (window icon), Edit Workspace (gear) and Remove Workspace buttons.'],
+		expectedVisualDescriptions: ['With the keyboard, the Product (Workspace) row is focused, showing its Open in Editor Window (window icon), Edit Workspace (gear) and Remove Workspace buttons.'],
 		virtualTime: { enabled: false },
 		render: context => renderPicker(context, false, true, 'workspaceRow'),
 	}),
 	MissingWorkspaceFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['With the keyboard, the Archive workspace row with a warning icon and Workspace file missing is focused, showing its edit and remove buttons.'],
+		expectedVisualDescriptions: ['With the keyboard, the Archive (Workspace) row with a warning icon and Workspace file missing is focused, showing its edit and remove buttons.'],
 		virtualTime: { enabled: false },
 		render: context => renderPicker(context, false, true, 'missingRow'),
 	}),
@@ -207,14 +208,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/chat/' }, {
 	}),
 	RemoteWorkspaceFocused: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['With the keyboard, the Server workspace row, a workspace on a remote, is focused, showing only its Edit Workspace (gear) and Remove Workspace buttons, without Open in Editor Window.'],
+		expectedVisualDescriptions: ['With the keyboard, the Server (Workspace) row, a workspace on a remote, is focused, showing only its Edit Workspace (gear) and Remove Workspace buttons, without Open in Editor Window.'],
 		virtualTime: { enabled: false },
 		// The last workspace row is the remote one
 		render: context => renderPicker(context, false, true, 'missingRow', [SESSION_WORKSPACES[0], REMOTE_WORKSPACE]),
 	}),
 	WorkspacePicked: defineComponentFixture({
 		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: ['The picker reopened after picking the Product workspace shows the Product row checked and the pill showing Product.'],
+		expectedVisualDescriptions: ['The picker reopened after picking the Product workspace shows the Product (Workspace) row checked and the pill showing Product.'],
 		render: context => renderPicker(context, true, true),
 	}),
 });

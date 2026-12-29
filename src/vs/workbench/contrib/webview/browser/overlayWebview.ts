@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getWindow, getWindowById } from '../../../../base/browser/dom.js';
+import { addDisposableListener, getWindow, getWindowById } from '../../../../base/browser/dom.js';
 import { IMouseWheelEvent } from '../../../../base/browser/mouseEvent.js';
 import { OverlayLayoutElement } from '../../../../base/browser/overlayLayoutElement.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
@@ -64,6 +64,7 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 	private _outerEdgePart: Element | undefined;
 	private readonly _outerEdgeObserver = this._register(new MutableDisposable());
 	private readonly _overlayCorners = this._register(new MutableDisposable<PartOverlayCorners>());
+	private readonly _overlayWheelListener = this._register(new MutableDisposable());
 
 	public constructor(
 		initInfo: WebviewInitInfo,
@@ -128,6 +129,27 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 			// the iframe it directly hosts) to the card's rounded corners. See `floatingPanels.css`.
 			this._overlayLayout.content.classList.add('webview-overlay-content');
 
+			// A wheel gesture started in the workbench can stay in that document when the iframe moves
+			// under the pointer. The overlay is outside the anchor's scroll container, so report these
+			// events too. Wheel events inside the frame don't bubble across the document boundary.
+			this._overlayWheelListener.value = addDisposableListener(this._overlayLayout.content, 'wheel', (e: IMouseWheelEvent) => {
+				// Consumers spread the event. DOM getters aren't enumerable, unlike the preload message.
+				this._onDidWheel.fire({
+					...e,
+					shiftKey: e.shiftKey,
+					altKey: e.altKey,
+					deltaMode: e.deltaMode,
+					deltaX: e.deltaX,
+					deltaY: e.deltaY,
+					deltaZ: e.deltaZ,
+					wheelDelta: e.wheelDelta,
+					wheelDeltaX: e.wheelDeltaX,
+					wheelDeltaY: e.wheelDeltaY,
+					detail: e.detail,
+					type: e.type,
+				});
+			}, { passive: true });
+
 			// Webviews cannot be reparented in the dom as it will destroy their contents.
 			// Mount them to a high level node to avoid this depending on the active container.
 			const root = this._layoutService.getContainer(this.window);
@@ -153,6 +175,7 @@ export class OverlayWebview extends Disposable implements IOverlayWebview {
 			this._overlayLayout?.dispose();
 			this._overlayLayout = undefined;
 			this._overlayCorners.clear();
+			this._overlayWheelListener.clear();
 		}
 
 		this._owner = owner;

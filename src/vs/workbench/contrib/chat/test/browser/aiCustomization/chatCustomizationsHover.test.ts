@@ -210,7 +210,7 @@ suite('Chat customizations hover', () => {
 		const action = instantiationService.createInstance(MenuItemAction, {
 			id: 'test.customizations', title: 'Customizations', icon: Codicon.extensions,
 		}, undefined, undefined, undefined, undefined);
-		const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, createHover().hover, 'chatInput', undefined, false, sectionBadge));
+		const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, createHover().hover, 'chatInput', undefined, sectionBadge));
 		const container = mainWindow.document.createElement('li');
 		item.render(container);
 		const read = () => ({ badge: container.classList.contains('migration-available'), label: container.querySelector('.action-label')?.getAttribute('aria-label') });
@@ -238,7 +238,7 @@ suite('Chat customizations hover', () => {
 				id: 'test.customizations', title: 'Customizations', precondition: ContextKeyExpr.has('test.customizationTargetAvailable'),
 			}, undefined, undefined, undefined, undefined);
 			return [reason, undefined].map(disabledReason => {
-				const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, { disabledReason }, createHover().hover, 'chatInput', constObservable(false), false, undefined));
+				const item = store.add(instantiationService.createInstance(ChatCustomizationsActionViewItem, action, { disabledReason }, createHover().hover, 'chatInput', constObservable(false), undefined));
 				const container = mainWindow.document.createElement('li');
 				item.render(container);
 				const label = container.querySelector('.action-label')!;
@@ -358,7 +358,7 @@ suite('Chat customizations hover', () => {
 			const container = mainWindow.document.createElement('div');
 			const actionBar = store.add(new ActionBar(container, {
 				actionViewItemProvider: candidate => candidate === action
-					? instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, hover, location, constObservable(false), false, undefined)
+					? instantiationService.createInstance(ChatCustomizationsActionViewItem, action, undefined, hover, location, constObservable(false), undefined)
 					: undefined,
 			}));
 			actionBar.push([action, other]);

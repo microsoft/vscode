@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
+import { runWithFakedTimers } from '../../../../../../base/test/common/virtualScheduling/index.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -345,7 +346,7 @@ suite('CustomizationMigrationService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const configurationResolverService = new TestConfigurationResolverService();
 
-	test('reports migration-relevant customization changes', () => {
+	test('reports migration-relevant changes and batches harness customization bursts', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const slashCommandsChanged = store.add(new Emitter<void>());
 		const instructionsChanged = store.add(new Emitter<void>());
 		const agentInstructionsChanged = store.add(new Emitter<void>());
@@ -380,11 +381,16 @@ suite('CustomizationMigrationService', () => {
 		instructionsChanged.fire();
 		agentInstructionsChanged.fire();
 		skillsChanged.fire();
-		harnessCustomizationsChanged.fire({ sessionType: SessionType.AgentHostCopilot });
 		mcpService.servers.set([], undefined);
 
-		assert.strictEqual(changeCount, 6);
-	});
+		for (let i = 0; i < 28; i++) {
+			harnessCustomizationsChanged.fire({ sessionType: SessionType.AgentHostCopilot });
+			await timeout(35);
+		}
+		const changeCountDuringBurst = changeCount;
+		await timeout(100);
+		assert.deepStrictEqual([changeCountDuringBurst, changeCount], [5, 6]);
+	}));
 
 	test('reports active harness marketplace inventory and provider changes', () => {
 		const firstProviderChanges = store.add(new Emitter<void>());

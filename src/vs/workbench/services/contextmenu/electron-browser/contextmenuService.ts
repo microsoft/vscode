@@ -211,6 +211,7 @@ export class NativeContextMenuService extends Disposable implements IContextMenu
 			const positioningItem = typeof selection === 'number' ? entryIndexes[selection] : selection ? 0 : undefined;
 			this.menuPopup(menu, { x, y, positioningItem }, () => onHide());
 
+			delegate.onShow?.();
 			this._onDidShowContextMenu.fire();
 		}
 	}

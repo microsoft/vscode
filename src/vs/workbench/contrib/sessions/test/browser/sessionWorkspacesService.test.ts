@@ -176,22 +176,6 @@ suite('SessionWorkspacesService', () => {
 		return (await fileService.readFile(uri)).value.toString();
 	}
 
-	/**
-	 * Stores workspaces of one folder that are the folder itself, with no file, as the Agents window created them before
-	 * a workspace always had a file of its own.
-	 */
-	function storeLegacyFolderWorkspaces(storage: TestStorageService, workspaces: readonly { readonly name: string; readonly folder: URI; readonly icon?: string; readonly color?: string }[]): void {
-		storage.store('sessions.workspaces', JSON.stringify(workspaces.map(({ name, folder, icon, color }) => ({
-			uri: folder.toJSON(),
-			name,
-			folders: [folder.toJSON()],
-			owned: true,
-			...(icon ? { icon } : {}),
-			...(color ? { color } : {}),
-			...(icon || color ? { local: { icon, color } } : {}),
-		}))), StorageScope.APPLICATION, StorageTarget.MACHINE);
-	}
-
 	test('creates a workspace of several folders as an owned workspace file with absolute folders, default folder first', async () => {
 		const { service, fileService } = await createService();
 		const workspace = await service.createWorkspace('VS Code Agents', [vscode, chat]);
@@ -305,6 +289,116 @@ suite('SessionWorkspacesService', () => {
 			permissionDenied: { code: 'readOnly', message: 'The workspace file \'platform.code-workspace\' is read-only.' },
 			workspaces: [{ name: 'platform', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined }],
 			content,
+		});
+	});
+
+	test('records when workspaces are used apart from the catalogue, which older versions keep as it is, and orders those used without the time by their place', async () => {
+		const fileService = await createFileService();
+		const storage = disposables.add(new TestStorageService());
+		const platform = localFile('/work/platform.code-workspace');
+		const other = localFile('/work/other.code-workspace');
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', [
+			{ uri: platform, name: 'platform', folders: [vscode, docs], historyIndex: 0 },
+			{ uri: other, name: 'other', folders: [vscode, chat], historyIndex: 3 },
+		]);
+		const { service } = await createService({ storage, fileService, recentWorkspaceFiles });
+		const now = Date.now();
+		const owned = await service.createWorkspace('Owned', [vscode, chat]);
+		const external = localFile('/work/external.code-workspace');
+		await fileService.writeFile(external, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode-docs" }] }'));
+		await service.openWorkspace(external);
+		const recency = (target = service) => [owned.uri, external, platform, other].map(uri => {
+			const { lastUsed, historyIndex } = target.getRecencies().get(uri) ?? {};
+			return lastUsed === undefined ? `history ${historyIndex}` : lastUsed >= now ? 'now' : lastUsed;
+		});
+		const used = recency();
+		// As a version that did not record when stored them
+		storage.remove('sessions.workspacesLastUsed', StorageScope.APPLICATION);
+		const usedWithoutTime = recency();
+		service.touchWorkspace(platform);
+		service.touchWorkspace(owned.uri);
+		const touched = recency();
+		// As a version that did not record when moves the external workspace first, keeping the catalogue's format
+		const catalogue = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!) as Record<string, unknown>[];
+		storage.store('sessions.workspaces', JSON.stringify([...catalogue].reverse()), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const restarted = recency((await createService({ storage, fileService, recentWorkspaceFiles })).service);
+
+		assert.deepStrictEqual({ used, usedWithoutTime, touched, restarted, catalogue: catalogue.map(entry => Object.keys(entry).sort()) }, {
+			used: ['now', 'now', 'history 0', 'history 3'],
+			usedWithoutTime: [0, 0, 'history 0', 'history 3'],
+			touched: ['now', 0, 'now', 'history 3'],
+			// The external workspace was used after the owned one
+			restarted: ['now', 'now', 'now', 'history 3'],
+			catalogue: [['folders', 'name', 'owned', 'uri'], ['folders', 'name', 'owned', 'uri']],
+		});
+	});
+
+	test('keeps a recent workspace file used in the Agents window listed past the limit, and in its place when an edit adds it to the catalogue', async () => {
+		const fileService = await createFileService();
+		const storage = disposables.add(new TestStorageService());
+		const history = (files: readonly URI[]) => files.map((uri, historyIndex) => ({ uri, name: extUri.basename(uri).replace('.code-workspace', ''), folders: [vscode, docs], historyIndex }));
+		const files = Array.from({ length: 20 }, (_, index) => localFile(`/work/recent${index}.code-workspace`));
+		const recentWorkspaceFiles = observableValue<readonly IVSCodeRecentWorkspaceFile[]>('recentWorkspaceFiles', history(files));
+		const { service } = await createService({ storage, fileService, recentWorkspaceFiles });
+		const oldest = files[19];
+		await fileService.writeFile(oldest, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }'));
+		// Picked in the Agents window, then a workspace file opened only in an editor window pushes it past the limit of VS Code's history
+		service.touchWorkspace(oldest);
+		recentWorkspaceFiles.set(history([localFile('/work/newest.code-workspace'), ...files]), undefined);
+		const listed = service.recentWorkspaceFiles.get().map(file => file.name);
+		const managed = await service.createWorkspace('Managed', [vscode, chat]);
+		// The recent file was used before the managed workspace, at times the test can tell apart
+		storage.store('sessions.workspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(managed.uri)]: 2000, [extUri.getComparisonKey(oldest)]: 1000 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const edited = await service.updateWorkspace(oldest, { icon: 'rocket' });
+		const recencies = service.getRecencies();
+
+		assert.deepStrictEqual({
+			listed: [listed[0], listed[1], listed.length, listed.includes('recent18')],
+			managed: service.managedWorkspaces.get().map(workspace => workspace.name),
+			recencies: [recencies.get(managed.uri), recencies.get(edited.uri)],
+		}, {
+			listed: ['recent19', 'newest', 20, false],
+			managed: ['Managed', 'recent19'],
+			recencies: [{ lastUsed: 2000 }, { lastUsed: 1000 }],
+		});
+	});
+
+	test('orders by the catalogue alone when the stored times cannot be read', async () => {
+		const storage = disposables.add(new TestStorageService());
+		storage.store('sessions.workspacesLastUsed', '{ not json', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const older = await service.createWorkspace('Older', [vscode, docs]);
+		storage.store('sessions.workspacesLastUsed', '{ not json', StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const newer = await service.createWorkspace('Newer', [vscode, chat]);
+		const recencies = service.getRecencies();
+		assert.deepStrictEqual({
+			names: service.managedWorkspaces.get().map(workspace => workspace.name),
+			newerFirst: (recencies.get(newer.uri)?.lastUsed ?? 0) >= (recencies.get(older.uri)?.lastUsed ?? 0),
+			repaired: Object.keys(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)).length,
+		}, { names: ['Newer', 'Older'], newerFirst: true, repaired: 1 });
+	});
+
+	test('keeps when a workspace was last used as renaming changes its URI', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const { service } = await createService({ storage });
+		const older = await service.createWorkspace('Older', [vscode, docs]);
+		const owned = await service.createWorkspace('Agents', [vscode, chat]);
+		// At times the test can tell apart, in the catalogue's order: Agents, then Older
+		storage.store('sessions.workspacesLastUsed', JSON.stringify({ [extUri.getComparisonKey(owned.uri)]: 5000, [extUri.getComparisonKey(older.uri)]: 1000 }), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const renamed = await service.updateWorkspace(owned.uri, { name: 'Platform' });
+
+		assert.deepStrictEqual({
+			moved: !extUri.isEqual(renamed.uri, owned.uri),
+			renamed: service.getRecencies().get(renamed.uri),
+			older: service.getRecencies().get(older.uri),
+			stored: (Object.values(JSON.parse(storage.get('sessions.workspacesLastUsed', StorageScope.APPLICATION)!)) as number[]).sort((a, b) => a - b),
+		}, {
+			moved: true,
+			renamed: { lastUsed: 5000 },
+			older: { lastUsed: 1000 },
+			stored: [1000, 5000],
 		});
 	});
 
@@ -525,33 +619,6 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
-	test('a workspace of one folder created before workspaces always had a file stays the folder while it has one folder, and gets one owned file as it grows, also twice at once', async () => {
-		const storage = disposables.add(new TestStorageService());
-		storeLegacyFolderWorkspaces(storage, [{ name: 'Agents', folder: vscode }]);
-		const { service, fileService } = await createService({ storage });
-
-		const renamed = await service.updateWorkspace(vscode, { name: 'Platform' });
-		const filesAfterRename = (await fileService.resolve(ownedHome).catch(() => undefined))?.children?.length ?? 0;
-		const [first, second] = await Promise.all([
-			service.updateWorkspace(vscode, { folders: [vscode, chat] }),
-			service.updateWorkspace(vscode, { folders: [vscode, docs] }),
-		]);
-
-		assert.deepStrictEqual({
-			renamed: { uri: pathOf(renamed.uri), ...snapshot([renamed])[0] },
-			filesAfterRename,
-			sameFile: extUri.isEqual(first.uri, second.uri) && extUri.isEqualOrParent(first.uri, ownedHome),
-			ownedFiles: (await fileService.resolve(ownedHome)).children?.length,
-			workspaces: snapshot(service.managedWorkspaces.get()),
-		}, {
-			renamed: { uri: '/work/vscode', name: 'Platform', folders: ['/work/vscode'], owned: true, missing: undefined },
-			filesAfterRename: 0,
-			sameFile: true,
-			ownedFiles: 1,
-			workspaces: [{ name: 'Platform', folders: ['/work/vscode', '/work/vscode-docs'], owned: true, missing: undefined }],
-		});
-	});
-
 	test('an update waiting for another one is dropped when its workspace is removed meanwhile, and does not write its file again', async () => {
 		const fileService = await createFileService();
 		const { service } = await createService({ fileService });
@@ -698,31 +765,26 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
-	test('keeps the icon and color of a folder on this computer and of a workspace file in the file, across edits and restarts, until they are reset', async () => {
+	test('keeps the icon and color of a workspace file in the file, across edits and restarts, until they are reset', async () => {
 		const fileService = await createFileService();
 		const storage = disposables.add(new TestStorageService());
-		storeLegacyFolderWorkspaces(storage, [{ name: 'Agents', folder: vscode, icon: 'rocket', color: 'charts.green' }]);
 		const { service } = await createService({ storage, fileService });
 		const multi = await service.createWorkspace('Docs', [docs, chat]);
 		await service.updateWorkspace(multi.uri, { icon: 'beaker', color: '#ff8800' });
 		const workspaceFile = new SessionWorkspaceFile(extUri);
 		const multiFile = workspaceFile.parse(await readFile(fileService, multi.uri), multi.uri);
 		const restarted = (await createService({ storage, fileService })).service.managedWorkspaces.get().map(workspace => [workspace.name, workspace.icon, workspace.color]);
-		const grown = await service.updateWorkspace(vscode, { folders: [vscode, chat] });
-		const grownFile = workspaceFile.parse(await readFile(fileService, grown.uri), grown.uri);
-		const reset = await service.updateWorkspace(grown.uri, { name: 'Renamed', icon: null, color: null });
+		const reset = await service.updateWorkspace(multi.uri, { name: 'Renamed', icon: null, color: null });
 
 		assert.deepStrictEqual({
 			multiFile: [multiFile.icon, multiFile.color],
 			restarted,
-			grownFile: [grownFile.icon, grownFile.color],
 			afterReset: service.managedWorkspaces.get().map(workspace => [workspace.name, workspace.icon, workspace.color]),
 			resetFileHasAppearance: /"icon"|"color"/.test(await readFile(fileService, reset.uri)),
 		}, {
 			multiFile: ['beaker', '#ff8800'],
-			restarted: [['Docs', 'beaker', '#ff8800'], ['Agents', 'rocket', 'charts.green']],
-			grownFile: ['rocket', 'charts.green'],
-			afterReset: [['Docs', 'beaker', '#ff8800'], ['Renamed', undefined, undefined]],
+			restarted: [['Docs', 'beaker', '#ff8800']],
+			afterReset: [['Renamed', undefined, undefined]],
 			resetFileHasAppearance: false,
 		});
 	});
@@ -1299,26 +1361,18 @@ suite('SessionWorkspacesService', () => {
 		}, { refused: 'noTrash', workspaces: ['external'], externalExists: true, ownedExists: false });
 	});
 
-	test('never deletes a folder named like a workspace file, also a workspace of that one folder, and keeps the workspaces as they are', async () => {
+	test('never deletes a folder named like a workspace file', async () => {
 		const fileService = await createFileService();
-		const storage = disposables.add(new TestStorageService());
-		const empty = localFile('/work/x.code-workspace');
-		storeLegacyFolderWorkspaces(storage, [{ name: 'X', folder: empty }]);
-		const { service } = await createService({ fileService, storage });
+		const { service } = await createService({ fileService });
 		const folder = localFile('/work/notes.code-workspace');
 		await fileService.writeFile(URI.joinPath(folder, 'notes.md'), VSBuffer.fromString('notes'));
-		await fileService.createFolder(empty);
 
 		const refusedFolder = await refusal(service.removeWorkspace(folder, { deleteFile: true }));
-		const refusedStandalone = await refusal(service.removeWorkspace(empty, { deleteFile: true }));
 
 		assert.deepStrictEqual({
 			refusedFolder,
-			refusedStandalone,
-			workspaces: service.managedWorkspaces.get().map(workspace => pathOf(workspace.uri)),
 			kept: await fileService.exists(URI.joinPath(folder, 'notes.md')),
-			emptyKept: await fileService.exists(empty),
-		}, { refusedFolder: 'folderNotWorkspaceFile', refusedStandalone: 'folderNotWorkspaceFile', workspaces: ['/work/x.code-workspace'], kept: true, emptyKept: true });
+		}, { refusedFolder: 'folderNotWorkspaceFile', kept: true });
 	});
 
 	test('names an owned workspace file after the workspace, falling back for names the file system reserves', () => {
@@ -1357,6 +1411,143 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual({ stable: await observe('stable'), insider: await observe('insider') }, {
 			stable: [{ contextKey: false, service: false }, { contextKey: true, service: true }, { contextKey: false, service: false }],
 			insider: [{ contextKey: true, service: true }, { contextKey: true, service: true }, { contextKey: false, service: false }],
+		});
+	});
+
+	test('drops a stored workspace whose folders are not all URIs and skips former files that are not, so the catalogue can be written again', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('null-folder'), name: 'Null Folder', folders: [vscode.toJSON(), null] },
+			{ uri: file('empty-folder'), name: 'Empty Folder', folders: [{}, chat.toJSON()] },
+			{ uri: file('agents'), name: 'Agents', folders: [vscode.toJSON(), chat.toJSON()], previousUris: [null, file('before'), {}, 'before'] },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({ name: workspace.name, folders: workspace.folders.map(pathOf), previousUris: workspace.previousUris?.map(pathOf) }));
+
+		const created = await refusal(service.createWorkspace('Docs', [docs]));
+		const stored: { name: string; previousUris?: unknown[] }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, created, stored: stored.map(({ name, previousUris }) => ({ name, previousUris: previousUris?.length })) }, {
+			loaded: [{ name: 'Agents', folders: ['/work/vscode', '/work/vscode-copilot-chat'], previousUris: ['/work/before.code-workspace'] }],
+			created: undefined,
+			stored: [{ name: 'Docs', previousUris: undefined }, { name: 'Agents', previousUris: 1 }],
+		});
+	});
+
+	test('a workspace file is owned when it is in a folder of its own in the owned home, whatever the URI identity service ignores', async () => {
+		const fileService = await createFileService();
+		const files = {
+			owned: joinPath(ownedHome, '1', 'Agents.code-workspace'),
+			inHome: joinPath(ownedHome, 'Agents.code-workspace'),
+			nested: joinPath(ownedHome, '1', '2', 'Agents.code-workspace'),
+			user: localFile('/work/agents.code-workspace'),
+		};
+		for (const file of Object.values(files)) {
+			await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode" }] }'));
+		}
+		const owned = async (comparer: IExtUri) => {
+			const { service } = await createService({ fileService, extUri: comparer });
+			const result: Record<string, boolean> = {};
+			for (const [key, file] of Object.entries(files)) {
+				result[key] = (await service.resolveWorkspaceFile(file)).owned;
+			}
+			return result;
+		};
+
+		assert.deepStrictEqual({ caseSensitive: await owned(extUri), ignorePathCase: await owned(extUriIgnorePathCase) }, {
+			caseSensitive: { owned: true, inHome: false, nested: false, user: false },
+			ignorePathCase: { owned: true, inHome: false, nested: false, user: false },
+		});
+	});
+
+	test('finds a workspace by its file before by another workspace\'s former file, and by a former file compared as the URI identity service compares files', async () => {
+		const lookup = async (comparer: IExtUri) => {
+			const fileService = await createFileService({ ignorePathCase: comparer === extUriIgnorePathCase });
+			const { service } = await createService({ fileService, extUri: comparer });
+			const agents = await service.createWorkspace('Agents', [vscode, chat]);
+			const platform = await service.updateWorkspace(agents.uri, { name: 'Platform' });
+			const byFormerFileOtherCase = service.getWorkspace(agents.uri.with({ path: agents.uri.path.toUpperCase() }))?.name;
+			await fileService.writeFile(agents.uri, VSBuffer.fromString(JSON.stringify({ folders: [{ path: vscode.fsPath }, { path: docs.fsPath }], name: 'Agents again' })));
+			await service.openWorkspace(agents.uri);
+			return { byFormerFileOtherCase, byFile: service.getWorkspace(platform.uri)?.name, byFileThatWasAnothersFormerFile: service.getWorkspace(agents.uri)?.name };
+		};
+
+		assert.deepStrictEqual({ caseSensitive: await lookup(extUri), ignorePathCase: await lookup(extUriIgnorePathCase) }, {
+			caseSensitive: { byFormerFileOtherCase: undefined, byFile: 'Platform', byFileThatWasAnothersFormerFile: 'Agents again' },
+			ignorePathCase: { byFormerFileOtherCase: 'Platform', byFile: 'Platform', byFileThatWasAnothersFormerFile: 'Agents again' },
+		});
+	});
+
+	test('a refresh takes folders reordered elsewhere, and keeps folders that differ only in case where paths ignore case', async () => {
+		const fileService = await createFileService({ ignorePathCase: true });
+		const { service } = await createService({ fileService, extUri: extUriIgnorePathCase });
+		const workspace = await service.createWorkspace('Agents', [vscode, chat]);
+		const write = (folders: readonly string[]) => fileService.writeFile(workspace.uri, VSBuffer.fromString(JSON.stringify({ name: 'Agents', folders: folders.map(path => ({ path })) })));
+
+		await write([chat.fsPath, vscode.fsPath]);
+		await service.refresh();
+		const reordered = service.managedWorkspaces.get()[0];
+		await write([chat.fsPath.toUpperCase(), vscode.fsPath]);
+		await service.refresh();
+
+		assert.deepStrictEqual({
+			reordered: reordered.folders.map(pathOf),
+			otherCase: service.managedWorkspaces.get()[0].folders.map(pathOf),
+			keptObject: service.managedWorkspaces.get()[0] === reordered,
+		}, {
+			reordered: ['/work/vscode-copilot-chat', '/work/vscode'],
+			otherCase: ['/work/vscode-copilot-chat', '/work/vscode'],
+			keptObject: true,
+		});
+	});
+
+	test('drops a stored workspace entry that is not one, ignores stored fields of the wrong type, and loads the other entries', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		const folders = [vscode.toJSON(), chat.toJSON()];
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('first'), name: 'First', folders, owned: true, icon: 'rocket', color: 'charts.green', local: { icon: 'beaker' }, previousUris: [file('before')] },
+			null,
+			'text',
+			42,
+			[],
+			{ name: 'No URI', folders },
+			{ uri: null, name: 'Null URI', folders },
+			{ uri: 'file:///work/string.code-workspace', name: 'String URI', folders },
+			{ uri: file('no-name'), folders },
+			{ uri: file('number-name'), name: 42, folders },
+			{ uri: file('no-folders'), name: 'No Folders' },
+			{ uri: file('string-folders'), name: 'String Folders', folders: 'vscode' },
+			{ uri: file('lenient'), name: 'Lenient', folders, owned: 'yes', icon: 42, color: {}, local: 'local', previousUris: 'before' },
+			{ uri: file('last'), name: 'Last', folders: [], owned: false },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({
+			uri: pathOf(workspace.uri),
+			name: workspace.name,
+			folders: workspace.folders.map(pathOf),
+			owned: workspace.owned,
+			icon: workspace.icon,
+			color: workspace.color,
+			previousUris: workspace.previousUris?.map(pathOf),
+		}));
+		// Writing the catalogue again keeps what was loaded, and only that
+		service.touchWorkspace(localFile('/work/last.code-workspace'));
+		const stored: { name: string; owned: boolean; icon?: string; local?: unknown }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, stored: stored.map(({ name, owned, icon, local }) => ({ name, owned, icon, local })) }, {
+			loaded: [
+				{ uri: '/work/first.code-workspace', name: 'First', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, icon: 'rocket', color: 'charts.green', previousUris: ['/work/before.code-workspace'] },
+				{ uri: '/work/lenient.code-workspace', name: 'Lenient', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, icon: undefined, color: undefined, previousUris: undefined },
+				{ uri: '/work/last.code-workspace', name: 'Last', folders: [], owned: false, icon: undefined, color: undefined, previousUris: undefined },
+			],
+			stored: [
+				{ name: 'Last', owned: false, icon: undefined, local: undefined },
+				{ name: 'First', owned: true, icon: 'rocket', local: { icon: 'beaker' } },
+				{ name: 'Lenient', owned: true, icon: undefined, local: undefined },
+			],
 		});
 	});
 });

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import '../../../../../workbench/contrib/sessionChanges/browser/media/sessionChangesEditor.css';
-import '../../../agentFeedback/browser/media/agentFeedbackEditorInput.css';
+import '../../../../../workbench/contrib/sessions/browser/agentFeedback/media/agentFeedbackEditorInput.css';
 import '../../../../../workbench/browser/media/feedbackInputWidget.css';
 import '../../../../../base/browser/ui/codicons/codiconStyles.js';
 import { $, Dimension, getWindow } from '../../../../../base/browser/dom.js';
@@ -37,9 +37,9 @@ import { INotebookDocumentService } from '../../../../../workbench/services/note
 import { ITextFileService } from '../../../../../workbench/services/textfile/common/textfiles.js';
 import { ComponentFixtureContext, createEditorServices, createTextModel, defineComponentFixture, defineThemedFixtureGroup, FixtureTextModelService, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { TestEditorInput } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { AgentFeedbackEditorInputContribution } from '../../../agentFeedback/browser/agentFeedbackEditorInputContribution.js';
-import { AgentFeedbackOverlayController, IAgentFeedbackOverlayEditorGroup } from '../../../agentFeedback/browser/agentFeedbackEditorOverlay.js';
-import { clearAllFeedbackActionId, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from '../../../agentFeedback/browser/agentFeedbackEditorActions.js';
+import { AgentFeedbackEditorInputContribution } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackOverlayController, IAgentFeedbackOverlayEditorGroup } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorOverlay.js';
+import { clearAllFeedbackActionId, navigateNextFeedbackActionId, navigatePreviousFeedbackActionId, navigationBearingFakeActionId, submitFeedbackActionId } from '../../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorActions.js';
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { AgentFeedbackKind, AgentFeedbackState, IAgentFeedback } from '../../../../../workbench/contrib/sessions/browser/agentFeedbackModel.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';

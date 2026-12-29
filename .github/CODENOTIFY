@@ -1,6 +1,5 @@
 # Base Utilities
 src/vs/base/common/oauth.ts @TylerLeonhardt
-src/vs/base/browser/domSanitize.ts @mjbvz
 src/vs/base/parts/quickinput/** @TylerLeonhardt
 
 # Platform
@@ -41,7 +40,6 @@ src/vs/workbench/contrib/browserView/** @kycutler @jruales
 src/vs/workbench/contrib/canvases/** @ulugbekna @jruales
 src/vs/workbench/contrib/chat/**/*Automation* @ulugbekna @benvillalobos
 src/vs/workbench/contrib/chat/**/*automation* @ulugbekna @benvillalobos
-src/vs/workbench/contrib/chat/browser/chatListRenderer.ts @roblourens
 src/vs/workbench/contrib/chat/common/automations/** @ulugbekna @benvillalobos
 src/vs/workbench/contrib/chat/electron-browser/builtInTools/fetchPageTool.ts @TylerLeonhardt
 src/vs/workbench/contrib/chat/test/common/automations/** @ulugbekna @benvillalobos

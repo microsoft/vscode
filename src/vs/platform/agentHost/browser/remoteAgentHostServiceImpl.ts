@@ -14,6 +14,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable }
 import { Schemas } from '../../../base/common/network.js';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
 import { autorun, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../base/common/observable.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILabelService } from '../../label/common/label.js';
@@ -117,6 +118,16 @@ function isAuthenticationFailureReason(reason: AgentHostTransportFailureReason |
 	return reason === AgentHostTransportFailureReason.AuthenticationFailed || reason === AgentHostTransportFailureReason.SSHAuthenticationFailed;
 }
 
+/**
+ * Prefix for a connection failure log line; the error is logged after the colon.
+ * Only WebSocket entries take their address and connection token from user
+ * settings, so only those get a hint to check them.
+ */
+function formatConnectionFailure(action: string, address: string, entry: IRemoteAgentHostEntry): string {
+	const hint = entry.connection.type === RemoteAgentHostEntryType.WebSocket ? ' (verify the address and connection token)' : '';
+	return `[RemoteAgentHost] Failed to ${action} ${address}${hint}:`;
+}
+
 export class RemoteAgentHostService extends Disposable implements IRemoteAgentHostService {
 	private readonly _diagnostics = new ConnectionDiagnosticBuffer();
 
@@ -144,6 +155,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private readonly _entries = new Map<string, IConnectionEntry>();
 	private readonly _connectionFactories = new Map<RemoteAgentHostEntryType, IRemoteAgentHostConnectionFactory>();
 	private readonly _connectionFactoriesObservable = observableValue(this, [] as readonly IRemoteAgentHostConnectionFactory[]);
+	private readonly _autoConnectExclusions = observableValue(this, [] as readonly IObservable<(entry: IRemoteAgentHostEntry) => boolean>[]);
 	private readonly _remoteAgentHostsEnabled: IObservable<boolean>;
 	private readonly _remoteAgentHostsAutoConnect: IObservable<boolean>;
 	private readonly _configuredEntries = derived(this, reader => {
@@ -233,7 +245,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	) {
 		super();
 
-		this._remoteAgentHostsEnabled = observableConfigValue(RemoteAgentHostsEnabledSettingId, true, this._configurationService);
+		const aiFeaturesDisabled = observableConfigValue(ChatAIDisabledSettingId, false, this._configurationService);
+		const remoteAgentHostsEnabled = observableConfigValue(RemoteAgentHostsEnabledSettingId, true, this._configurationService);
+		this._remoteAgentHostsEnabled = derived(this, reader => !aiFeaturesDisabled.read(reader) && remoteAgentHostsEnabled.read(reader));
 		this._remoteAgentHostsAutoConnect = observableConfigValue(RemoteAgentHostAutoConnectSettingId, true, this._configurationService);
 
 		this._register(this._storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
@@ -273,6 +287,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			this._configuredEntries.read(reader);
 			this._remoteAgentHostsEnabled.read(reader);
 			this._remoteAgentHostsAutoConnect.read(reader);
+			for (const excludes of this._autoConnectExclusions.read(reader)) {
+				excludes.read(reader);
+			}
 			this._reconcileConnections();
 		}));
 		this._register(autorun(reader => {
@@ -422,6 +439,11 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		});
 	}
 
+	registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>): IDisposable {
+		this._autoConnectExclusions.set([...this._autoConnectExclusions.get(), excludes], undefined);
+		return toDisposable(() => this._autoConnectExclusions.set(this._autoConnectExclusions.get().filter(candidate => candidate !== excludes), undefined));
+	}
+
 	getConnection(address: string): IAgentConnection | undefined {
 		const normalized = normalizeRemoteAgentHostAddress(address);
 		const entry = this._entries.get(normalized);
@@ -467,7 +489,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	}
 
 	reconnect(address: string, userInitiated = true): void {
-		if (this._store.isDisposed) {
+		if (this._store.isDisposed || !this._remoteAgentHostsEnabled.get()) {
 			return;
 		}
 		const normalized = normalizeRemoteAgentHostAddress(address);
@@ -700,6 +722,16 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				this._removeConnection(address);
 			}
 		}
+		// An exclusion can start to match while its entry dials automatically, e.g. when it is registered after the entry's
+		// factory. Dials the user started or joined continue.
+		for (const [address, attempt] of [...this._pendingConnects]) {
+			const entry = entriesWithAddress.find(candidate => candidate.address === address)?.entry;
+			if (entry && !attempt.info.userInitiated && !attempt.userJoined && this._isAutoConnectExcluded(entry)) {
+				this._cancelReconnect(address);
+				this._resetReconnectAttempts(address);
+				this._removeConnection(address);
+			}
+		}
 
 		this._logService.info(`[RemoteAgentHost] Reconciling: desired=[${[...desired].join(', ')}], current=[${[...this._entries.keys()].map(a => `${a}(${this._entries.get(a)!.connected ? 'connected' : 'pending'})`).join(', ')}]`);
 
@@ -837,7 +869,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				return;
 			}
 			this._disposeRetainedReconnectEntry(address, true);
-			this._logService.error(`[RemoteAgentHost] Failed to create a connection to ${address}. Verify address and connectionToken`, err);
+			this._logService.error(formatConnectionFailure('create a connection to', address, entryToCreate), err);
 			// A factory can fail before any client exists — a stopped WSL distro is
 			// rejected by its precondition check, never reaching the handshake below.
 			// Retain the entry so its status remains visible to consumers.
@@ -922,7 +954,9 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (!isCurrentEntry()) {
 				return;
 			}
-			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address}`);
+			// Only the protocol client reports `reconnecting`, so this close ends its own recovery.
+			const clientRecoveryEnded = RemoteAgentHostConnectionStatus.isReconnecting(entry.status);
+			this._logService.warn(`[RemoteAgentHost] Connection closed: ${address} (reason: ${reason ?? AgentHostTransportFailureReason.Unknown})`);
 			observer?.('reconnecting');
 			entry.connected = false;
 			entry.status = RemoteAgentHostConnectionStatus.disconnectedBecause(reason ?? AgentHostTransportFailureReason.Unknown);
@@ -934,11 +968,15 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			entry.client = undefined;
 			disposeEntry(entry);
 			this._onDidChangeConnections.fire();
-			// Schedule reconnect if the address is still configured. This is
-			// the "fatal" path — the protocol client already gave up its own
-			// soft-reconnect attempts (or it was never enabled), so we rebuild
-			// from scratch.
-			if (createdConnection.reconnectManagedByClient || isAuthenticationFailureReason(reason)) {
+			// A client that was reconnecting owned this outage's retry budget and
+			// re-establishes the transport as a rebuild would, so its close is
+			// final: a rebuild would grant a new client a fresh budget, and the
+			// host would never settle as disconnected. Only a close without
+			// client recovery is rebuilt from scratch.
+			if (createdConnection.reconnectManagedByClient || clientRecoveryEnded || isAuthenticationFailureReason(reason)) {
+				if (clientRecoveryEnded) {
+					this._logService.info(`[RemoteAgentHost] Not reconnecting to ${address}: the protocol client's reconnect attempts ended`);
+				}
 				this._rejectPendingConnectionWait(address, new Error(entry.lastConnectionError ?? localize('remoteAgentHost.recoveryClosed', "Connection to {0} closed before recovery completed.", address)));
 				observer?.('failed');
 			} else if (!this._scheduleReconnect(address, entryToCreate.connectionToken)) {
@@ -1053,7 +1091,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 			if (err instanceof AgentHostAuthenticationPendingError) {
 				this._logService.info(`[RemoteAgentHost] Waiting for authentication providers for ${address}`);
 			} else {
-				this._logService.error(`[RemoteAgentHost] Failed to connect to ${address}. Verify address and connectionToken`, err);
+				this._logService.error(formatConnectionFailure('connect to', address, entryToCreate), err);
 			}
 
 			// A transport that dropped mid-handshake leaves the protocol client
@@ -1152,7 +1190,12 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private _shouldAutoConnect(entry: IRemoteAgentHostEntry): boolean {
 		const config = getEntryTypeConfig(entry.connection.type);
 		return config.dialedFromEntries
-			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get());
+			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get())
+			&& !this._isAutoConnectExcluded(entry);
+	}
+
+	private _isAutoConnectExcluded(entry: IRemoteAgentHostEntry): boolean {
+		return this._autoConnectExclusions.get().some(excludes => excludes.get()(entry));
 	}
 
 	/** Cancel a pending reconnect timeout for the given address. */

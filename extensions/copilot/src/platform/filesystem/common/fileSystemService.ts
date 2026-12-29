@@ -15,6 +15,8 @@ export interface IFileSystemService extends FileSystem {
 	readonly _serviceBrand: undefined;
 
 	stat(uri: Uri): Promise<FileStat>;
+	/** Resolves an existing URI without falling back to an unresolved path. */
+	realpath?(uri: Uri): Promise<Uri | undefined>;
 	readDirectory(uri: Uri): Promise<[string, FileType][]>;
 	createDirectory(uri: Uri): Promise<void>;
 

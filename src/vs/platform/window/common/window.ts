@@ -60,6 +60,9 @@ export interface IOpenWindowOptions extends IBaseOpenWindowsOptions {
 	readonly forceNewWindow?: boolean;
 	readonly preferNewWindow?: boolean;
 
+	/** Apply the file dialog's window policy to files picked within the application. */
+	readonly fromFilePicker?: boolean;
+
 	readonly noRecentEntry?: boolean;
 
 	readonly addMode?: boolean;
@@ -94,6 +97,8 @@ export interface IOpenedMainWindow extends IOpenedWindow {
 	readonly workspace?: IAnyWorkspaceIdentifier;
 	readonly dirty: boolean;
 	readonly iconPath?: URI;
+	/** When the window was last focused, in milliseconds since the epoch. Only reported on desktop, not on web. */
+	readonly lastFocusTime?: number;
 }
 
 export interface IOpenedAuxiliaryWindow extends IOpenedWindow {
@@ -228,6 +233,8 @@ export const enum AgentsWindowOpenSource {
 	ParallelWorkSameWindow = 'parallelWorkSameWindow',
 	ParallelWorkAllWindows = 'parallelWorkAllWindows',
 	WelcomeTryOut = 'welcomeTryOut',
+	/** The Copilot walkthrough on the Welcome page, the Level Up with Copilot guide. */
+	Walkthrough = 'walkthrough',
 	ChatTip = 'chatTip',
 	CommandLine = 'commandLine',
 	Link = 'link',
@@ -261,6 +268,7 @@ export function isAgentsWindowOpenSource(value: unknown): value is AgentsWindowO
 		case AgentsWindowOpenSource.ParallelWorkSameWindow:
 		case AgentsWindowOpenSource.ParallelWorkAllWindows:
 		case AgentsWindowOpenSource.WelcomeTryOut:
+		case AgentsWindowOpenSource.Walkthrough:
 		case AgentsWindowOpenSource.ChatTip:
 		case AgentsWindowOpenSource.CommandLine:
 		case AgentsWindowOpenSource.Link:

@@ -40,7 +40,7 @@ suite('ChatToolAuthenticationSubPart', () => {
 					authorization_servers: ['https://login.example.com'],
 				},
 			},
-			setEnabled: enabled => enabledChanges.push(enabled),
+			setEnabled: async enabled => { enabledChanges.push(enabled); },
 		});
 		class TestAgentHostCustomizationService extends NullAgentHostCustomizationService {
 			override getMcpServers(resource: URI): readonly IAgentHostMcpServer[] {

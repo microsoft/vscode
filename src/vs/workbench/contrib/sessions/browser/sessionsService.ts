@@ -41,6 +41,7 @@ import { setHostSessionContextKeys } from '../common/sessionContextKeys.js';
 import { ISessionChangesStatsCache } from '../../../services/sessions/common/sessionChangesStatsCache.js';
 import { ISessionOpenTelemetryAttempt, ISessionOpenTelemetryService, SessionOpenSource } from './sessionOpenTelemetryService.js';
 import { isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { getRequestedSessionFolders } from '../common/sessionFolders.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ISessionGridState, evenSessionGrid, isSessionGridState, projectSessionGrid } from '../../../browser/parts/sessions/sessionGridState.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
@@ -187,7 +188,7 @@ export function getNewSessionTrustRequest(folderUri: URI, options: Pick<IOpenNew
 	const workspaceFile = options?.workspaceConfig?.uri;
 	return {
 		uri: folderUri,
-		uris: options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri],
+		uris: getRequestedSessionFolders(folderUri, options?.folders, options?.workspaceConfig?.folders),
 		workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, environmentService) ? workspaceFile : undefined,
 		...getSessionFoldersTrustMessages(),
 	};

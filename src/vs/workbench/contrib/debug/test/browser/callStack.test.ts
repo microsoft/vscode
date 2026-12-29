@@ -21,7 +21,7 @@ import { getContext, getContextForContributedActions, getSessionContextOverlay, 
 import { debugStackframe, debugStackframeFocused } from '../../browser/debugIcons.js';
 import { getStackFrameThreadAndSessionToFocus } from '../../browser/debugService.js';
 import { DebugSession } from '../../browser/debugSession.js';
-import { CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSessionOptions, State } from '../../common/debug.js';
+import { CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY, CONTEXT_SESSION_REQUEST_IS_ATTACH, CONTEXT_THREAD_HAS_MULTIPLE_STACK_FRAMES, IDebugService, IDebugSession, IDebugSessionOptions, State } from '../../common/debug.js';
 import { DebugModel, StackFrame, Thread } from '../../common/debugModel.js';
 import { Source } from '../../common/debugSource.js';
 import { MockRawSession } from '../common/mockDebug.js';
@@ -36,16 +36,18 @@ const mockWorkspaceContextService = upcastDeepPartial<IWorkspaceContextService>(
 	}
 });
 
-export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions): DebugSession {
-	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, {
+export function createTestSession(model: DebugModel, name = 'mockSession', options?: IDebugSessionOptions, valueFormat?: DebugProtocol.ValueFormat, debugServiceOverride?: IDebugService): DebugSession {
+	const debugService = debugServiceOverride ?? {
 		getViewModel(): any {
 			return {
+				valueFormat,
 				updateViews(): void {
 					// noop
 				}
 			};
 		}
-	} as IDebugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
+	} as IDebugService;
+	return new DebugSession(generateUuid(), { resolved: { name, type: 'node', request: 'launch' }, unresolved: undefined }, undefined, model, options, debugService, undefined!, undefined!, new TestConfigurationService({ debug: { console: { collapseIdenticalLines: true } } }), undefined!, mockWorkspaceContextService, undefined!, undefined!, undefined!, mockUriIdentityService, new TestInstantiationService(), undefined!, undefined!, new NullLogService(), undefined!, undefined!, new TestAccessibilityService());
 }
 
 function createSingleStackFrame(session: DebugSession): StackFrame {
@@ -557,6 +559,67 @@ suite('Debug - CallStack', () => {
 			}
 		});
 		assert.strictEqual(stackDepth(getSessionContextOverlay(session)), true);
+	});
+
+	test('item-level disconnect contexts', () => {
+		const attachSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'attach' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const launchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: { supportTerminateDebuggee: true },
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const unsupportedLaunchSession = upcastDeepPartial<IDebugSession>({
+			configuration: { request: 'launch' },
+			capabilities: {},
+			compoundRoot: {},
+			getAllThreads: () => [],
+			state: State.Running
+		});
+		const contextValue = (session: IDebugSession, key: string) => getSessionContextOverlay(session).find(([contextKey]) => contextKey === key)?.[1];
+
+		assert.deepStrictEqual([
+			[contextValue(attachSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(attachSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(launchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(launchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)],
+			[contextValue(unsupportedLaunchSession, CONTEXT_SESSION_REQUEST_IS_ATTACH.key), contextValue(unsupportedLaunchSession, CONTEXT_CALLSTACK_SESSION_CAN_DISCONNECT_SAFELY.key)]
+		], [[true, true], [false, true], [false, false]]);
+	});
+
+	test('focuses a source-less frame when disassembly is available', () => {
+		const session = disposables.add(createTestSession(model));
+		session.raw = upcastPartial<RawDebugSession>(mockRawSession);
+		mockRawSession.capabilities.supportsDisassembleRequest = true;
+
+		const thread = new Thread(session, 'stopped thread', 1);
+		thread.stoppedDetails = { reason: 'pause' };
+		const address = new Source(undefined, session.getId(), mockUriIdentityService, new NullLogService());
+		const file = new Source({ path: '/workspace/main.c' }, session.getId(), mockUriIdentityService, new NullLogService());
+		const range = new Range(1, 1, 1, 1);
+		const addressFrame = new StackFrame(thread, 1, address, 'entry point', undefined, range, 0, false, '0x1000');
+		const sourceFrame = new StackFrame(thread, 2, file, 'main', undefined, range, 1, false);
+		const callStack = sinon.stub(thread, 'getCallStack').returns([sourceFrame, addressFrame]);
+		const focusedFrame = () => getStackFrameThreadAndSessionToFocus(model, undefined, thread, session).stackFrame;
+
+		const withDisassembly = focusedFrame();
+		const withSource = focusedFrame();
+		const withDisassemblyOpen = getStackFrameThreadAndSessionToFocus(model, undefined, thread, session, undefined, true).stackFrame;
+		callStack.returns([addressFrame]);
+		mockRawSession.capabilities.supportsDisassembleRequest = false;
+		const withoutDisassembly = focusedFrame();
+
+		assert.deepStrictEqual({ withDisassembly, withSource, withDisassemblyOpen, withoutDisassembly }, {
+			withDisassembly: sourceFrame,
+			withSource: sourceFrame,
+			withDisassemblyOpen: addressFrame,
+			withoutDisassembly: undefined,
+		});
 	});
 
 	test('focusStackFrameThreadAndSession', () => {
