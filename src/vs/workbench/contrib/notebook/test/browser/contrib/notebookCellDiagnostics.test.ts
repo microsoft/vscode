@@ -4,20 +4,25 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../base/common/map.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { Range } from '../../../../../../editor/common/core/range.js';
+import { ITextBuffer, ValidAnnotatedEditOperation } from '../../../../../../editor/common/model.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IMarkerData, IMarkerService } from '../../../../../../platform/markers/common/markers.js';
 import { IChatAgent, IChatAgentData, IChatAgentService } from '../../../../chat/common/participants/chatAgents.js';
 import { CellDiagnostics } from '../../../browser/contrib/cellDiagnostics/cellDiagnosticEditorContrib.js';
+import { IActiveNotebookEditorDelegate } from '../../../browser/notebookBrowser.js';
 import { CodeCellViewModel } from '../../../browser/viewModel/codeCellViewModel.js';
-import { CellKind, NotebookSetting } from '../../../common/notebookCommon.js';
+import { NotebookViewModel } from '../../../browser/viewModel/notebookViewModelImpl.js';
+import { CellEditType, CellKind, NotebookSetting } from '../../../common/notebookCommon.js';
 import { ICellExecutionStateChangedEvent, IExecutionStateChangedEvent, INotebookCellExecution, INotebookExecutionStateService, NotebookExecutionType } from '../../../common/notebookExecutionStateService.js';
 import { setupInstantiationService, TestNotebookExecutionStateService, withTestNotebook } from '../testNotebookEditor.js';
 import { nullExtensionDescription } from '../../../../../services/extensions/common/extensions.js';
@@ -171,5 +176,89 @@ suite('notebookCellDiagnostics', () => {
 			assert.equal(markerService.markers.get(cell.uri)?.length, 0);
 			assert.equal(markerService.markers.get(cell2.uri)?.length, 1);
 		}, instantiationService);
+	});
+
+	async function withFailedCells(callback: (editor: IActiveNotebookEditorDelegate, viewModel: NotebookViewModel, markerCounts: () => (number | undefined)[]) => Promise<void>): Promise<void> {
+		await withTestNotebook([
+			['print(x)', 'python', CellKind.Code, [], {}],
+			['print(y)', 'python', CellKind.Code, [], {}]
+		], async (editor, viewModel) => {
+			const cells = viewModel.viewCells as CodeCellViewModel[];
+			const uris = cells.map(cell => cell.uri);
+
+			disposables.add(instantiationService.createInstance(CellDiagnostics, editor));
+
+			for (const cell of cells) {
+				cell.model.internalMetadata.lastRunSuccess = false;
+				cell.model.internalMetadata.error = {
+					name: 'error',
+					message: 'something bad happened',
+					stack: 'line 1 : print(x)',
+					uri: cell.uri,
+					location: { startColumn: 1, endColumn: 5, startLineNumber: 1, endLineNumber: 1 }
+				};
+				testExecutionService.fireExecutionChanged(editor.textModel.uri, cell.handle);
+			}
+			await new Promise<void>(resolve => Event.once(markerService.onMarkersUpdated)(resolve));
+			await timeout(0);
+
+			await callback(editor, viewModel, () => uris.map(uri => markerService.markers.get(uri)?.length));
+		}, instantiationService);
+	}
+
+	function editCell(viewModel: NotebookViewModel, index: number): void {
+		(viewModel.viewCells[index].model.textBuffer as ITextBuffer).applyEdits([new ValidAnnotatedEditOperation(null, new Range(1, 1, 1, 1), '# ', false, false, false)], false, false);
+	}
+
+	function deleteFirstCell(editor: IActiveNotebookEditorDelegate): void {
+		editor.textModel.applyEdits([{ editType: CellEditType.Replace, index: 0, count: 1, cells: [] }], true, undefined, () => undefined, undefined, true);
+	}
+
+	function moveFirstCell(editor: IActiveNotebookEditorDelegate): void {
+		editor.textModel.applyEdits([{ editType: CellEditType.Move, index: 0, length: 1, newIdx: 1 }], true, undefined, () => undefined, undefined, true);
+	}
+
+	test('diagnostics of a deleted cell are removed and added again on undo', async function () {
+		await withFailedCells(async (editor, viewModel, markerCounts) => {
+			const afterRun = markerCounts();
+			deleteFirstCell(editor);
+			const afterDelete = markerCounts();
+			await viewModel.undo();
+			const restoredCell = viewModel.viewCells[0] as CodeCellViewModel;
+
+			assert.deepStrictEqual(
+				{ afterRun, afterDelete, afterUndo: markerCounts(), message: restoredCell.executionErrorDiagnostic.get()?.message },
+				{ afterRun: [1, 1], afterDelete: [0, 1], afterUndo: [1, 1], message: 'something bad happened' }
+			);
+		});
+	});
+
+	test('diagnostics cleared by an edit are not added again when the deletion of the cell is undone', async function () {
+		await withFailedCells(async (editor, viewModel, markerCounts) => {
+			editCell(viewModel, 0);
+			const afterEdit = markerCounts();
+			deleteFirstCell(editor);
+			await viewModel.undo();
+
+			assert.deepStrictEqual({ afterEdit, afterUndo: markerCounts() }, { afterEdit: [0, 1], afterUndo: [0, 1] });
+		});
+	});
+
+	test('diagnostics cleared by an edit are not added again when the cell is moved', async function () {
+		await withFailedCells(async (editor, viewModel, markerCounts) => {
+			editCell(viewModel, 0);
+			const afterEdit = markerCounts();
+			moveFirstCell(editor);
+
+			assert.deepStrictEqual({ afterEdit, afterMove: markerCounts() }, { afterEdit: [0, 1], afterMove: [0, 1] });
+		});
+	});
+
+	test('a moved cell keeps its diagnostics', async function () {
+		await withFailedCells(async (editor, viewModel, markerCounts) => {
+			moveFirstCell(editor);
+
+			assert.deepStrictEqual(markerCounts(), [1, 1]);
+		});
 	});
 });

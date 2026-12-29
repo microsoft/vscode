@@ -9,7 +9,7 @@ import { IRange } from '../../../../../../editor/common/core/range.js';
 import { ICellExecutionStateChangedEvent, IExecutionStateChangedEvent, INotebookExecutionStateService, NotebookExecutionType } from '../../../common/notebookExecutionStateService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { CellKind, NotebookSetting } from '../../../common/notebookCommon.js';
-import { INotebookEditor, INotebookEditorContribution } from '../../notebookBrowser.js';
+import { INotebookEditor, INotebookEditorContribution, INotebookViewCellsUpdateEvent } from '../../notebookBrowser.js';
 import { registerNotebookContribution } from '../../notebookEditorExtensions.js';
 import { CodeCellViewModel } from '../../viewModel/codeCellViewModel.js';
 import { Event } from '../../../../../../base/common/event.js';
@@ -24,6 +24,8 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 	private enabled = false;
 	private listening = false;
 	private diagnosticsByHandle: Map<number, IDisposable[]> = new Map();
+	// cells that were deleted while their diagnostics were shown
+	private readonly deletedCellHandles = new Set<number>();
 
 	constructor(
 		private readonly notebookEditor: INotebookEditor,
@@ -61,6 +63,8 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 				this._register(Event.accumulate<ICellExecutionStateChangedEvent | IExecutionStateChangedEvent>(
 					this.notebookExecutionStateService.onDidChangeExecution, 200
 				)((e) => this.handleChangeExecutionState(e)));
+				this._register(this.notebookEditor.onDidChangeViewCells(e => this.handleChangeViewCells(e)));
+				this._register(this.notebookEditor.onDidChangeModel(() => this.deletedCellHandles.clear())); // handles are only unique in one notebook
 			}
 		}
 	}
@@ -86,7 +90,32 @@ export class CellDiagnostics extends Disposable implements INotebookEditorContri
 		}
 	}
 
+	private handleChangeViewCells(e: INotebookViewCellsUpdateEvent) {
+		const cells = this.notebookEditor.textModel?.cells;
+		if (!this.enabled || !cells) {
+			return;
+		}
+
+		const handles = new Set(cells.map(cell => cell.handle));
+		for (const handle of [...this.diagnosticsByHandle.keys()]) {
+			if (!handles.has(handle)) {
+				this.clear(handle);
+				this.deletedCellHandles.add(handle);
+			}
+		}
+
+		// the deletion of a cell can be undone
+		for (const [, , newCells] of e.splices) {
+			for (const cell of newCells) {
+				if (this.deletedCellHandles.delete(cell.handle)) {
+					this.setDiagnostics(cell.handle);
+				}
+			}
+		}
+	}
+
 	private clearAll() {
+		this.deletedCellHandles.clear();
 		for (const handle of this.diagnosticsByHandle.keys()) {
 			this.clear(handle);
 		}
