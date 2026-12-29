@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 (isLinux ? suite : suite.skip)('Terminal - Bash shell integration', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('tracks successive commands when the Kali prompt replaces itself', () => {
+	function assertCommandTracking(promptCommand: string) {
 		const script = FileAccess.asFileUri('vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh').fsPath;
 		const output = execFileSync('/bin/bash', ['--noprofile', '--init-file', script, '-i'], {
 			env: {
@@ -20,7 +20,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 				HISTFILE: '/dev/null',
 				HISTCONTROL: 'ignoredups',
 				TERM: 'dumb',
-				PROMPT_COMMAND: 'PROMPT_COMMAND=echo',
+				PROMPT_COMMAND: promptCommand,
 			},
 			encoding: 'utf8',
 			input: 'echo alpha\nfalse\necho omega\n',
@@ -28,12 +28,25 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 			timeout: 5000,
 		});
 
-		// Kali prints a blank line before each prompt except the first.
+		// The replacement prints a blank line before each prompt except the first.
 		ok(output.includes('alpha\n\n'));
 		deepStrictEqual(Array.from(output.matchAll(/\x1b\]633;([ECD][^\x07]*)\x07/g), match => match[1]), [
 			'E;echo alpha;', 'C', 'D;0',
 			'E;false;', 'C', 'D;1',
 			'E;echo omega;', 'C', 'D;0',
 		]);
+	}
+
+	test('tracks successive commands when the Kali prompt replaces itself', () => {
+		assertCommandTracking('PROMPT_COMMAND=echo');
+	});
+
+	test('tracks commands once when the prompt moves the hook to a later array entry', function () {
+		// Bash only executes all PROMPT_COMMAND array entries starting in 5.1.
+		const [major, minor] = execFileSync('/bin/bash', ['-c', 'echo "$BASH_VERSION"'], { env: {}, encoding: 'utf8' }).split('.', 2).map(Number);
+		if (major < 5 || (major === 5 && minor < 1)) {
+			this.skip();
+		}
+		assertCommandTracking('PROMPT_COMMAND=(echo __vsc_prompt_cmd_original)');
 	});
 });
