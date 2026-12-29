@@ -10,7 +10,7 @@ import { isDefined } from '../../../../../base/common/types.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { EndOfLinePreference, ITextModel } from '../../../../../editor/common/model.js';
-import { createModelServices, createTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { createModelServices, createTextModel, instantiateTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IMergeDiffComputer, IMergeDiffComputerResult, toLineRange, toRangeMapping } from '../../browser/model/diffComputer.js';
@@ -21,6 +21,125 @@ import { MergeEditorTelemetry } from '../../browser/telemetry.js';
 suite('merge editor model', () => {
 	// todo: renable when failing case is found https://github.com/microsoft/vscode/pull/190444#issuecomment-1678151428
 	// ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('resetting a conflict reopens just that range and keeps other resolutions', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'base\ncommon\nbase',
+			input1: 'left\ncommon\nleft',
+			input2: 'right\ncommon\nright',
+			result: '',
+			resetResult: true
+		}, model => {
+			const merge = model.mergeModel;
+			model.toggleConflict(0, 1);
+			model.toggleConflict(1, 2);
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 0);
+			const [first, second] = merge.modifiedBaseRanges.get();
+			transaction(tx => merge.resetConflict(first, tx));
+			assert.strictEqual(model.getResult(), 'base\ncommon\nright');
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			assert.strictEqual(merge.isInputHandled(first, 1).get(), false);
+			assert.strictEqual(merge.isInputHandled(first, 2).get(), false);
+			assert.strictEqual(merge.isHandled(second).get(), true);
+		});
+	});
+
+	test('individual reset keeps text and decisions in one undo step', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'base',
+			input1: 'left',
+			input2: 'right',
+			result: 'base',
+			resetResult: 'conflictMarkers'
+		}, async model => {
+			const merge = model.mergeModel;
+			const [range] = merge.modifiedBaseRanges.get();
+			model.toggleConflict(0, 1);
+			transaction(tx => merge.resetConflict(range, tx));
+			const snapshot = () => [model.getResult(), merge.unhandledConflictsCount.get()];
+			await merge.resultTextModel.undo();
+			assert.deepStrictEqual(snapshot(), ['left', 0]);
+			await merge.resultTextModel.redo();
+			assert.deepStrictEqual(snapshot(), ['base', 1]);
+		});
+	});
+
+	test('reset result undoes text and partially ignored conflicts together, separately from typing', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'base\ncommon\nbase',
+			input1: 'left\ncommon\nleft',
+			input2: 'right\ncommon\nright',
+			result: 'base\ncommon\nbase',
+			resetResult: 'conflictMarkers'
+		}, async model => {
+			const merge = model.mergeModel;
+			const result = merge.resultTextModel;
+			const [first, second] = merge.modifiedBaseRanges.get();
+			transaction(tx => {
+				merge.setInputHandled(first, 1, true, tx);
+				merge.setHandled(second, true, tx);
+			});
+			result.pushEditOperations(null, [{ range: new Range(3, 1, 3, 5), text: 'manual' }], () => null);
+			const snapshot = () => [model.getResult(), merge.isInputHandled(first, 1).get(),
+				merge.isInputHandled(first, 2).get(), merge.unhandledConflictsCount.get()];
+			await merge.reset(result.getVersionId());
+			const reset = ['base\ncommon\nbase', false, false, 2];
+			assert.deepStrictEqual(snapshot(), reset);
+			await result.undo();
+			assert.deepStrictEqual(snapshot(), ['base\ncommon\nmanual', true, false, 1]);
+			await result.redo();
+			assert.deepStrictEqual(snapshot(), reset);
+		});
+	});
+
+	test('reset cannot overwrite edits made after the user confirmed the result version', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'base',
+			input1: 'left',
+			input2: 'right',
+			result: 'manual',
+			resetResult: 'conflictMarkers'
+		}, async model => {
+			const merge = model.mergeModel;
+			const reset = merge.reset(merge.resultTextModel.getVersionId());
+			merge.resultTextModel.setValue('newer manual edit');
+			await reset;
+			assert.strictEqual(model.getResult(), 'newer manual edit');
+		});
+	});
+
+	test('initializing from Git markers preserves partial resolutions and other edits', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'header\ncommon\nbase\ncommon\nbase\nend',
+			input1: 'header\ncommon\nincoming\ncommon\nincoming\nend',
+			input2: 'header\ncommon\ncurrent\ncommon\ncurrent\nand more\nend',
+			result: 'hand edited\ncommon\nresolved manually\ncommon\n<<<<<<< HEAD\ncurrent\nand more\n=======\nincoming\n>>>>>>> feature\nend',
+			resetResult: 'conflictMarkers'
+		}, model => {
+			assert.strictEqual(model.getResult(), 'hand edited\ncommon\nresolved manually\ncommon\nbase\nend');
+			assert.strictEqual(model.mergeModel.unhandledConflictsCount.get(), 1);
+		});
+	});
+
+	test('initializing from diff3 keeps edited markers and replaces intact markers at EOF', async () => {
+		const edited = '<<<<<<< HEAD\nhand edited\n=======\nright\n>>>>>>> feature';
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'one\ncommon\ntwo',
+			input1: 'left\ncommon\nleft',
+			input2: 'right\ncommon\nright',
+			result: edited + '\ncommon\n<<<<<<< HEAD\nleft\n||||||| base\ntwo\n=======\nright\n>>>>>>> feature',
+			resetResult: 'conflictMarkers'
+		}, model => {
+			assert.strictEqual(model.getResult(), edited + '\ncommon\ntwo');
+			assert.strictEqual(model.mergeModel.unhandledConflictsCount.get(), 2);
+		});
+	});
 
 	test('prepend line', async () => {
 		await testMergeModel(
@@ -246,15 +365,18 @@ suite('merge editor model', () => {
 
 async function testMergeModel(
 	options: MergeModelOptions,
-	fn: (model: MergeModelInterface) => void
+	fn: (model: MergeModelInterface) => void | Promise<void>
 ): Promise<void> {
 	const disposables = new DisposableStore();
 	const modelInterface = disposables.add(
 		new MergeModelInterface(options, createModelServices(disposables))
 	);
-	await modelInterface.mergeModel.onInitialized;
-	await fn(modelInterface);
-	disposables.dispose();
+	try {
+		await modelInterface.mergeModel.onInitialized;
+		await fn(modelInterface);
+	} finally {
+		disposables.dispose();
+	}
 }
 
 interface MergeModelOptions {
@@ -263,7 +385,7 @@ interface MergeModelOptions {
 	input2: string;
 	base: string;
 	result: string;
-	resetResult?: boolean;
+	resetResult?: boolean | 'conflictMarkers';
 }
 
 function toSmallNumbersDec(value: number): string {
@@ -279,7 +401,8 @@ class MergeModelInterface extends Disposable {
 		const input1TextModel = this._register(createTextModel(options.input1, options.languageId));
 		const input2TextModel = this._register(createTextModel(options.input2, options.languageId));
 		const baseTextModel = this._register(createTextModel(options.base, options.languageId));
-		const resultTextModel = this._register(createTextModel(options.result, options.languageId));
+		// Edits and handled flags must share the same undo/redo service.
+		const resultTextModel = this._register(instantiateTextModel(instantiationService, options.result, options.languageId));
 
 		const diffComputer: IMergeDiffComputer = {
 			async computeDiff(textModel1: ITextModel, textModel2: ITextModel, reader: IReader): Promise<IMergeDiffComputerResult> {

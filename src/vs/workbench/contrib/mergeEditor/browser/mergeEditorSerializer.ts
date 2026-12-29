@@ -34,8 +34,8 @@ export class MergeEditorSerializer implements IEditorSerializer {
 			return instantiationService.createInstance(
 				MergeEditorInput,
 				data.base,
-				new MergeEditorInputData(data.input1.uri, data.input1.title, data.input1.detail, data.input1.description),
-				new MergeEditorInputData(data.input2.uri, data.input2.title, data.input2.detail, data.input2.description),
+				new MergeEditorInputData(data.input1.uri, data.input1.title, data.input1.detail, data.input1.description, data.input1.isCurrent),
+				new MergeEditorInputData(data.input2.uri, data.input2.title, data.input2.detail, data.input2.description, data.input2.isCurrent),
 				data.result
 			);
 		} catch (err) {
@@ -47,7 +47,7 @@ export class MergeEditorSerializer implements IEditorSerializer {
 
 interface MergeEditorInputJSON {
 	base: URI;
-	input1: { uri: URI; title?: string; detail?: string; description?: string };
-	input2: { uri: URI; title?: string; detail?: string; description?: string };
+	input1: MergeEditorInputData;
+	input2: MergeEditorInputData;
 	result: URI;
 }

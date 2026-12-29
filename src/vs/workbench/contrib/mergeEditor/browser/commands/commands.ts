@@ -8,7 +8,8 @@ import { basename } from '../../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { ILocalizedString } from '../../../../../platform/action/common/action.js';
-import { Action2, IAction2Options, MenuId } from '../../../../../platform/actions/common/actions.js';
+import { Action2, IAction2Options, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ITextEditorOptions } from '../../../../../platform/editor/common/editor.js';
@@ -20,30 +21,32 @@ import { MergeEditorInput, MergeEditorInputData } from '../mergeEditorInput.js';
 import { IMergeEditorInputModel } from '../mergeEditorInputModel.js';
 import { MergeEditor } from '../view/mergeEditor.js';
 import { MergeEditorViewModel } from '../view/viewModel.js';
-import { ctxIsMergeEditor, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, StorageCloseWithConflicts } from '../../common/mergeEditor.js';
+import { ctxIsMergeEditor, ctxMergeEditorInput2OnLeft, ctxMergeEditorLayout, ctxMergeEditorShowBase, ctxMergeEditorShowBaseAtTop, ctxMergeEditorShowNonConflictingChanges, MergeEditorCurvedConnectors, StorageCloseWithConflicts } from '../../common/mergeEditor.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { transaction } from '../../../../../base/common/observable.js';
 import { ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 
+const curvedMerge = ContextKeyExpr.has(`config.${MergeEditorCurvedConnectors}`);
+
 abstract class MergeEditorAction extends Action2 {
 	constructor(desc: Readonly<IAction2Options>) {
 		super(desc);
 	}
 
-	run(accessor: ServicesAccessor): void {
+	run(accessor: ServicesAccessor): void | Promise<void> {
 		const { activeEditorPane } = accessor.get(IEditorService);
 		if (activeEditorPane instanceof MergeEditor) {
 			const vm = activeEditorPane.viewModel.get();
 			if (!vm) {
 				return;
 			}
-			this.runWithViewModel(vm, accessor);
+			return this.runWithViewModel(vm, accessor);
 		}
 	}
 
-	abstract runWithViewModel(viewModel: MergeEditorViewModel, accessor: ServicesAccessor): void;
+	abstract runWithViewModel(viewModel: MergeEditorViewModel, accessor: ServicesAccessor): void | Promise<void>;
 }
 
 interface MergeEditorAction2Args {
@@ -94,8 +97,8 @@ export class OpenMergeEditor extends Action2 {
 
 		const input: IResourceMergeEditorInput = {
 			base: { resource: validatedArgs.base },
-			input1: { resource: validatedArgs.input1.uri, label: validatedArgs.input1.title, description: validatedArgs.input1.description, detail: validatedArgs.input1.detail },
-			input2: { resource: validatedArgs.input2.uri, label: validatedArgs.input2.title, description: validatedArgs.input2.description, detail: validatedArgs.input2.detail },
+			input1: { resource: validatedArgs.input1.uri, label: validatedArgs.input1.title, description: validatedArgs.input1.description, detail: validatedArgs.input1.detail, isCurrent: validatedArgs.input1.isCurrent },
+			input2: { resource: validatedArgs.input2.uri, label: validatedArgs.input2.title, description: validatedArgs.input2.description, detail: validatedArgs.input2.detail, isCurrent: validatedArgs.input2.isCurrent },
 			result: { resource: validatedArgs.output },
 			options: { preserveFocus: true }
 		};
@@ -139,7 +142,7 @@ namespace IRelaxedOpenArgs {
 		const uri = toUri(o.uri);
 		const detail = o.detail;
 		const description = o.description;
-		return new MergeEditorInputData(uri, title, detail, description);
+		return new MergeEditorInputData(uri, title, detail, description, o.isCurrent === true);
 	}
 
 	function toUri(obj: unknown): URI {
@@ -164,7 +167,7 @@ namespace IRelaxedOpenArgs {
 	}
 }
 
-type IRelaxedInputData = { uri: UriComponents; title?: string; detail?: string; description?: string };
+type IRelaxedInputData = { uri: UriComponents; title?: string; detail?: string; description?: string; isCurrent?: boolean };
 
 type IRelaxedOpenArgs = {
 	base: UriComponents | string;
@@ -182,7 +185,7 @@ export class SetMixedLayout extends Action2 {
 			menu: [
 				{
 					id: MenuId.EditorTitle,
-					when: ctxIsMergeEditor,
+					when: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge.negate()),
 					group: '1_merge',
 					order: 9,
 				},
@@ -207,7 +210,7 @@ export class SetColumnLayout extends Action2 {
 			toggled: ctxMergeEditorLayout.isEqualTo('columns'),
 			menu: [{
 				id: MenuId.EditorTitle,
-				when: ctxIsMergeEditor,
+				when: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge.negate()),
 				group: '1_merge',
 				order: 10,
 			}],
@@ -254,8 +257,13 @@ export class ShowHideBase extends Action2 {
 		super({
 			id: 'merge.showBase',
 			title: localize2('layout.showBase', "Show Base"),
+			category: mergeEditorCategory,
 			toggled: ctxMergeEditorShowBase.isEqualTo(true),
 			menu: [
+				{
+					id: MenuId.CommandPalette,
+					when: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge),
+				},
 				{
 					id: MenuId.EditorTitle,
 					when: ContextKeyExpr.and(ctxIsMergeEditor, ctxMergeEditorLayout.isEqualTo('columns')),
@@ -325,6 +333,23 @@ export class ShowHideCenterBase extends Action2 {
 }
 
 const mergeEditorCategory: ILocalizedString = localize2('mergeEditor', "Merge Editor");
+
+export class ToggleCurvedConnectors extends Action2 {
+	constructor() {
+		super({
+			id: 'mergeEditor.toggleCurvedConnectors',
+			category: mergeEditorCategory,
+			title: localize2('toggleCurvedConnectors', "Toggle Curved Connectors"),
+			toggled: curvedMerge,
+			f1: true,
+		});
+	}
+
+	override run(accessor: ServicesAccessor): Promise<void> {
+		const configuration = accessor.get(IConfigurationService);
+		return configuration.updateValue(MergeEditorCurvedConnectors, !configuration.getValue<boolean>(MergeEditorCurvedConnectors));
+	}
+}
 
 export class OpenResultResource extends MergeEditorAction {
 	constructor() {
@@ -413,7 +438,7 @@ export class ToggleActiveConflictInput1 extends MergeEditorAction {
 	}
 
 	override runWithViewModel(viewModel: MergeEditorViewModel): void {
-		viewModel.toggleActiveConflict(1);
+		viewModel.toggleActiveConflict(viewModel.leftInput.inputNumber);
 	}
 }
 
@@ -429,7 +454,7 @@ export class ToggleActiveConflictInput2 extends MergeEditorAction {
 	}
 
 	override runWithViewModel(viewModel: MergeEditorViewModel): void {
-		viewModel.toggleActiveConflict(2);
+		viewModel.toggleActiveConflict(viewModel.rightInput.inputNumber);
 	}
 }
 
@@ -513,6 +538,22 @@ export class OpenBaseFile extends MergeEditorAction {
 	}
 }
 
+// Keep the input-specific command IDs and keybindings, but name the displayed
+// side from the active merge rather than assuming a particular Git operation.
+for (const input of [1, 2]) {
+	for (const left of [true, false]) {
+		const when = ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge, ctxMergeEditorInput2OnLeft.isEqualTo((input === 2) === left));
+		const command = {
+			id: `merge.acceptAllInput${input}`,
+			category: mergeEditorCategory,
+			title: left ? localize2('merge.acceptAllLeft', "Accept All Changes from Left") : localize2('merge.acceptAllRight', "Accept All Changes from Right"),
+			icon: Codicon.checkAll,
+		};
+		MenuRegistry.appendMenuItem(MenuId.CommandPalette, { command, when });
+		MenuRegistry.appendMenuItem(input === 1 ? MenuId.MergeInput1Toolbar : MenuId.MergeInput2Toolbar, { command, when, group: 'primary' });
+	}
+}
+
 export class AcceptAllInput1 extends MergeEditorAction {
 	constructor() {
 		super({
@@ -520,8 +561,8 @@ export class AcceptAllInput1 extends MergeEditorAction {
 			category: mergeEditorCategory,
 			title: localize2('merge.acceptAllInput1', "Accept All Incoming Changes from Left"),
 			f1: true,
-			precondition: ctxIsMergeEditor,
-			menu: { id: MenuId.MergeInput1Toolbar, group: 'primary' },
+			precondition: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge.negate()),
+			menu: { id: MenuId.MergeInput1Toolbar, group: 'primary', when: curvedMerge.negate() },
 			icon: Codicon.checkAll,
 		});
 	}
@@ -538,8 +579,8 @@ export class AcceptAllInput2 extends MergeEditorAction {
 			category: mergeEditorCategory,
 			title: localize2('merge.acceptAllInput2', "Accept All Current Changes from Right"),
 			f1: true,
-			precondition: ctxIsMergeEditor,
-			menu: { id: MenuId.MergeInput2Toolbar, group: 'primary' },
+			precondition: ContextKeyExpr.and(ctxIsMergeEditor, curvedMerge.negate()),
+			menu: { id: MenuId.MergeInput2Toolbar, group: 'primary', when: curvedMerge.negate() },
 			icon: Codicon.checkAll,
 		});
 	}
@@ -563,8 +604,17 @@ export class ResetToBaseAndAutoMergeCommand extends MergeEditorAction {
 		});
 	}
 
-	override runWithViewModel(viewModel: MergeEditorViewModel, accessor: ServicesAccessor): void {
-		viewModel.model.reset();
+	override async runWithViewModel(viewModel: MergeEditorViewModel, accessor: ServicesAccessor): Promise<void> {
+		if (viewModel.curvedConnectors.get()) {
+			const version = viewModel.model.resultTextModel.getVersionId();
+			const { confirmed } = await accessor.get(IDialogService).confirm({
+				message: localize('confirmResetResult', "Discard all resolutions and manual edits in the merge result?"),
+				primaryButton: localize('resetResult', "Reset Result")
+			});
+			if (!confirmed || viewModel.model.isDisposed()) { return; }
+			return viewModel.model.reset(version);
+		}
+		return viewModel.model.reset();
 	}
 }
 
@@ -599,7 +649,7 @@ export class AcceptAllCombination extends MergeEditorAction2 {
 		transaction((tx) => {
 			for (const m of modifiedBaseRanges) {
 				const state = model.getState(m).get();
-				if (state.kind !== ModifiedBaseRangeStateKind.unrecognized && !state.isInputIncluded(1) && (!state.isInputIncluded(2) || !viewModel.shouldUseAppendInsteadOfAccept.get()) && m.canBeCombined) {
+				if (viewModel.canApplyChange(m) && state.kind !== ModifiedBaseRangeStateKind.unrecognized && !state.isInputIncluded(1) && (!state.isInputIncluded(2) || !viewModel.shouldUseAppendInsteadOfAccept.get()) && m.canBeCombined) {
 					model.setState(
 						m,
 						state
@@ -654,11 +704,14 @@ export class AcceptMerge extends MergeEditorAction2 {
 			}
 		}
 
+		// The active editor is authoritative, even in a multi-root workspace.
+		const shouldStage = !viewModel.curvedConnectors.get();
 		await inputModel.accept();
 		await editorService.closeEditor(editorIdentifier);
 
 		return {
-			successful: true
+			successful: true,
+			shouldStage
 		};
 	}
 }

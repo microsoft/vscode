@@ -7,12 +7,14 @@ import { h } from '../../../../../../base/browser/dom.js';
 import { IView, IViewSize } from '../../../../../../base/browser/ui/grid/grid.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { IObservable, autorun, derived, observableFromEvent } from '../../../../../../base/common/observable.js';
+import { IObservable, IReader, autorun, derived, observableFromEvent } from '../../../../../../base/common/observable.js';
 import { EditorExtensionsRegistry, IEditorContributionDescription } from '../../../../../../editor/browser/editorExtensions.js';
 import { CodeEditorWidget } from '../../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { connectorPadding } from '../../../../../../editor/browser/widget/diffEditor/features/curvedConnectors.js';
 import { IEditorOptions } from '../../../../../../editor/common/config/editorOptions.js';
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../../editor/common/core/selection.js';
+import { IModelDeltaDecoration } from '../../../../../../editor/common/model.js';
 import { CodeLensContribution } from '../../../../../../editor/contrib/codelens/browser/codelensController.js';
 import { FoldingController } from '../../../../../../editor/contrib/folding/browser/folding.js';
 import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
@@ -36,6 +38,7 @@ export abstract class CodeEditorView extends Disposable {
 	protected readonly checkboxesVisible;
 	protected readonly showDeletionMarkers;
 	protected readonly useSimplifiedDecorations;
+	protected readonly connectorPadding;
 
 	public readonly editor;
 
@@ -101,6 +104,7 @@ export abstract class CodeEditorView extends Disposable {
 				contributions: this.getEditorContributions(),
 			}
 		);
+		this.connectorPadding = observableFromEvent(this, this.editor.onDidLayoutChange, () => connectorPadding(this.editor.getLayoutInfo()));
 		this.isFocused = observableFromEvent(this,
 			Event.any(this.editor.onDidBlurEditorWidget, this.editor.onDidFocusEditorWidget),
 			() => /** @description editor.hasWidgetFocus */ this.editor.hasWidgetFocus()
@@ -115,6 +119,24 @@ export abstract class CodeEditorView extends Disposable {
 		);
 		this.cursorLineNumber = this.cursorPosition.map(p => /** @description cursorPosition.lineNumber */ p?.lineNumber);
 
+	}
+
+	protected getResultOnlyDecorations(viewModel: MergeEditorViewModel, reader: IReader, pane: 'input1' | 'input2' | 'result'): IModelDeltaDecoration[] {
+		if (!viewModel.curvedConnectors.read(reader)) { return []; }
+		const lineCount = this.editor.getModel()?.getLineCount() ?? 0;
+		return viewModel.resultOnlyChanges.read(reader).map(edit => {
+			const range = edit[pane];
+			return {
+				range: range.toInclusiveRangeOrEmpty(),
+				options: {
+					description: 'Manual Result Edit',
+					blockClassName: 'merge-editor-block manual handled',
+					blockPadding: this.connectorPadding.read(reader),
+					blockIsAfterEnd: range.startLineNumber > lineCount,
+					showIfCollapsed: true,
+				}
+			};
+		});
 	}
 
 	protected getEditorContributions(): IEditorContributionDescription[] {

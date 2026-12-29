@@ -16,7 +16,7 @@ import {
 	CompareInput2WithBaseCommand, GoToNextUnhandledConflict, GoToPreviousUnhandledConflict, OpenBaseFile, OpenMergeEditor,
 	OpenResultResource, ResetToBaseAndAutoMergeCommand, SetColumnLayout, SetMixedLayout, ShowHideTopBase, ShowHideCenterBase, ShowHideBase,
 	ShowNonConflictingChanges, ToggleActiveConflictInput1, ToggleActiveConflictInput2, ResetCloseWithConflictsChoice,
-	AcceptAllCombination, ToggleBetweenInputs
+	AcceptAllCombination, ToggleBetweenInputs, ToggleCurvedConnectors
 } from './commands/commands.js';
 import { MergeEditorCopyContentsToJSON, MergeEditorLoadContentsFromFolder, MergeEditorSaveContentsToFolder } from './commands/devCommands.js';
 import { MergeEditorInput } from './mergeEditorInput.js';
@@ -24,6 +24,7 @@ import { MergeEditor, MergeEditorOpenHandlerContribution, MergeEditorResolverCon
 import { MergeEditorSerializer } from './mergeEditorSerializer.js';
 import { AccessibleViewRegistry } from '../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { MergeEditorAccessibilityHelpProvider } from './mergeEditorAccessibilityHelp.js';
+import { MergeEditorCurvedConnectors } from '../common/mergeEditor.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(
@@ -43,6 +44,18 @@ Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEdit
 
 Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfiguration({
 	properties: {
+		[MergeEditorCurvedConnectors]: {
+			type: 'boolean',
+			default: false,
+			description: localize('curvedConnectors', "Show the editable merge result between the two inputs with curved connectors and inline resolution controls. Completing a Git merge leaves the result unstaged."),
+			tags: ['experimental'],
+		},
+		'mergeEditor.experimental.leftLineNumbersOnRight': {
+			type: 'boolean',
+			default: true,
+			description: localize('leftLineNumbersOnRight', "Show the left input line numbers next to the curves when curved merge connectors are enabled."),
+			tags: ['experimental'],
+		},
 		'mergeEditor.diffAlgorithm': {
 			type: 'string',
 			enum: ['legacy', 'advanced', 'advanced-external', 'advanced-wasm'],
@@ -63,6 +76,7 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 });
 
 registerAction2(OpenResultResource);
+registerAction2(ToggleCurvedConnectors);
 registerAction2(SetMixedLayout);
 registerAction2(SetColumnLayout);
 registerAction2(OpenMergeEditor);

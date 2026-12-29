@@ -296,3 +296,82 @@
 .merge-editor-diff.base {
 	background-color: var(--vscode-mergeEditor-changeBase-background);
 }
+
+.monaco-workbench .merge-editor.with-curved-connectors {
+	.code-view.input > .container > .gutter {
+		width: 76px;
+	}
+
+	.code-view.input.left-input > .container > .gutter {
+		order: 1;
+	}
+
+	.code-view.result > .container > .gutter {
+		display: none;
+	}
+
+	.unresolved {
+		--merge-editor-state-color: var(--vscode-mergeEditor-conflict-unhandledFocused-border);
+	}
+
+	.accepted {
+		--merge-editor-state-color: var(--vscode-testing-iconPassed);
+	}
+
+	.ignored {
+		--merge-editor-state-color: var(--vscode-descriptionForeground);
+	}
+
+	.automatic {
+		--merge-editor-state-color: var(--vscode-editorGutter-addedBackground);
+	}
+
+	.manual {
+		--merge-editor-state-color: var(--vscode-editorGutter-modifiedBackground);
+	}
+
+	.curved-connectors path {
+		color: var(--merge-editor-state-color);
+		fill-opacity: 0.12;
+	}
+
+	.merge-editor-block:is(.handled, .unresolved, .manual) {
+		background-color: color-mix(in srgb, var(--merge-editor-state-color) 12%, transparent);
+		border: none;
+		border-block: 1px solid color-mix(in srgb, var(--merge-editor-state-color) 44%, transparent);
+
+		&.focused {
+			border-color: var(--merge-editor-state-color);
+		}
+	}
+
+	.code-view:is(.input, .result) .merge-editor-diff {
+		background: transparent;
+	}
+
+	.connector-actions {
+		transform: translateY(-50%);
+		left: 2px;
+
+		.action-label.codicon {
+			color: var(--vscode-editor-foreground);
+			padding: 1px;
+			font-size: var(--vscode-codiconFontSize);
+		}
+
+		.action-item.disabled .action-label.codicon,
+		.action-item.disabled .action-label.codicon::before {
+			color: var(--merge-editor-state-color);
+			opacity: 1;
+		}
+
+		.action-item:not(.disabled) .action-label:hover {
+			background-color: var(--vscode-toolbar-hoverBackground);
+		}
+	}
+
+	.controls-right > .connector-actions {
+		left: auto;
+		right: 2px;
+	}
+}

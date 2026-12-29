@@ -10,7 +10,7 @@ import { CompareResult } from '../../../../../../base/common/arrays.js';
 import { BugIndicatingError } from '../../../../../../base/common/errors.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, autorunWithStore, derived, IObservable } from '../../../../../../base/common/observable.js';
-import { IModelDeltaDecoration, MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
+import { MinimapPosition, OverviewRulerLane } from '../../../../../../editor/common/model.js';
 import { localize } from '../../../../../../nls.js';
 import { MenuId } from '../../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -136,7 +136,7 @@ export class ResultCodeEditorView extends CodeEditorView {
 		}
 		const model = viewModel.model;
 		const textModel = model.resultTextModel;
-		const result = new Array<IModelDeltaDecoration>();
+		const result = this.getResultOnlyDecorations(viewModel, reader, 'result');
 
 		const baseRangeWithStoreAndTouchingDiffs = join(
 			model.modifiedBaseRanges.read(reader),
@@ -158,6 +158,9 @@ export class ResultCodeEditorView extends CodeEditorView {
 
 			if (modifiedBaseRange) {
 				const blockClassNames = ['merge-editor-block'];
+				if (viewModel.curvedConnectors.read(reader)) {
+					blockClassNames.push(viewModel.getResolution(modifiedBaseRange, undefined, reader));
+				}
 				let blockPadding: [top: number, right: number, bottom: number, left: number] = [0, 0, 0, 0];
 				const isHandled = model.isHandled(modifiedBaseRange).read(reader);
 				if (isHandled) {
@@ -182,7 +185,7 @@ export class ResultCodeEditorView extends CodeEditorView {
 					options: {
 						showIfCollapsed: true,
 						blockClassName: blockClassNames.join(' '),
-						blockPadding,
+						blockPadding: viewModel.curvedConnectors.read(reader) ? this.connectorPadding.read(reader) : blockPadding,
 						blockIsAfterEnd: range.startLineNumber > textModel.getLineCount(),
 						description: 'Result Diff',
 						minimap: {

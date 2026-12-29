@@ -14,7 +14,7 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { MergeEditorLineRange } from '../model/lineRange.js';
 import { MergeEditorModel } from '../model/mergeEditorModel.js';
-import { InputNumber, ModifiedBaseRange, ModifiedBaseRangeState } from '../model/modifiedBaseRange.js';
+import { InputNumber, ModifiedBaseRange, ModifiedBaseRangeState, ModifiedBaseRangeStateKind } from '../model/modifiedBaseRange.js';
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { BaseCodeEditorView } from './editors/baseCodeEditorView.js';
 import { CodeEditorView } from './editors/codeEditorView.js';
@@ -33,6 +33,8 @@ export class MergeEditorViewModel extends Disposable {
 		public readonly resultCodeEditorView: ResultCodeEditorView,
 		public readonly baseCodeEditorView: IObservable<BaseCodeEditorView | undefined>,
 		public readonly showNonConflictingChanges: IObservable<boolean>,
+		public readonly curvedConnectors: IObservable<boolean>,
+		private readonly currentInput: InputNumber,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@INotificationService private readonly notificationService: INotificationService,
 	) {
@@ -140,12 +142,16 @@ export class MergeEditorViewModel extends Disposable {
 			}
 		);
 
+		let lastVersion = this.model.resultTextModel.getAlternativeVersionId();
 		this._register(resultCodeEditorView.editor.onDidChangeModelContent(e => {
+			const before = lastVersion;
+			lastVersion = this.model.resultTextModel.getAlternativeVersionId();
 			if (this.model.isApplyingEditInResult || e.isRedoing || e.isUndoing) {
 				return;
 			}
 
-			const baseRangeStates: ModifiedBaseRange[] = [];
+			const curved = this.curvedConnectors.get();
+			const baseRangeStates = new Map<ModifiedBaseRange, { input1: boolean; input2: boolean }>();
 
 			for (const change of e.changes) {
 				const rangeInBase = this.model.translateResultRangeToBase(Range.lift(change.range));
@@ -153,12 +159,16 @@ export class MergeEditorViewModel extends Disposable {
 				if (baseRanges.length === 1) {
 					const isHandled = this.model.isHandled(baseRanges[0]).get();
 					if (!isHandled) {
-						baseRangeStates.push(baseRanges[0]);
+						const range = baseRanges[0];
+						baseRangeStates.set(range, {
+							input1: curved && this.model.isInputHandled(range, 1).get(),
+							input2: curved && this.model.isInputHandled(range, 2).get(),
+						});
 					}
 				}
 			}
 
-			if (baseRangeStates.length === 0) {
+			if (baseRangeStates.size === 0) {
 				return;
 			}
 
@@ -167,21 +177,23 @@ export class MergeEditorViewModel extends Disposable {
 				redo() {
 					transaction(tx => {
 						/** @description Mark conflicts touched by manual edits as handled */
-						for (const r of baseRangeStates) {
-							this.model.setHandled(r, true, tx);
+						for (const r of baseRangeStates.keys()) {
+							if (this.model.hasBaseRange(r)) { this.model.setHandled(r, true, tx); }
 						}
 					});
 				},
 				undo() {
 					transaction(tx => {
 						/** @description Mark conflicts touched by manual edits as handled */
-						for (const r of baseRangeStates) {
-							this.model.setHandled(r, false, tx);
+						for (const [r, previous] of baseRangeStates) {
+							if (this.model.hasBaseRange(r)) { this.model.setHandled(r, previous, tx); }
 						}
 					});
 				},
 			};
-			this.attachedHistory.pushAttachedHistoryElement(element);
+			// One typing event can contain several undo stops. A manual decision
+			// persists until the first edit in that event is undone.
+			this.attachedHistory.pushAttachedHistoryElement(element, curved ? before + 1 : lastVersion);
 			element.redo();
 		}));
 	}
@@ -199,6 +211,41 @@ export class MergeEditorViewModel extends Disposable {
 	public readonly focusedEditorType;
 
 	public readonly selectionInBase;
+
+	public get leftInput(): InputCodeEditorView {
+		return this.curvedConnectors.get() && this.currentInput === 2 ? this.inputCodeEditorView2 : this.inputCodeEditorView1;
+	}
+
+	public get rightInput(): InputCodeEditorView {
+		return this.curvedConnectors.get() && this.currentInput === 2 ? this.inputCodeEditorView1 : this.inputCodeEditorView2;
+	}
+
+	/** Result edits outside the merge regions have no input actions. The last
+	 * region before each edit gives the line offset in the unchanged gap. */
+	public readonly resultOnlyChanges = derived(this, reader => {
+		const regions = this.model.modifiedBaseRanges.read(reader);
+		const changes = [];
+		let index = 0;
+		for (const diff of this.model.baseResultDiffs.read(reader)) {
+			while (index < regions.length && regions[index].baseRange.endLineNumberExclusive < diff.inputRange.startLineNumber) {
+				index++;
+			}
+			if (regions[index]?.baseRange.intersectsOrTouches(diff.inputRange)) { continue; }
+			const previous = regions[index - 1];
+			const inputRange = (side: InputNumber) => diff.inputRange.delta(previous
+				? previous.getInputRange(side).endLineNumberExclusive - previous.baseRange.endLineNumberExclusive : 0);
+			changes.push({ result: diff.outputRange, input1: inputRange(1), input2: inputRange(2) });
+		}
+		return changes;
+	});
+
+	public getResolution(range: ModifiedBaseRange, input: InputNumber | undefined, reader: IReader): 'unresolved' | 'accepted' | 'ignored' | 'automatic' | 'manual' {
+		const state = this.model.getState(range).read(reader);
+		if (state.kind === ModifiedBaseRangeStateKind.unrecognized || this.model.hasEditsAcrossBoundary(range, reader)) { return 'manual'; }
+		if (!(input ? this.model.isInputHandled(range, input) : this.model.isHandled(range)).read(reader)) { return 'unresolved'; }
+		if (!range.isConflicting || range.isEqualChange) { return 'automatic'; }
+		return (input ? state.includesInput(input) : state.kind !== ModifiedBaseRangeStateKind.base) ? 'accepted' : 'ignored';
+	}
 
 	private getRangeOfModifiedBaseRange(editor: CodeEditorView, modifiedBaseRange: ModifiedBaseRange, reader: IReader | undefined): MergeEditorLineRange {
 		if (editor === this.resultCodeEditorView) {
@@ -291,10 +338,19 @@ export class MergeEditorViewModel extends Disposable {
 		);
 	}
 
+	public canApplyChange(range: ModifiedBaseRange): boolean {
+		return !this.curvedConnectors.get() || (this.model.isUpToDate.get() && this.model.hasBaseRange(range)
+			&& this.model.getState(range).get().kind !== ModifiedBaseRangeStateKind.unrecognized && !this.model.hasEditsAcrossBoundary(range));
+	}
+
 	public toggleActiveConflict(inputNumber: 1 | 2): void {
 		const activeModifiedBaseRange = this.activeModifiedBaseRange.get();
 		if (!activeModifiedBaseRange) {
 			this.notificationService.error(localize('noConflictMessage', "There is currently no conflict focused that can be toggled."));
+			return;
+		}
+		if (!this.canApplyChange(activeModifiedBaseRange)) {
+			this.notificationService.info(localize('manualConflict', "Use Reset Conflict before replacing a manual edit."));
 			return;
 		}
 		transaction(tx => {
@@ -312,6 +368,9 @@ export class MergeEditorViewModel extends Disposable {
 		transaction(tx => {
 			/** @description Toggle Active Conflict */
 			for (const range of this.model.modifiedBaseRanges.get()) {
+				if (!this.canApplyChange(range) || (this.curvedConnectors.get() && !range.getInputDiffs(inputNumber).length)) {
+					continue;
+				}
 				this.setState(
 					range,
 					this.model.getState(range).get().withInputValue(inputNumber, true),
@@ -327,10 +386,10 @@ class AttachedHistory extends Disposable {
 	private readonly attachedHistory: { element: IAttachedHistoryElement; altId: number }[];
 	private previousAltId: number;
 
-	constructor(private readonly model: ITextModel) {
+	constructor(model: ITextModel) {
 		super();
 		this.attachedHistory = [];
-		this.previousAltId = this.model.getAlternativeVersionId();
+		this.previousAltId = model.getAlternativeVersionId();
 
 		this._register(model.onDidChangeContent((e) => {
 			const currentAltId = model.getAlternativeVersionId();
@@ -368,8 +427,8 @@ class AttachedHistory extends Disposable {
 	 * Pushes an history item that is tied to the last text edit (or an extension of it).
 	 * When the last text edit is undone/redone, so is is this history item.
 	 */
-	public pushAttachedHistoryElement(element: IAttachedHistoryElement): void {
-		this.attachedHistory.push({ altId: this.model.getAlternativeVersionId(), element });
+	public pushAttachedHistoryElement(element: IAttachedHistoryElement, altId: number): void {
+		this.attachedHistory.push({ altId, element });
 	}
 }
 

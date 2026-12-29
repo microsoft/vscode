@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { compareBy, numberComparator } from '../../../../../base/common/arrays.js';
+import { findFirstIdxMonotonousOrArrLen } from '../../../../../base/common/arraysFind.js';
 import { BugIndicatingError } from '../../../../../base/common/errors.js';
 import { Disposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -217,18 +218,21 @@ export class TextModelDiffs extends Disposable {
 	}
 
 	private getResultLine(lineNumber: number, reader?: IReader): number | DetailedLineRangeMapping {
-		let offset = 0;
 		const diffs = reader ? this.diffs.read(reader) : this.diffs.get();
-		for (const diff of diffs) {
-			if (diff.inputRange.contains(lineNumber) || diff.inputRange.endLineNumberExclusive === lineNumber) {
-				return diff;
-			} else if (diff.inputRange.endLineNumberExclusive < lineNumber) {
-				offset = diff.resultingDeltaFromOriginalToModified;
-			} else {
-				break;
-			}
+		// A line exactly on the end boundary still belongs to that change.
+		const index = findFirstIdxMonotonousOrArrLen(diffs, d => d.inputRange.endLineNumberExclusive >= lineNumber);
+		if (index < diffs.length && diffs[index].inputRange.startLineNumber <= lineNumber) {
+			return diffs[index];
 		}
-		return lineNumber + offset;
+		return lineNumber + (diffs[index - 1]?.resultingDeltaFromOriginalToModified ?? 0);
+	}
+
+	/** Replacing the touching diffs would also replace text outside this block. */
+	public hasEditsAcrossBoundary(range: MergeEditorLineRange, reader?: IReader): boolean {
+		const start = this.getResultLine(range.startLineNumber, reader);
+		const end = this.getResultLine(range.endLineNumberExclusive, reader);
+		return (typeof start !== 'number' && !range.containsRange(start.inputRange))
+			|| (typeof end !== 'number' && !range.containsRange(end.inputRange));
 	}
 
 	public getResultLineRange(baseRange: MergeEditorLineRange, reader?: IReader): MergeEditorLineRange {

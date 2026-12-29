@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../editor/common/services/resolverService.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfirmResult, IDialogService, IPromptButton } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -24,7 +25,7 @@ import { conflictMarkers } from './mergeMarkers/mergeMarkersController.js';
 import { MergeDiffComputer } from './model/diffComputer.js';
 import { InputData, MergeEditorModel } from './model/mergeEditorModel.js';
 import { MergeEditorTelemetry } from './telemetry.js';
-import { StorageCloseWithConflicts } from '../common/mergeEditor.js';
+import { MergeEditorCurvedConnectors, StorageCloseWithConflicts } from '../common/mergeEditor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ITextFileEditorModel, ITextFileSaveOptions, ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { ITextModel } from '../../../../editor/common/model.js';
@@ -72,6 +73,7 @@ export class TempFileMergeEditorModeFactory implements IMergeEditorInputModelFac
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ITextModelService private readonly _textModelService: ITextModelService,
 		@IModelService private readonly _modelService: IModelService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 	}
 
@@ -94,9 +96,10 @@ export class TempFileMergeEditorModeFactory implements IMergeEditorInputModelFac
 		store.add(result);
 
 		const tempResultUri = result.object.textEditorModel.uri.with({ scheme: 'merge-result' });
+		const preserveResult = this.configurationService.getValue<boolean>(MergeEditorCurvedConnectors);
 
 		const temporaryResultModel = this._modelService.createModel(
-			'',
+			preserveResult ? result.object.textEditorModel.getValue() : '',
 			{
 				languageId: result.object.textEditorModel.getLanguageId(),
 				onDidChange: Event.None,
@@ -114,7 +117,7 @@ export class TempFileMergeEditorModeFactory implements IMergeEditorInputModelFac
 			temporaryResultModel,
 			mergeDiffComputer,
 			{
-				resetResult: true,
+				resetResult: preserveResult ? 'conflictMarkers' : true,
 			},
 			this._mergeEditorTelemetry,
 		);
@@ -280,6 +283,7 @@ export class WorkspaceMergeEditorModeFactory implements IMergeEditorInputModelFa
 		@ITextFileService private readonly textFileService: ITextFileService,
 		@IModelService private readonly _modelService: IModelService,
 		@ILanguageService private readonly _languageService: ILanguageService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 	}
 
@@ -329,7 +333,8 @@ export class WorkspaceMergeEditorModeFactory implements IMergeEditorInputModelFa
 
 		const lines = resultTextFileModel.textEditorModel!.getLinesContent();
 		const hasConflictMarkers = lines.some(l => l.startsWith(conflictMarkers.start));
-		const resetResult = hasConflictMarkers;
+		const resetResult = this.configurationService.getValue<boolean>(MergeEditorCurvedConnectors)
+			? 'conflictMarkers' : hasConflictMarkers;
 
 		const mergeDiffComputer = this._instantiationService.createInstance(MergeDiffComputer);
 
