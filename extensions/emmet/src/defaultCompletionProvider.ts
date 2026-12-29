@@ -73,6 +73,7 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		}
 
 		const helper = getEmmetHelper();
+		let preExtractedMarkup: ReturnType<typeof helper.extractAbbreviation> | undefined;
 		if (syntax === 'html') {
 			if (context.triggerKind === vscode.CompletionTriggerKind.TriggerForIncompleteCompletions) {
 				switch (this.lastCompletionType) {
@@ -88,6 +89,16 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 				}
 			}
 			if (validateLocation) {
+				// Extract and validate before parsing the full HTML document so non-abbreviation
+				// keystrokes (whitespace, tags, plain text) avoid expensive full-document parses.
+				preExtractedMarkup = helper.extractAbbreviation(lsDoc, position, { lookAhead: true, syntax: 'markup' });
+				const hasValidHtml = !!preExtractedMarkup && helper.isAbbreviationValid('html', preExtractedMarkup.abbreviation);
+				const preExtractedStyle = hasValidHtml ? undefined : helper.extractAbbreviation(lsDoc, position, { lookAhead: false, syntax: 'stylesheet' });
+				const hasValidCss = !!preExtractedStyle && helper.isAbbreviationValid('css', preExtractedStyle.abbreviation);
+				if (!hasValidHtml && !hasValidCss) {
+					return;
+				}
+
 				const positionOffset = document.offsetAt(position);
 				const emmetRootNode = getRootNode(document, true);
 				const foundNode = getHtmlFlatNode(document.getText(), emmetRootNode, positionOffset, false);
@@ -127,7 +138,9 @@ export class DefaultCompletionItemProvider implements vscode.CompletionItemProvi
 		const expandOptions = isStyleSheet(syntax) ?
 			{ lookAhead: false, syntax: 'stylesheet' } :
 			{ lookAhead: true, syntax: 'markup' };
-		const extractAbbreviationResults = helper.extractAbbreviation(lsDoc, position, expandOptions);
+		const extractAbbreviationResults = (syntax === 'html' && preExtractedMarkup) ?
+			preExtractedMarkup :
+			helper.extractAbbreviation(lsDoc, position, expandOptions);
 		if (!extractAbbreviationResults || !helper.isAbbreviationValid(syntax, extractAbbreviationResults.abbreviation)) {
 			return;
 		}
