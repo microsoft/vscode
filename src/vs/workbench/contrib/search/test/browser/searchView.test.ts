@@ -6,6 +6,8 @@
 import assert from 'assert';
 import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { Emitter } from '../../../../../base/common/event.js';
+import { IDisposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -70,7 +72,7 @@ suite('Search View - keyword suggestions', () => {
 });
 
 suite('Search View - folder location change', () => {
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	type TriggerQueryChangeOptions = Parameters<SearchView['triggerQueryChange']>[0];
 
@@ -189,7 +191,7 @@ suite('Search View - folder location change', () => {
 			progressService: { withProgress: () => { } },
 			getProgressLocation: () => 'workbench.view.search',
 			_refreshResultsScheduler: { schedule: () => { } },
-			_register: <T>(disposable: T) => disposable,
+			_onSearchResultChangedDisposable: store.add(new MutableDisposable()),
 			searchViewModelWorkbenchService: {},
 			tree: { setInput: () => { } },
 			onSearchResultsChanged: async () => { },
@@ -203,6 +205,34 @@ suite('Search View - folder location change', () => {
 		moveTo(folder);
 
 		assert.deepStrictEqual(triggerQueryChange.args, [[{ shouldKeepAIResults: false, shouldUpdateAISearch: false, skipAISearch: true }]]);
+	});
+
+	test('keeps only the listener of the current search model', async () => {
+		const { view } = createView({ neverSearched: true, currentFolder: worktree });
+		const registered: IDisposable[] = [];
+		Object.assign(view, {
+			progressService: { withProgress: () => { } },
+			getProgressLocation: () => 'workbench.view.search',
+			_refreshResultsScheduler: { schedule: () => { } },
+			_onSearchResultChangedDisposable: store.add(new MutableDisposable()),
+			_register: <T extends IDisposable>(disposable: T) => {
+				registered.push(disposable);
+				return store.add(disposable);
+			},
+			searchViewModelWorkbenchService: {},
+			tree: { setInput: () => { } },
+			onSearchResultsChanged: async () => { },
+			refreshInputs: () => { },
+			onSearchComplete: async () => { },
+			expandIfSingularResult: async () => { },
+		});
+		const emitters = [store.add(new Emitter<void>()), store.add(new Emitter<void>())];
+
+		for (const emitter of emitters) {
+			await view.replaceSearchModel({ searchResult: { query: null }, isReplaceActive: () => false, onSearchResultChanged: emitter.event }, Promise.resolve({ results: [], messages: [] }));
+		}
+
+		assert.deepStrictEqual({ listeners: emitters.map(emitter => emitter.hasListeners()), registered: registered.length }, { listeners: [false, true], registered: 0 });
 	});
 
 	test('the rerun neither runs AI search on empty results nor requests keyword suggestions', async () => {
