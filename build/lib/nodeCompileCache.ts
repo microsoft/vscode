@@ -81,14 +81,14 @@ export async function generateNodeCompileCache(platform: string, outputDirectory
 	try {
 		const env = createNodeCompileCacheGenerationEnvironment(portableDirectory);
 		await runCacheGeneration(paths.application, paths.cacheDirectory, env);
-		const totalCacheEntryCount = await validateNodeCompileCache(paths.cacheDirectory, process.arch);
+		const totalCacheEntryCount = await validateNodeCompileCache(paths.cacheDirectory, platform, process.arch);
 		console.log(`Generated ${totalCacheEntryCount} total Node.js compile cache entries in ${paths.cacheDirectory}.`);
 	} finally {
 		await fs.promises.rm(portableDirectory, { recursive: true, force: true });
 	}
 }
 
-export async function validateNodeCompileCache(rootDirectory: string, architecture: string): Promise<number> {
+export async function validateNodeCompileCache(rootDirectory: string, platform: string, architecture: string): Promise<number> {
 	let totalCacheEntryCount = 0;
 	for (const kind of nodeCompileCacheKinds) {
 		const kindDirectory = path.join(rootDirectory, kind);
@@ -123,6 +123,10 @@ export async function validateNodeCompileCache(rootDirectory: string, architectu
 		const unexpectedCacheEntries = cacheEntries.filter(entry => !entry.isFile() || !nodeCompileCacheEntryPattern.test(entry.name));
 		if (unexpectedCacheEntries.length > 0) {
 			throw new Error(`Node.js compile cache generation produced unexpected ${kind} cache entries in ${cacheDirectory}: ${unexpectedCacheEntries.map(entry => entry.name).join(', ')}.`);
+		}
+		if (platform === 'linux') {
+			// Node creates entries with mode 0600, but system packages install them as root.
+			await Promise.all(validCacheEntries.map(entry => fs.promises.chmod(path.join(cacheDirectory, entry.name), 0o644)));
 		}
 		totalCacheEntryCount += cacheEntryCount;
 		console.log(`Generated ${cacheEntryCount} ${kind} Node.js compile cache entries in ${cacheDirectory}.`);
