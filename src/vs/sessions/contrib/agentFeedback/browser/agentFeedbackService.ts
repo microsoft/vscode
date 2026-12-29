@@ -435,17 +435,23 @@ export class AgentFeedbackService extends Disposable implements IAgentFeedbackSe
 		if (feedbackIds.length === 0) {
 			return;
 		}
+		const existingIds = new Set(this._backendForSession(sessionResource).getItems(sessionResource).map(item => item.id));
+		let changed = false;
 		this._batchRemoveDepth++;
 		try {
 			for (const feedbackId of feedbackIds) {
-				this.removeFeedback(sessionResource, feedbackId);
+				if (existingIds.has(feedbackId)) {
+					this.removeFeedback(sessionResource, feedbackId);
+					changed = true;
+				}
 			}
 		} finally {
 			this._batchRemoveDepth--;
 		}
-		this._handleBackendChange(sessionResource);
+		if (changed) {
+			this._handleBackendChange(sessionResource);
+		}
 	}
-
 	removeFeedback(sessionResource: URI, feedbackId: string): void {
 		const key = sessionResource.toString();
 		if (this._navigationAnchorBySession.get(key)?.itemId === feedbackId) {
