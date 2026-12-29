@@ -42,7 +42,7 @@ import { DiffEditorViewZones } from './components/diffEditorViewZones/diffEditor
 import { DelegatingEditor } from './delegatingEditorImpl.js';
 import { DiffEditorOptions, DiffEditorVariant } from './diffEditorOptions.js';
 import { DiffEditorViewModel, DiffMapping, DiffState } from './diffEditorViewModel.js';
-import { CurvedConnectors } from './features/curvedConnectors.js';
+import { connectorTextGap, CurvedConnectors } from './features/curvedConnectors.js';
 import { DiffEditorGutter } from './features/gutterFeature.js';
 import { HideUnchangedRegionsFeature } from './features/hideUnchangedRegionsFeature.js';
 import { MovedBlocksLinesFeature } from './features/movedBlocksLinesFeature.js';
@@ -490,7 +490,7 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			reader.store.add(autorun(reader => {
 				const left = this._editors.originalObs.layoutInfo.read(reader);
 				const right = this._editors.modifiedObs.layoutInfo.read(reader);
-				connectors.setMargins(left.width - left.contentLeft - left.contentWidth, Math.max(0, right.contentLeft - DiffEditorEditors.connectorTextGap));
+				connectors.setMargins(left.width - left.contentLeft - left.contentWidth, Math.max(0, right.contentLeft - connectorTextGap));
 			}));
 			this.elements.root.prepend(connectors.element);
 			reader.store.add(applyStyle(connectors.element, { visibility }));

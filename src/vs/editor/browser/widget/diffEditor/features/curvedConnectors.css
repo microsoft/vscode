@@ -18,6 +18,12 @@
 		pointer-events: none;
 	}
 
+	> .monaco-sash.vertical {
+		z-index: 0;
+	}
+}
+
+:is(.curved-connectors, .merge-connector-margin) {
 	> .connector-actions {
 		position: absolute;
 		z-index: 1;
@@ -28,10 +34,6 @@
 		.action-item {
 			pointer-events: auto;
 		}
-	}
-
-	> .monaco-sash.vertical {
-		z-index: 0;
 	}
 
 	/* A pair of theme chevrons shares a single native button and hit target. */
@@ -65,9 +67,7 @@
 }
 
 /* Separate text from the comparison controls without breaking up the bands. */
-.before-connector > .monaco-editor > .overflow-guard > .editor-scrollable::after,
-.after-connector > .monaco-editor > .overflow-guard > .margin::after {
-	content: '';
+:is(.before-connector, .after-connector) > .connector-divider {
 	position: absolute;
 	z-index: 1;
 	inset-block: 0;
@@ -76,12 +76,12 @@
 	pointer-events: none;
 }
 
-.before-connector > .monaco-editor > .overflow-guard > .editor-scrollable::after {
+.after-connector .monaco-editor .margin-view-overlays .connector-line-start {
+	left: auto;
 	right: 0;
-}
-
-.after-connector > .monaco-editor > .overflow-guard > .margin::after {
-	right: 5px;
+	z-index: 1;
+	width: var(--diff-connector-text-gap);
+	pointer-events: none;
 }
 
 /* Keep the native scrollbar and its overview ruler together on the outer
@@ -214,7 +214,8 @@
 
 .monaco-diff-editor.side-by-side.with-curved-connectors {
 	/* Match the adjacent margins, including themes with distinct gutter colors. */
-	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground, transparent)));
+	--diff-connector-added-line: var(--vscode-diffEditor-insertedLineBackground, var(--vscode-diffEditor-insertedTextBackground, transparent));
+	--diff-connector-added: var(--vscode-diffEditorGutter-insertedLineBackground, var(--diff-connector-added-line));
 	--diff-connector-removed: var(--vscode-diffEditorGutter-removedLineBackground, var(--vscode-diffEditor-removedLineBackground, var(--vscode-diffEditor-removedTextBackground, transparent)));
 	--diff-connector-added-edge: var(--vscode-diffEditor-insertedTextBackground, var(--vscode-diffEditor-insertedTextBorder));
 	--diff-connector-removed-edge: var(--vscode-diffEditor-removedTextBackground, var(--vscode-diffEditor-removedTextBorder));
@@ -226,7 +227,25 @@
 	}
 
 	.gutter-insert {
+		width: calc(100% - var(--diff-connector-text-gap));
 		background-color: var(--diff-connector-added);
+
+		/* Match the editor's layer order up to and including the separator. */
+		&::before, &::after {
+			content: '';
+			position: absolute;
+			inset-block: 0;
+			left: 100%;
+			width: var(--diff-connector-text-gap);
+		}
+
+		&::before {
+			background-color: var(--vscode-diffEditor-insertedTextBackground);
+		}
+
+		&::after {
+			background-color: var(--diff-connector-added-line);
+		}
 	}
 
 	.gutter-delete {
@@ -239,7 +258,8 @@
 
 	/* Keep the two native highlight layers on changed text. Both remain
 	   translucent so the selection and other decorations are still visible. */
-	.line-modify ~ .char-insert:not(.diff-range-empty) {
+	.line-modify ~ .char-insert:not(.diff-range-empty),
+	.connector-line-start {
 		background-color: var(--vscode-diffEditor-insertedLineBackground);
 		background-image: linear-gradient(var(--vscode-diffEditor-insertedTextBackground), var(--vscode-diffEditor-insertedTextBackground));
 	}

@@ -175,6 +175,53 @@ suite('DiffEditorWidget2', () => {
 		}
 	});
 
+	test('curved diffs extend only changes that reach the first column into the margin', async () => {
+		const { widget, container, frame, right } = createSideBySideDiff(
+			'let fee = 3;\nunchanged\nconst price = 3;',
+			'const fee = 3;\nunchanged\nconst price = 4;',
+		);
+		try {
+			widget.updateOptions({ experimental: { curvedConnectors: true } });
+			await widget.waitForDiff();
+			await frame();
+			right.render(true);
+			assert.strictEqual(container.querySelectorAll('.connector-divider').length, 2);
+			assert.strictEqual(container.querySelectorAll('.modified .connector-line-start').length, 1);
+			assert.strictEqual(container.querySelector('.original .connector-line-start'), null);
+			widget.updateOptions({ experimental: { alignChanges: true } });
+			await frame();
+			assert.strictEqual(container.querySelector('.connector-divider, .connector-line-start'), null);
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
+	test('unchanged region controls follow the original line numbers in curved diffs', async () => {
+		const context = Array.from({ length: 25 }, (_, i) => `line ${i}`).join('\n');
+		const { widget, container, left, right, frame } = createSideBySideDiff(`${context}\nbefore`, `${context}\nafter`);
+		try {
+			widget.updateOptions({ experimental: { curvedConnectors: true }, hideUnchangedRegions: { enabled: true } });
+			await widget.waitForDiff();
+			await frame();
+			const control = () => container.querySelector<HTMLElement>('.original .diff-hidden-lines .numbers-on-right .default-control');
+			assert.ok(control());
+			assert.strictEqual(container.querySelector('.modified .numbers-on-right'), null);
+			widget.updateOptions({ experimental: { leftLineNumbersOnRight: false } });
+			await frame();
+			assert.strictEqual(control(), null);
+			widget.updateOptions({ experimental: { leftLineNumbersOnRight: true } });
+			await frame();
+			control()!.click();
+			await frame();
+			left.render(true);
+			right.render(true);
+			assert.strictEqual(container.querySelector('.diff-hidden-lines'), null);
+			assert.strictEqual(container.querySelectorAll('.fold-unchanged').length, 2);
+		} finally {
+			widget.setDiffModel(null);
+		}
+	});
+
 	test('curved connectors preserve both editors, native changes and view zones across live toggles', async () => {
 		const { widget, container, left, right, modified, frame } = createSideBySideDiff(
 			'one\ntwo\nthree\nfour\nfive', 'one\nadded\nalso added\ntwo\nthree\nfive',

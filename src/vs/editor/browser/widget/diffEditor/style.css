@@ -88,6 +88,18 @@
 	justify-content: center;
 }
 
+.monaco-editor .diff-hidden-lines .numbers-on-right {
+	.first {
+		order: 1;
+		margin-left: auto;
+	}
+
+	.content-row {
+		min-width: 0;
+		overflow: hidden;
+	}
+}
+
 .monaco-editor .diff-hidden-lines .center span.codicon {
 	vertical-align: middle;
 }

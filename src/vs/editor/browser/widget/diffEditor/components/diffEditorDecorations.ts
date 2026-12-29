@@ -10,7 +10,7 @@ import { allowsTrueInlineDiffRendering } from './diffEditorViewZones/diffEditorV
 import { DiffEditorOptions } from '../diffEditorOptions.js';
 import { DiffEditorViewModel } from '../diffEditorViewModel.js';
 import { DiffEditorWidget } from '../diffEditorWidget.js';
-import { connectorPadding } from '../features/curvedConnectors.js';
+import { addConnectorLineStarts, connectorPadding } from '../features/curvedConnectors.js';
 import { MovedBlocksLinesFeature } from '../features/movedBlocksLinesFeature.js';
 import { diffAddDecoration, diffAddDecorationEmpty, diffDeleteDecoration, diffDeleteDecorationEmpty, diffLineAddDecorationBackground, diffLineAddDecorationBackgroundWithIndicator, diffLineDeleteDecorationBackground, diffLineDeleteDecorationBackgroundWithIndicator, diffLineModifyDecorationBackground, diffWholeLineAddDecoration, diffWholeLineDeleteDecoration } from '../registrations.contribution.js';
 import { applyObservableDecorations } from '../utils.js';
@@ -80,6 +80,9 @@ export class DiffEditorDecorations extends Disposable {
 						}
 						if (m.lineRangeMapping.modified.contains(i.modifiedRange.startLineNumber)) {
 							modifiedDecorations.push({ range: i.modifiedRange, options: (i.modifiedRange.isEmpty() && showEmptyDecorations && !useInlineDiff) ? emptyModified : diffAddDecoration });
+							if (curved) {
+								addConnectorLineStarts(modifiedDecorations, i.modifiedRange);
+							}
 						}
 						if (useInlineDiff) {
 							const deletedText = diffModel!.model.original.getValueInRange(i.originalRange);

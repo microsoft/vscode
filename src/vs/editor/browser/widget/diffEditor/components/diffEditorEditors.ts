@@ -11,6 +11,7 @@ import { IDiffEditorConstructionOptions } from '../../../editorBrowser.js';
 import { observableCodeEditor } from '../../../observableCodeEditor.js';
 import { CodeEditorWidget, ICodeEditorWidgetOptions } from '../../codeEditor/codeEditorWidget.js';
 import { IDiffCodeEditorWidgetOptions } from '../diffEditorWidget.js';
+import { connectorTextGap } from '../features/curvedConnectors.js';
 import { OverviewRulerFeature } from '../features/overviewRulerFeature.js';
 import { EditorOptions, IEditorOptions } from '../../../../common/config/editorOptions.js';
 import { Position } from '../../../../common/core/position.js';
@@ -23,7 +24,6 @@ import { IContextKeyService } from '../../../../../platform/contextkey/common/co
 
 export class DiffEditorEditors extends Disposable {
 	private static readonly connectorActionWidth = 26;
-	public static readonly connectorTextGap = 6;
 	public readonly original;
 	public readonly modified;
 
@@ -158,7 +158,7 @@ export class DiffEditorEditors extends Disposable {
 		}
 		const curved = this._options.curvedConnectors.get();
 		result.glyphMargin = this._options.renderSideBySide.get() && (!curved || this._options.hideUnchangedRegions.get());
-		result.lineDecorationsWidth = curved ? (result.glyphMargin ? 0 : DiffEditorEditors.connectorTextGap) : this._options.editorOptions.get().lineDecorationsWidth;
+		result.lineDecorationsWidth = curved ? (result.glyphMargin ? 0 : connectorTextGap) : this._options.editorOptions.get().lineDecorationsWidth;
 
 		if (changedOptions.originalAriaLabel) {
 			result.ariaLabel = changedOptions.originalAriaLabel;
@@ -180,7 +180,7 @@ export class DiffEditorEditors extends Disposable {
 		result.revealHorizontalRightPadding = EditorOptions.revealHorizontalRightPadding.defaultValue + OverviewRulerFeature.ENTIRE_DIFF_OVERVIEW_WIDTH;
 		const decorationsWidth = this._options.editorOptions.get().lineDecorationsWidth;
 		result.lineDecorationsWidth = this._options.leftLineNumbersOnRight.get()
-			? Math.max(DiffEditorEditors.connectorActionWidth + 2 + DiffEditorEditors.connectorTextGap, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
+			? Math.max(DiffEditorEditors.connectorActionWidth + 2 + connectorTextGap, typeof decorationsWidth === 'number' ? decorationsWidth : 0)
 			: decorationsWidth;
 		result.scrollbar!.verticalHasArrows = false;
 		result.extraEditorClassName = 'modified-in-monaco-diff-editor';

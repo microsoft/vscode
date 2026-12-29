@@ -11,11 +11,28 @@ import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../
 import { clamp } from '../../../../../base/common/numbers.js';
 import { autorun, IObservable } from '../../../../../base/common/observable.js';
 import { EditorLayoutInfo, EditorOption } from '../../../../common/config/editorOptions.js';
+import { Range } from '../../../../common/core/range.js';
 import { LineRange } from '../../../../common/core/ranges/lineRange.js';
+import { IModelDeltaDecoration } from '../../../../common/model.js';
 import { ICodeEditor } from '../../../editorBrowser.js';
 import { CodeEditorWidget } from '../../codeEditor/codeEditorWidget.js';
 import { EditorMapping, lineBoundary } from '../utils/mappedScrolling.js';
 import './curvedConnectors.css';
+
+/** Includes the pixel occupied by the separator on unchanged rows. */
+export const connectorTextGap = 6;
+
+/** Extend word highlights into the gap only where they reach column one. */
+export function addConnectorLineStarts(decorations: IModelDeltaDecoration[], range: Range): void {
+	const first = range.startLineNumber + (range.startColumn === 1 ? 0 : 1);
+	const last = range.endLineNumber - (range.endColumn === 1 ? 1 : 0);
+	if (first <= last) {
+		decorations.push({
+			range: new Range(first, 1, last, last === range.endLineNumber ? range.endColumn : Number.MAX_SAFE_INTEGER),
+			options: { description: 'connector line starts', marginClassName: 'connector-line-start' }
+		});
+	}
+}
 
 /** Block decorations normally stop at the text column and before the scrollbar. */
 export function connectorPadding(layout: EditorLayoutInfo): [number, number, number, number] {
@@ -24,8 +41,10 @@ export function connectorPadding(layout: EditorLayoutInfo): [number, number, num
 
 interface ConnectorLayout {
 	readonly width: number;
-	/** Reserve straight runs under the native controls. */
+	/** Controls may sit in the gutter or in the margins of the adjoining editors. */
 	readonly controls: 'left' | 'right' | 'both' | 'margins';
+	readonly actionHost?: HTMLElement;
+	readonly oppositeActionHost?: HTMLElement;
 }
 
 /** Visible extent of a change, excluding view zones just outside it. */
@@ -44,8 +63,9 @@ class Connector extends Disposable {
 	readonly path = $.SVG('path');
 	readonly edges?: SVGPathElement;
 	readonly actions = $('div.connector-actions');
+	readonly oppositeActions?: HTMLElement;
 
-	constructor(svg: SVGElement, container: HTMLElement, drawEdges: boolean) {
+	constructor(svg: SVGElement, container: HTMLElement, drawEdges: boolean, oppositeActionHost?: HTMLElement) {
 		super();
 		svg.appendChild(this.path);
 		this._register(toDisposable(() => this.path.remove()));
@@ -56,6 +76,10 @@ class Connector extends Disposable {
 		}
 		container.appendChild(this.actions);
 		this._register(toDisposable(() => this.actions.remove()));
+		if (oppositeActionHost) {
+			this.oppositeActions = oppositeActionHost.appendChild($('div.connector-actions'));
+			this._register(toDisposable(() => this.oppositeActions?.remove()));
+		}
 	}
 
 	readonly store = this._store;
@@ -71,6 +95,22 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 	private readonly visible = this._register(new DisposableMap<T, Connector>());
 	private leftMargin = 0;
 	private rightMargin = 0;
+	private readonly leftDivider;
+	private readonly rightDivider;
+
+	/** Only the unchanged portions of the code edge have a divider. */
+	private createDivider(editor: ICodeEditor, before: boolean): HTMLElement {
+		const divider = editor.getContainerDomNode().appendChild($('div.connector-divider', { 'aria-hidden': 'true' }));
+		this._register(toDisposable(() => divider.remove()));
+		const layout = () => {
+			const { contentLeft, contentWidth, lineNumbersLeft } = editor.getLayoutInfo();
+			const onRight = before && (this.layout.controls !== 'left' || lineNumbersLeft > contentLeft);
+			divider.style.left = (onRight ? contentLeft + contentWidth - 1 : contentLeft - connectorTextGap) + 'px';
+		};
+		this._register(editor.onDidLayoutChange(layout));
+		layout();
+		return divider;
+	}
 
 	/** Forward drags and double-clicks to the editor's existing split view. */
 	public linkSash(target: Sash): Sash {
@@ -92,18 +132,23 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		private readonly right: CodeEditorWidget,
 		readonly layout: ConnectorLayout,
 		private readonly changes: IObservable<readonly T[]>,
-		private readonly create: (item: T, path: SVGElement, actions: HTMLElement, store: DisposableStore) => void,
+		private readonly create: (item: T, path: SVGElement, actions: HTMLElement, store: DisposableStore, oppositeActions?: HTMLElement) => void,
 	) {
 		super();
 		this.element.style.width = layout.width + 'px';
 		this.element.classList.add('controls-' + layout.controls);
 		this.element.appendChild(this.svg);
+		this.leftDivider = this.createDivider(left, true);
+		this.rightDivider = this.createDivider(right, false);
 		this._register(toDisposable(() => this.element.remove()));
 		for (const [editor, className] of [[left, 'before-connector'], [right, 'after-connector']] as const) {
 			const container = editor.getContainerDomNode();
 			container.classList.add(className);
 			this._register(toDisposable(() => container.classList.remove(className)));
 		}
+		const margin = right.getContainerDomNode().style;
+		margin.setProperty('--diff-connector-text-gap', connectorTextGap + 'px');
+		this._register(toDisposable(() => margin.removeProperty('--diff-connector-text-gap')));
 
 		const redraw = this._register(new AnimationFrameScheduler(this.element, () => this.render()));
 		for (const editor of [left, right]) {
@@ -134,6 +179,7 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		const height = this.left.getLayoutInfo().height;
 		if (!this.left.hasModel() || !this.right.hasModel() || !height || !changes.length) {
 			this.visible.clearAndDisposeAll();
+			this.leftDivider.style.clipPath = this.rightDivider.style.clipPath = '';
 			return;
 		}
 
@@ -145,13 +191,18 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		const { width: w, controls } = this.layout;
 		const isDiff = controls === 'both' || controls === 'margins';
 		this.svg.setAttribute('viewBox', `0 0 ${w} ${height}`);
-		const start = controls === 'both' ? 22 : controls === 'left' ? 40 : 0;
-		const end = controls === 'both' ? w - 22 : controls === 'right' ? w - 40 : w;
+		const start = controls === 'both' ? 22 : 0;
+		const end = w - start;
 		const mid = (start + end) / 2;
 		const upper = (left: number, right: number) => `H${start} C${mid} ${left} ${mid} ${right} ${end} ${right}`;
 		const lower = (left: number, right: number) => `H${end} C${mid} ${right} ${mid} ${left} ${start} ${left}`;
 		const leftHeight = this.left.getOption(EditorOption.lineHeight);
 		const rightHeight = this.right.getOption(EditorOption.lineHeight);
+		// Reuse the rendered extents, including folds and view zones. Cut out
+		// changed rows instead of trying to reproduce their translucent colors.
+		const rectangle = (top: number, bottom: number) => `M0 ${top}H1V${bottom}H0Z`;
+		let leftClip = rectangle(0, height);
+		let rightClip = leftClip;
 		for (let i = Math.min(firstLeft, firstRight); i < changes.length; i++) {
 			const item = changes[i];
 			const [a, b] = extent(this.left, item.original);
@@ -168,14 +219,16 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			stale.delete(item);
 			let connector = this.visible.get(item);
 			if (!connector) {
-				connector = new Connector(this.svg, this.element, isDiff);
+				connector = new Connector(this.svg, this.layout.actionHost ?? this.element, isDiff, this.layout.oppositeActionHost);
 				this.visible.set(item, connector);
-				this.create(item, connector.path, connector.actions, connector.store);
+				this.create(item, connector.path, connector.actions, connector.store, connector.oppositeActions);
 			}
 			const topLeft = isDiff && item.original.isEmpty && item.original.startLineNumber > 1 ? a - 1 : a;
 			const topRight = isDiff && item.modified.isEmpty && item.modified.startLineNumber > 1 ? c - 1 : c;
 			const bottomLeft = isDiff && item.original.isEmpty ? topLeft + 2 : b;
 			const bottomRight = isDiff && item.modified.isEmpty ? topRight + 2 : d;
+			leftClip += rectangle(topLeft, Math.max(bottomLeft, topLeft + 1));
+			rightClip += rectangle(topRight, Math.max(bottomRight, topRight + 1));
 			connector.path.setAttribute('d', `M0 ${topLeft} ${upper(topLeft, topRight)} H${w} V${bottomRight} ${lower(bottomLeft, bottomRight)} H0 Z`);
 			if (connector.edges) {
 				// Open paths continue through the number columns without outlining the
@@ -192,10 +245,15 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			const left = actionPosition(a, b, leftHeight, height);
 			const right = actionPosition(c, d, rightHeight, height);
 			connector.actions.style.top = (controls === 'right' ? right : left) + 'px';
+			if (connector.oppositeActions) {
+				connector.oppositeActions.style.top = (controls === 'right' ? left : right) + 'px';
+			}
 			if (isDiff) {
 				connector.actions.style.setProperty('--diff-connector-action-offset', (right - left) + 'px');
 			}
 		}
+		this.leftDivider.style.clipPath = `path(evenodd, "${leftClip}")`;
+		this.rightDivider.style.clipPath = `path(evenodd, "${rightClip}")`;
 		for (const item of stale) {
 			this.visible.deleteAndDispose(item);
 		}
