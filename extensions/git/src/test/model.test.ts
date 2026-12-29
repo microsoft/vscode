@@ -96,34 +96,47 @@ suite('git model repository matching', () => {
 		assert.strictEqual(match(Uri.file('/very/long/alias/to/repo/file.ts')), parentRepo);
 	});
 
-	test('retains disjoint alias roots for resource matching', () => {
+	test('retains disjoint alias roots with subdirectory offsets for resource and submodule matching', async () => {
+		const subRelPath = path.join('vendor', 'sub');
 		const repo = {
 			root: Uri.file('/real/repo').fsPath,
 			rootRealPath: undefined,
+			submodules: [{ path: subRelPath }]
+		};
+		const subRepo = {
+			root: Uri.file('/real/repo/vendor/sub').fsPath,
+			rootRealPath: undefined,
 			submodules: []
 		};
-		const aliases = new WeakMap<object, string[]>();
+		const aliases = new WeakMap<object, { aliasPath: string; canonicalPath: string }[]>();
 		const model = {
-			openRepositories: [{ repository: repo }],
+			openRepositories: [
+				{ repository: repo },
+				{ repository: subRepo }
+			],
 			_repositoryAliases: aliases,
-			recordRepositoryAlias(this: any, target: object, aliasPath: string) {
-				return (Model.prototype as any).recordRepositoryAlias.call(this, target, aliasPath);
+			recordRepositoryAlias(this: any, target: object, aliasPath: string, canonicalPath?: string) {
+				return (Model.prototype as any).recordRepositoryAlias.call(this, target, aliasPath, canonicalPath);
 			},
 			getOpenRepository(this: any, hint: Uri) {
 				return (Model.prototype as any).getOpenRepository.call(this, hint);
 			}
 		};
 
-		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias/repo');
-		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias-sub');
-		(Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/real/repo/src');
+		// Alias pointing to the repo root
+		await (Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias/repo', '/real/repo');
+		// Alias pointing to a subdirectory inside the repo (including submodule offset)
+		await (Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/alias-sub', '/real/repo/vendor');
+		// Descendant of canonical root should not be recorded
+		await (Model.prototype as any).recordAliasIfDisjoint.call(model, repo, '/real/repo/src', '/real/repo/src');
 
 		const match = (uri: Uri) => Model.prototype.getRepository.call(model, uri);
 		assert.strictEqual(match(Uri.file('/alias/repo/file.ts')), repo);
 		assert.strictEqual(match(Uri.file('/alias-sub/file.ts')), repo);
+		assert.strictEqual(match(Uri.file('/alias-sub/sub/inner.ts')), subRepo);
 		assert.deepStrictEqual(aliases.get(repo), [
-			Uri.file('/alias/repo').fsPath,
-			Uri.file('/alias-sub').fsPath
+			{ aliasPath: Uri.file('/alias/repo').fsPath, canonicalPath: Uri.file('/real/repo').fsPath },
+			{ aliasPath: Uri.file('/alias-sub').fsPath, canonicalPath: Uri.file('/real/repo/vendor').fsPath }
 		]);
 	});
 });
