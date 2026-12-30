@@ -15,6 +15,8 @@ import { DebugCompoundRoot } from '../../common/debugCompoundRoot.js';
 import { ExceptionBreakpoint } from '../../common/debugModel.js';
 import { IDebugService, IStackFrame, IThread, IViewModel } from '../../common/debug.js';
 import { Source } from '../../common/debugSource.js';
+import { LiveTestResult } from '../../../testing/common/testResult.js';
+import { ITestResultService } from '../../../testing/common/testResultService.js';
 import { createTestSession } from './callStack.test.js';
 import { createMockDebugModel } from './mockDebugModel.js';
 
@@ -540,6 +542,57 @@ suite('DebugSession - terminate', () => {
 			await terminateAndGetRequests('attach', { supportsTerminateRequest: true, supportTerminateDebuggee: true }),
 			await terminateAndGetRequests('attach', { supportsTerminateRequest: true }),
 		], ['terminate', 'terminate', 'disconnect']);
+	});
+});
+
+suite('DebugSession - correlated test run', () => {
+	const ds = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createSession() {
+		const onComplete = ds.add(new Emitter<void>());
+		const testRun = { completedAt: undefined as number | undefined, onComplete: onComplete.event };
+		const testResultService = upcastPartial<ITestResultService>({ getResult: () => upcastPartial<LiveTestResult>(testRun) });
+		const session = ds.add(createTestSession(createMockDebugModel(ds), 'mockSession', { testRun: { runId: 'run', taskId: 'task' } }, undefined, undefined, testResultService));
+		let adapterEnds = 0;
+		ds.add(session.onDidEndAdapter(() => adapterEnds++));
+
+		return {
+			session,
+			getAdapterEnds: () => adapterEnds,
+			startAdapter: () => {
+				const adapter = ds.add(new MockDebugAdapter());
+				session.initializeForTest(ds.add(new RawDebugSession(adapter, undefined!, '', '', undefined!, undefined!, undefined!, undefined!)));
+				return adapter;
+			},
+			completeTestRun: () => {
+				testRun.completedAt = 1;
+				onComplete.fire();
+			},
+		};
+	}
+
+	test('does not end the session again when the test run completes after the adapter ended (#350699)', async () => {
+		const { session, getAdapterEnds, startAdapter, completeTestRun } = createSession();
+		const adapter = startAdapter();
+		const ended = Event.toPromise(session.onDidEndAdapter);
+		adapter.sendEventBody('terminated', {});
+		await ended;
+		completeTestRun();
+
+		assert.strictEqual(getAdapterEnds(), 1);
+	});
+
+	test('ends the session when the test run completes first', async () => {
+		const running = createSession();
+		running.startAdapter();
+		const ended = Event.toPromise(running.session.onDidEndAdapter);
+		running.completeTestRun();
+		await ended;
+
+		const notStarted = createSession();
+		notStarted.completeTestRun();
+
+		assert.deepStrictEqual([running.getAdapterEnds(), notStarted.getAdapterEnds()], [1, 1]);
 	});
 });
 
