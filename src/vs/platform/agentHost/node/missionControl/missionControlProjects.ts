@@ -135,6 +135,13 @@ export class MissionControlProjects extends Disposable {
 	}
 
 	getWorkspaceProject(directory: URI): IMissionControlWorkspaceProject | undefined {
+		if (!this._projects.get(this._id(directory.fsPath))?.bootPinned) {
+			return undefined;
+		}
+		return this._getConfiguredWorkspaceProject(directory);
+	}
+
+	private _getConfiguredWorkspaceProject(directory: URI): IMissionControlWorkspaceProject | undefined {
 		return this._options.getWorkspaceProjects?.().find(workspace => extUriBiasedIgnorePathCase.isEqual(URI.file(dirname(workspace.workspaceFile)), directory));
 	}
 
@@ -144,7 +151,7 @@ export class MissionControlProjects extends Disposable {
 		}
 		directory = extUriBiasedIgnorePathCase.removeTrailingPathSeparator(directory);
 		const workspace = this.getWorkspaceProject(directory);
-		if (!workspace || !this._projects.has(this._id(directory.fsPath))) {
+		if (!workspace) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'This workspace project is no longer available');
 		}
 		return { workspaceFile: URI.file(workspace.workspaceFile), folders: workspace.folders.map(folder => URI.file(folder)) };
@@ -184,10 +191,10 @@ export class MissionControlProjects extends Disposable {
 			}
 			for (const path of paths) {
 				const id = this._id(path);
-				const workspace = this.getWorkspaceProject(URI.file(path));
 				if (this._bootRoots.has(path) && !this._projects.has(id)) {
 					continue; // Unpinned by a client for the lifetime of this boot pin.
 				}
+				const workspace = this._getConfiguredWorkspaceProject(URI.file(path));
 				if (workspace) {
 					this._projects.set(id, { id, path, name: workspace.name, git: false, origin: 'pinned', status: 'ready', bootPinned: true });
 				} else if (!this._projects.has(id)) {

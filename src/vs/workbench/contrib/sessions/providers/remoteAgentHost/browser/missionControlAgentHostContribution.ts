@@ -115,7 +115,7 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 			const workspaces = shareWorkspaces.read(reader) && workspacesService.enabled.read(reader) ? workspacesService.managedWorkspaces.read(reader) : [];
 			const isLocal = (uri: URI) => uri.scheme === Schemas.file && !uri.authority;
 			sharingService.setProjectFolders(folders, workspaces
-				.filter(workspace => workspace.owned && !workspace.missing && isLocal(workspace.uri) && workspace.folders.length && workspace.folders.every(isLocal))
+				.filter(workspace => workspace.owned && !workspace.missing && workspace.skippedFolders === false && isLocal(workspace.uri) && workspace.folders.length && workspace.folders.every(isLocal))
 				.map(workspace => ({ workspaceFile: workspace.uri.fsPath, name: workspace.name, folders: workspace.folders.map(folder => folder.fsPath) })));
 		}));
 		this._register(remoteAgentHostService.onDidChangeConfiguredEntries(() => this._reconcile()));

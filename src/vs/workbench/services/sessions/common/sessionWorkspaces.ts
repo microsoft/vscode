@@ -76,6 +76,8 @@ export interface IRecentSessionWorkspace {
 	readonly name: string;
 	/** The default folder is first. */
 	readonly folders: readonly URI[];
+	/** Whether a read skipped invalid or ambiguous folder entries. Unknown until the workspace file is read or created. */
+	readonly skippedFolders?: boolean;
 	/** Whether the Agents window owns the workspace file. */
 	readonly owned: boolean;
 	/** Whether the workspace file could not be read; any displayed name and folders are from its last successful read. */

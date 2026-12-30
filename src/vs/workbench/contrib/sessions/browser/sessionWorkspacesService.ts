@@ -57,6 +57,10 @@ interface IStoredWorkspace {
 	readonly previousUris?: readonly UriComponents[];
 }
 
+function workspaceFileFields(parsed: ISessionWorkspaceFileContent) {
+	return { name: parsed.name, folders: parsed.folders, skippedFolders: parsed.hasErrors };
+}
+
 function isSameLastUsed(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
 	return a.size === b.size && [...a].every(([key, time]) => b.get(key) === time);
 }
@@ -179,7 +183,15 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		// The windows of all profiles share the catalogue
 		this._register(this.storageService.onDidChangeValue(StorageScope.APPLICATION, STORAGE_KEY_WORKSPACES, this._store)(e => {
 			if (e.external) {
-				this._managedWorkspaces.set(this._readStorage(), undefined);
+				const workspaces = this._readStorage();
+				this._managedWorkspaces.set(workspaces, undefined);
+				if (this.enabled.get()) {
+					const unverified = workspaces.filter(workspace => workspace.owned && workspace.skippedFolders === undefined);
+					if (unverified.length) {
+						const keys = new Set(unverified.map(workspace => this.uriIdentityService.extUri.getComparisonKey(workspace.uri)));
+						void this._refreshes.queue(() => this._refresh(keys));
+					}
+				}
 			}
 		}));
 		this._forgottenWorkspaceFiles.set(this._readForgottenWorkspaceFiles(), undefined);
@@ -217,7 +229,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			// What is known about a managed workspace file stays, rather than folders that may be on another computer
 			if (this._isFoldersUnknownError(error) && managed && this.uriIdentityService.extUri.isEqual(managed.uri, workspaceFile)) {
 				// Its folders are the catalogue's, as the file was last read, and not a partial read of it now
-				return { ...managed, skippedFolders: false };
+				return { ...managed, skippedFolders: managed.skippedFolders ?? true };
 			}
 			throw error;
 		}
@@ -272,7 +284,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const content = this._workspaceFile.stringify(uri, { name, folders, icon: appearance?.icon ?? null, color: appearance?.color ?? null }, { forceAbsolute: true });
 		await this.fileService.writeFile(uri, VSBuffer.fromString(content));
 		this._setLocalAppearance(uri, undefined);
-		const workspace = this._withAppearance({ uri, name, folders: [...folders], owned: true }, appearance);
+		const workspace = this._withAppearance({ uri, name, folders: [...folders], skippedFolders: false, owned: true }, appearance);
 		this._upsert(workspace);
 		return workspace;
 	}
@@ -309,7 +321,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			if (written) {
 				this._setLocalAppearance(existing.uri, undefined);
 			}
-			const workspace = this._withAppearance({ ...this._withoutReadState(existing), name: parsed.name, folders: parsed.folders }, written ? parsed : this._displayAppearance(parsed, local));
+			const workspace = this._withAppearance({ ...this._withoutReadState(existing), ...workspaceFileFields(parsed) }, written ? parsed : this._displayAppearance(parsed, local));
 			this._replace(existing.uri, workspace, removals);
 			return workspace;
 		});
@@ -357,7 +369,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}
 		}
 		this._setLocalAppearance(newUri, remainingLocal);
-		const workspace = this._withAppearance({ uri: newUri, name: parsed.name, folders: parsed.folders, owned: existing?.owned ?? isOwnedSessionWorkspaceFile(newUri, this.environmentService) }, this._displayAppearance(parsed, remainingLocal));
+		const workspace = this._withAppearance({ uri: newUri, ...workspaceFileFields(parsed), owned: existing?.owned ?? isOwnedSessionWorkspaceFile(newUri, this.environmentService) }, this._displayAppearance(parsed, remainingLocal));
 		const result = existing ? this._withHistory(existing, workspace) : workspace;
 		this._replace(fileUri, result, removals);
 		return result;
@@ -391,7 +403,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	}
 
 	async openWorkspace(workspaceFile: URI): Promise<IRecentSessionWorkspace> {
-		const { skippedFolders: _skippedFolders, ...workspace } = await this.resolveWorkspaceFile(workspaceFile);
+		const workspace = await this.resolveWorkspaceFile(workspaceFile);
 		if (!workspace.folders.length) {
 			throw new Error(localize('workspaceFileWithoutFolders', "The workspace file has no folders."));
 		}
@@ -450,7 +462,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 						const rest = this._withoutReadState(workspace);
 						const parsed = await this._readWorkspaceFile(workspace.uri, remoteAuthorities);
 						const local = this._localAppearance.get(extUri.getComparisonKey(workspace.uri));
-						return [workspace, this._withAppearance({ ...rest, name: parsed.name, folders: parsed.folders }, this._displayAppearance(parsed, local))];
+						return [workspace, this._withAppearance({ ...rest, ...workspaceFileFields(parsed) }, this._displayAppearance(parsed, local))];
 					} catch (error) {
 						// What is known about the workspace stays, rather than folders that may be on another computer
 						if (this._isFoldersUnknownError(error)) {
@@ -461,9 +473,24 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 					}
 				})));
 			// Only workspaces that are unchanged since they were read take what was read, and unchanged ones keep their object
-			const refreshed = new Map(read.filter(([before, after]) => !this._isSameWorkspace(before, after)));
+			const refreshed = new Map<IRecentSessionWorkspace, IRecentSessionWorkspace>();
+			let persist = false;
+			for (const [before, after] of read) {
+				if (!this._isSameWorkspace(before, after)) {
+					refreshed.set(before, after);
+					persist = true;
+				} else if (before.skippedFolders !== after.skippedFolders) {
+					// Folder completeness is verified in each window, not persisted in the shared catalogue.
+					refreshed.set(before, after);
+				}
+			}
 			if (refreshed.size) {
-				this._persist(this._managedWorkspaces.get().map(workspace => refreshed.get(workspace) ?? workspace));
+				const workspaces = this._managedWorkspaces.get().map(workspace => refreshed.get(workspace) ?? workspace);
+				if (persist) {
+					this._persist(workspaces);
+				} else {
+					this._managedWorkspaces.set(workspaces, undefined);
+				}
 			}
 		} finally {
 			reads.dispose();
@@ -554,7 +581,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}, { knownFolders: workspace.folders });
 			const remainingLocal = this._remainingLocalAppearance(update, local);
 			this._setLocalAppearance(workspace.uri, remainingLocal);
-			return this._withAppearance({ ...this._withoutReadState(workspace), name: parsed.name, folders: parsed.folders }, this._displayAppearance(parsed, remainingLocal));
+			return this._withAppearance({ ...this._withoutReadState(workspace), ...workspaceFileFields(parsed) }, this._displayAppearance(parsed, remainingLocal));
 		} catch (error) {
 			const missing = error instanceof FileOperationError && error.fileOperationResult === FileOperationResult.FILE_NOT_FOUND;
 			const appearance: ISessionWorkspaceAppearance = {
@@ -615,7 +642,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				}
 				const parsed = this._workspaceFile.parse(updated, uri, { remoteAuthority });
 				const remoteFromRecents = this._workspaceFile.hasAmbiguousFolderPaths(updated, uri) && (!authorities || authorities.has(extUri.getComparisonKey(uri)));
-				return { parsed: foldersUnknown && options?.knownFolders ? { ...parsed, folders: [...options.knownFolders] } : parsed, remoteFromRecents };
+				return { parsed: foldersUnknown && options?.knownFolders ? { ...parsed, folders: [...options.knownFolders], hasErrors: true } : parsed, remoteFromRecents };
 			} catch (error) {
 				const result = (error as FileOperationError).fileOperationResult;
 				if (attempt === 0 && result === FileOperationResult.FILE_MODIFIED_SINCE) {
@@ -902,7 +929,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 	private _readStorage(): IRecentSessionWorkspace[] {
 		const extUri = this.uriIdentityService.extUri;
 		const stored = this.storageService.getObject<unknown[]>(STORAGE_KEY_WORKSPACES, StorageScope.APPLICATION, []);
-		const missing = new Map(this._managedWorkspaces.get().filter(workspace => workspace.missing).map(workspace => [extUri.getComparisonKey(workspace.uri), !!workspace.unreadable]));
+		const previous = new Map(this._managedWorkspaces.get().map(workspace => [extUri.getComparisonKey(workspace.uri), workspace]));
 		const localAppearance = new Map<string, ISessionWorkspaceAppearance>();
 		const workspaces = (Array.isArray(stored) ? stored : []).flatMap((entry): IRecentSessionWorkspace[] => {
 			if (!isObject(entry)) {
@@ -924,12 +951,15 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 					localAppearance.set(key, localValue);
 				}
 				const revivedPrevious = Array.isArray(previousUris) ? previousUris.filter(isUriComponents).map(previous => URI.revive(previous)) : [];
+				const revivedFolders = folders.map(folder => URI.revive(folder));
+				const known = previous.get(key);
 				return [this._withAppearance({
 					uri,
 					name,
-					folders: folders.map(folder => URI.revive(folder as UriComponents)),
+					folders: revivedFolders,
+					skippedFolders: known && isSameSessionWorkspaceFolders(known.folders, revivedFolders, extUri) ? known.skippedFolders : undefined,
 					owned: !!owned,
-					...(missing.has(key) ? { missing: true, ...(missing.get(key) ? { unreadable: true } : {}) } : {}),
+					...(known?.missing ? { missing: true, ...(known.unreadable ? { unreadable: true } : {}) } : {}),
 					...(revivedPrevious.length ? { previousUris: revivedPrevious } : {}),
 				}, { icon: typeof icon === 'string' ? icon : undefined, color: typeof color === 'string' ? color : undefined })];
 			} catch {

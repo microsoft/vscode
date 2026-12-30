@@ -10,7 +10,7 @@ import { isCancellationError } from '../../../../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { autorun, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, observableValue, waitForState } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { extUri, extUriIgnorePathCase, IExtUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -513,6 +513,26 @@ suite('SessionWorkspacesService', () => {
 			afterRemove: ['Tools'],
 			laterProfile: ['Tools'],
 		});
+	});
+
+	test('checks the file before treating a folder list stored by another window as complete', async () => {
+		const application = new ApplicationStorage();
+		const fileService = await createFileService();
+		const { service: editor } = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService });
+		const { service: agents } = await createService({ storage: disposables.add(new ProfileWindowStorageService(application)), fileService });
+		const seen: (boolean | undefined)[] = [];
+		disposables.add(autorun(reader => {
+			const workspace = agents.managedWorkspaces.read(reader)[0];
+			if (workspace) {
+				seen.push(workspace.skippedFolders);
+			}
+		}));
+		const created = await editor.createWorkspace('App', [vscode, docs]);
+		await waitForState(agents.managedWorkspaces, entries => entries[0]?.skippedFolders === false);
+		await fileService.writeFile(created.uri, VSBuffer.fromString(JSON.stringify({ name: 'App', folders: [{ path: 42 }, { path: docs.fsPath }] })));
+		await editor.refresh();
+		await waitForState(agents.managedWorkspaces, entries => entries[0]?.skippedFolders === true);
+		assert.deepStrictEqual(seen, [undefined, false, undefined, true]);
 	});
 
 	test('stores the workspaces and the forgotten workspace files in the application storage, not in the profile\'s or the storage shared with other applications', async () => {
@@ -1022,6 +1042,31 @@ suite('SessionWorkspacesService', () => {
 			renameError: 'Error: \'platform.code-workspace\' is not a valid workspace file.',
 			warnings: 1,
 			invalidFileKept: invalid,
+		});
+	});
+
+	test('an owned workspace stays incomplete until its skipped default folder is repaired, even when the readable folders do not change', async () => {
+		const { service, fileService } = await createService();
+		const workspace = await service.createWorkspace('Client', [vscode, docs]);
+		const write = (folders: { path: string | number }[], icon?: string) => fileService.writeFile(workspace.uri, VSBuffer.fromString(JSON.stringify({ name: workspace.name, icon, folders })));
+		const readable = { path: docs.fsPath };
+		await write([{ path: 42 }, readable]);
+		await service.refresh();
+		const partial = service.getWorkspace(workspace.uri)!;
+		const edited = await service.updateWorkspace(workspace.uri, { icon: 'rocket' });
+		const reopened = await service.openWorkspace(workspace.uri);
+		await write([readable], 'rocket');
+		await service.refresh();
+		const repaired = service.getWorkspace(workspace.uri)!;
+
+		assert.deepStrictEqual({
+			partial: partial.folders.map(pathOf),
+			skipped: [partial, edited, reopened, repaired].map(entry => entry.skippedFolders),
+			repaired: repaired.folders.map(pathOf),
+		}, {
+			partial: ['/work/vscode-docs'],
+			skipped: [true, true, true, false],
+			repaired: ['/work/vscode-docs'],
 		});
 	});
 

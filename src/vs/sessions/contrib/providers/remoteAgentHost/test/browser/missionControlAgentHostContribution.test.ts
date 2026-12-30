@@ -189,10 +189,12 @@ suite('Mission Control native provider inventory', () => {
 		const managedWorkspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', []);
 		const workspaceProjects: (readonly IMissionControlWorkspaceProject[])[] = [];
 		instantiation.stub(ISessionWorkspacesService, { enabled: constObservable(true), managedWorkspaces });
-		instantiation.stub(IMissionControlSharingService, { setProjectFolders: (folders, workspaces) => {
-			sharedProjects.push(folders.map(folder => folder.toString()));
-			workspaceProjects.push(workspaces ?? []);
-		} });
+		instantiation.stub(IMissionControlSharingService, {
+			setProjectFolders: (folders, workspaces) => {
+				sharedProjects.push(folders.map(folder => folder.toString()));
+				workspaceProjects.push(workspaces ?? []);
+			}
+		});
 		const connections = new Map<string, IRemoteAgentHostConnectionInfo>();
 		const connectionsChanged = store.add(new Emitter<void>());
 		const connectionListeners = store.add(new DisposableStore());
@@ -547,8 +549,8 @@ suite('Mission Control native provider inventory', () => {
 
 	test('shares only opted-in owned local workspaces, without flattening their folders into recents', () => {
 		const { managedWorkspaces, workspaceProjects, sharedProjects, configuration } = fixture();
-		const workspace = { name: 'App', owned: true, uri: URI.file('/data/App.code-workspace'), folders: [URI.file('/src/app'), URI.file('/src/docs')] };
-		managedWorkspaces.set([workspace, { ...workspace, owned: false }, { ...workspace, missing: true },
+		const workspace = { name: 'App', owned: true, uri: URI.file('/data/App.code-workspace'), folders: [URI.file('/src/app'), URI.file('/src/docs')], skippedFolders: false };
+		managedWorkspaces.set([workspace, { ...workspace, owned: false }, { ...workspace, missing: true }, { ...workspace, skippedFolders: undefined },
 			{ ...workspace, folders: [...workspace.folders, URI.parse('vscode-remote://ssh-remote+host/src')] }], undefined);
 		for (const enabled of [true, false]) {
 			configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, enabled);
@@ -558,6 +560,21 @@ suite('Mission Control native provider inventory', () => {
 			workspaceProjects: [[], [{ name: 'App', workspaceFile: workspace.uri.fsPath, folders: workspace.folders.map(folder => folder.fsPath) }], []],
 			sharedProjects: [[], [], []],
 		});
+	});
+
+	test('withdraws a workspace project instead of promoting its surviving folder to the default', async () => {
+		const { managedWorkspaces, workspaceProjects, configuration } = fixture();
+		await configuration.setUserConfiguration(GitHubEnvironmentWorkspaceProjectsSettingId, true);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === GitHubEnvironmentWorkspaceProjectsSettingId }));
+		const code = URI.file('/src/app');
+		const docs = URI.file('/src/docs');
+		const workspace = { name: 'App', owned: true, uri: URI.file('/data/App.code-workspace'), folders: [code, docs], skippedFolders: false };
+		managedWorkspaces.set([workspace], undefined);
+		managedWorkspaces.set([{ ...workspace, folders: [docs], skippedFolders: true }], undefined);
+		managedWorkspaces.set([workspace], undefined);
+		assert.deepStrictEqual(workspaceProjects.slice(-3).map(projects => projects.map(project => project.folders)), [
+			[[code.fsPath, docs.fsPath]], [], [[code.fsPath, docs.fsPath]],
+		]);
 	});
 
 	test('publishes only local-disk picker recents and updates them when history or providers change', () => {

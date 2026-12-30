@@ -536,6 +536,13 @@ export class MissionControlEnvironment extends Disposable {
 		this._roots = [...new Set([...this._roots, ...roots])];
 		this._options = { ...options, roots: this._roots };
 		try {
+			// Local sessions can start mirroring before the first relay client initializes the catalogue.
+			if (workspaceProjects?.length) {
+				await this._host.updateProjects?.();
+				if (epoch !== this._configurationEpoch || this._store.isDisposed) {
+					return;
+				}
+			}
 			if (options.live) {
 				await withErrorCategory('AgentHostUnavailable', 'Mission Control credential sealing is unavailable', () => MissionControlSealing.ready());
 				if (epoch !== this._configurationEpoch || this._store.isDisposed) {

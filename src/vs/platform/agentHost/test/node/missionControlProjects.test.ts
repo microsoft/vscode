@@ -98,12 +98,33 @@ suite('Mission Control projects', () => {
 			listed,
 		}, {
 			ids: 3, retained: [initial[0].id, initial[1].id], file: URI.file(renamed.workspaceFile).fsPath, folders: [URI.file(workspace).fsPath], grants: [workspace],
-			listed: { projects: [
-				{ id: initial[0].id, name: 'workspace', path: workspace, git: false, origin: 'pinned', status: 'ready', bootPinned: true, remoteUrl: undefined, defaultBranch: undefined },
-				{ id: initial[1].id, name: 'Renamed', path: first, git: false, origin: 'pinned', status: 'ready', bootPinned: true },
-			] },
+			listed: {
+				projects: [
+					{ id: initial[0].id, name: 'workspace', path: workspace, git: false, origin: 'pinned', status: 'ready', bootPinned: true, remoteUrl: undefined, defaultBranch: undefined },
+					{ id: initial[1].id, name: 'Renamed', path: first, git: false, origin: 'pinned', status: 'ready', bootPinned: true },
+				]
+			},
 		});
 		assert.throws(() => projects.resolveWorkspaceProject(URI.file(second)), /no longer available/);
+	});
+
+	test('unpinning a workspace removes its identity for new mirrors and launches across catalogue refreshes', async () => {
+		const { projects, options, workspace } = await fixture();
+		const folder = join(directory, 'data', 'AgentsWorkspaces', 'client');
+		await mkdir(folder, { recursive: true });
+		const pin = { workspaceFile: join(folder, 'Client.code-workspace'), name: 'Client', folders: [workspace] };
+		options.getWorkspaceProjects = () => [pin];
+		await projects.initialize();
+		const uri = URI.file(folder);
+		const before = projects.getWorkspaceProject(uri)?.name;
+		const id = catalogue(projects).find(project => project.path === folder)!.id;
+		const removed = await projects.handleRequest('extensions/removeProject', { id });
+		const after = projects.getWorkspaceProject(uri)?.name;
+		await projects.initialize();
+		assert.deepStrictEqual({ before, removed, after, refreshed: projects.getWorkspaceProject(uri)?.name, listed: catalogue(projects).map(project => project.path) }, {
+			before: 'Client', removed: { removed: true }, after: undefined, refreshed: undefined, listed: [workspace],
+		});
+		assert.throws(() => projects.resolveWorkspaceProject(uri), /no longer available/);
 	});
 
 	test('pins recent project folders without advertising the home filesystem grant as a project', async () => {
