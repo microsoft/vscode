@@ -21,7 +21,7 @@ import { AdapterManager } from '../../../contrib/debug/browser/debugAdapterManag
 import { ConfigurationManager } from '../../../contrib/debug/browser/debugConfigurationManager.js';
 import { DebugService } from '../../../contrib/debug/browser/debugService.js';
 import { DebugTaskRunner, TaskRunResult } from '../../../contrib/debug/browser/debugTaskRunner.js';
-import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfigurationManager, IDebugAdapter, IDebugAdapterDescriptorFactory, IDebugConfigurationProvider, IDebugModel, IDebugService, IDebugSession, IViewModel, State } from '../../../contrib/debug/common/debug.js';
+import { DebugConfigurationProviderTriggerKind, IAdapterManager, IConfigurationManager, IDebugAdapter, IDebugAdapterDescriptorFactory, IDebugAdapterFactory, IDebugConfigurationProvider, IDebugModel, IDebugService, IDebugSession, IViewModel, State } from '../../../contrib/debug/common/debug.js';
 import { DebugModel } from '../../../contrib/debug/common/debugModel.js';
 import { DebugStorage } from '../../../contrib/debug/common/debugStorage.js';
 import { DebugTelemetry } from '../../../contrib/debug/common/debugTelemetry.js';
@@ -132,6 +132,50 @@ suite('MainThreadDebugService', () => {
 		service.$unregisterDebugAdapterDescriptorFactory(1);
 
 		assert.strictEqual(registrationDisposed, true);
+	});
+
+	test('disposes the previous debug types when the debug types change', async () => {
+		const calls: string[] = [];
+		const adapterManager = new class extends mock<IAdapterManager>() {
+			override registerDebugAdapterFactory(debugTypes: string[], _factory: IDebugAdapterFactory) {
+				calls.push(`register ${debugTypes}`);
+				return toDisposable(() => calls.push(`dispose ${debugTypes}`));
+			}
+		};
+		const model = new class extends mock<IDebugModel>() {
+			override readonly onDidChangeBreakpoints = Event.None;
+			override getBreakpoints() { return []; }
+			override getFunctionBreakpoints() { return []; }
+			override getDataBreakpoints() { return []; }
+		};
+		const viewModel = new class extends mock<IViewModel>() {
+			override readonly onDidFocusSession = Event.None;
+			override readonly onDidFocusThread = Event.None;
+			override readonly onDidFocusStackFrame = Event.None;
+		};
+		const debugService = new class extends mock<IDebugService>() {
+			override readonly onDidNewSession = Event.None;
+			override readonly onWillNewSession = Event.None;
+			override readonly onDidEndSession = Event.None;
+			override getAdapterManager() { return adapterManager; }
+			override getModel() { return model; }
+			override getViewModel() { return viewModel; }
+		};
+		const extHostContext = new class extends mock<IExtHostContext>() {
+			override readonly remoteAuthority = '';
+			override readonly extensionHostKind = ExtensionHostKind.LocalProcess;
+			override getProxy(): any { return {}; }
+		};
+		const service = store.add(new MainThreadDebugService(
+			extHostContext,
+			debugService,
+			new class extends mock<IDebugVisualizerService>() { }
+		));
+
+		service.$registerDebugTypes(['a']);
+		service.$registerDebugTypes(['a', 'b']);
+
+		assert.deepStrictEqual(calls, ['register a', 'dispose a', 'register a,b']);
 	});
 
 	test('removes all breakpoints of an unregister call at once', async () => {
