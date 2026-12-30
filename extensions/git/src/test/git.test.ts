@@ -146,8 +146,23 @@ suite('git', () => {
 				await assert.rejects(repository.pull(false, '--upload-pack=echo', 'main'), /cannot start with '-'/);
 				await assert.rejects(repository.pull(false, 'origin', '--upload-pack=echo'), /cannot start with '-'/);
 				const sentinel = path.join(directory, 'sentinel');
-				const uploadPack = `--upload-pack=node -e "require('fs').writeFileSync(${JSON.stringify(sentinel)},'hit')"`;
-				const receivePack = `--receive-pack=node -e "require('fs').writeFileSync(${JSON.stringify(sentinel)},'hit')"`;
+				const sentinelHex = Buffer.from(sentinel, 'utf8').toString('hex');
+				const sentinelScript = `node -e 'require("fs").writeFileSync(Buffer.from("${sentinelHex}","hex").toString(),"hit")'`;
+				const uploadPack = `--upload-pack=${sentinelScript}`;
+				const receivePack = `--receive-pack=${sentinelScript}`;
+
+				// Set a valid upstream so an unguarded `git push --receive-pack=...` reaches receive-pack.
+				await git.exec(repoDir, ['push', '-u', 'origin', 'HEAD']);
+
+				// Positive controls prove both payloads execute and create the sentinel without `--`.
+				await assert.rejects(git.exec(repoDir, ['ls-remote', uploadPack, 'origin']));
+				assert.strictEqual(fs.existsSync(sentinel), true);
+				await fs.promises.unlink(sentinel);
+
+				await assert.rejects(git.exec(repoDir, ['push', receivePack]));
+				assert.strictEqual(fs.existsSync(sentinel), true);
+				await fs.promises.unlink(sentinel);
+
 				await assert.rejects(repository.getRemoteRefs(uploadPack));
 				await assert.rejects(repository.fetch({ remote: uploadPack }));
 				await assert.rejects(repository.fetchTags({ remote: uploadPack, tags: ['v1'] }));
