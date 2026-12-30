@@ -559,7 +559,7 @@ graph LR
     end
 
     subgraph Harnesses["Agent Harnesses"]
-        claude["ClaudeAgent\n_chatEntriesBySdkId: DisposableMap<sdkId, ClaudeChatEntry>\n_chatBackings: Map<chatUri, backing>"]
+        claude["ClaudeAgent\n_chatEntriesBySdkId: DisposableMap<sdkId, ClaudeChatEntry>\n_chats: ClaudeChatRecords keyed by chatUri"]
         copilot["CopilotAgent\n_chatEntriesBySdkId: DisposableMap<sdkId, CopilotChatEntry>\n_chatBackings: Map<chatUri, backing>"]
         codex["CodexAgent\n_sessions: Map<id, ICodexSession>\n_sessionIdByChatUri: Map<chatUri, id>"]
     end
@@ -720,7 +720,7 @@ Initial tool enablement validates the invoking folder's current Git branch befor
 
 Claude deliberately has no AH-session container and no membership/role concept of its own:
 - `_chatEntriesBySdkId: DisposableMap<string, ClaudeChatEntry>` is the single disposable owner of every live SDK conversation and provides direct SDK-callback routing.
-- `_chatBackings: Map<string, IClaudeChatBacking>` maps each exact host-supplied chat URI to only its provider-owned `{ sdkSessionId, model?, sideChat? }` backing data. It deliberately does **not** retain the owning AH session or a storage URI: AH supplies the owning session and persistence/config resource transiently on every operation (`IAgentChatContext`).
+- `_chats: ClaudeChatRecords` (`claudeChatRecords.ts`) holds, per exact host-supplied chat URI, everything Claude knows about that chat: its backing, its scope binding, its active-client handles and the sends waiting for its queue. The backing (`IClaudeChatBacking`) holds only the provider-owned `{ sdkSessionId, model? }`, never the owning AH session or a storage URI. The scope binding (`IChatScopeBinding`) is the owner reference and persistence resource the host supplied when the chat was created or materialized; it is read when a later fork names this chat as its source and when a subagent spawned from this chat needs its owner, and its owner is resolved at each use. Every other operation takes the owning session and persistence/config resource from the `IAgentChatContext` the host passes with it. The record is not a chat catalog: it cannot list chats, writers create a chat's record and removing its last fact drops it. `disposeChat` and `shutdown` both forget chats through it.
 - `IClaudeChatBacking` is the source of truth for both live and released chats: releasing a chat drops its `_chatEntriesBySdkId` leaf but keeps the backing data so a later send can cold-resume the corresponding `ClaudeAgentSession`.
 
 Every chat operation resolves exactly one backing and routes to exactly one live leaf; there is no default-vs-additional branch and no cascade between chats of the same session. An additional chat's send after restart resumes only that chat's `ClaudeAgentSession`. Capabilities remain `multipleChats: { fork: true, sideChat: true }`.

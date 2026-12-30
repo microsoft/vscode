@@ -49,13 +49,16 @@ import { IWorkbenchEnvironmentService } from '../../../../../../services/environ
 import { getOrganizationSupportActionTooltip, openOrganizationSupport } from '../../../../../../services/policies/common/organizationSupport.js';
 import { getCompactCodicon } from '../../../chatIcons.js';
 import { renderChatInputPickerSplit, renderModelChipChevron } from '../chatInputPickerActionItem.js';
+import { ModelPickerComparisonMode } from './modelPickerComparisonMode.js';
 import { getAgentModelPickerInput } from './modelPickerAgentModels.js';
+import { LocalModelPickerTab } from './modelPickerLocalModelTab.js';
 import { getCacheBreakNotices } from './modelPickerCacheNotices.js';
 import { createManageModelsAction, getModelPickerControlModels, shouldShowManageModelsAction } from '../../../languageModels/modelPickerItems.js';
 import { requiresNewerVSCode } from '../../../languageModels/modelPickerItemPrimitives.js';
 import { renderModelConfigurationButton } from './modelPickerConfiguration.js';
 import { getCompactModelPickerIcon } from '../../../languageModels/modelProviderIcons.js';
-import { ILanguageModelPickerChatInput, LanguageModelPicker } from '../../../languageModels/languageModelPicker.js';
+import { ILanguageModelPickerTab } from '../../../languageModels/languageModelPickerTab.js';
+import { ILanguageModelPickerChatInput, ILanguageModelPickerOpenOptions, LanguageModelPicker } from '../../../languageModels/languageModelPicker.js';
 import { IModelPickerOpenTrigger, ModelPickerTelemetrySession } from './modelPickerTelemetry.js';
 import { getModelConfigProperty, MODEL_CONFIG_GROUP_EFFORT, whenModelConfigValuesSaved } from '../../../languageModels/modelPickerModelConfig.js';
 import { IModelPickerProviderPlaceholder } from '../../../languageModels/modelPickerTabs.js';
@@ -64,12 +67,14 @@ import { formatLocalModelOnDeviceName, ILocalModelPickerActionEvent, isLocalMode
 import { getFusionTierLabel, getHydraFusionTierLabel, getModelPickerUnavailableReason, isAutoModel, isHydraFusionModel, isHydraFusionUpgradeOnly, isPendingLegacyAutoModel, ModelPickerUnavailableReason, modelPickerRequiresSetup } from '../../../languageModels/modelPickerPresentation.js';
 
 /** Trusted caller options for opening a searchable picker without toggling it closed. */
-export interface IModelPickerOpenOptions {
+export interface IModelPickerOpenOptions extends Omit<ILanguageModelPickerOpenOptions, 'hostTabDetailsId' | 'startMode'> {
 	readonly startComparison?: boolean;
-	readonly initialFilterValue?: string;
-	readonly initialFocusItemId?: string;
 	/** Opens the "On This Device" tab at this family's detail page, including one that needs setup and has no model to select yet. */
 	readonly localModelFamilyId?: string;
+}
+
+function toPickerOpenOptions({ localModelFamilyId, startComparison, ...options }: IModelPickerOpenOptions): ILanguageModelPickerOpenOptions {
+	return { ...options, hostTabDetailsId: localModelFamilyId, startMode: startComparison };
 }
 
 const MODEL_PICKER_MINIMUM_LABEL_WIDTH = 60;
@@ -160,6 +165,8 @@ export class ModelPickerWidget extends Disposable {
 	/** The on-device rows of this picker, bound to the chat's Agent Host connection, with their refresh listener. */
 	private readonly _localModels = this._register(new MutableDisposable<DisposableStore>());
 	private _localModelsController: ModelPickerLocalModels | undefined;
+	/** How the open picker shows {@link IModelPickerDelegate.comparison}. */
+	private _comparisonMode: ModelPickerComparisonMode | undefined;
 	private _localModelsConnection: IAgentConnection | undefined;
 
 	get selectedModel(): ILanguageModelChatMetadataAndIdentifier | undefined {
@@ -710,10 +717,15 @@ export class ModelPickerWidget extends Disposable {
 			&& this._languageModelsService.getLanguageModelIds().some(id => this._languageModelsService.lookupLanguageModel(id)?.targetChatSessionType === SessionType.AgentHostCopilot);
 	}
 
+	private _getLocalModelTab(): ILanguageModelPickerTab | undefined {
+		const presentation = this._localModelsController?.getPresentation();
+		return presentation && this._instantiationService.createInstance(LocalModelPickerTab, presentation);
+	}
+
 	/** Updates an open picker's on-device rows in place, keeping keyboard focus on the row, and an on-device model's readout. */
 	private _refreshLocalModels(): void {
 		if (this._languageModelPicker.value?.isVisible) {
-			this._languageModelPicker.value.setLocalModels(this._localModelsController?.getPresentation());
+			this._languageModelPicker.value.setHostTab(this._getLocalModelTab());
 		}
 		if (this._selectedModel && isLocalModelDirectRow(this._selectedModel)) {
 			this._renderLabel();
@@ -735,7 +747,8 @@ export class ModelPickerWidget extends Disposable {
 		const picker = this._languageModelPicker.value ?? (this._languageModelPicker.value = this._instantiationService.createInstance(LanguageModelPicker));
 		const previouslyFocusedElement = dom.getActiveElement();
 		const trigger = detailsModelId ? this._configButton : this._nameButton;
-		this._languageModelPickerHideListener.value = picker.onDidHide(({ finishedComparison }) => {
+		this._languageModelPickerHideListener.value = picker.onDidHide(() => {
+			const finishedComparison = this._comparisonMode?.takeFinished();
 			this._languageModelPickerHideListener.clear();
 			this._addModelsAvailabilityListener.clear();
 			this._modelRoutersAvailabilityListener.clear();
@@ -775,7 +788,7 @@ export class ModelPickerWidget extends Disposable {
 				}
 			})
 			: undefined;
-		picker.showChat(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
+		picker.showChat(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options && toPickerOpenOptions(options));
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.
 			this._languageModelPickerHideListener.clear();
@@ -807,7 +820,7 @@ export class ModelPickerWidget extends Disposable {
 		}
 		if (this._languageModelPicker.value?.isVisible) {
 			if (options) {
-				this._languageModelPicker.value.openWithFilter(options);
+				this._languageModelPicker.value.openWithFilter(toPickerOpenOptions(options));
 			} else {
 				this._languageModelPicker.value.hide();
 			}
@@ -883,11 +896,12 @@ export class ModelPickerWidget extends Disposable {
 				this._languageModelsService.unpinModel(modelIdentifier, telemetry);
 			}
 		};
+		this._comparisonMode ??= this._delegate.comparison && this._instantiationService.createInstance(ModelPickerComparisonMode, this._delegate.comparison);
 		this._showLanguageModelPicker(anchorElement, {
 			...getAgentModelPickerInput(this._delegate.getAgentModelPreferences?.(), this._instantiationService),
-			comparison: this._delegate.comparison,
+			mode: this._comparisonMode,
 			models,
-			comparisonModels,
+			modeModels: comparisonModels,
 			selectedModelId: this._selectedModel?.identifier,
 			pinnedModelIds: this._languageModelsService.getPinnedModelIds().filter(id => !this._languageModelsService.isModelHidden(id)),
 			...(unavailable ? { controlModels: {} } : {}),
@@ -922,7 +936,9 @@ export class ModelPickerWidget extends Disposable {
 				noModelsAvailable: availability.noModels,
 				selectedModelIsAuto: !!this._selectedModel && isAutoModel(this._selectedModel),
 			}, this._storageService, this._productService),
-			localModels: localModels?.getPresentation(),
+			hostTab: this._getLocalModelTab(),
+			// On-device models stay out of the other tabs also while their status is unknown.
+			isHostTabModel: isLocalModelDirectRow,
 		}, telemetrySession, showDetails ? this._selectedModel?.identifier : undefined, focusConfiguration, options);
 	}
 

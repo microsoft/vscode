@@ -446,6 +446,24 @@ suite('Sessions chat window provider', () => {
 		assert.deepStrictEqual(ended, ['/archived', '/deleted']);
 	});
 
+	test('a chat kept open after a vetoed close ends again when restored and rearchived', async () => {
+		const store = disposables.add(new DisposableStore());
+		const isArchived = observableValue('archived', false);
+		const session = createSession('session', [Object.assign(createChat('main'), { isArchived })]);
+		const { provider } = createProvider(store, [session]);
+		const content = store.add((await provider.resolveContent(session.resource))!);
+		const chat = (await content.resolveChat(URI.parse('test:/main')))!;
+		let ends = 0;
+		store.add(chat.onDidEnd(() => ends++));
+
+		isArchived.set(true, undefined);
+		isArchived.set(false, undefined);
+		const afterRestore = ends;
+		isArchived.set(true, undefined);
+
+		assert.deepStrictEqual({ afterRestore, afterRearchive: ends }, { afterRestore: 1, afterRearchive: 2 });
+	});
+
 	test('a chat leaves its window once its session is removed, such as deleted, also while the session\'s last state still lists it; not as its provider goes away, which removes nothing', async () => {
 		const store = disposables.add(new DisposableStore());
 		const session = createSession('session', [createChat('main')]);

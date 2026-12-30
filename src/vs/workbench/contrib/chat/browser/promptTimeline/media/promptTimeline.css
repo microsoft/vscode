@@ -28,6 +28,12 @@
 	/* Width of the transcript's native vertical scrollbar; the rail is offset by this so it renders
 	 * beside the scrollbar rather than on top of it. Matches the list's default scrollbar size. */
 	--prompt-timeline-scrollbar-gutter: 10px;
+	/* The gutter rail's resting handle, shared with the flyout so the two are laid out flush: the flyout
+	 * starts exactly at the handle's right edge, making them one contiguous hover region. Without that the
+	 * pointer would cross a dead gap between them and the flyout would collapse mid-travel. */
+	--prompt-timeline-gutter-handle-left: 4px;
+	/* Horizontal padding (2 * 6px) plus the dot width (4px) — the handle's widest child. */
+	--prompt-timeline-gutter-handle-width: 16px;
 }
 
 /* Reserve room on the transcript's right edge so message content clears the rail's marks.
@@ -53,6 +59,25 @@
 .prompt-timeline-host.prompt-timeline-with-gutter.interactive-session .interactive-item-container:not(.chat-sticky-progress, .editing),
 .prompt-timeline-host.prompt-timeline-with-gutter.interactive-session:not(.chat-widget > .interactive-session) .interactive-item-container:not(.chat-sticky-progress, .editing) {
 	padding-left: var(--vscode-spacing-size240);
+}
+
+/* The drag handle that reorders queued and steering messages sits at the row's left edge, where the gutter
+ * rail's dots would cover it. Move it into a lane of its own right after the dots, and start the message
+ * after that lane so a long one doesn't run under it. System notices never have a drag handle, so they stay
+ * put. The second selector outranks the row padding above. Code blocks are laid out to the row's width, so keep
+ * the padding in sync with GUTTER_PENDING_REQUEST_EXTRA_PADDING in promptTimelineWidgetContrib.ts. */
+.prompt-timeline-host.prompt-timeline-with-gutter-handle .interactive-item-container .chat-pending-drag-handle {
+	left: calc(var(--prompt-timeline-gutter-handle-left) + var(--prompt-timeline-gutter-handle-width));
+}
+
+/* The inline editor of a message being edited leaves no room for the drag handle next to the dots. */
+.prompt-timeline-host.prompt-timeline-with-gutter-handle .interactive-item-container.editing .chat-pending-drag-handle {
+	display: none;
+}
+
+.prompt-timeline-host.prompt-timeline-with-gutter-handle.interactive-session .interactive-item-container.interactive-request.pending-request:not(.editing):not(.system-initiated-request),
+.prompt-timeline-host.prompt-timeline-with-gutter-handle.interactive-session:not(.chat-widget > .interactive-session) .interactive-item-container.interactive-request.pending-request:not(.editing):not(.system-initiated-request) {
+	padding-left: calc(var(--prompt-timeline-gutter-handle-left) + var(--prompt-timeline-gutter-handle-width) + var(--vscode-spacing-size160));
 }
 
 /* Working progress pinned above the input lines up with the rows it left. It is laid out in the input
@@ -515,19 +540,14 @@
  * dots that lists every prompt (a pointer only passing over it does not). The dots stay visible
  * while the flyout is open, so they double as a scrubber: each one previews its prompt in the list.
  * Unlike the ruler the list is not tied to scroll position, so it stays stable while the transcript
- * virtualizes. The handle lives in the existing left inset, so no content reservation is needed. */
+ * virtualizes. The handle lives in the existing left inset, so only queued and steering messages, which
+ * have a drag handle there, reserve room for it. */
 .prompt-timeline-rail.prompt-timeline-rail-gutter {
 	left: 0;
 	right: auto;
 	/* Wide enough to host the flyout as a hover surface; the rail itself is pointer-transparent and
 	 * only its children (the handle and the flyout) opt back in. */
 	width: 300px;
-	/* The handle's geometry, shared with the flyout so the two are laid out flush: the flyout starts
-	 * exactly at the handle's right edge, making them one contiguous hover region. Without that the
-	 * pointer would cross a dead gap between them and the flyout would collapse mid-travel. */
-	--prompt-timeline-gutter-handle-left: 4px;
-	/* Horizontal padding (2 * 6px) plus the dot width (4px) — the handle's widest child. */
-	--prompt-timeline-gutter-handle-width: 16px;
 	/* Clearance kept between the handle/flyout and the transcript's top and bottom edges. */
 	--prompt-timeline-gutter-inset: 12px;
 	/* Resting-dot geometry. `restDotCount` in promptTimelineGutterRail.ts mirrors these numbers to cap

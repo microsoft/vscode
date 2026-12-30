@@ -7,8 +7,10 @@ import assert from 'assert';
 import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../../../../base/common/path.js';
+import * as semver from '../../../../../../base/common/semver/semver.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
+import product from '../../../../../product/common/product.js';
 import { customizationId, CustomizationType, ROOT_STATE_URI, type ClientPluginCustomization, type Customization, type DirectoryCustomization, type PluginCustomization, type SessionState } from '../../../../common/state/sessionState.js';
 import { ActionType, type SessionCustomizationsChangedAction } from '../../../../common/state/sessionActions.js';
 import type { SubscribeResult } from '../../../../common/state/protocol/commands.js';
@@ -21,6 +23,10 @@ import { createTestDirectory } from '../harness/testDirectories.js';
 
 export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestContext): void {
 	const { config, createdSessions, tempDirs } = context;
+
+	// See "Copilot occasionally leaves out an instruction file on Windows" in KNOWN_ISSUES.md.
+	const runtimeVersion = product.copilotVersions?.runtime;
+	const readsEveryInstruction = config.provider !== 'copilotcli' || !context.isWindows || !runtimeVersion || !semver.lt(runtimeVersion, '1.0.128-2');
 
 	function customizationDiscoveryTest(title: string, run: Mocha.AsyncFunc, enabled = config.supportsCustomizationDiscoveryE2E === true): void {
 		if (context.tier !== 'parity') {
@@ -161,7 +167,7 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 				{ name: 'preToolUse', enabled: true, scheme: 'file' },
 			], JSON.stringify(customizations.filter(item => item.type === CustomizationType.Directory && item.contents === CustomizationType.Hook)));
 		}
-	});
+	}, config.supportsCustomizationDiscoveryE2E === true && readsEveryInstruction);
 
 	if (config.provider === 'copilotcli') {
 		providerHostOnlyTest(context, 'customization discovery: nested workspace resolves repository instruction paths', async function () {
@@ -195,7 +201,7 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 				customizations = (getActionEnvelope(notification).action as SessionCustomizationsChangedAction).customizations;
 			}
 			assert.deepStrictEqual(ruleUris(customizations), [URI.file(parent).toString(), URI.file(local).toString()].sort());
-		});
+		}, readsEveryInstruction);
 
 		customizationDiscoveryTest('customization discovery: agents instructions and skills from multiple roots reach the model', async function () {
 			const workspace = createWorkspace('multiple-roots');
@@ -261,7 +267,7 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 				},
 				'Each root\'s instructions and skill description must appear once in the system prompt, and its agent must be available in the task tool',
 			);
-		});
+		}, config.supportsCustomizationDiscoveryE2E === true && readsEveryInstruction);
 	}
 
 	const fixedInstructionTitle = config.provider === 'copilotcli'
@@ -285,7 +291,7 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 		const customizations = await sessionCustomizations(sessionUri);
 
 		assert.deepStrictEqual(directoryChildren(customizations, workspace), files.map(file => URI.file(file).toString()).sort());
-	}, config.supportsFixedInstructionDiscoveryE2E === true);
+	}, config.supportsFixedInstructionDiscoveryE2E === true && readsEveryInstruction);
 
 	customizationDiscoveryTest('customization discovery: configured plugin exposes its agent rule and skill children', async function () {
 		const workspace = createWorkspace('plugin');
@@ -462,5 +468,5 @@ export function defineCustomizationDiscoveryTests(context: IAgentHostE2ETestCont
 			markers.map(marker => ({ marker, occurrences: 1 })),
 			'The refreshed session\'s system prompt must contain the existing and the added instruction once',
 		);
-	}, config.supportsWorkspaceInstructionWatchE2E === true);
+	}, config.supportsWorkspaceInstructionWatchE2E === true && readsEveryInstruction);
 }

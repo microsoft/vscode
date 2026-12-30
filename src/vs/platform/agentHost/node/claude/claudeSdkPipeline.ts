@@ -5,6 +5,7 @@
 
 import type { AgentInfo, McpServerStatus, PermissionMode, Query, SDKMessage, SDKUserMessage, SlashCommand, WarmQuery } from '@anthropic-ai/claude-agent-sdk';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IReference, toDisposable } from '../../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -16,7 +17,7 @@ import { AgentSignal, type IAgentChatOwnerRef } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDatabase } from '../../common/sessionDataService.js';
 import { ActionType } from '../../common/state/sessionActions.js';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, Queue } from '../../../../base/common/async.js';
 import { resolveSdkModelId } from './claudeModelSelection.js';
 import { ClaudePromptQueue, IPendingSdkMessage } from './claudePromptQueue.js';
 import type { ClaudeTransport } from './claudeProxyService.js';
@@ -179,9 +180,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * operate on a disposed stream. Then lazily bind if nothing is bound yet.
 	 */
 	private async _ensureQueryBound(): Promise<Query> {
-		if (this._needsRebind) {
-			await this._rebindQuery('recover');
-		}
+		await this._whenRebound();
 		if (!this._query) {
 			this._bindWarmQuery();
 			await this._replayCurrentConfig();
@@ -241,6 +240,18 @@ export class ClaudeSdkPipeline extends Disposable {
 	/** Set when the consumer loop ends in error (cancellation OR crash). Read by {@link send} to trigger rebind. */
 	private _needsRebind = false;
 
+	/**
+	 * Runs {@link _rebindQuery} calls one at a time so two rebuilds never
+	 * replace each other's runtime. An idle queue starts a task synchronously,
+	 * so a lone rebind installs its placeholder before its caller returns.
+	 * Not disposed with the pipeline: queued rebinds must still run and
+	 * observe disposal rather than leave their callers waiting.
+	 */
+	private readonly _rebinds = new Queue<void>();
+
+	/** Requests still waiting for {@link _rebinds}, so an abort can cancel them before they go on. */
+	private readonly _waitingRebinds = new Set<CancellationTokenSource>();
+
 	/** Tracks whether the consumer loop is currently draining {@link _query}. */
 	private _consumerLoopRunning = false;
 
@@ -292,6 +303,7 @@ export class ClaudeSdkPipeline extends Disposable {
 		// Dispose chain → abort → SDK cleanup. Reads the *current*
 		// `_abortController` so a swap aborts the live subprocess.
 		this._register(toDisposable(() => this._abortController.abort()));
+		this._register(toDisposable(() => this._cancelWaitingRebinds()));
 		this._register(toDisposable(() => {
 			void Promise.resolve(this._warm[Symbol.asyncDispose]()).catch((err: unknown) =>
 				this._logService.warn(`[ClaudeSdkPipeline] WarmQuery dispose failed: ${err}`));
@@ -338,6 +350,7 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * still exists, and the dying process would otherwise recreate it).
 	 */
 	async shutdownAndWait(): Promise<void> {
+		this._cancelWaitingRebinds();
 		this._abortController.abort();
 		await this._router.stopEditObservation();
 		try {
@@ -359,7 +372,57 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * every collaborator.
 	 */
 	rebindForRestart(): Promise<void> {
-		return this._rebindQuery('restart');
+		return this._queueRebind(() => this._rebindQuery('restart'));
+	}
+
+	/**
+	 * Waits until no rebind is queued or in flight, recovering the query if
+	 * it is still marked dead, so the caller uses the runtime that is current
+	 * once every rebind has settled. The old stream ends while a rebind is in
+	 * flight, so deciding before waiting would start a second rebuild. Callers
+	 * wait for the queue to drain rather than queueing, so they never wait on
+	 * each other. An abort, shutdown or dispose at any point of the wait
+	 * cancels it.
+	 */
+	private async _whenRebound(): Promise<void> {
+		const waiting = new CancellationTokenSource();
+		this._waitingRebinds.add(waiting);
+		try {
+			while (this._needsRebind || this._rebinds.size > 0) {
+				await (this._rebinds.size > 0
+					? this._rebinds.whenIdle()
+					: this._rebinds.queue(() => this._rebindQuery('recover')));
+				if (waiting.token.isCancellationRequested) {
+					throw new CancellationError();
+				}
+			}
+		} finally {
+			this._waitingRebinds.delete(waiting);
+			waiting.dispose();
+		}
+	}
+
+	/**
+	 * Queues `task` behind the rebinds in flight. A request that is still
+	 * waiting when the pipeline is aborted, shut down or disposed is cancelled
+	 * and starts nothing; a request made after that runs and recovers.
+	 */
+	private _queueRebind(task: () => Promise<void>): Promise<void> {
+		const waiting = new CancellationTokenSource();
+		this._waitingRebinds.add(waiting);
+		return this._rebinds.queue(() => {
+			this._waitingRebinds.delete(waiting);
+			const cancelled = waiting.token.isCancellationRequested;
+			waiting.dispose();
+			return cancelled ? Promise.reject(new CancellationError()) : task();
+		});
+	}
+
+	/** Cancels every request still waiting for {@link _rebinds}; the rebind in flight is cancelled by its own placeholder. */
+	private _cancelWaitingRebinds(): void {
+		for (const waiting of this._waitingRebinds) {
+			waiting.cancel();
+		}
 	}
 
 	/** Attach the session's rebuild command for restart / crash recovery. */
@@ -454,8 +517,8 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * the attached rematerializer before queueing.
 	 */
 	async send(prompt: SDKUserMessage, turnId: string, clientContext?: IAgentHostClientTelemetryContext): Promise<void> {
-		if (this._needsRebind) {
-			await this._rebindQuery('recover');
+		if (this._needsRebind || this._rebinds.size > 0) {
+			await this._whenRebound();
 		}
 		if (this._abortController.signal.aborted) {
 			throw new CancellationError();
@@ -522,6 +585,7 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/** Interrupts the turn before closing its transport, then drains shutdown before recovery. */
 	abort(): Promise<void> {
+		this._cancelWaitingRebinds();
 		const pendingAbort = this._abortOperation;
 		if (pendingAbort) {
 			if (this._abortController !== pendingAbort.controller) {

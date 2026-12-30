@@ -795,6 +795,61 @@ suite('ChatListWidget', () => {
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
+	test('code blocks of queued messages stay inside their bubble beside the prompt timeline gutter', async () => {
+		const { model, container, widget, disposables } = createWidget();
+		const session = dom.append(mainWindow.document.body, dom.$('.interactive-session'));
+		disposables.add(toDisposable(() => session.remove()));
+		for (const size of [6, 16, 24]) {
+			session.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+		}
+		session.appendChild(container);
+		container.classList.add('interactive-list');
+		const layout = (width: number) => {
+			container.style.width = `${width}px`;
+			widget.layout(300, width);
+		};
+		const setGutter = (enabled: boolean) => {
+			session.classList.toggle('prompt-timeline-host', enabled);
+			session.classList.toggle('prompt-timeline-with-gutter', enabled);
+			session.classList.toggle('prompt-timeline-with-gutter-handle', enabled);
+			widget.updateRendererOptions({ pendingRequestExtraHorizontalPadding: enabled ? 12 : 0 });
+		};
+		const text = `\`\`\`ts\n${'const value = 1; '.repeat(20)}\n\`\`\``;
+		model.addPendingRequest(new ChatRequestModel({
+			session: model,
+			message: { text, parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 3, 4), text)] },
+			variableData: { variables: [] },
+			timestamp: 0,
+		}), ChatRequestQueueKind.Queued, {});
+		const measure = async () => {
+			await waitForStableLayout(widget);
+			const codeBlock = container.querySelector<HTMLElement>('.pending-request .interactive-result-code-block');
+			const editor = codeBlock?.querySelector<HTMLElement>('.monaco-editor');
+			const bubble = codeBlock?.closest<HTMLElement>('.rendered-markdown');
+			assert.ok(codeBlock && editor && bubble);
+			const bubbleRight = bubble.getBoundingClientRect().right - parseFloat(dom.getWindow(bubble).getComputedStyle(bubble).paddingRight);
+			return { width: editor.clientWidth, overflow: Math.round(editor.getBoundingClientRect().right - bubbleRight) };
+		};
+
+		setGutter(true);
+		widget.refresh();
+		layout(500);
+		const initial = await measure();
+		layout(400);
+		const resized = await measure();
+		setGutter(false);
+		const withoutGutter = await measure();
+		setGutter(true);
+		const withGutter = await measure();
+
+		assert.deepStrictEqual({ initial, resized, withoutGutter, withGutter }, {
+			initial: { width: 422, overflow: 0 },
+			resized: { width: 322, overflow: 0 },
+			withoutGutter: { width: 334, overflow: 0 },
+			withGutter: { width: 322, overflow: 0 },
+		});
+	});
+
 	test('renders a suggested request as a row of its own, not a pending request, and updates it when its contents change', async () => {
 		const { model, viewModel, container, widget, disposables } = createWidget();
 		const changed = disposables.add(new Emitter<URI>());
