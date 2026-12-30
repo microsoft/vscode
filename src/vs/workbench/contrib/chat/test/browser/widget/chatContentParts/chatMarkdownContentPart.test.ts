@@ -8,7 +8,7 @@ import { spy, stub, useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../../../base/common/async.js';
 import { IAction, Separator } from '../../../../../../../base/common/actions.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../../base/common/buffer.js';
-import { addDisposableListener, scheduleAtNextAnimationFrame } from '../../../../../../../base/browser/dom.js';
+import { $, addDisposableListener, scheduleAtNextAnimationFrame } from '../../../../../../../base/browser/dom.js';
 import { DomScrollableElement } from '../../../../../../../base/browser/ui/scrollbar/scrollableElement.js';
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../../../base/common/htmlContent.js';
@@ -97,6 +97,8 @@ import { EditorInput } from '../../../../../../common/editor/editorInput.js';
 import { isWeb } from '../../../../../../../base/common/platform.js';
 import { Schemas } from '../../../../../../../base/common/network.js';
 import { BrowserViewEditorId } from '../../../../../browserView/common/browserView.js';
+import '../../../../../../browser/media/style.css';
+import '../../../../browser/widget/media/chat.css';
 
 suite('ChatMarkdownContentPart', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -1173,25 +1175,63 @@ suite('ChatMarkdownContentPart', () => {
 		assert.ok(part.domNode.querySelector('.chat-output-code-block'));
 	});
 
-	test('marks only the Markdown part that renders an extension card during streaming', async () => {
-		const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
-		configService.setUserConfiguration(ChatConfiguration.IncrementalRendering, true);
-		configService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'off');
-		const card = mainWindow.document.createElement('div');
-		card.className = 'chat-extensions-content-part';
-		instantiationService.stubInstance(ChatExtensionsContentPart, { domNode: card, dispose() { } });
+	suite('Markdown extension cards', () => {
+		const text = '$(check) Ready';
+		const fence = '```vscode-extensions\nexample.tools\n```';
+		const inline = { mounted: false, marked: false, fontSize: '13px', position: 'relative', top: '2px' };
+		let value: HTMLElement;
 
-		const text = 'Use a `vscode-extensions` block.';
-		const sibling = createMarkdownPart(text);
-		const part = createMarkdownPart(text, createRenderContext(false), true);
-		const hasExtensions = (part: ChatMarkdownContentPart) => part.domNode.classList.contains('chat-markdown-has-extensions');
-		const before = hasExtensions(part);
-		const content = new MarkdownString(`${text}\n\n\`\`\`vscode-extensions\nexample.tools\n\`\`\`\n\n\`\`\`js\nrun();\n\`\`\``);
-		assert.ok(part.tryIncrementalUpdate({ kind: 'markdownContent', content }));
-		await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+		setup(() => {
+			const host = mainWindow.document.body.appendChild($('.monaco-workbench.interactive-item-container'));
+			disposables.add(toDisposable(() => host.remove()));
+			host.style.setProperty('--vscode-chat-font-size-body-m', '13px');
+			value = host.appendChild($('.value'));
+			instantiationService.stubInstance(ChatExtensionsContentPart, { domNode: $('.chat-extensions-content-part'), dispose() { } });
+		});
 
-		assert.deepStrictEqual({ before, mounted: part.domNode.contains(card), after: hasExtensions(part), sibling: hasExtensions(sibling) },
-			{ before: false, mounted: true, after: true, sibling: false });
+		function snapshot(part: ChatMarkdownContentPart) {
+			const { fontSize, position, top } = mainWindow.getComputedStyle(part.domNode.querySelector('.codicon-check')!);
+			return {
+				mounted: !!part.domNode.querySelector('.chat-extensions-content-part'),
+				marked: part.domNode.classList.contains('chat-markdown-has-extensions'),
+				fontSize, position, top,
+			};
+		}
+
+		test('ignores an extension card whose placeholder is removed during sanitization', () => {
+			const part = createMarkdownPart(new MarkdownString(`${text}\n\n<template>\n\n${fence}\n\n</template>`, { supportHtml: true, supportThemeIcons: true }));
+			value.appendChild(part.domNode);
+			assert.deepStrictEqual(snapshot(part), inline);
+		});
+
+		test('only changes icon styling in the part with a mounted card as Markdown streams', async () => {
+			const configService = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRendering, true);
+			configService.setUserConfiguration(ChatConfiguration.IncrementalRenderingBuffering, 'off');
+			const markdown = (value: string) => new MarkdownString(value, { supportThemeIcons: true });
+			const sibling = createMarkdownPart(markdown(text));
+			const part = createMarkdownPart(markdown(text), createRenderContext(false), true);
+			value.append(sibling.domNode, part.domNode);
+			const update = async (source: string) => {
+				const drained = Event.toPromise(part.onDidFinishRendering);
+				assert.ok(part.tryIncrementalUpdate({ kind: 'markdownContent', content: markdown(source) }));
+				await drained;
+				return snapshot(part);
+			};
+
+			// Closing the multiline reference title reparses the fence as metadata instead of a card.
+			const source = `${text}\n\n[ref]: https://example.org "title\n${fence}`;
+			const before = snapshot(part);
+			const during = await update(source);
+			const adjacent = snapshot(sibling);
+			const after = await update(`${source}\nend"`);
+			assert.deepStrictEqual({ before, during, adjacent, after }, {
+				before: inline,
+				during: { mounted: true, marked: true, fontSize: '16px', position: 'static', top: 'auto' },
+				adjacent: inline,
+				after: inline,
+			});
+		});
 	});
 
 	test('reuses rendered code block webview across incremental rerenders when content is unchanged', async () => {

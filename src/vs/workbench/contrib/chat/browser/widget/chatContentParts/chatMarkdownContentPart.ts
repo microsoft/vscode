@@ -346,7 +346,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					return mapped;
 				}
 				: configuredUriTransformer;
-			let hasExtensions = false;
+			let extensionCards: HTMLElement[] | undefined;
 			const result = store.add(renderer.render(this.markdown.content, {
 				fillInIncompleteTokens,
 				codeBlockRendererSync: (languageId, text, raw) => {
@@ -389,7 +389,7 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 					}
 					if (languageId === 'vscode-extensions') {
 						const chatExtensions = store.add(instantiationService.createInstance(ChatExtensionsContentPart, { kind: 'extensions', extensions: text.split(',') }));
-						hasExtensions = true;
+						(extensionCards ??= []).push(chatExtensions.domNode);
 						return chatExtensions.domNode;
 					}
 					const globalIndex = globalCodeBlockIndexStart++;
@@ -556,7 +556,6 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 				},
 				transformUri,
 			}, this.domNode));
-			this.domNode.classList.toggle('chat-markdown-has-extensions', hasExtensions);
 
 			// Ideally this would happen earlier, but we need to parse the markdown.
 			if (isResponseVM(element) && !element.model.codeBlockInfos && element.model.isComplete) {
@@ -581,6 +580,9 @@ export class ChatMarkdownContentPart extends Disposable implements IChatContentP
 
 			store.add(markdownDecorationsRenderer.walkTreeAndAnnotateReferenceLinks(this.markdown, result.element, this.rendererOptions.renderInlineAttachment));
 			store.add(this.hookUpImages(result.element, fileImages, element.sessionResource, element.id));
+
+			// A code block's placeholder can be sanitized away after its card is created.
+			this.domNode.classList.toggle('chat-markdown-has-extensions', extensionCards?.some(card => this.domNode.contains(card)) ?? false);
 
 			const layoutParticipants = new Lazy(() => {
 				const observer = store.add(new dom.DisposableResizeObserver('ChatMarkdownContentPart.mathLayout', () => this.mathLayoutParticipants.forEach(layout => layout()), undefined, { resizeObserverCtor: this.rendererOptions.resizeObserverCtor }));
