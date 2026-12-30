@@ -620,7 +620,11 @@ class ConfigurationRegistry extends Disposable implements IConfigurationRegistry
 
 	private doDeregisterDefaultConfigurations(defaultConfigurations: IConfigurationDefaults[], bucket: Set<string>): void {
 		for (const defaultConfiguration of defaultConfigurations) {
-			const index = this.registeredConfigurationDefaults.indexOf(defaultConfiguration);
+			let index = this.registeredConfigurationDefaults.indexOf(defaultConfiguration);
+			if (index === -1 && defaultConfiguration.source && typeof defaultConfiguration.source !== 'string') {
+				// Extension defaults are passed as a copy
+				index = this.registeredConfigurationDefaults.findIndex(({ source }) => isConfigurationDefaultSourceEquals(source, defaultConfiguration.source));
+			}
 			if (index !== -1) {
 				this.registeredConfigurationDefaults.splice(index, 1);
 			}
