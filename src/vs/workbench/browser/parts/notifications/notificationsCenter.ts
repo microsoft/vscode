@@ -256,6 +256,8 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		const actionRunner = this._register(this.instantiationService.createInstance(NotificationActionRunner, 'center'));
 
+		const moreSourcesAction = this._register(this.instantiationService.createInstance(ToggleDoNotDisturbBySourceAction, ToggleDoNotDisturbBySourceAction.ID, localize('moreSources', "More…")));
+
 		const that = this;
 		const notificationsToolBar = this._register(new ActionBar(toolbarContainer, {
 			ariaLabel: localize('notificationsToolbar', "Notification Center Actions"),
@@ -300,7 +302,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 							if (sortedFilters.length > NotificationsCenter.MAX_NOTIFICATION_SOURCES) {
 								actions.push(new Separator());
-								actions.push(that._register(that.instantiationService.createInstance(ToggleDoNotDisturbBySourceAction, ToggleDoNotDisturbBySourceAction.ID, localize('moreSources', "More…"))));
+								actions.push(moreSourcesAction);
 							}
 
 							return actions;

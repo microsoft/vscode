@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { NotificationAccessibilityProvider, NotificationsList } from '../../browser/parts/notifications/notificationsList.js';
 import { NotificationViewItem, INotificationsFilter, INotificationViewItem, NotificationsModel, NotificationsPosition, NotificationsSettings } from '../../common/notifications.js';
-import { Severity, NotificationsFilter } from '../../../platform/notification/common/notification.js';
+import { INotificationService, INotificationSourceFilter, Severity, NotificationsFilter } from '../../../platform/notification/common/notification.js';
 import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
@@ -16,14 +16,17 @@ import { DEFAULT_NOTIFICATION_ROW_HEIGHT, NotificationRenderer, onDidChangeNotif
 import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 import { workbenchInstantiationService } from './workbenchTestServices.js';
 import { NotificationsCenter } from '../../browser/parts/notifications/notificationsCenter.js';
-import { Action, ActionRunner } from '../../../base/common/actions.js';
+import { Action, ActionRunner, IAction } from '../../../base/common/actions.js';
 import { NotificationText } from '../../../platform/notification/common/notificationMessage.js';
 import { legacyExtensionLinkParsing } from '../../../platform/notification/common/notificationLegacy.js';
 import { mock } from '../../../base/test/common/mock.js';
+import { IContextMenuDelegate } from '../../../base/browser/contextmenu.js';
+import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
+import { TestNotificationService } from '../../../platform/notification/test/common/testNotificationService.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { URI } from '../../../base/common/uri.js';
 import { Dimension, getWindow } from '../../../base/browser/dom.js';
-import { ConfigureNotificationsPositionAction } from '../../browser/parts/notifications/notificationsActions.js';
+import { ConfigureNotificationsPositionAction, ToggleDoNotDisturbBySourceAction } from '../../browser/parts/notifications/notificationsActions.js';
 
 suite('NotificationsList row height', () => {
 	suiteSetup(() => {
@@ -668,6 +671,40 @@ suite('NotificationsList AccessibilityProvider', () => {
 suite('NotificationsCenter', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('memory leak: opening the do not disturb menu does not create another action for more sources', () => {
+		const container = document.createElement('div');
+		container.classList.add('monaco-workbench');
+		document.body.appendChild(container);
+		store.add(toDisposable(() => container.remove()));
+
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		instantiationService.stub(INotificationService, new class extends TestNotificationService {
+			override getFilters(): INotificationSourceFilter[] {
+				return Array.from({ length: 11 }, (_, i) => ({ id: `source-${i}`, label: `Source ${i}`, filter: NotificationsFilter.OFF }));
+			}
+		});
+		const lastActions: IAction[] = [];
+		instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+			override showContextMenu(delegate: IContextMenuDelegate): void {
+				lastActions.push(delegate.getActions().at(-1)!);
+				delegate.onHide?.(false);
+			}
+		});
+		const model = store.add(new NotificationsModel());
+		const center = store.add(instantiationService.createInstance(NotificationsCenter, container, model));
+		center.show();
+
+		const menuButton = container.querySelector<HTMLElement>('.notifications-center-header-toolbar .codicon-notifications-do-not-disturb');
+		assert.ok(menuButton);
+		menuButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		menuButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+
+		assert.deepStrictEqual({ ids: lastActions.map(action => action.id), isSameAction: lastActions[0] === lastActions[1] }, {
+			ids: [ToggleDoNotDisturbBySourceAction.ID, ToggleDoNotDisturbBySourceAction.ID],
+			isSameAction: true
+		});
+	});
 
 	test('updates dismissal affordances when progress starts, completes, and restarts', () => {
 		const container = document.createElement('div');
