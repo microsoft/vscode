@@ -21,7 +21,7 @@ import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize } from '../../../../../../nls.js';
 
 export class ChatExtensionsContentPart extends Disposable implements IChatContentPart {
-	private static readonly partsPerRow = new WeakCachedFunction((_: HTMLElement) => ({ count: 0 }));
+	private static readonly mountedPartsPerRow = new WeakCachedFunction((_: Element) => ({ count: 0 }));
 
 	public readonly domNode: HTMLElement;
 
@@ -35,7 +35,6 @@ export class ChatExtensionsContentPart extends Disposable implements IChatConten
 
 	constructor(
 		private readonly extensionsContent: IChatExtensionsContent,
-		rowContainer: HTMLElement,
 		@IExtensionsWorkbenchService extensionsWorkbenchService: IExtensionsWorkbenchService,
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
@@ -48,15 +47,28 @@ export class ChatExtensionsContentPart extends Disposable implements IChatConten
 		const extensionsList = dom.append(this.domNode, dom.$('.extensions-list'));
 		const list = this._register(instantiationService.createInstance(ExtensionsList, extensionsList, ChatViewId, { alwaysConsumeMouseWheel: false }, { onFocus: Event.None, onBlur: Event.None, filters: {} }));
 
-		// Multiple parts can share a row. Avoid a row-wide :has() check on every streaming update.
-		const parts = ChatExtensionsContentPart.partsPerRow.get(rowContainer);
-		if (++parts.count === 1) {
-			rowContainer.classList.add('has-chat-extensions');
-		}
-		this._register(toDisposable(() => {
-			if (--parts.count === 0) {
-				rowContainer.classList.remove('has-chat-extensions');
+		// Cards can be staged off-DOM or detached without disposal, so count only mounted cards.
+		const observer = dom.append(this.domNode, dom.$<dom.ConnectionObserverElement>('connection-observer'));
+		observer.hidden = true;
+		observer.onDidConnect = () => {
+			const row = observer.closest('.interactive-item-container');
+			if (!row) {
+				return;
 			}
+			const parts = ChatExtensionsContentPart.mountedPartsPerRow.get(row);
+			if (++parts.count === 1) {
+				row.classList.add('has-chat-extensions');
+			}
+			observer.onDidDisconnect = () => {
+				if (--parts.count === 0) {
+					row.classList.remove('has-chat-extensions');
+				}
+				observer.onDidDisconnect = undefined;
+			};
+		};
+		this._register(toDisposable(() => {
+			observer.remove();
+			observer.onDidConnect = undefined;
 		}));
 
 		getExtensions(extensionsContent.extensions, extensionsWorkbenchService).then(extensions => {

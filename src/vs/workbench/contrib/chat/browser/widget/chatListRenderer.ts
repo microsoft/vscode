@@ -6134,7 +6134,8 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private renderExtensionsContent(extensionsContent: IChatExtensionsContent, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): IChatContentPart | undefined {
-		return this.instantiationService.createInstance(ChatExtensionsContentPart, extensionsContent, context.container);
+		const part = this.instantiationService.createInstance(ChatExtensionsContentPart, extensionsContent);
+		return part;
 	}
 
 	private renderHookPart(hookPart: IChatHookPart, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate, batchedSubagentParts?: Set<ChatSubagentContentPart>): IChatContentPart {

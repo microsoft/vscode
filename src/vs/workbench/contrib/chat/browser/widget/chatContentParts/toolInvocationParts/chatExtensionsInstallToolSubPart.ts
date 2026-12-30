@@ -51,7 +51,7 @@ export class ExtensionsInstallConfirmationWidgetSubPart extends BaseChatToolInvo
 
 		const extensionsContent = toolInvocation.toolSpecificData;
 		this.domNode = dom.$('');
-		const chatExtensionsContentPart = this._register(instantiationService.createInstance(ChatExtensionsContentPart, extensionsContent, context.container));
+		const chatExtensionsContentPart = this._register(instantiationService.createInstance(ChatExtensionsContentPart, extensionsContent));
 		dom.append(this.domNode, chatExtensionsContentPart.domNode);
 
 		const state = toolInvocation.state.get();
