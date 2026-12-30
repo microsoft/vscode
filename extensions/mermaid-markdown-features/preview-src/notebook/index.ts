@@ -8,6 +8,7 @@ import type { RendererContext } from 'vscode-notebook-renderer';
 import { extendMarkdownItWithMermaid } from '../../src/markdownMermaid/markdownIt';
 import { buildMermaidConfig, loadExtensionConfig, registerMermaidAddons, renderMermaidBlocksInElement } from '../shared';
 import { DiagramManager } from '../shared/diagramManager';
+import { IDisposable } from '../shared/disposable';
 import { placeSubgraphTitlesIn } from '../shared/subgraphTitles';
 import { VsCodeMermaidThemeTracker } from '../shared/vsCodeTheme';
 
@@ -30,10 +31,22 @@ export async function activate(ctx: RendererContext<void>) {
 
 		const diagramManager = new DiagramManager(loadExtensionConfig());
 
+		/** The diagrams of each rendered cell or output, by the id of its element. */
+		const diagramsByElementId = new Map<string, IDisposable[]>();
+
 		const render = md.renderer.render;
 		md.renderer.render = function (tokens, options, env) {
 			const result = render.call(this, tokens, options, env);
-			const shadowRoot = document.getElementById(env?.outputItem.id)?.shadowRoot;
+			const elementId = env?.outputItem.id;
+			const shadowRoot = document.getElementById(elementId)?.shadowRoot;
+
+			// This render replaces the diagrams of its element. Also clean up after elements that were removed.
+			for (const [id, diagrams] of diagramsByElementId) {
+				if (id === elementId || !document.getElementById(id)) {
+					diagrams.forEach(diagram => diagram.dispose());
+					diagramsByElementId.delete(id);
+				}
+			}
 
 			// The active VS Code theme may have changed since the last render, so re-resolve
 			// the theme variables before reinitializing mermaid for this batch of diagrams.
@@ -50,7 +63,9 @@ export async function activate(ctx: RendererContext<void>) {
 					liveEl.innerHTML = content;
 					if (!isError) {
 						placeSubgraphTitlesIn(liveEl);
-						diagramManager.setup(liveEl.id, liveEl);
+						const diagrams = diagramsByElementId.get(elementId) ?? [];
+						diagrams.push(diagramManager.setup(liveEl.id, liveEl));
+						diagramsByElementId.set(elementId, diagrams);
 					}
 				} else {
 					console.warn('Could not find live element to render mermaid to');

@@ -90,7 +90,14 @@ export class DiagramManager {
 			instance.initialize();
 		});
 
-		return { dispose: () => this.disposeInstance(id) };
+		return {
+			dispose: () => {
+				// Another container with the same id may have replaced this instance
+				if (this.instances.get(id) === instance) {
+					this.disposeInstance(id);
+				}
+			}
+		};
 	}
 
 	/**
