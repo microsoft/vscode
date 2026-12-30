@@ -250,11 +250,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		}
 		await super.setInput(input, options, context, token);
 
-		this._sessionDisposables.clear();
-		transaction(tx => {
-			this._viewModel.set(undefined, tx);
-			this._inputModel.set(undefined, tx);
-		});
+		this.clearSession();
 
 		const inputModel = await input.resolve();
 		const model = inputModel.model;
@@ -539,10 +535,19 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		}
 	}
 
+	private clearSession(): void {
+		this._sessionDisposables.clear();
+		// Layout can run before the next setInput. Stop observing the old
+		// models before the editor releases its references to them.
+		transaction(tx => {
+			this._viewModel.set(undefined, tx);
+			this._inputModel.set(undefined, tx);
+		});
+	}
+
 	override clearInput(): void {
 		super.clearInput();
-
-		this._sessionDisposables.clear();
+		this.clearSession();
 
 		for (const { editor } of [this.input1View, this.input2View, this.inputResultView]) {
 			editor.setModel(null);
