@@ -85,6 +85,24 @@ const enum SCMInputWidgetStorageKey {
 	LastActionId = 'scm.input.lastActionId'
 }
 
+/**
+ * Turns off word based suggestions for the text model, until the text model is disposed.
+ */
+export function disableWordBasedSuggestions(textModel: ITextModel, configurationService: IConfigurationService): void {
+	const overrides = { resource: textModel.uri };
+	if (configurationService.getValue('editor.wordBasedSuggestions', overrides) === 'off') {
+		return;
+	}
+
+	configurationService.updateValue('editor.wordBasedSuggestions', 'off', overrides, ConfigurationTarget.MEMORY);
+
+	// Not tied to an input widget, since the widget can show another input before the text model is disposed
+	const listener = textModel.onWillDispose(() => {
+		listener.dispose();
+		configurationService.updateValue('editor.wordBasedSuggestions', undefined, overrides, ConfigurationTarget.MEMORY);
+	});
+}
+
 export class SCMInputWidgetActionRunner extends ActionRunner {
 
 	private readonly _runningActions = new Set<IAction>();
@@ -427,9 +445,7 @@ export class SCMInputWidget {
 		// The source control was removed, so its pending validation must not run on the disposed text model
 		this.repositoryDisposables.add(textModel.onWillDispose(() => this.input = undefined));
 
-		if (this.configurationService.getValue('editor.wordBasedSuggestions', { resource: textModel.uri }) !== 'off') {
-			this.configurationService.updateValue('editor.wordBasedSuggestions', 'off', { resource: textModel.uri }, ConfigurationTarget.MEMORY);
-		}
+		disableWordBasedSuggestions(textModel, this.configurationService);
 
 		// Validation
 		const validationDelayer = new ThrottledDelayer<void>(200);
