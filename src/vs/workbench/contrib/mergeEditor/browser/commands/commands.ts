@@ -635,7 +635,7 @@ export class ResetToBaseAndAutoMergeCommand extends MergeEditorAction {
 	}
 
 	override async runWithViewModel(viewModel: MergeEditorViewModel, accessor: ServicesAccessor): Promise<void> {
-		if (viewModel.curvedConnectors.get()) {
+		if (viewModel.model.isReviewing) {
 			const version = viewModel.model.resultTextModel.getVersionId();
 			const { confirmed } = await accessor.get(IDialogService).confirm({
 				message: localize('confirmResetResult', "Discard all resolutions and manual edits in the merge result?"),
@@ -674,7 +674,7 @@ export class AcceptAllCombination extends MergeEditorAction2 {
 
 	override runWithMergeEditor(context: MergeEditorAction2Args, accessor: ServicesAccessor, ...args: unknown[]) {
 		const { viewModel } = context;
-		if (viewModel.curvedConnectors.get()) {
+		if (viewModel.model.isReviewing) {
 			viewModel.resolveSimpleConflicts();
 			return { success: true };
 		}
@@ -726,11 +726,14 @@ export class AcceptMerge extends MergeEditorAction2 {
 		const configuration = accessor.get(IConfigurationService);
 
 		const pendingChanges = viewModel.model.pendingChangesCount.get();
-		if (viewModel.model.hasUnhandledConflicts.get() || pendingChanges) {
+		const conflicts = viewModel.model.hasUnhandledConflicts.get();
+		if (conflicts || pendingChanges) {
 			const { confirmed } = await dialogService.confirm({
 				message: localize('mergeEditor.acceptMerge.unhandledConflicts.message', "Do you want to complete the merge of {0}?", basename(inputModel.resultUri)),
 				detail: pendingChanges
-					? localize('mergeEditor.acceptMerge.pendingChanges', "There are still changes to review. Completing the merge will keep the current result and omit any changes you haven't accepted.")
+					? conflicts
+						? localize('mergeEditor.acceptMerge.pendingBoth', "There are unresolved conflicts and non-conflicting changes to review. Completing the merge will keep the current result and omit any changes you haven't accepted.")
+						: localize('mergeEditor.acceptMerge.pendingChanges', "There are still changes to review. Completing the merge will keep the current result and omit any changes you haven't accepted.")
 					: localize('mergeEditor.acceptMerge.unhandledConflicts.detail', "The file contains unhandled conflicts."),
 				primaryButton: pendingChanges
 					? localize({ key: 'mergeEditor.acceptMerge.keepResult', comment: ['&& denotes a mnemonic'] }, "&&Keep Current Result")

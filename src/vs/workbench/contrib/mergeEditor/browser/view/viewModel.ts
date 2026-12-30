@@ -154,7 +154,7 @@ export class MergeEditorViewModel extends Disposable {
 				return;
 			}
 
-			const curved = this.curvedConnectors.get();
+			const reviewing = this.model.isReviewing;
 			const baseRangeStates = new Map<ModifiedBaseRange, { input1: boolean; input2: boolean }>();
 
 			for (const change of e.changes) {
@@ -162,7 +162,7 @@ export class MergeEditorViewModel extends Disposable {
 				const baseRanges = this.model.findModifiedBaseRangesInRange(MergeEditorLineRange.fromLength(rangeInBase.startLineNumber, rangeInBase.endLineNumber - rangeInBase.startLineNumber));
 				if (baseRanges.length === 1) {
 					const range = baseRanges[0];
-					if (curved) {
+					if (reviewing) {
 						const result = this.model.getLineRangeInResult(range.baseRange);
 						// A line immediately after a block touches its line range but
 						// typing there must not resolve the block above it.
@@ -172,8 +172,8 @@ export class MergeEditorViewModel extends Disposable {
 					}
 					if (!this.model.isHandled(range).get()) {
 						baseRangeStates.set(range, {
-							input1: curved && this.model.isInputHandled(range, 1).get(),
-							input2: curved && this.model.isInputHandled(range, 2).get(),
+							input1: reviewing && this.model.isInputHandled(range, 1).get(),
+							input2: reviewing && this.model.isInputHandled(range, 2).get(),
 						});
 					}
 				}
@@ -204,7 +204,7 @@ export class MergeEditorViewModel extends Disposable {
 			};
 			// One typing event can contain several undo stops. A manual decision
 			// persists until the first edit in that event is undone.
-			this.attachedHistory.pushAttachedHistoryElement(element, curved ? before + 1 : lastVersion);
+			this.attachedHistory.pushAttachedHistoryElement(element, reviewing ? before + 1 : lastVersion);
 			element.redo();
 		}));
 	}
@@ -327,7 +327,7 @@ export class MergeEditorViewModel extends Disposable {
 	}
 
 	public canApplyChange(range: ModifiedBaseRange): boolean {
-		return !this.curvedConnectors.get() || (this.model.isUpToDate.get() && this.model.hasBaseRange(range)
+		return !this.model.isReviewing || (this.model.isUpToDate.get() && this.model.hasBaseRange(range)
 			&& this.model.getState(range).get().kind !== ModifiedBaseRangeStateKind.unrecognized && !this.model.hasEditsAcrossBoundary(range));
 	}
 
@@ -341,7 +341,7 @@ export class MergeEditorViewModel extends Disposable {
 			this.notificationService.info(localize('manualConflict', "Use Reset Conflict before replacing a manual edit."));
 			return;
 		}
-		if (this.curvedConnectors.get() && !this.model.isInputHandled(activeModifiedBaseRange, inputNumber).get()) {
+		if (this.model.isReviewing && !this.model.isInputHandled(activeModifiedBaseRange, inputNumber).get()) {
 			transaction(tx => this.model.applyDecisions([activeModifiedBaseRange], inputNumber, tx));
 			return;
 		}
@@ -361,7 +361,7 @@ export class MergeEditorViewModel extends Disposable {
 	}
 
 	public acceptAll(inputNumber: InputNumber, nonConflictingOnly = false): void {
-		if (this.curvedConnectors.get()) {
+		if (this.model.isReviewing) {
 			const ranges = this.model.modifiedBaseRanges.get().filter(r => !nonConflictingOnly || r.isNonConflicting);
 			transaction(tx => this.model.applyDecisions(ranges, inputNumber, tx));
 			return;

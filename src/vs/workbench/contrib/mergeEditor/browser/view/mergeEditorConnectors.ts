@@ -188,7 +188,7 @@ export class MergeEditorConnectors extends Disposable {
 	private async reset(range: ModifiedBaseRange): Promise<void> {
 		const { model } = this.viewModel;
 		const version = model.resultTextModel.getVersionId();
-		if (model.hasEditsAcrossBoundary(range)) {
+		if (!model.canResetConflict(range)) {
 			this.notificationService.info(localize('overlap', "This edit extends outside the conflict. Edit the result directly to keep the surrounding changes."));
 			return;
 		}

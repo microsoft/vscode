@@ -171,6 +171,7 @@ export class MergeEditorModel extends EditorModel {
 		});
 
 		initializePromise.then(() => {
+			if (this.isDisposed()) { return; }
 			if (this.options.reviewChanges) { this.startReview(); }
 			let shouldRecomputeHandledFromAccepted = true;
 			this._register(
@@ -323,9 +324,7 @@ export class MergeEditorModel extends EditorModel {
 				}
 
 				undo?.record(state, handled);
-				state.accepted.set(newState, tx);
-				state.computedFromDiffing = false;
-				state.previousNonDiffingState = undefined;
+				state.setAccepted(newState, tx);
 				state.handledInput1.set(handled, tx);
 				state.handledInput2.set(handled, tx);
 			}
@@ -460,7 +459,11 @@ export class MergeEditorModel extends EditorModel {
 	}
 
 	public restoreReviewState(state: MergeReviewState): void {
-		if (!this.reviewChanges.get() || state.fingerprint !== this.reviewFingerprint()) { return; }
+		// The layout can change while a review is in progress. A regular merge
+		// opened with the experiment disabled must still use its inferred state.
+		if (!this.isReviewing && this.options.resetResult !== 'conflictMarkers') { return; }
+		if (!this.isUpToDate.get() || state.fingerprint !== this.reviewFingerprint()) { return; }
+		this.startReview();
 		const ranges = this.modifiedBaseRanges.get();
 		transaction(tx => {
 			for (const decision of state.decisions) {
@@ -634,7 +637,40 @@ export class MergeEditorModel extends EditorModel {
 		tx: ITransaction,
 		_pushStackElement: boolean = false
 	): void {
-		this.applyState(baseRange, state, true, tx);
+		if (!this.isUpToDate.get()) {
+			throw new BugIndicatingError('Cannot set state while updating');
+		}
+
+		const existingState = this.modifiedBaseRangeResultStates.get().get(baseRange);
+		if (!existingState) {
+			throw new BugIndicatingError('object must be from this instance');
+		}
+
+		const conflictingDiffs = this.resultTextModelDiffs.findTouchingDiffs(
+			baseRange.baseRange
+		);
+		const group = new UndoRedoGroup();
+		if (conflictingDiffs) {
+			this.resultTextModelDiffs.removeDiffs(conflictingDiffs, tx, group);
+		}
+
+		const { edit, effectiveState } = baseRange.getEditForBase(state);
+
+		existingState.setAccepted(effectiveState, tx);
+
+		const undo = new MarkAsHandledUndoRedoElement(this.resultTextModel.uri, new WeakRef(this));
+		undo.record(existingState, true);
+		if (!undo.isEmpty) {
+			this.undoRedoService.pushElement(undo, group);
+		}
+
+		if (edit) {
+			this.resultTextModel.pushStackElement();
+			this.resultTextModelDiffs.applyEditRelativeToOriginal(edit, tx, group);
+			this.resultTextModel.pushStackElement();
+		}
+
+		this.setHandled(baseRange, true, tx);
 	}
 
 	/** A batch is one native editor edit, with one undo element for the input
@@ -663,15 +699,19 @@ export class MergeEditorModel extends EditorModel {
 			}
 			const handled = choice === 'resolve' ? true : this.handledAfterDecision(range, choice);
 			undo.record(data, handled);
-			data.accepted.set(effectiveState, tx);
-			data.previousNonDiffingState = undefined;
-			data.computedFromDiffing = false;
+			data.setAccepted(effectiveState, tx);
 			this.setHandled(range, handled, tx);
 		}
-		if (undo.isEmpty) { return; }
+		this.applyReviewEdits(edits, undo);
+	}
+
+	private applyReviewEdits(edits: LineRangeEdit[], undo: MarkAsHandledUndoRedoElement): void {
+		if (!edits.length && undo.isEmpty) { return; }
 		const group = new UndoRedoGroup();
 		this.resultTextModel.pushStackElement();
-		this.undoRedoService.pushElement(undo, group);
+		if (!undo.isEmpty) {
+			this.undoRedoService.pushElement(undo, group);
+		}
 		if (edits.length) {
 			this.applyingResultEdit = true;
 			try {
@@ -691,9 +731,10 @@ export class MergeEditorModel extends EditorModel {
 	}
 
 	private handledAfterDecision(range: ModifiedBaseRange, input: InputNumber): HandledState {
+		const both = this.isReviewing && range.isNonConflicting;
 		return {
-			input1: range.isNonConflicting || input === 1 || this.isInputHandled(range, 1).get(),
-			input2: range.isNonConflicting || input === 2 || this.isInputHandled(range, 2).get(),
+			input1: both || input === 1 || this.isInputHandled(range, 1).get(),
+			input2: both || input === 2 || this.isInputHandled(range, 2).get(),
 		};
 	}
 
@@ -701,50 +742,23 @@ export class MergeEditorModel extends EditorModel {
 		return range.isSimpleConflict && this.canAcceptInput(range, 1, reader) && !this.isInputHandled(range, 2).read(reader);
 	}
 
-	/** Reopen just this conflict. Group the content and both handled flags for undo/redo. */
-	public resetConflict(baseRange: ModifiedBaseRange, tx: ITransaction): void {
-		this.resultTextModel.pushStackElement();
-		this.applyState(baseRange, ModifiedBaseRangeState.base, false, tx);
-		this.resultTextModel.pushStackElement();
+	public canResetConflict(range: ModifiedBaseRange): boolean {
+		return this.isUpToDate.get() && this.hasBaseRange(range) && (!this.hasEditsAcrossBoundary(range)
+			|| (this.resultMarkers.has(range.baseRange) && this.getState(range).get().kind !== ModifiedBaseRangeStateKind.unrecognized));
 	}
 
-	private applyState(baseRange: ModifiedBaseRange, state: ModifiedBaseRangeState, handled: boolean, tx: ITransaction): void {
-		if (!this.isUpToDate.get()) {
-			throw new BugIndicatingError('Cannot set state while updating');
-		}
-
-		const existingState = this.modifiedBaseRangeResultStates.get().get(baseRange);
-		if (!existingState) {
-			throw new BugIndicatingError('object must be from this instance');
-		}
-
-		const conflictingDiffs = this.resultTextModelDiffs.findTouchingDiffs(
-			baseRange.baseRange
-		);
-		const group = new UndoRedoGroup();
-		if (conflictingDiffs) {
-			this.resultTextModelDiffs.removeDiffs(conflictingDiffs, tx, group);
-		}
-
-		const { edit, effectiveState } = baseRange.getEditForBase(state);
-
-		existingState.accepted.set(effectiveState, tx);
-		existingState.previousNonDiffingState = undefined;
-		existingState.computedFromDiffing = false;
-
+	/** Reset only the tracked lines. Removing the whole touching diff could also
+	 * remove a manual edit immediately before or after the conflict. */
+	public resetConflict(range: ModifiedBaseRange, tx: ITransaction): void {
+		if (!this.canResetConflict(range)) { return; }
+		const data = this.modifiedBaseRangeResultStates.get().get(range)!;
+		const target = this.getLineRangeInResult(range.baseRange);
+		const lines = range.baseRange.getLines(this.base);
 		const undo = new MarkAsHandledUndoRedoElement(this.resultTextModel.uri, new WeakRef(this));
-		undo.record(existingState, handled);
-		if (!undo.isEmpty) {
-			this.undoRedoService.pushElement(undo, group);
-		}
-
-		if (edit) {
-			this.resultTextModel.pushStackElement();
-			this.resultTextModelDiffs.applyEditRelativeToOriginal(edit, tx, group);
-			this.resultTextModel.pushStackElement();
-		}
-
-		this.setHandled(baseRange, handled, tx);
+		undo.record(data, false);
+		data.setAccepted(ModifiedBaseRangeState.base, tx);
+		this.setHandled(range, false, tx);
+		this.applyReviewEdits(equals(lines, target.getLines(this.resultTextModel)) ? [] : [new LineRangeEdit(target, lines)], undo);
 	}
 
 	public resetDirtyConflictsToBase(): void {
@@ -1013,6 +1027,12 @@ class ModifiedBaseRangeData {
 	public previousNonDiffingState: ModifiedBaseRangeState | undefined;
 
 	public readonly handled;
+
+	public setAccepted(state: ModifiedBaseRangeState, tx: ITransaction): void {
+		this.accepted.set(state, tx);
+		this.previousNonDiffingState = undefined;
+		this.computedFromDiffing = false;
+	}
 }
 
 export const enum MergeEditorModelState {

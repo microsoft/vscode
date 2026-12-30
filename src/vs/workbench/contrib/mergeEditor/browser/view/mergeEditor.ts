@@ -374,7 +374,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		if (viewState) {
 			// A fresh merge with markers may project to the same base text as
 			// an earlier review. Only restore decisions on an unmodified file.
-			if (viewState.review && this.curvedConnectors.get() && !inputModel.isDirty.get()) {
+			if (viewState.review && !inputModel.isDirty.get()) {
 				model.restoreReviewState(viewState.review);
 			}
 			this._applyViewState(viewState);
@@ -770,7 +770,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 		const input1State = this.input1View.editor.saveViewState() ?? undefined;
 		const input2State = this.input2View.editor.saveViewState() ?? undefined;
 		const focusIndex = [this.input1View.editor, this.input2View.editor, this.inputResultView.editor].findIndex(editor => editor.hasWidgetFocus());
-		const review = this.curvedConnectors.get() ? this.inputModel.get()?.model.saveReviewState() : undefined;
+		const review = this.inputModel.get()?.model.saveReviewState();
 		return { ...result, input1State, input2State, focusIndex, review };
 	}
 

@@ -7,6 +7,7 @@ import assert from 'assert';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { IReader, transaction, waitForState } from '../../../../../base/common/observable.js';
 import { isDefined } from '../../../../../base/common/types.js';
+import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
 import { EndOfLinePreference, ITextModel } from '../../../../../editor/common/model.js';
@@ -19,8 +20,7 @@ import { MergeEditorModel } from '../../browser/model/mergeEditorModel.js';
 import { MergeEditorTelemetry } from '../../browser/telemetry.js';
 
 suite('merge editor model', () => {
-	// todo: renable when failing case is found https://github.com/microsoft/vscode/pull/190444#issuecomment-1678151428
-	// ensureNoDisposablesAreLeakedInTestSuite();
+	ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const first of [1, 2] as const) {
 		test(`accepting input ${first} leaves the opposite decision open and appends in click order`, async () => {
@@ -169,7 +169,34 @@ suite('merge editor model', () => {
 		});
 	});
 
-	test('a neighboring manual edit stays outside accept, append and undo', async () => {
+	test('reopening a saved review in the original layout retains a pending decision', async () => {
+		const options = {
+			languageId: 'plaintext', base: 'base', input1: 'left', input2: 'right',
+			result: 'left', resetResult: 'conflictMarkers'
+		} as const;
+		await testMergeModel({ ...options, result: options.base, reviewChanges: true }, async first => {
+			const merge = first.mergeModel;
+			transaction(tx => merge.applyDecisions(merge.modifiedBaseRanges.get(), 1, tx));
+			await waitForState(merge.isUpToDate, ready => ready);
+			const review = merge.saveReviewState();
+			assert.ok(review);
+			await testMergeModel(options, reopened => {
+				const model = reopened.mergeModel;
+				assert.ok(!model.isReviewing);
+				model.restoreReviewState(review);
+				assert.ok(model.isReviewing);
+				assert.strictEqual(model.unhandledConflictsCount.get(), 1);
+				assert.strictEqual(reopened.getResult(), 'left');
+			});
+			await testMergeModel({ ...options, resetResult: false }, disabled => {
+				disabled.mergeModel.restoreReviewState(review);
+				assert.ok(!disabled.mergeModel.isReviewing);
+				assert.strictEqual(disabled.mergeModel.unhandledConflictsCount.get(), 0);
+			});
+		});
+	});
+
+	test('a neighboring manual edit stays outside accept, append, reset and undo', async () => {
 		const base = 'start\nbase\nend';
 		await testMergeModel({
 			languageId: 'plaintext', base, result: base,
@@ -195,6 +222,14 @@ suite('merge editor model', () => {
 			await ready();
 			assert.deepStrictEqual(lines(), ['right', 'extra']);
 			assert.strictEqual(model.getResult(), 'manual\nright\nextra\nend');
+			transaction(tx => merge.resetConflict(range, tx));
+			await ready();
+			assert.strictEqual(model.getResult(), 'manual\nbase\nend');
+			assert.strictEqual(merge.isInputHandled(range, 2).get(), false);
+			await merge.resultTextModel.undo();
+			await ready();
+			assert.strictEqual(model.getResult(), 'manual\nright\nextra\nend');
+			assert.strictEqual(merge.isInputHandled(range, 2).get(), true);
 		});
 	});
 
