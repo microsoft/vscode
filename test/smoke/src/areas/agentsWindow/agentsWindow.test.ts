@@ -636,6 +636,8 @@ export function setup(logger: Logger, quality: Quality) {
 			try {
 				const requestsBefore = handoff.mockServer.getRequests().length;
 				await warmUpAgentHostModel(app, logger, 'Agents Window (Dev Container handoff)');
+				// The window offers these tools once it found a container engine.
+				await waitForClientTools(handoff.logsPath, ['create_dev_container', 'create_remote_session']);
 				await app.workbench.agentsWindow.submitNewSessionPrompt(`continue in a Dev Container [scenario:${DEV_CONTAINER_HANDOFF_SCENARIO_ID}]`);
 				await app.workbench.agentsWindow.waitForActiveSessionView();
 				// The tool's progress message opens the log of the container it creates.
@@ -1978,6 +1980,43 @@ async function assertClientNetworkServed(logsPath: string, transport: RemoteDevC
 		{ proxy: true, auth: true, certificates: true },
 		`Expected the client to resolve the ${proxyType} proxy, return ${auth === 'Kerberos' ? 'a Kerberos token' : 'Basic credentials'} and return certificates for the ${transport} Agent Host`,
 	);
+}
+
+/** Waits until a window offers its Agent Host all of the given client tools, which it does once it registered them and they apply. */
+async function waitForClientTools(logsPath: string, names: readonly string[]): Promise<void> {
+	const ahpLogDir = path.join(logsPath, 'ahp');
+	const offersTools = (offers: string) => offers.split('\n').some(offer => names.every(name => offer.split(' ').includes(name)));
+	const offers = await waitForLogContent(
+		() => ahpJsonlFiles(ahpLogDir).map(file => getOfferedClientTools(readFileIfExists(path.join(ahpLogDir, file))).join(' ')).join('\n'),
+		offersTools,
+		60_000,
+	);
+	assert.ok(offersTools(offers), `Expected a window to offer ${names.join(' and ')}, but the windows offered:\n${offers}`);
+}
+
+/** The client tools that the window of an AHP transcript offered last, for the session it created or updated last. */
+function getOfferedClientTools(transcript: string): readonly string[] {
+	interface IActiveClient {
+		readonly clientId: string;
+		readonly tools: readonly { readonly name: string }[];
+	}
+	interface IFrame {
+		readonly method?: string;
+		readonly params?: {
+			readonly clientId?: string;
+			/** Creates a session with these tools. The window does not send them again unless they change. */
+			readonly activeClient?: IActiveClient;
+			readonly action?: { readonly activeClient?: IActiveClient };
+			readonly snapshot?: { readonly state?: { readonly activeClients?: readonly IActiveClient[] } };
+		};
+	}
+	// The logger may be writing the last line
+	const frames: IFrame[] = transcript.split('\n').slice(0, -1).filter(Boolean).map(line => JSON.parse(line));
+	const windowId = frames.find(frame => frame.method === 'initialize')?.params?.clientId;
+	return frames
+		.flatMap(({ params }) => [params?.activeClient, params?.action?.activeClient, ...params?.snapshot?.state?.activeClients ?? []])
+		.filter(client => client?.clientId === windowId)
+		.at(-1)?.tools.map(tool => tool.name) ?? [];
 }
 
 /**

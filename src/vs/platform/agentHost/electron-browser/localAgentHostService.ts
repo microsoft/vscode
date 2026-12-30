@@ -708,6 +708,9 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			const client = this._requireClient();
 			const root = client.rootState.value;
 			const session = config.session ?? newAgentHostSessionUri(config.provider, generateUuid(), client.initializeResult.get(), root instanceof Error ? undefined : root);
+			if (config.activeClient?.customizations) {
+				client.retainManagementCustomizations(config.activeClient.customizations);
+			}
 			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session });
 			client.trackSessionCreate(session, promise);
 			return promise;
@@ -1011,6 +1014,9 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 
 	createChat(session: URI, chat: URI, options?: IAgentCreateChatRequestOptions): Promise<void> {
 		if (options && hasChatExtensions(options)) {
+			if (options.activeClient?.customizations) {
+				this._requireClient().retainManagementCustomizations(options.activeClient.customizations);
+			}
 			return this._getManagementService().createChatWithExtensions(session, chat, options);
 		}
 		return this._requireClient().createChat(session, chat, options);

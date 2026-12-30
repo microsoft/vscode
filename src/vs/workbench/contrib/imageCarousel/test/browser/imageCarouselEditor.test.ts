@@ -5,14 +5,15 @@
 
 import assert from 'assert';
 import * as sinon from 'sinon';
-import { $, Dimension } from '../../../../../base/browser/dom.js';
+import { $, Dimension, getWindow } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { Barrier, DeferredPromise } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
-import { toDisposable } from '../../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { registerTestIframe, whenTestIframeLaidOut } from '../../../../../base/test/browser/testWindow.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -20,15 +21,20 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { ISharedWebContentExtractorService, NullSharedWebContentExtractorService } from '../../../../../platform/webContentExtractor/common/webContentExtractor.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { MockScopableContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IWebWorkerService } from '../../../../../platform/webWorker/browser/webWorkerService.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
-import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
-import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { AuxiliaryWindow, IAuxiliaryWindowService } from '../../../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
+import { IEditorGroup, IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
+import { createEditorParts, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { IWebviewService } from '../../../webview/browser/webview.js';
 import { ImageCarouselEditor, ImageCarouselMarkingUpContext } from '../../browser/imageCarouselEditor.js';
 import { ImageCarouselEditorInput } from '../../browser/imageCarouselEditorInput.js';
 import { ICarouselImage, IImageCarouselMarkUp, IImageCarouselMarkUpResult } from '../../browser/imageCarouselTypes.js';
+import '../../browser/imageCarousel.contribution.js';
 
 interface ImageCarouselEditorTestAccessor {
 	_flatImages: { readonly image: ICarouselImage }[];
@@ -167,15 +173,20 @@ suite('ImageCarouselEditor', () => {
 
 	suite('markup', () => {
 
-		function createEditor() {
-			const instantiationService = workbenchInstantiationService(undefined, store);
+		function createServices() {
+			const instantiationService = workbenchInstantiationService({ contextKeyService: service => service.createInstance(MockScopableContextKeyService) }, store);
 			instantiationService.stub(IWebviewService, {});
 			instantiationService.stub(IWebWorkerService, {});
 			instantiationService.stub(IClipboardService, {});
 			instantiationService.stub(ISharedWebContentExtractorService, new NullSharedWebContentExtractorService());
+			return instantiationService;
+		}
+
+		function createEditor(windowId = mainWindow.vscodeWindowId) {
+			const instantiationService = createServices();
 			const closed: EditorInput[] = [];
 			const group = new class extends mock<IEditorGroup>() {
-				override windowId = mainWindow.vscodeWindowId;
+				override windowId = windowId;
 				override async closeEditor(editor?: EditorInput): Promise<boolean> {
 					closed.push(editor!);
 					return true;
@@ -188,8 +199,77 @@ suite('ImageCarouselEditor', () => {
 			editor.create(parent);
 			editor.layout(new Dimension(600, 400));
 			const contextKeyService = instantiationService.get(IContextKeyService);
-			return { editor, parent, closed, isMarkingUp: () => contextKeyService.getContextKeyValue(ImageCarouselMarkingUpContext.key) };
+			return { instantiationService, editor, parent, closed, isMarkingUp: () => contextKeyService.getContextKeyValue(ImageCarouselMarkingUpContext.key) };
 		}
+
+		test('Escape cancels only the active window’s markup', async () => {
+			const main = createEditor();
+			const auxiliary = createEditor(mainWindow.vscodeWindowId + 1);
+			const cancelled: number[] = [];
+			for (const { editor } of [main, auxiliary]) {
+				const { markUp } = createMarkUp(VSBuffer.fromString('marked'));
+				const image: ICarouselImage = {
+					id: 'image', name: 'image.png', mimeType: 'image/png', data: VSBuffer.fromString('image'),
+					markUp: container => ({ ...markUp(container), cancel: async () => { cancelled.push(editor.group.windowId); return true; } }),
+				};
+				const input = store.add(new ImageCarouselEditorInput({ id: 'collection', title: 'Images', sections: [{ title: '', images: [image] }] }, 0));
+				await editor.setInput(input, undefined, {}, CancellationToken.None);
+				editor.markUpCurrentImage();
+			}
+			auxiliary.instantiationService.stub(IEditorService, 'visibleEditorPanes', [main.editor, auxiliary.editor]);
+			auxiliary.instantiationService.stub(IEditorService, 'activeEditorPane', auxiliary.editor);
+			await auxiliary.instantiationService.invokeFunction(CommandsRegistry.getCommand('imageCarousel.cancelMarkUp')!.handler);
+			assert.deepStrictEqual(cancelled, [auxiliary.editor.group.windowId]);
+		});
+
+		test('closing dirty markup prompts even when another window previews the same collection', async () => {
+			const iframe = mainWindow.document.body.appendChild($<HTMLIFrameElement>('iframe'));
+			store.add(toDisposable(() => iframe.remove()));
+			await whenTestIframeLaidOut(iframe);
+			store.add(registerTestIframe(iframe));
+			const container = iframe.contentDocument!.body;
+			const instantiationService = createServices();
+			const auxiliaryWindow = store.add(instantiationService.createInstance(AuxiliaryWindow, getWindow(container), container, new Barrier()));
+			const windowId = auxiliaryWindow.window.vscodeWindowId;
+			instantiationService.stub(IAuxiliaryWindowService, { getWindow: id => id === windowId ? auxiliaryWindow : undefined });
+			const parts = await createEditorParts(instantiationService, store.add(new DisposableStore()));
+			instantiationService.stub(IEditorGroupsService, parts);
+			const main = await parts.createModalEditorPart({ windowId: mainWindow.vscodeWindowId });
+			const auxiliary = await parts.createModalEditorPart({ windowId });
+
+			const { markUp, result } = createMarkUp(VSBuffer.fromString('marked'));
+			let discard = false;
+			const image: ICarouselImage = {
+				id: 'image', name: 'image.png', mimeType: 'image/png', data: VSBuffer.fromString('image'),
+				markUp: container => ({
+					...markUp(container), hasChanges: true,
+					cancel: async () => {
+						if (discard) {
+							await result.complete(undefined);
+						}
+						return discard;
+					},
+				}),
+			};
+			const collection = { id: 'collection', title: 'Images', sections: [{ title: '', images: [image] }] };
+			const clean = store.add(new ImageCarouselEditorInput(collection));
+			const dirty = store.add(new ImageCarouselEditorInput(collection));
+			await main.activeGroup.openEditor(clean, { pinned: true });
+			const pane = await auxiliary.activeGroup.openEditor(dirty, { pinned: true });
+			assert.ok(pane instanceof ImageCarouselEditor);
+			pane.markUpCurrentImage();
+
+			const closed = await auxiliary.close();
+			assert.deepStrictEqual({ closed, editing: dirty.closeHandler.showConfirm(), finished: result.isSettled }, {
+				closed: false, editing: true, finished: false,
+			});
+
+			discard = true;
+			assert.deepStrictEqual({ closed: await auxiliary.close(), applied: await result.p, preview: main.activeGroup.activeEditor === clean }, {
+				closed: true, applied: undefined, preview: true,
+			});
+			await main.close();
+		});
 
 		/** A markup that applies `marked` when it is finished. */
 		function createMarkUp(marked: VSBuffer) {

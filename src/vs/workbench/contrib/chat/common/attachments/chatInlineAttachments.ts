@@ -41,6 +41,13 @@ export function getAttachmentMention(name: string, leader: string = chatVariable
 	return `${leader}${INLINE_ATTACHMENT_REFERENCE_PREFIX}${name.replace(/\r\n|\r|\n/g, ' ')}`;
 }
 
+/** Whether a matched attachment mention stands on its own in the input or prompt. */
+export function isStandaloneAttachmentMention(value: string, start: number, end: number): boolean {
+	const before = value.charAt(start - 1);
+	const after = value.charAt(end);
+	return (!before || isWhitespace(before) || before === INLINE_ATTACHMENT_ANCHOR) && (!after || isWhitespace(after) || after === INLINE_ATTACHMENT_ANCHOR);
+}
+
 /** An inline attachment pill in the chat input. */
 export interface IInlineAttachmentAnchor {
 	/** The offset of the pill's {@link INLINE_ATTACHMENT_ANCHOR} in the input. */
