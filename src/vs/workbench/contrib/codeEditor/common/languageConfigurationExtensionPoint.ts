@@ -17,7 +17,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
 import { getParseErrorMessage } from '../../../../base/common/jsonErrorMessages.js';
 import { IExtensionResourceLoaderService } from '../../../../platform/extensionResourceLoader/common/extensionResourceLoader.js';
 import { hash } from '../../../../base/common/hash.js';
-import { Disposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 
 interface IRegExp {
 	pattern: string;
@@ -98,6 +98,11 @@ export class LanguageConfigurationFileHandler extends Disposable {
 	 */
 	private readonly _done = new Map<string, number>();
 
+	/**
+	 * A map from language id to the registrations of its loaded configurations.
+	 */
+	private readonly _registrations = this._register(new DisposableMap<string>());
+
 	constructor(
 		@ILanguageService private readonly _languageService: ILanguageService,
 		@IExtensionResourceLoaderService private readonly _extensionResourceLoaderService: IExtensionResourceLoaderService,
@@ -130,9 +135,15 @@ export class LanguageConfigurationFileHandler extends Disposable {
 		this._done.set(languageId, configurationHash);
 
 		const configs = await Promise.all(configurationFiles.map(configFile => this._readConfigFile(configFile)));
-		for (const config of configs) {
-			this._handleConfig(languageId, config);
+		if (this._store.isDisposed || this._done.get(languageId) !== configurationHash) {
+			return; // the configuration files have changed in the meantime
 		}
+
+		const registrations = new DisposableStore();
+		for (const config of configs) {
+			registrations.add(this._handleConfig(languageId, config));
+		}
+		this._registrations.set(languageId, registrations); // disposes the previous registrations
 	}
 
 	private async _readConfigFile(configFileLocation: URI): Promise<ILanguageConfiguration> {
@@ -447,9 +458,9 @@ export class LanguageConfigurationFileHandler extends Disposable {
 		return richEditConfig;
 	}
 
-	private _handleConfig(languageId: string, configuration: ILanguageConfiguration): void {
+	private _handleConfig(languageId: string, configuration: ILanguageConfiguration): IDisposable {
 		const richEditConfig = LanguageConfigurationFileHandler.extractValidConfig(languageId, configuration);
-		this._languageConfigurationService.register(languageId, richEditConfig, 50);
+		return this._languageConfigurationService.register(languageId, richEditConfig, 50);
 	}
 
 	private static _parseRegex(languageId: string, confPath: string, value: string | IRegExp): RegExp | undefined {
