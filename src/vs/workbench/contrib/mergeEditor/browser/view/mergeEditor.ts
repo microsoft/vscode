@@ -141,7 +141,7 @@ export class MergeEditor extends AbstractTextEditor<IMergeEditorViewState> {
 			this.inputResultView.editor,
 		);
 		this.curvedConnectors = observableFromEvent(this, configurationService.onDidChangeConfiguration, () => usesCurvedMergeLayout(configurationService));
-		const leftLineNumbersOnRight = observableConfigValue('mergeEditor.experimental.leftLineNumbersOnRight', true, configurationService);
+		const leftLineNumbersOnRight = observableConfigValue('mergeEditor.leftLineNumbersOnRight', true, configurationService);
 		const hideUnchanged = observableConfigValue('diffEditor.hideUnchangedRegions.enabled', false, configurationService);
 		this._register(autorun(reader => {
 			const options = this.editorOptions.read(reader);

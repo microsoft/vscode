@@ -80,9 +80,9 @@ export class ToggleUseInlineViewWhenSpaceIsLimited extends Action2 {
 
 const diffEditorCategory: ILocalizedString = localize2('diffEditor', "Diff Editor");
 
-const curvedConnectors = 'diffEditor.experimental.curvedConnectors';
-const alignChanges = 'diffEditor.experimental.alignChanges';
-const synchronizeScrolling = 'diffEditor.experimental.synchronizeScrolling';
+const curvedConnectors = 'diffEditor.curvedConnectors';
+const alignChanges = 'diffEditor.alignChanges';
+const synchronizeScrolling = 'diffEditor.synchronizeScrolling';
 const showConnectorOptions = ContextKeyExpr.and(
 	ContextKeyExpr.has('isInDiffEditor'),
 	EditorContextKeys.diffEditorInlineMode.toNegated(),

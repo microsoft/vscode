@@ -9,8 +9,8 @@ import { RawContextKey } from '../../../../platform/contextkey/common/contextkey
 
 export type MergeEditorLayoutKind = 'mixed' | 'columns';
 
-export const MergeEditorCurvedConnectors = 'mergeEditor.experimental.curvedConnectors';
-export const MergeEditorUseOriginalLayout = 'mergeEditor.experimental.useOriginalLayout';
+export const MergeEditorCurvedConnectors = 'mergeEditor.curvedConnectors';
+export const MergeEditorUseOriginalLayout = 'mergeEditor.useOriginalLayout';
 
 export function usesCurvedMergeLayout(configuration: IConfigurationService): boolean {
 	return configuration.getValue<boolean>(MergeEditorCurvedConnectors) && !configuration.getValue<boolean>(MergeEditorUseOriginalLayout);

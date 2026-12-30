@@ -53,10 +53,10 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
 		[MergeEditorUseOriginalLayout]: {
 			type: 'boolean',
 			default: false,
-			markdownDescription: localize('useOriginalLayout', "Use the original merge editor layout and controls when `#mergeEditor.experimental.curvedConnectors#` is enabled."),
+			markdownDescription: localize('useOriginalLayout', "Use the original merge editor layout and controls when `#mergeEditor.curvedConnectors#` is enabled."),
 			tags: ['experimental'],
 		},
-		'mergeEditor.experimental.leftLineNumbersOnRight': {
+		'mergeEditor.leftLineNumbersOnRight': {
 			type: 'boolean',
 			default: true,
 			description: localize('leftLineNumbersOnRight', "Show the left input line numbers next to the curves when curved merge connectors are enabled."),
