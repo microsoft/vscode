@@ -105,12 +105,16 @@ export class InputCodeEditorView extends CodeEditorView {
 				if (useSimplifiedDecorations && !isHandled) {
 					blockClassNames.push('use-simplified-decorations');
 				}
+				if (curved && range.isEmpty) {
+					blockClassNames.push('empty');
+				}
 
 				result.push({
 					range: range.toInclusiveRangeOrEmpty(),
 					options: {
 						showIfCollapsed: true,
 						blockClassName: blockClassNames.join(' '),
+						blockDoesNotCollapse: curved && !range.isEmpty,
 						blockPadding: curved ? this.connectorPadding.read(reader) : blockPadding,
 						blockIsAfterEnd: range.startLineNumber > textModel.getLineCount(),
 						description: 'Merge Editor',

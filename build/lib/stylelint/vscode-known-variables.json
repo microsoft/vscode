@@ -1074,6 +1074,7 @@
 		"--editor-font-size",
 		"--getting-started-focus-outline-radius",
 		"--menu-entry-icon-mask",
+		"--merge-editor-dot-size",
 		"--merge-editor-state-color",
 		"--background-dark",
 		"--background-light",

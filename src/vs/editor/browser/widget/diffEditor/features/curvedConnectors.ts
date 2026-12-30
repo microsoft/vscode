@@ -199,6 +199,8 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 		const stale = new Set(this.visible.keys());
 		const { width: w, controls } = this.layout;
 		const isDiff = controls === 'both' || controls === 'margins';
+		// Center the stroke on the adjacent 1px diff edge or 2px dotted merge border.
+		const inset = isDiff ? 0.5 : 1;
 		this.svg.setAttribute('viewBox', `0 0 ${w} ${height}`);
 		const start = controls === 'both' ? 22 : 0;
 		const end = w - start;
@@ -234,8 +236,8 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			}
 			const topLeft = isDiff && item.original.isEmpty && item.original.startLineNumber > 1 ? a - 1 : a;
 			const topRight = isDiff && item.modified.isEmpty && item.modified.startLineNumber > 1 ? c - 1 : c;
-			const bottomLeft = isDiff && item.original.isEmpty ? topLeft + 2 : b;
-			const bottomRight = isDiff && item.modified.isEmpty ? topRight + 2 : d;
+			const bottomLeft = item.original.isEmpty ? topLeft + 2 : b;
+			const bottomRight = item.modified.isEmpty ? topRight + 2 : d;
 			leftClip += rectangle(topLeft, Math.max(bottomLeft, topLeft + 1));
 			rightClip += rectangle(topRight, Math.max(bottomRight, topRight + 1));
 			connector.path.setAttribute('d', `M0 ${topLeft} ${upper(topLeft, topRight)} H${w} V${bottomRight} ${lower(bottomLeft, bottomRight)} H0 Z`);
@@ -244,8 +246,8 @@ export class CurvedConnectors<T extends EditorMapping> extends Disposable {
 			const x1 = item.original.isEmpty ? 0 : -this.leftMargin;
 			const x2 = item.modified.isEmpty ? w : w + this.rightMargin;
 			connector.edges.setAttribute('d',
-				`M${x1} ${topLeft + 0.5} ${upper(topLeft + 0.5, topRight + 0.5)} H${x2} ` +
-				`M${x2} ${bottomRight - 0.5} ${lower(bottomLeft - 0.5, bottomRight - 0.5)} H${x1}`);
+				`M${x1} ${topLeft + inset} ${upper(topLeft + inset, topRight + inset)} H${x2} ` +
+				`M${x2} ${bottomRight - inset} ${lower(bottomLeft - inset, bottomRight - inset)} H${x1}`);
 
 			// The actions follow their own first line, including when the other
 			// endpoint is offscreen. Pin only within the extent of a tall hunk.

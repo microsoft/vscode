@@ -298,7 +298,17 @@
 	background-color: var(--vscode-mergeEditor-changeBase-background);
 }
 
+/* Leave the dots at full strength in high contrast themes. */
+.monaco-workbench:is(.vs, .vs-dark) .merge-editor.with-curved-connectors {
+	.curved-connectors .handled + .connector-edges,
+	.code-view:is(.input, .result) .merge-editor-block.handled {
+		opacity: 0.65;
+	}
+}
+
 .monaco-workbench .merge-editor.with-curved-connectors {
+	--merge-editor-dot-size: 2px;
+
 	.code-view.input > .container > .gutter {
 		width: 34px;
 	}
@@ -338,12 +348,12 @@
 		}
 
 		> .toolbar {
+			container-type: inline-size;
 			flex-basis: 48px;
 		}
 	}
 
 	.code-view > .header > .toolbar {
-		container-type: inline-size;
 		flex: 1 0 72px;
 		display: flex;
 		justify-content: flex-end;
@@ -356,9 +366,9 @@
 		}
 	}
 
-	/* The toolbar gets the space left over after branch names and counts. */
+	/* Only the result wand gains a label when there is room beside the counts. */
 	@container (min-width: 220px) {
-		.review-action .action-label::after {
+		.code-view.result .review-action .action-label::after {
 			content: attr(aria-label);
 			margin-inline-start: var(--vscode-spacing-size40);
 			font: var(--vscode-fontSize-label1) system-ui, sans-serif;
@@ -387,8 +397,11 @@
 
 		.handled + .connector-edges {
 			stroke: var(--diff-connector-modified-color);
-			stroke-dasharray: 0 2;
-			stroke-linecap: round;
+			/* The mark and the gap are each one stroke wide. Start with a gap
+			   so the first dot stays distinct from the one on the pane. */
+			stroke-width: var(--merge-editor-dot-size);
+			stroke-dasharray: var(--merge-editor-dot-size);
+			stroke-dashoffset: var(--merge-editor-dot-size);
 		}
 
 		.conflicting.handled + .connector-edges {
@@ -404,7 +417,16 @@
 			min-height: 2px;
 
 			&.handled {
-				border-block: 1px dotted var(--merge-editor-state-color);
+				border-block: var(--merge-editor-dot-size) dotted var(--merge-editor-state-color);
+				/* Native dotted borders can switch from squares to circles with
+				   display scale. Match the SVG's square dots at every scale. */
+				border-image: repeating-linear-gradient(to right,
+					var(--merge-editor-state-color) 0 var(--merge-editor-dot-size),
+					transparent 0 calc(2 * var(--merge-editor-dot-size))) 50% 0;
+
+				&.empty {
+					border-bottom: none;
+				}
 			}
 		}
 

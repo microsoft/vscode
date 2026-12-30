@@ -200,11 +200,15 @@ export class ResultCodeEditorView extends CodeEditorView {
 				}
 
 				const range = model.getLineRangeInResult(modifiedBaseRange.baseRange, reader);
+				if (curved && range.isEmpty) {
+					blockClassNames.push('empty');
+				}
 				result.push({
 					range: range.toInclusiveRangeOrEmpty(),
 					options: {
 						showIfCollapsed: true,
 						blockClassName: blockClassNames.join(' '),
+						blockDoesNotCollapse: curved && !range.isEmpty,
 						blockPadding: curved ? this.connectorPadding.read(reader) : blockPadding,
 						blockIsAfterEnd: range.startLineNumber > textModel.getLineCount(),
 						description: 'Result Diff',
