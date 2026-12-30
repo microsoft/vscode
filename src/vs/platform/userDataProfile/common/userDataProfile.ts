@@ -32,6 +32,7 @@ const AGENTS_WINDOW_PROFILE_FLAGS: UseDefaultProfileFlags = {
 	snippets: true,
 	tasks: true,
 	extensions: true,
+	globalState: true,
 };
 
 export const enum ProfileResourceType {
