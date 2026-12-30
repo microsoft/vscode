@@ -9,8 +9,9 @@ import * as Constants from '../common/constants.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { isWeb } from '../../../../base/common/platform.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
+
 //#region Actions
 registerAction2(class ShowAllSymbolsAction extends Action2 {
 
@@ -29,12 +30,8 @@ registerAction2(class ShowAllSymbolsAction extends Action2 {
 			f1: true,
 			keybinding: {
 				weight: KeybindingWeight.WorkbenchContrib,
-				primary: isWeb ? KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyT : KeyMod.CtrlCmd | KeyCode.KeyT,
-				secondary: isWeb ? [KeyMod.CtrlCmd | KeyCode.KeyT] : undefined,
-				mac: {
-					primary: isWeb ? KeyMod.WinCtrl | KeyMod.Alt | KeyCode.KeyT : KeyMod.CtrlCmd | KeyCode.KeyT,
-					secondary: isWeb ? [KeyMod.CtrlCmd | KeyCode.KeyT] : undefined
-				}
+				primary: isWeb ? KeyMod.CtrlCmd | KeyMod.Shift | KeyMod.Alt | KeyCode.KeyT : KeyMod.CtrlCmd | KeyCode.KeyT,
+				secondary: isWeb ? [KeyMod.CtrlCmd | KeyCode.KeyT] : undefined
 			},
 			menu: {
 				id: MenuId.MenubarGoMenu,
