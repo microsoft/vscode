@@ -247,7 +247,7 @@ export function bindUnchangedRegionControls(
 		return decorations;
 	})));
 	store.add(editor.onMouseUp(event => {
-		if (!event.event.rightButton && event.target.position && event.target.element?.className.includes('fold-unchanged')) {
+		if (!event.event.rightButton && event.target.position && event.target.element?.classList.contains('fold-unchanged')) {
 			const lineNumber = event.target.position.lineNumber;
 			const item = regions.get().find(r => r.range.contains(lineNumber));
 			if (!item) { return; }

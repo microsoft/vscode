@@ -190,8 +190,8 @@ export class StickyScrollWidget extends Disposable implements IOverlayWidget {
 		const numbersOnRight = layoutInfo.lineNumbersLeft > layoutInfo.contentLeft;
 		const lineNumbersWidth = layoutInfo.contentLeft;
 		this._lineNumbersDomNode.style.width = `${lineNumbersWidth}px`;
-		this._linesDomNodeScrollable.style.setProperty('--vscode-editorStickyScroll-scrollableWidth', `${this._editor.getScrollWidth() - layoutInfo.verticalScrollbarWidth}px`);
-		this._linesDomNodeScrollable.style.maxWidth = numbersOnRight ? `${layoutInfo.contentWidth - layoutInfo.verticalScrollbarWidth}px` : '';
+		this._linesDomNodeScrollable.style.setProperty('--vscode-editorStickyScroll-scrollableWidth', `${this._editor.getScrollWidth() - (numbersOnRight ? 0 : layoutInfo.verticalScrollbarWidth)}px`);
+		this._linesDomNodeScrollable.style.maxWidth = numbersOnRight ? `${layoutInfo.contentWidth}px` : '';
 		this._rootDomNode.style.width = `${numbersOnRight ? layoutInfo.width : layoutInfo.width - layoutInfo.verticalScrollbarWidth}px`;
 	}
 

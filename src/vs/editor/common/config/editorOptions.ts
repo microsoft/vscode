@@ -3143,6 +3143,8 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 		const numbersOnRight = env.rightLineNumbersInset !== undefined && showLineNumbers && !minimap.enabled;
 		const numberPadding = numbersOnRight ? 7 : 0;
 
+		// An outer scrollbar already has its own space before the glyph margin.
+		const contentScrollbarWidth = env.scrollbarOnLeft ? 0 : verticalScrollbarWidth;
 		let glyphMarginLeft = env.scrollbarOnLeft ? verticalScrollbarWidth : 0;
 		let lineNumbersLeft = glyphMarginLeft + glyphMarginWidth;
 		let decorationsLeft = lineNumbersLeft + (numbersOnRight ? 0 : lineNumbersWidth);
@@ -3175,7 +3177,7 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 			paddingTop: padding.top,
 			paddingBottom: padding.bottom,
 			minimap: minimap,
-			verticalScrollbarWidth: verticalScrollbarWidth,
+			verticalScrollbarWidth: contentScrollbarWidth,
 			viewLineCount: viewLineCount,
 			remainingWidth: remainingWidth,
 			isViewportWrapping: isViewportWrapping,
@@ -3197,7 +3199,7 @@ export class EditorLayoutInfoComputer extends ComputedEditorOption<EditorOption.
 		}
 
 		// (leaving 2px for the cursor to have space after the last character)
-		const viewportColumn = Math.max(1, Math.floor((contentWidth - verticalScrollbarWidth - 2) / typicalHalfwidthCharacterWidth));
+		const viewportColumn = Math.max(1, Math.floor((contentWidth - contentScrollbarWidth - 2) / typicalHalfwidthCharacterWidth));
 
 		const verticalArrowSize = (verticalScrollbarHasArrows ? scrollbarArrowSize : 0);
 

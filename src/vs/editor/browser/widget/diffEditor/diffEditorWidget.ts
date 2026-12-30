@@ -747,12 +747,14 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 		const model = this._diffModel.get();
 		if (!model || !model.isDiffUpToDate.get()) { return; }
 
-		this._applyRevert([
+		this._editors.modified.pushUndoStop();
+		this._editors.modified.executeEdits('diffEditor', [
 			{
 				range: diff.modified.toExclusiveRange(),
 				text: model.model.original.getValueInRange(diff.original.toExclusiveRange())
 			}
 		]);
+		this._editors.modified.pushUndoStop();
 	}
 
 	revertRangeMappings(diffs: RangeMapping[]): void {
@@ -764,10 +766,6 @@ export class DiffEditorWidget extends DelegatingEditor implements IDiffEditor {
 			text: model.model.original.getValueInRange(c.originalRange)
 		}));
 
-		this._applyRevert(changes);
-	}
-
-	private _applyRevert(changes: IIdentifiedSingleEditOperation[]): void {
 		const editor = this._editors.modified;
 		// A connector can be invoked with focus still inside the read-only
 		// original. Undo needs to go to the pane that received the edit.

@@ -4,10 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { addDisposableListener, h, EventType } from '../../../../../base/browser/dom.js';
+import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
+import { toAction } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { IObservable, autorunWithStore, derived } from '../../../../../base/common/observable.js';
+import { IObservable, autorun, autorunWithStore, derived } from '../../../../../base/common/observable.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { IGlyphMarginWidget, IGlyphMarginWidgetPosition } from '../../../editorBrowser.js';
 import { DiffEditorEditors } from '../components/diffEditorEditors.js';
 import { DiffEditorOptions } from '../diffEditorOptions.js';
@@ -20,6 +23,12 @@ import { GlyphMarginLane } from '../../../../common/model.js';
 import { localize } from '../../../../../nls.js';
 
 const emptyArr: never[] = [];
+
+function getRevertLabel(selection: boolean): string {
+	return selection
+		? localize('revertSelectedChanges', 'Revert Selected Changes')
+		: localize('revertChange', 'Revert Change');
+}
 
 export class RevertButtonsFeature extends Disposable {
 	constructor(
@@ -79,18 +88,21 @@ export class RevertButtonsFeature extends Disposable {
 	}
 
 	public createConnectorButton(change: LineRangeMapping, target: HTMLElement, store: DisposableStore): void {
-		store.add(autorunWithStore((reader, store) => {
+		const bar = store.add(new ActionBar(target));
+		store.add(autorun(reader => {
+			bar.clear();
 			if (!this._options.shouldRenderOldRevertArrows.read(reader)) { return; }
 			const selection = this._selectedDiffs.read(reader);
 			const selected = selection.findIndex(s => s.mapping.lineRangeMapping === change);
 			if (selected > 0) { return; }
-			const button = store.add(new RevertButton(
-				change.modified.startLineNumber, this._widget,
-				selected === 0 ? selection.flatMap(s => s.rangeMappings) : change,
-				selected === 0,
-			));
-			target.appendChild(button.getDomNode());
-			store.add(toDisposable(() => button.getDomNode().remove()));
+			const label = getRevertLabel(selected === 0);
+			bar.push(toAction({
+				id: 'diffEditor.revertChange',
+				label,
+				tooltip: label,
+				class: ThemeIcon.asClassName(Codicon.arrowRight),
+				run: () => this._widget.revertRangeMappings(selected === 0 ? selection.flatMap(s => s.rangeMappings) : [change.toRangeMapping()]),
+			}), { icon: true, label: false });
 		}));
 	}
 
@@ -138,9 +150,7 @@ export class RevertButton extends Disposable implements IGlyphMarginWidget {
 		super();
 		this._id = `revertButton${RevertButton.counter++}`;
 		this._domNode = h('div.revertButton', {
-			title: this._revertSelection
-				? localize('revertSelectedChanges', 'Revert Selected Changes')
-				: localize('revertChange', 'Revert Change')
+			title: getRevertLabel(this._revertSelection)
 		},
 			[renderIcon(Codicon.arrowRight)]
 		).root;

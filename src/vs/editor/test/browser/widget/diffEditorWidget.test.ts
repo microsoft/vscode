@@ -88,6 +88,23 @@ suite('DiffEditorWidget2', () => {
 		return { widget, container, left, right, modified, frame };
 	}
 
+	for (const [original, changed] of [['one', 'one\ntwo'], ['one\ntwo', 'one'], ['one\n', 'one'], ['one', 'one\n']]) {
+		test(`reverting a connector at EOF restores ${JSON.stringify(original)} from ${JSON.stringify(changed)}`, async () => {
+			const { widget, container, modified, frame } = createSideBySideDiff(original, changed);
+			try {
+				widget.updateOptions({ experimental: { curvedConnectors: true } });
+				await widget.waitForDiff();
+				await frame();
+				container.querySelector<HTMLElement>('.curved-connectors .action-label')!.click();
+				assert.strictEqual(modified.getValue(), original);
+				await modified.undo();
+				assert.strictEqual(modified.getValue(), changed);
+			} finally {
+				widget.setDiffModel(null);
+			}
+		});
+	}
+
 	test('independent scrolling applies only to unaligned curved diffs', async () => {
 		const content = Array.from({ length: 100 }, (_, i) => `line ${i}`).join('\n');
 		const { widget, container, left, right, frame } = createSideBySideDiff(content, 'inserted\n' + content);
@@ -255,7 +272,7 @@ suite('DiffEditorWidget2', () => {
 			assert.strictEqual(right.getTopForLineNumber(4), 60);
 			assert.ok(initial > left.getTopForLineNumber(2));
 			assert.strictEqual(container.querySelectorAll('.curved-connectors .connector-edges').length, 2);
-			assert.strictEqual(container.querySelectorAll('.curved-connectors .revertButton').length, 2);
+			assert.strictEqual(container.querySelectorAll('.curved-connectors .action-label').length, 2);
 			assert.ok(container.querySelector('.curved-connectors .insert')!.getAttribute('d')!.startsWith('M0 19 '));
 			assert.strictEqual(container.querySelector('.diff-insert-boundary')?.getBoundingClientRect().height, 2);
 			assert.strictEqual(container.querySelector('.diff-delete-boundary')?.getBoundingClientRect().height, 2);
@@ -263,6 +280,7 @@ suite('DiffEditorWidget2', () => {
 			assert.deepStrictEqual(widget.getLineChanges(), changes);
 			const layout = left.getLayoutInfo();
 			assert.strictEqual(layout.glyphMarginLeft, layout.verticalScrollbarWidth);
+			assert.strictEqual(layout.viewportColumn, Math.floor((layout.contentWidth - 2) / left.getOption(EditorOption.fontInfo).typicalHalfwidthCharacterWidth));
 			assert.strictEqual(left.getOption(EditorOption.folding), false);
 			assert.strictEqual(right.getOption(EditorOption.folding), false);
 			assert.ok(container.querySelector('.curved-connectors > .monaco-sash'));
@@ -297,7 +315,7 @@ suite('DiffEditorWidget2', () => {
 			widget.updateOptions({ experimental: { curvedConnectors: true } });
 			await frame();
 			left.focus();
-			container.querySelector<HTMLElement>('.curved-connectors .revertButton')!.click();
+			container.querySelector<HTMLElement>('.curved-connectors .action-label')!.click();
 			assert.ok(right.hasTextFocus());
 			assert.strictEqual(modified.getValue(), 'one\ntwo\nthree\nfive');
 			await modified.undo();
