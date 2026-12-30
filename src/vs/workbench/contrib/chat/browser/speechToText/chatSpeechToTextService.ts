@@ -295,6 +295,8 @@ export interface IChatDictationTranscript {
 export interface IChatSpeechToTextStopOptions {
 	/** Keep the cumulative transcript emitted while recording unless the backend's post-stop hypothesis extends it. */
 	readonly preserveLiveTranscript?: boolean;
+	/** Whether the user edited the transcript, which is then returned without cleanup. Asked before and after cleanup, as the user can edit meanwhile. */
+	readonly isTranscriptEdited?: () => boolean;
 }
 
 export interface IChatSpeechToTextService {
@@ -1376,6 +1378,8 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 			}
 		} else if (!cleanupEnabled) {
 			this._logService.trace(`[chat-stt] skipped language model cleanup (reason=disabled, rawChars=${text.length})`);
+		} else if (options?.isTranscriptEdited?.()) {
+			this._logService.info(`[chat-stt] skipped language model cleanup (reason=edited, rawChars=${text.length})`);
 		} else {
 			this._logService.info(`[chat-stt] starting language model cleanup (rawChars=${text.length}, timeoutMs=${LLM_CLEANUP_TIMEOUT_MS})`);
 			const cts = this._cleanupCts.value = new CancellationTokenSource();
@@ -1387,7 +1391,7 @@ export class ChatSpeechToTextService extends Disposable implements IChatSpeechTo
 				this._logService.info(`[chat-stt] discarded language model cleanup result (reason=${cts.token.isCancellationRequested ? 'cancelled' : 'sessionChanged'}, generation=${generation}, currentGeneration=${this._sessionGeneration})`);
 				return undefined;
 			}
-			if (cleaned) {
+			if (cleaned && !options?.isTranscriptEdited?.()) {
 				text = cleaned;
 			}
 		}

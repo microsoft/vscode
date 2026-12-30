@@ -147,6 +147,7 @@ export interface IServedReverseRequest {
 
 export class TestProtocolClient {
 	private readonly _ws: WebSocket;
+	private readonly _socketClosed: Promise<void>;
 	private readonly _ahpSnapshot = new AhpSnapshotRecorder();
 	private _nextId = 1;
 	private readonly _pendingCalls = new Map<number, IPendingCall>();
@@ -169,6 +170,7 @@ export class TestProtocolClient {
 		private readonly _setWorkingDirectory?: (workingDirectory: string) => void,
 	) {
 		this._ws = new WebSocket(`ws://127.0.0.1:${port}`);
+		this._socketClosed = new Promise(resolve => this._ws.once('close', () => resolve()));
 	}
 
 	async connect(): Promise<void> {
@@ -177,6 +179,11 @@ export class TestProtocolClient {
 				this._ws.on('message', (data: Buffer | string) => {
 					const text = typeof data === 'string' ? data : data.toString('utf-8');
 					const msg = JSON.parse(text) as ProtocolMessage;
+					// The host pings clients that are silent for a while, so whether a test sees a ping depends only on its duration.
+					if (isJsonRpcRequest(msg) && msg.method === 'ping') {
+						this._ws.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: null }));
+						return;
+					}
 					this._ahpSnapshot.record('s2c', msg);
 					this._handleMessage(msg);
 				});
@@ -603,9 +610,10 @@ export class TestProtocolClient {
 		});
 	}
 
-	close(): void {
+	/** Resolves once the socket is closed. Until then, it keeps a 30 second timer. */
+	close(): Promise<void> {
 		if (this._closed) {
-			return;
+			return this._socketClosed;
 		}
 		this._closed = true;
 		for (const w of this._notifWaiters) {
@@ -618,6 +626,7 @@ export class TestProtocolClient {
 		}
 		this._pendingCalls.clear();
 		this._ws.close();
+		return this._socketClosed;
 	}
 
 	clearReceived(): void {

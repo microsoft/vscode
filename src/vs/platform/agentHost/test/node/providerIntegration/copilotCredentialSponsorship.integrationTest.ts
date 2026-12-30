@@ -140,6 +140,8 @@ suite('Copilot Agent credential sponsorship', function () {
 			} else if (path === '/copilot-connectors/api/v1/plugins' && request.method === 'GET') {
 				connectorTokens.push(authorization);
 				json({ plugins: [] });
+			} else if (path === '/copilot-connectors/api/v1/connectors' && request.method === 'GET') {
+				json({ connectors: [] });
 			} else if (path === '/chat/completions' && request.method === 'POST') {
 				const model = JSON.parse(body) as ModelRequest;
 				const prompt = [...model.messages].reverse().find(message => message.role === 'user' && message.content?.includes('CREDENTIAL_PROBE:'))?.content ?? '';

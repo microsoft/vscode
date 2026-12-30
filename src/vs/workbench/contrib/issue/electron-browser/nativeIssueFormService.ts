@@ -17,7 +17,7 @@ import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import product from '../../../../platform/product/common/product.js';
 import { DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
-import { addDisposableListener, EventType, getActiveWindow, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
+import { addDisposableListener, EventType, getActiveWindow, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
@@ -42,6 +42,7 @@ import { ITelemetryService } from '../../../../platform/telemetry/common/telemet
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { IRectangle } from '../../../../platform/window/common/window.js';
+import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
 import { IScreenshotToolService } from '../../screenshotTool/browser/screenshotTool.js';
 
 /** How long a reporter window gets to take focus before a dialog about its report opens in whichever window has focus. */
@@ -66,7 +67,7 @@ export function getReporterWindowBounds(sourceWindow: Pick<CodeWindow, 'screenX'
 
 class ReporterWindow extends DisposableStore {
 	readonly ready = new DeferredPromise<void>();
-	closeOperation: Promise<boolean> | undefined;
+	closeOperation: Promise<void> | undefined;
 	confirmOperation: Promise<boolean> | undefined;
 	controller: IssueReporterController | undefined;
 	closeApproved = false;
@@ -248,13 +249,7 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 					return;
 				}
 				if (input.closeHandler.showConfirm()) {
-					// The reporter asks whether to discard the report, so the window must not explain the veto in another dialog.
-					event.vetoSilently();
-					void this.closeReporterWindow(window).catch(error => {
-						this.logService.error('[IssueReporter] Close failed:', error);
-						void this.dialogService.error(localize('issueReporterCloseFailed', "The issue reporter could not be closed. Please try again."))
-							.catch(error => this.logService.error('[IssueReporter] Close error dialog failed:', error));
-					});
+					event.handleClose(() => this.closeReporterWindow(window));
 				}
 			});
 			if (window.isDisposed) {
@@ -308,11 +303,19 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 
 	private registerReporterWindowKeys(window: ReporterWindow): void {
 		const targetWindow = window.auxiliaryWindow.window;
+		const isInAccessibleView = (event: KeyboardEvent) => isHTMLElement(event.target) && !!event.target.closest('.accessible-view');
 		window.add(addDisposableListener(targetWindow.document, EventType.KEY_DOWN, (event: KeyboardEvent) => {
-			// Keep keybindings local to the standalone form.
-			event.stopPropagation();
+			if (isInAccessibleView(event)) {
+				return;
+			}
 			const key = new StandardKeyboardEvent(event);
 			const resolved = this.keybindingService.softDispatch(key, key.target ?? targetWindow.document.body);
+			if (resolved.kind === ResultKind.KbFound && resolved.commandId === AccessibilityCommandId.OpenAccessibilityHelp && this.editorGroupService.getModalEditorPart(targetWindow.vscodeWindowId)) {
+				return;
+			}
+
+			// Keep other keybindings local to the standalone form.
+			event.stopPropagation();
 			if (resolved.kind === ResultKind.KbFound) {
 				if (this.zoomReporterWindow(window, resolved.commandId)) {
 					event.preventDefault();
@@ -340,7 +343,11 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 				window.auxiliaryWindow.window.close();
 			}
 		}));
-		window.add(addDisposableListener(targetWindow.document, EventType.KEY_UP, event => event.stopPropagation()));
+		window.add(addDisposableListener(targetWindow.document, EventType.KEY_UP, event => {
+			if (!isInAccessibleView(event)) {
+				event.stopPropagation();
+			}
+		}));
 	}
 
 	private zoomReporterWindow(window: ReporterWindow, commandId: string | null): boolean {
@@ -364,37 +371,33 @@ export class NativeIssueFormService extends IssueFormService implements IIssueFo
 		return false;
 	}
 
-	private closeReporterWindow(window: ReporterWindow): Promise<boolean> {
+	private async closeReporterWindow(window: ReporterWindow): Promise<void> {
 		if (window.closeOperation) {
-			return window.closeOperation;
+			return;
 		}
-		const operation = this.doCloseReporterWindow(window);
-		window.closeOperation = operation;
-		const clear = () => {
-			if (window.closeOperation === operation) {
-				window.closeOperation = undefined;
-			}
-		};
-		void operation.then(clear, clear);
-		return operation;
+		window.closeOperation = this.doCloseReporterWindow(window);
+		try {
+			await window.closeOperation;
+		} catch (error) {
+			window.closeApproved = false;
+			this.logService.error('[IssueReporter] Close failed:', error);
+			void this.dialogService.error(localize('issueReporterCloseFailed', "The issue reporter could not be closed. Please try again."))
+				.catch(error => this.logService.error('[IssueReporter] Close error dialog failed:', error));
+		} finally {
+			window.closeOperation = undefined;
+		}
 	}
 
-	private async doCloseReporterWindow(window: ReporterWindow): Promise<boolean> {
+	private async doCloseReporterWindow(window: ReporterWindow): Promise<void> {
 		if (!await this.confirmReporterWindow(window) || window.isDisposed) {
-			return false;
+			return;
 		}
 		window.input.cancelPendingSubmissions();
 		if (this.shuttingDown) {
-			return false;
+			return;
 		}
 		window.closeApproved = true;
-		try {
-			await this.nativeHostService.closeWindow({ targetWindowId: window.auxiliaryWindow.window.vscodeWindowId });
-		} catch (error) {
-			window.closeApproved = false;
-			throw error;
-		}
-		return true;
+		await this.nativeHostService.closeWindow({ targetWindowId: window.auxiliaryWindow.window.vscodeWindowId });
 	}
 
 	private confirmReporterWindow(window: ReporterWindow): Promise<boolean> {

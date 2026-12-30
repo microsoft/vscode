@@ -15,7 +15,7 @@ import { join } from '../../../../base/common/path.js';
 import { isWindows } from '../../../../base/common/platform.js';
 import { realTimeApi, runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { collectServerDescendants, isSameServerProcess, isSameWindowsProcessRunning, killServer, ServerStartupOutput, stopServer } from './serverIntegrationTestHelpers.js';
+import { collectServerDescendants, isSameServerProcess, isSameWindowsProcessRunning, killServer, ServerStartupOutput, stopServer, TestProtocolClient } from './serverIntegrationTestHelpers.js';
 
 class TestServerProcess extends ChildProcess {
 	override readonly pid = process.pid + 1;
@@ -776,5 +776,44 @@ suite('Agent Host test server startup output', () => {
 			disposed: '',
 			dataListeners: [0, 0],
 		});
+	});
+});
+
+suite('Agent Host test protocol client', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('answers host liveness pings without recording them as test traffic', async () => {
+		const { WebSocketServer } = await import('ws');
+		const host = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+		let client: TestProtocolClient | undefined;
+		try {
+			await once(host, 'listening');
+			const address = host.address();
+			assert.ok(address && typeof address === 'object');
+			const connected = once(host, 'connection');
+			client = new TestProtocolClient(address.port);
+			await client.connect();
+			const [connection] = await connected;
+			const answered = once(connection, 'message');
+			connection.send(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping', params: { channel: 'ahp-root://' } }));
+			const [answer] = await answered;
+
+			assert.deepStrictEqual({
+				answer: JSON.parse(answer.toString()),
+				recorded: client.serializeAhpSnapshot().includes('ping'),
+				reverseRequests: client.servedReverseRequests,
+			}, {
+				answer: { jsonrpc: '2.0', id: 7, result: null },
+				recorded: false,
+				reverseRequests: [],
+			});
+		} finally {
+			const clientClosed = client?.close();
+			for (const connection of host.clients) {
+				connection.terminate();
+			}
+			await clientClosed;
+			await new Promise(resolve => host.close(resolve));
+		}
 	});
 });

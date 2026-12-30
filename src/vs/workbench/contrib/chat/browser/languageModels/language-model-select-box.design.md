@@ -36,6 +36,19 @@ Don't build another list of models from a `SelectBox`, a Quick Pick or a menu, a
 
 `LanguageModelPicker.showChat()` is for the chat input only. When another surface needs something from it, move that to the shared input rather than passing chat options from a form.
 
+## Add to the picker
+
+Code in this folder doesn't know what uses it, and doesn't import from the chat input's folder. A host adds what only it has through [`ILanguageModelPickerInput`](languageModelPicker.ts):
+
+| To | Use |
+| --- | --- |
+| Say something before a choice is made | `listNotice` and `detailsNotice` |
+| Mark some of the models, or explain which are listed | `getModelBadges`, `listsEveryModel` and `renderFooter` |
+| List models that have their own rows and details page | `hostTab`, an [`ILanguageModelPickerTab`](languageModelPickerTab.ts) |
+| Let the user choose something other than one model | `mode`, an [`ILanguageModelPickerMode`](languageModelPickerMode.ts) |
+
+The chat input uses all of them: for its prompt cache, its agent's models, on-device models and comparison. Look at its [folder](../widget/input/modelPicker/) for examples.
+
 ## Usage
 
 - The host owns the selection. Handle `onDidSelectModel` by updating `selectedModel`; until then the field keeps showing the earlier model.

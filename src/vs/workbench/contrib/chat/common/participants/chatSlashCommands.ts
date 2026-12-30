@@ -43,6 +43,12 @@ export interface IChatSlashData {
 	 */
 	silent?: boolean;
 
+	/**
+	 * Whether a silent `executeImmediately` command never counts as an accepted request, also while its chat is idle.
+	 * What follows a user's reply, such as Inbox moving to the next session, then does not follow the command.
+	 */
+	bypassesRequest?: boolean;
+
 	locations: ChatAgentLocation[];
 	modes?: ChatModeKind[];
 	sessionTypes?: string[];

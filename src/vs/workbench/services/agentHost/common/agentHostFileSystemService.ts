@@ -5,7 +5,9 @@
 
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { CounterSet } from '../../../../base/common/map.js';
 import { newWriteableStream, ReadableStreamEvents } from '../../../../base/common/stream.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentHostFileSystemProvider, type IRemoteFilesystemConnection } from '../../../../platform/agentHost/common/agentHostFileSystemProvider.js';
@@ -44,12 +46,29 @@ export interface IAgentHostFileSystemService {
 
 /** Shares identical file contents without extending the lifetime of any published bundle. */
 export class SyncedCustomizationFileSystemProvider extends InMemoryFileSystemProvider {
+	private readonly bundleRoots = new CounterSet<string>();
 	private readonly contents = new Map<string, WeakRef<Uint8Array>>();
 	private readonly finalizer = new FinalizationRegistry<string>(key => {
 		if (!this.contents.get(key)?.deref()) {
 			this.contents.delete(key);
 		}
 	});
+
+	/** Writers, live bundlers and connections that published the path share ownership of the tree. */
+	acquireBundle(root: URI): IDisposable {
+		this.bundleRoots.add(root.path);
+		return toDisposable(() => {
+			this.bundleRoots.delete(root.path);
+			if (!this.bundleRoots.has(root.path) && !this._store.isDisposed) {
+				// The in-memory provider unlinks the entry synchronously, before a replacement can acquire it.
+				super.delete(root, { recursive: true, useTrash: false, atomic: false }).catch(onUnexpectedError);
+			}
+		});
+	}
+
+	retainPublishedBundle(root: URI): IDisposable | undefined {
+		return this.bundleRoots.has(root.path) ? this.acquireBundle(root) : undefined;
+	}
 
 	/** Trust the SHA-256 and byte length of the immutable snapshot without scanning its bytes again. */
 	shareContent(sha256: string, content: VSBuffer): VSBuffer {

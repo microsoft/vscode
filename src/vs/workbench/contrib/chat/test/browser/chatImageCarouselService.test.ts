@@ -5,15 +5,19 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { getActiveWindow, getWindow } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../../base/common/buffer.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
+import { toDisposable } from '../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../base/common/network.js';
+import { registerTestIframe } from '../../../../../base/test/browser/testWindow.js';
 import { upcastDeepPartial, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IFileContent, IFileService } from '../../../../../platform/files/common/files.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { createScreenshotToolImage, getScreenshotToolImageData, IScreenshotToolEdit, IScreenshotToolEditable, IScreenshotToolMarkUp, IScreenshotToolService, ScreenshotToolSurface } from '../../../screenshotTool/browser/screenshotTool.js';
 import { createTestScreenshotToolService } from '../../../screenshotTool/test/browser/screenshotToolTestUtils.js';
@@ -319,6 +323,34 @@ suite('ChatImageCarouselService helpers', () => {
 			});
 		});
 
+		test('uses the visible attachment label in draft preview titles and preserves the prompt', async () => {
+			const attachments = [makeImageVariableEntry({ name: 'Pasted Image', value: new Uint8Array([1]) })];
+			const titles = await Promise.all(['#attachment:Pasted Image', 'Compare #attachment:Pasted Image with #attachment:other'].map(async text => {
+				const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
+				return sections[0].title;
+			}));
+			assert.deepStrictEqual(titles, ['Pasted Image', 'Compare Pasted Image with #attachment:other']);
+		});
+
+		test('matches the longest attachment mention in draft preview titles regardless of attachment order', async () => {
+			const task: IChatRequestVariableEntry = { kind: 'generic', id: 'task', name: 'build', fullName: 'Build task', value: 'build' };
+			const image = makeImageVariableEntry({ name: 'build (log).png', value: new Uint8Array([1]) });
+			const text = 'Compare #attachment:build with #attachment:build (log).png and #attachment:build (log).png.bak';
+			const titles = await Promise.all([[task, image], [image, task]].map(async attachments => {
+				const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
+				return sections[0].title;
+			}));
+			const expected = 'Compare Build task with build (log).png and #attachment:build (log).png.bak';
+			assert.deepStrictEqual(titles, [expected, expected]);
+		});
+
+		test('preserves partial and embedded attachment mentions in draft preview titles', async () => {
+			const attachments = [makeImageVariableEntry({ name: 'cat.png', value: new Uint8Array([1]) })];
+			const text = '#attachment:cat.png.bak prefix#attachment:cat.png\n#attachment:cat.png';
+			const sections = await collectCarouselSections([], async () => new Uint8Array(), { text, attachments });
+			assert.strictEqual(sections[0].title, '#attachment:cat.png.bak prefix#attachment:cat.png\ncat.png');
+		});
+
 		test('collects all current input image attachments', async () => {
 			const attachments = [
 				makeImageVariableEntry({ id: 'img-1', name: 'first.png', value: new Uint8Array([1]) }),
@@ -543,6 +575,37 @@ suite('ChatImageCarouselService helpers', () => {
 	});
 
 	suite('opening a conversation carousel', () => {
+
+		test('keeps the originating window when focus changes during an image read', async () => {
+			const iframe = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
+			store.add(toDisposable(() => iframe.remove()));
+			let focused = true;
+			iframe.contentDocument!.hasFocus = () => focused;
+			store.add(registerTestIframe(iframe));
+			const source = getWindow(iframe.contentDocument!.body);
+			const reading = new DeferredPromise<void>();
+			const file = new DeferredPromise<IFileContent>();
+			const executeCommand = sinon.stub().resolves();
+			const service = new ChatImageCarouselService(
+				upcastPartial<IChatWidgetService>({}),
+				upcastPartial<ICommandService>({ executeCommand }),
+				upcastPartial<IFileService>({ readFile: () => { reading.complete(); return file.p; } }),
+				upcastPartial<IChatSessionsService>({}),
+				new ChatAttachmentWidgetRegistry(),
+			);
+			const resource = URI.file('/preview.png');
+			const value = VSBuffer.fromString('image');
+			const opening = service.openCarouselAtResource(resource);
+			await reading.p;
+			focused = false;
+			await file.complete(upcastPartial<IFileContent>({ value }));
+			await opening;
+
+			assert.deepStrictEqual({ active: getActiveWindow().vscodeWindowId, commands: executeCommand.args }, {
+				active: mainWindow.vscodeWindowId,
+				commands: [['workbench.action.chat.openImageInCarousel', buildSingleImageArgs(resource, value.buffer), source.vscodeWindowId]],
+			});
+		});
 		for (const hasFocusedWidget of [false, true]) {
 			test(`opens all standalone composer images without using a previous chat (focused widget: ${hasFocusedWidget})`, async () => {
 				const data = new Uint8Array([1, 2, 3]);
@@ -586,7 +649,7 @@ suite('ChatImageCarouselService helpers', () => {
 							{ id: clickedUri.toString(), name: 'image.png', mimeType: 'image/png', data: VSBuffer.wrap(data).buffer, caption: undefined },
 							{ id: restoredUri.toString(), name: 'restored.png', mimeType: 'image/png', uri: restoredUri, caption: undefined },
 						],
-					}], 1, clickedUri)]],
+					}], 1, clickedUri), mainWindow.vscodeWindowId]],
 					previousChatReads: 0,
 					fileReads: 0,
 				});
@@ -781,7 +844,7 @@ suite('ChatImageCarouselService helpers', () => {
 				commands: executeCommand.args,
 			}, {
 				requestedChats: [[sessionResource]],
-				commands: [['workbench.action.chat.openImageInCarousel', buildCollectionArgs(sections, 1, sessionResource)]],
+				commands: [['workbench.action.chat.openImageInCarousel', buildCollectionArgs(sections, 1, sessionResource), mainWindow.vscodeWindowId]],
 			});
 		});
 
@@ -800,7 +863,7 @@ suite('ChatImageCarouselService helpers', () => {
 
 			assert.deepStrictEqual(executeCommand.args, [['workbench.action.chat.openImageInCarousel', buildCollectionArgs([
 				{ title: 'Artifact Images', images: [{ id: uri.toString(), name: 'artifact.png', mimeType: 'image/png', uri }] },
-			], 0, sessionResource)]]);
+			], 0, sessionResource), mainWindow.vscodeWindowId]]);
 		});
 
 		test('keeps an explicit image collection isolated from chat history and composer attachments', async () => {
@@ -822,7 +885,7 @@ suite('ChatImageCarouselService helpers', () => {
 			});
 			assert.deepStrictEqual(executeCommand.args, [['workbench.action.chat.openImageInCarousel', buildCollectionArgs([
 				{ title: 'Artifact Images', images: [{ id: uri.toString(), name: 'artifact.png', mimeType: 'image/png', uri }] },
-			], 0, sessionResource)]]);
+			], 0, sessionResource), mainWindow.vscodeWindowId]]);
 		});
 
 		test('opens a response Markdown image among the conversation images', async () => {
