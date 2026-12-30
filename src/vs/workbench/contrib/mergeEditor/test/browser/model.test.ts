@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { Disposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
-import { IReader, transaction } from '../../../../../base/common/observable.js';
+import { IReader, transaction, waitForState } from '../../../../../base/common/observable.js';
 import { isDefined } from '../../../../../base/common/types.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { linesDiffComputers } from '../../../../../editor/common/diff/linesDiffComputers.js';
@@ -21,6 +21,209 @@ import { MergeEditorTelemetry } from '../../browser/telemetry.js';
 suite('merge editor model', () => {
 	// todo: renable when failing case is found https://github.com/microsoft/vscode/pull/190444#issuecomment-1678151428
 	// ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const first of [1, 2] as const) {
+		test(`accepting input ${first} leaves the opposite decision open and appends in click order`, async () => {
+			await testMergeModel({
+				languageId: 'plaintext', base: 'before\nbase\nafter', input1: 'before\nleft\nafter',
+				input2: 'before\nright\nextra\nafter', result: 'before\nbase\nafter', resetResult: 'conflictMarkers'
+			}, async model => {
+				const merge = model.mergeModel;
+				const [range] = merge.modifiedBaseRanges.get();
+				const other = first === 1 ? 2 : 1;
+				const snapshot = () => [model.getResult(), merge.isInputHandled(range, first).get(), merge.isInputHandled(range, other).get(), merge.unhandledConflictsCount.get()];
+				const single = [first === 1 ? 'before\nleft\nafter' : 'before\nright\nextra\nafter', true, false, 1];
+				const both = [first === 1 ? 'before\nleft\nright\nextra\nafter' : 'before\nright\nextra\nleft\nafter', true, true, 0];
+				transaction(tx => merge.applyDecisions([range], first, tx));
+				await waitForState(merge.isUpToDate, ready => ready);
+				assert.deepStrictEqual(snapshot(), single);
+				transaction(tx => merge.setInputHandled(range, other, true, tx));
+				assert.deepStrictEqual(snapshot(), [single[0], true, true, 0]);
+				await merge.resultTextModel.undo();
+				assert.deepStrictEqual(snapshot(), single);
+				transaction(tx => merge.applyDecisions([range], other, tx));
+				await waitForState(merge.isUpToDate, ready => ready);
+				assert.deepStrictEqual(snapshot(), both);
+				assert.strictEqual(merge.getLineRangeInResult(range.baseRange).length, 3);
+				await merge.resultTextModel.undo();
+				await waitForState(merge.isUpToDate, ready => ready);
+				assert.deepStrictEqual(snapshot(), single);
+				await merge.resultTextModel.redo();
+				await waitForState(merge.isUpToDate, ready => ready);
+				assert.deepStrictEqual(snapshot(), both);
+			});
+		});
+	}
+
+	test('an insertion keeps the unchanged part of a larger conflict when accepted', async () => {
+		const base = 'function fee() {\n  return 250;\n}';
+		await testMergeModel({
+			languageId: 'plaintext', base, result: base, resetResult: 'conflictMarkers', reviewChanges: true,
+			input1: 'function fee() {\n  if (member) { return 0; }\n  return 250;\n}',
+			input2: 'function fee() {\n  return 295;\n}'
+		}, async model => {
+			const merge = model.mergeModel;
+			const [range] = merge.modifiedBaseRanges.get();
+			transaction(tx => merge.applyDecisions([range], 1, tx));
+			await waitForState(merge.isUpToDate, ready => ready);
+			assert.strictEqual(model.getResult(), merge.input1.textModel.getValue());
+			assert.ok(merge.canAcceptInput(range, 2));
+			transaction(tx => merge.applyDecisions([range], 2, tx));
+			assert.strictEqual(model.getResult(), 'function fee() {\n  if (member) { return 0; }\n  return 250;\n  return 295;\n}');
+		});
+	});
+
+	test('reviewing a fresh Git merge offers clean changes without undoing manual edits', async () => {
+		await testMergeModel({
+			languageId: 'plaintext',
+			base: 'start\na\nclean\nb\nbase\nc\nend',
+			input1: 'start\na\nfirst\nb\nleft\nc\nend',
+			input2: 'start\na\nclean\nb\nright\nc\nsecond',
+			result: 'manual\na\nfirst\nb\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> topic\nc\nsecond',
+			resetResult: 'conflictMarkers', reviewChanges: true
+		}, async model => {
+			const merge = model.mergeModel;
+			const [first, conflict, second] = merge.modifiedBaseRanges.get();
+			assert.strictEqual(model.getResult(), 'manual\na\nclean\nb\nbase\nc\nend');
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			assert.strictEqual(merge.pendingChangesCount.get(), 2);
+			transaction(tx => {
+				merge.applyDecisions([first], 1, tx);
+				merge.setInputHandled(second, 2, true, tx);
+			});
+			assert.strictEqual(model.getResult(), 'manual\na\nfirst\nb\nbase\nc\nend');
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			assert.strictEqual(merge.pendingChangesCount.get(), 0);
+			assert.ok(!merge.isHandled(conflict).get());
+			await merge.reset(merge.resultTextModel.getVersionId(), true);
+			assert.strictEqual(model.getResult(), merge.base.getValue());
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			assert.strictEqual(merge.pendingChangesCount.get(), 2);
+		});
+	});
+
+	test('equal changes need only one decision and never count as conflicts', async () => {
+		await testMergeModel({
+			languageId: 'plaintext', base: 'base', input1: 'same', input2: 'same',
+			result: 'base', resetResult: true, reviewChanges: true
+		}, async model => {
+			const merge = model.mergeModel;
+			const [range] = merge.modifiedBaseRanges.get();
+			assert.strictEqual(merge.pendingChangesCount.get(), 1);
+			assert.strictEqual(merge.hasUnhandledConflicts.get(), false);
+			assert.strictEqual(range.isSimpleConflict, false);
+			transaction(tx => merge.applyDecisions([range], 1, tx));
+			await waitForState(merge.isUpToDate, ready => ready);
+			assert.strictEqual(model.getResult(), 'same');
+			assert.strictEqual(merge.pendingChangesCount.get(), 0);
+			assert.strictEqual(merge.canAcceptInput(range, 2), false);
+		});
+	});
+
+	test('a partially resolved working file keeps existing decisions and manual edits', async () => {
+		await testMergeModel({
+			languageId: 'plaintext', resetResult: 'conflictMarkers', reviewChanges: true,
+			base: 'clean\na\nbase\nb\nbase', input1: 'taken\na\nleft\nb\nleft', input2: 'clean\na\nright\nb\nright',
+			result: 'taken\na\nmanual\nb\n<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> topic'
+		}, async model => {
+			const merge = model.mergeModel;
+			assert.strictEqual(model.getResult(), 'taken\na\nmanual\nb\nbase');
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			assert.strictEqual(merge.pendingChangesCount.get(), 0);
+			transaction(tx => merge.applyDecisions(merge.modifiedBaseRanges.get(), 2, tx));
+			assert.strictEqual(model.getResult(), 'taken\na\nmanual\nb\nright');
+		});
+	});
+
+	test('only restore pending and ignored decisions for the same saved merge', async () => {
+		const base = 'base\ncommon\nclean';
+		await testMergeModel({
+			languageId: 'plaintext', base, result: base, resetResult: true, reviewChanges: true,
+			input1: 'left\ncommon\nclean', input2: 'right\ncommon\nchanged'
+		}, async model => {
+			const merge = model.mergeModel;
+			const [conflict, change] = merge.modifiedBaseRanges.get();
+			assert.strictEqual(model.getResult(), base);
+			assert.strictEqual(merge.saveReviewState(), undefined);
+			transaction(tx => {
+				merge.setInputHandled(change, 2, true, tx);
+				merge.applyDecisions([conflict], 2, tx);
+			});
+			await waitForState(merge.isUpToDate, ready => ready);
+			const saved = merge.saveReviewState();
+			assert.ok(saved);
+			const inferFromText = () => transaction(tx => {
+				merge.setHandled(conflict, true, tx);
+				merge.setHandled(change, false, tx);
+			});
+			inferFromText();
+			merge.restoreReviewState(saved);
+			assert.ok(merge.canAcceptInput(conflict, 1));
+			assert.strictEqual(merge.pendingChangesCount.get(), 0);
+			inferFromText();
+			merge.resultTextModel.pushEditOperations(null, [{ range: new Range(2, 1, 2, 7), text: 'edited' }], () => null);
+			await waitForState(merge.isUpToDate, ready => ready);
+			merge.restoreReviewState(saved);
+			assert.ok(merge.isHandled(conflict).get());
+			assert.strictEqual(merge.pendingChangesCount.get(), 1);
+		});
+	});
+
+	test('a neighboring manual edit stays outside accept, append and undo', async () => {
+		const base = 'start\nbase\nend';
+		await testMergeModel({
+			languageId: 'plaintext', base, result: base,
+			input1: 'start\nleft\nend', input2: 'start\nright\nextra\nend',
+			resetResult: 'conflictMarkers', reviewChanges: true
+		}, async model => {
+			const merge = model.mergeModel;
+			const [range] = merge.modifiedBaseRanges.get();
+			const ready = () => waitForState(merge.isUpToDate, value => value);
+			const lines = () => merge.getLineRangeInResult(range.baseRange).getLines(merge.resultTextModel);
+			merge.resultTextModel.pushEditOperations(null, [{ range: new Range(1, 1, 1, 6), text: 'manual' }], () => null);
+			await ready();
+			assert.deepStrictEqual(lines(), ['base']);
+			transaction(tx => merge.applyDecisions([range], 2, tx));
+			await ready();
+			assert.strictEqual(model.getResult(), 'manual\nright\nextra\nend');
+			assert.deepStrictEqual(lines(), ['right', 'extra']);
+			transaction(tx => merge.applyDecisions([range], 1, tx));
+			await ready();
+			assert.strictEqual(model.getResult(), 'manual\nright\nextra\nleft\nend');
+			assert.deepStrictEqual(lines(), ['right', 'extra', 'left']);
+			await merge.resultTextModel.undo();
+			await ready();
+			assert.deepStrictEqual(lines(), ['right', 'extra']);
+			assert.strictEqual(model.getResult(), 'manual\nright\nextra\nend');
+		});
+	});
+
+	test('resolve applies only order-independent edits and undoes the whole group', async () => {
+		const base = 'a = 1, b = 2\ncommon\nx = 1, y = 2\nend';
+		await testMergeModel({
+			languageId: 'plaintext', base, result: base, resetResult: 'conflictMarkers',
+			input1: 'a = 3, b = 2\ncommon\nx = 3, y = 2\nend\nleft',
+			input2: 'a = 1, b = 4\ncommon\nx = 1, y = 4\nend\nright'
+		}, async model => {
+			const merge = model.mergeModel;
+			const ranges = merge.modifiedBaseRanges.get();
+			assert.deepStrictEqual(ranges.map(r => r.isSimpleConflict), [true, true, false]);
+			transaction(tx => merge.applyDecisions(ranges, 'resolve', tx));
+			await waitForState(merge.isUpToDate, ready => ready);
+			assert.strictEqual(model.getResult(), 'a = 3, b = 4\ncommon\nx = 3, y = 4\nend');
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 1);
+			await merge.resultTextModel.undo();
+			await waitForState(merge.isUpToDate, ready => ready);
+			assert.strictEqual(model.getResult(), base);
+			assert.strictEqual(merge.unhandledConflictsCount.get(), 3);
+			transaction(tx => {
+				merge.setInputHandled(ranges[0], 1, true, tx);
+				merge.applyDecisions([ranges[1]], 2, tx);
+			});
+			await waitForState(merge.isUpToDate, ready => ready);
+			assert.ok(!ranges.some(r => merge.canResolveSimpleConflict(r)));
+		});
+	});
 
 	test('resetting a conflict reopens just that range and keeps other resolutions', async () => {
 		await testMergeModel({
@@ -386,6 +589,7 @@ interface MergeModelOptions {
 	base: string;
 	result: string;
 	resetResult?: boolean | 'conflictMarkers';
+	reviewChanges?: boolean;
 }
 
 function toSmallNumbersDec(value: number): string {
@@ -443,7 +647,8 @@ class MergeModelInterface extends Disposable {
 			resultTextModel,
 			diffComputer,
 			{
-				resetResult: options.resetResult || false
+				resetResult: options.resetResult || false,
+				reviewChanges: options.reviewChanges
 			},
 			new MergeEditorTelemetry(NullTelemetryService),
 		));
