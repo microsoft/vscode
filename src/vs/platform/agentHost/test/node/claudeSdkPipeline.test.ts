@@ -989,7 +989,7 @@ suite('ClaudeSdkPipeline', () => {
 			const [oldRuntime, replacement] = ['old', 'replacement'].map(name => createScriptedRuntime(disposables, name));
 			const { pipeline, logService } = createPipeline(disposables, oldRuntime.warm);
 			const errors = sinon.spy(logService, 'error');
-			const turn = pipeline.send(makePrompt('awaiting'), 'turn-awaiting').then(() => 'completed', (err: Error) => err.message);
+			const turn = pipeline.send(makePrompt('awaiting'), 'turn-awaiting').then(() => 'completed', (error: Error) => error.message);
 			await (await oldRuntime.prompts.p).next();
 
 			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [replacement.warm]);

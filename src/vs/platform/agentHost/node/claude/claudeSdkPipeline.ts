@@ -905,19 +905,22 @@ export class ClaudeSdkPipeline extends Disposable {
 			// A rebind ({@link _rebindQuery}) ends THIS pass's stream in two
 			// expected ways. After the swap it disposes the old query: return
 			// quietly and let {@link _runConsumerLoop} hand off to the new
-			// one. Before the swap it has already detached the prompt stream,
-			// so this runtime can exit while its query is still current. If no
-			// prompt awaits a result, that exit is not a failure either, but
-			// the query stays marked dead in case the rebind fails. Any other
-			// end of the *current* query is the real "stream ended without a
-			// result" failure that should mark the pipeline for recovery.
+			// one.
 			if (this._query !== query) {
 				return;
 			}
+			// Before the swap it has already detached the prompt stream, so
+			// this runtime can exit while its query is still current. If no
+			// prompt awaits a result, that exit is not a failure either, but
+			// the query stays marked dead in case the rebind fails.
 			if (this._rebinds.size > 0 && this._queue.isEmpty) {
+				this._logService.info(`[Claude:${this.sessionId}] stream ended while a rebind is pending`);
 				this._needsRebind = true;
 				return;
 			}
+			// Any other end of the *current* query is the real "stream ended
+			// without a result" failure that should mark the pipeline for
+			// recovery.
 			throw new Error('Claude SDK stream ended without a result message');
 		} catch (err) {
 			const fatal = err instanceof Error ? err : new Error(String(err));
