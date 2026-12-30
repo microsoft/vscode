@@ -237,7 +237,7 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	private _rematerializer: IRematerializer | undefined;
 
-	/** Set when the consumer loop ends in error (cancellation OR crash). Read by {@link send} to trigger rebind. */
+	/** Set when the consumer loop ends in error (cancellation OR crash), or when its stream ends while a rebind is pending. Read by {@link send} to trigger rebind. */
 	private _needsRebind = false;
 
 	/**
@@ -841,6 +841,9 @@ export class ClaudeSdkPipeline extends Disposable {
 	 * marks `_needsRebind=true`. Cancellation is swallowed (don't
 	 * rethrow); other errors propagate to the void caller's `.catch` for
 	 * logging.
+	 *
+	 * A stream that ends while a rebind is pending and no prompt awaits a
+	 * result also marks `_needsRebind=true`, without raising an error.
 	 */
 	private async _processMessages(): Promise<void> {
 		const query = this._query;
@@ -899,13 +902,20 @@ export class ClaudeSdkPipeline extends Disposable {
 			if (signal.aborted) {
 				throw new CancellationError();
 			}
-			// A rebind ({@link _rebindQuery}) swaps in a fresh `_query` and
-			// disposes the old one, ending THIS pass's stream cleanly. That is
-			// expected — return quietly and let {@link _runConsumerLoop} hand
-			// off to the new query. Only an unexpected end of the *current*
-			// query (no swap) is the real "stream ended without a result"
-			// failure that should mark the pipeline for recovery.
+			// A rebind ({@link _rebindQuery}) ends THIS pass's stream in two
+			// expected ways. After the swap it disposes the old query: return
+			// quietly and let {@link _runConsumerLoop} hand off to the new
+			// one. Before the swap it has already detached the prompt stream,
+			// so this runtime can exit while its query is still current. If no
+			// prompt awaits a result, that exit is not a failure either, but
+			// the query stays marked dead in case the rebind fails. Any other
+			// end of the *current* query is the real "stream ended without a
+			// result" failure that should mark the pipeline for recovery.
 			if (this._query !== query) {
+				return;
+			}
+			if (this._rebinds.size > 0 && this._queue.isEmpty) {
+				this._needsRebind = true;
 				return;
 			}
 			throw new Error('Claude SDK stream ended without a result message');

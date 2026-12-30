@@ -206,6 +206,7 @@ interface IPipelineHarness {
 	readonly pipeline: ClaudeSdkPipeline;
 	readonly warm: FakeWarmQuery;
 	readonly controller: AbortController;
+	readonly logService: ILogService;
 }
 
 function createPipeline(
@@ -219,8 +220,9 @@ function createPipeline(
 	const db = new TestSessionDatabase();
 	const dbRef: IReference<ISessionDatabase> = { object: db, dispose: () => { } };
 
+	const logService = new NullLogService();
 	const services = new ServiceCollection(
-		[ILogService, new NullLogService()],
+		[ILogService, logService],
 		[IFileService, fileService],
 		[ISessionDataService, createSessionDataService(db)],
 		[IDiffComputeService, createZeroDiffComputeService()],
@@ -239,7 +241,7 @@ function createPipeline(
 		subagents,
 		undefined,
 	));
-	return { pipeline, warm, controller };
+	return { pipeline, warm, controller, logService };
 }
 
 async function createPipelineWithGatedShutdown(disposables: Pick<DisposableStore, 'add'>) {
@@ -932,6 +934,126 @@ suite('ClaudeSdkPipeline', () => {
 				prompt: 'after',
 				completed: ['turn-after'],
 			});
+		});
+
+		test('an old stream that ends while its replacement starts is not reported as a crash, and a later unexpected end still is', async () => {
+			const [oldRuntime, replacement] = ['old', 'replacement'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline, logService } = createPipeline(disposables, oldRuntime.warm);
+			const errors = sinon.spy(logService, 'error');
+			const first = pipeline.send(makePrompt('first'), 'turn-first');
+			const oldPrompts = await oldRuntime.prompts.p;
+			await oldPrompts.next();
+			oldRuntime.messages.emitOne(makeResultSuccess('sess-1'));
+			await first;
+
+			const signals: AgentSignal[] = [];
+			disposables.add(pipeline.onDidProduceSignal(signal => signals.push(signal)));
+			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [replacement.warm]);
+			const restart = pipeline.rebindForRestart();
+			await rebuilds[0].entered.p;
+			// The restart detached the old runtime's prompt stream, which makes the SDK end that runtime before its replacement is ready.
+			const oldPromptStream = await oldPrompts.next();
+			oldRuntime.messages.resolve();
+			await oldRuntime.ended.p;
+			await flushMicrotasks();
+			rebuilds[0].release.complete();
+			await restart;
+			const after = pipeline.send(makePrompt('after'), 'turn-after');
+			const afterPrompt = await (await replacement.prompts.p).next();
+			replacement.messages.emitMany(makeTextResponseMessages('sess-1', 'after response'));
+			await after;
+			const reportedByRestart = errors.args.map(args => String(args[0]));
+
+			// No restart is pending now, so the replacement ending on its own is a real failure.
+			replacement.messages.resolve();
+			await replacement.ended.p;
+			await flushMicrotasks();
+			assert.deepStrictEqual({
+				oldPromptStreamEnded: oldPromptStream.done,
+				reasons,
+				prompt: afterPrompt.value?.message.content,
+				completed: signals.flatMap(signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete ? [signal.action.turnId] : []),
+				reportedByRestart,
+				reportedAfterwards: errors.args.map(args => String(args[0])),
+			}, {
+				oldPromptStreamEnded: true,
+				reasons: ['restart'],
+				prompt: 'after',
+				completed: ['turn-after'],
+				reportedByRestart: [],
+				reportedAfterwards: ['[ClaudeSdkPipeline:sess-1] _processMessages crashed: Error: Claude SDK stream ended without a result message'],
+			});
+		});
+
+		test('an old stream that ends while its replacement starts still fails a turn awaiting its result', async () => {
+			const [oldRuntime, replacement] = ['old', 'replacement'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline, logService } = createPipeline(disposables, oldRuntime.warm);
+			const errors = sinon.spy(logService, 'error');
+			const turn = pipeline.send(makePrompt('awaiting'), 'turn-awaiting').then(() => 'completed', (err: Error) => err.message);
+			await (await oldRuntime.prompts.p).next();
+
+			const { rebuilds, reasons } = attachHeldRebuilds(pipeline, [replacement.warm]);
+			const restart = pipeline.rebindForRestart();
+			await rebuilds[0].entered.p;
+			oldRuntime.messages.resolve();
+			await oldRuntime.ended.p;
+			await flushMicrotasks();
+			rebuilds[0].release.complete();
+			// A turn left waiting would lose this race to the restart.
+			const outcome = await Promise.race([turn, restart.then(() => 'still waiting')]);
+			await restart;
+			assert.deepStrictEqual({
+				outcome,
+				activeTurn: pipeline.hasActiveTurn,
+				reported: errors.args.map(args => String(args[0])),
+				reasons,
+			}, {
+				outcome: 'Claude SDK stream ended without a result message',
+				activeTurn: false,
+				reported: ['[ClaudeSdkPipeline:sess-1] _processMessages crashed: Error: Claude SDK stream ended without a result message'],
+				reasons: ['restart'],
+			});
+		});
+
+		test('a restart that fails after the old stream ended leaves the next send to recover', async () => {
+			const [oldRuntime, recovered] = ['old', 'recovered'].map(name => createScriptedRuntime(disposables, name));
+			const { pipeline } = createPipeline(disposables, oldRuntime.warm);
+			const first = pipeline.send(makePrompt('first'), 'turn-first');
+			await (await oldRuntime.prompts.p).next();
+			oldRuntime.messages.emitOne(makeResultSuccess('sess-1'));
+			await first;
+
+			const failure = new Error('replacement failed to start');
+			const reasons: Array<'restart' | 'recover'> = [];
+			const enteredRestart = new DeferredPromise<void>();
+			const releaseRestart = new DeferredPromise<void>();
+			pipeline.attachRematerializer({
+				async rematerialize(reason) {
+					reasons.push(reason);
+					if (reasons.length > 1) {
+						return { warm: recovered.warm, abortController: new AbortController(), launch: testLaunch };
+					}
+					enteredRestart.complete();
+					await releaseRestart.p;
+					throw failure;
+				},
+				acceptLaunch() { },
+			});
+			const restart = assert.rejects(pipeline.rebindForRestart(), error => error === failure);
+			await enteredRestart.p;
+			oldRuntime.messages.resolve();
+			await oldRuntime.ended.p;
+			await flushMicrotasks();
+			releaseRestart.complete();
+			await restart;
+
+			const after = pipeline.send(makePrompt('after'), 'turn-after');
+			const afterPrompt = await Promise.race([recovered.prompts.p.then(prompts => prompts.next()).then(result => result.value?.message.content), after]);
+			recovered.messages.emitMany(makeTextResponseMessages('sess-1', 'after response'));
+			await after;
+			recovered.messages.resolve();
+			await recovered.ended.p;
+			assert.deepStrictEqual({ reasons, prompt: afterPrompt }, { reasons: ['restart', 'recover'], prompt: 'after' });
 		});
 
 		test('a restart requested while another restart is rebuilding runs after it', async () => {
