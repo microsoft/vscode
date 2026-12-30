@@ -18,8 +18,6 @@ import { reviveFileChanges } from './watcher.js';
 
 export const LOCAL_FILE_SYSTEM_CHANNEL_NAME = 'localFilesystem';
 export const READ_FILE_STREAM_ACK_BATCH_SIZE = 16;
-// Eight two-batch windows leave room for other descriptors even with two handles per IPC buffer.
-const MAX_CONCURRENT_READ_STREAMS = 8;
 
 /**
  * An implementation of a local disk file system provider
@@ -103,12 +101,28 @@ export class DiskFileSystemProviderClient extends Disposable implements
 		return buffer;
 	}
 
-	private readonly activeReadStreams = new Set<() => void>();
-	private readonly pendingReadStreams = new Map<() => void, () => void>();
+	private readonly activeReadStreams = new Map<string, (error: Error) => void>();
+	private readonly pendingReadAcks = new Map<string, number>();
+	private receivedChunks = 0;
+
+	private acknowledgeReadChunk(streamId: string): void {
+		// Batch across streams so even a burst of one-chunk reads can release the shared window.
+		this.pendingReadAcks.set(streamId, (this.pendingReadAcks.get(streamId) ?? 0) + 1);
+		if (++this.receivedChunks === READ_FILE_STREAM_ACK_BATCH_SIZE) {
+			const batch = Array.from(this.pendingReadAcks);
+			this.pendingReadAcks.clear();
+			this.receivedChunks = 0;
+			this.channel.call('ackReadFileStream', batch).catch(error => {
+				for (const [id] of batch) {
+					this.activeReadStreams.get(id)?.(error);
+				}
+			});
+		}
+	}
 
 	readFileStream(resource: URI, opts: IFileReadStreamOptions, token: CancellationToken): ReadableStreamEvents<Uint8Array> {
 		const stream = newWriteableStream<Uint8Array>(data => VSBuffer.concat(data.map(data => VSBuffer.wrap(data))).buffer);
-		const bounded = this.extraCapabilities.readFileStreamBackpressure;
+		const streamId = this.extraCapabilities.readFileStreamBackpressure ? generateUuid() : undefined;
 		const disposables = new DisposableStore();
 		const subscription = disposables.add(new MutableDisposable());
 		const cancel = () => finish(canceled());
@@ -117,11 +131,10 @@ export class DiskFileSystemProviderClient extends Disposable implements
 				return;
 			}
 			disposables.dispose();
-			if (bounded) {
-				this.pendingReadStreams.delete(cancel);
-				if (this.activeReadStreams.delete(cancel) && !this._store.isDisposed) {
-					this.pendingReadStreams.values().next().value?.();
-				}
+			if (streamId) {
+				this.activeReadStreams.delete(streamId);
+				this.receivedChunks -= this.pendingReadAcks.get(streamId) ?? 0;
+				this.pendingReadAcks.delete(streamId);
 			}
 			if (error) {
 				stream.error(error);
@@ -129,15 +142,20 @@ export class DiskFileSystemProviderClient extends Disposable implements
 			stream.end();
 		};
 
+		if (token.isCancellationRequested || this._store.isDisposed) {
+			cancel();
+			return stream;
+		}
+		if (streamId) {
+			this.activeReadStreams.set(streamId, finish);
+		}
 		disposables.add(token.onCancellationRequested(cancel));
-		const subscribe = (streamId?: string) => {
-			let received = 0;
-			return this.channel.listen<ReadableStreamEventPayload<VSBuffer>>('readFileStream', streamId ? [resource, opts, streamId] : [resource, opts])(data => {
+		try {
+			subscription.value = this.channel.listen<ReadableStreamEventPayload<VSBuffer>>('readFileStream', streamId ? [resource, opts, streamId] : [resource, opts])(data => {
 				if (data instanceof VSBuffer) {
 					stream.write(data.buffer);
-					if (streamId && ++received === READ_FILE_STREAM_ACK_BATCH_SIZE && !disposables.isDisposed) {
-						received = 0;
-						this.channel.call('ackReadFileStream', [streamId]).catch(finish);
+					if (streamId && !disposables.isDisposed) {
+						this.acknowledgeReadChunk(streamId);
 					}
 				} else if (data === 'end') {
 					finish();
@@ -149,28 +167,8 @@ export class DiskFileSystemProviderClient extends Disposable implements
 					finish(error.name === canceledName ? canceled() : createFileSystemProviderError(error.message ?? toErrorMessage(error), error.code ?? FileSystemProviderErrorCode.Unknown));
 				}
 			});
-		};
-
-		const start = () => {
-			if (bounded) {
-				this.pendingReadStreams.delete(cancel);
-				this.activeReadStreams.add(cancel);
-			}
-			if (token.isCancellationRequested || this._store.isDisposed) {
-				cancel();
-				return;
-			}
-			try {
-				subscription.value = subscribe(bounded ? generateUuid() : undefined);
-			} catch (error) {
-				finish(error instanceof Error ? error : new Error(toErrorMessage(error)));
-			}
-		};
-
-		if (bounded && this.activeReadStreams.size >= MAX_CONCURRENT_READ_STREAMS) {
-			this.pendingReadStreams.set(cancel, start);
-		} else {
-			start();
+		} catch (error) {
+			finish(error instanceof Error ? error : new Error(toErrorMessage(error)));
 		}
 
 		return stream;
@@ -178,11 +176,8 @@ export class DiskFileSystemProviderClient extends Disposable implements
 
 	override dispose(): void {
 		super.dispose();
-		for (const cancel of this.pendingReadStreams.keys()) {
-			cancel();
-		}
-		for (const cancel of this.activeReadStreams) {
-			cancel();
+		for (const finish of this.activeReadStreams.values()) {
+			finish(canceled());
 		}
 	}
 

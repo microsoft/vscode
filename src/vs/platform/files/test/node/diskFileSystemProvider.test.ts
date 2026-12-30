@@ -33,7 +33,7 @@ import { NullLogService } from '../../../log/common/log.js';
 
 const execFileAsync = promisify(execFile);
 
-class TestDiskFileSystemProviderChannel extends AbstractDiskFileSystemProviderChannel<void> {
+class TestDiskFileSystemProviderChannel extends AbstractDiskFileSystemProviderChannel<string | undefined> {
 	protected override getUriTransformer(): IURITransformer {
 		return DefaultURITransformer;
 	}
@@ -67,16 +67,16 @@ suite('DiskFileSystemProvider', function () {
 			consumeStream(provider.readFileStream(resource, {}, token), chunks => VSBuffer.concat(chunks.map(chunk => VSBuffer.wrap(chunk))).buffer);
 	}
 
-	function createIpcClient(beforeAck?: () => Promise<void>, server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService()))): DiskFileSystemProviderClient {
+	function createIpcClient(beforeAck?: () => Promise<void>, server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService())), context?: string): DiskFileSystemProviderClient {
 		return store.add(new DiskFileSystemProviderClient({
 			call: async (command, args, token) => {
 				if (command === 'ackReadFileStream') {
 					await beforeAck?.();
 				}
-				return server.call(undefined, command, args, token);
+				return server.call(context, command, args, token);
 			},
 			// Events go through the same serialization as over real IPC
-			listen: <T>(event: string, args?: unknown[]) => event !== 'readFileStream' ? Event.None : Event.map(server.listen<unknown>(undefined, event, args ?? []), payload => {
+			listen: <T>(event: string, args?: unknown[]) => event !== 'readFileStream' ? Event.None : Event.map(server.listen<unknown>(context, event, args ?? []), payload => {
 				const writer = new BufferWriter();
 				serialize(writer, payload);
 				return deserialize(new BufferReader(writer.buffer)) as T;
@@ -353,50 +353,62 @@ suite('DiskFileSystemProvider', function () {
 		}
 	});
 
-	test('readFileStream limits concurrent IPC windows and skips cancelled queued reads', async () => {
-		const streams = new Map<string, WriteableStream<Uint8Array>>();
-		const read = stub(provider, 'readFileStream').callsFake(resource => {
+	test('idle IPC reads do not block a small file and client disposal cancels them', async () => {
+		const client = createIpcClient(async () => { });
+		const read = stub(provider, 'readFileStream').callsFake((resource, _opts, token) => {
 			const stream = newWriteableStream<Uint8Array>(null, { highWaterMark: 0 });
-			streams.set(resource.path, stream);
+			store.add(token.onCancellationRequested(() => stream.end()));
+			if (resource.path.endsWith('/small')) {
+				queueMicrotask(() => stream.end(Uint8Array.of(42)));
+			}
 			return stream;
 		});
-		const client = createIpcClient(async () => { });
-		const cancelled = new CancellationTokenSource();
 		try {
-			const resources = Array.from({ length: 32 }, (_, i) => URI.file(join(testDir, `${i}`)));
-			const reads = resources.map((resource, i) => consumeStream(client.readFileStream(resource, {}, i === 30 ? cancelled.token : CancellationToken.None), chunks => chunks.length));
-			const initial = streams.size;
-			assert.ok(initial > 1 && initial * 2 * READ_FILE_STREAM_ACK_BATCH_SIZE <= 256);
-			cancelled.cancel();
-			await assert.rejects(reads[30], isCancellationError);
-			for (const stream of streams.values()) {
-				stream.end(Uint8Array.of(1));
-			}
-			assert.deepStrictEqual(await Promise.all(reads.filter((_, i) => i !== 30)), Array(31).fill(1));
-			assert.ok(!streams.has(resources[30].path));
+			const readFile = (name: string) => consumeStream(client.readFileStream(URI.file(join(testDir, name)), {}, CancellationToken.None), chunks => chunks.map(chunk => chunk[0]));
+			const idle = Array.from({ length: 32 }, (_, i) => assert.rejects(readFile(`pipe-${i}`), isCancellationError));
+			assert.deepStrictEqual(await readFile('small'), [42]);
+			client.dispose();
+			await Promise.all(idle);
 		} finally {
-			cancelled.dispose();
 			read.restore();
 		}
 	});
 
-	test('disposing a client cancels active reads without starting queued ones', async () => {
-		const client = createIpcClient(async () => { });
-		const read = stub(provider, 'readFileStream').callsFake((_resource, _opts, token) => {
-			const stream = newWriteableStream<Uint8Array>(null);
-			store.add(token.onCancellationRequested(() => stream.end()));
+	test('IPC backpressure bounds chunks across reads, not across renderers', async () => {
+		const server = store.add(new TestDiskFileSystemProviderChannel(provider, new NullLogService()));
+		const release = new Barrier();
+		const client = createIpcClient(async () => { await release.wait(); }, server, 'first');
+		const other = createIpcClient(async () => { }, server, 'second');
+		const sources: WriteableStream<Uint8Array>[] = [];
+		const read = stub(provider, 'readFileStream').callsFake(() => {
+			const stream = newWriteableStream<Uint8Array>(null, { highWaterMark: 0 });
+			sources.push(stream);
 			return stream;
 		});
 		try {
+			const file = URI.file(join(testDir, 'file'));
+			let delivered = 0;
 			const reads = Array.from({ length: 32 }, () => {
-				const stream = client.readFileStream(URI.file(join(testDir, 'file')), {}, CancellationToken.None);
-				return assert.rejects(consumeStream(stream, chunks => chunks.length), isCancellationError);
+				const stream = client.readFileStream(file, {}, CancellationToken.None);
+				stream.on('data', () => delivered++);
+				return consumeStream(stream, chunks => chunks.map(chunk => chunk[0]));
 			});
-			const started = read.callCount;
-			client.dispose();
-			await Promise.all(reads);
-			assert.deepStrictEqual({ queued: started < reads.length, extra: read.callCount - started }, { queued: true, extra: 0 });
+			const writes = sources.map(async stream => {
+				for (let i = 0; i < 12; i++) {
+					await stream.write(Uint8Array.of(i));
+				}
+				stream.end();
+			});
+			await timeout(0);
+			assert.strictEqual(delivered, 256);
+			const independent = consumeStream(other.readFileStream(file, {}, CancellationToken.None), chunks => chunks[0][0]);
+			sources.at(-1)!.end(Uint8Array.of(42));
+			assert.strictEqual(await independent, 42);
+			release.open();
+			await Promise.all(writes);
+			assert.deepStrictEqual(await Promise.all(reads), Array(32).fill(Array.from({ length: 12 }, (_, i) => i)));
 		} finally {
+			release.open();
 			read.restore();
 		}
 	});
