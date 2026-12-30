@@ -1869,13 +1869,15 @@ export class ChatService extends Disposable implements IChatService {
 			// for the new resource resolve to the untitled session's options.
 			this.chatSessionService.registerSessionResourceAlias(untitledResource, newItem.resource);
 
-			// Do not dispose tempRef as per 6bc5ae80de9caffb21e9eb58e18b5ca24fa2d6e8
 			// Join a concurrent load of the real session instead of restoring it twice.
 			const tempRef = await this.acquireOrLoadSession(newItem.resource, untitledModel.initialLocation, CancellationToken.None, undefined, untitledModel.sessionTypeSelectionReason);
 			const realModel = tempRef?.object as ChatModel | undefined;
-			if (!realModel) {
+			if (!tempRef || !realModel) {
 				throw new Error(`Failed to load session for resource: ${newItem.resource}`);
 			}
+			// Disposing the reference right away would drop the real session before the UI has switched to it.
+			// The UI holds the untitled session until then, so keep the real one for just as long.
+			Event.once(untitledModel.onDidDispose)(() => tempRef.dispose());
 
 			// Update the new model's contributed session with initialSessionOptions
 			// so that the agent receives them when invoked.
