@@ -200,6 +200,11 @@ function packageTask(platform: string, arch: string, sourceFolderName: string, d
 		let productJsonContents: string;
 		const productJsonStream = gulp.src(['product.json'], { base: '.' })
 			.pipe(jsonEditor((json: Record<string, unknown>) => {
+				if (platform === 'linux') {
+					// Archives use package.json's desktopName and Snap uses SNAP_INSTANCE_NAME.
+					// Only DEB and RPM staging add the system launcher override back.
+					delete json.linuxDesktopName;
+				}
 				json.commit = commit;
 				json.nlsMetadataHash = computeNLSMetadataHash(path.join(import.meta.dirname, '..', out), commit);
 				json.date = readISODate(out);

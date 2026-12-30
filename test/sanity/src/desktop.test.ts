@@ -79,6 +79,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			dir = context.getFirstSubdirectory(dir);
 			const entryPoint = context.getDesktopEntryPoint(dir);
+			validateLinuxDesktopName(entryPoint, 'archive');
 			const dataDir = context.createPortableDataDir(dir);
 			await testDesktopApp(entryPoint, dataDir);
 		}
@@ -89,6 +90,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			const entryPoint = await context.installDeb(packagePath);
 			try {
+				validateLinuxDesktopName(entryPoint, 'deb');
 				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
 			} finally {
 				await context.uninstallDeb();
@@ -101,6 +103,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			const entryPoint = await context.installDeb(packagePath);
 			try {
+				validateLinuxDesktopName(entryPoint, 'deb');
 				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
 			} finally {
 				await context.uninstallDeb();
@@ -113,6 +116,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			const entryPoint = context.installRpm(packagePath);
 			try {
+				validateLinuxDesktopName(entryPoint, 'rpm');
 				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
 			} finally {
 				await context.uninstallRpm();
@@ -125,6 +129,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			const entryPoint = context.installRpm(packagePath);
 			try {
+				validateLinuxDesktopName(entryPoint, 'rpm');
 				await testDesktopApp(entryPoint, undefined, context.options.setuidSandbox);
 			} finally {
 				await context.uninstallRpm();
@@ -137,6 +142,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			const entryPoint = context.installSnap(packagePath);
 			try {
+				validateLinuxDesktopName(entryPoint, 'snap');
 				await testDesktopApp(entryPoint);
 			} finally {
 				await context.uninstallSnap();
@@ -149,6 +155,7 @@ export function setup(context: TestContext) {
 		if (!context.options.downloadOnly) {
 			dir = context.getFirstSubdirectory(dir);
 			const entryPoint = context.getDesktopEntryPoint(dir);
+			validateLinuxDesktopName(entryPoint, 'archive');
 			const dataDir = context.createPortableDataDir(dir);
 			await testDesktopApp(entryPoint, dataDir);
 		}
@@ -227,6 +234,19 @@ export function setup(context: TestContext) {
 			await context.uninstallWindowsApp('user');
 		}
 	});
+
+	function validateLinuxDesktopName(entryPoint: string, format: 'archive' | 'deb' | 'rpm' | 'snap') {
+		const productPath = path.join(path.dirname(entryPoint), 'resources', 'app', 'product.json');
+		const { linuxDesktopName }: { linuxDesktopName?: string } = JSON.parse(fs.readFileSync(productPath, 'utf8'));
+		if (format === 'archive' || format === 'snap') {
+			assert.strictEqual(linuxDesktopName, undefined, `${format} must not inherit the system package's desktop name`);
+			return;
+		}
+
+		assert.ok(linuxDesktopName, `Missing desktop name in ${productPath}`);
+		const launcher = fs.readFileSync(`/usr/share/applications/${linuxDesktopName}.desktop`, 'utf8');
+		assert.ok(launcher.split('\n').includes(`StartupWMClass=${linuxDesktopName}`), `Unexpected StartupWMClass for ${linuxDesktopName}`);
+	}
 
 	async function testDesktopApp(entryPoint: string, dataDir?: string, setuidSandbox = false) {
 		const test = new UITest(context, dataDir);

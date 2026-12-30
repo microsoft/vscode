@@ -3,10 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { gulp, replace, rename } from './lib/gulp/facade.ts';
+import { gulp, jsonEditor, replace, rename } from './lib/gulp/facade.ts';
 import { through, merge } from './lib/streams.ts';
 import vfs from 'vinyl-fs';
-import { rimraf } from './lib/util.ts';
+import { $if, rimraf } from './lib/util.ts';
 import { getVersion } from './lib/getVersion.ts';
 import * as task from './lib/gulp/task.ts';
 import packageJson from '../package.json' with { type: 'json' };
@@ -27,6 +27,12 @@ const copilotLinkHelper = readFileSync(path.join(root, 'resources/linux/copilot-
 const rpmCopilotLinkHelper = copilotLinkHelper.replace(/%/g, '%%');
 
 const linuxPackageRevision = Math.floor(new Date().getTime() / 1000);
+
+function getSystemPackageFiles(binaryDir: string) {
+	const productJsonPath = path.join('resources', 'app', 'product.json');
+	return gulp.src(binaryDir + '/**/*', { base: binaryDir })
+		.pipe($if(file => file.relative === productJsonPath, jsonEditor({ linuxDesktopName })));
+}
 
 function getDebPackageArch(arch: string): string {
 	switch (arch) {
@@ -81,7 +87,7 @@ function prepareDebPackage(arch: string) {
 			.pipe(replace('@@APPNAME@@', product.applicationName))
 			.pipe(rename('usr/share/zsh/vendor-completions/_' + product.applicationName));
 
-		const code = gulp.src(binaryDir + '/**/*', { base: binaryDir })
+		const code = getSystemPackageFiles(binaryDir)
 			.pipe(rename(function (p) { p.dirname = 'usr/share/' + product.applicationName + '/' + p.dirname; }));
 
 		let size = 0;
@@ -202,7 +208,7 @@ function prepareRpmPackage(arch: string) {
 			.pipe(replace('@@APPNAME@@', product.applicationName))
 			.pipe(rename('BUILD/usr/share/zsh/site-functions/_' + product.applicationName));
 
-		const code = gulp.src(binaryDir + '/**/*', { base: binaryDir })
+		const code = getSystemPackageFiles(binaryDir)
 			.pipe(rename(function (p) { p.dirname = 'BUILD/usr/share/' + product.applicationName + '/' + p.dirname; }));
 
 		const spec = gulp.src('resources/linux/rpm/code.spec.template', { base: '.' })
